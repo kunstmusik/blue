@@ -15,7 +15,7 @@ import PlaybackControls from './PlaybackControls';
 import { PopoutContextMenuPortal, portalEventIsolationProps } from '../../hooks/host-portals';
 import { requestSharedPlayback, useSharedPlaybackStatus } from '../../hooks/use-shared-playback';
 import { useOutputStore } from '../../stores/output-store';
-import { useProjectStore } from '../../stores/project-store';
+import { getProjectDocumentRevision, useProjectStore } from '../../stores/project-store';
 import { useWorkbenchStore } from '../../stores/workbench-store';
 
 type AudioAction =
@@ -46,6 +46,17 @@ export default function MainToolbar(): React.ReactElement {
       dismissAudioError();
     };
   }, [dismissAudioError, fence?.documentId, fence?.sessionId]);
+  const audioStatusText = preparing
+    ? 'Preparing project audio'
+    : audio?.readiness === 'failed'
+      ? 'Project Audio failed. Press Power to retry.'
+      : audio?.readiness === 'ready'
+        ? audio.liveOnly
+          ? 'Project Audio ready for Live only. Turn it off before playing Score.'
+          : audio.powerHeld
+            ? 'Project Audio ready. Power held.'
+            : 'Project Audio ready in automatic mode.'
+        : 'Project Audio off';
   const audioAction = on ? 'audio-off' : 'audio-on';
   const audioDisabled = pendingAction !== null && (!on || pendingAction === 'audio-off');
 
@@ -66,7 +77,11 @@ export default function MainToolbar(): React.ReactElement {
       );
     };
     try {
-      await requestSharedPlayback(fence, action);
+      if (type === 'audio-on') await useProjectStore.getState().flushPendingPatches();
+      if (!stillCurrent()) return;
+      const currentFence =
+        type === 'audio-on' ? { ...fence, documentRevision: getProjectDocumentRevision() } : fence;
+      await requestSharedPlayback(currentFence, action);
     } catch (error) {
       if (!stillCurrent()) return;
       const reason = error instanceof Error ? error.message : String(error);
@@ -104,14 +119,11 @@ export default function MainToolbar(): React.ReactElement {
                     aria-label="Project Audio"
                     aria-pressed={on}
                     aria-disabled={audioDisabled || undefined}
-                    title={
-                      preparing
-                        ? 'Preparing project audio'
-                        : `${on ? 'Project Audio on' : 'Project Audio off'} · Right-click for audio mode`
-                    }
+                    title={`${audioStatusText} · Right-click for audio mode`}
                     className={cn(
                       'toolbar-icon-button focus-visible:outline-2 focus-visible:outline-app-focus aria-disabled:cursor-not-allowed aria-disabled:opacity-60',
                       on && 'is-active',
+                      audio.readiness === 'failed' && 'text-app-danger',
                     )}
                     onContextMenu={(event) => {
                       if (event.button !== 2 && !event.ctrlKey) event.preventDefault();
@@ -190,7 +202,7 @@ export default function MainToolbar(): React.ReactElement {
           </span>
           {audio?.available && fence && (
             <span role="status" className="sr-only">
-              {preparing ? 'Preparing project audio' : ''}
+              {audioStatusText}
             </span>
           )}
         </PlaybackControls>

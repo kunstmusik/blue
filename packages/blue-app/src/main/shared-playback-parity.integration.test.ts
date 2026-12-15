@@ -974,7 +974,7 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         ).toBe('score');
       expect(bridge.getActiveSession()).toBe(originalHost);
       expect(shared.status().fence?.runToken).toBe(initial.runToken);
-      expect(await shared.yieldForExclusive('blueLive')).toBe(false);
+      expect(await shared.yieldForExclusive('audition')).toBe(false);
       expect(bridge.getActiveSession()).toBe(originalHost);
       if (compareMaster) {
         const observed = await shared.observe();
@@ -1498,7 +1498,7 @@ it.runIf(Boolean(enabled)).each(scenarios)(
       expect(shared.status().readiness).toBe(lifetime === 'alwaysOn' ? 'ready' : 'off');
       expect(await shared.yieldForExclusive('audition')).toBe(true);
       expect(shared.status().readiness).toBe('off');
-      expect(await shared.yieldForExclusive('blueLive')).toBe(false);
+      expect(await shared.yieldForExclusive('audition')).toBe(false);
       expect(await shared.play()).toBe(false);
       shared.exclusiveEnded('audition');
       if (lifetime === 'alwaysOn') {

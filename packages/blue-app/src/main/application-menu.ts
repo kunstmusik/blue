@@ -51,8 +51,6 @@ export interface ApplicationMenuTemplateOptions {
   onRewindToStart: () => void;
   onRenderStopProject: () => void;
   onAuditionScoreObjects: () => void;
-  onToggleBlueLive: () => void;
-  onRecompileBlueLive: () => void;
   onBlueLiveAllNotesOff: () => void;
   onEditTempoMap: () => void;
   onEditMeterMap: () => void;
@@ -243,8 +241,6 @@ function buildProjectMenuTemplate(
       label: 'Blue Live',
       enabled: hasProject,
       submenu: [
-        { label: 'Start/Stop Blue Live', click: () => options.onToggleBlueLive() },
-        { label: 'Recompile', click: () => options.onRecompileBlueLive() },
         { label: 'All Notes Off', click: () => options.onBlueLiveAllNotesOff() },
         { label: 'MIDI Input', click: () => options.onFocusPanel('MidiInputPanelTopComponent') },
       ],

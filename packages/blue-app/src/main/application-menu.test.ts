@@ -34,8 +34,6 @@ function createHandlers() {
     onToggleFollowPlayback: vi.fn(),
     onToggleFollowPlaybackOnStart: vi.fn(),
     onToggleLoopRendering: vi.fn(),
-    onToggleBlueLive: vi.fn(),
-    onRecompileBlueLive: vi.fn(),
     onBlueLiveAllNotesOff: vi.fn(),
     onEditTempoMap: vi.fn(),
     onEditMeterMap: vi.fn(),
@@ -398,7 +396,10 @@ describe('application menu template', () => {
     expect(
       projectMenu.find((item) => item.label === 'Generate Realtime CSD to Screen'),
     ).toBeTruthy();
-    expect(projectMenu.find((item) => item.label === 'Blue Live')).toBeTruthy();
+    const blueLiveMenu = getSubmenu(projectMenu.find((item) => item.label === 'Blue Live'));
+    expect(getLabels(blueLiveMenu)).toEqual(['All Notes Off', 'MIDI Input']);
+    blueLiveMenu[0]?.click?.();
+    expect(handlers.onBlueLiveAllNotesOff).toHaveBeenCalledOnce();
     projectMenu.find((item) => item.label === 'Generate CSD to Screen')?.click?.();
     expect(handlers.onGenerateCsdToScreen).toHaveBeenCalledTimes(1);
     // "Generate Realtime CSD to Screen" is wired to its own handler.

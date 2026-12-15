@@ -47,7 +47,10 @@ export function useMidiInputService(): void {
     const trigger: BlueLiveTriggerFn = (request) =>
       blueAPI.triggerBlueLiveNote(request) as Promise<{ ok: boolean; message?: string }>;
     const allNotesOff: BlueLiveAllNotesOffFn = () =>
-      blueAPI.sendBlueLiveAllNotesOff() as Promise<{ ok: boolean; message?: string }>;
+      blueAPI.sendBlueLiveAllNotesOff(useBlueLiveStore.getState().sessionId) as Promise<{
+        ok: boolean;
+        message?: string;
+      }>;
 
     // Spec 067: resolve the routing target and current Blue Live session id at
     // note-on from the shared focus authority. Returns null to fail closed.

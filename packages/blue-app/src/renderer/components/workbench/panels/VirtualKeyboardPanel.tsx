@@ -95,9 +95,10 @@ export default function VirtualKeyboardPanel(): ReactElement {
     try {
       // Release Virtual Keyboard source's held notes through the shared router
       // so engine-level note-offs are emitted deterministically.
+      const sessionId = useBlueLiveStore.getState().sessionId;
       const sentByRouter = await releaseAllVirtualKeyboardSources();
       if (!sentByRouter) {
-        await window.blueAPI?.sendBlueLiveAllNotesOff?.();
+        await window.blueAPI?.sendBlueLiveAllNotesOff?.(sessionId);
       }
     } finally {
       clearPressedNotes();

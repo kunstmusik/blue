@@ -170,7 +170,6 @@ import {
 import { requestBlueX7EffectiveValues } from './blue-x7-runtime-sync';
 import {
   isBlueX7EffectiveValuesRequest,
-  type BlueX7PerformanceKind,
   type BlueX7EffectiveValuesRequest,
 } from '../shared/project-editor/contract';
 import {
@@ -180,7 +179,18 @@ import {
   getRuntimeScoreSourceIdentity,
   transferProjectEditorIdentities,
 } from '../shared/project-editor/identity';
-import { BlueLiveEngineSession, type BlueLiveStatusSnapshot } from './blue-live-engine';
+import { syncRuntimeChannel } from './runtime-channel-sync';
+import { LiveNoteAdapter } from './blue-live-engine';
+import { liveStatus } from '../shared/blue-live-status';
+import type { ProjectPerformance } from './project-performance';
+import {
+  acceptsPerformanceSender,
+  createPerformanceOwners,
+  matchesInputFence,
+  matchesInputSession,
+  isPerformanceNote,
+} from './ipc/project-performance';
+import { prepareSharedLiveOnly } from '@blue/data';
 import {
   BlueLiveTriggerController,
   stopBlueLiveForProjectReplacement,
@@ -409,7 +419,6 @@ import {
   type TrackInstrumentEditorPatchRequest,
   type TrackInstrumentEditorRequest,
   type TrackInstrumentEditorPatchResult,
-  type BlueLiveNoteTriggerRequest,
   type BlueLiveNoteTriggerResult,
   type LegacyBlueLiveTriggerRequest,
   type LegacyBlueLiveTriggerResult,
@@ -567,7 +576,6 @@ let runtimeScoreMixerGates: RuntimeScoreMixerGates | undefined;
 let onRuntimeScoreGestureStart:
   | ((gestureId: string, positionBeat: number, changesStart: boolean) => void)
   | null = null;
-let blueLivePerformanceGeneration = 0;
 
 function invalidateTimelinePerformanceGeneration(): void {
   const stoppedGeneration = timelinePerformanceGeneration;
@@ -582,15 +590,6 @@ function invalidateTimelinePerformanceGeneration(): void {
   clearActiveBlueX7Bindings(stoppedGeneration);
 }
 
-function invalidateBlueLivePerformanceGeneration(): void {
-  const stoppedGeneration = blueLivePerformanceGeneration;
-  blueLivePerformanceGeneration += 1;
-  projectRuntimeReconciliation.stopPerformance('blueLive');
-  blueLiveGatePublisher.reset('blueLive');
-  broadcastRuntimePerformanceCleared('blueLive');
-  clearActiveBlueX7Bindings(stoppedGeneration);
-}
-
 const timelineGatePublisher = new MixerGatePublisher({
   setChannels: (entries) =>
     engineBridge
@@ -601,17 +600,6 @@ const timelineGatePublisher = new MixerGatePublisher({
       ? engineBridge.getChannels(names)
       : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
 });
-const blueLiveGatePublisher = new MixerGatePublisher({
-  setChannels: (entries) =>
-    blueLiveSession
-      ? blueLiveSession.setChannels(entries, { orderedGateWrite: true })
-      : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-  getChannels: (names) =>
-    blueLiveSession
-      ? blueLiveSession.getChannels(names)
-      : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-});
-
 function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
   const current = projectSession.read();
   if (current.documentId !== issue.documentId) return;
@@ -978,16 +966,14 @@ let unregisterBlueShareIpc: (() => void) | null = null;
 let unregisterDomainIpc: (() => void) | null = null;
 
 let engineBridge: EngineBridge | null = null;
-let blueLiveSession: BlueLiveEngineSession | null = null;
 let blueLiveTriggerController: BlueLiveTriggerController | null = null;
 let clearOrFlushTimelineOutputBatch: ((discard: boolean) => void) | null = null;
-let clearOrFlushBlueLiveOutputBatch: ((discard: boolean) => void) | null = null;
 let trackEditorRuntimeStatusCoordinator: TrackEditorRuntimeStatusCoordinator | null = null;
 
 function publishTrackEditorRuntimeStatus(): void {
   trackEditorRuntimeStatusCoordinator?.publish({
     playbackRunning: engineBridge?.isCurrentlyPlaying() ?? false,
-    blueLiveRunning: blueLiveSession?.isRunning() ?? false,
+    blueLiveRunning: !!sharedProjectPlayback.performance,
   });
 }
 
@@ -1002,7 +988,7 @@ function getBlueLiveTriggerController(): BlueLiveTriggerController {
     getCanonicalProject: () => getCurrentData(),
     getProjectSessionId: () => getCurrentProjectSessionId(),
     getDocumentRevision: () => getCurrentProjectRevision(),
-    getBlueLiveSession: () => blueLiveSession,
+    getBlueLiveSession: () => sharedProjectPlayback.performance,
     getJavaScriptSession: () => javaScriptSession,
     getJavaRuntimeSessionManager: () => javaRuntimeSessionManager,
     getCurrentFilePath: () => getCurrentFilePath(),
@@ -1210,7 +1196,7 @@ const secondaryEditorCoordinator = createSecondaryEditorCoordinator({
   getCurrentProjectSessionId,
   getCurrentProjectRevision,
   getEngineBridge: () => engineBridge,
-  isBlueLiveRunning: () => blueLiveSession?.isRunning() ?? false,
+  isBlueLiveRunning: () => !!sharedProjectPlayback.performance,
   commitProjectDocumentPatchBatch: (patches, options) =>
     commitProjectDocumentPatchBatch(patches, options),
   syncEngineWithProjectPatch: (data, patch) => syncEngineWithProjectPatch(data, patch),
@@ -1309,7 +1295,21 @@ const clipStretchPreparation = new ClipStretchPreparation({
 const directMixerDeviceBaseline =
   Boolean(process.env.BLUE_LIVE_MIXER_CAPTURE_PATH) &&
   process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct';
+let lastLiveProjection = '';
 const sharedProjectPlayback = new SharedProjectPlayback({
+  prepareLiveOnly: async (data, options) => {
+    await ensureJavaScriptEngine();
+    if (getCurrentData() !== data) throw new Error('The Live project changed.');
+    const runtimeClient = await runProjectOnLoad(data);
+    if (getCurrentData() !== data) throw new Error('The Live project changed.');
+    return prepareSharedLiveOnly(data, options, javaScriptSession ?? undefined, runtimeClient);
+  },
+  inputDiagnostic: (message) => {
+    const payload = buildBatchedEngineOutputPayload('Csound', [
+      { text: message + '\n', type: 'stderr' },
+    ]);
+    if (payload) mainWindow?.webContents.send('engine-output', payload);
+  },
   notifyOrchestra: (snapshot) => {
     broadcastToWorkbenchWindows(LIVE_ORCHESTRA_STATUS, snapshot);
     broadcastTrackOrchestraStatus(snapshot, resolveTrackOrchestraKey);
@@ -1344,6 +1344,14 @@ const sharedProjectPlayback = new SharedProjectPlayback({
   prepareMedia: clipStretchPreparation,
   notify: (status) => {
     broadcastToWorkbenchWindows(SHARED_PLAYBACK_STATUS, status);
+    const live = liveStatus(status);
+    const projection = JSON.stringify({ ...live, sequence: undefined });
+    if (projection !== lastLiveProjection) {
+      lastLiveProjection = projection;
+      if (!live.running) blueLiveTriggerController?.stopRepeatSchedule();
+      broadcastToWorkbenchWindows('blue-live-status', live);
+      publishTrackEditorRuntimeStatus();
+    }
     sendProjectAudioStatusToSettings(status);
   },
   onMixerIssue: broadcastLiveMixerIssue,
@@ -2250,12 +2258,6 @@ function rebuildApplicationMenu(): void {
       onAuditionScoreObjects: () => {
         mainWindow?.webContents.send('native-menu-command', { type: 'audition-score-objects' });
       },
-      onToggleBlueLive: () => {
-        void blueLiveToggle();
-      },
-      onRecompileBlueLive: () => {
-        void blueLiveRecompile();
-      },
       onBlueLiveAllNotesOff: () => {
         void blueLiveAllNotesOff();
       },
@@ -2539,60 +2541,12 @@ function createWindow(): void {
     }
   });
 
-  // Initialize Blue Live engine session on separate port
-  blueLiveSession = new BlueLiveEngineSession(
-    mainWindow,
-    undefined,
-    5560,
-    5561,
-    engineRuntimeService,
-  );
-  blueLiveSession.setRuntimeStateChangeCallback(() => {
-    if (blueLiveSession?.isRunning()) {
-      const repeatSync = getBlueLiveTriggerController().syncRepeatSchedule();
-      if (!repeatSync.ok) console.warn(`[Blue Live] ${repeatSync.message}`);
-    } else {
-      getBlueLiveTriggerController().stopRepeatSchedule();
-      invalidateBlueLivePerformanceGeneration();
-      clearOrFlushBlueLiveOutputBatch?.(false);
-      if (!blueLiveSession?.isActive() && !isQuitting)
-        sharedProjectPlayback.exclusiveEnded('blueLive');
-    }
-    publishTrackEditorRuntimeStatus();
-  });
   javaRuntimeSessionManager = new JavaRuntimeSessionManager({
     isPackaged: app.isPackaged,
     mainModuleDir: __dirname,
     resourcesPath: process.resourcesPath,
     userDataPath: app.getPath('userData'),
   });
-  let blueLiveOutputBatch: EngineOutputChunk[] = [];
-  let blueLiveOutputTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function flushBlueLiveOutputBatch(discard = false) {
-    if (blueLiveOutputTimer) {
-      clearTimeout(blueLiveOutputTimer);
-      blueLiveOutputTimer = null;
-    }
-    if (blueLiveOutputBatch.length === 0) return;
-    const batch = blueLiveOutputBatch;
-    blueLiveOutputBatch = [];
-    if (discard || !mainWindow || mainWindow.isDestroyed()) return;
-
-    const payload = buildBatchedEngineOutputPayload('Csound (Blue Live)', batch);
-    if (payload) {
-      mainWindow.webContents.send('engine-output', payload);
-    }
-  }
-  clearOrFlushBlueLiveOutputBatch = flushBlueLiveOutputBatch;
-
-  blueLiveSession.setOutputCallback((text, type) => {
-    blueLiveOutputBatch.push({ text, type });
-    if (!blueLiveOutputTimer) {
-      blueLiveOutputTimer = setTimeout(() => flushBlueLiveOutputBatch(false), 50);
-    }
-  });
-
   lastApplicationMenuStateKey = null;
   lastWindowTitle = null;
   rebuildApplicationMenuIfChanged();
@@ -2807,17 +2761,9 @@ async function doQuit(trigger: ShutdownTrigger = 'user'): Promise<void> {
       midiInputCoordinator = null;
 
       projectRuntimeReconciliation.stopPerformance('timeline');
-      projectRuntimeReconciliation.stopPerformance('blueLive');
       timelineGatePublisher.reset('timeline');
-      blueLiveGatePublisher.reset('blueLive');
 
       await runShutdownStep('project audio', () => sharedProjectPlayback.dispose());
-      await runShutdownStep('Blue Live', async () => {
-        if (blueLiveSession) {
-          await blueLiveSession.stop();
-        }
-      });
-
       // Close the native readers before releasing prepared media.
       clipPlayback.reset();
       await runShutdownStep('engine', async () => {
@@ -2832,7 +2778,6 @@ async function doQuit(trigger: ShutdownTrigger = 'user'): Promise<void> {
       trackEditorRuntimeStatusCoordinator?.dispose();
       trackEditorRuntimeStatusCoordinator = null;
 
-      blueLiveSession = null;
       await runShutdownStep('Java runtime', async () => {
         await javaRuntimeSessionManager?.dispose();
       });
@@ -4188,17 +4133,10 @@ async function applyRuntimeWorkOperation(
   }
 
   if (operation.kind === 'channel-value') {
-    try {
-      const response = await setChannel(operation.channel, operation.value);
-      return response.ok
-        ? { status: 'applied' }
-        : { status: 'rejected', message: response.message || 'Engine rejected the channel write' };
-    } catch (err) {
-      return {
-        status: 'rejected',
-        message: err instanceof Error ? err.message : String(err),
-      };
-    }
+    const response = await syncRuntimeChannel(setChannel, operation.channel, operation.value);
+    return response.ok
+      ? { status: 'applied' }
+      : { status: 'rejected', message: response.message || 'Engine rejected the channel write' };
   }
 
   if (operation.kind === 'automation' && operation.parameterId === 'bluex7:voice') {
@@ -4778,7 +4716,7 @@ function registerRealtimePerformance(
   const timelineBlueX7Bindings = new Map(
     render.blueX7Bindings.map((binding) => [binding.ownerIdentity, binding]),
   );
-  const timelineBlueX7Deps = getBlueX7EngineSyncDeps('timeline', {
+  const timelineBlueX7Deps = getBlueX7EngineSyncDeps({
     isPlaying: () => isTimelineGenerationCurrent(),
     getBinding: (ownerIdentity) =>
       isTimelineGenerationCurrent() ? timelineBlueX7Bindings.get(ownerIdentity) : undefined,
@@ -4894,10 +4832,7 @@ function collectEngineDiagnostics(
   if (base && base.trim()) {
     sections.push(base.trim());
   }
-  const lifecycleReport =
-    kind === 'blue-live'
-      ? blueLiveSession?.getLastDiagnosticReport()
-      : engineBridge?.getLastDiagnosticReport();
+  const lifecycleReport = engineBridge?.getLastDiagnosticReport();
   if (lifecycleReport) {
     sections.push(lifecycleReport);
   }
@@ -4909,13 +4844,9 @@ function collectEngineDiagnostics(
  * terminate only provably orphaned managed engines, then make one fresh
  * attempt at the requested engine activity.
  */
-async function restartEngineActivityAfterRecovery(kind: EngineRecoverySessionKind): Promise<void> {
+async function restartEngineActivityAfterRecovery(_kind: EngineRecoverySessionKind): Promise<void> {
   try {
-    if (kind === 'blue-live') {
-      await blueLiveSession?.stop();
-    } else {
-      await engineBridge?.killAndWait();
-    }
+    await engineBridge?.killAndWait();
     await sweepStaleBlueEngineProcesses();
   } catch (error: unknown) {
     console.warn(
@@ -4923,11 +4854,7 @@ async function restartEngineActivityAfterRecovery(kind: EngineRecoverySessionKin
     );
   }
 
-  if (kind === 'blue-live') {
-    await blueLiveToggle();
-  } else {
-    await restartPlayback();
-  }
+  await restartPlayback();
 }
 
 async function presentEngineRecoveryFailure(
@@ -5041,249 +4968,19 @@ async function stopPlayback(): Promise<void> {
   await stopPlaybackInternal();
 }
 
-function registerBlueLivePerformance(): void {
-  if (!blueLiveSession || !blueLiveSession.isRunning() || !getCurrentData()) return;
-  blueLivePerformanceGeneration += 1;
-  const generation = blueLivePerformanceGeneration;
-  const liveSession = blueLiveSession;
-  const expectedBlueLiveSessionId = liveSession.getStatus().sessionId ?? null;
-  const expectedBlueLiveGeneration = generation;
-  const isBlueLiveGenerationCurrent = (): boolean =>
-    blueLivePerformanceGeneration === expectedBlueLiveGeneration &&
-    Boolean(liveSession?.isRunning()) &&
-    expectedBlueLiveSessionId !== null &&
-    liveSession.getStatus().sessionId === expectedBlueLiveSessionId;
-  const blueLiveBindings = liveSession.getBlueX7Bindings();
-  setActiveBlueX7Bindings(blueLiveBindings, generation);
-  const blueLiveBlueX7Deps = getBlueX7EngineSyncDeps('blueLive', {
-    isPlaying: () => isBlueLiveGenerationCurrent(),
-    getBinding: (ownerIdentity) =>
-      isBlueLiveGenerationCurrent()
-        ? blueLiveBindings.find((binding) => binding.ownerIdentity === ownerIdentity)
-        : undefined,
-    writeChannels: (entries) =>
-      isBlueLiveGenerationCurrent()
-        ? liveSession.setChannels(entries)
-        : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-    readChannels: (names) =>
-      isBlueLiveGenerationCurrent()
-        ? liveSession.getChannels(names)
-        : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-  });
-  const client: AcknowledgedRuntimeClient = {
-    applyOperation(operation) {
-      if (!isBlueLiveGenerationCurrent()) {
-        return Promise.resolve({
-          status: 'rejected',
-          message: 'Blue Live performance is no longer active',
-        });
-      }
-      if (operation.kind === 'blue-live-repeat') {
-        const result = getBlueLiveTriggerController().syncRepeatSchedule();
-        return Promise.resolve(
-          result.ok ? { status: 'applied' } : { status: 'rejected', message: result.message },
-        );
-      }
-      if (operation.kind === 'mixer-gates') {
-        return applyMixerGatesOperation(blueLiveGatePublisher, 'blueLive', operation);
-      }
-      return applyRuntimeWorkOperation(
-        operation,
-        (channel, value) =>
-          isBlueLiveGenerationCurrent()
-            ? liveSession.setChannel(channel, value)
-            : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-        blueLiveBlueX7Deps,
-      );
-    },
-    applyChannelValues(operations, isExecutionCurrent) {
-      if (!isBlueLiveGenerationCurrent()) {
-        return Promise.resolve({
-          status: 'rejected',
-          message: 'Blue Live performance is no longer active',
-        });
-      }
-      return applyRuntimeChannelValuesBatch(operations, {
-        isCurrent: () =>
-          isBlueLiveGenerationCurrent() && (isExecutionCurrent ? isExecutionCurrent() : true),
-        supportsBatchChannels: () => liveSession.supportsBatchChannels(),
-        setChannels: (entries) =>
-          isBlueLiveGenerationCurrent()
-            ? liveSession.setChannels(entries)
-            : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-        setChannel: (channel, value) =>
-          isBlueLiveGenerationCurrent()
-            ? liveSession.setChannel(channel, value)
-            : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-      });
-    },
-  };
-  const bindings = buildRuntimeBindingRegistry(
-    getCurrentData()!,
-    blueLiveSession.getParameters?.() ?? [],
-    blueLiveBindings,
-    blueLiveSession.getPannerBindings?.() ?? undefined,
-  );
-  const blueLiveGateBindings = blueLiveSession.getMixerGateBindings();
-  const blueLiveGateIO = blueLiveSession.getMixerGateEngineIO();
-  if (blueLiveGateBindings) {
-    blueLiveGatePublisher.setBindings('blueLive', blueLiveGateBindings, {
-      generation,
-      io: blueLiveGateIO ?? {
-        setChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-        getChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-      },
-    });
-    bindings.set('mixer-gates::gates', {
-      kind: 'mixer-gates',
-      signature: blueLiveGateBindings.signature,
-    });
-  } else {
-    blueLiveGatePublisher.setBindings('blueLive', null, {
-      generation,
-      io: blueLiveGateIO ?? {
-        setChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-        getChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-      },
-    });
-  }
-  projectRuntimeReconciliation.registerPerformance('blueLive', generation, client, bindings);
-  broadcastRuntimePerformanceCleared('blueLive');
-}
-
-async function blueLiveToggle(): Promise<
-  | ReturnType<BlueLiveEngineSession['start'] | BlueLiveEngineSession['stop']>
-  | { status: string; running: boolean; sessionId: number; message?: string }
-> {
-  if (!blueLiveSession || !getCurrentData()) {
-    return { status: 'idle', running: false, sessionId: 0, message: 'No project loaded' };
-  }
-
-  if (blueLiveSession.isRunning()) {
-    invalidateBlueLivePerformanceGeneration();
-    const stopped = await blueLiveSession.stop();
-    sharedProjectPlayback.exclusiveEnded('blueLive');
-    return stopped;
-  }
-  const liveProject = projectSession.read();
-  if (!(await sharedProjectPlayback.yieldForExclusive('blueLive'))) {
-    return {
-      status: 'error',
-      running: false,
-      sessionId: blueLiveSession.getStatus().sessionId,
-      message: 'Stop project playback or audition before starting Blue Live.',
-    };
-  }
-  if (liveProject.documentId !== projectSession.read().documentId || isQuitting) {
-    sharedProjectPlayback.exclusiveEnded('blueLive');
-    return { status: 'idle', running: false, sessionId: 0, message: 'The project changed.' };
-  }
-
-  // Start/recompile is a runtime lifecycle change, not a project edit: do not
-  // advance the document revision. The Blue Live engine session generation
-  // (sessionId) is the independent runtime fence key.
-  clearOrFlushBlueLiveOutputBatch?.(true);
-  mainWindow?.webContents.send('engine-output-reset', { tabName: 'Csound (Blue Live)' });
-  mainWindow?.webContents.send('engine-output-select', { tabName: 'Csound (Blue Live)' });
-
-  const liveProjectData = getCurrentData();
-  let startSnapshot: BlueLiveStatusSnapshot | null = null;
-  const liveStart = async (): Promise<boolean> => {
-    startSnapshot = await blueLiveSession!.start(
-      liveProjectData,
-      getCurrentProjectRevision(),
-      getCurrentProjectDirectory(),
-      javaScriptSession ?? undefined,
-      await runProjectOnLoad(liveProjectData),
-    );
-    if (startSnapshot.status === 'error') {
-      const message = startSnapshot.message || 'Blue Live engine start failed';
-      throw new EngineRecoveryError(message, classifyEngineFailure(message));
+async function blueLiveAllNotesOff() {
+  blueLiveTriggerController?.stopRepeatSchedule();
+  return (
+    sharedProjectPlayback.performance?.panic() ?? {
+      ok: false,
+      message: 'Project Audio is unavailable.',
     }
-    return true;
-  };
-
-  const liveRecovery = await engineRecoveryCoordinator.runWithRecovery(
-    'blue-live',
-    liveStart,
-    async () => {
-      await blueLiveSession?.stop();
-      await sweepStaleBlueEngineProcesses();
-    },
   );
-
-  if (!liveRecovery.ok) {
-    sharedProjectPlayback.exclusiveEnded('blueLive');
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      void presentEngineRecoveryFailure(
-        'blue-live',
-        liveRecovery.errorMessage || 'Failed to start Blue Live',
-        liveRecovery.diagnostics,
-      );
-    }
-    if (!startSnapshot) {
-      return {
-        status: 'error',
-        running: false,
-        sessionId: 0,
-        message: liveRecovery.errorMessage || 'Failed to start Blue Live',
-      };
-    }
-  }
-
-  if (blueLiveSession.isRunning()) {
-    registerBlueLivePerformance();
-  } else {
-    sharedProjectPlayback.exclusiveEnded('blueLive');
-  }
-  return startSnapshot!;
 }
 
-async function blueLiveRecompile(): Promise<void> {
-  if (!blueLiveSession || !getCurrentData()) return;
-  if (!blueLiveSession.isActive()) {
-    await blueLiveToggle();
-    return;
-  }
-  // Start/recompile is a runtime lifecycle change, not a project edit: do not
-  // advance the document revision.
-  // Fence the old generation before stopping/rebuilding the engine. A delayed
-  // project history outcome must not target the performance while its client
-  // is being torn down, and a failed recompile should leave no stale action
-  // enabled for the stopped generation.
-  invalidateBlueLivePerformanceGeneration();
-  clearOrFlushBlueLiveOutputBatch?.(true);
-  mainWindow?.webContents.send('engine-output-reset', { tabName: 'Csound (Blue Live)' });
-  mainWindow?.webContents.send('engine-output-select', { tabName: 'Csound (Blue Live)' });
-  await blueLiveSession.recompile(
-    getCurrentData(),
-    getCurrentProjectRevision(),
-    getCurrentProjectDirectory(),
-    javaScriptSession ?? undefined,
-    await runProjectOnLoad(getCurrentData()),
-  );
-  if (blueLiveSession.isRunning()) {
-    registerBlueLivePerformance();
-  } else {
-    sharedProjectPlayback.exclusiveEnded('blueLive');
-  }
-}
-
-async function blueLiveAllNotesOff(): Promise<void> {
-  if (!blueLiveSession) return;
-  await blueLiveSession.sendAllNotesOff();
-}
-
-/**
- * Stop any non-idle Blue Live session (starting/running/stopping) before a
- * project replacement (close/new/open/revert). A session still starting can
- * retain the old BlueData reference and complete after replacement, so the
- * full active lifecycle must be awaited — not just `isRunning()`.
- */
 async function stopActiveBlueLiveBeforeProjectReplacement(): Promise<void> {
+  await stopBlueLiveForProjectReplacement(getBlueLiveTriggerController(), null);
   await stopPlayback();
-  invalidateBlueLivePerformanceGeneration();
-  await stopBlueLiveForProjectReplacement(getBlueLiveTriggerController(), blueLiveSession);
 }
 
 interface CsdGenerationPreparation {
@@ -5672,8 +5369,8 @@ const liveOrchestraIpc = createLiveOrchestraHandlers({
 });
 ipcRegistration.handle(LIVE_ORCHESTRA_READ, liveOrchestraIpc.read);
 ipcRegistration.handle(LIVE_ORCHESTRA_APPLY, liveOrchestraIpc.apply);
-ipcRegistration.handle(SHARED_PLAYBACK_INTENT, async (_event, value: unknown) => {
-  if (!isSharedPlaybackIntent(value))
+ipcRegistration.handle(SHARED_PLAYBACK_INTENT, async (event, value: unknown) => {
+  if (!isPerformanceWindow(event) || !isSharedPlaybackIntent(value))
     return { ok: false, reason: 'The shared playback request is invalid.' };
   return sharedProjectPlayback.command(value, true);
 });
@@ -5965,70 +5662,74 @@ ipcRegistration.handle(
 
 // ─── Blue Live IPC Handlers ───
 
-ipcRegistration.handle('blue-live:toggle', async () => {
-  return blueLiveToggle();
+const performanceOwner = createPerformanceOwners();
+const liveNotes = new WeakMap<ProjectPerformance, LiveNoteAdapter>();
+function isPerformanceWindow(event: Electron.IpcMainInvokeEvent) {
+  return acceptsPerformanceSender(event, () =>
+    someLiveWorkbenchWebContents((contents) => contents === event.sender),
+  );
+}
+ipcRegistration.handle('blue-live:all-notes-off', async (event, sessionId: unknown) => {
+  const input = sharedProjectPlayback.performance;
+  if (
+    !input ||
+    !isPerformanceWindow(event) ||
+    !matchesInputSession(sessionId, input.getStatus().sessionId)
+  )
+    return { ok: false, message: 'Project Audio changed. Use the current performance controls.' };
+  return blueLiveAllNotesOff();
 });
-
-ipcRegistration.handle('blue-live:stop', async () => {
-  if (!blueLiveSession) {
-    return { status: 'idle', running: false, sessionId: 0 };
-  }
-  projectRuntimeReconciliation.stopPerformance('blueLive');
-  broadcastRuntimePerformanceCleared('blueLive');
-  const result = await blueLiveSession.stop();
-  sharedProjectPlayback.exclusiveEnded('blueLive');
-  clearOrFlushBlueLiveOutputBatch?.(false);
-  return result;
-});
-
-ipcRegistration.handle('blue-live:recompile', async () => {
-  if (!blueLiveSession || !getCurrentData()) {
-    return { status: 'idle', running: false, sessionId: 0, message: 'No project loaded' };
-  }
-  // Recompile is a runtime lifecycle change, not a project edit.
-  clearOrFlushBlueLiveOutputBatch?.(true);
-  mainWindow?.webContents.send('engine-output-reset', { tabName: 'Csound (Blue Live)' });
-  mainWindow?.webContents.send('engine-output-select', { tabName: 'Csound (Blue Live)' });
-  await blueLiveRecompile();
-  return {
-    status: blueLiveSession.isRunning() ? 'running' : 'idle',
-    running: blueLiveSession.isRunning(),
-    sessionId: blueLiveSession.getStatus().sessionId,
-  };
-});
-
-ipcRegistration.handle('blue-live:all-notes-off', async () => {
-  if (!blueLiveSession) {
-    return { ok: false, message: 'Blue Live not initialized' };
-  }
-  return blueLiveSession.sendAllNotesOff();
-});
-
 ipcRegistration.handle(
   'blue-live:trigger-note',
-  async (_event, request: BlueLiveNoteTriggerRequest): Promise<BlueLiveNoteTriggerResult> => {
-    if (!blueLiveSession || !getCurrentData()) {
-      return { ok: false, message: 'No project loaded' };
-    }
-
-    return blueLiveSession.triggerNote(request);
+  async (event, request: unknown): Promise<BlueLiveNoteTriggerResult> => {
+    const input = sharedProjectPlayback.performance;
+    const data = getCurrentData();
+    if (
+      !input ||
+      !data ||
+      !isPerformanceWindow(event) ||
+      !isPerformanceNote(request) ||
+      !matchesInputSession(request.liveSessionId, input.getStatus().sessionId)
+    )
+      return { ok: false, message: 'Invalid or unavailable Project Audio input.' };
+    const owner = performanceOwner(event.sender, input);
+    const adapter = liveNotes.get(input) ?? new LiveNoteAdapter(input);
+    liveNotes.set(input, adapter);
+    return adapter.trigger(data, owner.id, request, owner.current);
   },
 );
-
 ipcRegistration.handle(
   'blue-live:trigger-objects',
-  async (_event, request: LegacyBlueLiveTriggerRequest): Promise<LegacyBlueLiveTriggerResult> => {
-    const controller = getBlueLiveTriggerController();
-    return controller.trigger(request);
+  async (
+    event,
+    request: LegacyBlueLiveTriggerRequest,
+    fence: unknown,
+  ): Promise<LegacyBlueLiveTriggerResult> => {
+    const input = sharedProjectPlayback.performance;
+    const documentRevision = getCurrentProjectRevision();
+    const blueLiveSessionId = input?.getStatus().sessionId ?? 0;
+    if (
+      !input ||
+      !isPerformanceWindow(event) ||
+      !matchesInputFence(fence, blueLiveSessionId, documentRevision)
+    )
+      return {
+        ok: false,
+        status: 'rejected',
+        code: 'stale-session',
+        message:
+          sharedProjectPlayback.status().inputReason ??
+          'Project Audio or the project changed. Try the trigger again.',
+        targetCount: 0,
+        noteCount: 0,
+        documentRevision,
+        blueLiveSessionId,
+      };
+    const owner = performanceOwner(event.sender, input);
+    return getBlueLiveTriggerController().trigger(request, owner.id, owner.current);
   },
 );
-
-ipcRegistration.handle('blue-live:get-status', async () => {
-  if (!blueLiveSession) {
-    return { status: 'idle', running: false, sessionId: 0 };
-  }
-  return blueLiveSession.getStatus();
-});
+ipcRegistration.handle('blue-live:get-status', () => liveStatus(sharedProjectPlayback.status()));
 
 // ─── Confirmation and Settings IPC Handlers ───
 
@@ -6716,24 +6417,13 @@ ipcRegistration.handle(
     }
 
     const target = codeEvaluationTarget(
-      Boolean(blueLiveSession?.isRunning()),
+      false,
       Boolean(engineBridge?.isCurrentlyPlaying()),
       sharedProjectPlayback.status(),
     );
     if (target === 'shared') {
       return { routedTo: 'none', ok: false, message: SHARED_EVALUATION_GUIDANCE };
     }
-    if (target === 'blueLive' && blueLiveSession) {
-      if (request.editorKind === 'orc') {
-        return {
-          ...(await blueLiveSession.evaluateOrchestra(trimmed)),
-          routedTo: 'blueLive' as const,
-        };
-      } else {
-        return { ...(await blueLiveSession.sendScore(trimmed)), routedTo: 'blueLive' as const };
-      }
-    }
-
     if (target === 'realtime' && engineBridge) {
       const client = engineBridge.getClient();
       if (!client) {
@@ -6775,7 +6465,6 @@ async function syncActiveRuntimeChannels(
 }
 
 function getBlueX7EngineSyncDeps(
-  performanceKind: BlueX7PerformanceKind,
   overrides: Partial<
     Pick<BlueX7EngineSyncDeps, 'isPlaying' | 'getBinding' | 'writeChannels' | 'readChannels'>
   > = {},
@@ -6784,32 +6473,12 @@ function getBlueX7EngineSyncDeps(
     getData: getCurrentData,
     getSessionId: getCurrentProjectSessionId,
     getRevision: getCurrentProjectRevision,
-    isPlaying:
-      overrides.isPlaying ??
-      (performanceKind === 'timeline'
-        ? () => engineBridge?.isCurrentlyPlaying() ?? false
-        : () => blueLiveSession?.isRunning() ?? false),
+    isPlaying: overrides.isPlaying ?? (() => engineBridge?.isCurrentlyPlaying() ?? false),
     getBinding:
       overrides.getBinding ??
-      ((ownerIdentity) =>
-        getActiveBlueX7Binding(
-          ownerIdentity,
-          performanceKind === 'timeline'
-            ? timelinePerformanceGeneration
-            : blueLivePerformanceGeneration,
-        )),
-    writeChannels:
-      overrides.writeChannels ??
-      ((entries) =>
-        performanceKind === 'timeline'
-          ? engineBridge!.setChannels(entries)
-          : blueLiveSession!.setChannels(entries)),
-    readChannels:
-      overrides.readChannels ??
-      ((names) =>
-        performanceKind === 'timeline'
-          ? engineBridge!.getChannels(names)
-          : blueLiveSession!.getChannels(names)),
+      ((owner) => getActiveBlueX7Binding(owner, timelinePerformanceGeneration)),
+    writeChannels: overrides.writeChannels ?? ((entries) => engineBridge!.setChannels(entries)),
+    readChannels: overrides.readChannels ?? ((names) => engineBridge!.getChannels(names)),
   };
 }
 
@@ -6828,17 +6497,9 @@ async function syncEngineWithProjectPatch(
         timing,
       );
     }
-    if (blueLiveSession?.isRunning()) {
-      await syncScoreAutomationParametersToEngine(
-        data,
-        scoreAutomationParameterIds,
-        blueLiveSession,
-        timing,
-      );
-    }
   }
 
-  if ((engineBridge?.isCurrentlyPlaying() || blueLiveSession?.isRunning()) && patch.mixer) {
+  if (engineBridge?.isCurrentlyPlaying() && patch.mixer) {
     const mixerPatch = patch.mixer;
 
     if (mixerPatch.type === 'updateChannel') {
@@ -7029,7 +6690,7 @@ async function commitProjectDocumentPatchBatch(
           scoreAutomationParameterIds.add(id);
         }
       }
-      if (engineBridge?.isCurrentlyPlaying() || blueLiveSession?.isRunning()) {
+      if (engineBridge?.isCurrentlyPlaying()) {
         void syncEngineWithProjectPatch(getCurrentData(), patch, scoreAutomationParameterIds).catch(
           (error) => {
             console.error('[main] Failed to sync engine with project patch:', error);
@@ -7342,7 +7003,7 @@ ipcRegistration.handle('blue-x7-effective-values', async (_event, request: unkno
     return { ok: false, reason: 'channel-unavailable' } as const;
   }
   return requestBlueX7EffectiveValues(
-    createBlueX7RuntimeEnvironment(getBlueX7EngineSyncDeps(request.performanceKind)),
+    createBlueX7RuntimeEnvironment(getBlueX7EngineSyncDeps()),
     request as BlueX7EffectiveValuesRequest,
   );
 });
@@ -7739,10 +7400,7 @@ const mixerGainPreviewAdapter = new MixerGainPreviewAdapter({
   },
   previewChannelValue: (args) => projectRuntimeReconciliation.previewChannelValue(args),
   drainPreviews: (gestureId) => projectRuntimeReconciliation.drainPreviews(gestureId),
-  getActivePerformanceGenerations: () => [
-    timelinePerformanceGeneration,
-    blueLivePerformanceGeneration,
-  ],
+  getActivePerformanceGenerations: () => [timelinePerformanceGeneration],
 });
 
 const mixerPreviewSenders = new WeakSet<Electron.WebContents>();
@@ -7910,12 +7568,7 @@ async function rollbackApplicationShellStage(): Promise<void> {
   midiInputCoordinator?.disposeIpcHandlers();
   midiInputCoordinator = null;
 
-  if (blueLiveSession) {
-    projectRuntimeReconciliation.stopPerformance('blueLive');
-    blueLiveGatePublisher.reset('blueLive');
-    await blueLiveSession.stop();
-  }
-  blueLiveSession = null;
+  await sharedProjectPlayback.dispose();
   blueLiveTriggerController = null;
 
   projectRuntimeReconciliation.stopPerformance('timeline');
@@ -7932,9 +7585,7 @@ async function rollbackApplicationShellStage(): Promise<void> {
   disposeJavaScriptSession();
 
   clearOrFlushTimelineOutputBatch?.(true);
-  clearOrFlushBlueLiveOutputBatch?.(true);
   clearOrFlushTimelineOutputBatch = null;
-  clearOrFlushBlueLiveOutputBatch = null;
 
   for (const window of BrowserWindow.getAllWindows().slice().reverse()) {
     if (!window.isDestroyed()) window.destroy();

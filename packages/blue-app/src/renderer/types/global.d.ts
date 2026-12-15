@@ -619,15 +619,13 @@ declare global {
       ) => () => void;
 
       // Blue Live
-      toggleBlueLive: () => Promise<BlueLiveStatusSnapshot>;
-      stopBlueLive: () => Promise<BlueLiveStatusSnapshot>;
-      recompileBlueLive: () => Promise<BlueLiveStatusSnapshot>;
-      sendBlueLiveAllNotesOff: () => Promise<{ ok: boolean; message?: string }>;
+      sendBlueLiveAllNotesOff: (sessionId: number) => Promise<{ ok: boolean; message?: string }>;
       triggerBlueLiveNote: (
         request: BlueLiveNoteTriggerRequest,
       ) => Promise<BlueLiveNoteTriggerResult>;
       triggerBlueLiveObjects: (
         request: import('../../shared/project-editor').LegacyBlueLiveTriggerRequest,
+        fence?: import('../../shared/project-performance').ProjectInputFence,
       ) => Promise<import('../../shared/project-editor').LegacyBlueLiveTriggerResult>;
       getBlueLiveStatus: () => Promise<BlueLiveStatusSnapshot>;
       onBlueLiveStatus: (cb: (snapshot: BlueLiveStatusSnapshot) => void) => () => void;

@@ -31,11 +31,13 @@ import { libraryEditorSessionIdFromPanel } from '../../stores/library-editor-sto
 export interface WorkbenchPanelContentProps {
   panelId: string;
   descriptor?: PanelDescriptor;
+  restoredTab?: unknown;
 }
 
 export default function WorkbenchPanelContent({
   panelId,
   descriptor: propDescriptor,
+  restoredTab,
 }: WorkbenchPanelContentProps): React.ReactElement | null {
   const librarySessionId = libraryEditorSessionIdFromPanel(panelId);
   if (librarySessionId) {
@@ -63,7 +65,7 @@ export default function WorkbenchPanelContent({
     case 'UserDefinedOpcodeTopComponent':
       return <UserDefinedOpcodePanel />;
     case 'BlueLiveTopComponent':
-      return <BlueLivePanel />;
+      return <BlueLivePanel restoredTab={restoredTab} />;
     case 'ClipsTopComponent':
       return <ClipsPanel />;
     case 'MidiInputPanelTopComponent':

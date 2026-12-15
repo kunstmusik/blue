@@ -32,6 +32,8 @@ export interface ProjectAudioSnapshot {
   desiredLifetime: ProjectAudioLifetime;
   effectiveLifetime: ProjectAudioLifetime;
   enabled: boolean;
+  powerHeld: boolean;
+  inputUses: number;
   readiness: 'idle' | 'preparing' | 'ready' | 'failed';
   native: RuntimeScoreSharedSnapshot | null;
   diagnostic: string | null;
@@ -83,6 +85,8 @@ export class ProjectAudioCoordinator {
   private desiredLifetime: ProjectAudioLifetime = 'renderOnPlay';
   private effectiveLifetime: ProjectAudioLifetime = 'renderOnPlay';
   private enabled = false;
+  private powerHeld = false;
+  private inputUses = 0;
   private diagnostic: string | null = null;
   private host: ProjectAudioHost | null = null;
   private native: RuntimeScoreSharedSnapshot | null = null;
@@ -102,6 +106,8 @@ export class ProjectAudioCoordinator {
       desiredLifetime: this.desiredLifetime,
       effectiveLifetime: this.effectiveLifetime,
       enabled: this.enabled,
+      powerHeld: this.powerHeld,
+      inputUses: this.inputUses,
       readiness: this.host
         ? 'ready'
         : this.preparation
@@ -136,13 +142,42 @@ export class ProjectAudioCoordinator {
   setDesiredLifetime(documentId: string, lifetime: ProjectAudioLifetime): void {
     if (this.documentId !== documentId || this.desiredLifetime === lifetime) return;
     this.desiredLifetime = lifetime;
-    if (lifetime === 'renderOnPlay' && this.preparation && !this.preparation.explicitUse) {
+    if (
+      lifetime === 'renderOnPlay' &&
+      this.preparation &&
+      !this.powerHeld &&
+      !this.preparation.explicitUse
+    ) {
       this.retire();
     } else if (!inUse(this.native) && !this.preparation) {
       this.applyStoppedLifetime(false);
     }
     this.publish();
     this.prepareWarm();
+  }
+
+  /** Explicit Power holds the device independently of the transport lifetime. */
+  async powerOn(fence: ProjectAudioFence): Promise<ProjectAudioSnapshot | null> {
+    if (!this.matches(fence)) return null;
+    this.powerHeld = true;
+    this.publish();
+    return this.acquire(fence);
+  }
+
+  /** A lease spans preparation, admission and the last release tail. */
+  retainInput(fence: ProjectAudioFence): (() => void) | null {
+    if (!this.matches(fence) || !this.host) return null;
+    this.inputUses++;
+    let released = false;
+    return () => {
+      if (released || !this.matches(fence)) return;
+      released = true;
+      if (--this.inputUses === 0) void this.releaseIfIdle(fence);
+    };
+  }
+
+  private get retained(): boolean {
+    return this.powerHeld || this.inputUses > 0;
   }
 
   async audioOn(fence: ProjectAudioFence): Promise<ProjectAudioSnapshot | null> {
@@ -178,7 +213,9 @@ export class ProjectAudioCoordinator {
   /** Fences a confirmed output change and reports whether the old device was released. */
   async replaceOutput(fence: ProjectAudioFence): Promise<boolean> {
     if (!this.matches(fence)) return false;
+    const held = this.powerHeld;
     this.retire();
+    this.powerHeld = held;
     const released = this.retirement.then(
       () => true,
       () => false,
@@ -252,6 +289,7 @@ export class ProjectAudioCoordinator {
   ): Promise<ProjectAudioControlOutcome | null> {
     if (!this.matches(fence)) return Promise.resolve(stale('Project audio generation changed.'));
     if (this.preparation) {
+      if (this.powerHeld) return Promise.resolve(null);
       this.retire();
       this.publish();
       return Promise.resolve(null);
@@ -270,7 +308,12 @@ export class ProjectAudioCoordinator {
       if (this.host && inUse(this.native)) {
         return { status: 'unavailable', reason: 'A current native Stop is required.' };
       }
-      if (this.host && this.effectiveLifetime === 'renderOnPlay' && canRelease()) {
+      if (
+        this.host &&
+        !this.retained &&
+        this.effectiveLifetime === 'renderOnPlay' &&
+        canRelease()
+      ) {
         this.retire();
         this.publish();
       }
@@ -344,7 +387,7 @@ export class ProjectAudioCoordinator {
       this.documentId !== null &&
       this.enabled &&
       !this.diagnostic &&
-      this.effectiveLifetime === 'alwaysOn'
+      (this.powerHeld || this.effectiveLifetime === 'alwaysOn')
     ) {
       void this.prepare({ documentId: this.documentId, generation: this.generation });
     }
@@ -407,6 +450,7 @@ export class ProjectAudioCoordinator {
     const controller = this.controller;
     this.controller = null;
     this.preparation = null;
+    this.powerHeld = false;
     this.diagnostic = errorMessage(error);
     this.effectiveLifetime = this.desiredLifetime;
     controller?.abort();
@@ -444,7 +488,12 @@ export class ProjectAudioCoordinator {
   private applyStoppedLifetime(releaseCold: boolean): void {
     const changed = this.effectiveLifetime !== this.desiredLifetime;
     this.effectiveLifetime = this.desiredLifetime;
-    if (this.host && this.effectiveLifetime === 'renderOnPlay' && (releaseCold || changed)) {
+    if (
+      this.host &&
+      !this.retained &&
+      this.effectiveLifetime === 'renderOnPlay' &&
+      (releaseCold || changed)
+    ) {
       this.retire();
     }
   }
@@ -456,6 +505,8 @@ export class ProjectAudioCoordinator {
     const retirementGeneration = ++this.generation;
     this.controller = null;
     this.preparation = null;
+    this.powerHeld = false;
+    this.inputUses = 0;
     this.host = null;
     this.native = null;
     this.diagnostic = reason;

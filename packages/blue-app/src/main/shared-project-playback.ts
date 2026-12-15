@@ -1,3 +1,4 @@
+import { ProjectPerformance } from './project-performance';
 import { createHash } from 'node:crypto';
 import { appendFile, stat, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
@@ -17,6 +18,8 @@ import {
   isSyncedAudioClipMode,
   needsPreparedClipAudio,
   prepareSharedScore,
+  prepareSharedLiveOnly,
+  type CompiledMidiInstrumentTarget,
   prepareSharedStockScore,
   resolveMixerGateIntent,
   type AudioLayoutManifest,
@@ -114,6 +117,7 @@ interface SharedClip {
 }
 
 interface Graph {
+  performance?: ProjectPerformance;
   /** Audio readers and mixer buses belong to the original engine generation. */
   readonly startupTrackIds: readonly string[];
   orchestraActions?: AppliedOrchestraAction[];
@@ -228,6 +232,8 @@ interface SharedProjectPlaybackDeps {
   bridge(): EngineBridge | null;
   projectDirectory(): string | null;
   sampleDirectory?(data: BlueData, directory: string | null): string | null;
+  prepareLiveOnly?: typeof prepareSharedLiveOnly;
+  inputDiagnostic?(message: string): void;
   prepareStockScore?(
     data: BlueData,
     options: {
@@ -359,7 +365,7 @@ export class SharedProjectPlayback {
   private readonly trackIntents = new Map<string, string>();
   private readonly trackIssues = new Map<string, NonNullable<SharedPlaybackTrackStatus['issue']>>();
   private exclusive:
-    | { owner: 'audition' | 'blueLive'; parked: ProjectAudioFence | null; rearm: boolean }
+    | { owner: 'audition'; parked: ProjectAudioFence | null; rearm: boolean; held: boolean }
     | undefined;
 
   constructor(private readonly deps: SharedProjectPlaybackDeps) {
@@ -400,6 +406,7 @@ export class SharedProjectPlayback {
           const fence = this.audioFence();
           if (fence && this.coordinator.snapshot().native) {
             void this.coordinator.refresh(fence);
+            void this.graph?.performance?.poll();
             void this.graph?.orchestra?.pollInitializationFailures();
           }
         }, 80);
@@ -426,6 +433,7 @@ export class SharedProjectPlayback {
       }
       this.coordinator.setProject(project.documentId, projectAudioLifetime, !this.exclusive);
       if (changed && this.exclusive) {
+        this.exclusive.held = false;
         this.exclusive.parked = this.audioFence();
         this.exclusive.rearm = this.exclusive.parked !== null;
       }
@@ -672,6 +680,11 @@ export class SharedProjectPlayback {
     ) {
       graph.documentRevision = revision;
       if (!graph.scoreIssue) graph.scoreDocumentRevision = revision;
+      this.publishStatus();
+      return;
+    }
+    if (graph.prepared.liveOnly) {
+      graph.documentRevision = graph.scoreDocumentRevision = revision;
       this.publishStatus();
       return;
     }
@@ -993,7 +1006,7 @@ export class SharedProjectPlayback {
     }
   }
 
-  async yieldForExclusive(owner: 'audition' | 'blueLive'): Promise<boolean> {
+  async yieldForExclusive(owner: 'audition'): Promise<boolean> {
     if (!this.deps.enabled()) return true;
     if (this.exclusive) return false;
     const fence = this.audioFence();
@@ -1001,10 +1014,15 @@ export class SharedProjectPlayback {
       owner,
       parked: null as ProjectAudioFence | null,
       rearm: this.coordinator.snapshot().enabled,
+      held: this.coordinator.snapshot().powerHeld,
     };
     this.exclusive = exclusive;
     const native = fence && (await this.coordinator.refresh(fence))?.native;
     if (this.exclusive !== exclusive) return false;
+    if (this.coordinator.snapshot().inputUses || this.playbackStarts.size) {
+      this.exclusive = undefined;
+      return false;
+    }
     if (
       native &&
       ((native.transport !== 'stopped' && native.transport !== 'completed') ||
@@ -1022,11 +1040,14 @@ export class SharedProjectPlayback {
     return true;
   }
 
-  exclusiveEnded(owner: 'audition' | 'blueLive'): void {
+  exclusiveEnded(owner: 'audition'): void {
     const exclusive = this.exclusive;
     if (exclusive?.owner !== owner) return;
     this.exclusive = undefined;
-    if (exclusive.rearm && exclusive.parked) void this.coordinator.audioOn(exclusive.parked);
+    if (exclusive.rearm && exclusive.parked) {
+      if (exclusive.held) void this.coordinator.powerOn(exclusive.parked);
+      else void this.coordinator.audioOn(exclusive.parked);
+    }
   }
 
   /** Wait for the host to finish reconciling edits queued so far, including native acknowledgements. */
@@ -1043,6 +1064,11 @@ export class SharedProjectPlayback {
     const status = this.status();
     if (status.transport !== 'playing' || status.scoreParticipating || !status.fence) return null;
     return this.command({ ...status.fence, type: 'join-score' }).then(({ ok }) => ok);
+  }
+
+  get performance(): ProjectPerformance | null {
+    const input = this.graph?.performance;
+    return input?.isRunning() ? input : null;
   }
 
   status(): SharedPlaybackStatus {
@@ -1070,6 +1096,17 @@ export class SharedProjectPlayback {
             trackIntents: Object.fromEntries(this.trackIntents),
           }
         : null,
+      powerHeld: audio.powerHeld,
+      liveOnly: !!this.graph?.prepared.liveOnly && !!native,
+      inputReady: !!this.performance,
+      inputReason:
+        audio.readiness !== 'ready' || this.performance
+          ? undefined
+          : this.graph?.prepared.scoreSource === 'csound'
+            ? 'This Score uses standard Csound playback. Stop it, turn Project Audio off, then use Power for Live input.'
+            : 'This Blue Engine does not support Project Audio input.',
+      repeatArmed: false,
+      appliedTargets: this.performance?.targets ?? [],
       desired: projectAudioLifetime,
       effective:
         this.deps.enabled() && project.documentId ? audio.effectiveLifetime : projectAudioLifetime,
@@ -1155,6 +1192,12 @@ export class SharedProjectPlayback {
       await this.whenEditsSettled();
       const graph = this.graph;
       if (state.readiness !== 'ready' || !state.native || !graph) return null;
+      if (graph.prepared.liveOnly) {
+        this.reason =
+          'Live-only audio is active. Turn Project Audio off before starting the Score.';
+        this.publishStatus();
+        return false;
+      }
       let native = await graph.handle.read();
       const current = () =>
         canStart() &&
@@ -1541,7 +1584,7 @@ export class SharedProjectPlayback {
       if (this.exclusive)
         return failed('Stop the exclusive audio performance before enabling project audio.');
       if (request.type === 'audio-on') {
-        const selected = await this.coordinator.audioOn(fence);
+        const selected = await this.coordinator.powerOn(fence);
         return selected && selected.readiness !== 'failed'
           ? succeeded
           : failed(selected?.diagnostic ?? 'Project audio was replaced.');
@@ -1554,6 +1597,8 @@ export class SharedProjectPlayback {
       const data = this.deps.readProject().data;
       if (!state?.native || !graph || !data)
         return failed(state?.diagnostic ?? 'Project audio is unavailable.');
+      if (graph.prepared.liveOnly)
+        return failed('Turn Live-only Project Audio off before starting Score or Clips.');
       const native = await graph.handle.read();
       if (this.graph !== graph || native.runToken.toString() !== request.runToken)
         return failed('The musical run changed. Use the current playback controls.');
@@ -1934,7 +1979,10 @@ export class SharedProjectPlayback {
           data,
         ),
         workingDirectory: dir,
-        engineOptions: this.deps.engineOptions(data, dir),
+        engineOptions: [
+          ...this.deps.engineOptions(data, dir),
+          ...(prepared.liveOnly ? ['--omacro:BLUE_LIVE=1', '--smacro:BLUE_LIVE=1'] : []),
+        ],
         meterBindingMap:
           prepared.startup.meterBindingMap &&
           buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap),
@@ -1942,6 +1990,12 @@ export class SharedProjectPlayback {
       if (!isCurrent()) {
         await handle.dispose();
         throw new Error('Project audio preparation was cancelled.');
+      }
+      if (prepared.liveOnly && !handle.input) {
+        await handle.dispose();
+        throw new Error(
+          'This engine cannot play Blue Live input. Select the bundled Blue Engine or press Play for ordinary Score playback.',
+        );
       }
       startupAdmitted = true;
       const mixerParameterIds = this.deps.registerRuntimePerformance
@@ -2002,6 +2056,19 @@ export class SharedProjectPlayback {
         graph.gates = { publisher, values: gateIntent.values };
       }
       this.graph = graph;
+      if (handle.input) {
+        const fence = { documentId, generation };
+        graph.performance = new ProjectPerformance({
+          generation: Number(generation),
+          transport: handle.input,
+          snapshot: () =>
+            this.graph === graph && !signal.aborted ? this.coordinator.snapshot().native : null,
+          targets: () => this.appliedTargets(graph),
+          retain: () => this.coordinator.retainInput(fence),
+          fault: (reason) => this.coordinator.fault(fence, reason),
+          diagnostic: (message) => this.deps.inputDiagnostic?.(message),
+        });
+      }
       const capturePath = process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH;
       if (handle.orchestra && prepared.startup.liveOrchestra) {
         graph.orchestraDirectory = dir;
@@ -2075,6 +2142,7 @@ export class SharedProjectPlayback {
         dispose: async () => {
           releaseRuntimePerformance?.();
           if (capturePath) await graph.orchestra?.pollInitializationFailures();
+          graph.performance?.dispose();
           graph.orchestra?.dispose();
           if (this.graph === graph) {
             this.graph = null;
@@ -2095,6 +2163,31 @@ export class SharedProjectPlayback {
       for (const lease of leases) lease.release();
       throw error;
     }
+  }
+
+  private appliedTargets(graph: Graph): readonly CompiledMidiInstrumentTarget[] {
+    const targets = graph.prepared.startup.midiInstrumentTargets ?? [];
+    const orchestra = graph.orchestra;
+    if (!orchestra) return targets;
+    const withdrawn = orchestra.withdrawnPublicIds;
+    const result = targets.filter((t) => !withdrawn.has(Number(t.runtimeInstrumentId)));
+    for (const [trackId, runtimeInstrumentId] of orchestra.acceptedTrackTargets) {
+      const previous = result.findIndex((t) => t.kind === 'track' && t.trackId === trackId);
+      if (previous >= 0) result.splice(previous, 1);
+      result.push({ kind: 'track', trackId, runtimeInstrumentId });
+    }
+    const cold = orchestra.acceptedColdPublicIds;
+    for (const assignment of this.deps.readProject().data?.getArrangement().getArrangement() ??
+      []) {
+      const runtimeInstrumentId = Number(assignment.arrangementId);
+      if (cold.has(runtimeInstrumentId))
+        result.push({
+          kind: 'orchestra',
+          assignmentId: assignment.arrangementId,
+          runtimeInstrumentId,
+        });
+    }
+    return result;
   }
 
   private async writeCaptureActions(
@@ -2294,9 +2387,19 @@ export class SharedProjectPlayback {
     const prepareStockScore = data.getScore().some((group) => group instanceof TrackLayerGroup)
       ? undefined
       : this.deps.prepareStockScore;
-    const readers = prepareStockScore
-      ? []
-      : collectSharedScoreAudioReaders(data, readerStartBeat, readerEndBeat);
+    let readers: AudioClip[] = [];
+    let readerFailure: Error | undefined;
+    if (!prepareStockScore) {
+      try {
+        readers = collectSharedScoreAudioReaders(data, readerStartBeat, readerEndBeat);
+      } catch (error) {
+        // Reader selection interprets the shared tempo map before qualification.
+        // Let prepareSharedScore below confirm ineligibility (e.g. a global i event).
+        if (startupTrackIds !== undefined || !this.coordinator.snapshot().powerHeld) throw error;
+        if (!(error instanceof Error)) throw error;
+        readerFailure = error;
+      }
+    }
     const bounded = new Set(
       readers
         .filter((clip) => clip.getExcerpt() || needsPreparedClipAudio(clip))
@@ -2357,6 +2460,7 @@ export class SharedProjectPlayback {
       audioWindowStartBeat: readerStartBeat,
       audioWindowEndBeat: readerEndBeat,
     });
+    if (readerFailure && prepared.eligible) throw readerFailure;
     // A Sound Object layer can use the same transport as a Track. Only fall
     // back at startup. An edit cannot change the host of an active session.
     let unavailable: string | undefined;
@@ -2370,8 +2474,21 @@ export class SharedProjectPlayback {
       unavailable = prepared.reason;
     }
     if (!prepared.eligible || unavailable) {
-      if (startupTrackIds !== undefined || !prepareStockScore) throw new Error(unavailable);
+      if (startupTrackIds !== undefined) throw new Error(unavailable);
       signal.throwIfAborted();
+      if (this.coordinator.snapshot().powerHeld) {
+        // Only an incompatible Score can select Live-only preparation. Media,
+        // layout, and other startup errors must reach the caller unchanged.
+        const live = await (this.deps.prepareLiveOnly ?? prepareSharedLiveOnly)(data, {
+          layoutManifest: layout.manifest,
+          emitMetering,
+          liveMixer,
+        });
+        signal.throwIfAborted();
+        if (!live.eligible) throw new Error(live.reason);
+        return { ...live, scoreMedia: new Map() };
+      }
+      if (!prepareStockScore) throw new Error(unavailable);
       const stock = await prepareStockScore(data, {
         layoutManifest: layout.manifest,
         emitMetering,

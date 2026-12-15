@@ -1,3 +1,4 @@
+import type { ProjectPerformanceStatus } from './runtime-score-playback';
 import { isProjectAudioLifetime, type ProjectAudioLifetime } from './program-settings';
 
 export const CLIP_PLAYBACK_REQUEST = 'clips:playback';
@@ -66,7 +67,7 @@ export interface SharedPlaybackTrackStatus {
   };
 }
 
-export interface SharedPlaybackStatus {
+export interface SharedPlaybackStatus extends Partial<ProjectPerformanceStatus> {
   readonly sequence: string;
   readonly available: boolean;
   readonly fence: SharedPlaybackFence | null;
@@ -93,7 +94,7 @@ export function isSharedPlaybackActive(status: SharedPlaybackStatus | null): boo
 }
 
 export const SHARED_EVALUATION_GUIDANCE =
-  'Start Blue Live to evaluate code. Stop any active Score or Clips playback first.';
+  'Evaluate Code is unavailable during shared Project Audio playback.';
 
 export function codeEvaluationTarget(
   blueLive: boolean,

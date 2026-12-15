@@ -197,6 +197,33 @@ describe('BlueLiveTriggerController (US1 selected/enabled submission)', () => {
     await first;
   });
 
+  it('lets a new audio session prepare while an obsolete Java trigger is still running', async () => {
+    setup(createRuntimeBackedLiveData().data);
+    const old = createDeferred();
+    const next = createDeferred();
+    const selected = { mode: 'selected', liveObjectId: 'rt-py' } as const;
+    harness.javaRuntime.setOptions({ waitFor: old.promise });
+    const first = controller.trigger(selected);
+    await waitForJythonScoreCall(harness, 1);
+    harness.engine.recompile();
+    harness.javaRuntime.setOptions({ waitFor: next.promise, scoreText: 'i7 3 2 0.5' });
+    const second = controller.trigger(selected);
+    try {
+      await waitForJythonScoreCall(harness, 2);
+      old.resolve();
+      expect((await first).status).toBe('stale');
+      expect(controller.isBusy()).toBe(true);
+      expect((await controller.trigger(selected)).status).toBe('busy');
+    } finally {
+      old.resolve();
+      next.resolve();
+      await Promise.all([first, second]);
+    }
+    expect((await second).status).toBe('submitted');
+    expect(harness.engine.submissions).toHaveLength(1);
+    expect(controller.isBusy()).toBe(false);
+  });
+
   it('acquires the Java runtime and submits its exact generated score', async () => {
     const fixture = createRuntimeBackedLiveData();
     setup(fixture.data);

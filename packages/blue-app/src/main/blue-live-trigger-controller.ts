@@ -11,7 +11,7 @@
  *   5. Await the pure preparation service.
  *   6. Re-check both fences (document revision + session generation) before and
  *      immediately before submission.
- *   7. Submit through the isolated Blue Live engine session.
+ *   7. Submit through the captured Project Audio generation.
  *
  * The controller accepts injected accessors so it can be unit-tested without
  * importing main.ts internals or spawning processes.
@@ -28,7 +28,8 @@ import type {
   LegacyBlueLiveTriggerResult,
 } from '../shared/project-editor';
 import { validateLegacyBlueLiveTriggerRequest } from '../shared/project-editor';
-import type { BlueLiveEngineSession, BlueLiveStatusSnapshot } from './blue-live-engine';
+import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
+import type { ProjectPerformance } from './project-performance';
 import { resolveTuningDependencies } from './tuning-scale-dependencies';
 
 export interface BlueLiveJavaRuntimeSession {
@@ -42,10 +43,9 @@ export interface BlueLiveJavaRuntimeSession {
 export interface BlueLiveTriggerEngineSession {
   isRunning(): boolean;
   getStatus(): BlueLiveStatusSnapshot;
-  submitPreparedScore(
-    scoreText: string,
-    expectedSessionId: number,
-  ): Promise<{ ok: boolean; message?: string }>;
+  readonly cancellationEpoch?: bigint;
+  retainInput?: ProjectPerformance['retainInput'];
+  submitPreparedBatch: ProjectPerformance['submitPreparedBatch'];
 }
 
 /**
@@ -82,7 +82,8 @@ interface BlueLiveRepeatConfiguration {
  * `busy`.
  */
 export class BlueLiveTriggerController {
-  private inFlight = false;
+  private inFlight?: () => boolean;
+  private gateEpoch = 0;
   private acceptingTriggers = true;
   private repeatTimer: ReturnType<typeof setTimeout> | null = null;
   private repeatGeneration = 0;
@@ -96,17 +97,17 @@ export class BlueLiveTriggerController {
    * Returns true when a preparation job is currently in flight.
    */
   isBusy(): boolean {
-    return this.inFlight;
+    return this.inFlight?.() ?? false;
   }
 
   closeGate(): void {
+    this.gateEpoch++;
     this.acceptingTriggers = false;
     this.stopRepeatSchedule();
   }
 
   openGate(): void {
     this.acceptingTriggers = true;
-    this.syncRepeatSchedule();
   }
 
   /**
@@ -267,7 +268,7 @@ export class BlueLiveTriggerController {
       }
     } finally {
       this.drainingRepeatQueue = false;
-      if (this.repeatQueuedTriggers > 0 && !this.inFlight && this.repeatConfiguration) {
+      if (this.repeatQueuedTriggers > 0 && !this.isBusy() && this.repeatConfiguration) {
         void this.drainRepeatQueue(this.repeatGeneration);
       }
     }
@@ -278,7 +279,11 @@ export class BlueLiveTriggerController {
    * canonical origin, prepares on an isolated copy, re-checks fences, and
    * submits through the engine session.
    */
-  async trigger(request: LegacyBlueLiveTriggerRequest): Promise<LegacyBlueLiveTriggerResult> {
+  async trigger(
+    request: LegacyBlueLiveTriggerRequest,
+    owner = 1n,
+    senderCurrent: () => boolean = () => true,
+  ): Promise<LegacyBlueLiveTriggerResult> {
     if (!this.acceptingTriggers) {
       return rejectedResult('not-running', 'Blue Live is unavailable during project replacement');
     }
@@ -288,7 +293,7 @@ export class BlueLiveTriggerController {
       return rejectedResult(validationCode, 'Invalid trigger request');
     }
 
-    if (this.inFlight) {
+    if (this.isBusy()) {
       return busyResult();
     }
 
@@ -306,8 +311,25 @@ export class BlueLiveTriggerController {
     const documentRevision = this.accessors.getDocumentRevision();
     const blueLiveSessionId = session.getStatus().sessionId;
 
-    // Acquire the single-flight slot.
-    this.inFlight = true;
+    const release = session.retainInput?.();
+    if (release === null) return rejectedResult('not-running', 'Project Audio is unavailable.');
+    const epoch = session.cancellationEpoch;
+    const gate = this.gateEpoch;
+    // A cancelled preparation can still be waiting for an external generator.
+    // Only the current owner may block admission or clear the slot on completion.
+    const current = () => {
+      const active = this.accessors.getBlueLiveSession();
+      return (
+        this.acceptingTriggers &&
+        this.gateEpoch === gate &&
+        this.accessors.getProjectSessionId() === projectSessionId &&
+        !!active?.isRunning() &&
+        active.getStatus().sessionId === blueLiveSessionId &&
+        active.cancellationEpoch === epoch &&
+        senderCurrent()
+      );
+    };
+    this.inFlight = current;
     try {
       return await this.runPreparation(
         request,
@@ -315,11 +337,16 @@ export class BlueLiveTriggerController {
         projectSessionId,
         documentRevision,
         blueLiveSessionId,
+        owner,
+        current,
       );
     } finally {
-      this.inFlight = false;
-      if (this.repeatQueuedTriggers > 0 && this.repeatConfiguration) {
-        void this.drainRepeatQueue(this.repeatGeneration);
+      release?.();
+      if (this.inFlight === current) {
+        this.inFlight = undefined;
+        if (this.repeatQueuedTriggers > 0 && this.repeatConfiguration) {
+          void this.drainRepeatQueue(this.repeatGeneration);
+        }
       }
     }
   }
@@ -330,6 +357,8 @@ export class BlueLiveTriggerController {
     projectSessionId: number,
     documentRevision: number,
     blueLiveSessionId: number,
+    owner: bigint,
+    current: () => boolean,
   ): Promise<LegacyBlueLiveTriggerResult> {
     // Deep-copy the canonical project for isolated preparation.
     const isolatedCopy = project.deepCopy() as BlueData;
@@ -349,11 +378,11 @@ export class BlueLiveTriggerController {
     const currentBlueLiveSessionId =
       this.accessors.getBlueLiveSession()?.getStatus().sessionId ?? 0;
 
-    if (!this.acceptingTriggers) {
-      return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
-    }
     if (currentSessionId !== projectSessionId || currentRevision !== documentRevision) {
       return staleResult('stale-document', currentRevision, currentBlueLiveSessionId);
+    }
+    if (!current()) {
+      return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
     }
     if (currentBlueLiveSessionId !== blueLiveSessionId) {
       return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
@@ -394,7 +423,7 @@ export class BlueLiveTriggerController {
     }
 
     // Final fence immediately before submission.
-    if (!this.acceptingTriggers) {
+    if (!current()) {
       return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
     }
     const finalSession = this.accessors.getBlueLiveSession();
@@ -411,10 +440,20 @@ export class BlueLiveTriggerController {
       return staleResult('stale-session', finalRevision, finalBlueLiveSessionId);
     }
 
-    const submission = await finalSession.submitPreparedScore(
-      result.batch.scoreText,
+    const submission = await finalSession.submitPreparedBatch(
+      result.batch,
       blueLiveSessionId,
+      owner,
+      () =>
+        current() &&
+        this.accessors.getDocumentRevision() === documentRevision &&
+        this.accessors.getProjectSessionId() === projectSessionId,
     );
+    if (
+      !current() ||
+      this.accessors.getBlueLiveSession()?.getStatus().sessionId !== blueLiveSessionId
+    )
+      return staleResult('stale-session', finalRevision, blueLiveSessionId);
 
     if (!submission.ok) {
       return failedResult(
@@ -481,7 +520,7 @@ export class BlueLiveTriggerController {
  */
 export async function stopBlueLiveForProjectReplacement(
   controller: BlueLiveTriggerController,
-  session: Pick<BlueLiveEngineSession, 'stop'> | null,
+  session: { stop(): Promise<unknown> } | null,
 ): Promise<void> {
   controller.closeGate();
   if (session) {

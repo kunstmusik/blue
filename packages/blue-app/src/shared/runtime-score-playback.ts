@@ -1,3 +1,8 @@
+export type {
+  ProjectPerformanceStatus,
+  ProjectInputFence,
+  ProjectInputOutcome,
+} from './project-performance';
 export const RUNTIME_SCORE_CONTROL_CHANNEL = 'runtime-score:control';
 export const RUNTIME_SCORE_STATUS_CHANNEL = 'runtime-score:status';
 

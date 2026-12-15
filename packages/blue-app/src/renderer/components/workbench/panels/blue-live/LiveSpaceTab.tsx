@@ -40,6 +40,7 @@ import { readScoreEntryXml } from '../score/layer-groups/score-clipboard-utils';
 import { isNodeLike } from '../../../../utils/cross-realm-dom';
 import { isContextMenuKey, openKeyboardContextMenu } from '../../../../utils/keyboard-context-menu';
 import { useHostDocument } from '../../../../hooks/use-host-document';
+import { useSharedPlaybackStatus } from '../../../../hooks/use-shared-playback';
 import CommitNumberInput from '../../../CommitNumberInput';
 import ClipDestinationDialog, { type ClipDestinationSource } from '../clips/ClipDestinationDialog';
 import { ClipsMenuItem } from '../clips/ClipsMenuItem';
@@ -52,6 +53,8 @@ export default function LiveSpaceTab(): React.ReactElement {
   const projectSessionId = useProjectStore((state) => state.sessionId);
 
   const blueLiveRunning = useBlueLiveStore((s) => s.running);
+  const blueLiveMessage = useBlueLiveStore((s) => s.message);
+  const audio = useSharedPlaybackStatus();
   const triggerFeedback = useBlueLiveStore((s) => s.trigger);
   const setTriggerBusy = useBlueLiveStore((s) => s.setTriggerBusy);
   const setTriggerResult = useBlueLiveStore((s) => s.setTriggerResult);
@@ -321,6 +324,17 @@ export default function LiveSpaceTab(): React.ReactElement {
   const isTriggerBusy = triggerFeedback.status === 'busy';
   const triggerAvailable = loaded && blueLiveRunning;
   const canTrigger = triggerAvailable && !isTriggerBusy;
+  const unavailableReason = triggerAvailable
+    ? ''
+    : audio?.inputReason ||
+      (audio?.readiness === 'preparing'
+        ? 'Wait for Project Audio to finish preparing.'
+        : blueLiveMessage || 'Turn on Project Audio to trigger Live cells.');
+  const triggerMessage =
+    triggerFeedback.status === 'error' || triggerFeedback.status === 'empty'
+      ? triggerFeedback.message
+      : unavailableReason ||
+        (audio?.liveOnly ? 'Live-only audio. Turn off Project Audio to play Score or Clips.' : '');
 
   const [flashingCellPhases, setFlashingCellPhases] = useState<ReadonlyMap<string, 0 | 1>>(
     () => new Map(),
@@ -393,14 +407,25 @@ export default function LiveSpaceTab(): React.ReactElement {
 
   const runTrigger = useCallback(
     async (mode: 'selected' | 'enabled') => {
-      if (!canTrigger) return;
+      const live = useBlueLiveStore.getState();
+      if (!loaded || live.trigger.status === 'busy') return;
+      if (!live.running) {
+        setTriggerResult({ status: 'error', message: unavailableReason });
+        return;
+      }
       const targetCellIds: string[] = [];
       if (mode === 'selected') {
         const cell =
           selectedCol >= 0 && selectedRow >= 0
             ? (blueLive?.bins.cells[selectedCol]?.[selectedRow] ?? null)
             : null;
-        if (!cell || !cell.hasSoundObject) return;
+        if (!cell || !cell.hasSoundObject) {
+          setTriggerResult({
+            status: 'error',
+            message: 'Select a populated Live cell to trigger.',
+          });
+          return;
+        }
         targetCellIds.push(cell.uniqueId);
       } else {
         for (const col of blueLive?.bins.cells ?? []) {
@@ -412,20 +437,30 @@ export default function LiveSpaceTab(): React.ReactElement {
         }
       }
 
-      // Flush pending project patches so the trigger uses the latest
-      // acknowledged canonical state. A failed flush rejects and the trigger
-      // is not attempted.
+      const token = setTriggerBusy();
+      const isCurrent = () => {
+        const current = useBlueLiveStore.getState();
+        return (
+          useProjectStore.getState().sessionId === projectSessionId &&
+          current.running &&
+          current.sessionId === live.sessionId &&
+          current.trigger.token === token
+        );
+      };
+      // Flush the canonical edits before capturing the document revision.
       try {
         await flushPendingPatches();
       } catch {
-        setTriggerResult({
-          status: 'error',
-          message: 'Could not apply pending edits before trigger',
-        });
+        if (isCurrent()) {
+          setTriggerResult({
+            status: 'error',
+            message: 'Could not apply pending edits before trigger',
+          });
+        }
         return;
       }
+      if (!isCurrent()) return;
 
-      setTriggerBusy();
       try {
         const request =
           mode === 'selected'
@@ -434,22 +469,33 @@ export default function LiveSpaceTab(): React.ReactElement {
                 liveObjectId: targetCellIds[0] ?? '',
               }
             : { mode: 'enabled' as const };
+        const trigger = window.blueAPI.triggerBlueLiveObjects;
         const result: LegacyBlueLiveTriggerResult =
-          await window.blueAPI.triggerBlueLiveObjects(request);
+          live.sessionId > 0
+            ? await trigger(request, {
+                sessionId: live.sessionId,
+                documentRevision: getProjectDocumentRevision(),
+              })
+            : await trigger(request);
+        if (!isCurrent()) return;
         mapTriggerResultToFeedback(result, setTriggerResult);
-        if (result.status === 'submitted') {
+        if (result.status === 'submitted' && rootRef.current) {
           flashCells(targetCellIds);
           flashTriggerButton(mode);
         }
       } catch (err) {
-        setTriggerResult({
-          status: 'error',
-          message: err instanceof Error ? err.message : String(err),
-        });
+        if (isCurrent()) {
+          setTriggerResult({
+            status: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
     },
     [
-      canTrigger,
+      loaded,
+      projectSessionId,
+      unavailableReason,
       selectedCol,
       selectedRow,
       blueLive,
@@ -468,7 +514,13 @@ export default function LiveSpaceTab(): React.ReactElement {
       const root = rootRef.current;
       const activeElement = shortcutHostDocument?.activeElement ?? null;
       if (!root || !activeElement || !root.contains(activeElement)) return;
-      if (isEditableShortcutTarget(e.target)) return;
+      if (
+        e.isComposing ||
+        e.repeat ||
+        isEditableShortcutTarget(e.target) ||
+        isEditableShortcutTarget(activeElement)
+      )
+        return;
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.altKey) return;
       if (e.key !== 't' && e.key !== 'T') return;
@@ -616,7 +668,7 @@ export default function LiveSpaceTab(): React.ReactElement {
                 : 0.5,
             cursor: canTrigger ? 'pointer' : 'not-allowed',
           }}
-          title="Trigger selected cell (⌘/Ctrl+T)"
+          title={unavailableReason || 'Trigger selected cell (⌘/Ctrl+T)'}
         >
           <span
             className={
@@ -637,7 +689,7 @@ export default function LiveSpaceTab(): React.ReactElement {
             opacity: triggerAvailable ? 1 : 0.5,
             cursor: canTrigger ? 'pointer' : 'not-allowed',
           }}
-          title="Trigger all enabled cells (⌘/Ctrl+Shift+T)"
+          title={unavailableReason || 'Trigger all enabled cells (⌘/Ctrl+Shift+T)'}
         >
           <span
             className={
@@ -649,24 +701,27 @@ export default function LiveSpaceTab(): React.ReactElement {
             Trigger
           </span>
         </button>
-        {(triggerFeedback.status === 'error' || triggerFeedback.status === 'empty') && (
-          <span
-            role="status"
-            aria-live="polite"
-            className="inline-flex items-center gap-1.5"
-            style={{
-              fontSize: 'var(--text-role-callout)',
-              lineHeight: 'var(--text-role-callout--line-height)',
-              color:
-                triggerFeedback.status === 'error'
-                  ? 'var(--color-app-danger)'
-                  : 'var(--color-app-text-muted)',
-            }}
-          >
-            <span aria-hidden="true">{triggerFeedback.status === 'error' ? '⚠' : '○'}</span>
-            <span>{triggerFeedback.message}</span>
-          </span>
-        )}
+        <span role="status" aria-live="polite">
+          {triggerFeedback.status === 'submitted' && (
+            <span className="sr-only">{triggerFeedback.message}</span>
+          )}
+          {triggerMessage && (
+            <span
+              className="inline-flex items-center gap-1.5"
+              style={{
+                fontSize: 'var(--text-role-callout)',
+                lineHeight: 'var(--text-role-callout--line-height)',
+                color:
+                  triggerFeedback.status === 'error'
+                    ? 'var(--color-app-danger)'
+                    : 'var(--color-app-text-muted)',
+              }}
+            >
+              <span aria-hidden="true">{triggerFeedback.status === 'error' ? '⚠' : '○'}</span>
+              <span>{triggerMessage}</span>
+            </span>
+          )}
+        </span>
       </div>
 
       {/* Split: Saved Sets | Grid */}
@@ -1169,7 +1224,10 @@ function mapTriggerResultToFeedback(
   if (result.status === 'submitted') {
     setTriggerResult({
       status: 'submitted',
-      message: '',
+      message:
+        result.targetCount === 1
+          ? 'Triggered one Live cell.'
+          : `Triggered ${result.targetCount} Live cells.`,
     });
     return;
   }

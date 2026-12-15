@@ -17,7 +17,13 @@ import {
   TrackLayerGroup,
   type PolyObject,
 } from '@blue/data';
-import type { RuntimeScoreSharedCandidate, RuntimeScoreSharedSnapshot } from '@blue/engine-client';
+import {
+  EngineClient,
+  PROJECT_EVALUATE_FEATURE,
+  PROJECT_INPUT_FEATURE,
+  type RuntimeScoreSharedCandidate,
+  type RuntimeScoreSharedSnapshot,
+} from '@blue/engine-client';
 import { afterEach, beforeEach, expect, it, vi } from 'vite-plus/test';
 
 import {
@@ -25,6 +31,7 @@ import {
   createSharedPlaybackStemWav,
 } from '../../../blue-data/src/test-support/shared-playback-project';
 import { decodeWavFile } from '../../../blue-data/src/test-support/csd-render-fixtures';
+import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { makeProjectAudioHost, parkedProjectAudio } from '../test-support/project-audio';
 import {
   createDefaultProgramSettings,
@@ -34,7 +41,6 @@ import {
   RENDER_OPERATION_STATUS_CHANNEL,
   type RenderOperationStatus,
 } from '../shared/render-freeze-contract';
-import { BlueLiveEngineSession } from './blue-live-engine';
 import { BlueLiveTriggerController } from './blue-live-trigger-controller';
 import * as clipPlayback from './clip-playback';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
@@ -119,6 +125,10 @@ function harness(
   registerRuntimePerformance?: ConstructorParameters<
     typeof SharedProjectPlayback
   >[0]['registerRuntimePerformance'],
+  preparationOptions: Pick<
+    ConstructorParameters<typeof SharedProjectPlayback>[0],
+    'sampleDirectory' | 'prepareLiveOnly'
+  > = {},
 ) {
   const filename = join(directory, 'compatibility.blue');
   const project = new ProjectSession();
@@ -132,6 +142,7 @@ function harness(
   const shared = new SharedProjectPlayback({
     enabled,
     registerRuntimePerformance,
+    ...preparationOptions,
     readProject: () => project.read(),
     bridge: () => bridge,
     projectDirectory: () => directory,
@@ -399,6 +410,77 @@ it.each(lifetimes)('releases a failed Play attempt according to %s lifetime', as
     expect(host.dispose).toHaveBeenCalledTimes(lifetime === 'renderOnPlay' ? 1 : 0);
   } finally {
     vi.useRealTimers();
+    await app.dispose();
+  }
+});
+
+it('keeps startup errors distinct from incompatible Score preparation', async () => {
+  updateProjectAudioLifetime('renderOnPlay');
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const prepareLiveOnly = vi.fn();
+  const app = harness(new BlueData(), bridge, null, () => true, undefined, {
+    sampleDirectory: () => {
+      throw new Error('Sample directory failed');
+    },
+    prepareLiveOnly,
+  });
+  try {
+    app.shared.syncProject();
+    expect(
+      await app.shared.command({ ...app.shared.status().fence!, type: 'audio-on' }),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining('Sample directory failed') });
+    expect(prepareLiveOnly).not.toHaveBeenCalled();
+  } finally {
+    await app.dispose();
+  }
+});
+
+it('retires a Live-only host when a partial peer cannot accept managed input', async () => {
+  updateProjectAudioLifetime('renderOnPlay');
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const owner = { sessionId: 1n, generation: 1n };
+  const host = { ...makeProjectAudioHost(parkedProjectAudio(owner, 1n)), publish: vi.fn() };
+  vi.spyOn(bridge, 'startSharedPlayback').mockResolvedValue(host);
+  const { data } = createProjectPerformanceFixture({ kind: 'stock-only', sampleRate: 44100 });
+  const app = harness(data, bridge, null, () => true);
+  try {
+    app.shared.syncProject();
+    expect(
+      await app.shared.command({ ...app.shared.status().fence!, type: 'audio-on' }),
+    ).toMatchObject({ ok: false, reason: expect.stringContaining('cannot play Blue Live input') });
+    expect(host.dispose).toHaveBeenCalledOnce();
+    expect(app.shared.status().inputReady).toBe(false);
+  } finally {
+    await app.dispose();
+  }
+});
+
+it.each(lifetimes)('disposes a late startup after Power off in %s', async (lifetime) => {
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const owner = { sessionId: 1n, generation: 1n };
+  const host = { ...makeProjectAudioHost(parkedProjectAudio(owner, 1n)), publish: vi.fn() };
+  const lateStart = createDeferred<typeof host>();
+  const start = vi.spyOn(bridge, 'startSharedPlayback').mockReturnValue(lateStart.promise);
+  const app = harness(new BlueData(), bridge, null, () => true);
+  try {
+    app.shared.syncProject();
+    await app.selectLifetime(lifetime);
+    const old = app.shared.status().fence!;
+    const power = app.shared.command({ ...old, type: 'audio-on' });
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    expect(app.shared.status()).toMatchObject({ readiness: 'preparing', inputReady: false });
+    const off = app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' });
+    expect(app.shared.status().fence!.generation).not.toBe(old.generation);
+    expect(host.dispose).not.toHaveBeenCalled();
+    lateStart.resolve(host);
+    await expect(power).resolves.toMatchObject({ ok: false });
+    await expect(off).resolves.toEqual({ ok: true });
+    expect(host.dispose).toHaveBeenCalledOnce();
+    expect(app.shared.performance).toBeNull();
+    expect(app.shared.status()).toMatchObject({ readiness: 'off', inputReady: false });
+    expect(start).toHaveBeenCalledOnce();
+  } finally {
+    lateStart.resolve(host);
     await app.dispose();
   }
 });
@@ -1182,11 +1264,57 @@ it.runIf(Boolean(requireOld || oldSidecar))(
         expect(bridge.supportsLiveOrchestra()).toBe(false);
         expect(bridge.supportsLiveOrchestraStructural()).toBe(false);
         expect(bridge.getActiveSession()).toBeNull();
+        expect(
+          await app.shared.command({ ...app.shared.status().fence!, type: 'audio-on' }),
+        ).toMatchObject({
+          ok: false,
+        });
+        expect(bridge.getActiveSession()).toBeNull();
         await app.startOrdinaryScore();
       }
       expect(data.saveToString()).toBe(original);
     } finally {
       await app.dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar)).each([false, true])(
+  'keeps shared Score when Project Input is absent (Evaluate capability: %s)',
+  async (evaluate) => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const getCapabilities = EngineClient.prototype.getCapabilities;
+    const handshake = vi
+      .spyOn(EngineClient.prototype, 'getCapabilities')
+      .mockImplementation(async function (this: EngineClient) {
+        const result = await getCapabilities.call(this);
+        if (!result.capabilities) return result;
+        const features = result.capabilities.features.filter(
+          (feature) => feature !== PROJECT_INPUT_FEATURE && feature !== PROJECT_EVALUATE_FEATURE,
+        );
+        if (evaluate) features.push(PROJECT_EVALUATE_FEATURE);
+        return { ...result, capabilities: { ...result.capabilities, features } };
+      });
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const app = harness(roundTripFixture(), bridge, service, () => true);
+    try {
+      app.shared.syncProject();
+      expect(await app.shared.command({ ...app.shared.status().fence!, type: 'audio-on' })).toEqual(
+        { ok: true },
+      );
+      expect(app.shared.status()).toMatchObject({ readiness: 'ready', inputReady: false });
+      expect(app.shared.performance).toBeNull();
+      const session = bridge.getActiveSession();
+      expect(session).toBeTruthy();
+      expect(bridge.getClient()?.supportsProjectEvaluate()).toBe(evaluate);
+      expect(await app.shared.play()).toBe(true);
+      expect(bridge.getActiveSession()).toBe(session);
+      expect(app.shared.status()).toMatchObject({ readiness: 'ready', transport: 'playing' });
+    } finally {
+      await app.dispose();
+      handshake.mockRestore();
     }
   },
   15_000,
@@ -1208,13 +1336,12 @@ it.runIf(Boolean(requireStock || sidecar))(
       expect(first).toBeTruthy();
       expect(await app.shared.play()).toBe(true);
       await vi.waitFor(() => expect(app.shared.status().transport).toBe('playing'));
-      expect(await app.shared.yieldForExclusive('blueLive')).toBe(false);
       expect(await app.shared.yieldForExclusive('audition')).toBe(false);
       expect(bridge.getActiveSession()).toBe(first);
       expect(await app.shared.stop()).toBe(true);
       await vi.waitFor(() => expect(app.shared.status().transport).toBe('stopped'));
 
-      expect(await app.shared.yieldForExclusive('blueLive')).toBe(true);
+      expect(await app.shared.yieldForExclusive('audition')).toBe(true);
       expect(bridge.getActiveSession()).toBeNull();
       expect(await app.shared.yieldForExclusive('audition')).toBe(false);
       const previousDocument = app.shared.status().fence!.documentId;
@@ -1225,8 +1352,6 @@ it.runIf(Boolean(requireStock || sidecar))(
       expect(app.shared.status().readiness).toBe('off');
       expect(bridge.getActiveSession()).toBeNull();
       app.shared.exclusiveEnded('audition');
-      expect(app.shared.status().readiness).toBe('off');
-      app.shared.exclusiveEnded('blueLive');
       await vi.waitFor(() => expect(app.shared.status().readiness).toBe('ready'));
       expect(bridge.getActiveSession()).not.toBe(first);
       expect(app.shared.status().transport).toBe('stopped');
@@ -1522,7 +1647,7 @@ it.runIf(Boolean(requireStock || sidecar))(
 );
 
 it.runIf(Boolean(requireStock || sidecar)).each(['default', 'stdin', 'spaced file', 'joined file'])(
-  'reopens a saved zero-Track Set and triggers it through legacy Blue Live (line input: %s)',
+  'triggers a reopened zero-Track Set through project audio (legacy line input: %s)',
   async (lineInput) => {
     const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
     const service = runtime(engine);
@@ -1570,44 +1695,47 @@ it.runIf(Boolean(requireStock || sidecar)).each(['default', 'stdin', 'spaced fil
       saved.getLiveObjectIds(),
     );
     const before = reopened.saveToString();
-    const app = harness(reopened, null, null, () => false);
-    const blueLive = new BlueLiveEngineSession(window, engine, undefined, undefined, service);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const startShared = vi.spyOn(bridge, 'startSharedPlayback');
+    const app = harness(reopened, bridge, service, () => true);
     const output: string[] = [];
-    blueLive.setOutputCallback((text) => output.push(text));
+    bridge.setOutputCallback((text) => output.push(text));
     const trigger = new BlueLiveTriggerController({
       getCanonicalProject: () => reopened,
       getProjectSessionId: () => app.project.read().sessionId,
       getDocumentRevision: () => app.project.read().revision,
-      getBlueLiveSession: () => blueLive,
+      getBlueLiveSession: () => app.shared.performance,
       getJavaScriptSession: () => null,
       getJavaRuntimeSessionManager: () => null,
       getCurrentFilePath: () => filename,
     });
     try {
-      expect(await app.shared.yieldForExclusive('blueLive')).toBe(true);
-      expect(await blueLive.start(reopened, app.project.read().revision, directory)).toMatchObject({
-        status: 'running',
+      app.shared.syncProject();
+      expect(
+        await app.shared.command({ ...app.shared.status().fence!, type: 'audio-on' }),
+      ).toMatchObject({
+        ok: true,
       });
-      expect(output[0]).toContain('-+rtaudio=null');
-      if (lineInput === 'stdin') expect(output[0]).toContain('-Lstdin');
-      if (lineInput === 'default') expect(output[0]).not.toMatch(/-L\s*stdin/);
-      if (hasLineFile) {
-        await vi.waitFor(async () =>
-          expect(
-            await blueLive.getChannels(['compatibility-fired']),
-            output.slice(-20).join(''),
-          ).toEqual({
-            ok: true,
-            values: [317],
-          }),
-        );
-      }
+      await vi.waitFor(() =>
+        expect(app.shared.status(), output.slice(-20).join('')).toMatchObject({
+          readiness: 'ready',
+          transport: 'stopped',
+        }),
+      );
+      const audio = bridge.getActiveSession();
+      expect(audio).toBeTruthy();
+      expect(bridge.getClient()?.supportsProjectInput()).toBe(true);
+      expect(startShared).toHaveBeenCalledOnce();
+      const options = startShared.mock.calls[0]![0].engineOptions ?? [];
+      expect(options).toEqual(expect.arrayContaining(nullOptions));
+      expect(options.some((option) => option.startsWith('-L'))).toBe(false);
+      expect(await bridge.getChannels(['compatibility-fired'])).toEqual({ ok: true, values: [0] });
+
       for (const lifetime of lifetimes) {
-        expect(updateProjectAudioLifetime(lifetime)).toMatchObject({
-          ok: true,
-        });
-        app.shared.syncProject();
-        expect(blueLive.isRunning()).toBe(true);
+        await app.selectLifetime(lifetime);
+        expect(app.shared.performance?.isRunning()).toBe(true);
+        expect(bridge.getActiveSession()).toBe(audio);
+        expect(app.shared.status().transport).toBe('stopped');
       }
       expect(await trigger.trigger({ mode: 'enabled' })).toMatchObject({
         ok: true,
@@ -1617,7 +1745,7 @@ it.runIf(Boolean(requireStock || sidecar)).each(['default', 'stdin', 'spaced fil
       });
       await vi.waitFor(async () =>
         expect(
-          await blueLive.getChannels(['compatibility-fired']),
+          await bridge.getChannels(['compatibility-fired']),
           output.slice(-20).join(''),
         ).toEqual({
           ok: true,
@@ -1625,10 +1753,14 @@ it.runIf(Boolean(requireStock || sidecar)).each(['default', 'stdin', 'spaced fil
         }),
       );
       expect(reopened.saveToString()).toBe(before);
-      expect(await blueLive.sendAllNotesOff()).toMatchObject({ ok: true });
+      expect(await app.shared.performance?.panic()).toMatchObject({ ok: true });
+      expect(
+        await app.shared.command({ ...app.shared.status().fence!, type: 'audio-off' }),
+      ).toMatchObject({
+        ok: true,
+      });
+      expect(bridge.getActiveSession()).toBeNull();
     } finally {
-      await blueLive.stop();
-      app.shared.exclusiveEnded('blueLive');
       await app.dispose();
     }
   },

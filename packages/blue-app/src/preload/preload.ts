@@ -1,3 +1,4 @@
+import type { ProjectInputFence } from '../shared/project-performance';
 import {
   LIVE_ORCHESTRA_APPLY,
   LIVE_ORCHESTRA_READ,
@@ -1428,19 +1429,15 @@ contextBridge.exposeInMainWorld('blueAPI', {
   },
 
   // Blue Live
-  toggleBlueLive: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:toggle')),
-  stopBlueLive: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:stop')),
-  recompileBlueLive: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:recompile')),
-  sendBlueLiveAllNotesOff: () => ipcRenderer.invoke('blue-live:all-notes-off'),
+  sendBlueLiveAllNotesOff: (sessionId: number) =>
+    ipcRenderer.invoke('blue-live:all-notes-off', sessionId),
   triggerBlueLiveNote: (request: BlueLiveNoteTriggerRequest) =>
     ipcRenderer.invoke('blue-live:trigger-note', request) as Promise<BlueLiveNoteTriggerResult>,
-  triggerBlueLiveObjects: (request: LegacyBlueLiveTriggerRequest) =>
+  triggerBlueLiveObjects: (request: LegacyBlueLiveTriggerRequest, fence?: ProjectInputFence) =>
     ipcRenderer.invoke(
       'blue-live:trigger-objects',
       request,
+      fence,
     ) as Promise<LegacyBlueLiveTriggerResult>,
   getBlueLiveStatus: async () =>
     decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:get-status')),

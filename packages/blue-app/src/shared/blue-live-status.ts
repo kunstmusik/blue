@@ -1,3 +1,4 @@
+import type { SharedPlaybackStatus } from './clip-playback';
 import { isAudioLayoutDiagnostic, type AudioLayoutDiagnostic } from './audio-layout';
 
 export type BlueLiveStatus = 'idle' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error';
@@ -5,6 +6,8 @@ export type BlueLiveStatus = 'idle' | 'starting' | 'running' | 'stopping' | 'sto
 export interface BlueLiveStatusSnapshot {
   status: BlueLiveStatus;
   running: boolean;
+  sequence?: string;
+  repeatArmed?: boolean;
   message?: string;
   sessionId: number;
   projectRevision?: number | null;
@@ -18,6 +21,9 @@ export function isBlueLiveStatusSnapshot(value: unknown): value is BlueLiveStatu
     !['idle', 'starting', 'running', 'stopping', 'stopped', 'error'].includes(
       candidate.status as string,
     ) ||
+    (candidate.sequence !== undefined &&
+      (typeof candidate.sequence !== 'string' || !/^\d+$/.test(candidate.sequence))) ||
+    (candidate.repeatArmed !== undefined && typeof candidate.repeatArmed !== 'boolean') ||
     typeof candidate.running !== 'boolean' ||
     typeof candidate.sessionId !== 'number' ||
     !Number.isFinite(candidate.sessionId)
@@ -37,4 +43,24 @@ export function isBlueLiveStatusSnapshot(value: unknown): value is BlueLiveStatu
     candidate.layoutDiagnostic === null ||
     isAudioLayoutDiagnostic(candidate.layoutDiagnostic)
   );
+}
+
+/** Compatibility projection for Live consumers. No transport or device of its own. */
+export function liveStatus(status: SharedPlaybackStatus): BlueLiveStatusSnapshot {
+  const running = status.inputReady === true;
+  return {
+    sessionId: Number(status.fence?.generation ?? 0),
+    projectRevision: status.fence?.documentRevision,
+    sequence: status.sequence,
+    running,
+    repeatArmed: status.repeatArmed,
+    status: running
+      ? 'running'
+      : status.readiness === 'preparing'
+        ? 'starting'
+        : status.readiness === 'failed'
+          ? 'error'
+          : 'stopped',
+    message: status.inputReason ?? (status.readiness === 'failed' ? status.reason : undefined),
+  };
 }

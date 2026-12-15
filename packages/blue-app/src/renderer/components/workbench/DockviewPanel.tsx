@@ -41,7 +41,11 @@ const DockviewPanel = forwardRef<HTMLDivElement, IDockviewPanelProps>(
         <div className="workbench-panel-shell__content">
           <HostDocumentContext.Provider value={hostDocument}>
             <PanelToasts>
-              <WorkbenchPanelContent panelId={props.api.id} descriptor={descriptor} />
+              <WorkbenchPanelContent
+                panelId={props.api.id}
+                descriptor={descriptor}
+                restoredTab={props.params?.activeTab}
+              />
             </PanelToasts>
           </HostDocumentContext.Provider>
         </div>

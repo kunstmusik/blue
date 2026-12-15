@@ -1,122 +1,53 @@
-import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
-import { BlueData, GenericInstrument } from '@blue/data';
-import { BlueLiveEngineSession } from '../../main/blue-live-engine';
+import { expect, it } from 'vite-plus/test';
+import { liveStatus } from '../../shared/blue-live-status';
+import { useBlueLiveStore } from '../stores/blue-live-store';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 
-class MockWebContents {
-  isDestroyed = vi.fn(() => false);
-  send = vi.fn();
-}
+const parked: SharedPlaybackStatus = {
+  sequence: '10',
+  available: true,
+  readiness: 'ready',
+  desired: 'renderOnPlay',
+  effective: 'renderOnPlay',
+  transport: 'stopped',
+  scoreParticipating: false,
+  tracks: [],
+  fence: {
+    documentId: 'doc',
+    generation: '2',
+    sessionId: 1,
+    documentRevision: 10,
+    appliedRevision: '5',
+    runToken: '0',
+    trackIntents: {},
+  },
+};
 
-class MockBrowserWindow {
-  webContents = new MockWebContents();
-  isDestroyed = vi.fn(() => false);
-}
-
-function createMockWindow(): any {
-  return new MockBrowserWindow();
-}
-
-const trackedSessions: BlueLiveEngineSession[] = [];
-
-function trackSession(session: BlueLiveEngineSession): BlueLiveEngineSession {
-  trackedSessions.push(session);
-  return session;
-}
-
-afterEach(async () => {
-  while (trackedSessions.length > 0) {
-    const session = trackedSessions.pop();
-    if (session) {
-      await session.stop();
-    }
-  }
-});
-
-describe('BlueLive recompile lifecycle (T035)', () => {
-  it('recompile from idle attempts to start', async () => {
-    const session = trackSession(
-      new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561),
-    );
-    const data = new BlueData();
-    const result = await session.recompile(data, 1);
-    expect(result.sessionId).toBe(1);
+it('projects preparation and failure without starting a Live session', () => {
+  expect(liveStatus({ ...parked, readiness: 'preparing' })).toMatchObject({
+    running: false,
+    status: 'starting',
   });
-
-  it('recompile increments project revision', async () => {
-    const session = trackSession(
-      new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561),
-    );
-    const data = new BlueData();
-    const result = await session.recompile(data, 5);
-    expect(result.projectRevision).toBe(5);
+  expect(liveStatus({ ...parked, readiness: 'failed', reason: 'Device busy' })).toMatchObject({
+    running: false,
+    status: 'error',
+    message: 'Device busy',
   });
-
-  it('recompile sends blue-live-status events via webContents', async () => {
-    const win = createMockWindow();
-    const session = trackSession(new BlueLiveEngineSession(win, 'csound', 5560, 5561));
-    const data = new BlueData();
-    await session.recompile(data, 1);
-    expect(win.webContents.send).toHaveBeenCalled();
-  });
-
-  it('stop during starting state is handled', async () => {
-    const session = trackSession(
-      new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561),
-    );
-    const result = await session.stop();
-    expect(result.status).toBe('idle');
-  });
-
-  it('multiple recompile calls increment sessionId', async () => {
-    const session = trackSession(
-      new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561),
-    );
-    const data = new BlueData();
-    await session.recompile(data, 1);
-    const before = session.getStatus().sessionId;
-    await session.recompile(data, 2);
-    const after = session.getStatus().sessionId;
-    expect(after).toBeGreaterThanOrEqual(before);
+  expect(liveStatus({ ...parked, inputReason: 'Old engine' })).toMatchObject({
+    running: false,
+    message: 'Old engine',
   });
 });
-
-describe('BlueLive All Notes Off CSD instrument (T036)', () => {
-  it('generates allNotesOff instrument in CSD with instruments present', () => {
-    const data = new BlueData();
-    const instr = new GenericInstrument();
-    instr.setName('Test');
-    instr.setText('out aout');
-    data.getArrangement().addInstrument(instr, '1');
-    const csd = data.toBlueLiveCSD();
-    expect(csd.csdText).toContain('instr blueAllNotesOff');
-    expect(csd.csdText).toContain('turnoff2');
-  });
-
-  it('empty project generates valid CSD without allNotesOff score event', () => {
-    const data = new BlueData();
-    const csd = data.toBlueLiveCSD();
-    expect(csd.csdText).toContain('<CsoundSynthesizer>');
-    expect(csd.csdText).toContain('e 36000');
-  });
-});
-
-describe('BlueLive toolbar Recompile and All Notes Off enablement (T037)', () => {
-  it('all-notes-off returns ok:false when not running', async () => {
-    const session = trackSession(
-      new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561),
-    );
-    const result = await session.sendAllNotesOff();
-    expect(result.ok).toBe(false);
-    expect(result.message).toContain('not running');
-  });
-
-  it('recompile on stopped session restarts', async () => {
-    const session = trackSession(
-      new BlueLiveEngineSession(createMockWindow(), 'csound', 5560, 5561),
-    );
-    const data = new BlueData();
-    await session.recompile(data, 1);
-    const afterFirst = session.getStatus();
-    expect(['running', 'error', 'idle', 'stopped']).toContain(afterFirst.status);
+it('ignores a late ready status after Power off and clears busy feedback', () => {
+  const store = useBlueLiveStore.getState();
+  const ready = liveStatus({ ...parked, inputReady: true });
+  store.setStatusFromSnapshot(ready);
+  store.setTriggerBusy();
+  store.setStatusFromSnapshot(liveStatus({ ...parked, sequence: '11', readiness: 'off' }));
+  store.setStatusFromSnapshot(ready);
+  expect(useBlueLiveStore.getState()).toMatchObject({
+    running: false,
+    sessionId: 2,
+    trigger: { status: 'idle' },
   });
 });

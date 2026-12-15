@@ -14,6 +14,7 @@
 import { vi } from 'vite-plus/test';
 import type {
   BlueData,
+  PreparedScoreBatch,
   JavaRuntimeClientContract,
   JavaRuntimeResponse,
   JavaRuntimeHealthResult,
@@ -272,9 +273,9 @@ export class FakeBlueLiveEngine {
   status: 'idle' | 'starting' | 'running' | 'stopping' | 'stopped' | 'error' = 'idle';
   sessionId = 0;
   readonly submissions: FakeEngineSubmission[] = [];
-  /** When set, submitPreparedScore rejects with this error. */
+  /** When set, submitPreparedBatch rejects with this error. */
   rejectSubmitWith: Error | null = null;
-  /** When set, submitPreparedScore returns this ok flag instead of true. */
+  /** When set, submitPreparedBatch returns this ok flag instead of true. */
   submitOk = true;
 
   isRunning(): boolean {
@@ -320,8 +321,8 @@ export class FakeBlueLiveEngine {
     this.submitOk = true;
   }
 
-  submitPreparedScore(
-    scoreText: string,
+  submitPreparedBatch(
+    { scoreText }: PreparedScoreBatch,
     expectedSessionId: number,
   ): Promise<{ ok: boolean; message?: string }> {
     if (this.rejectSubmitWith) {

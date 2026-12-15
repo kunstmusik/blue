@@ -223,11 +223,23 @@ export function useIPCListeners(): void {
       });
     };
 
+    let liveRead = 0;
+    function refreshLiveStatus() {
+      const read = ++liveRead;
+      void window.blueAPI.getBlueLiveStatus?.().then(
+        (snapshot) => {
+          if (liveRead === read && snapshot) setBlueLiveStatus(snapshot);
+        },
+        () => {},
+      );
+    }
+    refreshLiveStatus();
     const unsubProjectLoaded = window.blueAPI.onProjectLoaded((info) => {
       clearWaveformCache();
       clearAudioFileDurationCache();
       resetPlayback();
       resetBlueLive();
+      refreshLiveStatus();
       pendingRuntimeOutcomes.clear();
       useScoreSelectionStore.getState().clearSelection();
       // Runtime outcomes belong to a document lifetime. Clear them before
@@ -300,6 +312,7 @@ export function useIPCListeners(): void {
       clearWaveformCache();
       clearAudioFileDurationCache();
       resetPlayback();
+      ++liveRead;
       resetBlueLive();
       meterStore.reset();
       pendingRuntimeOutcomes.clear();
@@ -620,6 +633,7 @@ export function useIPCListeners(): void {
       unsubEngineRecoveryStatus?.();
       unsubCsd();
       unsubCsdErr();
+      ++liveRead;
       unsubBlueLiveStatus();
       unsubProjectDocumentUpdated?.();
       unsubRuntimeOutcome?.();

@@ -643,3 +643,64 @@ describe('project audio coordinator', () => {
     expect(host.dispose).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('Project Audio power and performance uses', () => {
+  it('shares preparation with transport and holds across Stop and mode changes', async () => {
+    const { coordinator: c, start } = fixture('renderOnPlay');
+    const f = fence(c);
+    expect(start).not.toHaveBeenCalled();
+    await Promise.all([c.acquire(f), c.powerOn(f), c.stop(f)]);
+    c.setDesiredLifetime(documentId, 'alwaysOn');
+    c.setDesiredLifetime(documentId, 'renderOnPlay');
+    await c.releaseIfIdle(f);
+    expect(c.snapshot()).toMatchObject({ powerHeld: true, readiness: 'ready' });
+    expect(start).toHaveBeenCalledTimes(1);
+    await c.audioOff(f);
+    expect(c.snapshot()).toMatchObject({ powerHeld: false, readiness: 'idle' });
+  });
+  it('drains only after the last automatic use and ignores stale releases', async () => {
+    const { coordinator: c } = fixture('renderOnPlay');
+    const f = fence(c);
+    await c.acquire(f);
+    const a = c.retainInput(f)!;
+    const b = c.retainInput(f)!;
+    await c.stop(f);
+    a();
+    a();
+    await c.refresh(f);
+    expect(c.snapshot()).toMatchObject({ inputUses: 1, readiness: 'ready' });
+    b();
+    await c.refresh(f);
+    expect(c.snapshot().readiness).toBe('idle');
+    const next = fence(c);
+    await c.acquire(next);
+    const late = c.retainInput(next)!;
+    await c.audioOff(next);
+    await c.powerOn(fence(c));
+    late();
+    expect(c.retainInput(next)).toBeNull();
+    expect(c.snapshot()).toMatchObject({ inputUses: 0, readiness: 'ready' });
+  });
+  it('waits for an abandoned power start and its device release before replacement', async () => {
+    const { coordinator: c, start } = fixture('renderOnPlay');
+    const delayed = deferred<ProjectAudioHost>();
+    start.mockImplementationOnce(
+      async () => (await delayed.promise) as ReturnType<typeof makeHost>,
+    );
+    const f = fence(c);
+    const pending = c.powerOn(f);
+    await vi.waitFor(() => expect(start).toHaveBeenCalledOnce());
+    const old = makeHost(f.generation);
+    const closed = deferred<void>();
+    old.dispose.mockReturnValueOnce(closed.promise);
+    const off = c.audioOff(f);
+    const second = c.powerOn(fence(c));
+    delayed.resolve(old);
+    await vi.waitFor(() => expect(old.dispose).toHaveBeenCalledOnce());
+    expect(start).toHaveBeenCalledTimes(1);
+    closed.resolve();
+    expect(await pending).toBeNull();
+    await off;
+    expect(await second).toMatchObject({ powerHeld: true, readiness: 'ready' });
+  });
+});

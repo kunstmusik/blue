@@ -23,6 +23,7 @@ import {
   readProjectXml,
 } from '@blue/data';
 import type {
+  ProjectInputBatch,
   RuntimeScoreCandidate,
   RuntimeScoreControl,
   RuntimeScoreOwner,
@@ -34,10 +35,10 @@ import {
   getRuntimeScoreSourceIdentity,
 } from '../shared/project-editor/identity';
 import type { ProjectRuntimeOutcome } from '../shared/project-history';
-import { BlueLiveEngineSession } from './blue-live-engine';
 import { BlueLiveTriggerController } from './blue-live-trigger-controller';
 import { EngineBridge } from './engine-bridge';
 import { ProjectHistory } from './project-history';
+import { ProjectPerformance } from './project-performance';
 import { ProjectSession } from './project-session';
 import { MockHistoryContext } from './project-history-test-support';
 import { EngineSession } from './engine-session';
@@ -2757,7 +2758,7 @@ describe('Runtime Score revision publication', () => {
   });
 });
 
-describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
+describe('Blue Live input ownership alongside Runtime Score (T034)', () => {
   const livingOceanPath = path.resolve(
     __dirname,
     '../../../../examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue',
@@ -2781,7 +2782,7 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
     return data;
   }
 
-  it('loads the_living_ocean.blue read-only and keeps Blue Live Sets, Trigger, Repeat, and Stop strictly isolated from Runtime Score', async () => {
+  it('preserves the_living_ocean.blue Sets and scopes Live and Runtime Score operations to their owners', async () => {
     const rawXml = readFileSync(livingOceanPath, 'utf8');
     const loaded = readProjectXml(rawXml, {
       kind: 'project',
@@ -2821,57 +2822,48 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
     liveProject.getLiveData().setRepeat(1);
     liveProject.getLiveData().setRepeatEnabled(true);
 
-    // Isolated Blue Live engine session + bridge + client
-    const blueLiveClient = new FakeEngineClient({
-      endpoint: 'tcp://localhost:5560',
-      pubEndpoint: 'tcp://localhost:5561',
-    });
-    const blueLiveChild = new FakeChildProcess(9101);
-    let blueLiveBridgeRef: EngineBridge | null = null;
-    const blueLiveSession = new BlueLiveEngineSession(
-      {
-        isDestroyed: () => false,
-        webContents: { isDestroyed: () => false, send: vi.fn() },
-      } as never,
-      'blue-engine',
-      5560,
-      5561,
-      undefined,
-      {
-        writeTempCsdSnapshot: async () => '/tmp/blue-live-living-ocean.csd',
-        createBridge: (win, enginePath, port, pubPort) => {
-          const bridge = new EngineBridge(win, enginePath, port, pubPort, 'blue-live');
-          const session = new EngineSession(
-            { kind: 'blue-live', enginePath },
-            {
-              spawn: () => blueLiveChild as never,
-              createClient: () => blueLiveClient as never,
-              registerManifest: async () => '/tmp/blue-live-manifest.json',
-              removeManifest: async () => {},
-            },
-          );
-          const internals = bridge as unknown as {
-            startEngine: () => Promise<{ ok: boolean }>;
-            activeSession: EngineSession | null;
-          };
-          internals.startEngine = async () => {
-            await session.spawn();
-            await session.awaitReady();
-            internals.activeSession = session;
-            return { ok: true };
-          };
-          blueLiveBridgeRef = bridge;
-          return bridge;
+    const liveSessionId = 11;
+    const submitInput = vi.fn(async (batch: ProjectInputBatch) => ({
+      ok: true as const,
+      receipt: { identity: batch.identity, disposition: 'admitted' as const, diagnostic: '' },
+    }));
+    const retainedUses: Array<ReturnType<typeof vi.fn>> = [];
+    const blueLiveSession = new ProjectPerformance({
+      generation: liveSessionId,
+      snapshot: () => ({ sampleRate: 48000, appliedRevision: 1n }),
+      targets: () =>
+        liveProject
+          .getArrangement()
+          .getArrangement()
+          .filter(({ enabled }) => enabled)
+          .map(({ arrangementId }) => ({
+            kind: 'orchestra',
+            assignmentId: arrangementId,
+            runtimeInstrumentId: /^\d+$/.test(arrangementId)
+              ? Number(arrangementId)
+              : arrangementId,
+          })),
+      retain: () => {
+        const release = vi.fn();
+        retainedUses.push(release);
+        return release;
+      },
+      fault: (diagnostic) => {
+        throw new Error(diagnostic);
+      },
+      diagnostic: vi.fn(),
+      transport: {
+        owner: { sessionId: 101n, generation: BigInt(liveSessionId) },
+        isCurrent: () => true,
+        client: {
+          projectInputBatch: submitInput,
+          projectInputRelease: vi.fn(),
+          projectInputPanic: vi.fn(),
+          readProjectInputReceipts: vi.fn(),
         },
       },
-    );
-
-    const startLiveSnapshot = await blueLiveSession.start(liveProject, 1);
-    expect(startLiveSnapshot.status).toBe('running');
+    });
     expect(blueLiveSession.isRunning()).toBe(true);
-    const liveSessionId = startLiveSnapshot.sessionId;
-    expect(blueLiveBridgeRef).not.toBeNull();
-    expect(blueLiveBridgeRef!.hasRuntimeScorePlayback()).toBe(false);
 
     // Isolated Runtime Score engine session + publisher
     const runtimeClient = new FakeEngineClient({
@@ -3089,8 +3081,9 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
       status: 'submitted',
       blueLiveSessionId: liveSessionId,
     });
-    expect(blueLiveClient.scoresRead.length).toBeGreaterThanOrEqual(2);
-    expect(blueLiveClient.scoresRead.some((score) => /^i\d+/m.test(score))).toBe(true);
+    expect(submitInput.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(submitInput.mock.calls.every(([batch]) => batch.rows.length > 0)).toBe(true);
+    expect(submitInput.mock.calls.every(([batch]) => batch.identity.session === 101n)).toBe(true);
     expect(runtimeClient.scoresRead).toEqual(['f 0 z\n\ne']);
 
     // 3. Stop and replace Runtime Score session -> Blue Live stays running & unaffected
@@ -3110,10 +3103,12 @@ describe('Legacy Blue Live independence from Runtime Score (T034)', () => {
 
     // 4. Stop Blue Live cleanly
     controller.closeGate();
-    const stoppedLive = await blueLiveSession.stop();
+    blueLiveSession.dispose();
     reconciliation.stopPerformance('blueLive');
-    expect(stoppedLive.status).toBe('stopped');
+    expect(blueLiveSession.getStatus().status).toBe('stopped');
     expect(blueLiveSession.isRunning()).toBe(false);
+    expect(retainedUses.length).toBeGreaterThanOrEqual(submitInput.mock.calls.length);
+    for (const release of retainedUses) expect(release).toHaveBeenCalledOnce();
   });
 });
 

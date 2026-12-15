@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
 import LiveCodeTab from '../components/workbench/panels/blue-live/LiveCodeTab';
-import OptionsTab from '../components/workbench/panels/blue-live/OptionsTab';
+import BlueLivePanel from '../components/workbench/panels/BlueLivePanel';
 import {
   __testAwaitPendingPatches,
   __testClearPendingPatches,
@@ -233,20 +233,20 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(container.textContent).toContain('Live Code');
   });
 
-  it('OptionsTab renders no-project message without project', () => {
-    act(() => {
-      root.render(<OptionsTab />);
-    });
-    expect(container.textContent).toContain('No project loaded');
-  });
-
-  it('OptionsTab renders form with project loaded', () => {
+  it.each([
+    ['options', 'Live Space'],
+    ['liveCode', 'Live Code'],
+  ])('restores the %s tab to %s without exposing legacy options', (savedTab, activeLabel) => {
     seedProject(makeBlueLiveSnapshot());
     act(() => {
-      root.render(<OptionsTab />);
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <BlueLivePanel restoredTab={savedTab} />
+        </HostDocumentContext.Provider>,
+      );
     });
-    expect(container.textContent).toContain('Command Line');
-    expect(container.textContent).toContain('Command Line Enabled');
+    expect(container.querySelector('button[aria-pressed="true"]')?.textContent).toBe(activeLabel);
+    expect(container.textContent).not.toMatch(/Options|Command Line|Recompile/);
   });
 
   it('LiveSpaceTab exposes global Repeat count and enable controls', () => {
@@ -1243,6 +1243,86 @@ describe('Blue Live trigger routing tests (T049)', () => {
       );
     });
     expect(triggerSpy).not.toHaveBeenCalled();
+  });
+
+  it('fences trigger work to the current Live session and the post-flush document revision', async () => {
+    const { useBlueLiveStore } = await import('../stores/blue-live-store');
+    seedProject(makeBlueLiveSnapshot());
+    const projectSession = useProjectStore.getState().sessionId;
+    const revision = getProjectDocumentRevision() + 1;
+    useProjectStore.setState({
+      flushPendingPatches: vi.fn(async () => {
+        acceptProjectDocumentRevision(projectSession, revision);
+      }),
+    });
+    useBlueLiveStore.getState().setStatusFromSnapshot({
+      running: true,
+      status: 'running',
+      sessionId: 44,
+    });
+    const trigger = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 'submitted',
+      targetCount: 2,
+      noteCount: 2,
+      documentRevision: revision,
+      blueLiveSessionId: 44,
+    });
+    Object.assign(window, { blueAPI: { triggerBlueLiveObjects: trigger } });
+    act(() =>
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <LiveSpaceTab />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent === 'Trigger',
+    )!;
+    await act(async () => button.click());
+    expect(trigger).toHaveBeenCalledWith(
+      { mode: 'enabled' },
+      { sessionId: 44, documentRevision: revision },
+    );
+    useBlueLiveStore.getState().reset();
+  });
+
+  it('discards a pending Trigger when Power off retires its session during an edit flush', async () => {
+    const { useBlueLiveStore } = await import('../stores/blue-live-store');
+    seedProject(makeBlueLiveSnapshot());
+    const flush = Promise.withResolvers<void>();
+    useProjectStore.setState({ flushPendingPatches: vi.fn(() => flush.promise) });
+    useBlueLiveStore.getState().setStatusFromSnapshot({
+      running: true,
+      status: 'running',
+      sessionId: 41,
+    });
+    const trigger = vi.fn();
+    Object.assign(window, { blueAPI: { triggerBlueLiveObjects: trigger } });
+    act(() =>
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <LiveSpaceTab />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent === 'Trigger',
+    )!;
+    act(() => button.click());
+    expect(button.disabled).toBe(true);
+    act(() =>
+      useBlueLiveStore.getState().setStatusFromSnapshot({
+        running: false,
+        status: 'stopped',
+        sessionId: 41,
+      }),
+    );
+    await act(async () => flush.resolve());
+    expect(trigger).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Turn on Project Audio');
+    expect(useBlueLiveStore.getState().trigger.status).toBe('idle');
+    useBlueLiveStore.getState().reset();
   });
 
   it('surfaces transient error feedback when the trigger fails', async () => {
