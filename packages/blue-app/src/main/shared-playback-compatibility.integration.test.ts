@@ -56,6 +56,7 @@ import {
 } from './program-settings-store';
 import { ProjectSession } from './project-session';
 import { createRenderFreezeCoordinator } from './render-freeze-coordinator';
+import { qualifySharedPlaybackOrchestra } from './runtime-score-candidate';
 import { SharedProjectPlayback } from './shared-project-playback';
 import {
   assignScoreObjectId,
@@ -432,6 +433,21 @@ it('keeps startup errors distinct from incompatible Score preparation', async ()
     expect(prepareLiveOnly).not.toHaveBeenCalled();
   } finally {
     await app.dispose();
+  }
+});
+
+it('allows only the exact generated Live-only startup notes, once each', () => {
+  const helper = 'i6\t0.0\t-1';
+  const qualify = (notes: string[], liveOnlyAlwaysOnNotes?: string[]) =>
+    qualifySharedPlaybackOrchestra({
+      csdText: `<CsInstruments>instr 6\nendin</CsInstruments><CsScore>f 0 z\n${notes.join('\n')}\ne</CsScore>`,
+      liveOnlyAlwaysOnNotes,
+    });
+  expect(() => qualify([helper], [helper])).not.toThrow();
+  expect(() => qualify([helper])).toThrow(/Global Score/);
+  expect(() => qualify([], [helper])).toThrow(/missing its startup note/);
+  for (const extra of [helper, 'i7 0 -1', 'i"Pad_alwaysOn" 0 -1', 'i6 1 2']) {
+    expect(() => qualify([helper, extra], [helper])).toThrow(/Global Score/);
   }
 });
 

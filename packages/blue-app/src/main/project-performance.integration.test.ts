@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import {
+  BlueSynthBuilder,
   GenericInstrument,
   GenericScore,
   Instance,
@@ -105,6 +106,18 @@ for (const lifetime of ['alwaysOn', 'renderOnPlay'] as const) {
           kind,
           sampleRate: lifetime === 'alwaysOn' ? 44100 : 48000,
         });
+        if (kind === 'stock-only') {
+          // Live-only startup must run both numeric and named helpers exactly once.
+          for (const id of ['3', 'Pad']) {
+            const synth = new BlueSynthBuilder();
+            synth.setGlobalOrc(`chn_k "helper-${id}", 3`);
+            synth.setInstrumentText('aSignal init 0');
+            synth.setAlwaysOnInstrumentText(
+              `iCount chnget "helper-${id}"\nchnset iCount + 1, "helper-${id}"`,
+            );
+            data.getArrangement().addInstrumentWithId(synth, id);
+          }
+        }
         const master = join(directory, 'master.bluemast');
         const compare = kind === 'zero-track' && process.env.BLUE_COMPARE_SHARED_PCM === '1';
         if (compare) vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
@@ -147,6 +160,13 @@ for (const lifetime of ['alwaysOn', 'renderOnPlay'] as const) {
           });
           expect(shared.status().liveOnly).toBe(kind === 'stock-only');
           if (kind === 'stock-only') {
+            expect(shared.status().transport).toBe('stopped');
+            await vi.waitFor(async () =>
+              expect(await bridge.getChannels(['helper-3', 'helper-Pad'])).toEqual({
+                ok: true,
+                values: [1, 1],
+              }),
+            );
             expect(await shared.play()).toBe(false);
             expect(
               await shared.command({ ...shared.status().fence!, type: 'join-score' }),

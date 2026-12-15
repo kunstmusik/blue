@@ -410,7 +410,11 @@ export function makeSharedPlaybackCandidate(
 export function qualifySharedPlaybackOrchestra({
   csdText: csd,
   liveOrchestra,
-}: Pick<PreparedSharedScore['startup'], 'csdText' | 'liveOrchestra'>): void {
+  liveOnlyAlwaysOnNotes,
+}: Pick<
+  PreparedSharedScore['startup'],
+  'csdText' | 'liveOrchestra' | 'liveOnlyAlwaysOnNotes'
+>): void {
   const orchestra = /<CsInstruments>([\s\S]*?)<\/CsInstruments>/.exec(csd)?.[1];
   const score = /<CsScore>([\s\S]*?)<\/CsScore>/.exec(csd)?.[1];
   if (!orchestra || !score) throw new Error('The shared playback graph is incomplete.');
@@ -456,10 +460,13 @@ export function qualifySharedPlaybackOrchestra({
       `Shared playback is unavailable because the orchestra uses ${unsupported.replace(/\s/g, '')}. You can play Score or Clips separately.`,
     );
   }
+  // A Live-only host starts the generated helpers without playing the timeline.
+  // Consume each exact note once, including for named instruments.
+  const pendingHelpers = new Set(liveOnlyAlwaysOnNotes);
   let pinnedMixer = liveOrchestra?.mixerAddress;
   for (const line of score.split(/\r?\n/)) {
     const statement = line.split(';', 1)[0]!.trim();
-    if (isStartupFunctionTable(statement)) continue;
+    if (isStartupFunctionTable(statement) || pendingHelpers.delete(statement)) continue;
     if (pinnedMixer !== undefined && statement.replace(/\s+/g, ' ') === `i ${pinnedMixer} 0 -1`) {
       pinnedMixer = undefined;
       continue;
@@ -475,4 +482,6 @@ export function qualifySharedPlaybackOrchestra({
       );
     }
   }
+  if (pendingHelpers.size)
+    throw new Error('A generated always-on instrument is missing its startup note.');
 }
