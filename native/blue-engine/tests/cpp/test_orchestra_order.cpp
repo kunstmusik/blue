@@ -801,6 +801,22 @@ nchnls = 2
     require(next.outcome == OrchestraOutcome::Ready && layout->canAdopt(target, next.address, 2.25),
             "Could not reach the last address in the source bank");
   }
+  const auto middle = top - 8;
+  layout->hold(2.25, middle + .25);
+  const auto gap = layout->prepare(cs.get(), intent);
+  require(gap.outcome == OrchestraOutcome::Ready && gap.address > middle && gap.address < top &&
+              layout->canUse(target, gap.address, 2.25),
+          "Wrapping must use an ordered gap above a sustained earlier version");
+  layout->releaseReservation(gap.address, false);
+  layout->hold(2.25, top + .25);
+  const auto twoLeases = layout->prepare(cs.get(), intent);
+  require(twoLeases.outcome == OrchestraOutcome::Ready && !layout->canUse(target, twoLeases.address, 2.25),
+          "A temporary high note must still prevent adoption");
+  layout->retire(2.25, top + .25);
+  require(layout->canUse(target, twoLeases.address, 2.25),
+          "The reserved slot must be usable while the earlier version sustains");
+  layout->releaseReservation(twoLeases.address, false);
+  layout->retire(2.25, middle + .25);
   const auto wrap = layout->prepare(cs.get(), intent);
   require(wrap.outcome == OrchestraOutcome::Ready && wrap.address < top,
           "A silent source must reuse an earlier private address");

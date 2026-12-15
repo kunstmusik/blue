@@ -78,6 +78,7 @@ private:
   void drain();
   bool owns(const OrchestraRevisionRequest &intent) const noexcept;
   bool guards(const OrchestraRevisionRequest &intent, OrchestraFences observed) const noexcept;
+  bool finishCheck(Phase next) noexcept;
   void finish(OrchestraOutcome outcome) noexcept;
   void release(uint32_t address) noexcept;
   OrchestraRevisionReceipt receipt(OrchestraOutcome outcome, uint64_t id,

@@ -266,8 +266,7 @@ const OrchestraRevisionPublication::Claim *OrchestraRevisionPublication::probe(
       !phase_.compare_exchange_strong(phase, Phase::Checking, std::memory_order_acq_rel))
     return nullptr;
   if (!guards(request_, observed)) {
-    release(preparation_.address);
-    finish(Outcome::Stale);
+    if (finishCheck(Phase::Finalizing)) refuseClaim(nullptr, Outcome::Stale);
     return nullptr;
   }
   frame_ = frame;
@@ -279,6 +278,12 @@ bool OrchestraRevisionPublication::confirmClaim(bool ordered, uint64_t maxWaitFr
   if (!ordered && !firstBlockedFrame_) firstBlockedFrame_ = frame_;
   const bool expired = !ordered && frame_ - *firstBlockedFrame_ >= maxWaitFrames;
   const auto next = ordered ? Phase::Claimed : expired ? Phase::Finalizing : Phase::Submitted;
+  if (!finishCheck(next)) return false;
+  if (expired) refuseClaim(OrchestraLeaseBusy, Outcome::Stale);
+  return ordered;
+}
+
+bool OrchestraRevisionPublication::finishCheck(Phase next) noexcept {
   auto phase = Phase::Checking;
   if (!phase_.compare_exchange_strong(phase, next, std::memory_order_acq_rel)) {
     // Cancellation owns the decision but cannot reclaim the reservation
@@ -287,8 +292,7 @@ bool OrchestraRevisionPublication::confirmClaim(bool ordered, uint64_t maxWaitFr
     finish(closed_.load(std::memory_order_acquire) ? Outcome::SessionEnded : Outcome::Cancelled);
     return false;
   }
-  if (expired) refuseClaim(OrchestraLeaseBusy, Outcome::Stale);
-  return ordered;
+  return true;
 }
 
 void OrchestraRevisionPublication::refuseClaim(const char *diagnostic, Outcome outcome) noexcept {

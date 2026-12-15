@@ -756,26 +756,21 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
   const auto addresses = target->activeAddresses(std::memory_order_acquire);
   const auto current = addresses.first;
   const auto predecessor = addresses.second;
-  uint32_t lastLeased = 0;
-  for (auto address = binding.address; address <= binding.last; ++address) {
-    if (target->slots[address - binding.address].leases.load(std::memory_order_acquire)) lastLeased = address;
-  }
+  // Pick the first usable slot after as many leases as possible. Within
+  // the same gap prefer a slot after current, in case another attack starts
+  // during compilation. If higher voices remain, only dispatch has to wait.
   uint32_t address = 0;
-  const auto choose = [&](uint32_t first, uint32_t last) {
-    for (auto candidate = first; candidate <= last; ++candidate) {
-      if (candidate != current && candidate != predecessor &&
-          !target->slots[candidate - binding.address].quarantined.load(std::memory_order_relaxed) &&
-          !target->slots[candidate - binding.address].leases.load(std::memory_order_acquire))
-        return candidate;
+  uint32_t lastLeased = 0;
+  for (auto candidate = binding.address; candidate <= binding.last; ++candidate) {
+    const auto &slot = target->slots[candidate - binding.address];
+    if (slot.leases.load(std::memory_order_acquire)) {
+      lastLeased = candidate;
+      continue;
     }
-    return uint32_t{0};
-  };
-  // Prefer a later address so a note established while this body compiles
-  // cannot reorder the old and new definitions at the claim boundary.
-  address = choose(std::max({binding.address, lastLeased + 1, current + 1}), binding.last);
-  // A lower, inactive slot is safe to compile. Only dispatch must wait for
-  // higher-address voices to retire, checked by the performer on every block.
-  if (!address) address = choose(binding.address, binding.last);
+    if (candidate == current || candidate == predecessor ||
+        slot.quarantined.load(std::memory_order_relaxed)) continue;
+    if (address <= lastLeased || (address < current && candidate > current)) address = candidate;
+  }
   if (!address) {
     return {Outcome::Capacity, 0, "No private address can precede the following source and follow every active version"};
   }
