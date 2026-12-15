@@ -41,6 +41,8 @@ struct Fixture {
   CsoundEngine engine;
   RuntimeScoreOwner owner;
 
+  Fixture() = default;
+
   explicit Fixture(bool stock, const std::string &mixerOrchestra = {}, bool revisable = false) {
     engine.setThreadPriorityElevationEnabled(false);
     std::string source = std::string(R"(sr = 48000
@@ -250,21 +252,32 @@ int observeCompile(csound::CSOUND *cs, const char *text, int async) {
   return compileOrc(cs, text, async);
 }
 
-void competingExit(bool mixer) {
-  Fixture fixture(false, mixer ? mixerFixture() : std::string{}, !mixer);
+enum class ExitCase { Orchestra, SharedMixer, OrdinaryMixer };
+
+void competingExit(ExitCase mode) {
+  const bool mixer = mode != ExitCase::Orchestra;
+  const bool ordinary = mode == ExitCase::OrdinaryMixer;
+  Fixture fixture = ordinary ? Fixture{} : Fixture(false, mixer ? mixerFixture() : std::string{}, !mixer);
   performBlock = Loader::csoundPerformKsmps;
   compileOrc = Loader::csoundCompileOrc;
   Loader::csoundPerformKsmps = holdExit;
   Loader::csoundCompileOrc = observeCompile;
-  fixture.start();
-  if (mixer)
-    waitFor([&] { return fixture.engine.mixerRevisionStatus().flags & MixerReady; }, "Mixer did not bind");
-  require(fixture.evaluate(1, Language::Orchestra, "instr ExitProbe\nexitnow 0\nendin\n").disposition ==
-              Disposition::Evaluated, "Failed to install exit probe");
   std::future<MixerRevisionReceipt> pending;
   struct ReleaseBlock { ~ReleaseBlock() { resumeExit = true; } } release;
-  require(fixture.evaluate(2, Language::Score, "i \"ExitProbe\" 0 1\n").disposition == Disposition::Submitted,
-          "Exit event was not submitted");
+  const std::string probe = "instr ExitProbe\nexitnow 0\nendin\n";
+  if (ordinary) {
+    fixture.engine.setThreadPriorityElevationEnabled(false);
+    require(fixture.engine.create() && fixture.engine.setOption("-+rtaudio=null -odac -d -m0") &&
+                fixture.engine.compileOrc(mixerFixture() + "\n" + probe) &&
+                fixture.engine.readScore("i 1 0 -1\ni \"ExitProbe\" 0.1 1\nf 0 z\n") &&
+                fixture.engine.start(), "Could not start the ordinary mixer");
+  } else {
+    fixture.start();
+    require(fixture.evaluate(1, Language::Orchestra, probe).disposition ==
+                Disposition::Evaluated, "Failed to install exit probe");
+    require(fixture.evaluate(2, Language::Score, "i \"ExitProbe\" 0 1\n").disposition == Disposition::Submitted,
+            "Exit event was not submitted");
+  }
   waitFor([] { return exiting.load(); }, "Exit event did not reach the last block");
   if (mixer) {
     const auto state = fixture.engine.mixerRevisionStatus();
@@ -293,11 +306,17 @@ void competingExit(bool mixer) {
   resumeExit = true;
   if (mixer) require(pending.get().outcome != MixerOutcome::Prepared, "Installed a mixer after exit");
   waitFor([&] { return !fixture.engine.isRunning(); }, "Exit did not settle the competing compiler");
+  if (ordinary && Loader::csoundGetVersion() == 7000)
+    require(!fixture.engine.start(), "Restart reused an exited mixer instance");
   fixture.engine.stop();
   require(enteredCompiler.load() == (Loader::csoundGetVersion() != 7000),
           "Unexpected Csound compiler access during the terminal block");
-  require(fixture.snapshot().readiness == RuntimeScoreSharedReadiness::HOST_FAULT,
-          "Competing compile lost the terminal fault");
+  if (!ordinary)
+    require(fixture.snapshot().readiness == RuntimeScoreSharedReadiness::HOST_FAULT,
+            "Competing compile lost the terminal fault");
+  if (Loader::csoundGetVersion() == 7000)
+    require(!fixture.engine.getStateSnapshot().engineCreated,
+            "The failed 7.0 instance survived Stop");
   fixture.engine.destroy();
   require(fixture.engine.create(), "Could not create a fresh engine after competing exit");
 }
@@ -371,14 +390,14 @@ int main(int argc, char **argv) {
     else if (mode == "sync-exit") synchronousExit(false);
     else if (mode == "stock-sync-exit") synchronousExit(true);
     else if (mode == "negative-exit") synchronousExit(false, true);
-    else if (mode == "orchestra-exit") competingExit(false);
+    else if (mode == "orchestra-exit") competingExit(ExitCase::Orchestra);
     else if (mode == "mixer-initializer-exit") {
       if (!liveMixerHostBuilt()) return 77;
       mixerInitializerExit();
     }
-    else if (mode == "mixer-exit") {
+    else if (mode == "mixer-exit" || mode == "ordinary-mixer-exit") {
       if (!liveMixerHostBuilt()) return 77;
-      competingExit(true);
+      competingExit(mode == "mixer-exit" ? ExitCase::SharedMixer : ExitCase::OrdinaryMixer);
     }
     else if (mode == "mixer") {
       if (!liveMixerHostBuilt()) return 77;

@@ -235,7 +235,7 @@ jobs:
             ),
             ...[
               'shared', 'stock', 'exit', 'stock-exit', 'sync-exit', 'stock-sync-exit', 'negative-exit',
-              'orchestra-exit', 'mixer-exit', 'mixer-initializer-exit', 'mixer',
+              'orchestra-exit', 'mixer-exit', 'ordinary-mixer-exit', 'mixer-initializer-exit', 'mixer',
             ].map((mode) => 'ProjectEvaluate-' + mode),
           ];
           const passedNative = new Set(

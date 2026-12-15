@@ -455,6 +455,10 @@ bool CsoundEngine::compileOrc(const std::string &orc, ChannelWriteReceipt *recom
     // A naturally completed thread can still be joinable after publishing
     // STOPPED, so join it even when running_ is already false.
     joinPerformThread(wasRunning);
+    if (!csound_) {
+      setLastError("The failed performance requires a new Csound instance");
+      return false;
+    }
     if (recompiledWrites && wasRunning)
       *recompiledWrites = terminalChannelWrites_;
   }
@@ -1075,7 +1079,7 @@ public:
         !engine.projectEvaluationFault_.empty()) return;
     engine.drainChannelsBeforePark_ = operation == Evaluate;
     engine.projectEvaluationRequested_.store(true, std::memory_order_release);
-    if (engine.runtimeScore_->isStockScore()) engine.wakeStockScore();
+    if (engine.runtimeScore_ && engine.runtimeScore_->isStockScore()) engine.wakeStockScore();
     engine.projectEvaluationReady_.wait(lock_, [&] {
       return engine.projectEvaluationParked_ || engine.projectEvaluationEnded_;
     });
@@ -1125,7 +1129,7 @@ private:
 };
 
 int CsoundEngine::compileLiveSource(const char *source, bool mixer) {
-  if (!runtimeScore_ || !runtimeScore_->isShared() || CsoundLoader::csoundGetVersion() != 7000)
+  if (CsoundLoader::csoundGetVersion() != 7000)
     return CsoundLoader::csoundCompileOrc(csound_, source, 0);
 
   // The 7.0 performer can jump out holding API_lock. Waiting for the worker
@@ -1371,6 +1375,10 @@ bool CsoundEngine::start() {
   // process during restart stress.
   if (performThread_.joinable()) {
     joinPerformThread(false);
+    if (!csound_) {
+      setLastError("The failed performance requires a new Csound instance");
+      return false;
+    }
   }
 
   if (runtimeScore_ && !runtimeScoreStartupAvailable_) {
@@ -2136,12 +2144,14 @@ void CsoundEngine::performThread() {
 
     if (result != 0) {
       if (orchestra_) orchestra_->completeBlock(false);
-      const bool projectAudio = runtimeScore_ && runtimeScore_->isShared();
-      const bool explicitProjectExit = projectAudio && result > 0 && (result & kCsoundExitJumpFlag);
+      const bool shared = runtimeScore_ && runtimeScore_->isShared();
+      const bool coldMixer = liveMixer_ && liveMixer_->hasColdBank();
+      const bool stock70 = CsoundLoader::csoundGetVersion() == 7000;
+      const bool guardExit = shared || (coldMixer && stock70);
+      const bool explicitProjectExit = guardExit && result > 0 && (result & kCsoundExitJumpFlag);
       // A jump with a nonzero exit code can arrive as a negative perform
-      // result. Keep any 7.0 Project Audio failure on the Csound owner thread.
-      destroyOnPerformer = projectAudio && (result < 0 || explicitProjectExit) &&
-          CsoundLoader::csoundGetVersion() == 7000;
+      // result. A whole-CSD mixer can own the same lock as shared audio.
+      destroyOnPerformer = guardExit && stock70 && (result < 0 || explicitProjectExit);
       if (result < 0 || explicitProjectExit) {
         stopReason = EngineStopReason::FAILED;
         terminalError = explicitProjectExit ? "Csound explicitly ended Project Audio" : "Csound performance failed";
