@@ -1072,7 +1072,10 @@ export class SharedProjectPlayback {
     return this.command({ ...status.fence, type: 'join-score' }).then(({ ok }) => ok);
   }
 
-  async evaluate(request: EvaluateCodeRequest): Promise<EvaluateCodeResult> {
+  async evaluate(
+    request: EvaluateCodeRequest,
+    isEditorCurrent: () => boolean = () => true,
+  ): Promise<EvaluateCodeResult> {
     const graph = this.graph;
     const status = this.status();
     const current = status.fence;
@@ -1093,13 +1096,14 @@ export class SharedProjectPlayback {
       requested.generation !== current.generation
     )
       return decline('Project Audio changed. Turn Power on and evaluate again.');
+    if (!isEditorCurrent()) return decline('The editor changed before evaluation could be sent.');
     if (!graph.handle.evaluate)
       return decline('This engine cannot evaluate code. Select the bundled Blue Engine.');
     const fence = this.audioFence();
     const release = fence && this.coordinator.retainInput(fence);
     if (!release) return decline('Project Audio is no longer ready.');
     try {
-      return await graph.handle.evaluate(request);
+      return await graph.handle.evaluate(request, isEditorCurrent);
     } finally {
       release();
     }

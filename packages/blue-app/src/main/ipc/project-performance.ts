@@ -13,6 +13,48 @@ export function acceptsPerformanceSender(
     isWorkbench()
   );
 }
+
+type EvaluationFrame = Pick<Electron.WebFrameMain, 'processId' | 'routingId'>;
+type EvaluationEvent = Pick<Electron.IpcMainInvokeEvent, 'frameId' | 'processId'> & {
+  sender: { readonly mainFrame: EvaluationFrame; isDestroyed(): boolean };
+  readonly senderFrame: EvaluationFrame | null;
+};
+
+/** An Electron frame wrapper can survive a reload while the sender routing ID changes. */
+export function createEvaluationRequests() {
+  const documents = new WeakMap<
+    EvaluationEvent['sender'],
+    { frameId: number; processId: number; lastRequest: number }
+  >();
+  return (
+    event: EvaluationEvent,
+    requestId: number,
+    isWorkbench: () => boolean = () => true,
+  ): (() => boolean) | undefined => {
+    const { sender, frameId, processId } = event;
+    const ownsFrame = () => {
+      if (sender.isDestroyed()) return false;
+      const frame = sender.mainFrame;
+      return (
+        frame?.routingId === frameId &&
+        frame.processId === processId &&
+        frame === event.senderFrame &&
+        isWorkbench()
+      );
+    };
+    if (!Number.isSafeInteger(requestId) || requestId <= 0 || !ownsFrame()) return;
+
+    let document = documents.get(sender);
+    if (!document || document.frameId !== frameId || document.processId !== processId) {
+      document = { frameId, processId, lastRequest: 0 };
+      documents.set(sender, document);
+    }
+    if (requestId <= document.lastRequest) return;
+    document.lastRequest = requestId;
+    return () => documents.get(sender) === document && ownsFrame();
+  };
+}
+
 export function matchesInputSession(value: unknown, sessionId: number): boolean {
   return value === sessionId && Number.isSafeInteger(sessionId) && sessionId > 0;
 }

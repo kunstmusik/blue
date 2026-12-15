@@ -186,6 +186,7 @@ import { PianoRollAuditions, resolveRollNotes } from './piano-roll-audition';
 import { evaluateOrdinaryProject, type ProjectPerformance } from './project-performance';
 import {
   acceptsPerformanceSender,
+  createEvaluationRequests,
   createPerformanceOwners,
   isRollRequest,
   matchesInputFence,
@@ -6471,7 +6472,7 @@ ipcRegistration.handle(
 
 // ─── Evaluate Code IPC Handler ───
 
-const evaluationRequests = new WeakMap<Electron.WebFrameMain, number>();
+const admitEvaluationRequest = createEvaluationRequests();
 ipcRegistration.handle(
   'engine:evaluate-code',
   async (event, request: import('../shared/project-performance').EvaluateCodeRequest) => {
@@ -6481,16 +6482,11 @@ ipcRegistration.handle(
       disposition: 'rejected' as const,
       message,
     });
-    const frame = event.senderFrame;
     if (
-      !frame ||
-      !isPerformanceWindow(event) ||
       !request ||
       typeof request.text !== 'string' ||
       !request.text.trim() ||
       (request.ordinary !== undefined && typeof request.ordinary !== 'boolean') ||
-      !Number.isSafeInteger(request.requestId) ||
-      request.requestId <= (evaluationRequests.get(frame) ?? 0) ||
       !(
         (request.editorKind === 'orc' &&
           ['BlueLiveLiveCodeTab', 'GlobalOrchestraTopComponent'].includes(request.sourcePanelId)) ||
@@ -6498,14 +6494,17 @@ ipcRegistration.handle(
       )
     )
       return reject('Invalid or expired editor request.');
-    evaluationRequests.set(frame, request.requestId);
+    const isEditorCurrent = admitEvaluationRequest(event, request.requestId, () =>
+      someLiveWorkbenchWebContents((contents) => contents === event.sender),
+    );
+    if (!isEditorCurrent) return reject('Invalid or expired editor request.');
     if (!request.ordinary) {
       const target = codeEvaluationTarget(
         !!engineBridge?.isCurrentlyPlaying(),
         sharedProjectPlayback.status(),
       );
       return target === 'shared'
-        ? sharedProjectPlayback.evaluate(request)
+        ? sharedProjectPlayback.evaluate(request, isEditorCurrent)
         : reject(SHARED_EVALUATION_GUIDANCE);
     }
     const bridge = engineBridge;
@@ -6518,7 +6517,7 @@ ipcRegistration.handle(
       return (
         engineBridge === bridge &&
         bridge.getActiveSession() === session &&
-        isPerformanceWindow(event) &&
+        isEditorCurrent() &&
         !activeAuditionPlayback &&
         latest.fence !== null &&
         activePlaybackDocumentId === latest.fence.documentId &&

@@ -5,6 +5,7 @@ import type { EngineClient } from '@blue/engine-client';
 import { codeEvaluationTarget } from '../shared/clip-playback';
 import {
   acceptsPerformanceSender,
+  createEvaluationRequests,
   matchesInputFence,
   matchesInputSession,
 } from './ipc/project-performance';
@@ -227,4 +228,74 @@ describe('ordinary Project Audio evaluation', () => {
       expect(evaluateRealtime.mock.calls).toEqual(Array(4).fill([language, text, current]));
     },
   );
+});
+
+describe('Evaluate request ownership', () => {
+  it.each(['reload', 'renderer replacement'] as const)(
+    'restarts the renderer counter after %s with a reused WebFrameMain',
+    (change) => {
+      const admit = createEvaluationRequests();
+      const frame = { processId: 60, routingId: 8 };
+      const sender = { mainFrame: frame, isDestroyed: () => false };
+      const original = {
+        sender,
+        senderFrame: frame,
+        processId: frame.processId,
+        frameId: frame.routingId,
+      };
+
+      const pending = admit(original, 26)!;
+      expect(pending()).toBe(true);
+      expect(admit(original, 26)).toBeUndefined();
+      expect(admit(original, 21)).toBeUndefined();
+      if (change === 'reload') frame.routingId = 12;
+      else frame.processId = 61;
+
+      // Electron reuses the same JS wrapper for the new routing identity.
+      // An old event may still reference that wrapper and remains invalid.
+      expect(pending()).toBe(false);
+      expect(admit(original, 99)).toBeUndefined();
+      const reloaded = { ...original, processId: frame.processId, frameId: frame.routingId };
+      expect(admit(reloaded, 1)?.()).toBe(true);
+      expect(admit(reloaded, 1)).toBeUndefined();
+      expect(admit(original, 100)).toBeUndefined();
+      expect(admit(reloaded, 2)?.()).toBe(true);
+    },
+  );
+
+  it('rejects missing or foreign frames and keeps different windows independent', () => {
+    const admit = createEvaluationRequests();
+    const frame = { processId: 60, routingId: 8 };
+    let destroyed = false;
+    const sender = { mainFrame: frame, isDestroyed: () => destroyed };
+    const event = { sender, senderFrame: frame, processId: 60, frameId: 8 };
+    expect(admit({ ...event, senderFrame: null }, 99)).toBeUndefined();
+    expect(admit({ ...event, senderFrame: { ...frame } }, 99)).toBeUndefined();
+    expect(admit(event, 0)).toBeUndefined();
+    expect(admit(event, Infinity)).toBeUndefined();
+    expect(admit(event, 99, () => false)).toBeUndefined();
+    let hasWorkbench = true;
+    const pending = admit(event, 1, () => hasWorkbench)!;
+    expect(pending()).toBe(true);
+
+    const anotherFrame = { processId: 60, routingId: 9 };
+    expect(
+      admit(
+        {
+          sender: { mainFrame: anotherFrame, isDestroyed: () => false },
+          senderFrame: anotherFrame,
+          processId: 60,
+          frameId: 9,
+        },
+        1,
+      )?.(),
+    ).toBe(true);
+
+    hasWorkbench = false;
+    expect(pending()).toBe(false);
+    hasWorkbench = true;
+    destroyed = true;
+    expect(pending()).toBe(false);
+    expect(admit(event, 2)).toBeUndefined();
+  });
 });

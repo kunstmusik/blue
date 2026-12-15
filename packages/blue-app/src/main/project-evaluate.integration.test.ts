@@ -88,6 +88,42 @@ it('distinguishes a pre-send rejection from an uncertain completion', async () =
   expect(projectEvaluate).toHaveBeenCalledOnce();
 });
 
+it('fences a queued shared evaluation when the editor reloads while audio stays current', async () => {
+  const queued = createDeferred<void>();
+  const send = vi.fn();
+  let editorCurrent = true;
+  const projectEvaluate = vi.fn<EngineClient['projectEvaluate']>(async (_command, canSend) => {
+    await queued.promise;
+    if (!canSend?.()) return { ok: false, message: 'Editor document changed.' };
+    send();
+    return { ok: false, uncertain: true, message: 'Connection closed.' };
+  });
+  const evaluate = projectEvaluator(
+    { projectEvaluate },
+    { sessionId: 31n, generation: 75n },
+    () => true,
+  );
+  const pending = evaluate(
+    {
+      requestId: 1,
+      sourcePanelId: 'GlobalScoreTopComponent',
+      editorKind: 'sco',
+      text: 'i1 0 1',
+      fence: null,
+    },
+    () => editorCurrent,
+  );
+  editorCurrent = false;
+  queued.resolve();
+  await expect(pending).resolves.toMatchObject({
+    ok: false,
+    routedTo: 'none',
+    disposition: 'rejected',
+    message: 'Editor document changed.',
+  });
+  expect(send).not.toHaveBeenCalled();
+});
+
 for (const mode of ['alwaysOn', 'renderOnPlay'] as const) {
   for (const state of ['parked', 'score', 'clips', 'combined'] as const) {
     it.skipIf(skipNative)(

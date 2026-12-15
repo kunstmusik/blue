@@ -264,7 +264,10 @@ export function projectEvaluator(
   isCurrent: () => boolean,
 ) {
   let next = 1n;
-  return async (request: EvaluateCodeRequest): Promise<EvaluateCodeResult> => {
+  return async (
+    request: EvaluateCodeRequest,
+    isEditorCurrent: () => boolean = () => true,
+  ): Promise<EvaluateCodeResult> => {
     const unknown: EvaluateCodeResult = {
       ok: false,
       routedTo: 'shared',
@@ -278,7 +281,7 @@ export function projectEvaluator(
           language: request.editorKind === 'orc' ? 'orchestra' : 'score',
           text: request.text,
         },
-        isCurrent,
+        () => isCurrent() && isEditorCurrent(),
       );
       if (!result.ok)
         return result.uncertain
