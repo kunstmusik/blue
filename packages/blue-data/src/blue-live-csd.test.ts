@@ -317,6 +317,26 @@ describe('shared project audio preparation', () => {
     }
   });
 
+  it('keeps Live-only helpers clear of the private disk end marker for named targets', async () => {
+    const data = createProjectWithInstrument();
+    data.setRenderEndTime(8);
+    for (const id of ['2', 'Pad']) {
+      const synth = new BlueSynthBuilder();
+      synth.setInstrumentText('aSignal init 0');
+      synth.setAlwaysOnInstrumentText('aMonitor init 0');
+      data.getArrangement().addInstrumentWithId(synth, id);
+    }
+
+    const prepared = await prepareSharedLiveOnly(data);
+    expect(prepared.eligible).toBe(true);
+    if (!prepared.eligible) return;
+    const { csdText, liveOnlyAlwaysOnNotes, midiInstrumentTargets } = prepared.startup;
+    expect(csdText).toContain('instr 3 ; reserved disk render end');
+    expect(csdText.match(/\binstr 3\b/g)).toHaveLength(1);
+    expect(liveOnlyAlwaysOnNotes).toEqual(['i4\t0.0\t-1', 'i"Pad_alwaysOn"\t0.0\t-1']);
+    expect(midiInstrumentTargets.map((target) => target.assignmentId)).toEqual(['1', '2', 'Pad']);
+  });
+
   it('starts only compatibility infrastructure once and uses the ordinary realtime project settings', async () => {
     const data = createProjectWithInstrument();
     data.getProjectProperties().sampleRate = '88200';
@@ -350,7 +370,9 @@ describe('shared project audio preparation', () => {
     expect(csd.match(/giStartup init 17/g)).toHaveLength(1);
     expect(csd.match(/f15 0 16 10 1/g)).toHaveLength(1);
     expect(csd).not.toContain('f63');
-    expect(csd.match(/^i3[\t ]+0(?:\.0)?[\t ]+-1$/gm)).toHaveLength(1);
+    const helpers = csd.match(/^i3[\t ]+0(?:\.0)?[\t ]+-1$/gm);
+    expect(helpers).toHaveLength(1);
+    expect(prepared.startup.liveOnlyAlwaysOnNotes).toEqual(helpers);
     expect(data.getProjectProperties().getRealtimeCsoundOptions()).toContain(
       '--omacro:fromProject=1',
     );

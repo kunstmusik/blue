@@ -126,6 +126,8 @@ export type RenderCsdResult = {
   liveOrchestra?: LiveOrchestraPlan;
   /** Reason a requested live Orchestra layout fell back to the ordinary startup program. */
   liveOrchestraUnavailable?: string;
+  /** Exact generated always-on instrument notes for Live-only startup, excluding authored Score events. */
+  liveOnlyAlwaysOnNotes?: readonly string[];
   /** Stable effect channels driven by stock Score parameter instruments in this shared session. */
   sharedEffectAutomation?: readonly string[];
   /** Immutable startup material for an interactive whole-CSD or scheduler-owned performance. */
@@ -246,6 +248,7 @@ interface StandardCSDOrchestraInputs {
   allStringChannels: ReturnType<CompileData['getStringChannels']>;
   parameterMap: ReturnType<typeof buildParameterMap>;
   globalSco: string;
+  liveOnlyAlwaysOnNotes?: readonly string[];
   mixerInstruments: string;
   structuralMixerInstruments: string;
   arrangementGlobalOrc: string;
@@ -578,8 +581,11 @@ function prepareStandardCSDOrchestraInputs(
   // or exposing this private number as an input target.
   if (state.sharedPlayback && compiledNamedPerformanceTargets.get(compileData)?.size) {
     const disk = getRenderWindow(blueData, 'disk');
-    if (disk.endTime > 0 && disk.endTime > disk.startTime)
-      state.reservedEndId = clonedArrangement.getNextInstrumentId();
+    if (disk.endTime > 0 && disk.endTime > disk.startTime) {
+      // Claim the slot before allocating always-on helpers. Empty instruments
+      // emit no source, so only the private end marker below declares this ID.
+      state.reservedEndId = String(clonedArrangement.addInstrumentAtEnd(new GenericInstrument()));
+    }
   }
   if (finishAtSelectedEnd && endTime > 0 && endTime > startTime) {
     const renderEndInstrument = createRenderEndInstrument(blueData);
@@ -661,18 +667,21 @@ function prepareStandardCSDOrchestraInputs(
     nchnls,
   );
 
+  const alwaysOnNotes = new NoteList();
   for (const instrument of alwaysOnInstruments) {
     const sourceId = compileData.getInstrSourceId(instrument);
     if (sourceId && /^\d+$/.test(sourceId)) {
       const instrId = clonedArrangement.addInstrumentAtEnd(instrument);
       if (state.liveOrchestra) state.liveOrchestraHelpers.add(instrId);
-      addScoreNote(blueData, noteList, `i${instrId} 0 ${globalDur}`);
+      addScoreNote(blueData, alwaysOnNotes, `i${instrId} 0 ${globalDur}`);
     } else {
       const alwaysOnId = `${sourceId ?? 'unknown'}_alwaysOn`;
       clonedArrangement.addInstrumentWithId(instrument, alwaysOnId, false);
-      addScoreNote(blueData, noteList, `i"${alwaysOnId}" 0 ${globalDur}`);
+      addScoreNote(blueData, alwaysOnNotes, `i"${alwaysOnId}" 0 ${globalDur}`);
     }
   }
+
+  noteList.merge(alwaysOnNotes);
 
   let mixerEffectUDOs: string[] = [];
   let mixerInstruments = '';
@@ -768,6 +777,9 @@ function prepareStandardCSDOrchestraInputs(
     allStringChannels,
     parameterMap,
     globalSco,
+    liveOnlyAlwaysOnNotes: state.liveOnly
+      ? alwaysOnNotes.map((note) => note.toScoreText())
+      : undefined,
     mixerInstruments,
     structuralMixerInstruments,
     arrangementGlobalOrc,
@@ -1100,6 +1112,9 @@ function assembleStandardCSDResult(
   return {
     result: {
       csdText,
+      ...(inputs.liveOnlyAlwaysOnNotes?.length && {
+        liveOnlyAlwaysOnNotes: inputs.liveOnlyAlwaysOnNotes,
+      }),
       ...(state.sharedEffectAutomation && { sharedEffectAutomation: state.sharedEffectAutomation }),
       ...(inputs.liveMixer ? { liveMixer: inputs.liveMixer, startupDependencySignature } : {}),
       ...(liveOrchestra ? { liveOrchestra, startupDependencySignature } : {}),
