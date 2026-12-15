@@ -1,7 +1,7 @@
 #pragma once
 
 #include "CsoundTypes.h"
-#include <functional>
+#include "LiveSourceCompiler.h"
 #include <memory>
 #include "../engine/MixerRevisionPublication.h"
 
@@ -14,7 +14,7 @@ std::shared_ptr<const StockMixerMacros> readStockMixerMacros(csound::CSOUND *cs,
 
 MixerRevisionPublication::PrepareCold openStockColdBank(
     csound::CSOUND *cs, MixerRevisionPublication *publication = nullptr,
-    std::shared_ptr<const StockMixerMacros> macros = {}, std::function<int(const char *)> compile = {});
+    std::shared_ptr<const StockMixerMacros> macros = {}, LiveSourceCompiler compile = {});
 void recordStockColdInitialization(csound::CSOUND *cs, uint16_t rack) noexcept;
 
 // Shared playback and the cold mixer use the same message callback. Scoped

@@ -17,6 +17,7 @@
 #include <iosfwd>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <thread>
@@ -289,7 +290,7 @@ private:
   void wakeStockScore();
   class ProjectBoundary;
   class ProjectCompiler;
-  int compileLiveSource(const char *source, bool mixer);
+  std::optional<int> compileLiveSource(const char *source, bool mixer);
   std::string waitForProjectEvaluation(bool &destroyOnCaller);
   void syncSharedMemoryFromChannels();
   void syncSharedMemoryFromChannels(

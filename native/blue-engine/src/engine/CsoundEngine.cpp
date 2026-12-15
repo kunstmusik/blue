@@ -1145,7 +1145,7 @@ private:
   std::unique_lock<std::mutex> compiler_;
 };
 
-int CsoundEngine::compileLiveSource(const char *source, bool mixer) {
+std::optional<int> CsoundEngine::compileLiveSource(const char *source, bool mixer) {
   if (CsoundLoader::csoundGetVersion() != 7000)
     return CsoundLoader::csoundCompileOrc(csound_, source, 0);
 
@@ -1153,7 +1153,7 @@ int CsoundEngine::compileLiveSource(const char *source, bool mixer) {
   // after that jump is too late if it has already entered csoundCompileOrc.
   // Only park for the API call: cold rack retirement needs running blocks.
   ProjectBoundary boundary(*this, ProjectBoundary::LiveCompile);
-  if (!boundary.parked()) return csound::CSOUND_ERROR;
+  if (!boundary.parked()) return std::nullopt;
   const int result = CsoundLoader::csoundCompileOrc(csound_, source, 0);
   // Private Orchestra bodies only define instruments. Cold effects also
   // initialize authored code immediately on the lifecycle caller.
@@ -2210,17 +2210,17 @@ void CsoundEngine::performThread() {
   }
   // Leave the audio scheduling policy before final publication, locks or reset.
   scheduling.restore();
+  // Close publication before a declined compile can report a source error.
+  // The Orchestra worker may itself be waiting for the boundary notification.
+  const bool preservePerformanceState = preservePerformanceState_.load(std::memory_order_acquire);
+  if (!preservePerformanceState && liveMixer_) liveMixer_->end();
+  if (orchestra_) orchestra_->end();
   {
     std::lock_guard<std::mutex> lock(projectEvaluationMutex_);
     projectEvaluationEnded_ = true;
   }
   projectEvaluationReady_.notify_one();
-  const bool preservePerformanceState = preservePerformanceState_.load(std::memory_order_acquire);
-  if (!preservePerformanceState && liveMixer_) liveMixer_->end();
-  if (orchestra_) {
-    orchestra_->end();
-    orchestra_->joinCompiler();
-  }
+  if (orchestra_) orchestra_->joinCompiler();
 
   if (shouldStop_.load(std::memory_order_relaxed) && !destroyOnPerformer && !destroyOnEvaluationCaller) {
     stopReason = EngineStopReason::STOP_REQUESTED;

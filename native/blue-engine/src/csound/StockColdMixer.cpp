@@ -702,7 +702,7 @@ size_t failedRegistrations(Instance *cs, const Rename &names, size_t count) {
 class ColdDefinitions {
 public:
   ColdDefinitions(Instance *cs, MixerRevisionPublication *publication,
-                  std::shared_ptr<const StockMixerMacros> macros, std::function<int(const char *)> compile)
+                  std::shared_ptr<const StockMixerMacros> macros, LiveSourceCompiler compile)
       : cs_(cs), mixer_(publication), macros_(std::move(macros)), compile_(std::move(compile)),
         trace_(std::getenv("BLUE_LIVE_MIXER_PREP_TIMING") != nullptr) {
     if (mixer_)
@@ -865,18 +865,23 @@ public:
       return MixerOutcome::Capacity;
     }
     const auto beforeCleanup = Clock::now();
-    if (!remove.empty() && !retireInstrument(rack, remove)) {
-      detail = "The private stock instrument did not reach its cleanup boundary";
-      return MixerOutcome::Failed;
+    if (!remove.empty()) {
+      const auto retired = retireInstrument(rack, remove);
+      if (retired == MixerOutcome::Failed)
+        detail = "The private stock instrument did not reach its cleanup boundary";
+      if (retired != MixerOutcome::Prepared) return retired;
     }
     const auto cleanupTime = Clock::now() - beforeCleanup;
     InstallDiagnostics diagnostics{cs_, rack};
     currentInstall = &diagnostics;
-    charge(orc);
     const auto beforeCompile = Clock::now();
-    const auto compiled = compile_(orc.c_str());
+    const auto result = compile_(orc.c_str());
     const auto afterCompile = Clock::now();
     currentInstall = nullptr;
+    if (!result) return MixerOutcome::SessionEnded;
+    charge(orc);
+    if (mixer_ && mixer_->ended()) return MixerOutcome::SessionEnded;
+    const int compiled = *result;
     // A stock initializer runs after the new instrument template has merged.
     if (instrument)
       instruments_[rack].hasTemplate = compiled == 0 || diagnostics.initializerError;
@@ -884,9 +889,9 @@ public:
       if (compiled == 0) {
         definitionCount_ += count;
         installed_.emplace(std::move(canonical), std::move(voice));
-      } else {
-        // Some semantic failures leave opcode symbols in the stock registry.
-        // Budget the actual entries while allowing ordinary syntax correction.
+      } else if (compiled == csound::CSOUND_ERROR) {
+        // Only recoverable failures can leave registrations in a usable
+        // instance. A fatal initializer may have exited holding the API lock.
         definitionCount_ += failedRegistrations(cs_, names, count);
       }
     }
@@ -1008,34 +1013,35 @@ private:
       mixer_->setCompileBudget(budget_);
   }
 
-  bool retireInstrument(uint16_t rack, const std::string &remove) {
+  MixerOutcome retireInstrument(uint16_t rack, const std::string &remove) {
     auto &prior = instruments_[rack];
     const auto quantum = Loader::csoundGetKsmps(cs_);
     const double rate = Loader::csoundGetSr(cs_);
     if (quantum <= 0 || rate <= 0)
-      return false;
+      return MixerOutcome::Failed;
     if (!prior.releaseCount) {
       prior.releaseCount = mixer_->coldReleaseCount(rack);
       const double fields[]{static_cast<double>(prior.cleanup), 0, quantum / rate};
       Loader::csoundEvent(cs_, 0, fields, 3, 1);
     }
     if (!waitForBoundary([&] { return mixer_->coldReleaseCount(rack) != *prior.releaseCount; }))
-      return false;
+      return MixerOutcome::Failed;
     // On stock Csound the deinit can queue a deferred turnoff. Let a full
     // later control cycle consume it before removing the inactive template.
     const auto frame = mixer_->completedFrame();
     if (!waitForBoundary([&] { return mixer_->completedFrame() - frame >= 2 * static_cast<uint64_t>(quantum); }))
-      return false;
+      return MixerOutcome::Failed;
     InstallDiagnostics diagnostics{cs_, rack};
     currentInstall = &diagnostics;
-    charge(remove);
     const auto removed = compile_(remove.c_str());
     currentInstall = nullptr;
-    if (removed != 0 || diagnostics.failed)
-      return false;
+    if (!removed) return MixerOutcome::SessionEnded;
+    charge(remove);
+    if (*removed != 0 || diagnostics.failed)
+      return MixerOutcome::Failed;
     prior.releaseCount.reset();
     prior.hasTemplate = false;
-    return true;
+    return MixerOutcome::Prepared;
   }
 
   // Stock Csound retains every UDO definition until reset. Count both the
@@ -1044,7 +1050,7 @@ private:
   Instance *cs_;
   MixerRevisionPublication *mixer_;
   std::shared_ptr<const StockMixerMacros> macros_;
-  std::function<int(const char *)> compile_;
+  LiveSourceCompiler compile_;
   bool trace_;
   // The original Csound compiler retains allocations beyond template removal.
   // Count every actual compile, including parse failures and cleanup programs.
@@ -1107,7 +1113,7 @@ OrchestraEvaluation evaluateProjectOrchestra(Instance *cs, const std::string &te
 
 MixerRevisionPublication::PrepareCold openStockColdBank(
     Instance *cs, MixerRevisionPublication *publication, std::shared_ptr<const StockMixerMacros> macros,
-    std::function<int(const char *)> compile) {
+    LiveSourceCompiler compile) {
   if (!cs || !Loader::csoundSetMessageStringCallback ||
       !Loader::csoundSetStringChannel ||
       !Loader::csoundGetChannels || !Loader::csoundListChannels ||

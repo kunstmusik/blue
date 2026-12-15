@@ -723,7 +723,7 @@ bool StockOrchestraRevision::finishHelperStartup() noexcept {
 }
 
 OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent,
-      const std::function<int(const char *)> &compile) {
+      const LiveSourceCompiler &compile) {
   if (!ready_) return {Outcome::Unsupported, 0, "This session has no ordered private addresses"};
   const auto *install = intent.operations.empty() ? nullptr : &intent.operations.back();
   if (!intent.operations.empty()) {
@@ -781,11 +781,16 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
   const auto orc = prefix + source + suffix;
 #ifdef BLUE_CSOUND_OPCODE_SDK
   reserved_.store(address, std::memory_order_release);
-  programs_.fetch_add(1, std::memory_order_relaxed);
-  bytes_.fetch_add(static_cast<uint32_t>(orc.size()), std::memory_order_relaxed);
   const auto before = instrumentList(cs);
   const auto *prior = before ? before[address] : nullptr;
-  const auto compiled = compile ? compile(orc.c_str()) : CsoundLoader::csoundCompileOrc(cs, orc.c_str(), 0);
+  const auto result = compile ? compile(orc.c_str()) : CsoundLoader::csoundCompileOrc(cs, orc.c_str(), 0);
+  if (!result) {
+    releaseReservation(address, false);
+    return {Outcome::SessionEnded, 0, {}};
+  }
+  programs_.fetch_add(1, std::memory_order_relaxed);
+  bytes_.fetch_add(static_cast<uint32_t>(orc.size()), std::memory_order_relaxed);
+  const int compiled = *result;
   const auto after = instrumentList(cs);
   if (compiled != 0 || !after || !after[address] || after[address] == prior) {
     // A syntax or type error leaves the original private template intact.
