@@ -71,6 +71,19 @@ export interface BlueLiveTriggerControllerAccessors {
   onRepeatStateChanged?(): void;
 }
 
+function validRepeatSettings(tempo: number, beats: number): boolean {
+  return (
+    Number.isInteger(tempo) &&
+    tempo >= 1 &&
+    tempo <= 300 &&
+    Number.isInteger(beats) &&
+    beats >= 1 &&
+    beats <= 256
+  );
+}
+
+const invalidRepeat = { ok: false, message: 'Repeat requires Tempo 1–300 and Repeat 1–256 beats' };
+
 interface ArmedRepeat {
   session: BlueLiveTriggerEngineSession;
   sessionId: number;
@@ -114,6 +127,44 @@ export class BlueLiveTriggerController {
     return this.repeat !== undefined && this.repeatIsCurrent(this.repeat);
   }
 
+  /** A powered toggle saves only after the current session can accept it. */
+  async changeRepeat(
+    armed: boolean,
+    commit: (current: () => boolean) => Promise<boolean>,
+  ): Promise<{ ok: boolean; message?: string }> {
+    const session = this.accessors.getBlueLiveSession();
+    const live = this.accessors.getCanonicalProject()?.getLiveData();
+    const stale = { ok: false, message: 'Project Audio or the project changed. Try Repeat again.' };
+    if (!session?.isRunning() || !live || !this.acceptingTriggers) return stale;
+    if (live.isRepeatEnabled() === armed) return this.setRepeatArmed(armed);
+    if (armed && !validRepeatSettings(live.getTempo(), live.getRepeat())) return invalidRepeat;
+
+    const gate = this.gateEpoch;
+    const sessionId = session.getStatus().sessionId;
+    const epoch = session.cancellationEpoch;
+    const current = () =>
+      this.acceptingTriggers &&
+      gate === this.gateEpoch &&
+      session === this.accessors.getBlueLiveSession() &&
+      session.isRunning() &&
+      session.getStatus().sessionId === sessionId &&
+      session.cancellationEpoch === epoch;
+    // Keep an automatic session alive across the history boundary. A denied
+    // edit or a superseding panic must never leave a timer or a retained input.
+    let release = armed ? session.retainInput?.() : undefined;
+    if (release === null) return { ok: false, message: 'Project Audio is unavailable.' };
+    try {
+      if (!(await commit(current))) return stale;
+      if (!current()) return { ok: true }; // Cancelled after the edit was accepted.
+      if (!armed) return this.setRepeatArmed(false);
+      const repeat = { session, sessionId, epoch, release };
+      release = undefined;
+      return this.startRepeat(repeat);
+    } finally {
+      release?.();
+    }
+  }
+
   /** An explicit gesture arms the session. Authoring, load and Redo never do. */
   setRepeatArmed(armed: boolean): { ok: boolean; message?: string } {
     if (!armed) {
@@ -125,15 +176,19 @@ export class BlueLiveTriggerController {
     if (!this.acceptingTriggers || !session?.isRunning() || !live?.isRepeatEnabled())
       return { ok: false, message: 'Enable Project Audio and Repeat to start repeating.' };
     if (this.repeatArmed) return { ok: true };
-    this.stopRepeatSchedule();
     const release = session.retainInput?.();
     if (release === null) return { ok: false, message: 'Project Audio is unavailable.' };
-    this.repeat = {
+    return this.startRepeat({
       session,
       sessionId: session.getStatus().sessionId,
       epoch: session.cancellationEpoch,
       release,
-    };
+    });
+  }
+
+  private startRepeat(repeat: ArmedRepeat) {
+    this.stopRepeatSchedule();
+    this.repeat = repeat;
     const result = this.syncRepeatSchedule();
     if (result.ok) this.accessors.onRepeatStateChanged?.();
     return result;
@@ -150,16 +205,9 @@ export class BlueLiveTriggerController {
 
     const tempo = live.getTempo();
     const beats = live.getRepeat();
-    if (
-      !Number.isInteger(tempo) ||
-      tempo < 1 ||
-      tempo > 300 ||
-      !Number.isInteger(beats) ||
-      beats < 1 ||
-      beats > 256
-    ) {
+    if (!validRepeatSettings(tempo, beats)) {
       this.stopRepeatSchedule();
-      return { ok: false, message: 'Repeat requires Tempo 1–300 and Repeat 1–256 beats' };
+      return invalidRepeat;
     }
     const intervalMs = (60_000 * beats) / tempo;
     if (repeat.settings?.tempo !== tempo || repeat.settings.beats !== beats) {

@@ -792,6 +792,45 @@ it('round-trips Live sets and authored Repeat without arming from Undo or Redo',
     expect(current().isRepeatEnabled()).toBe(true);
     expect(history.read().undoLabel).toBe('Enable Live Repeat');
 
+    // Powered changes commit through the guarded history path before the
+    // controller starts scheduling. Replay restores authorship alone.
+    await history.undo(ctx.nextUndoRequest(docId, revision()));
+    const enable = (invalidate = false) =>
+      controller.changeRepeat(true, async (currentAudio) => {
+        const current = session.read();
+        if (invalidate) audio.recompile();
+        const result = await history.commitGuarded(
+          ctx.nextCommitRequest(docId, revision(), 'Enable Live Repeat', [
+            { blueLive: { type: 'updateTempoRepeat', patch: { repeatEnabled: true } } },
+          ]),
+          {
+            expectedDocumentId: docId,
+            expectedRevision: current.revision,
+            expectedStateId: current.stateId!,
+            authorizeBeforeCommit: () =>
+              currentAudio()
+                ? { ok: true }
+                : { ok: false, code: 'CONFLICT', reason: 'Audio changed' },
+          },
+        );
+        return result.status === 'committed' && result.receipt?.patchAccepted?.[0] === true;
+      });
+    expect((await enable(true)).ok).toBe(false);
+    expect(history.isDirty()).toBe(false);
+    expect(current().isRepeatEnabled()).toBe(false);
+    expect(history.read().canRedo).toBe(true);
+    expect((await enable()).ok).toBe(true);
+    expect(controller.repeatArmed).toBe(true);
+    expect(history.isDirty()).toBe(true);
+    expect(history.read().length).toBe(1);
+    await history.undo(ctx.nextUndoRequest(docId, revision()));
+    expect(controller.repeatArmed).toBe(false);
+    expect(session.read().data!.saveToString()).toBe(before);
+    expect(history.isDirty()).toBe(false);
+    await history.redo(ctx.nextRedoRequest(docId, revision()));
+    expect(current().isRepeatEnabled()).toBe(true);
+    expect(controller.repeatArmed).toBe(false);
+
     const rename = await history.commit(
       ctx.nextCommitRequest(docId, revision(), 'Rename Live Set', [
         {

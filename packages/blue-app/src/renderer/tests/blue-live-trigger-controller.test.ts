@@ -376,6 +376,54 @@ describe('BlueLiveTriggerController Repeat scheduling', () => {
     vi.useRealTimers();
   });
 
+  it('refuses invalid settings and unavailable audio before writing Repeat history', async () => {
+    const data = createModernProject();
+    const live = data.getLiveData();
+    live.setRepeatEnabled(false);
+    live.setTempo(0);
+    harness = createBlueLiveTriggerHarness(data);
+    harness.engine.start();
+    const retainInput = vi.fn(() => null);
+    Object.assign(harness.engine, { retainInput });
+    controller = new BlueLiveTriggerController(buildAccessors(harness));
+    const commit = vi.fn(async () => true);
+    expect(await controller.changeRepeat(true, commit)).toMatchObject({
+      ok: false,
+      message: /Tempo/,
+    });
+    expect(retainInput).not.toHaveBeenCalled();
+    live.setTempo(120);
+    expect(await controller.changeRepeat(true, commit)).toMatchObject({ ok: false });
+    expect(retainInput).toHaveBeenCalledOnce();
+    expect(commit).not.toHaveBeenCalled();
+    expect(controller.repeatArmed).toBe(false);
+  });
+
+  it('returns the pending Repeat hold on a stale or rejected history commit', async () => {
+    const data = createModernProject();
+    data.getLiveData().setRepeatEnabled(false);
+    harness = createBlueLiveTriggerHarness(data);
+    harness.engine.start();
+    const release = vi.fn();
+    Object.assign(harness.engine, { retainInput: () => release, cancellationEpoch: 1n });
+    controller = new BlueLiveTriggerController(buildAccessors(harness));
+    const result = await controller.changeRepeat(true, async (current) => {
+      expect(current()).toBe(true);
+      Object.assign(harness.engine, { cancellationEpoch: 2n });
+      return current();
+    });
+    expect(result.ok).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    await expect(
+      controller.changeRepeat(true, async () => {
+        throw new Error('busy');
+      }),
+    ).rejects.toThrow('busy');
+    expect(release).toHaveBeenCalledTimes(2);
+    expect(controller.repeatArmed).toBe(false);
+    expect(data.getLiveData().isRepeatEnabled()).toBe(false);
+  });
+
   it('restores saved Repeat disarmed, then runs exactly 32 explicitly armed periods', async () => {
     const data = createModernProject();
     data.getLiveData().setTempo(120);

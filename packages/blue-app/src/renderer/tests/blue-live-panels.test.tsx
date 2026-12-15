@@ -19,6 +19,7 @@ import {
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
 import type { BlueLiveProjectSnapshot } from '../../shared/project-editor';
 import { GenericScore, Machine, PolyObject } from '@blue/data';
+import { useBlueLiveStore } from '../stores/blue-live-store';
 import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { useWorkbenchStore } from '../stores/workbench-store';
 import { useLibraryStore } from '../stores/library-store';
@@ -277,6 +278,33 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(useProjectStore.getState().blueLive?.repeatEnabled).toBe(true);
     expect(repeatButton?.getAttribute('aria-pressed')).toBe('true');
     expect(texts).toContain('Trigger');
+  });
+
+  it('keeps a clean project clean when Project Audio refuses to arm Repeat', async () => {
+    seedProject(makeBlueLiveSnapshot());
+    useBlueLiveStore.setState({ running: true, sessionId: 2, repeatArmed: false });
+    const setBlueLiveRepeat = vi.fn().mockResolvedValue({ ok: false, message: 'Audio changed' });
+    vi.stubGlobal('blueAPI', { ...window.blueAPI, setBlueLiveRepeat });
+    try {
+      act(() =>
+        root.render(
+          <HostDocumentContext.Provider value={document}>
+            <LiveSpaceTab />
+          </HostDocumentContext.Provider>,
+        ),
+      );
+      const repeat = container.querySelector<HTMLButtonElement>('button[aria-label="Repeat"]')!;
+      expect(useProjectStore.getState().isDirty).toBe(false);
+      await act(async () => repeat.click());
+      expect(setBlueLiveRepeat).toHaveBeenCalledOnce();
+      expect(useProjectStore.getState().blueLive?.repeatEnabled).toBe(false);
+      expect(useProjectStore.getState().isDirty).toBe(false);
+      expect(repeat.getAttribute('aria-pressed')).toBe('false');
+      expect(container.textContent).toContain('Audio changed');
+    } finally {
+      act(() => useBlueLiveStore.getState().reset());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('LiveSpaceTab renders saved sets', () => {

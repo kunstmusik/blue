@@ -5733,7 +5733,14 @@ ipcRegistration.handle('blue-live:set-repeat', async (event, armed: unknown, fen
     fence.inputEpoch !== input.cancellationEpoch.toString()
   )
     return { ok: false, message: 'Project Audio or the project changed. Try Repeat again.' };
-  return getBlueLiveTriggerController().setRepeatArmed(armed);
+  return getBlueLiveTriggerController().changeRepeat(armed, async (current) => {
+    const receipt = await commitGuardedProjectEdit(
+      { blueLive: { type: 'updateTempoRepeat', patch: { repeatEnabled: armed } } },
+      armed ? 'Enable Live Repeat' : 'Disable Live Repeat',
+      current,
+    );
+    return receipt?.patchAccepted?.[0] === true;
+  });
 });
 ipcRegistration.handle(
   'blue-live:trigger-note',
@@ -6184,7 +6191,7 @@ function workbenchMediaOrigin(event: Electron.IpcMainInvokeEvent | Electron.IpcM
   return { isOwnerCurrent, pickAudioFile, consumeNativeDrop, authorizeListedFile };
 }
 
-async function commitGuardedAudioClipEdit(
+async function commitGuardedProjectEdit(
   patch: ProjectDocumentPatch,
   label: string,
   isCurrent: () => boolean,
@@ -6208,7 +6215,7 @@ async function commitGuardedAudioClipEdit(
       authorizeBeforeCommit: () =>
         isCurrent()
           ? { ok: true }
-          : { ok: false, code: 'CONFLICT', reason: 'The AudioClip edit destination changed.' },
+          : { ok: false, code: 'CONFLICT', reason: 'The project edit destination changed.' },
       rejectOversize: true,
     },
   );
@@ -6235,7 +6242,7 @@ async function commitGuardedAudioClipEdit(
 const audioClipMediaEdits = new AudioClipMediaEdits({
   readProject: () => projectSession.read(),
   measurePeak: (...args) => audioFiles.measureExcerptPeak(...args),
-  commit: commitGuardedAudioClipEdit,
+  commit: commitGuardedProjectEdit,
 });
 
 ipcRegistration.handle('edit-audio-clip-media', (event, request: unknown) => {
@@ -6264,7 +6271,7 @@ ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
     isOwnerCurrent,
     pickAudioFile: (defaultPath) => pickAudioFile('Import Audio Clip', defaultPath),
     authorizeListedFile,
-    commit: commitGuardedAudioClipEdit,
+    commit: commitGuardedProjectEdit,
   });
 });
 

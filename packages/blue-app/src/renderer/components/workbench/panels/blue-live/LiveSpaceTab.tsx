@@ -576,12 +576,15 @@ export default function LiveSpaceTab(): React.ReactElement {
       useBlueLiveStore.getState().sessionId === live.sessionId &&
       useBlueLiveStore.getState().inputEpoch === live.inputEpoch;
     try {
-      if (repeatEnabled !== armed)
+      if (!live.running) {
         await applyBlueLivePatch(
           { type: 'updateTempoRepeat', patch: { repeatEnabled: armed } },
           { label: armed ? 'Enable Live Repeat' : 'Disable Live Repeat' },
         );
-      if (!live.running) return;
+        return;
+      }
+      // While powered, main validates the session and reserves audio before
+      // committing the saved setting through ProjectHistory.
       await flushPendingPatches();
       if (!isCurrent()) return;
       const result = await window.blueAPI.setBlueLiveRepeat(armed, {
