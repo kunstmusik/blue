@@ -18,7 +18,7 @@ import {
   getMixerOwnerParameters,
   isSyncedAudioClipMode,
   needsPreparedClipAudio,
-  prepareSharedScore,
+  prepareSharedScoreAsync,
   prepareSharedLiveOnly,
   type CompiledMidiInstrumentTarget,
   prepareSharedStockScore,
@@ -769,6 +769,9 @@ export class SharedProjectPlayback {
           readerUnbounded ? -1 : data.getRenderEndTime(),
           orchestraOptions(graph),
           graph.startupTrackIds,
+          extension && graph.scoreDocumentRevision === revision
+            ? graph.prepared.startup
+            : undefined,
         );
         if (!current() || !stillRequested()) return;
         const panningChanged =
@@ -2474,7 +2477,13 @@ export class SharedProjectPlayback {
     readerEndBeat = data.getRenderEndTime(),
     orchestra?: LiveOrchestraCompileOptions,
     startupTrackIds?: readonly string[],
+    readerExtensionOf?: Eligible['startup'],
   ): Promise<Eligible> {
+    const { documentId, revision } = this.deps.readProject();
+    const current = () => {
+      const project = this.deps.readProject();
+      return !signal.aborted && project.documentId === documentId && project.revision === revision;
+    };
     const sfDir = this.deps.sampleDirectory?.(data, dir) ?? process.env.SFDIR ?? null;
     const prepareStockScore = data.getScore().some((group) => group instanceof TrackLayerGroup)
       ? undefined
@@ -2486,7 +2495,7 @@ export class SharedProjectPlayback {
         readers = collectSharedScoreAudioReaders(data, readerStartBeat, readerEndBeat);
       } catch (error) {
         // Reader selection interprets the shared tempo map before qualification.
-        // Let prepareSharedScore below confirm ineligibility (e.g. a global i event).
+        // Let prepareSharedScoreAsync below confirm ineligibility (e.g. a global i event).
         if (startupTrackIds !== undefined || !this.coordinator.snapshot().powerHeld) throw error;
         if (!(error instanceof Error)) throw error;
         readerFailure = error;
@@ -2531,27 +2540,34 @@ export class SharedProjectPlayback {
       this.scoreLeasePaths.set(lease, playablePath);
       paths.set(key, playablePath);
     }
-    const prepared = prepareSharedScore(data, {
-      startupTrackIds,
-      liveOrchestra: orchestra
-        ? {
-            ...orchestra,
-            ownerByAssignmentId: new Map(
-              data
-                .getArrangement()
-                .getArrangement()
-                .map((a) => [a.arrangementId, getLiveOrchestraAssignmentKey(a)]),
-            ),
-          }
-        : undefined,
-      liveMixer,
-      layoutManifest: layout.manifest,
-      emitMetering,
-      getSourceIdentity: getRuntimeScoreSourceIdentity,
-      preparedAudioBySourceKey: paths,
-      audioWindowStartBeat: readerStartBeat,
-      audioWindowEndBeat: readerEndBeat,
-    });
+    const prepared = await prepareSharedScoreAsync(
+      data,
+      {
+        startupTrackIds,
+        readerExtensionOf,
+        liveOrchestra: orchestra
+          ? {
+              ...orchestra,
+              ownerByAssignmentId: new Map(
+                data
+                  .getArrangement()
+                  .getArrangement()
+                  .map((a) => [a.arrangementId, getLiveOrchestraAssignmentKey(a)]),
+              ),
+            }
+          : undefined,
+        liveMixer,
+        layoutManifest: layout.manifest,
+        emitMetering,
+        getSourceIdentity: getRuntimeScoreSourceIdentity,
+        preparedAudioBySourceKey: paths,
+        audioWindowStartBeat: readerStartBeat,
+        audioWindowEndBeat: readerEndBeat,
+      },
+      current,
+    );
+    signal.throwIfAborted();
+    if (!current()) throw new Error('The project changed during Score preparation.');
     if (readerFailure && prepared.eligible) throw readerFailure;
     // A Sound Object layer can use the same transport as a Track. Only fall
     // back at startup. An edit cannot change the host of an active session.

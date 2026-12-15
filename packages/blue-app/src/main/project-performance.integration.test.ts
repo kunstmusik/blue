@@ -8,8 +8,12 @@ import {
   GenericInstrument,
   GenericScore,
   Instance,
+  JavaScriptObject,
   PianoNote,
+  type PianoRoll,
+  PolyObject,
   ScoreTrack,
+  TimeBehavior,
   TimeDuration,
   TimePosition,
   TrackLayerGroup,
@@ -415,6 +419,218 @@ function componentAmplitude(
   }
   return (2 * Math.hypot(sine, cosine)) / (to - from);
 }
+
+it.skipIf(skipNative)(
+  'plays a roll added during a scripted Score and replays with fixed BSB helpers still running',
+  async () => {
+    const { data, roll } = createProjectPerformanceFixture({ kind: 'zero-track' });
+    const phrase = new JavaScriptObject();
+    phrase.setJavaScriptCode('score = "i1 0 1 220 0.125";');
+    phrase.setTimeBehavior(TimeBehavior.NONE);
+    (data.getScore()[0] as PolyObject)[0]!.splice(0, 1, phrase);
+    data.setLoopRendering(true);
+    // A named source keeps this on the original instrument layout.
+    for (const id of ['3', 'Pad']) {
+      const synth = new BlueSynthBuilder();
+      synth.setGlobalOrc(`chn_k "helper-${id}", 3`);
+      synth.setInstrumentText('aSignal init 0');
+      synth.setAlwaysOnInstrumentText(
+        `iCount chnget "helper-${id}"\nchnset iCount + 1, "helper-${id}"`,
+      );
+      data.getArrangement().addInstrumentWithId(synth, id);
+    }
+    const target = data.getArrangement().getInstrumentById('2') as GenericInstrument;
+    target.setGlobalOrc('chn_k "roll-starts", 3');
+    target.setText(
+      'iCount chnget "roll-starts"\nchnset iCount + 1, "roll-starts"\n' + target.getText(),
+    );
+    const host = performanceHost(directory, 'renderOnPlay', data);
+    const { shared, project, bridge } = host;
+    const publish = async (revision: BlueData) => {
+      project.publishCommittedDocument(revision);
+      shared.onProjectEdit();
+      await shared.whenEditsSettled();
+    };
+    const waitForStarts = (expected: number) =>
+      vi.waitFor(
+        async () => {
+          expect(await bridge.getChannels(['helper-3', 'helper-Pad', 'roll-starts'])).toEqual({
+            ok: true,
+            values: [1, 1, expected],
+          });
+        },
+        { timeout: 3500 },
+      );
+    try {
+      shared.syncProject();
+      expect(await shared.play(), JSON.stringify(shared.status())).toBe(true);
+      await host.power();
+      await waitForStarts(0);
+      const owner = (await shared.observe())!.owner;
+      const empty = data.deepCopy('history');
+      roll.setStartTime(TimePosition.beats(3));
+      const notes = roll.getNotes();
+      roll.setNotes([]);
+      (empty.getScore()[0] as PolyObject)[0]!.push(roll);
+      await publish(empty);
+      const revised = empty.deepCopy('history');
+      const inserted = (revised.getScore()[0] as PolyObject)[0]!.at(-1) as PianoRoll;
+      inserted.setNotes(notes);
+      await publish(revised);
+      await waitForStarts(1);
+      expect(await shared.stop()).toBe(true);
+      expect(shared.status()).toMatchObject({
+        liveOnly: false,
+        inputReady: true,
+        transport: 'stopped',
+      });
+      const replay = revised.deepCopy('history');
+      replay.setRenderStartTime(3);
+      await publish(replay);
+      expect(await shared.play()).toBe(true);
+      await waitForStarts(2);
+      expect((await shared.observe())!.owner).toEqual(owner);
+      expect(host.start).toHaveBeenCalledOnce();
+    } finally {
+      await host.dispose();
+    }
+  },
+  15000,
+);
+
+it.skipIf(skipNative)(
+  'powers on and replays a JavaScript Score with held Live input on the same engine',
+  async () => {
+    const { data, settings } = createProjectPerformanceFixture({ kind: 'zero-track' });
+    const layer = (data.getScore()[0] as PolyObject)[0]!;
+    const setup = new JavaScriptObject();
+    setup.setName('Score setup');
+    // The phrase precedes the setup object in the layer and its render range.
+    // Its script can only resolve scoreFrequency through the on-load pass.
+    setup.setStartTime(TimePosition.beats(settings.renderEndBeat + 1));
+    setup.setOnLoadProcessable(true);
+    setup.setJavaScriptCode('globalThis.scoreFrequency = 300;');
+    const phrase = new JavaScriptObject();
+    phrase.setName('Generated phrase');
+    phrase.setTimeBehavior(TimeBehavior.NONE);
+    phrase.setSubjectiveDuration(TimeDuration.beats(4));
+    phrase.setJavaScriptCode('score = "i1 0.5 3 " + scoreFrequency + " 0.125";');
+    layer.splice(0, layer.length, phrase, setup);
+    data.setRenderStartTime(0.125);
+
+    const globals = data.getGlobalOrcSco();
+    globals.setGlobalOrc(globals.getGlobalOrc() + '\nchn_k "scripted-note-starts", 3');
+    const orchestra = data.getArrangement();
+    (orchestra.getInstrumentById('1') as GenericInstrument).setText(
+      [
+        'iStarts chnget "scripted-note-starts"',
+        'chnset iStarts + 1, "scripted-note-starts"',
+        'aTone oscili p5, p4',
+        'outs aTone, 0 * aTone',
+      ].join('\n'),
+    );
+    (orchestra.getInstrumentById('2') as GenericInstrument).setText(
+      'aTone oscili p5, p4\nouts 0 * aTone, aTone',
+    );
+
+    const master = join(directory, 'javascript-master.bluemast');
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
+    const original = data.saveToString();
+    const host = performanceHost(directory, 'renderOnPlay', data);
+    const { shared, bridge } = host;
+    const rate = settings.sampleRate;
+    const readFrame = async () => Number((await shared.observe())?.frame);
+    const captureWindow = async () => {
+      const from = await readFrame();
+      const to = from + rate / 10;
+      await vi.waitFor(async () => expect(await readFrame()).toBeGreaterThan(to), {
+        timeout: 3000,
+      });
+      return { from, to };
+    };
+    const waitForNoteStarts = (count: number) =>
+      vi.waitFor(
+        async () =>
+          expect(await bridge.getChannels(['scripted-note-starts'])).toEqual({
+            ok: true,
+            values: [count],
+          }),
+        { timeout: 3000 },
+      );
+
+    try {
+      await host.power();
+      expect(shared.status()).toMatchObject({ liveOnly: false, transport: 'stopped' });
+      const input = shared.performance!;
+      const client = bridge.getClient();
+      const owner = (await shared.observe())?.owner;
+      expect(input.isRunning()).toBe(true);
+      expect(owner).toBeDefined();
+
+      expect(
+        await input.submit(
+          [
+            {
+              liveObjectId: 'held',
+              instrument: 2,
+              startSeconds: 0,
+              durationSeconds: -1,
+              pfields: [200, 0.0625],
+            },
+          ],
+          2n,
+        ),
+      ).toEqual({ ok: true });
+      // Allow the newly queued note to reach Csound before sampling the stopped transport.
+      await captureWindow();
+      const parked = await captureWindow();
+      await waitForNoteStarts(0);
+
+      const playing: Array<{ from: number; to: number }> = [];
+      for (const count of [1, 2]) {
+        expect(await shared.play()).toBe(true);
+        await waitForNoteStarts(count);
+        expect(shared.status().scoreParticipating).toBe(true);
+        playing.push(await captureWindow());
+        if (count === 2) {
+          // Seeking before the prepared window refreshes readers, not the generated phrase.
+          const onLoad = vi.spyOn(JavaScriptObject.prototype, 'processOnLoad');
+          try {
+            expect(
+              await shared.command({ ...shared.status().fence!, type: 'seek', positionBeat: 0 }),
+            ).toMatchObject({ ok: true });
+            await waitForNoteStarts(3);
+            playing.push(await captureWindow());
+            expect(onLoad).not.toHaveBeenCalled();
+          } finally {
+            onLoad.mockRestore();
+          }
+        }
+        expect(await shared.stop()).toBe(true);
+        expect(shared.status().transport).toBe('stopped');
+        expect(shared.performance).toBe(input);
+        expect(bridge.getClient()).toBe(client);
+        expect((await shared.observe())?.owner).toEqual(owner);
+        expect(input.active).toBe(true);
+      }
+      expect(host.start).toHaveBeenCalledOnce();
+      expect(data.saveToString()).toBe(original);
+      expect(await shared.command({ ...shared.status().fence!, type: 'audio-off' })).toEqual({
+        ok: true,
+      });
+      const pcm = await readFile(master);
+      expect(pcm.subarray(0, 8).toString()).toBe('BLUEMAST');
+      expect(componentAmplitude(pcm, parked.from, parked.to, rate, 300)).toBeLessThan(0.0001);
+      for (const { from, to } of playing)
+        expect(componentAmplitude(pcm, from, to, rate, 300)).toBeCloseTo(0.125, 3);
+      for (const { from, to } of [parked, ...playing])
+        expect(componentAmplitude(pcm, from, to, rate, 200, 1)).toBeCloseTo(0.0625, 3);
+    } finally {
+      await host.dispose();
+    }
+  },
+  20000,
+);
 
 for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
   for (const pitchEncoding of ['frequency', 'pch', 'midi'] as const) {
