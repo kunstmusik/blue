@@ -257,7 +257,9 @@ enum class ExitCase { Orchestra, SharedMixer, OrdinaryMixer };
 void competingExit(ExitCase mode) {
   const bool mixer = mode != ExitCase::Orchestra;
   const bool ordinary = mode == ExitCase::OrdinaryMixer;
-  Fixture fixture = ordinary ? Fixture{} : Fixture(false, mixer ? mixerFixture() : std::string{}, !mixer);
+  auto instance = ordinary ? std::make_unique<Fixture>()
+                           : std::make_unique<Fixture>(false, mixer ? mixerFixture() : std::string{}, !mixer);
+  auto &fixture = *instance;
   performBlock = Loader::csoundPerformKsmps;
   compileOrc = Loader::csoundCompileOrc;
   Loader::csoundPerformKsmps = holdExit;
