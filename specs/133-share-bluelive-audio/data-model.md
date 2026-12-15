@@ -10,7 +10,7 @@ No persisted fields are added. The constraints in bold are normative and repeate
 | Native performance voice | token, resolved target, original fields, exact activation, state, release receipt | **Release the captured activation only.** |
 | Main Repeat schedule | armed, interval, tempo, next deadline, pending generation | **Skip missed periods without catch-up.** |
 | Evaluation | editor kind, text, request ID, session, result, messages | **Submit original text at most once.** |
-| Editor audition | target, edit revision, gesture, sequence, note identity or defaults, current row, token | **Only the newest pitch may start.** |
+| Editor audition | target, edit revision, gesture, sequence, grabbed index or defaults, frozen companion indices, current row, private batch owner | **Only the newest pitch batch may start.** |
 
 ## Transitions
 
@@ -19,7 +19,7 @@ No persisted fields are added. The constraints in bold are normative and repeate
 3. Off, device replacement, project switch, host failure or quit increments the generation before awaiting cleanup. Invalidate pending work, release voices, disconnect taps, dispose after outstanding work settles and await device release before replacement. Carry an explicit hold over an intentional same-project device change only. Never carry input, evaluated text or a hold to another project. Failed teardown prevents duplicate acquisition.
 4. Input created → preparing → reserved → pending → sounding → releasing → retired. Failed preparation retires with no publication. End or cancellation may precede admission or acknowledgement. Remember cancellation through settlement, drop stale starts and release a late admitted token in its original session. Only an exact completion retires a token. A terminal engine failure retires its outstanding uses.
 5. An explicit arm starts one Repeat clock. Tempo or interval edits reschedule from the change with the new interval. Take a fresh enabled set at each due tick. Disarm on explicit disable, All Notes Off or teardown. Cancelling the timer drops unsent work. Already sounding cell notes follow their own duration unless explicitly released.
-6. Evaluation requested → rejected before send, or sent → submitted, failed or outcome unknown. Preserve late Csound messages in Output. A transient preview transitions from idle to pressed, optionally replaces its pitch, then ends exactly once.
+6. Evaluation requested → rejected before send, or sent → submitted, failed or outcome unknown. Preserve late Csound messages in Output. A transient preview transitions from idle to pressed, optionally replaces its pitch batch, then ends exactly once. Each submitted batch has a separate native owner linked to the sending window. Its voices release together without releasing other input from that window.
 
 ## Persistence and history
 

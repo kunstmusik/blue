@@ -96,6 +96,12 @@ hear a preview. Drag to a different pitch to hear the change. During
 Shift-draw, horizontal movement still sets the note's duration and the drawn
 note keeps its starting pitch.
 
+Press an already selected note to hear it together with the selected notes
+that overlap it in time. Notes that just meet at an edge stay silent. For
+example, select two consecutive chords and drag a note in the first chord.
+Both chords move, but you hear only the first chord as its pitch changes.
+Dragging sideways does not repeat the sound.
+
 The preview uses the roll's tuning, transposition, note template and instrument
 routing. Existing notes keep their fields and template overrides. Header keys
 and new notes use the current field defaults. For a roll on a Track, the Track
@@ -103,8 +109,8 @@ assignment applies where the note template uses it. The preview uses the
 currently sounding instrument and mix.
 
 Use **Tab** to reach the pitch keys, **Up** and **Down** to change keys, and
-hold **Space** or **Enter** to audition. Releasing the key or pointer ends the
-held note, including its normal release tail. **Escape** cancels the active
+hold **Space** or **Enter** to audition. Releasing the key or pointer releases all
+preview notes together and lets their tails ring out. **Escape** cancels the active
 gesture. With Project Audio off, editing stays silent. Preview events are
 temporary and stay out of Undo history, saved projects and disk renders.
 

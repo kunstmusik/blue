@@ -7,7 +7,7 @@ Run the same functional scenarios in Render on Play and Always On. Include a del
 | SC-001 | Power and host traces plus captured stems and Master | One owner per scenario, exactly one initialization of global and always-on work, preserved Track and Clip state across Live input, no unexpected transport start |
 | SC-002 | Fake clock, event and activation log | 32 repeat periods, 100 mixed input cycles per mode, exact starts and releases, no leftovers, no catch-up after stalls |
 | SC-003 | Three editor sources × four transport states × two modes, valid and invalid text | One request and one disposition each, raw payload and real diagnostics, no startup rerun or stale resend |
-| SC-004 | Header, body, draw, pitch change × three encodings × both modes | Correct template, routing and fields, ten same-row moves with zero extra starts, silence on cold edits |
+| SC-004 | Header, body, draw, pitch change × three encodings × both modes | Correct per-note templates, routing and fields, simultaneous chord attack and release, direct overlaps only, ten same-row moves with zero extra starts, silence on cold edits |
 | SC-005 | Single disk CSD, startup and applied definitions, captured Master, export and history comparison | Equal PCM on the defined interval, no transient data written, scoped cleanup and unchanged fixtures |
 | SC-006 | Packaged keyboard and device walkthrough | One discoverable Power, useful status and error feedback, no stuck notes or focus theft |
 

@@ -169,3 +169,9 @@ US1 establishes the working input path. US2 and US4 use it independently. US3 ca
 
 - [X] T072 Explain unavailable Evaluate shortcuts once without submitting or flashing code, and test keyboard and composition behavior in Chromium per US3/AC3 and FR-011 (partial)
 - [X] T073 Preserve uncertain delivery on ordinary realtime Evaluate and distinguish compilation, submission and rejection without resending per FR-007 and T046 (partial)
+
+## Phase 11: Selected Piano Roll chords
+
+- [X] T074 [US4] Capture direct overlaps on press, preserve the full group edit and verify pitch changes, exclusions and cancellation in the renderer and Chromium.
+- [X] T075 [US4] Resolve each note from the original roll in main and submit one atomic batch with an independent owner. Check replacement, failure, disconnect and stale work.
+- [X] T076 [US4] Verify simultaneous chord attacks, transposition, individual fields and scoped release in both audio modes on the real engine. Update the manual and SC-004 evidence.
