@@ -12,6 +12,23 @@ Start Blue from the clip-launcher worktree with `pnpm --filter @blue/app dev` or
 **Return Bass to Score** to rejoin the arrangement at the current playhead.
 SoundObject audition uses its own exclusive playback.
 
+## Move playback with the time ruler
+
+In each audio mode, play a Score with material past beat 4. Click beat 4 on
+the main ruler, let the playhead advance, then click beat 4 again. Each
+click moves the current playhead. Pause, click a different beat, and resume
+from that beat. Drag a render range from beat 0 to beat 2, stop and play
+that range. Click beat 4 before the range ends. The selection end clears
+and playback continues from beat 4. For a Score that requires the complete
+Csound performer, verify that the marker moves, playback continues and
+Blue explains how to start there with Stop and Play.
+
+The renderer gesture test verifies two seeks and one history entry for
+two clicks on the same beat. Undo, Redo and a range drag add no seeks.
+The compatibility and reader suites passed 57 cases each on Csound 7.0
+and 7.1, including a real bounded run, repeated seeks with a delayed
+status update, preserved engine ownership and full Score guidance.
+
 ## Prerequisites and baseline
 
 Use the clip-launcher checkout, the workspace pnpm version, C++ build tools and a supported stock double Csound 7 runtime/SDK. Use the repository's platform setup with its declared opcode path. Start from the repository root. The stock-Csound workflow supplies these prerequisites on the three desktop targets. The physical output tests need a configured device on each reference machine. [Build and test environment](../../.github/workflows/audio-clip-correctness.yml) · [Release packaging](../../docs/release-guide.md)

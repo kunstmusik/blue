@@ -146,6 +146,15 @@ duration. Right-click either display to choose its time format. Use
 portion sent to Csound; [Rendering](rendering.qmd) explains realtime and disk
 output.
 
+Click the main Score ruler to set the render start and clear the previous
+range. During playback, the playhead jumps to that beat, even if you click
+the same start again. If playback is paused, it stays paused at the new
+beat. Drag across the ruler to select a range.
+
+Some Scores need Csound to play the complete score directly. In that case
+Blue saves the new start and explains that playback will continue from the
+current position. Press **Stop**, then **Play** to hear the new start.
+
 For object editing, start with [GenericScore](generic-score.qmd) for written
 Csound events, [PianoRoll](piano-roll.qmd) for drawn notes, and
 [PatternObject](pattern-object.qmd) for a trigger grid. [PolyObjects](polyobjects.qmd)

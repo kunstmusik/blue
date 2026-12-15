@@ -34,4 +34,16 @@ feedback ineligible. A retry uses the current shared project audio owner.
 
 A cold start can be slow to generate. Show cancellable preparation before acquiring musical ownership, including during first Clips-first startup. Cancel, timeout, device failure or replacement cleans up candidate/lease resources exactly once. Concurrent first Play/Launch is serialized against the same startup. Detaching a panel only releases its subscriptions. Document closure or Audio Off invalidates pending work even when no panel is open.
 
+## Score ruler clicks
+
+ProjectHistory owns the render selection. Playback owns the disposable seek. This extends Java's ruler selection behavior (Blue `TimeBar.java` and `PlayheadDisplayPanel.java` at `3ca3f405`) with a seek in the current shared performance.
+
+| State and event | Owner and result |
+| --- | --- |
+| Stopped, single click | The project store saves the start and clears the end. Playback remains stopped. |
+| Playing or paused, single start edit | The renderer captures the active document, session, generation and run. It waits for acceptance of that patch, including an accepted no-op. A newer start or range gesture replaces the pending click. |
+| Rejected, cancelled or replaced | Drop the click. A range drag, its cancellation and Undo or Redo produce no explicit click seek. |
+| Accepted, same run | Main verifies the receipt revision and authored beat, waits for Score reconciliation, then seeks against the installed audio revision. Only this action may have observed an older audio revision while the edit was being installed. A newer seek or a changed document or run invalidates pending work. |
+| Complete Csound Score or unsupported range reset | Keep playback rolling and the marker saved. Explain Stop followed by Play without replacing the active session. |
+
 [Data ownership](../data-model.md) · [Engine contract](engine.md)

@@ -190,3 +190,8 @@ The MVP closes SC-001 for the qualified note workflow in both policy settings. S
 
 - [x] T073 Suppress a late shared-launch retry notice once the user has launched the same bin or scene in standalone Clips. In Chromium, deliver the failed shared status, issue the standalone launch, then deliver the original shared refusal before standalone playback reports its result. Verify that an accepted retry stays quiet, a refused retry shows its own reason, and an unrelated bin or scene retains its notice, per FR-007 and the workbench launch contract (partial).
   - Chromium covers bin and scene retries, a retry from a detached panel, confirmed standalone playback, an unrelated launch, and a refused retry. The AudioClip editor tests cover both reply orders for Preview.
+
+## Phase 13: Score ruler during playback
+
+- [X] T074 Seek the active shared transport after an accepted single render-start edit, including a no-op click. Verify rapid replacement, pause, rejected edits, range gestures, history replay and stale runs against FR-005 and SC-003.
+- [X] T075 Clear a previous range end atomically with the ruler seek. Verify ordinary Seek compatibility, unsupported peers, full Csound Score guidance and applied beats in both audio modes against FR-005 and SC-003.
