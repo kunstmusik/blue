@@ -16,10 +16,37 @@ import {
   type ScoreObjectEditorTargetSnapshot,
 } from '../../shared/project-editor';
 import { HostDocumentContext } from '../hooks/use-host-document';
+import { useIPCListeners } from '../hooks/use-ipc-listeners';
 import PianoRollEditor from '../components/workbench/panels/score-object/editors/PianoRollEditor';
 import { acceptProjectDocumentRevision, useProjectStore } from '../stores/project-store';
 import { useBlueLiveStore } from '../stores/blue-live-store';
+import { usePlaybackStore } from '../stores/playback-store';
 import { MidiNoteRouter } from '../services/midi-note-router';
+
+// The production App subscribes once. A detached workbench panel reads
+// from the same stores as the main window.
+function ProjectAudioSubscription() {
+  useIPCListeners();
+  return null;
+}
+
+const subscribe = () => () => {};
+const unrelatedIpc = {
+  onProjectLoaded: subscribe,
+  onProjectClosed: subscribe,
+  onPlaybackStatus: subscribe,
+  onPlaybackClock: subscribe,
+  onPlaybackError: subscribe,
+  onNativeMenuCommand: subscribe,
+  onSaveComplete: subscribe,
+  onSaveError: subscribe,
+  onEngineOutput: subscribe,
+  onEngineOutputSelect: subscribe,
+  onEngineOutputReset: subscribe,
+  onRenderOperationStatus: subscribe,
+  onGeneratedCsd: subscribe,
+  onGeneratedCsdError: subscribe,
+};
 
 const target: ScoreObjectEditorTargetSnapshot = {
   selectionId: 'pitch-preview',
@@ -62,6 +89,7 @@ describe('Piano Roll audition in a workbench window', () => {
     host?.remove();
     useProjectStore.getState().clearProject();
     useBlueLiveStore.getState().reset();
+    usePlaybackStore.getState().reset();
     vi.unstubAllGlobals();
   });
 
@@ -104,6 +132,7 @@ describe('Piano Roll audition in a workbench window', () => {
     if (initialAudio?.fence) {
       acceptProjectDocumentRevision(12, initialAudio.fence.documentRevision);
       vi.stubGlobal('blueAPI', {
+        ...unrelatedIpc,
         auditionPianoRoll: audition,
         getSharedPlaybackStatus: async () => initialAudio,
       });
@@ -113,7 +142,12 @@ describe('Piano Roll audition in a workbench window', () => {
     act(() =>
       root!.render(
         <HostDocumentContext.Provider value={hostDoc}>
-          {initialAudio && <MainToolbar />}
+          {initialAudio && (
+            <>
+              <ProjectAudioSubscription />
+              <MainToolbar />
+            </>
+          )}
           <PianoRollEditor document={doc} onPatch={onPatch} />
         </HostDocumentContext.Provider>,
       ),
@@ -326,11 +360,18 @@ describe('Piano Roll audition in a workbench window', () => {
     expect(onPatch).toHaveBeenCalledOnce();
   });
 
-  it('keeps a cold edit silent through Power on and releases draw after audible sweeps', () => {
-    const { noteCanvas } = render();
+  it('keeps all cold gestures silent through Power on and releases audible sweeps', () => {
+    const { header, noteCanvas } = render();
     act(() => {
       useBlueLiveStore.setState({ running: false });
     });
+    pointer(header, 'pointerdown');
+    pointer(hostWin, 'pointerup');
+    pressKey(header, 'keydown', ' ');
+    pressKey(header, 'keyup', ' ');
+    pointer(noteCanvas, 'pointerdown');
+    pointer(hostWin, 'pointermove', { clientY: 454 });
+    pointer(hostWin, 'pointercancel');
     pointer(noteCanvas, 'pointerdown', { clientX: 8, shiftKey: true });
     act(() => {
       useBlueLiveStore.setState({ running: true });
@@ -377,19 +418,22 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
     scoreParticipating: false,
     tracks: [],
   };
-  let publish: ((status: SharedPlaybackStatus) => void) | undefined;
+  type StatusListener = (status: SharedPlaybackStatus) => void;
+  const listeners = new Set<StatusListener>();
+  const publish = (status: SharedPlaybackStatus) => {
+    for (const listener of listeners) listener(status);
+  };
   const togglePower = vi.fn(async () => ({ ok: true }));
   const setRepeat = vi
     .fn()
     .mockResolvedValueOnce({ ok: false, message: 'Repeat could not start' })
     .mockResolvedValue({ ok: true });
   vi.stubGlobal('blueAPI', {
+    ...unrelatedIpc,
     getSharedPlaybackStatus: async () => initialStatus,
-    onSharedPlaybackStatus: (listener: typeof publish) => {
-      publish = listener;
-      return () => {
-        publish = undefined;
-      };
+    onSharedPlaybackStatus: (listener: StatusListener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
     },
     requestSharedPlayback: togglePower,
     setBlueLiveRepeat: setRepeat,
@@ -404,7 +448,12 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
   useBlueLiveStore.setState({ sequence: undefined });
   try {
     await act(async () => {
-      toolbarRoot.render(<MainToolbar />);
+      toolbarRoot.render(
+        <>
+          <ProjectAudioSubscription />
+          <MainToolbar />
+        </>,
+      );
       liveRoot.render(
         <HostDocumentContext.Provider value={liveDoc}>
           <LiveSpaceTab />
@@ -430,7 +479,7 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
       inputReady: true,
       powerHeld: true,
     } as const;
-    act(() => publish?.(ready));
+    act(() => publish(ready));
     expect(toolbar.querySelector('[role="status"]')?.textContent).toContain('Power held');
     expect(repeat.getAttribute('aria-pressed')).toBe('false');
     expect(setRepeat).not.toHaveBeenCalled();
@@ -448,7 +497,7 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
     expect(liveDoc.activeElement).toBe(repeat);
     await act(async () => await userEvent.keyboard('{Enter}'));
     expect(setRepeat).toHaveBeenCalledTimes(2);
-    act(() => publish?.({ ...ready, sequence: '13', repeatArmed: true }));
+    act(() => publish({ ...ready, sequence: '13', repeatArmed: true }));
     expect(repeat.getAttribute('aria-pressed')).toBe('true');
     expect(liveDoc.activeElement).toBe(repeat);
   } finally {
@@ -460,6 +509,7 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
     toolbar.remove();
     useProjectStore.getState().clearProject();
     useBlueLiveStore.getState().reset();
+    usePlaybackStore.getState().reset();
     vi.unstubAllGlobals();
   }
 });

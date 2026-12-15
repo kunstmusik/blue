@@ -1,6 +1,14 @@
+import { createLibraryScorePreview } from './library-score-preview';
 import { createDeferred } from './project-history-test-support';
 import { expect, it, vi } from 'vite-plus/test';
-import { TimePosition, GenericInstrument, Instance, ScoreTrack, TrackLayerGroup } from '@blue/data';
+import {
+  TimePosition,
+  GenericInstrument,
+  Instance,
+  PianoRoll,
+  ScoreTrack,
+  TrackLayerGroup,
+} from '@blue/data';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { resolveRollNote, PianoRollAuditions } from './piano-roll-audition';
@@ -94,6 +102,21 @@ it('resolves Clip and Live cell edits without substituting an unrelated target',
   expect(resolveRollNote(data, { ...request, target: live }, targets).instrument).toBe(2);
   expect(() => resolveRollNote(data, { ...request, target: live }, [])).toThrow();
 });
+it('uses the library draft template through the installed Orchestra assignment', () => {
+  const { data, roll, request, targets } = fixture();
+  const draft = new PianoRoll(roll);
+  draft.getNotes()[0]!.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> <AMP> 71');
+  const original = data.saveToString();
+  const preview = createLibraryScorePreview(data, draft.saveAsXML().toXml());
+  expect(
+    resolveRollNote(preview.data, { ...request, target: preview.target }, targets),
+  ).toMatchObject({
+    instrument: 2,
+    pfields: [300, 0.0625, 71],
+  });
+  expect(data.saveToString()).toBe(original);
+});
+
 it('cancels a superseded resolution and accepts an end after a document edit', async () => {
   const { data, request, targets } = fixture();
   const delayed = createDeferred<ReturnType<typeof resolveRollNote>>();

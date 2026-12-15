@@ -1,15 +1,31 @@
-import { performanceHost, skipNative } from './project-performance-test-support';
 import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import type { ProjectPerformanceReceipt } from '@blue/engine-client';
-import { decodeWavFile } from '@blue/data/test-support';
-import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
+import {
+  GenericInstrument,
+  GenericScore,
+  Instance,
+  ScoreTrack,
+  TimeDuration,
+  TimePosition,
+  TrackLayerGroup,
+  type BlueData,
+} from '@blue/data';
+import { decodeWavFile } from '@blue/data/test-support';
+import type { ProjectPerformanceReceipt } from '@blue/engine-client';
 import { afterEach, beforeEach, it, expect, vi } from 'vite-plus/test';
+import { createScoreDocumentSnapshot, type ProjectDocumentPatch } from '../shared/project-editor';
+import type { PianoRollAuditionRequest } from '../shared/project-performance';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { BlueLiveTriggerController } from './blue-live-trigger-controller';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
+import { PianoRollAuditions, resolveRollNote } from './piano-roll-audition';
+import { ProjectHistory } from './project-history';
+import { MockHistoryContext } from './project-history-test-support';
+import { diskScoreTime, performanceHost, skipNative } from './project-performance-test-support';
+import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
@@ -35,13 +51,14 @@ afterEach(async () => {
 // Use the generated disk orchestra with an independently authored score. Keep the
 // leading silence and all samples through the fixed comparison end, including tails.
 async function compareLiveMaster(csd: string, path: string, rate: number, origin: number) {
-  const time = (offset: number) => origin / rate + offset;
+  const time = (offset: number) => diskScoreTime(origin + rate * offset, rate);
   const reference = csd.replace(
     /<CsScore>[\s\S]*?<\/CsScore>/,
     `<CsScore>
 i1.125 ${time(0)} 0.25 220 0.0625
 i2 ${time(0)} 0.5 277 0.0625
 i1.25 ${time(0.25)} 0.375 330 0.03125
+f0 ${time(0.75)}
 e
 </CsScore>`,
   );
@@ -59,9 +76,10 @@ e
   expect(disk.samples.some((v) => v !== 0)).toBe(true);
   const count = (origin + Math.ceil(rate * 0.72)) * 2;
   expect((pcm.length - 16) / 8).toBeGreaterThanOrEqual(count);
+  expect(disk.samples.length).toBeGreaterThanOrEqual(count);
   for (let i = 0; i < count; i++) {
     const actual = pcm.readDoubleLE(16 + 8 * i);
-    const expected = disk.samples[i] ?? 0;
+    const expected = disk.samples[i];
     if (actual !== expected)
       throw new Error(
         `Master sample ${i} at ${rate} Hz: expected ${expected}, got ${actual} (origin ${origin})`,
@@ -293,26 +311,108 @@ for (const lifetime of ['alwaysOn', 'renderOnPlay'] as const) {
   );
 }
 
-import { PianoRollAuditions, resolveRollNote } from './piano-roll-audition';
-import { createScoreDocumentSnapshot } from '../shared/project-editor';
-import { ProjectHistory } from './project-history';
-import { MockHistoryContext } from './project-history-test-support';
-import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
-import type { ProjectDocumentPatch } from '../shared/project-editor';
+// Both sequenced voices use the left Master channel. The audition instrument
+// uses the right channel with a pitch decoder chosen by its authored template.
+const rollProbeFields = [1, 3, 4, 5, 6];
+const rollProbeChannels = rollProbeFields.map((field) => `roll-p${field}`);
+function configureRollProbe(data: BlueData, pitchEncoding: 'frequency' | 'pch' | 'midi') {
+  const arrangement = data.getArrangement();
+  const sequence = arrangement.getInstrumentById('1') as GenericInstrument;
+  sequence.setText('aTone oscili p5, p4\nblueMixerOut aTone, 0 * aTone');
+  const roll = arrangement.getInstrumentById('2') as GenericInstrument;
+  const globals = data.getGlobalOrcSco();
+  globals.setGlobalOrc(
+    [globals.getGlobalOrc(), ...rollProbeChannels.map((channel) => `chn_k "${channel}", 3`)].join(
+      '\n',
+    ),
+  );
+  const decode = { frequency: 'p4', pch: 'cpspch(8 + (p4 - 8) / 10)', midi: 'cpsmidinn(p4)' };
+  roll.setText(
+    [
+      ...rollProbeFields.map((field) => `chnset p${field}, "roll-p${field}"`),
+      'xtratim 0.0625',
+      'aEnvelope linsegr 1, 0.0625, 0',
+      `aTone oscili p5 * p6 / 32 * aEnvelope, ${decode[pitchEncoding]}`,
+      'blueMixerOut 0 * aTone, aTone',
+    ].join('\n'),
+  );
+  const group = data.getScore().find((group) => group instanceof TrackLayerGroup)!;
+  const track = new ScoreTrack();
+  track.setUniqueId('performance-score-control');
+  const control = group[0]!.shift() as GenericScore;
+  control.setScoreText('i1.125 0 120 220 0.125');
+  control.setSubjectiveDuration(TimeDuration.beats(120));
+  track.push(control);
+  group.push(track);
+  data.setRenderEndTime(120);
+  return group[0]!.getUniqueId();
+}
+
+function assertRollTone(
+  pcm: Buffer,
+  from: number,
+  to: number,
+  rate: number,
+  frequency: number,
+  amplitude: number,
+) {
+  const crossings: number[] = [];
+  let peak = 0;
+  const sample = (frame: number) => pcm.readDoubleLE(24 + frame * 16);
+  for (let frame = from; frame < to; frame++) {
+    const before = sample(frame - 1);
+    const value = sample(frame);
+    peak = Math.max(peak, Math.abs(value));
+    if (before <= 0 && value > 0) crossings.push(frame - 1 - before / (value - before));
+  }
+  expect(crossings.length).toBeGreaterThan(2);
+  const measured = ((crossings.length - 1) * rate) / (crossings.at(-1)! - crossings[0]!);
+  expect(Math.abs(measured - frequency)).toBeLessThan(0.2);
+  expect(Math.abs(peak - amplitude)).toBeLessThan(amplitude * 0.01);
+}
+
+function componentAmplitude(
+  pcm: Buffer,
+  from: number,
+  to: number,
+  rate: number,
+  frequency: number,
+): number {
+  let sine = 0;
+  let cosine = 0;
+  for (let frame = from; frame < to; frame++) {
+    const phase = ((frame - from) * 2 * Math.PI * frequency) / rate;
+    const value = pcm.readDoubleLE(16 + frame * 16);
+    sine += value * Math.sin(phase);
+    cosine += value * Math.cos(phase);
+  }
+  return (2 * Math.hypot(sine, cosine)) / (to - from);
+}
 
 for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
   for (const pitchEncoding of ['frequency', 'pch', 'midi'] as const) {
     it.skipIf(skipNative)(
       `auditions ${pitchEncoding} on a running Clip and Score in ${lifetime}`,
       async () => {
-        const { data, expected, clipId, sceneId } = createProjectPerformanceFixture({
-          kind: 'tuned-roll',
-          pitchEncoding,
-        });
+        const { data, expected, roll, settings, groupId, clipId, sceneId } =
+          createProjectPerformanceFixture({
+            kind: 'tuned-roll',
+            pitchEncoding,
+          });
         data.getClips().launchQuantization = 'None';
-        const target = createScoreDocumentSnapshot(data).layerGroups.find(
-          (g) => g.layers[0]?.items.length === 2,
-        )!.layers[0]!.items[1]!.editorTarget!;
+        const trackId = configureRollProbe(data, pitchEncoding);
+        roll.setStartTime(TimePosition.beats(100));
+        const clip = data.getClips().getCell(sceneId!, groupId!, trackId);
+        if (clip?.kind !== 'clip' || !(clip.item instanceof Instance))
+          throw new Error('Expected a Clip with an authored sequence');
+        const clipSequence = clip.item.getSoundObject() as GenericScore;
+        clipSequence.setScoreText('i1.125 0 2 415 0.09375');
+        const target = createScoreDocumentSnapshot(data)
+          .layerGroups.flatMap((group) => group.layers)
+          .flatMap((layer) => layer.items)
+          .find((item) => item.editorTarget?.editorObjectType === 'PianoRoll')!.editorTarget!;
+        const master = join(directory, 'roll-master.bluemast');
+        vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
         const host = performanceHost(directory, lifetime, data);
         const { shared } = host;
         try {
@@ -326,9 +426,17 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
               sceneId: sceneId!,
             }),
           ).toEqual({ ok: true });
-          await vi.waitFor(() => expect(shared.status().tracks[0]?.source).toBe('clip'));
+          await vi.waitFor(() =>
+            expect(shared.status().tracks).toEqual(
+              expect.arrayContaining([
+                expect.objectContaining({ trackId, source: 'clip' }),
+                expect.objectContaining({ trackId: 'performance-score-control', source: 'score' }),
+              ]),
+            ),
+          );
           const input = shared.performance!;
           const original = data.saveToString();
+          const originalCsd = data.toDiskCSD();
           const handler = new PianoRollAuditions(input);
           const client = host.bridge.getClient()!;
           const send = vi.spyOn(client, 'projectInputBatch');
@@ -339,61 +447,193 @@ for (const lifetime of ['renderOnPlay', 'alwaysOn'] as const) {
             if (result.ok) receipts.push(...result.receipts);
             return result;
           });
-          for (const gestureId of ['header', 'body', 'draw', 'move']) {
-            const noteIndex = ['body', 'move'].includes(gestureId) ? 0 : undefined;
-            const request = {
-              target,
-              sessionId: input.getStatus().sessionId,
-              documentRevision: 0,
-              gestureId,
-              sequence: 1,
-              type: 'begin' as const,
-              inputEpoch: String(input.cancellationEpoch),
-              octave: 8,
-              scaleDegree: 3,
-              noteIndex,
-            };
-            const result = await handler.handle(
-              2n,
-              request,
-              () => true,
-              () => resolveRollNote(data, request, input.targets),
+          const rate = settings.sampleRate;
+          const when = (token: bigint, disposition: ProjectPerformanceReceipt['disposition']) =>
+            vi.waitFor(
+              async () => {
+                await input.poll();
+                const mark = receipts.find(
+                  (r) => r.token === token && r.disposition === disposition,
+                );
+                expect(mark).toBeDefined();
+                return Number(mark!.frame);
+              },
+              { interval: 5 },
             );
+          const advanceTo = (frame: number) =>
+            vi.waitFor(
+              async () => expect(Number((await shared.observe())?.frame)).toBeGreaterThan(frame),
+              {
+                interval: 5,
+              },
+            );
+          const plays: {
+            start: number;
+            end: number;
+            finish: number;
+            frequency: number;
+            amplitude: number;
+          }[] = [];
+          const base = {
+            target,
+            sessionId: input.getStatus().sessionId,
+            documentRevision: 0,
+            inputEpoch: String(input.cancellationEpoch),
+            octave: 8,
+            scaleDegree: 3,
+          };
+          const current = () => true;
+          const issue = (request: PianoRollAuditionRequest) =>
+            handler.handle(2n, request, current, () => {
+              if (request.type === 'end') throw new Error('End must not regenerate the note');
+              return resolveRollNote(data, request, input.targets);
+            });
+          const expectAttack = async (
+            request: PianoRollAuditionRequest,
+            fields: readonly [number, number, number],
+            frequency: number,
+          ) => {
+            const result = await issue(request);
             expect(result, result.message).toEqual({ ok: true });
             const row = send.mock.calls.at(-1)![0].rows[0]!;
             expect(row).toMatchObject({
               instrument: 2,
               onsetFrames: 0n,
               duration: -1,
-              pfields:
-                noteIndex === undefined ? expected.defaultRollFields : expected.authoredRollFields,
+              pfields: fields,
             });
-            await vi.waitFor(
-              async () => {
-                await input.poll();
-                expect(
-                  receipts.some((r) => r.token === row.token && r.disposition === 'started'),
-                ).toBe(true);
-              },
-              { interval: 5 },
+            const start = await when(row.token, 'started');
+            expect(await host.bridge.getChannels(rollProbeChannels)).toEqual({
+              ok: true,
+              values: [2, -1, ...fields],
+            });
+            // Wait for a known number of audio frames, including time for the
+            // previous preview's release tail during a pitch replacement.
+            await advanceTo(start + rate / 8);
+            return { token: row.token, start, frequency, amplitude: (fields[1] * fields[2]) / 32 };
+          };
+          const expectRelease = async ({
+            token,
+            ...tone
+          }: Awaited<ReturnType<typeof expectAttack>>) => {
+            const end = await when(token, 'released');
+            const finish = await when(token, 'finished');
+            expect(finish - end).toBeGreaterThanOrEqual(
+              Math.floor(rate / 16 / settings.ksmps) * settings.ksmps,
             );
-            expect(
-              await handler.handle(
-                2n,
-                { ...request, type: 'end', sequence: 2 },
-                () => true,
-                () => {
-                  throw new Error('End must not regenerate the note');
-                },
-              ),
-            ).toEqual({ ok: true });
+            plays.push({ ...tone, end, finish });
+          };
+          const equalTempered = (note: number) => 440 * 2 ** ((note - 69) / 12);
+          const frequency = { frequency: 300, pch: equalTempered(63), midi: equalTempered(99) }[
+            pitchEncoding
+          ];
+          const nextFrequency = {
+            frequency: 350,
+            pch: equalTempered(64),
+            midi: equalTempered(100),
+          }[pitchEncoding];
+          const nextPitch = { frequency: 350, pch: 8.4, midi: 100 }[pitchEncoding];
+          for (const gestureId of ['header', 'draw', 'body']) {
+            const request = {
+              ...base,
+              gestureId,
+              noteIndex: gestureId === 'body' ? 0 : undefined,
+              sequence: 1,
+              type: 'begin',
+            } as const;
+            let held = await expectAttack(
+              request,
+              gestureId === 'body' ? expected.authoredRollFields : expected.defaultRollFields,
+              frequency,
+            );
+            if (gestureId === 'body') {
+              const next = await expectAttack(
+                { ...request, type: 'replace', sequence: 2, scaleDegree: 4 },
+                [nextPitch, 0.0625, 29],
+                nextFrequency,
+              );
+              await expectRelease(held);
+              expect(plays.at(-1)!.end).toBeLessThanOrEqual(next.start);
+              held = next;
+            }
+            expect(await issue({ ...request, type: 'end', sequence: 3 })).toEqual({ ok: true });
+            await expectRelease(held);
           }
           await vi.waitFor(() => expect(input.active).toBe(false));
+          expect(send).toHaveBeenCalledTimes(4);
           for (const disposition of ['started', 'released', 'finished'])
             expect(receipts.filter((r) => r.disposition === disposition)).toHaveLength(4);
-          expect(shared.status().tracks[0]?.source).toBe('clip');
+          expect(shared.status().tracks).toEqual(
+            expect.arrayContaining([
+              expect.objectContaining({ trackId, source: 'clip' }),
+              expect.objectContaining({ trackId: 'performance-score-control', source: 'score' }),
+            ]),
+          );
           expect(shared.status().scoreParticipating).toBe(true);
           expect(data.saveToString()).toEqual(original);
+          expect(data.toDiskCSD()).toEqual(originalCsd);
+          await advanceTo(plays.at(-1)!.finish + 2 * settings.ksmps);
+          expect(await shared.command({ ...shared.status().fence!, type: 'audio-off' })).toEqual({
+            ok: true,
+          });
+          expect(host.start).toHaveBeenCalledOnce();
+          const pcm = await readFile(master);
+          expect(pcm.subarray(0, 8).toString()).toBe('BLUEMAST');
+          expect(pcm.readUInt32LE(8)).toBe(rate);
+          expect(pcm.readUInt32LE(12)).toBe(2);
+          for (const { start, end, frequency, amplitude } of plays) {
+            const steadyWindow = Math.ceil(rate / 25);
+            assertRollTone(pcm, end - steadyWindow, end, rate, frequency, amplitude);
+            expect(end - steadyWindow).toBeGreaterThan(start);
+            // Distinguish the concurrent Score and Clip by their left-channel tones.
+            for (const sequencedPitch of [220, 415])
+              expect(
+                componentAmplitude(pcm, end - steadyWindow, end, rate, sequencedPitch),
+              ).toBeGreaterThan(0.03);
+          }
+          const last = plays.at(-1)!;
+          // Observe both the release tail and the silence after its exact voice ends.
+          let tailPeak = 0;
+          for (
+            let frame = last.end + settings.ksmps;
+            frame < last.end + 4 * settings.ksmps;
+            frame++
+          )
+            tailPeak = Math.max(tailPeak, Math.abs(pcm.readDoubleLE(24 + frame * 16)));
+          expect(tailPeak).toBeGreaterThan(last.amplitude / 2);
+          for (
+            let frame = last.finish + settings.ksmps;
+            frame < last.finish + 2 * settings.ksmps;
+            frame++
+          )
+            expect(pcm.readDoubleLE(24 + frame * 16)).toBe(0);
+          const captureRoot = process.env.BLUE_SHARED_TEST_CAPTURE_ROOT;
+          if (captureRoot) {
+            await mkdir(captureRoot, { recursive: true });
+            const evidence = await mkdtemp(join(captureRoot, 'roll-audition-'));
+            const record = {
+              lifetime,
+              pitchEncoding,
+              settings,
+              plays,
+              receipts,
+              engine: process.env.BLUE_ENGINE_PATH,
+              library: process.env.CSOUND_LIBRARY_PATH,
+              plugins: process.env.OPCODE7DIR64,
+            };
+            await Promise.all([
+              writeFile(join(evidence, 'master.bluemast'), pcm),
+              writeFile(join(evidence, 'normal.csd'), originalCsd),
+              writeFile(
+                join(evidence, 'events.json'),
+                JSON.stringify(
+                  record,
+                  (_, value) => (typeof value === 'bigint' ? String(value) : value),
+                  2,
+                ),
+              ),
+            ]);
+          }
         } finally {
           await host.dispose();
         }

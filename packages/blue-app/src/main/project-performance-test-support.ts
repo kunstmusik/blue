@@ -13,6 +13,15 @@ const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const engine = process.env.BLUE_ENGINE_PATH;
 export const skipNative = !engine && process.env.BLUE_REQUIRE_SHARED_PLAYBACK_TESTS !== '1';
 
+// File scores round half-block ties up. At 48 kHz, adding 0.25 seconds
+// to a start at frame 640 can instead land just below the tie in binary.
+// Round the text time toward the later representable value for both note
+// starts and ends. Keep p3 and the frame-zero PCM comparison unchanged.
+export function diskScoreTime(frame: number, rate: number): number {
+  const seconds = frame / rate;
+  return rate === 48000 && frame > 0 ? seconds + Number.EPSILON * Math.max(1, seconds) : seconds;
+}
+
 export function performanceHost(
   directory: string,
   lifetime: 'alwaysOn' | 'renderOnPlay',
