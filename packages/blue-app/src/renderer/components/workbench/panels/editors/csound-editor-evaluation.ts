@@ -183,9 +183,10 @@ export function createEvaluateCodeKeyBindings(
   mode: CsoundDocumentMode,
   getOnEvaluateCode: () => ((text: string) => void) | undefined,
   isEnabled: () => boolean,
+  onUnavailable?: () => void,
 ): KeyBinding[] {
   const run = (view: EditorView) => {
-    if (view.composing || !isEnabled()) {
+    if (view.composing || view.compositionStarted) {
       return false;
     }
 
@@ -194,6 +195,10 @@ export function createEvaluateCodeKeyBindings(
       return false;
     }
 
+    if (!isEnabled()) {
+      onUnavailable?.();
+      return !!onUnavailable;
+    }
     return evaluateCodeFromEditor(view, mode, onEvaluateCode);
   };
 
@@ -207,6 +212,9 @@ export function createEvaluateCodeKeymapExtension(
   mode: CsoundDocumentMode,
   getOnEvaluateCode: () => ((text: string) => void) | undefined,
   isEnabled: () => boolean,
+  onUnavailable?: () => void,
 ): Extension {
-  return Prec.highest(keymap.of(createEvaluateCodeKeyBindings(mode, getOnEvaluateCode, isEnabled)));
+  return Prec.highest(
+    keymap.of(createEvaluateCodeKeyBindings(mode, getOnEvaluateCode, isEnabled, onUnavailable)),
+  );
 }

@@ -35,6 +35,8 @@ import { Compartment, EditorState, Transaction, type Extension } from '@codemirr
 import type { ViewUpdate } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 
+import { SHARED_EVALUATION_GUIDANCE } from '../../../../../shared/clip-playback';
+import { usePanelErrorToast } from '../../PanelToasts';
 import { usePortalContainer } from '../../../../hooks/use-host-document';
 import CsoundEditorContextMenu from './CsoundEditorContextMenu';
 import {
@@ -296,6 +298,7 @@ export default function SelectedCodeEditor({
   const repositorySnapshot = useCodeRepositoryStore((state) => state.snapshot);
   const effectiveRepositoryRoot = codeRepositoryRoot ?? repositorySnapshot?.root ?? null;
   const portalContainer = usePortalContainer();
+  const reportError = usePanelErrorToast();
   // Holds the autocompletion extension so it can be reconfigured (updated in
   // place) when completion options change, without destroying the EditorView.
   // Destroying the view on every options change resets the cursor/selection.
@@ -603,6 +606,7 @@ export default function SelectedCodeEditor({
               mode,
               () => onEvaluateCodeRef.current,
               () => evaluateCodeEnabledRef.current,
+              () => reportError(SHARED_EVALUATION_GUIDANCE),
             ),
           ]
         : []),
@@ -760,6 +764,7 @@ export default function SelectedCodeEditor({
     contextCompartment,
     flushPendingChange,
     hasEvaluateCodeHandler,
+    reportError,
     historyScope,
     historyDraftKey,
     mode,

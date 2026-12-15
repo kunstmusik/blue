@@ -2,7 +2,9 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { userEvent } from 'vite-plus/test/browser';
-import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import { PanelToasts } from '../components/workbench/PanelToasts';
+import SelectedCodeEditor from '../components/workbench/panels/editors/SelectedCodeEditor';
+import { SHARED_EVALUATION_GUIDANCE, type SharedPlaybackStatus } from '../../shared/clip-playback';
 import MainToolbar from '../components/menu-bar/MainToolbar';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
 import { BlueData, PianoNote, PianoRoll, PolyObject, SoundLayer } from '@blue/data';
@@ -511,5 +513,70 @@ it('announces Project Audio and lets detached Live Space arm saved Repeat by key
     useBlueLiveStore.getState().reset();
     usePlaybackStore.getState().reset();
     vi.unstubAllGlobals();
+  }
+});
+
+it('explains a cold Evaluate once in the detached editor and ignores IME confirmation', async () => {
+  const frame = document.createElement('iframe');
+  document.body.appendChild(frame);
+  const doc = frame.contentDocument!;
+  const root = createRoot(doc.body.appendChild(doc.createElement('div')));
+  const submit = vi.fn();
+  const text = 'i 1 0 2';
+  const render = (enabled: boolean) =>
+    act(async () => {
+      root.render(
+        <HostDocumentContext.Provider value={doc}>
+          <PanelToasts>
+            <SelectedCodeEditor
+              mode="sco"
+              value={text}
+              ariaLabel="Global Score"
+              onChange={() => {}}
+              onEvaluateCode={submit}
+              evaluateCodeEnabled={enabled}
+            />
+          </PanelToasts>
+        </HostDocumentContext.Provider>,
+      );
+    });
+  try {
+    await render(false);
+    const editor = doc.querySelector<HTMLElement>('.cm-content')!;
+    const shortcut = () =>
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          code: 'Enter',
+          ctrlKey: true,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    await act(async () => {
+      editor.focus();
+      shortcut();
+    });
+    const errors = () => doc.querySelectorAll('[data-sonner-toast]');
+    await vi.waitFor(() => expect(errors()).toHaveLength(1));
+    expect(errors()[0]!.textContent).toContain(SHARED_EVALUATION_GUIDANCE);
+    expect(doc.activeElement).toBe(editor);
+    expect(doc.querySelector('.cm-blue-code-eval-flash')).toBeNull();
+    await render(true);
+    await act(async () => {
+      editor.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      shortcut();
+      editor.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+    });
+    expect(submit).not.toHaveBeenCalled();
+    expect(errors()).toHaveLength(1);
+    await act(async () => {
+      shortcut();
+    });
+    expect(submit).toHaveBeenCalledExactlyOnceWith(text);
+    expect(doc.activeElement).toBe(editor);
+  } finally {
+    await act(async () => root.unmount());
+    frame.remove();
   }
 });

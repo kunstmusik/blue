@@ -34,13 +34,18 @@ describe('Editor context menu enablement (T075)', () => {
     expect(bindings[1].key).toBe('Ctrl-Enter');
   });
 
-  it('createEvaluateCodeKeyBindings returns false when disabled', () => {
+  it('handles a disabled shortcut once without extracting any text', () => {
+    const unavailable = vi.fn();
+    const submit = vi.fn();
     const bindings = createEvaluateCodeKeyBindings(
       'orc',
-      () => vi.fn(),
+      () => submit,
       () => false,
+      unavailable,
     );
-    expect(bindings[0].run).toBeDefined();
+    expect(bindings[0]!.run!({} as EditorView)).toBe(true);
+    expect(unavailable).toHaveBeenCalledOnce();
+    expect(submit).not.toHaveBeenCalled();
   });
 });
 
