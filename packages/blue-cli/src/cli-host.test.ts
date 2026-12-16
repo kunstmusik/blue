@@ -20,7 +20,10 @@ import {
   ObjectBuilder,
   SoundLayer,
 } from '@blue/data';
-import { buildAiffBytes, buildExtensibleWavBytes } from '@blue/data/test-support/audio-fixtures';
+import {
+  buildAiffBytes,
+  buildExtensibleWavBytes,
+} from '../../blue-data/src/test-support/audio-fixtures';
 import { prepareCliAudioLayout } from './audio-layout';
 import { readBoundedAudioHeader } from './bounded-audio-header';
 
