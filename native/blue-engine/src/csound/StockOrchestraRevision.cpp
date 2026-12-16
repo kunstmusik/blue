@@ -911,7 +911,7 @@ std::optional<std::string> privateVoiceBody(std::string_view source, const Orche
         const auto length = static_cast<size_t>(limit - remaining.begin());
         const auto digits = remaining.substr(control.size(), length - control.size());
         uint16_t index = 0;
-        const auto parsed = std::from_chars(digits.begin(), digits.end(), index);
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), index);
         if (digits.empty() || parsed.ec != std::errc{} || index >= controlCount ||
             (limit != remaining.end() && identifierPart(*limit))) return std::nullopt;
         rewritten += "kMachineValue" + std::to_string(index);
