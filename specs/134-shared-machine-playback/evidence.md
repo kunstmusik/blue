@@ -35,3 +35,11 @@ Snapshot based on planning commit `86a64af67`. Tested on macOS arm64 with Node 2
 - **T075**. Added one-shot, loop and Return for Score, Audio and Both on the same session. Capture assertions check the end of a one-shot, three loop passes and resumed Score output. CI requires 5 audition, 8 Machine and 7 performance tests. All 20 passed with no skips on each of stock 7.0 and 7.1. The client suite passed 197 tests. The shared audition and reconciliation unit suites passed 14.
 - Shared playback compatibility, reader admission and project performance passed 85 cases on 7.1. The separately gated old-engine case passed using a locally built copy of pinned revision `2e83c311536b528ddaaa1a9b1e1fd71c780b7873` and TCP. This verifies the negotiation fallback on macOS.
 - During validation, a concurrent freeze fixture disappeared while the mixer manifest test hashed untracked files. Freeze fixtures now use the system temporary directory. The fixture and history rerun passed. The 7.1 metering soak observed a scheduling spike while other builds were running. The timing result from that run is inconclusive. No benchmark thresholds changed.
+
+## Convergence pass 2 and final verification
+
+Rechecked T073–T075 against the updated behavior and regression cases. The second pass identified no further implementation changes. Of 75 tasks, 73 are complete. T071 and T072 remain open for interactive desktop and device qualification.
+
+- The final `pnpm test` run passed 7,796 app, 3,966 data, 197 engine-client and 64 CLI tests. These suites skipped 351, 61, 0 and 7 respectively. Script checks passed 172 with one skip and another 8 with no skips.
+- CTest passed all 65 tests on each of Csound 7.0 and 7.1. The separate full 7.1 rerun included the previously affected metering soak. Controlled performance comparisons remain outstanding.
+- `pnpm lint`, staged engine preparation and `git diff --check` passed. The local checks used the macOS environment described above.
