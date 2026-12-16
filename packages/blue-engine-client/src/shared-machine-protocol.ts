@@ -1,5 +1,16 @@
-import type { RuntimeScoreSharedCandidate } from './runtime-score-protocol';
-interface MachineAutomation {
+import {
+  MAX_RUNTIME_SCORE_BYTES,
+  type RuntimeScoreSharedCandidate,
+} from './runtime-score-protocol';
+const MAX_POINTS = 1024,
+  MAX_VALUES = 8192,
+  MAX_DEFINITIONS = 64,
+  MAX_OCCURRENCES = 128,
+  MAX_CONTROLS = 64,
+  MAX_BODY_BYTES = 262144,
+  MAX_BINDINGS = 8192;
+
+export interface MachineAutomation {
   readonly curve: 'LINEAR' | 'EXPONENTIAL' | 'STEP';
   readonly points: readonly { phase: number; value: number }[];
 }
@@ -14,7 +25,7 @@ export interface SharedMachineControlValue {
 
 function writeAutomation(buffer: Buffer, offset: number, automation: MachineAutomation): number {
   const curve = ['LINEAR', 'EXPONENTIAL', 'STEP'].indexOf(automation.curve);
-  if (curve < 0 || automation.points.length > 1024)
+  if (curve < 0 || automation.points.length > MAX_POINTS)
     throw new RangeError('Invalid shared Machine automation');
   offset = buffer.writeUInt8(curve, offset);
   offset = buffer.writeUInt16LE(automation.points.length, offset);
@@ -31,16 +42,18 @@ function writeAutomation(buffer: Buffer, offset: number, automation: MachineAuto
 
 /** Tag 5. Preserve the v1 wire format for batches containing only static values. */
 export function encodeMachineControlValues(values: readonly SharedMachineControlValue[]) {
-  if (!values.length || values.length > 8192)
+  if (!values.length || values.length > MAX_VALUES)
     throw new RangeError('Invalid shared Machine control count');
   const extended = values.some((row) => row.automation !== undefined);
   let bytes = 3 + (extended ? 25 : 24) * values.length;
   for (const { automation } of values) {
     if (!automation) continue;
-    if (automation.points.length > 1024) throw new RangeError('Invalid shared Machine automation');
+    if (automation.points.length > MAX_POINTS)
+      throw new RangeError('Invalid shared Machine automation');
     bytes += 3 + 16 * automation.points.length;
   }
-  if (bytes > 4194304) throw new RangeError('Shared Machine controls exceed the stage budget');
+  if (bytes > MAX_RUNTIME_SCORE_BYTES)
+    throw new RangeError('Shared Machine controls exceed the stage budget');
   const b = Buffer.alloc(bytes);
   b[0] = extended ? 2 : 1;
   let offset = b.writeUInt16LE(values.length, 1);
@@ -77,7 +90,7 @@ export interface SharedMachineResources {
 /** Tag 3. Validate the complete resource graph against the nested event inventory before delivery. */
 export function encodeMachineResources(
   plan: SharedMachineResources,
-  score: Pick<RuntimeScoreSharedCandidate, 'events' | 'clips'>,
+  score: Pick<RuntimeScoreSharedCandidate, 'events' | 'clips' | 'readerEntries'>,
 ) {
   const { definitions, occurrences, bindings } = plan;
   function check(condition: unknown): asserts condition {
@@ -85,17 +98,17 @@ export function encodeMachineResources(
   }
   check(
     definitions.length > 0 &&
-      definitions.length <= 64 &&
+      definitions.length <= MAX_DEFINITIONS &&
       occurrences.length > 0 &&
-      occurrences.length <= 128 &&
+      occurrences.length <= MAX_OCCURRENCES &&
       bindings.length > 0 &&
-      bindings.length <= 8192,
+      bindings.length <= MAX_BINDINGS,
   );
   let size = 0;
   const parts: Buffer[] = [];
   function next(n: number) {
     size += n;
-    check(size <= 4194304);
+    check(size <= MAX_RUNTIME_SCORE_BYTES);
     const b = Buffer.alloc(n);
     parts.push(b);
     return b;
@@ -108,13 +121,16 @@ export function encodeMachineResources(
   for (const d of definitions) {
     check(
       Number.isInteger(d.routeTarget) &&
+        d.routeTarget >= 0 &&
+        d.routeTarget <= 0xffffffff &&
         Number.isInteger(d.controlCount) &&
-        d.controlCount <= 64 &&
+        d.controlCount >= 0 &&
+        d.controlCount <= MAX_CONTROLS &&
         d.body.trim().length &&
         !d.body.includes('\0'),
     );
     const length = Buffer.byteLength(d.body);
-    check(length <= 262144);
+    check(length <= MAX_BODY_BYTES);
     const b = next(10 + length);
     b.writeUInt32LE(d.routeTarget);
     b.writeUInt16LE(d.controlCount, 4);
@@ -140,7 +156,9 @@ export function encodeMachineResources(
     b.writeDoubleLE(o.durationSeconds, 18);
     const ids = new Set<bigint>();
     for (const c of o.controls) {
-      check(c.id > 0n && !ids.has(c.id) && Number.isFinite(c.value) && c.points.length <= 1024);
+      check(
+        c.id > 0n && !ids.has(c.id) && Number.isFinite(c.value) && c.points.length <= MAX_POINTS,
+      );
       ids.add(c.id);
       const row = next(19 + c.points.length * 16);
       row.writeBigUInt64LE(c.id);
@@ -149,9 +167,13 @@ export function encodeMachineResources(
     }
   }
   check(used.size === definitions.length);
-  const events = new Map([[0n, new Set(score.events.map((e) => e.key))]]);
+  const eligible = (rows: RuntimeScoreSharedCandidate['events']) =>
+    new Set(rows.filter((e) => !e.trackTarget).map((e) => e.key));
+  const events = new Map([[0n, eligible(score.events)]]);
   for (const clip of score.clips ?? [])
-    events.set(clip.instanceId, new Set(clip.events.map((e) => e.key)));
+    if (!clip.audioReader) events.set(clip.instanceId, eligible(clip.events));
+  for (const reader of score.readerEntries ?? [])
+    events.get(reader.clipInstanceId)?.delete(reader.eventKey);
   const scope = new Map<number, bigint>();
   for (const r of bindings) {
     check(

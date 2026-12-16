@@ -1,9 +1,12 @@
-import { SHARED_TRANSACTION_COMMAND } from './protocol';
-import {
-  SHARED_MACHINE_AUTOMATION_FEATURE,
-  SHARED_PRIVATE_MACHINES_FEATURE,
-  SHARED_AUDITION_FEATURE,
-} from './capabilities';
+/**
+ * EngineClient — ZMQ REQ/REP client for the C++ blue-engine process.
+ *
+ * Manages connection to a running blue-engine executable and provides
+ * methods for all protocol commands plus a pub/sub state stream.
+ */
+import { isUtf8 } from 'node:buffer';
+import { randomBytes } from 'node:crypto';
+import { Request, Subscriber } from 'zeromq';
 import {
   encodeSharedDecision,
   encodeSharedStage,
@@ -14,16 +17,6 @@ import {
   type SharedStage,
   type SharedInputStage,
 } from './shared-transaction';
-/**
- * EngineClient — ZMQ REQ/REP client for the C++ blue-engine process.
- *
- * Manages connection to a running blue-engine executable and provides
- * methods for all protocol commands plus a pub/sub state stream.
- */
-import { isUtf8 } from 'node:buffer';
-import { randomBytes } from 'node:crypto';
-import { Request, Subscriber } from 'zeromq';
-import { ORCHESTRA_COMMAND } from './protocol';
 import {
   encodeOrchestraRevision,
   decodeOrchestraRevision,
@@ -32,6 +25,9 @@ import {
 } from './orchestra-revision-protocol';
 import {
   BLUE_ENGINE_PROTOCOL_VERSION,
+  SHARED_MACHINE_AUTOMATION_FEATURE,
+  SHARED_PRIVATE_MACHINES_FEATURE,
+  SHARED_AUDITION_FEATURE,
   AUTOMATION_DECIMAL_FEATURE,
   BATCH_CHANNELS_FEATURE,
   ORDERED_GATE_WRITE_FEATURE,
@@ -139,6 +135,8 @@ import {
   CMD_DISABLE_AUTOMATION,
   CMD_LIST_AUTOMATION,
   CMD_CLEAR_AUTOMATION,
+  ORCHESTRA_COMMAND,
+  SHARED_TRANSACTION_COMMAND,
 } from './protocol';
 import {
   decodeRuntimeScoreResult,
@@ -324,6 +322,17 @@ function encodeTextCommand(command: number, text: string): Buffer {
   frame.writeUInt32LE(payload.length, 1);
   payload.copy(frame, 5);
   return frame;
+}
+
+/** A definite rejection has no boundary receipt to poll for. */
+export class SharedTransactionTransportError extends Error {
+  constructor(
+    message: string,
+    readonly unreliableReply: boolean,
+  ) {
+    super(message);
+    this.name = 'SharedTransactionTransportError';
+  }
 }
 
 export class EngineClient {
@@ -1263,13 +1272,13 @@ export class EngineClient {
     )
       throw new Error('This engine does not support live Machine automation.');
     const frame = 'action' in request ? encodeSharedDecision(request) : encodeSharedStage(request);
-    const { response } = await this.sendRawWithTransport(
+    const { response, unreliableReply } = await this.sendRawWithTransport(
       frame[0]!,
       frame,
       canSend,
       'Shared operation superseded before delivery',
     );
-    if (!response.ok) throw new Error(response.message);
+    if (!response.ok) throw new SharedTransactionTransportError(response.message, unreliableReply);
     const result = decodeSharedReceipt(response.payload);
     if (result.command !== request.command || result.candidate !== request.candidate)
       throw new Error('Shared receipt belongs to a different request.');

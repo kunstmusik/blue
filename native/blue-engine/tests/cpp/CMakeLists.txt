@@ -539,6 +539,7 @@ set_tests_properties(SharedPlaybackOriginalHostTests PROPERTIES
 
 add_executable(test_runtime_score_protocol
     test_runtime_score_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/ProjectPerformanceProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
 )
@@ -662,6 +663,7 @@ set_tests_properties(OrchestraOrderTests OrchestraPinnedScoreTests PROPERTIES
 
 add_executable(test_orchestra_protocol
     test_orchestra_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/ProjectPerformanceProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp

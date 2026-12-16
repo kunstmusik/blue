@@ -1,4 +1,4 @@
-export { EngineClient } from './engine-client';
+export { EngineClient, SharedTransactionTransportError } from './engine-client';
 export type {
   RuntimeScoreMutationReply,
   RuntimeScoreClipsFeedbackReply,

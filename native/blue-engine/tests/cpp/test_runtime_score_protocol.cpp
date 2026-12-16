@@ -416,6 +416,16 @@ void checkSharedTransactionFixtures() {
                     assert(stage.header.run == 2 && stage.header.project == 7);
                     assert(stage.score.score.revision == 3 && stage.startBeat == 2 && stage.endBeat == 8);
                 }
+                if (name == "private-live" && decoded) {
+                    assert(stage.purpose == SharedTransactionPurpose::Live && stage.privateBundle);
+                    // Corrupt the input version, binding scope and row ordinal independently.
+                    for (auto offset : {size_t{88}, request.payload.size() - 18, request.payload.size() - 10}) {
+                        auto bad = request.payload;
+                        bad[offset] = 2;
+                        SharedTransactionStage invalid;
+                        assert(!parseSharedTransactionStage(bad, invalid));
+                    }
+                }
                 if (name == "private-values" && decoded) {
                     assert(stage.purpose == SharedTransactionPurpose::Project);
                     assert(!stage.privateBundle && stage.privateValues.size() == 1);
@@ -476,7 +486,7 @@ void checkSharedTransactionFixtures() {
         }
         ++checked;
     }
-    assert(checked == 28);
+    assert(checked == 29);
 }
 
 int main() {

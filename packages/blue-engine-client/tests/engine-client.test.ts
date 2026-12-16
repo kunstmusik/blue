@@ -364,6 +364,46 @@ describe('EngineClient', () => {
     },
   );
 
+  it('preserves definite shared transaction errors from a Machine-capable peer', async () => {
+    const client = new EngineClient();
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    socket.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          'runtime-score-shared-v1',
+          'runtime-score-shared-audition-v1',
+          'runtime-score-shared-private-machines-v1',
+          'runtime-score-shared-machine-automation-v1',
+        ]),
+      ),
+      encodeOkResponse(),
+      encodeErrorResponse('Invalid transaction'),
+    );
+    try {
+      expect((await client.createEngine()).ok).toBe(true);
+      expect(client.supportsPrivateMachines()).toBe(true);
+      expect(client.supportsMachineAutomation()).toBe(true);
+      await expect(
+        client.sendSharedTransaction({
+          owner: { sessionId: 1n, generation: 2n },
+          command: 3n,
+          epoch: 4n,
+          candidate: 5n,
+          expectedRun: 0n,
+          projectRevision: 1n,
+          orchestraRevision: 0n,
+          mixerRevision: 0n,
+          dependency: 0n,
+          action: 'adopt',
+        }),
+      ).rejects.toMatchObject({ message: 'Invalid transaction', unreliableReply: false });
+    } finally {
+      await client.disconnect(false);
+    }
+  });
+
   it('does not send shared transactions to a legacy peer', async () => {
     const client = new EngineClient();
     await client.connect();

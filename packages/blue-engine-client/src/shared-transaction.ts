@@ -1,10 +1,23 @@
 import { SHARED_TRANSACTION_COMMAND as op } from './protocol';
+import { encodeProjectInputBatch, type ProjectInputBatch } from './project-performance-protocol';
 import {
   encodeRuntimeScoreSharedPublish,
   MAX_RUNTIME_SCORE_BYTES,
   type RuntimeScoreOwner,
   type RuntimeScoreSharedCandidate,
 } from './runtime-score-protocol';
+import {
+  encodeMachineControlValues,
+  encodeMachineResources,
+  type SharedMachineResources,
+  type SharedMachineControlValue,
+} from './shared-machine-protocol';
+
+export type {
+  MachineAutomation,
+  SharedMachineResources,
+  SharedMachineControlValue,
+} from './shared-machine-protocol';
 
 export interface SharedTransactionFence {
   owner: RuntimeScoreOwner;
@@ -17,14 +30,6 @@ export interface SharedTransactionFence {
   mixerRevision: bigint;
   dependency: bigint;
 }
-import {
-  encodeMachineControlValues,
-  encodeMachineResources,
-  type SharedMachineResources,
-  type SharedMachineControlValue,
-} from './shared-machine-protocol';
-export type { SharedMachineResources, SharedMachineControlValue } from './shared-machine-protocol';
-import { encodeProjectInputBatch, type ProjectInputBatch } from './project-performance-protocol';
 export interface SharedInputStage extends SharedTransactionFence {
   purpose: 'live';
   input: ProjectInputBatch;
@@ -121,6 +126,8 @@ export function encodeSharedStage(stage: SharedStage | SharedInputStage) {
     machines.copy(b, i + 5);
     return b;
   }
+  if (stage.purpose !== undefined && !['project', 'audition', 'apply'].includes(stage.purpose))
+    throw new RangeError('Invalid shared stage purpose');
   const { score, startBeat, endBeat, owner } = stage;
   const apply = stage.purpose === 'apply';
   const project = apply || stage.purpose === 'project';
@@ -231,7 +238,10 @@ export function decodeSharedTransactionSnapshot(b: Buffer) {
     b.length < 53 ||
     b[0] !== 1 ||
     !outcome ||
-    !['applied', 'stale', 'expired', 'unavailable'].includes(outcome) ||
+    (outcome !== 'applied' &&
+      outcome !== 'stale' &&
+      outcome !== 'expired' &&
+      outcome !== 'unavailable') ||
     !mode
   )
     throw new RangeError('Invalid shared transaction status');
@@ -247,7 +257,7 @@ export function decodeSharedTransactionSnapshot(b: Buffer) {
   const receipts: SharedReceipt[] = [];
   for (let i = 53; i < b.length; i += receiptBytes) {
     const r = decodeSharedReceipt(b.subarray(i, i + receiptBytes));
-    if (receipts.length && r.sequence <= receipts[receipts.length - 1]!.sequence)
+    if (r.sequence <= (receipts.at(-1)?.sequence ?? 0n))
       throw new RangeError('Out of order shared receipt');
     receipts.push(r);
   }

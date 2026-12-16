@@ -1,4 +1,5 @@
 #include "RuntimeScoreProtocol.h"
+#include "ProjectPerformanceProtocol.h"
 
 #include <algorithm>
 #include <cmath>
@@ -962,6 +963,12 @@ bool parseSharedTransactionStage(const std::string& payload, SharedTransactionSt
         const auto length = reader.u32();
         if (!length || length > reader.remaining() - 5) return false;
         stage.inputWire = payload.substr(reader.offset, length);
+        ProjectInputBatch input;
+        std::string error;
+        if (!decodeProjectInputBatch(stage.inputWire, input, error) ||
+            input.identity.session != stage.header.owner.sessionId ||
+            input.identity.generation != stage.header.owner.generation ||
+            input.epoch != stage.header.epoch || input.revision != stage.header.project) return false;
         reader.offset += length;
         if (reader.byte() != 3) return false;
         const auto privateLength = reader.u32();
@@ -969,6 +976,8 @@ bool parseSharedTransactionStage(const std::string& payload, SharedTransactionSt
         stage.privateBundle.emplace();
         stage.privateWire = payload.substr(reader.offset, privateLength);
         if (!readPrivateBundle(stage.privateWire, *stage.privateBundle)) return false;
+        for (const auto& binding : stage.privateBundle->events)
+            if (binding.clipInstance || !binding.event || binding.event > input.rows.size()) return false;
         reader.offset += privateLength;
     }
     if (reader.remaining()) return false;

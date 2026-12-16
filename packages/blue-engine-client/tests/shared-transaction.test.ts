@@ -7,6 +7,7 @@ import {
   decodeSharedReceipt,
   decodeSharedTransactionSnapshot,
 } from '../src/shared-transaction';
+import { encodeMachineResources } from '../src/shared-machine-protocol';
 const owner = { sessionId: 1n, generation: 2n };
 const fence = {
   owner,
@@ -47,6 +48,7 @@ it('encodes bounded audition transactions with no nested framing', () => {
   expect(encodeSharedDecision({ ...fence, action: 'adopt' })).toHaveLength(95);
   expect(encodeSharedTransactionRead(owner, 0n)).toHaveLength(30);
   for (const bad of [
+    { purpose: 'unknown' as never },
     { epoch: 0n },
     { command: -1n },
     { candidate: 6n },
@@ -79,6 +81,12 @@ it('rejects invalid lengths, versions, enums and expired or corrupt record paylo
   expect(decodeSharedTransactionSnapshot(status).receipts).toEqual([]);
   status.writeUInt16LE(1, 51);
   expect(() => decodeSharedTransactionSnapshot(status)).toThrow();
+  receipt[1] = 3;
+  expect(() => decodeSharedTransactionSnapshot(Buffer.concat([status, receipt]))).toThrow();
+  receipt.writeBigUInt64LE(1n, 19);
+  expect(decodeSharedTransactionSnapshot(Buffer.concat([status, receipt])).receipts).toHaveLength(
+    1,
+  );
 });
 
 it('matches the native v1 decision, cursor and response vectors', () => {
@@ -98,6 +106,29 @@ it('matches the native v1 decision, cursor and response vectors', () => {
         return [name!, Buffer.from(hex!, 'hex')] as const;
       }),
   );
+  const input = {
+    identity: { session: 1n, generation: 2n, request: 10n },
+    owner: 11n,
+    epoch: 4n,
+    revision: 1n,
+    rows: [{ token: 14n, onsetFrames: 0n, duration: 1, target: 1, instrument: 1, pfields: [] }],
+  };
+  const machines = {
+    definitions: [{ routeTarget: 0, controlCount: 0, body: 'outs 0,0' }],
+    occurrences: [{ definition: 0, owner: 1n, originSeconds: 0, durationSeconds: 3, controls: [] }],
+    bindings: [{ clipInstance: 0n, eventKey: 1n, occurrence: 0 }],
+  };
+  expect(encodeSharedStage({ ...fence, purpose: 'live', machines, input })).toEqual(
+    vectors.get('private-live'),
+  );
+  expect(() =>
+    encodeSharedStage({
+      ...fence,
+      purpose: 'live',
+      machines: { ...machines, bindings: [{ clipInstance: 1n, eventKey: 1n, occurrence: 0 }] },
+      input,
+    }),
+  ).toThrow();
   const header = {
     ...fence,
     owner: { sessionId: 9007199254740993n, generation: 0xfedcba9876543210n },
@@ -144,6 +175,33 @@ it('binds exact Score events and rejects incomplete or malformed private resourc
     scoreTrackKeys: [0],
     scoreOrder: [0],
   };
+  const clip = { instanceId: 4n, events: score.events, durationBeats: 1, loop: true };
+  const clipPlan = { ...machines, bindings: [{ ...binding, clipInstance: 4n }] };
+  expect(() => encodeMachineResources(clipPlan, { events: [], clips: [clip] })).not.toThrow();
+  expect(() =>
+    encodeMachineResources(clipPlan, { events: [], clips: [{ ...clip, audioReader: true }] }),
+  ).toThrow();
+  expect(() =>
+    encodeMachineResources(machines, {
+      events: [{ ...score.events[0]!, trackTarget: { originalP1: 1, assignable: true } }],
+    }),
+  ).toThrow();
+  expect(() =>
+    encodeMachineResources(machines, {
+      ...score,
+      readerEntries: [
+        {
+          clipInstanceId: 0n,
+          eventKey: 1n,
+          mediaId: 1n,
+          mediaRevision: 1n,
+          renderedStart: 0n,
+          renderedEnd: 1n,
+          entryFrame: 0n,
+        },
+      ],
+    }),
+  ).toThrow();
   const packet = encodeSharedStage({ ...stage, score, machines });
   expect(packet[87]).toBe(3);
   expect(packet[122 + packet.readUInt32LE(118)]).toBe(3);
@@ -165,6 +223,8 @@ it('binds exact Score events and rejects incomplete or malformed private resourc
   expect(() => encodeSharedStage({ ...apply, machines: undefined })).toThrow();
   expect(() => encodeSharedStage({ ...apply, score })).toThrow();
   for (const change of [
+    { definitions: [{ ...definition, routeTarget: -1 }] },
+    { definitions: [{ ...definition, routeTarget: 0x100000000 }] },
     { bindings: [] },
     { bindings: [binding, binding] },
     { bindings: [{ ...binding, eventKey: 2n }] },
