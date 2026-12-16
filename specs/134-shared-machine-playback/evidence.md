@@ -71,3 +71,26 @@ Tested the changes based on `863ddf330` on macOS arm64. With stock Csound 7.0 an
 - The app cases cover cancellation while opening audio, Play joining preparation with startup tables, delayed adoption and Apply replies, failed close, exact-owner Stop, loop restoration, filtered history and schema changes.
 - Six Chromium suites passed 130 cases across shared audition, shared playback, project performance, Clips, Library transfers and the subchannel dropdown. Renderer unit tests also cover paste after a revision change, the standalone preview clock and timeline selection during preparation.
 - A synthetic child that emitted a spawn error without a PID or close event rejected the external generator request and left no temporary files or abort listener.
+
+## Follow-up review on 2026-12-16
+
+Tested the changes based on `9f05dbc9d` on macOS arm64. Stock Csound 7.0 and 7.1 each passed 24 focused native cases and 50 tests across the five Machine and audition app suites. The integration tests used synthetic input and a null device.
+
+- Stop restored current channel bindings and skipped obsolete bindings. Native tests staged Live and audition candidates in both orders and checked stale decision replay. A delayed dependency read let Live overtake an audition in the desktop test. The preview kept its public request ID and released its media on retirement of the later native candidate.
+- Replacing the audio device during cold preparation preserved the new Always On Score. Targeted cancellation waited for Play or Stop. Cancelling a separate render during preparation or a pending engine start cleaned up that attempt.
+- Chromium covered Stop during a pending editor flush. Unit tests covered a missing status reader and zero IDs passed directly to the Machine encoder. A simulated Windows `taskkill` error followed by close caused one fallback kill and left no temporary files.
+
+## Adversarial transport review
+
+On macOS arm64, compared the selection and Stop behavior in Java Blue’s `RealtimeRenderManager` and the Play and Stop handlers in `OSCActions`. The desktop implementation also covers the time spent flushing asynchronous editor patches, releasing the shared device and confirming a native run.
+
+- Chromium reproduced a delayed Play after Stop from idle through both the toolbar and Space. The corrected paths discard that Play and accept the next explicit request. Renderer tests cover the native menu, OSC fresh playback, a pending preview becoming audible, cancellation on a parked host and preservation of the original editor owner.
+- Dispatcher tests exercise confirmation, release, rejected replacements, matching cancellation and Score restart during teardown. The engine bridge tests hold compile and START replies open while issuing Stop and check the terminal status.
+- A staged-engine test held back the native Play reply after observing the new run on the null audio device. Before the fix, the control log contained no Stop. After the fix, Stop named the admitted run and a fresh native read reported stopped.
+- A blocked editor settlement reproduced a late audition after Play. A short simulated Csound Score reproduced an unwanted restart on Stop both before the Play reply and during host replacement. The tests also require a natural loop completion to restart exactly once.
+- Chromium also held a local audition at editor settlement while Play waited for a patch. Stop remained clickable and cancelled both requests. Store tests require toolbar, toggle and fresh playback to dispatch after a single flush.
+- Renderer tests cover natural preview completion during the flush and a fresh OSC Play following a still-pending toolbar Stop.
+- Delayed fresh playback also covers an earlier start, separate audition or return to the Score finishing during the flush. A different editor’s replacement preview keeps ownership.
+- F9 and Space tests begin with a participating Score and a pending preview. Both issue Stop before the preview can take over during a delayed edit flush.
+- A Clips-only run and a paused Score each retain the requested start when a short preview begins and ends before edits settle.
+- A newer toolbar Pause cancels a delayed Score join from Clips and a queued fresh Play on Runtime Score.

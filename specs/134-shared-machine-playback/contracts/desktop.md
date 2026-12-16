@@ -17,6 +17,21 @@ Applies to FR-001–007 and FR-012–018. See the [state model](../data-model.md
 3. At takeover project the native receipt to all windows, clear stale Clip feedback and retain prior leases until retirement. A new Stop supersedes pending work and stops current sequencing. Pause during preparation affects the old run. While auditioning, Stop or Play is available in place of pause/resume. Never resume previous Clips. Always On or explicit Power outlives completion. Idle Render on Play closes after last use and tail.
 4. On unsupported material, preserve the running performance. Offer “Render selection separately” only while idle with no active input, Repeat, occupied release, disk render, freeze or pending owner. Explain the audio interruption, require explicit choice and recheck idleness and session after confirmation. Cancel on dismissal. Use existing exclusive handoff, restore prior lifetime on exit and retain failed-release protection. Never retry generators silently. A failed host close retains the retry handle and media even on partial startup.
 
+### Audition transport ordering
+
+| Owner and state | Event | Transition and cleanup |
+| --- | --- | --- |
+| Renderer settling editors for an audition | New Play | Cancel an unsent audition locally. Follow an already dispatched preview if it becomes audible during Play. |
+| Looping Csound Score finishing during Play or host replacement | Stop | Disarm automatic restart before waiting for the Play receipt. Check again after retiring the single-run host. Preserve the selected audio lifetime. |
+| F9 or Space during participating Score playback | Pending preview | Issue Stop immediately, before any edit flush. Preserve resume, join and return actions for paused playback, Clips and sounding previews. |
+| Renderer waiting for editor patches | Stop, project switch or new intent | Keep Stop available during the single edit flush. Discard the delayed Play even when the lifecycle remains idle. If the same preview starts without a newer intent, Play joins the Score. If the preview finishes, Play starts the Score. A fresh Play issued after Stop waits for cleanup. |
+| OSC router with queued or active Play | OSC Stop | Skip earlier unstarted Plays. Interrupt an active Play immediately. Keep subsequent commands behind cleanup and preserve the order of marker and rewind edits. |
+| Main awaiting a native Play or return receipt | Stop | Revoke the start, then read the admitted run after the native reply and coordinator refresh. Stop only the current owner and generation. An inactive host can confirm a cancelled startup without transitioning through playing. |
+| Main waiting for confirmation | Replacement, dismissal or Stop | Discard the old response. Recheck the project and device before yielding. |
+| Main releasing the device or starting an approved render | Conflicting selection | Decline the new start and retain the original window, attempt and editor owner. |
+| Main releasing the device or starting an approved render | External Stop or matching cancel | Invalidate the request before waiting for teardown. An internal handoff stop retains the request. A stopped engine with no terminal poller reports completion directly. |
+| Main waiting to return to the Score | External Stop or project replacement | Do not reopen the device or start a new Score after the old render closes. |
+
 ## Machine editing
 
 Keep existing typed document patches, project library bindings and semantic history labels. Distinguish fixed numeric or string controls, automated controls, generation substitutions and definition dependencies. Coalesce a preset into one validated batch. Playback-capable changes fan out without attacks, with enabled automation authoritative at its current phase. Generation substitutions take effect on the next eligible generation. Show pending instrument text separately. Apply to Audio flushes edits, stages the exact revision and reports acceptance only after native adoption. Show an accessible pending/applied/error indication and recovery in main and detached editors.
