@@ -20,7 +20,9 @@ import {
   ObjectBuilder,
   SoundLayer,
 } from '@blue/data';
+import { buildAiffBytes, buildExtensibleWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { prepareCliAudioLayout } from './audio-layout';
+import { readBoundedAudioHeader } from './bounded-audio-header';
 
 const binary = path.resolve('dist/blue-cli.cjs');
 const directories: string[] = [];
@@ -67,6 +69,70 @@ describe('CLI host preparation', { timeout: cliTestTimeout }, () => {
     } finally {
       Object.defineProperty(process, 'platform', platform);
       resolve.mockRestore();
+    }
+  });
+
+  it('prepares an extensible WAV excerpt when native realpath fails', () => {
+    const data = new BlueData();
+    const { directory, output } = fixture(data);
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const filename = 'extensible.wav';
+    const clip = new AudioClip();
+    clip.setAudioFile(filename);
+    clip.setAudioDuration(1);
+    clip.editTiming(data.getScore().getTimeContext(), {
+      kind: 'excerpt',
+      startSeconds: 0.25,
+      endSeconds: 0.75,
+    });
+    track.push(clip);
+    const original = path.join(directory, filename);
+    fs.writeFileSync(original, buildExtensibleWavBytes(2, 44100, 24, 44100));
+
+    const realpath = vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
+      throw Object.assign(new Error('Path lookup failed'), { code: 'ENAMETOOLONG' });
+    });
+    try {
+      const layout = prepareCliAudioLayout(data, directory, 'disk', output);
+      expect(realpath).toHaveBeenCalled();
+      expect(layout?.observations.get(filename)).toMatchObject({
+        channels: 2,
+        status: 'verified',
+        sampleRate: 44100,
+        frameCount: 44100,
+      });
+      expect(() => prepareCliAudioLayout(data, directory, 'disk', original)).toThrow(
+        'The CSD output must be a different file from the original recording.',
+      );
+      fs.writeFileSync(original, buildExtensibleWavBytes(6, 44100, 24, 44100));
+      expect(() => prepareCliAudioLayout(data, directory, 'disk', output)).toThrow(
+        'Unsupported audio channel count',
+      );
+    } finally {
+      realpath.mockRestore();
+    }
+  });
+
+  it('rejects duplicate WAV data and AIFF SSND chunks after a complete first payload', () => {
+    const { directory } = fixture();
+    const wav = Buffer.from(buildExtensibleWavBytes(2, 96000, 16, 2));
+    const duplicateWav = Buffer.concat([wav, wav.subarray(60)]);
+    duplicateWav.writeUInt32LE(duplicateWav.length - 8, 4);
+    const aiff = Buffer.from(buildAiffBytes(1, 48000, 16, 2));
+    const ssnd = Buffer.alloc(20);
+    ssnd.write('SSND');
+    ssnd.writeUInt32BE(12, 4);
+    const duplicateAiff = Buffer.concat([aiff, ssnd, ssnd]);
+    duplicateAiff.writeUInt32BE(duplicateAiff.length - 8, 4);
+    for (const [name, bytes] of [
+      ['duplicate.wav', duplicateWav],
+      ['duplicate.aiff', duplicateAiff],
+    ] as const) {
+      const source = path.join(directory, name);
+      fs.writeFileSync(source, bytes);
+      expect(() => readBoundedAudioHeader(source)).toThrow('Duplicate audio sample chunk.');
     }
   });
 

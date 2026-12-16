@@ -42,6 +42,15 @@ function resolveRecording(filename: string, projectDirectory: string, preserveTr
   return preserveTraversal ? process.cwd() + '/' + filename : path.resolve(filename);
 }
 
+function recordingIdentity(nativePath: string): string {
+  try {
+    return fs.realpathSync.native(nativePath);
+  } catch {
+    // Header inspection and Windows short-path resolution use the original path.
+    return nativePath;
+  }
+}
+
 function readLegacyHeader(source: string): AudioFileMetadata {
   const file = fs.openSync(source, 'r');
   try {
@@ -117,13 +126,13 @@ export function prepareCliAudioLayout(
         playbackPaths.set(filename, windows ? native.replaceAll('\\', '/') : native);
       if (!inspect) continue;
 
-      const fileKey = fs.realpathSync.native(native);
+      const fileKey = recordingIdentity(native);
       if (first) {
         const playback = playbackPaths.get(filename)!;
         if (playback.includes('\0') || playback.includes('\\'))
           throw new Error('Relink the recording to a path Csound can open.');
         if (output) {
-          const source = fs.statSync(fileKey, { bigint: true });
+          const source = fs.statSync(native, { bigint: true });
           if (source.dev === output.dev && source.ino === output.ino)
             throw new Error('The CSD output must be a different file from the original recording.');
         }

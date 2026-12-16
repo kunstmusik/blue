@@ -85,13 +85,15 @@ function* scanAudioHeader(
     if (verifySamples && chunkStart + size > scanEnd) return null;
     if ((wav && id === 'fmt ') || (aiff && id === 'COMM')) {
       if (verifySamples && format) return null;
-      const length = wav ? 16 : container === 'AIFC' && size >= 22 ? 22 : 18;
-      if (size < length) return null;
+      const minimum = wav ? 16 : container === 'AIFC' && (verifySamples || size >= 22) ? 22 : 18;
+      if (size < minimum) return null;
+      // Keep all format bytes addressable by the 16-bit WAVEFORMATEX extension size.
+      const length = wav ? Math.min(size, 18 + 0xffff) : minimum;
       const body = yield { offset: chunkStart, length };
       if (!body) return null;
       if (wav) chunk.writeUInt32LE(length, 4);
       else chunk.writeUInt32BE(length, 4);
-      format = Buffer.concat([chunk, body]);
+      format = Buffer.concat([chunk, body], 8 + length + (length % 2));
     } else if (wav && id === 'data') {
       if (verifySamples && sampleOffset !== undefined) return null;
       data = chunk;

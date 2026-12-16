@@ -27,33 +27,39 @@ export function readBoundedAudioHeader(filename: string): AudioFileMetadata {
     const integer = (buffer: Buffer, offset: number) =>
       wav ? buffer.readUInt32LE(offset) : buffer.readUInt32BE(offset);
     const end = integer(header, 4) + 8;
-    if (end > stat.size) throw new Error('Truncated audio container.');
+    if (end < 12 || end > stat.size) throw new Error('Truncated audio container.');
     const layoutId = wav ? 'fmt ' : 'COMM';
-    const layoutLength = wav ? 16 : type === 'AIFC' ? 22 : 18;
+    const minimumLayoutLength = wav ? 16 : type === 'AIFC' ? 22 : 18;
     let layout: Buffer | undefined;
     let samples: { header: Buffer; byteCount: number } | undefined;
 
     // Each step reads only a chunk header. Even very large metadata bodies are skipped.
     let offset = 12;
-    for (let chunks = 0; offset + 8 <= end && !(layout && samples); chunks++) {
-      if (chunks === 1024) throw new Error('Too many chunks before the audio layout and payload.');
+    for (let chunks = 0; offset + 8 <= end; chunks++) {
+      if (chunks === 1024) throw new Error('Too many chunks in the audio container.');
       const chunk = read(offset, 8);
       const chunkId = chunk.toString('ascii', 0, 4);
       const length = integer(chunk, 4);
       const body = offset + 8;
       if (body + length > end) throw new Error('Truncated audio chunk.');
       if (chunkId === layoutId) {
-        if (length < layoutLength) throw new Error('Incomplete audio layout chunk.');
+        if (layout) throw new Error('Duplicate audio layout chunk.');
+        if (length < minimumLayoutLength) throw new Error('Incomplete audio layout chunk.');
+        // Keep all format bytes addressable by the 16-bit WAVEFORMATEX extension size.
+        const layoutLength = wav ? Math.min(length, 18 + 0xffff) : minimumLayoutLength;
         const compact = read(body, layoutLength);
         if (wav) chunk.writeUInt32LE(layoutLength, 4);
         else chunk.writeUInt32BE(layoutLength, 4);
-        layout = Buffer.concat([chunk, compact]);
-      } else if (wav && chunkId === 'data') {
-        samples = { header: chunk, byteCount: length };
-      } else if (!wav && chunkId === 'SSND') {
-        if (length < 8) throw new Error('Incomplete AIFF sound chunk.');
-        const padding = read(body, 8).readUInt32BE(0);
-        samples = { header: chunk, byteCount: length - 8 - padding };
+        layout = Buffer.concat([chunk, compact], 8 + layoutLength + (layoutLength % 2));
+      } else if (chunkId === (wav ? 'data' : 'SSND')) {
+        if (samples) throw new Error('Duplicate audio sample chunk.');
+        if (wav) {
+          samples = { header: chunk, byteCount: length };
+        } else {
+          if (length < 8) throw new Error('Incomplete AIFF sound chunk.');
+          const leadingBytes = read(body, 8).readUInt32BE(0);
+          samples = { header: chunk, byteCount: length - 8 - leadingBytes };
+        }
       }
       offset = body + length + (length % 2);
     }

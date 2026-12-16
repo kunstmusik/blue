@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'vite-plus/test';
 
 import { parseAudioFileMetadata, AudioFileMetadataError } from './audio-file-metadata';
-import { buildWavBytes, buildAiffBytes, buildAifcBytes } from '../test-support/audio-fixtures';
+import {
+  buildWavBytes,
+  buildAiffBytes,
+  buildAifcBytes,
+  buildExtensibleWavBytes,
+} from '../test-support/audio-fixtures';
 
 describe('parseAudioFileMetadata', () => {
   describe('WAV', () => {
@@ -42,6 +47,36 @@ describe('parseAudioFileMetadata', () => {
       expect(meta.channels).toBe(6);
       expect(meta.sampleRate).toBe(96000);
       expect(meta.durationSeconds).toBeCloseTo(1.0, 5);
+    });
+
+    it.each([
+      [44100, 24, 1, 'PCM'],
+      [96000, 16, 1, 'PCM'],
+      [96000, 32, 3, 'IEEE_FLOAT'],
+    ] as const)('reads %i Hz %i-bit extensible WAV metadata', (sampleRate, bits, tag, encoding) => {
+      const bytes = buildExtensibleWavBytes(2, sampleRate, bits, 19, tag);
+      const header = new DataView(bytes.buffer);
+      if (bits === 24) header.setUint16(38, 20, true);
+      expect(parseAudioFileMetadata(bytes)).toMatchObject({
+        channels: 2,
+        sampleRate,
+        bitsPerSample: bits,
+        frameCount: 19,
+        durationSeconds: 19 / sampleRate,
+        encodingType: encoding,
+      });
+    });
+
+    it.each([
+      ['wrong GUID tail', 58, 0],
+      ['nonzero high GUID bits', 46, 1],
+      ['undersized extension', 36, 21],
+      ['overstated extension', 36, 23],
+      ['impossible valid-bit count', 38, 25],
+    ] as const)('does not identify extensible PCM with %s', (_name, offset, value) => {
+      const bytes = buildExtensibleWavBytes(2, 44100, 24, 2);
+      bytes[offset] = value;
+      expect(parseAudioFileMetadata(bytes).encodingType).toBe('UNKNOWN');
     });
 
     it('handles zero-length data chunk', () => {

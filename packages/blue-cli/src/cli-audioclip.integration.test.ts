@@ -12,7 +12,11 @@ import {
   TrackLayerGroup,
 } from '@blue/data';
 import { afterEach, expect, it } from 'vite-plus/test';
-import { buildAiffBytes, buildWavBytes } from '../../blue-data/src/test-support/audio-fixtures';
+import {
+  buildAiffBytes,
+  buildExtensibleWavBytes,
+  buildWavBytes,
+} from '../../blue-data/src/test-support/audio-fixtures';
 import { decodeWavFile } from '../../blue-data/src/test-support/csd-render-fixtures';
 import { prepareCliAudioLayout } from './audio-layout';
 
@@ -30,19 +34,27 @@ afterEach(async () => {
   );
 });
 
-function wave(tones: readonly [number, number]): Buffer {
-  const headerAndSamples = Buffer.from(buildWavBytes(2, rate, 16, frames));
+function wave(tones: readonly [number, number], extensible: boolean): Buffer {
+  const width = extensible ? 3 : 2;
+  const headerAndSamples = Buffer.from(
+    extensible ? buildExtensibleWavBytes(2, rate, 24, frames) : buildWavBytes(2, rate, 16, frames),
+  );
+  const samples = headerAndSamples.length - frames * 2 * width;
+  const scale = extensible ? 256 : 1;
   const padding = Buffer.alloc(8 + 0x12000);
   padding.write('JUNK');
   padding.writeUInt32LE(padding.length - 8, 4);
   for (let frame = 0; frame < frames; frame++) {
-    headerAndSamples.writeInt16LE(
-      Math.round(10000 * Math.sin((2 * Math.PI * tones[0] * frame) / rate)),
-      44 + 4 * frame,
+    const offset = samples + 2 * width * frame;
+    headerAndSamples.writeIntLE(
+      Math.round(10000 * scale * Math.sin((2 * Math.PI * tones[0] * frame) / rate)),
+      offset,
+      width,
     );
-    headerAndSamples.writeInt16LE(
-      Math.round(-4700 * Math.sin((2 * Math.PI * tones[1] * frame) / rate)),
-      46 + 4 * frame,
+    headerAndSamples.writeIntLE(
+      Math.round(-4700 * scale * Math.sin((2 * Math.PI * tones[1] * frame) / rate)),
+      offset + width,
+      width,
     );
   }
   const recording = Buffer.concat([
@@ -79,12 +91,12 @@ function aiff(tones: readonly [number, number]): Buffer {
   return recording;
 }
 
-async function fixture(panning: boolean) {
+async function fixture(panning: boolean, extensible = false) {
   const directory = await mkdtemp(join(tmpdir(), 'blue-cli-audio-'));
   directories.push(directory);
   const outputDirectory = join(directory, 'export');
   await mkdir(outputDirectory);
-  const wav = wave([440, 660]);
+  const wav = wave([440, 660], extensible);
   const original = aiff([330, 550]);
   await writeFile(join(directory, wavName), wav);
   await writeFile(join(directory, aiffName), original);
@@ -179,14 +191,15 @@ function expectTone(samples: Float64Array, startFrame: number, channel: number, 
 }
 
 it.runIf(process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1').each([
-  { realtime: false, panning: false },
-  { realtime: false, panning: true },
-  { realtime: true, panning: false },
-  { realtime: true, panning: true },
+  { realtime: false, panning: false, extensible: false },
+  { realtime: false, panning: true, extensible: false },
+  { realtime: true, panning: false, extensible: false },
+  { realtime: true, panning: true, extensible: false },
+  { realtime: false, panning: true, extensible: true },
 ])(
-  'renders built CLI exports with realtime $realtime and panning $panning',
-  async ({ realtime, panning }) => {
-    const files = await fixture(panning);
+  'renders built CLI exports with realtime $realtime, panning $panning and extensible WAV $extensible',
+  async ({ realtime, panning, extensible }) => {
+    const files = await fixture(panning, extensible);
     const compiled = compile(files.project, files.output, realtime);
     expect(compiled.status, compiled.error?.message ?? compiled.stderr + compiled.stdout).toBe(0);
     expect(await readdir(files.outputDirectory)).toEqual(['score.csd']);

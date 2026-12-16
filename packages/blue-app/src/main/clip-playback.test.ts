@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, normalize } from 'node:path';
-import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import { buildExtensibleWavBytes, buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { createProjectEditorSnapshot, getMixerChannelSnapshotId } from '../shared/project-editor';
 import {
   AudioClip,
@@ -1778,17 +1778,14 @@ describe('Clips pre-launch eligibility reads', () => {
     try {
       const { data, group, session, prepare, start, publish, stop, notify, addr } = launcher();
       const sourcePath = join(directory, 'extensible.wav');
-      const pcm = Buffer.from(buildWavBytes(2, 48000, 16, 48000));
-      const extension = Buffer.alloc(24);
-      extension.writeUInt16LE(22, 0); // cbSize
-      extension.writeUInt16LE(16, 2); // wValidBitsPerSample
-      extension.writeUInt32LE(3, 4); // SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT
-      Buffer.from('0100000000001000800000aa00389b71', 'hex').copy(extension, 8); // PCM subtype
-      const extensible = Buffer.concat([pcm.subarray(0, 36), extension, pcm.subarray(36)]);
-      extensible.writeUInt32LE(extensible.length - 8, 4);
-      extensible.writeUInt32LE(40, 16);
-      extensible.writeUInt16LE(0xfffe, 20); // WAVE_FORMAT_EXTENSIBLE
-      await writeFile(sourcePath, extensible);
+      await writeFile(sourcePath, buildExtensibleWavBytes(2, 48000, 24, 48000));
+      const prepareFile = vi.fn(async () => ({
+        path: sourcePath,
+        frames: 48000,
+        sampleRate: 48000,
+        channels: 2 as const,
+        release: vi.fn(),
+      }));
 
       const snap = session.replace(data, join(directory, 'project.blue'));
       const clips = data.getClips();
@@ -1829,17 +1826,25 @@ describe('Clips pre-launch eligibility reads', () => {
       ] as const) {
         inspectAudio.mockClear();
         const assessment = await controller.assessEligibility({ ...request, clipId });
-        const launch = await prepareProjectClips(data, [{ sceneId: scene.id, clipId }], directory);
-        expect(assessment.status).toBe(verifySamples ? 'blocked' : 'passed');
-        expect(launch.eligible).toBe(!verifySamples);
+        const launch = await prepareProjectClips(data, [{ sceneId: scene.id, clipId }], directory, {
+          scope: { signal: new AbortController().signal, retain: () => {} },
+          preparation: { prepare: prepareFile },
+        });
+        expect(assessment.status).toBe('passed');
+        expect(launch).toMatchObject({ eligible: true });
         expect(inspectAudio).toHaveBeenCalledOnce();
         const [inspectedPath, verifiedSamples] = inspectAudio.mock.calls[0]!;
         expect(normalize(inspectedPath)).toBe(sourcePath);
         expect(verifiedSamples).toBe(verifySamples);
       }
 
+      expect(prepareFile).toHaveBeenCalledOnce();
+      expect(prepareFile).toHaveBeenCalledWith(
+        expect.objectContaining({ sourceFrames: 48000, channels: 2, reverse: true }),
+        expect.any(AbortSignal),
+      );
       inspectAudio.mockClear();
-      expect(await controller.assessEligibility(request)).toMatchObject({ status: 'blocked' });
+      expect(await controller.assessEligibility(request)).toMatchObject({ status: 'passed' });
       expect(inspectAudio).toHaveBeenCalledExactlyOnceWith(sourcePath, true);
     } finally {
       await rm(directory, { recursive: true, force: true });

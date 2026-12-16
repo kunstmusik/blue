@@ -1,7 +1,11 @@
 import { open } from 'node:fs/promises';
 import path from 'node:path';
 import { parseAudioFileMetadata } from '@blue/data';
-import { buildWavBytes, buildAiffBytes } from '@blue/data/test-support/audio-fixtures';
+import {
+  buildWavBytes,
+  buildAiffBytes,
+  buildExtensibleWavBytes,
+} from '@blue/data/test-support/audio-fixtures';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   fingerprintAudioFileExcerpt,
@@ -117,6 +121,28 @@ describe('bounded audio metadata reads', () => {
       [36, 8],
       [44 + start * 4, 12],
     ]);
+  });
+
+  it('verifies and measures a 24-bit stereo WAV with an extensible header', async () => {
+    const wav = Buffer.from(buildExtensibleWavBytes(2, 44100, 24, 3));
+    wav.writeIntLE(2 ** 21, 68, 3);
+    const file = mockFile(wav);
+    expect(await readAudioFileMetadataHeader('take.wav', true)).toMatchObject({
+      channels: 2,
+      sampleRate: 44100,
+      frameCount: 3,
+      bitsPerSample: 24,
+      encodingType: 'PCM',
+    });
+    expect(file.read.mock.calls.map((call) => call.slice(2))).toEqual([
+      [12, 0],
+      [8, 12],
+      [40, 20],
+      [8, 60],
+    ]);
+    expect(await measureAudioExcerptPeak('take.wav', 0, undefined, 'left', () => true)).toBe(0.25);
+    wav[59] = 0;
+    expect(await readAudioFileMetadataHeader('take.wav', true)).toBeNull();
   });
 
   it('fingerprints AIFF samples after a nonzero SSND offset', async () => {
