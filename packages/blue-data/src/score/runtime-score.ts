@@ -993,22 +993,8 @@ export function collectSharedScoreAudioReaders(
   );
 }
 
-/**
- * Prepares a shared Score with JavaScript SoundObjects and enabled Arrangement or Track
- * instruments. Scripts share one isolated session with authored on-load definitions.
- * Reader extensions reuse installed output without initializing QuickJS.
- * @param data - Project to read after runtime initialization.
- * @param options - Shared Score identities and audio dependencies.
- * @param isCurrent - Host authority check after asynchronous initialization. Returning false cancels generation.
- * @returns A complete shared revision or a scoped diagnostic. Does not start audio.
- */
-export async function prepareSharedScoreAsync(
-  data: BlueData,
-  options: SharedScoreOptions = {},
-  isCurrent: () => boolean = () => true,
-): Promise<SharedScorePreparation> {
-  if (options.readerExtensionOf) return prepareSharedScore(data, options);
-  const scripted =
+function requiresSharedJavaScript(data: BlueData): boolean {
+  return (
     data
       .getArrangement()
       .getArrangement()
@@ -1026,8 +1012,26 @@ export async function prepareSharedScoreAsync(
         (group instanceof PolyObject || group instanceof TrackLayerGroup) &&
         group.some((layer) => layer.some((item) => item instanceof JavaScriptObject))
       );
-    });
-  if (!scripted) return prepareSharedScore(data, options);
+    })
+  );
+}
+
+/**
+ * Prepares a shared Score with JavaScript SoundObjects and enabled Arrangement or Track
+ * instruments. Scripts share one isolated session with authored on-load definitions.
+ * Reader extensions reuse installed output without initializing QuickJS.
+ * @param data - Project to read after runtime initialization.
+ * @param options - Shared Score identities and audio dependencies.
+ * @param isCurrent - Host authority check after asynchronous initialization. Returning false cancels generation.
+ * @returns A complete shared revision or a scoped diagnostic. Does not start audio.
+ */
+export async function prepareSharedScoreAsync(
+  data: BlueData,
+  options: SharedScoreOptions = {},
+  isCurrent: () => boolean = () => true,
+): Promise<SharedScorePreparation> {
+  if (options.readerExtensionOf || !requiresSharedJavaScript(data))
+    return compileSharedScore(data, options);
   try {
     await initializeJavaScriptRuntime();
     if (!isCurrent()) return { eligible: false, reason: 'Score preparation was cancelled.' };
@@ -1044,8 +1048,9 @@ export async function prepareSharedScoreAsync(
 
 /**
  * Compiles the original orchestra with numeric shared playback entry points and derives the Score
- * revision from a detached full-range copy. Use {@link prepareSharedScoreAsync} for scripted
- * timelines. Does not launch playback or change the project.
+ * revision from a detached full-range copy. JavaScript SoundObjects and enabled JavaScript
+ * instruments require {@link prepareSharedScoreAsync}, even after QuickJS initialization.
+ * Reader extensions can reuse installed output synchronously. Does not change the project.
  * @param data - Canonical composition to snapshot.
  * @param options - Stable source identities and host-observed audio dependencies.
  * @returns The startup graph, Track catalog and finite events, or a fallback diagnostic.
@@ -1054,6 +1059,12 @@ export function prepareSharedScore(
   data: BlueData,
   options: SharedScoreOptions = {},
 ): SharedScorePreparation {
+  if (!options.readerExtensionOf && requiresSharedJavaScript(data)) {
+    return {
+      eligible: false,
+      reason: 'Use prepareSharedScoreAsync for JavaScript SoundObjects and instruments.',
+    };
+  }
   return compileSharedScore(data, options);
 }
 
@@ -1077,12 +1088,6 @@ function compileSharedScore(
       ),
     );
     const original = collectSharedPlacements(score, context);
-    if (
-      !session &&
-      !options.readerExtensionOf &&
-      original.placements.some(({ item }) => item instanceof JavaScriptObject)
-    )
-      throw new Error('JavaScript SoundObjects require asynchronous shared Score preparation.');
     const snapshot = data.deepCopy('history');
     if (options.liveMixer)
       copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);

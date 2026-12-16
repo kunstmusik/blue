@@ -5,7 +5,7 @@ import * as runtime from '../javascript-runtime';
 import { GenericScore } from '../sound-objects/generic-score';
 import { JavaScriptObject } from '../sound-objects/javascript-object';
 import { PolyObject } from '../sound-objects/poly-object';
-import { prepareSharedScoreAsync } from './runtime-score';
+import { prepareSharedScore, prepareSharedScoreAsync } from './runtime-score';
 import { Track } from './track/track';
 import { TrackLayerGroup } from './track/track-layer-group';
 
@@ -39,11 +39,24 @@ describe('shared JavaScript instruments', () => {
     async (owner) => {
       const { data } = project(owner);
       const init = vi.spyOn(runtime, 'initializeJavaScriptRuntime');
+      const generate = vi.spyOn(JavaScriptInstrument.prototype, 'generateInstrument');
+      const needsSession = {
+        eligible: false,
+        reason: expect.stringContaining('prepareSharedScoreAsync'),
+      };
+      expect(prepareSharedScore(data)).toMatchObject(needsSession);
+      expect(generate).not.toHaveBeenCalled();
       const prepared = await prepareSharedScoreAsync(data);
       if (!prepared.eligible) throw new Error(prepared.reason);
       expect(init).toHaveBeenCalledOnce();
       expect(prepared.startup.csdText).toContain('aTone oscili 0.1, 440');
       expect(prepared.events).toHaveLength(1);
+
+      // A warm QuickJS runtime still needs a fresh session for a new revision.
+      expect(prepareSharedScore(data)).toMatchObject(needsSession);
+      const extended = prepareSharedScore(data, { readerExtensionOf: prepared.startup });
+      expect(extended).toMatchObject({ eligible: true, events: prepared.events });
+      expect(generate).toHaveBeenCalledOnce();
     },
   );
 
