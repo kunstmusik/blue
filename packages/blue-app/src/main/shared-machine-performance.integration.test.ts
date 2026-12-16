@@ -55,6 +55,23 @@ for (const mode of ['SCORE', 'AUDIO', 'BOTH'] as const)
       clip.setLibraryId(data.getSoundObjectLibrary().addObject(machine));
       clip.setSubjectiveDuration(TimeDuration.beats(4));
       clip.setTimeBehavior(TimeBehavior.NONE);
+      if (mode === 'AUDIO') {
+        // The same library owner is used by Score, Clips and Blue Live.
+        machine.getBlueSynthBuilder().setGlobalOrc('giWave ftgen 0,0,1024,10,1');
+        machine
+          .getBlueSynthBuilder()
+          .setInstrumentText('aTone oscili 0.005,440,giWave\nouts aTone,aTone');
+        const link = () => {
+          const item = new Instance();
+          item.setSoundObject(machine);
+          item.setLibraryId(clip.getLibraryId());
+          item.setSubjectiveDuration(TimeDuration.beats(4));
+          item.setTimeBehavior(TimeBehavior.NONE);
+          return item;
+        };
+        track[0]!.push(link());
+        live.setSoundObject(link());
+      }
       data.getClips().launchQuantization = 'None';
       data.getClips().setCell(sceneId!, {
         kind: 'clip',

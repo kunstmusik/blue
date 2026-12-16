@@ -13,7 +13,17 @@ import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity
 import type { ProjectAudioMachineApplication } from '../shared/project-performance';
 
 function sourceOf(model: BlueSynthBuilder) {
+  // Only fingerprint static widget substitutions. Realtime control values
+  // travel over the control path and must not put Apply into a pending state.
+  const parameters = model.getParameters();
+  for (const parameter of parameters) parameter.setCompilationVarName('');
+  const globals = model.generateGlobalOrc();
+  parameters.forEach((p, slot) => p.setCompilationVarName('gk_blueMachineControl' + slot));
+  const body = model.generateInstrument(parameters);
+  for (const parameter of parameters) parameter.setCompilationVarName('');
   return JSON.stringify([
+    body,
+    globals,
     model.getInstrumentText(),
     model.getAlwaysOnInstrumentText(),
     model.getGlobalOrc(),
@@ -233,6 +243,7 @@ export function prepareMachineApplication(
   trackTargets: ReadonlyMap<string, number> | undefined,
   fallback: string | null,
   linked: boolean,
+  machineName = model.getName(),
 ) {
   const routes = new Set<string | null>();
   for (const plan of plans)
@@ -240,7 +251,10 @@ export function prepareMachineApplication(
   if (!routes.size || fallback) routes.add(fallback);
   if (linked) routes.add(null);
   const prepared = new Map(
-    [...routes].map((route) => [route, prepareSharedMachineInstrument(model, route, startup)]),
+    [...routes].map((route) => [
+      route,
+      prepareSharedMachineInstrument(model, route, startup, owner, machineName),
+    ]),
   );
   const occurrences = [...prepared].map(([trackId, { definition, controls }], i) => ({
     id: String(i),

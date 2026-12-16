@@ -88,6 +88,85 @@ for (const startup of ['power', 'play'] as const)
     },
     30000,
   );
+
+for (const start of ['audition', 'play', 'power'] as const)
+  it.skipIf(skipNative)(
+    'binds private tables on ' + start + ' and pins the installed bank through Apply',
+    async () => {
+      const dir = await mkdtemp(join(tmpdir(), 'blue-table-'));
+      setSettingsFilePathForTesting(join(dir, 'settings.json'));
+      clearSettingsCache();
+      vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+      const { data } = createProjectPerformanceFixture();
+      const track = data.getScore().find((g) => g instanceof TrackLayerGroup) as TrackLayerGroup;
+      const machine = new Machine();
+      machine.setOutputMode('AUDIO');
+      machine.setName('partikkel');
+      machine.getBlueSynthBuilder().setName('ajmparticle');
+      machine.setSubjectiveDuration(TimeDuration.beats(8));
+      const instrument = machine.getBlueSynthBuilder();
+      instrument.setGlobalOrc('giWave_<INSTR_ID> ftgen 0,0,1024,10,1');
+      instrument.setInstrumentText(
+        [
+          'giCopy ftgen 0,0,1024,-24,giWave_<INSTR_ID>,-1,1',
+          'tableiw 0, 1, giCopy',
+          'aWave oscili 0.01,330,giCopy',
+          'outs aWave,aWave',
+        ].join('\n'),
+      );
+      track[0]!.splice(0, 1, machine);
+      const target = createScoreDocumentSnapshot(data).layerGroups.flatMap((g) =>
+        g.layers.flatMap((l) => l.items),
+      )[0]!.editorTarget!;
+      const host = performanceHost(dir, 'renderOnPlay', data);
+      const { shared, project } = host;
+      const apply = async (attemptId: number) => {
+        project.recordMutation({ changed: true });
+        shared.onProjectEdit();
+        await shared.whenEditsSettled();
+        return shared.applyMachine({
+          ...shared.status().fence!,
+          callerId: 'window',
+          attemptId,
+          target,
+          expectedSourceRevision: project.read().revision,
+        });
+      };
+      try {
+        shared.syncProject();
+        if (start === 'power') await host.power();
+        if (start !== 'audition') expect(await shared.play(), shared.status().reason).toBe(true);
+        const audition = (attemptId: number) =>
+          shared.audition(42, {
+            ...shared.status().fence!,
+            callerId: 'window',
+            attemptId,
+            operation: 'start',
+            target: { timelineIds: [target.selectionId] },
+          });
+        const superseded = start === 'audition' ? audition(1) : undefined;
+        const preview = await audition(2);
+        if (superseded) expect(await superseded).toMatchObject({ disposition: 'superseded' });
+        expect(preview, preview.reason).toMatchObject({ disposition: 'accepted' });
+        instrument.setInstrumentText(instrument.getInstrumentText().replace('330', '440'));
+        const accepted = await apply(2);
+        expect(accepted, accepted.reason).toMatchObject({ disposition: 'accepted' });
+        instrument.setGlobalOrc('giWave_<INSTR_ID> ftgen 0,0,1024,10,1,0.2');
+        expect(await apply(3)).toMatchObject({
+          disposition: 'rejected',
+          reason: expect.stringMatching(/reopen project audio.*partikkel/i),
+        });
+        expect(shared.status().audition?.sounding).toBeDefined();
+        expect(host.start).toHaveBeenCalledTimes(1);
+      } finally {
+        await host.dispose();
+        vi.unstubAllEnvs();
+        clearSettingsCache();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );
 for (const mode of ['AUDIO', 'BOTH'] as const)
   it.skipIf(skipNative)(
     'stages ' + mode + ' Machine changes and retains the last accepted body on failure',

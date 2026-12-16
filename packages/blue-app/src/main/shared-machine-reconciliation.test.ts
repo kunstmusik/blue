@@ -1,5 +1,5 @@
 import { it, expect } from 'vite-plus/test';
-import { Machine, TrackLayerGroup, Instance } from '@blue/data';
+import { BSBKnob, Machine, TrackLayerGroup, Instance } from '@blue/data';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
@@ -60,6 +60,31 @@ it('keeps every linked placement on accepted code through typing, failure, retry
   expect(accepted()).toBe('new');
   expect(data.saveToString()).toBe(before);
 });
+it('distinguishes a startup widget edit from a realtime body control', () => {
+  const { data, machine, selections } = fixture();
+  const model = machine.getBlueSynthBuilder();
+  const knob = (name: string) => {
+    const widget = new BSBKnob();
+    widget.id = name;
+    widget.objectName = name;
+    widget.value = 0.25;
+    model.getGraphicInterface().getRootGroup().addChild(widget);
+    return widget;
+  };
+  const skip = knob('skiptime');
+  const gain = knob('gain');
+  model.setGlobalOrc('giFile ftgen 0,0,0,1,"sample.wav",<skiptime>,0,0');
+  model.setInstrumentText('aTone oscili <gain>,330,giFile\nouts aTone,aTone');
+  const runtime = new SharedMachineReconciliation(data, 1);
+  gain.value = 0.5;
+  runtime.sync(data, 2);
+  expect(runtime.status()[selections[0]!]?.state).toBe('applied');
+  skip.value = 0.5;
+  runtime.sync(data, 3);
+  expect(runtime.status()[selections[0]!]?.state).toBe('pending');
+  expect([...runtime.instruments().values()][0]?.generateGlobalOrc()).toContain('0.25');
+});
+
 it('does not acknowledge a newer edit when a delayed decision arrives', () => {
   const { data, machine, runtime, selections, accepted } = fixture();
   machine.getBlueSynthBuilder().setInstrumentText('second');
