@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { Machine, readResourceXml } from '@blue/data';
 import { UnifiedLibraryRepository, type RepositoryItemPayloadInput } from './repository';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
 import { UnifiedLibraryService } from './service';
@@ -396,6 +397,92 @@ describe('BlueShare Library Atomic Import (T012)', () => {
       await verifyClient.close();
       await service.stop();
     } finally {
+      dir.cleanup();
+    }
+  });
+
+  it('retains current and historical Machine payloads and rejects a malformed import atomically', async () => {
+    const dir = createUnifiedLibraryTestDirectory('blueshare-machine-');
+    const service = new UnifiedLibraryService(
+      dir.databasePath,
+      UnifiedLibraryRepositoryClient.openForTesting,
+    );
+    try {
+      await service.start();
+      const current = new Machine();
+      current.setName('Current Machine');
+      current.setOutputMode('AUDIO');
+      current.setNoteText('  i1 0 1\n');
+      current.setCode('  retained source\n');
+      const samples = [
+        {
+          xml: current.saveAsXML().toXml(),
+          mode: 'AUDIO',
+          instrument: '',
+          code: '  retained source\n',
+        },
+        {
+          xml: '<soundObject type="blue.soundObject.Sound"><name>Old Sound</name><instrumentText>  out 0\n</instrumentText></soundObject>',
+          mode: 'AUDIO',
+          instrument: '  out 0\n',
+          code: '',
+        },
+        {
+          xml: '<soundObject type="blue.soundObject.ObjectBuilder"><name>Old Builder</name><code>  external source\n</code><isExternal>true</isExternal></soundObject>',
+          mode: 'SCORE',
+          instrument: '',
+          code: '  external source\n',
+        },
+      ];
+      const nodeIds: string[] = [];
+      for (const [index, { xml }] of samples.entries()) {
+        const result = await service.importStandaloneResource(
+          'soundObject',
+          xml,
+          910 + index,
+          'Machine',
+        );
+        if (!result.ok) throw new Error(result.error.message);
+        nodeIds.push(result.value.affectedNodes[0].nodeId);
+      }
+
+      const before = service.getSnapshot();
+      const invalid = current
+        .saveAsXML()
+        .toXml()
+        .replace('<outputMode>AUDIO</outputMode>', '<outputMode>UNKNOWN</outputMode>');
+      expect(
+        await service.importStandaloneResource('soundObject', invalid, 919, 'Invalid'),
+      ).toMatchObject({
+        ok: false,
+        error: { message: expect.stringMatching(/outputMode/i) },
+      });
+      expect(service.getSnapshot()).toEqual(before);
+      await service.stop();
+
+      const repository = UnifiedLibraryRepository.open(dir.databasePath);
+      try {
+        expect(repository.getSnapshot().contentRevision).toBe(before.contentRevision);
+        for (const [index, sample] of samples.entries()) {
+          const payload = repository.getItemPayload(nodeIds[index]!);
+          expect(payload.payloadXml).toBe(sample.xml);
+          const loaded = readResourceXml('soundObject', payload.payloadXml, {
+            kind: 'soundObject',
+            label: 'Machine from BlueShare library',
+          });
+          if (!loaded.ok) throw new Error(JSON.stringify(loaded.diagnostics));
+          expect(loaded.value).toBeInstanceOf(Machine);
+          const machine = loaded.value as Machine;
+          expect(machine.getOutputMode()).toBe(sample.mode);
+          expect(machine.getBlueSynthBuilder().getInstrumentText()).toBe(sample.instrument);
+          expect(machine.getCode()).toBe(sample.code);
+          if (index === 0) expect(machine.getNoteText()).toBe('  i1 0 1\n');
+        }
+      } finally {
+        repository.close();
+      }
+    } finally {
+      await service.stop();
       dir.cleanup();
     }
   });

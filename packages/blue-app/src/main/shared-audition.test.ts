@@ -1,0 +1,269 @@
+import { it, expect, vi } from 'vite-plus/test';
+import type {
+  SharedStage,
+  SharedTransactionSnapshot,
+  SharedReceipt,
+  SharedDecision,
+} from '@blue/engine-client';
+import { SharedAudition } from './shared-audition';
+
+const target = { timelineIds: ['note'] };
+const owner = { sessionId: 5n, generation: 2n };
+function fixture() {
+  const updates = vi.fn();
+  const session = new SharedAudition(updates);
+  const status: SharedTransactionSnapshot = {
+    outcome: 'applied',
+    mode: 'project',
+    run: 3n,
+    positionBeat: 0,
+    frame: 0n,
+    projectRevision: 4n,
+    pendingCandidate: 0n,
+    voiceCount: 0,
+    pendingCount: 0,
+    receipts: [],
+  };
+  const send = vi.fn(
+    async (
+      command: SharedStage | SharedDecision,
+      canSend?: () => boolean,
+    ): Promise<SharedReceipt> => {
+      if (canSend && !canSend()) throw new Error('superseded before delivery');
+      return {
+        ...command,
+        outcome: !('action' in command)
+          ? 'staged'
+          : command.action === 'cancel'
+            ? 'cancelled'
+            : 'applied',
+        reason: 'none',
+        run: 'action' in command && command.action === 'return-project' ? 5n : 4n,
+        frame: 0n,
+        sequence: 0n,
+      };
+    },
+  );
+  const host = {
+    readSharedTransaction: vi.fn(async (_owner: typeof owner, after = 0n) => ({
+      ...status,
+      receipts: status.receipts.filter(({ sequence }) => sequence > after),
+    })),
+    sendSharedTransaction: send,
+  };
+  const start = (id: number) => session.begin(42, { callerId: 'window', attemptId: id, target });
+  const publish = (request: ReturnType<typeof start>, release = vi.fn()) =>
+    session.publish(
+      request,
+      host,
+      owner,
+      () => ({ score: {} as SharedStage['score'], startBeat: 0, endBeat: 1 }),
+      release,
+    );
+  return { start, session, publish, send, host, status };
+}
+it('ignores superseded preparation and preserves the previous preview on rejection', async () => {
+  const { start, session, publish, send } = fixture();
+  const stale = start(1);
+  const first = start(2);
+  const release = vi.fn();
+  await expect(publish(stale, release)).rejects.toThrow();
+  expect(release).toHaveBeenCalledOnce();
+  expect(send).not.toHaveBeenCalled();
+  await publish(first);
+  expect(session.sounding?.attemptId).toBe(2);
+  const next = start(3);
+  send.mockResolvedValueOnce({
+    outcome: 'rejected',
+    reason: 'capacity',
+    candidate: 3n,
+    run: 4n,
+    command: 3n,
+    frame: 0n,
+    projectRevision: 4n,
+    sequence: 0n,
+  });
+  await expect(publish(next)).rejects.toThrow(/capacity/);
+  expect(session.sounding?.attemptId).toBe(2);
+  expect(session.cancel(77, 'window', { targetAttemptId: 3 })).toBe(false);
+});
+it('keeps admitted leases until retirement, releases only once and survives replacement', async () => {
+  const { start, publish, session, host, status } = fixture();
+  const release = vi.fn();
+  await publish(start(1), release);
+  await publish(start(2));
+  expect(release).not.toHaveBeenCalled();
+  status.mode = 'preview';
+  status.run = 4n;
+  status.receipts = [
+    {
+      sequence: 1n,
+      command: 2n,
+      frame: 1n,
+      run: 4n,
+      candidate: 1n,
+      outcome: 'retired',
+      reason: 'none',
+      projectRevision: 4n,
+    },
+  ];
+  await session.poll(host, owner);
+  await session.poll(host, owner);
+  expect(release).toHaveBeenCalledOnce();
+  expect(session.sounding?.attemptId).toBe(2);
+  session.closed(host);
+  expect(session.sounding).toBeUndefined();
+  expect(release).toHaveBeenCalledOnce();
+});
+it('cancels just the originating window request', () => {
+  const { session, start } = fixture();
+  const request = start(1);
+  expect(session.cancel(43, 'window', { targetAttemptId: 1 })).toBe(false);
+  expect(session.cancel(42, 'window', { requestId: request.requestId })).toBe(true);
+  expect(request.controller.signal.aborted).toBe(true);
+  expect(session.pending).toBeUndefined();
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<T>((done, fail) => {
+    resolve = done;
+    reject = fail;
+  });
+  return { promise, resolve, reject };
+}
+
+it('ignores a delayed project snapshot after adoption and returns to the project', async () => {
+  const { start, publish, session, host, status } = fixture();
+  const prior = { ...status };
+  await publish(start(1));
+  host.readSharedTransaction.mockResolvedValueOnce(prior);
+  await session.poll(host, owner);
+  expect(session.owns(host)).toBe(true);
+  expect(session.sounding?.attemptId).toBe(1);
+  Object.assign(status, { mode: 'preview', run: 4n });
+  expect(await session.leave(host, owner, 3)).toBe(true);
+  expect(session.owns(host)).toBe(false);
+});
+
+it('releases pre-delivery failures immediately and retains a stage with a lost reply', async () => {
+  const { start, publish, session, send, host, status } = fixture();
+  const undispatched = vi.fn();
+  send.mockRejectedValueOnce(new RangeError('Invalid staged shared playback'));
+  await expect(publish(start(1), undispatched)).rejects.toThrow(/Invalid staged/);
+  expect(undispatched).toHaveBeenCalledOnce();
+  expect(send).toHaveBeenCalledTimes(1);
+
+  const uncertain = vi.fn();
+  send.mockImplementationOnce(async (_command, canSend) => {
+    expect(canSend?.()).toBe(true);
+    status.pendingCandidate = 2n;
+    throw new Error('lost stage reply');
+  });
+  send.mockImplementationOnce(async (command) => ({
+    ...command,
+    outcome: 'stale',
+    reason: 'dependency',
+    run: 3n,
+    sequence: 0n,
+    frame: 0n,
+  }));
+  await expect(publish(start(2), uncertain)).rejects.toThrow(/lost stage/);
+  await session.poll(host, owner);
+  expect(uncertain).not.toHaveBeenCalled();
+  status.pendingCandidate = 0n;
+  await session.poll(host, owner);
+  session.closed(host);
+  expect(uncertain).toHaveBeenCalledOnce();
+});
+
+it('recovers a lost adoption reply even after polling retires the finished candidate', async () => {
+  const { start, publish, session, send, host, status } = fixture();
+  const sent = deferred<SharedDecision>();
+  const reply = deferred<SharedReceipt>();
+  const staged = send.getMockImplementation()!;
+  send.mockImplementationOnce(staged);
+  send.mockImplementationOnce(async (command, canSend) => {
+    expect(canSend?.()).toBe(true);
+    sent.resolve(command as SharedDecision);
+    return reply.promise;
+  });
+  const release = vi.fn();
+  const result = publish(start(1), release);
+  const command = await sent.promise;
+  const applied = {
+    ...command,
+    outcome: 'applied',
+    reason: 'none',
+    run: 4n,
+    sequence: 1n,
+    frame: 10n,
+  } as const;
+  Object.assign(status, {
+    mode: 'parked',
+    run: 4n,
+    frame: 20n,
+    receipts: [
+      applied,
+      { ...applied, outcome: 'ended', sequence: 2n, frame: 20n },
+      { ...applied, outcome: 'retired', sequence: 3n, frame: 20n },
+    ],
+  });
+  await session.poll(host, owner);
+  expect(release).toHaveBeenCalledOnce();
+  reply.reject(new Error('lost adoption reply'));
+  await result;
+  expect(session.sounding).toBeUndefined();
+  expect(session.owns(host)).toBe(true);
+  expect(await session.leave(host, owner, 3)).toBe(true);
+});
+
+it('leaves a newer request pending when a transport intent loses during preparation', async () => {
+  const { start, publish, session, send, host } = fixture();
+  await publish(start(1));
+  const intent = session.invalidate();
+  const newer = start(2);
+  expect(await session.leave(host, owner, 3, intent)).toBe(false);
+  expect(session.pending?.requestId).toBe(newer.requestId);
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('settles a cancelled adoption before a competing transport command proceeds', async () => {
+  const { start, publish, session, send } = fixture();
+  const sending = deferred<SharedDecision>();
+  const adoption = deferred<SharedReceipt>();
+  const cancelled = deferred<void>();
+  const sendNormally = send.getMockImplementation()!;
+  send.mockImplementation(async (command, canSend) => {
+    if ('action' in command && command.action === 'adopt') {
+      expect(canSend?.()).toBe(true);
+      sending.resolve(command);
+      return adoption.promise;
+    }
+    const reply = await sendNormally(command, canSend);
+    if ('action' in command && command.action === 'cancel') cancelled.resolve();
+    return reply;
+  });
+  const release = vi.fn();
+  const result = expect(publish(start(1), release)).rejects.toThrow(/cancelled/);
+  const command = await sending.promise;
+  session.invalidate();
+  const settled = vi.fn();
+  const transport = session.settle().then(settled);
+  await cancelled.promise;
+  expect(settled).not.toHaveBeenCalled();
+  adoption.resolve({
+    ...command,
+    outcome: 'cancelled',
+    reason: 'none',
+    run: 3n,
+    sequence: 2n,
+    frame: 0n,
+  });
+  await result;
+  await transport;
+  expect(settled).toHaveBeenCalledOnce();
+  expect(release).toHaveBeenCalledOnce();
+  expect(session.sounding).toBeUndefined();
+});

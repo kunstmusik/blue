@@ -2072,6 +2072,114 @@ describe('shared playback render-start seeks', () => {
     return { status, fence, publish, commit, receipt, click, flush, seek, expectedSeek };
   }
 
+  it('preserves the current transport until the authoritative audition run is published', async () => {
+    const { status, publish } = fixture('paused');
+    const reply = Promise.withResolvers<{
+      attemptId: number;
+      requestId: string;
+      disposition: 'accepted';
+    }>();
+    const request = vi.fn().mockReturnValue(reply.promise);
+    window.blueAPI.requestScoreObjectAudition = request;
+    const playback = usePlaybackStore.getState();
+    const selection = ['sobj-1'];
+    const preparing = playback.auditionScoreObjects(selection);
+    selection[0] = 'sobj-2';
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    const { attemptId, callerId } = request.mock.calls[0][0];
+    expect(request.mock.calls[0][0]).toMatchObject({ target: { timelineIds: ['sobj-1'] } });
+    expect(usePlaybackStore.getState()).toMatchObject({
+      isPlaying: true,
+      isAuditioning: false,
+      sharedPlaybackStatus: status,
+    });
+
+    reply.resolve({ attemptId, requestId: '6', disposition: 'accepted' });
+    await preparing;
+    expect(usePlaybackStore.getState().isAuditioning).toBe(false);
+
+    publish({
+      ...status,
+      sequence: '2',
+      transport: 'playing',
+      audition: {
+        available: true,
+        sounding: {
+          attemptId,
+          callerId,
+          requestId: '6',
+          target: { timelineIds: ['sobj-1'] },
+          runToken: '4',
+          positionBeat: 14,
+        },
+      },
+    });
+    expect(usePlaybackStore.getState()).toMatchObject({ isPlaying: true, isAuditioning: true });
+    expect(useProjectStore.getState().transport.renderStartTime).toBe(8);
+  });
+
+  it('lets a newer request supersede preparation and ignores the older failure', async () => {
+    const { status } = fixture();
+    const first = Promise.withResolvers<never>();
+    const request = vi.fn().mockReturnValueOnce(first.promise).mockResolvedValueOnce({
+      disposition: 'unavailable',
+      reason: 'The device changed',
+      recovery: 'Turn Project Audio on',
+    });
+    window.blueAPI.requestScoreObjectAudition = request;
+    const playback = usePlaybackStore.getState();
+    const older = playback.auditionScoreObjects(['sobj-1']);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    await playback.auditionScoreObjects(['sobj-2']);
+    first.reject(new Error('The old request failed'));
+    await older;
+    expect(request).toHaveBeenCalledTimes(2);
+    expect(toast.error).toHaveBeenCalledTimes(1);
+    expect(usePlaybackStore.getState()).toMatchObject({
+      isPlaying: true,
+      isAuditioning: false,
+      sharedPlaybackStatus: status,
+    });
+  });
+
+  it('stops an in-flight request before main returns a request ID', async () => {
+    fixture();
+    const reply = Promise.withResolvers<never>();
+    const request = vi.fn().mockReturnValue(reply.promise);
+    window.blueAPI.requestScoreObjectAudition = request;
+    const playback = usePlaybackStore.getState();
+    const preparing = playback.auditionScoreObjects(['sobj-1']);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledOnce());
+    await playback.stop();
+    expect(window.blueAPI.stopPlayback).toHaveBeenCalledOnce();
+    reply.reject(new Error('cancelled in main'));
+    await preparing;
+    expect(toast.error).not.toHaveBeenCalled();
+    expect(usePlaybackStore.getState().localAuditionAttempt).toBeNull();
+  });
+
+  it('preserves the running Score and sends no request if patch flushing fails', async () => {
+    const { status } = fixture();
+    const request = vi.fn();
+    window.blueAPI.requestScoreObjectAudition = request;
+    const project = useProjectStore.getState();
+    const flush = vi
+      .spyOn(project, 'flushPendingPatches')
+      .mockRejectedValue(new Error('Save failed'));
+    try {
+      await usePlaybackStore.getState().auditionScoreObjects(['sobj-1']);
+      expect(request).not.toHaveBeenCalled();
+      expect(usePlaybackStore.getState()).toMatchObject({
+        sharedPlaybackStatus: status,
+        isPlaying: true,
+        isAuditioning: false,
+        localAuditionAttempt: null,
+      });
+    } finally {
+      flush.mockRestore();
+    }
+  });
+
   it.each(['playing', 'paused'] as const)(
     'seeks after an accepted changed click and an accepted repeated click while %s',
     async (transport) => {

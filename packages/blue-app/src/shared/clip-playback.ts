@@ -1,3 +1,7 @@
+import type {
+  ProjectAudioAuditionStatus,
+  ProjectAudioMachineApplication,
+} from './project-performance';
 import type { ProjectPerformanceStatus } from './runtime-score-playback';
 import { isProjectAudioLifetime, type ProjectAudioLifetime } from './program-settings';
 
@@ -80,16 +84,19 @@ export interface SharedPlaybackStatus extends Partial<ProjectPerformanceStatus> 
   readonly bpm?: number;
   readonly sampleRate?: number;
   readonly tracks: readonly SharedPlaybackTrackStatus[];
+  readonly audition?: ProjectAudioAuditionStatus;
+  readonly machineApplications?: Readonly<Record<string, ProjectAudioMachineApplication>>;
   readonly reason?: string;
 }
 
 /** A parked host has no musical playback owner. */
 export function isSharedPlaybackActive(status: SharedPlaybackStatus | null): boolean {
   return (
-    status?.available === true &&
-    status.readiness === 'ready' &&
-    status.transport !== 'stopped' &&
-    status.transport !== 'completed'
+    !!status?.audition?.sounding ||
+    (status?.available === true &&
+      status.readiness === 'ready' &&
+      status.transport !== 'stopped' &&
+      status.transport !== 'completed')
   );
 }
 

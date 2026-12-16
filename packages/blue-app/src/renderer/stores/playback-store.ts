@@ -21,7 +21,12 @@ import {
   getProjectDocumentId,
   useProjectStore,
 } from './project-store';
-import { requestSharedPlayback } from '../hooks/use-shared-playback';
+import type {
+  ProjectAudioAttempt,
+  ProjectAudioAuditionTarget,
+} from '../../shared/project-performance';
+import { createProjectAudioAttempt, requestSharedPlayback } from '../hooks/use-shared-playback';
+import { settleHistoryEditors, flushFocusedProjectEditor } from '../lib/history-scope-router';
 
 function showPlaybackError(message?: string): void {
   toast.error('Playback failed', {
@@ -577,8 +582,19 @@ export function transitionPlaybackLifecycle(
 type RuntimeTransportAction = 'pause' | 'resume' | 'stop';
 type SharedTransportAction = 'join-score' | 'pause' | 'resume';
 
+interface LocalAuditionAttempt extends ProjectAudioAttempt {
+  readonly owner?: object;
+  readonly target: ProjectAudioAuditionTarget;
+  accepted?: boolean;
+}
+
+export function selectPreparingAudition(state: PlaybackState): boolean {
+  return Boolean(state.localAuditionAttempt || state.sharedPlaybackStatus?.audition?.pending);
+}
+
 export function selectSharedPlayheadBeat(state: PlaybackState): number | null {
   const status = state.sharedPlaybackStatus;
+  if (status?.audition?.sounding) return status.audition.sounding.positionBeat ?? null;
   return isSharedPlaybackActive(status) ? (status?.positionBeat ?? null) : null;
 }
 
@@ -603,6 +619,7 @@ export interface PlaybackState {
   transportAnchor: PlaybackTransportAnchor | null;
   runtimeScoreStatus: RuntimeScorePlaybackStatus | null;
   sharedPlaybackStatus: SharedPlaybackStatus | null;
+  localAuditionAttempt: LocalAuditionAttempt | null;
   runtimeControlPending: { type: RuntimeTransportAction; sessionId: number } | null;
   runtimeControlError: string | null;
 }
@@ -818,12 +835,87 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
   const isCurrentSharedRun = (fence: SharedPlaybackFence) => {
     const latest = get().sharedPlaybackStatus;
     return (
-      latest?.available &&
+      (latest?.available || latest?.audition?.sounding) &&
       latest.fence?.documentId === fence.documentId &&
       latest.fence.sessionId === fence.sessionId &&
       latest.fence.generation === fence.generation &&
       latest.fence.runToken === fence.runToken
     );
+  };
+
+  let dispatchedAudition: LocalAuditionAttempt | null = null;
+
+  const requestAudition = async (
+    operation: 'start' | 'exclusive',
+    target: ProjectAudioAuditionTarget,
+    owner?: object,
+  ) => {
+    const request = window.blueAPI?.requestScoreObjectAudition;
+    const { documentId, sessionId } = useProjectStore.getState();
+    if (!request || !documentId) return;
+    const attempt = createProjectAudioAttempt({ documentId, sessionId });
+    const local: LocalAuditionAttempt = { ...attempt, owner, target };
+    set({ localAuditionAttempt: local });
+    const isCurrentProject = () => {
+      const project = useProjectStore.getState();
+      return project.documentId === documentId && project.sessionId === sessionId;
+    };
+    const isCurrent = () => get().localAuditionAttempt === local && isCurrentProject();
+    try {
+      await settleHistoryEditors();
+      if (!isCurrent()) return;
+      flushFocusedProjectEditor();
+      await useProjectStore.getState().flushPendingPatches();
+      if (!isCurrent()) return;
+      dispatchedAudition = local;
+      const result = await request({ ...attempt, operation, target });
+      if (!isCurrent()) return;
+      if (result.disposition === 'accepted') {
+        local.accepted = true;
+        void window.blueAPI.getSharedPlaybackStatus?.().then(
+          (status) => {
+            if (isCurrentProject()) get().acceptSharedPlaybackStatus(status);
+            const pending = get().sharedPlaybackStatus?.audition?.pending;
+            if (
+              isCurrent() &&
+              (pending?.callerId !== local.callerId || pending.attemptId !== local.attemptId)
+            ) {
+              set({ localAuditionAttempt: null });
+            }
+          },
+          () => {},
+        );
+        return;
+      }
+      set({ localAuditionAttempt: null });
+      if (result.disposition === 'cancelled' || result.disposition === 'superseded') return;
+      toast.error('Could not audition selection', {
+        id: 'project-audio-audition',
+        description: [result.object, result.dependency, result.reason, result.recovery]
+          .filter(Boolean)
+          .join(' · '),
+        action:
+          operation === 'start' && result.exclusiveAvailable
+            ? {
+                label: 'Render selection separately',
+                onClick: () => {
+                  if (isCurrentProject() && !selectPreparingAudition(get()) && !get().isPlaying) {
+                    void requestAudition('exclusive', target, owner);
+                  }
+                },
+              }
+            : undefined,
+      });
+    } catch (error) {
+      if (!isCurrent()) return;
+      set({ localAuditionAttempt: null });
+      toast.error('Could not audition selection', {
+        id: 'project-audio-audition',
+        description: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      if (dispatchedAudition === local) dispatchedAudition = null;
+    }
   };
 
   const dispatchRuntimeTransportControl = async (
@@ -873,6 +965,12 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       return;
     }
     const shared = get().sharedPlaybackStatus;
+    if (shared?.audition?.sounding) {
+      if (renderStartRevision === undefined) {
+        toast.error('Stop auditioning to seek the project.', { id: 'audition-seek' });
+      }
+      return;
+    }
     if (
       shared?.available &&
       shared.fence &&
@@ -939,6 +1037,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     Symbol.for('blue.renderer.runtimeScoreSeekHandler')
   ] = (positionBeat, changed) => {
     const { runtimeScoreStatus: status, sharedPlaybackStatus: shared } = get();
+    if (shared?.audition?.sounding) return;
     if (
       shared?.available &&
       shared.fence &&
@@ -971,6 +1070,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     display: IDLE_PLAYBACK_DISPLAY,
     runtimeScoreStatus: null,
     sharedPlaybackStatus: null,
+    localAuditionAttempt: null,
     runtimeControlPending: null,
     runtimeControlError: null,
 
@@ -981,6 +1081,16 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
 
       const runtime = get().runtimeScoreStatus;
       const shared = get().sharedPlaybackStatus;
+      if (shared?.audition?.sounding) {
+        await useProjectStore.getState().flushPendingPatches();
+        if (
+          get().sharedPlaybackStatus?.audition?.sounding?.runToken ===
+          shared.audition.sounding.runToken
+        ) {
+          await get().controlSharedPlayback('join-score');
+        }
+        return;
+      }
       if (
         shared?.available &&
         shared.fence &&
@@ -1136,6 +1246,15 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     },
 
     auditionScoreObjects: async (objectIds, owner) => {
+      if (window.blueAPI?.requestScoreObjectAudition) {
+        if (get().status === 'stopping' || (Array.isArray(objectIds) && !objectIds.length)) return;
+        await requestAudition(
+          'start',
+          Array.isArray(objectIds) ? { timelineIds: [...objectIds] } : { ...objectIds },
+          owner,
+        );
+        return;
+      }
       if (
         (Array.isArray(objectIds) && objectIds.length === 0) ||
         get().status === 'starting' ||
@@ -1212,15 +1331,52 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     },
 
     stopAuditioning: async (owner) => {
-      if (!get().isAuditioning || (owner && get().auditionOwner !== owner)) return;
+      const state = get();
+      const local = state.localAuditionAttempt;
+      const request = window.blueAPI?.requestScoreObjectAudition;
+      if (request && local && (!owner || local.owner === owner)) {
+        set({ localAuditionAttempt: null });
+        const pending = state.sharedPlaybackStatus?.audition?.pending;
+        const authoritativePending =
+          pending?.callerId === local.callerId && pending.attemptId === local.attemptId;
+        if (dispatchedAudition === local || authoritativePending) {
+          const attempt = createProjectAudioAttempt({
+            documentId: local.documentId,
+            sessionId: local.sessionId,
+          });
+          try {
+            await request({
+              ...attempt,
+              operation: 'cancel',
+              ...(authoritativePending
+                ? { requestId: pending.requestId }
+                : { targetAttemptId: local.attemptId }),
+            });
+          } catch (error) {
+            const project = useProjectStore.getState();
+            if (project.documentId === local.documentId && project.sessionId === local.sessionId) {
+              toast.error('Could not cancel audition', {
+                description: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
+        }
+        return;
+      }
+      if (!state.isAuditioning || (owner && state.auditionOwner !== owner)) return;
       const current = get().lifecycle;
       if ('attemptId' in current) cancelledAuditionAttemptId = current.attemptId;
       await get().stop();
     },
 
     stop: async () => {
-      const runtime = get().runtimeScoreStatus;
+      const state = get();
+      const cancelAudition =
+        selectPreparingAudition(state) || state.sharedPlaybackStatus?.audition?.sounding;
+      if (state.localAuditionAttempt) set({ localAuditionAttempt: null });
+      const runtime = state.runtimeScoreStatus;
       if (
+        !cancelAudition &&
         runtime?.path === 'runtime' &&
         runtime.transport !== 'starting' &&
         !isTerminalRuntimeScoreTransport(runtime.transport)
@@ -1395,8 +1551,8 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       restoreFollowFromSaved(get(), set);
     },
 
-    // Native shared transport owns its applied beat, including backward seeks and paused
-    // positions. The legacy sample clock remains exclusive to static playback and audition.
+    // Main's ordered snapshots own the sounding run. A local request records patch
+    // flushing and caller ownership until that run is published or the request settles.
     acceptSharedPlaybackStatus: (status) => {
       const project = useProjectStore.getState();
       const state = get();
@@ -1404,15 +1560,65 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       if (
         (fence
           ? fence.documentId !== project.documentId || fence.sessionId !== project.sessionId
-          : status.available) ||
+          : status.available || status.audition?.pending || status.audition?.sounding) ||
         (state.sharedPlaybackStatus &&
-          BigInt(state.sharedPlaybackStatus.sequence) >= BigInt(status.sequence))
+          BigInt(state.sharedPlaybackStatus.sequence) >= BigInt(status.sequence)) ||
+        (fence &&
+          state.sharedPlaybackStatus?.fence &&
+          BigInt(fence.generation) < BigInt(state.sharedPlaybackStatus.fence.generation))
       )
         return;
 
+      const sounding = status.audition?.sounding;
+      const previousRun = state.sharedPlaybackStatus?.audition?.sounding;
+      const local = state.localAuditionAttempt;
+      const ownSounding =
+        sounding && local?.callerId === sounding.callerId && local.attemptId === sounding.attemptId;
+      const sameRun =
+        sounding &&
+        previousRun &&
+        sounding.runToken === previousRun.runToken &&
+        fence?.generation === state.sharedPlaybackStatus?.fence?.generation;
       const active = isSharedPlaybackActive(status);
       const wasActive = isSharedPlaybackActive(state.sharedPlaybackStatus);
-      if (active && !wasActive) state.setStatus({ status: 'playing', auditioning: false });
+      const pending = status.audition?.pending;
+      const ownPending =
+        pending && local?.callerId === pending.callerId && local.attemptId === pending.attemptId;
+      const clearSettledAttempt = local?.accepted && !ownPending;
+      if (
+        sounding &&
+        (!sameRun || (!state.isAuditioning && state.lifecycle.phase !== 'stopping'))
+      ) {
+        const ownership = {
+          owner: (ownSounding ? local.owner : sameRun ? state.auditionOwner : null) ?? {},
+          librarySessionId:
+            'librarySessionId' in sounding.target ? sounding.target.librarySessionId : null,
+        };
+        const auditionLifecycle: PlaybackLifecyclePlaying = {
+          phase: 'playing',
+          attemptId: ++nextAttemptIdentity,
+          mode: 'audition',
+          message: 'Auditioning selected ScoreObjects',
+          audition: ownership,
+          transportAnchor: null,
+          followApplied: false,
+        };
+        retireRuntimeScoreSession(state.runtimeScoreStatus);
+        set({
+          lifecycle: auditionLifecycle,
+          ...projectPlaybackLifecycle(auditionLifecycle),
+          runtimeScoreStatus: null,
+          runtimeControlPending: null,
+          runtimeControlError: null,
+          clock: null,
+          display: IDLE_PLAYBACK_DISPLAY,
+          sharedPlaybackStatus: status,
+          ...((ownSounding || clearSettledAttempt) && { localAuditionAttempt: null }),
+        });
+        return;
+      }
+      if (active && (!wasActive || (previousRun && !sounding)))
+        state.setStatus({ status: 'playing', auditioning: false });
       if (!active && wasActive)
         state.setStatus({
           status: status.readiness === 'failed' ? 'error' : 'stopped',
@@ -1420,13 +1626,17 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
         });
       set({
         sharedPlaybackStatus: status,
+        ...(clearSettledAttempt && { localAuditionAttempt: null }),
         ...(active && { clock: null, display: IDLE_PLAYBACK_DISPLAY }),
       });
     },
 
     controlSharedPlayback: async (type) => {
       const status = get().sharedPlaybackStatus;
-      if (!status?.available || !status.fence || status.readiness !== 'ready') return;
+      if (!status?.fence) return;
+      if (status.audition?.sounding) {
+        if (type !== 'join-score') return;
+      } else if (!status.available || status.readiness !== 'ready') return;
       const fence = status.fence;
       try {
         await requestSharedPlayback(fence, { type });
@@ -1700,6 +1910,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
         latencyCorrection: 0,
         runtimeScoreStatus: null,
         sharedPlaybackStatus: null,
+        localAuditionAttempt: null,
         runtimeControlPending: null,
         runtimeControlError: null,
         clock: null,

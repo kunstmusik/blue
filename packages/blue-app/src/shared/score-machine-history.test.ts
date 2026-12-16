@@ -677,36 +677,42 @@ describe('Machine project history', () => {
     assertSharedIdentity(f);
   });
 
-  it.each([false, true])(
-    'rejects incompatible Live references before committing an output change (generic text: %s)',
-    async (includeGenericText) => {
-      const f = fixture({ liveReference: true });
-      const before = f.currentData().saveToString();
-      const beforeHistory = f.history.read();
-      const result = await f.history.commit(
-        f.context.nextCommitRequest(f.documentId, 0, 'Change Machine output', [
-          {
-            score: {
-              type: 'updateTypeSpecificEditor',
-              target: f.target,
-              patch: {
-                ...(includeGenericText ? { text: 'must not bypass validation' } : {}),
-                machine: { type: 'setOutputMode', outputMode: 'AUDIO' },
-              },
-            },
+  it('commits and replays a private output mode while retaining linked Live references', async () => {
+    const f = fixture({ liveReference: true });
+    const before = f.currentData().saveToString();
+    const result = await f.history.commit(
+      f.context.nextCommitRequest(f.documentId, 0, 'Change Machine output', [
+        {
+          score: {
+            type: 'updateTypeSpecificEditor',
+            target: f.target,
+            patch: { machine: { type: 'setOutputMode', outputMode: 'AUDIO' } },
           },
-        ]),
-      );
-      expect(result.status).toBe('invalid');
-      if (!includeGenericText) expect(JSON.stringify(result)).toMatch(/live/i);
-      expect(f.currentData().saveToString()).toBe(before);
-      expect(f.currentMachine().getOutputMode()).toBe('SCORE');
-      expect(f.history.isDirty()).toBe(false);
-      expect(f.history.read().cursor).toBe(beforeHistory.cursor);
-      expect(f.recorder.events).toHaveLength(0);
-      assertSharedIdentity(f);
-    },
-  );
+        },
+      ]),
+    );
+    expect(result.status).toBe('committed');
+    expect(f.currentMachine().getOutputMode()).toBe('AUDIO');
+    expect(f.history.isDirty()).toBe(true);
+    const after = f.currentData().saveToString();
+    assertSharedIdentity(f);
+
+    expect(
+      (await f.history.undo(f.context.nextUndoRequest(f.documentId, f.session.read().revision)))
+        .status,
+    ).toBe('committed');
+    expect(f.currentData().saveToString()).toBe(before);
+    expect(f.history.isDirty()).toBe(false);
+    assertSharedIdentity(f);
+
+    expect(
+      (await f.history.redo(f.context.nextRedoRequest(f.documentId, f.session.read().revision)))
+        .status,
+    ).toBe('committed');
+    expect(f.currentData().saveToString()).toBe(after);
+    expect(f.history.isDirty()).toBe(true);
+    assertSharedIdentity(f);
+  });
 
   it.each([
     { type: 'setOutputMode', outputMode: 'INVALID' },

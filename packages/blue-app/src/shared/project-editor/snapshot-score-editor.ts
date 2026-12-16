@@ -107,28 +107,32 @@ export function resolveTimelineScoreObjects(
   const wanted = new Set(objectIds);
   const found = new Map<string, BlueDataScoreObject>();
 
-  const visitPolyObject = (polyObject: PolyObject): void => {
-    for (const layer of polyObject) {
+  const containers = new Set<PolyObject>();
+  const visitLayers = (layers: Iterable<Iterable<BlueDataScoreObject>>): boolean => {
+    for (const layer of layers) {
       for (const object of layer) {
         const id = getScoreObjectId(object);
-        if (id && wanted.has(id)) found.set(id, object);
-        if (object instanceof PolyObject) visitPolyObject(object);
+        if (id && wanted.has(id)) {
+          if (found.has(id)) return false;
+          found.set(id, object);
+        }
+        if (object instanceof PolyObject) {
+          if (containers.has(object)) return false;
+          containers.add(object);
+          if (!visitLayers(object)) return false;
+          containers.delete(object);
+        }
       }
     }
+    return true;
   };
 
   for (const layerGroup of data.getScore()) {
-    if (layerGroup instanceof PolyObject) {
-      visitPolyObject(layerGroup);
-      continue;
-    }
-    if (layerGroup instanceof TrackLayerGroup) {
-      for (const track of layerGroup) {
-        for (const object of track) {
-          const id = getScoreObjectId(object);
-          if (id && wanted.has(id)) found.set(id, object);
-        }
-      }
+    if (
+      (layerGroup instanceof PolyObject || layerGroup instanceof TrackLayerGroup) &&
+      !visitLayers(layerGroup)
+    ) {
+      return null;
     }
   }
 

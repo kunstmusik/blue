@@ -10,12 +10,11 @@ import {
 } from '@blue/data';
 import {
   assertLiveSoundObjectReplacement,
-  assertMachineLiveEligibility,
   hasLiveReferenceToMachine,
 } from './machine-live-eligibility';
 
 describe('Machine Live Space reference validation', () => {
-  it('finds nested shared references and rejects only private-instrument replacements', () => {
+  it('finds nested shared references and admits all valid Machine replacement modes', () => {
     const data = new BlueData();
     const original = new GenericScore();
     const libraryId = data.getSoundObjectLibrary().addObject(original);
@@ -31,17 +30,13 @@ describe('Machine Live Space reference validation', () => {
     data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
 
     expect(hasLiveReferenceToMachine(data, original)).toBe(true);
-    expect(() => assertMachineLiveEligibility(data, original, 'AUDIO')).toThrow(/Live Space/);
-    expect(() => assertMachineLiveEligibility(data, original, 'SCORE')).not.toThrow();
     const replacement = new PolyObject();
     const privateMachine = new Machine();
-    privateMachine.setOutputMode('SCORE');
     replacement.newLayerAt(0).push(privateMachine);
-    expect(() => assertLiveSoundObjectReplacement(data, original, replacement)).not.toThrow();
-    privateMachine.setOutputMode('BOTH');
-    expect(() => assertLiveSoundObjectReplacement(data, original, replacement)).toThrow(
-      /Live Space/,
-    );
+    for (const mode of ['AUDIO', 'SCORE', 'BOTH'] as const) {
+      privateMachine.setOutputMode(mode);
+      expect(() => assertLiveSoundObjectReplacement(data, original, replacement)).not.toThrow();
+    }
   });
 
   it('handles direct Live objects and cycles without recursion errors', () => {
@@ -54,6 +49,7 @@ describe('Machine Live Space reference validation', () => {
 
     const cycle = new Instance();
     cycle.setSoundObject(cycle);
+    expect(() => assertLiveSoundObjectReplacement(data, machine, cycle)).toThrow(/Live Space/);
     live.setSoundObject(cycle);
     expect(hasLiveReferenceToMachine(data, machine)).toBe(false);
     expect(() => assertLiveSoundObjectReplacement(data, machine, cycle)).not.toThrow();

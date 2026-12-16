@@ -937,7 +937,9 @@ export default function ScorePanel() {
                         (e.target as HTMLElement)?.closest?.('[data-layer-resize-handle]')
                       )
                         return;
-                      void stopAuditioning();
+                      if (!usePlaybackStore.getState().sharedPlaybackStatus?.audition?.sounding) {
+                        void stopAuditioning();
+                      }
                     }}
                     onMouseDown={(e) => {
                       if ((e.target as HTMLElement)?.closest?.('[data-layer-resize-handle]'))

@@ -10,6 +10,7 @@ import {
 import {
   buildExternalProcessEnv,
   createMainExternalExecutor,
+  createExternalMachineExecutor,
   executeExternalTest,
 } from './external-executor';
 
@@ -450,5 +451,43 @@ describe('createMainExternalExecutor', () => {
   it('throws an error when command execution fails', () => {
     const executor = createMainExternalExecutor(() => null);
     expect(() => executor.execute('false', '', null)).toThrow();
+  });
+});
+
+describe('request-local external Machine execution', () => {
+  const waiting = {
+    commandLine: `node -e "setInterval(function () {}, 2000)"`,
+    text: 'note source',
+  };
+
+  it('preserves UTF-8 input, output and the captured native project directory', async () => {
+    const directory = makeTempDir('blue-external-Δ-');
+    fs.writeFileSync(path.join(directory, 'marker.txt'), ' · 東京');
+    const execute = createExternalMachineExecutor(directory);
+    const commandLine = `node -e "const fs = require('node:fs'); fs.writeFileSync(process.argv[2], fs.readFileSync(process.argv[1],'utf8') + fs.readFileSync('marker.txt','utf8'))" $infile $outfile`;
+    await expect(execute({ commandLine, text: 'i1 0 1 é' })).resolves.toBe('i1 0 1 é · 東京');
+    expect(fs.readdirSync(directory)).toEqual(['marker.txt']);
+  });
+
+  it('terminates timed-out work and removes reserved files before returning a diagnostic', async () => {
+    const directory = makeTempDir();
+    const execute = createExternalMachineExecutor(directory, undefined, undefined, 50);
+    await expect(
+      execute({ ...waiting, commandLine: waiting.commandLine + ' $infile $outfile' }),
+    ).rejects.toThrow(/timed out/i);
+    expect(fs.readdirSync(directory)).toEqual([]);
+  });
+
+  it('aborts in-flight work and prevents an invalidated request from spawning a command', async () => {
+    const directory = makeTempDir();
+    const controller = new AbortController();
+    const execute = createExternalMachineExecutor(directory, controller.signal);
+    const inFlight = execute(waiting);
+    controller.abort();
+    await expect(inFlight).rejects.toThrow(/cancelled/i);
+    await expect(
+      createExternalMachineExecutor(directory, undefined, () => false)(waiting),
+    ).rejects.toThrow(/cancelled/i);
+    expect(fs.readdirSync(directory)).toEqual([]);
   });
 });

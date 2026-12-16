@@ -412,7 +412,6 @@ function tryPrepareLeafOwnerTransaction(
           {
             colorAccepted,
             projectData: data,
-            liveTarget: resolved.sObj instanceof Machine ? resolved.sObj : undefined,
           },
         ),
       );

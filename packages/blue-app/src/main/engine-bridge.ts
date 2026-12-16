@@ -324,6 +324,10 @@ export interface SharedPlaybackStartup {
 }
 
 export interface SharedPlaybackEngineHandle {
+  readonly audition?: Pick<EngineClient, 'readSharedTransaction' | 'sendSharedTransaction'> & {
+    privateMachines?: boolean;
+    dependencies?(): Promise<{ orchestraRevision: bigint; mixerRevision: bigint }>;
+  };
   readonly evaluate?: ReturnType<typeof projectEvaluator>;
   readonly input?: ProjectInputTransport;
   readonly orchestra?: OrchestraTransport;
@@ -3222,6 +3226,54 @@ export class EngineBridge {
                 },
               }
             : undefined,
+          audition:
+            !shared.stockScore && client.supportsSharedAudition?.()
+              ? {
+                  privateMachines: client.supportsPrivateMachines?.(),
+                  dependencies: async () => {
+                    requireCurrent();
+                    const orchestra = client.supportsLiveOrchestra()
+                      ? await client.sendOrchestraRevision({ kind: 'status', ...owner }, isCurrent)
+                      : undefined;
+                    const mixer =
+                      liveMixer && client.supportsLiveMixerRevision()
+                        ? await client.getMixerRevisionStatus()
+                        : undefined;
+                    requireCurrent();
+                    if (orchestra && !orchestra.ok) throw new Error(orchestra.message);
+                    if (mixer && !mixer.ok) throw new Error(mixer.message);
+                    return {
+                      orchestraRevision: orchestra?.receipt.appliedRevision ?? 0n,
+                      mixerRevision: mixer?.status.audibleRevision ?? 0n,
+                    };
+                  },
+                  readSharedTransaction: async (target, after) => {
+                    requireCurrent();
+                    if (
+                      target.sessionId !== owner.sessionId ||
+                      target.generation !== owner.generation
+                    )
+                      throw new Error('The audition session changed.');
+                    const status = await client.readSharedTransaction(target, after);
+                    requireCurrent();
+                    return status;
+                  },
+                  sendSharedTransaction: async (command, canSend) => {
+                    requireCurrent();
+                    if (
+                      command.owner.sessionId !== owner.sessionId ||
+                      command.owner.generation !== owner.generation
+                    )
+                      throw new Error('The audition session changed.');
+                    const result = await client.sendSharedTransaction(
+                      command,
+                      () => isCurrent() && (!canSend || canSend()),
+                    );
+                    requireCurrent();
+                    return result;
+                  },
+                }
+              : undefined,
           read: async () => {
             requireCurrent();
             const response = await client.getRuntimeScoreSharedSnapshot({ owner });

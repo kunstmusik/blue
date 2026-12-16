@@ -1,3 +1,4 @@
+import type { ProjectAudioAttempt } from '../../shared/project-performance';
 import {
   isRuntimeScoreControlRequest,
   RUNTIME_SCORE_CONTROL_CHANNEL,
@@ -48,6 +49,8 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   CLIP_ELIGIBILITY_READ,
   CLIP_ELIGIBILITY_CANCEL,
   'audition-score-objects',
+  'project-audio:audition',
+  'project-audio:machine-apply',
   'sync-audition-score-object-availability',
   'sync-follow-playback-state',
   'generate-csd-to-screen',
@@ -240,4 +243,27 @@ export function registerPlaybackRuntimeIpc(options: PlaybackRuntimeIpcOptions): 
       }
     }
   });
+}
+
+/** Attempts are ordered per sender and renderer lifetime. Check the canonical document first. */
+export function createAudioAttemptGate(
+  allowed: (event: IpcMainInvokeEvent) => boolean,
+  read: () => { documentId: string | null; sessionId: number },
+) {
+  const attempts = new WeakMap<WebContents, Map<string, number>>();
+  return (event: IpcMainInvokeEvent, request: ProjectAudioAttempt) => {
+    const project = read();
+    if (
+      !allowed(event) ||
+      request.documentId !== project.documentId ||
+      request.sessionId !== project.sessionId
+    )
+      return false;
+    const values = attempts.get(event.sender) ?? new Map<string, number>();
+    const key = JSON.stringify([request.sessionId, request.callerId]);
+    if ((values.get(key) ?? 0) >= request.attemptId) return false;
+    values.set(key, request.attemptId);
+    attempts.set(event.sender, values);
+    return true;
+  };
 }

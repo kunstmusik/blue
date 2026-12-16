@@ -24,6 +24,7 @@ import { applyPatchToDocument } from '../components/workbench/panels/score-objec
 import { chooseAppSelectOption, getAppSelectOptionLabels } from './app-select-test-utils';
 import { HostDocumentContext } from '../hooks/use-host-document';
 import { usePlaybackStore } from '../stores/playback-store';
+import { useProjectStore } from '../stores/project-store';
 
 (
   globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
@@ -132,6 +133,44 @@ function labeledButton(name: RegExp): HTMLButtonElement {
 }
 
 describe('Machine editor', () => {
+  it('flushes the current Machine before Apply and gives a recoverable failure', async () => {
+    const prior = useProjectStore.getState();
+    const flush = Promise.withResolvers<void>();
+    const flushPendingPatches = vi.fn().mockReturnValue(flush.promise);
+    const applyMachineToAudio = vi.fn().mockResolvedValue({
+      disposition: 'rejected',
+      reason: 'Instrument compilation failed.',
+      recovery: 'Correct the reported line and apply again.',
+    });
+    vi.stubGlobal('blueAPI', { testScoreObject, applyMachineToAudio });
+    useProjectStore.setState({
+      documentId: 'doc-apply',
+      sessionId: 22,
+      flushPendingPatches,
+    });
+    try {
+      await renderMachine();
+      await act(async () => button('Apply to Audio').click());
+      expect(flushPendingPatches).toHaveBeenCalledOnce();
+      expect(applyMachineToAudio).not.toHaveBeenCalled();
+      flush.resolve();
+      await act(async () => {});
+      expect(applyMachineToAudio).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          documentId: 'doc-apply',
+          sessionId: 22,
+          target: expect.objectContaining({ selectionId: target.selectionId }),
+          expectedSourceRevision: expect.any(Number),
+        }),
+      );
+      expect(container.querySelector('[role="status"]')?.textContent).toContain(
+        'Correct the reported line and apply again.',
+      );
+    } finally {
+      useProjectStore.setState(prior);
+    }
+  });
+
   it('offers one editor and defaults to Audio without requiring score code', async () => {
     await renderMachine();
     for (const tab of ['Interface', 'Instrument', 'Automation', 'UDO', 'Comments']) {

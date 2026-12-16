@@ -1,9 +1,13 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import type { ExternalCommandExecutor } from '@blue/data';
+import type { ExternalCommandExecutor, ExternalMachineExecutor } from '@blue/data';
 import type { ExternalTestRequest, ExternalTestResult } from '../shared/external-executor';
-import { formatExternalExecutionError, runExternalScoreCommand } from '@blue/score-host';
+import {
+  formatExternalExecutionError,
+  runExternalScoreCommand,
+  runExternalScoreCommandAsync,
+} from '@blue/score-host';
 
 export interface ExternalProcessEnvOptions {
   baseEnv?: NodeJS.ProcessEnv;
@@ -189,5 +193,34 @@ export function createMainExternalExecutor(
       }
       return result.output;
     },
+  };
+}
+
+/** Binds external Machine generation to one captured project directory and request. */
+export function createExternalMachineExecutor(
+  projectDir: string | null,
+  signal?: AbortSignal,
+  isCurrent: () => boolean = () => true,
+  timeoutMs?: number,
+): ExternalMachineExecutor {
+  function assertCurrent(): void {
+    if (signal?.aborted || !isCurrent())
+      throw new Error('External score generation was cancelled.');
+  }
+
+  return async ({ commandLine, text }) => {
+    assertCurrent();
+    try {
+      const score = await runExternalScoreCommandAsync(commandLine, text, projectDir, {
+        env: buildExternalProcessEnv(),
+        signal,
+        timeoutMs,
+      });
+      assertCurrent();
+      return score;
+    } catch (error) {
+      assertCurrent();
+      throw new Error(formatExternalExecutionError(error), { cause: error });
+    }
   };
 }

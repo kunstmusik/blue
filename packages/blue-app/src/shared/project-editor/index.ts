@@ -1,4 +1,5 @@
 export * from './contract';
+export { resolveMachineApplyTarget, visitProjectMachines } from './machine-apply-target';
 export { CLIP_SOUND_OBJECT_TYPES, clipsPatchActionLabel } from './patch-clips';
 
 export {

@@ -1,0 +1,288 @@
+import { createHash } from 'node:crypto';
+import type { BlueSynthBuilder, BlueData, Machine, SharedMachinePlan } from '@blue/data';
+import type { SharedMachineControlValue, SharedMachineResources } from '@blue/engine-client';
+import { visitProjectMachines } from '../shared/project-editor';
+import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
+import type { ProjectAudioMachineApplication } from '../shared/project-performance';
+
+function sourceOf(model: BlueSynthBuilder) {
+  return JSON.stringify([
+    model.getInstrumentText(),
+    model.getAlwaysOnInstrumentText(),
+    model.getGlobalOrc(),
+    model.getGlobalSco(),
+    model.getOpcodeListText(),
+  ]);
+}
+interface Version {
+  source: string;
+  model: BlueSynthBuilder;
+  revision: number;
+}
+type Application = ProjectAudioMachineApplication;
+interface Owner {
+  current: Version;
+  accepted: Version;
+  restoring?: Version;
+  state: Application['state'];
+  reason?: string;
+}
+
+/** One session's accepted instrument sources. Authored controls are recaptured on
+ * each edit. Only a successful publication may replace an accepted source. */
+export class SharedMachineReconciliation {
+  private owners = new Map<string, Owner>();
+  private selections = new Map<string, string>();
+  private readonly audibleValues = new Map<bigint, Map<bigint, number>>();
+  // ProjectHistory revisits an exact state ID on undo and redo. Equal source
+  // text entered by hand is a new state and must never count as Apply.
+  private readonly history = new Map<string, Map<string, Version>>();
+  private stateId?: string | null;
+  private revision = -1;
+  constructor(data: BlueData, revision: number, stateId?: string | null) {
+    this.sync(data, revision, stateId);
+    this.confirmControls(this.changedControls());
+  }
+  sync(data: BlueData, revision: number, stateId?: string | null) {
+    if (revision === this.revision) return;
+    this.revision = revision;
+    this.stateId = stateId;
+    const history = stateId ? this.history.get(stateId) : undefined;
+    const visited = new Set<string>();
+    this.selections.clear();
+    visitProjectMachines(data, (machine, id) => {
+      const owner = getRuntimeScoreSourceIdentity(machine);
+      if (id) this.selections.set(id, owner);
+      if (visited.has(owner)) return;
+      visited.add(owner);
+      const model = machine.getBlueSynthBuilder().deepCopy('history');
+      const current = { model, source: sourceOf(model), revision };
+      const row = this.owners.get(owner);
+      const known = history?.get(owner);
+      if (!row) {
+        const accepted = known ?? current;
+        this.owners.set(owner, {
+          current,
+          accepted,
+          state: accepted.source === current.source ? 'applied' : 'pending',
+        });
+        return;
+      }
+      if (known || row.current.source !== current.source) {
+        row.restoring = known && known.source !== row.accepted.source ? known : undefined;
+      }
+      if (row.current.source !== current.source || row.state === 'preparing') {
+        row.state = current.source === row.accepted.source ? 'applied' : 'pending';
+        row.reason = undefined;
+      }
+      if (row.restoring) row.state = 'preparing';
+      row.current = current;
+    });
+    for (const key of this.owners.keys()) {
+      if (!visited.has(key)) {
+        this.owners.delete(key);
+        this.audibleValues.delete(token(key));
+      }
+    }
+    if (!history) this.remember();
+  }
+  /** Static values with an accepted schema can update held voices without replaying their events. */
+  changedControls(): SharedMachineControlValue[] {
+    const rows: SharedMachineControlValue[] = [];
+    for (const [id, row] of this.owners) {
+      const owner = token(id);
+      const audible = this.audibleValues.get(owner);
+      const accepted = new Map(
+        row.accepted.model.getParameters().map((parameter) => [parameter.getUniqueId(), parameter]),
+      );
+      for (const parameter of row.current.model.getParameters()) {
+        if (parameter.isAutomationEnabled()) continue;
+        const id = parameter.getUniqueId();
+        const schema = accepted.get(id);
+        if (
+          !schema ||
+          parameter.getMinimum() !== schema.getMinimum() ||
+          parameter.getMaximum() !== schema.getMaximum() ||
+          parameter.getResolutionText() !== schema.getResolutionText()
+        )
+          continue;
+        const value = parameter.getValue(0);
+        const control = token(id);
+        if (Number.isFinite(value) && value !== audible?.get(control))
+          rows.push({ owner, control, value });
+      }
+    }
+    return rows;
+  }
+
+  confirmControls(values: readonly SharedMachineControlValue[]) {
+    for (const { owner, control, value } of values) {
+      const controls = this.audibleValues.get(owner) ?? new Map<bigint, number>();
+      controls.set(control, value);
+      this.audibleValues.set(owner, controls);
+    }
+  }
+
+  private remember() {
+    if (!this.stateId) return;
+    this.history.set(
+      this.stateId,
+      new Map(Array.from(this.owners, ([key, row]) => [key, row.accepted])),
+    );
+    while (this.history.size > 201) this.history.delete(this.history.keys().next().value!);
+  }
+  published(revision: number, reason?: string) {
+    if (this.revision !== revision) return;
+    for (const row of this.owners.values()) {
+      if (!row.restoring) continue;
+      if (!reason) row.accepted = row.restoring;
+      row.restoring = undefined;
+      row.reason = reason;
+      row.state = reason
+        ? 'failed'
+        : row.current.source === row.accepted.source
+          ? 'applied'
+          : 'pending';
+    }
+    if (!reason) this.remember();
+  }
+  instruments(applyOwner?: string, restoring = false) {
+    const result = new Map<string, BlueSynthBuilder>();
+    for (const [key, row] of this.owners) {
+      const accepted = restoring && row.restoring ? row.restoring : row.accepted;
+      if (applyOwner !== key && row.current.source !== accepted.source)
+        result.set(key, accepted.model);
+    }
+    return result;
+  }
+  begin(machine: Machine) {
+    const owner = getRuntimeScoreSourceIdentity(machine);
+    const row = this.owners.get(owner);
+    if (!row || row.state === 'preparing') return;
+    const version = row.current;
+    const appliedState = this.stateId;
+    row.state = 'preparing';
+    row.reason = undefined;
+    return {
+      owner,
+      revision: version.revision,
+      current: () => this.owners.get(owner) === row && row.current === version,
+      finish: (reason?: string) => {
+        if (!reason) {
+          row.accepted = version;
+          if (appliedState) this.history.get(appliedState)?.set(owner, version);
+          // Undo can have returned to a previous state before the engine receipt.
+          // Reconcile its original sound instead of overwriting its history entry.
+          const restored =
+            this.stateId && this.stateId !== appliedState
+              ? this.history.get(this.stateId)?.get(owner)
+              : undefined;
+          if (
+            restored &&
+            restored.source === row.current.source &&
+            restored.source !== version.source
+          )
+            row.restoring = restored;
+          else this.remember();
+        }
+        if (row.current !== version) {
+          row.state = row.restoring
+            ? 'preparing'
+            : row.current.source === row.accepted.source
+              ? 'applied'
+              : 'pending';
+          return;
+        }
+        row.reason = reason;
+        row.state = reason
+          ? /startup|restart|reopen/i.test(reason)
+            ? 'restart-required'
+            : 'failed'
+          : 'applied';
+      },
+    };
+  }
+  status() {
+    const result: Record<string, Application> = Object.create(null);
+    for (const [id, key] of this.selections) {
+      const row = this.owners.get(key)!;
+      result[id] = {
+        state: row.state,
+        authoredRevision: row.current.revision,
+        acceptedRevision: row.accepted.revision,
+        reason: row.reason,
+      };
+    }
+    return result;
+  }
+}
+
+export interface MachineEventSource {
+  plan?: SharedMachinePlan;
+  instance: bigint;
+  events: readonly { key: bigint }[];
+  targets: readonly ({ kind: 'self'; occurrenceId: string } | { kind: 'ordinary' } | undefined)[];
+}
+function token(text: string) {
+  if (!text.trim()) throw new Error('Missing private Machine owner or control identity.');
+  return createHash('sha256').update(text).digest().readBigUInt64LE() || 1n;
+}
+/** Rebind portable occurrence references to the final wire event keys, after
+ * filtering, duplication and Clip instance allocation have all completed. */
+export function bindPrivateMachines(
+  sources: readonly MachineEventSource[],
+  routes?: ReadonlyMap<string, number>,
+): SharedMachineResources | undefined {
+  const definitions: SharedMachineResources['definitions'][number][] = [];
+  const occurrences: SharedMachineResources['occurrences'][number][] = [];
+  const bindings: SharedMachineResources['bindings'][number][] = [];
+  const keys = new Map<string, number>();
+  for (const { instance, events, targets, plan } of sources) {
+    const occurrencesById = new Map<string, number>();
+    const sourceDefinitions = new Map(plan?.definitions.map((d) => [d.key, d]));
+    const sourceOccurrences = new Map(plan?.occurrences.map((o) => [o.id, o]));
+    if (
+      plan &&
+      (sourceDefinitions.size !== plan.definitions.length ||
+        sourceOccurrences.size !== plan.occurrences.length)
+    )
+      throw new Error('Ambiguous private Machine resources.');
+    targets.forEach((target, index) => {
+      if (target?.kind !== 'self') return;
+      const event = events[index];
+      const o = sourceOccurrences.get(target.occurrenceId);
+      const d = o && sourceDefinitions.get(o.definitionKey);
+      if (!event || !o || !d || o.trackId !== d.trackId)
+        throw new Error('Missing private Machine event or route.');
+      let occurrence = occurrencesById.get(o.id);
+      if (occurrence === undefined) {
+        let definition = keys.get(d.key);
+        if (definition === undefined) {
+          const routeTarget = d.trackId === null ? 0 : routes?.get(d.trackId);
+          if (routeTarget === undefined)
+            throw new Error(
+              'Private Machine requires an installed Track route. Reopen project audio.',
+            );
+          definition = definitions.length;
+          keys.set(d.key, definition);
+          definitions.push({ routeTarget, body: d.body, controlCount: d.parameterSchema.length });
+        }
+        occurrence = occurrences.length;
+        occurrencesById.set(o.id, occurrence);
+        occurrences.push({
+          definition,
+          owner: token(o.ownerId),
+          originSeconds: o.originSeconds,
+          durationSeconds: o.spanSeconds,
+          controls: o.controls.map((c, i) => {
+            if (d.parameterSchema[i]?.id !== c.parameterId)
+              throw new Error('Mismatched private Machine control.');
+            return { id: token(c.parameterId), value: c.value, curve: c.curve, points: c.points };
+          }),
+        });
+      }
+      bindings.push({ clipInstance: instance, eventKey: event.key, occurrence });
+    });
+  }
+  return bindings.length ? { definitions, occurrences, bindings } : undefined;
+}

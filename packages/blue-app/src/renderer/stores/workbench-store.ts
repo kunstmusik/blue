@@ -1985,6 +1985,7 @@ export const useWorkbenchStore = create<WorkbenchState & WorkbenchActions>()((se
         usePlaybackStore.getState().applyResolvedPlaybackFps(command.fps);
         return;
       case 'toggle-loop-rendering':
+        if (usePlaybackStore.getState().isAuditioning) return;
         useProjectStore
           .getState()
           .setLoopRendering(!useProjectStore.getState().transport.loopRendering);

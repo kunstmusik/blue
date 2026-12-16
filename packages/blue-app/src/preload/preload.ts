@@ -1,3 +1,10 @@
+import {
+  PROJECT_AUDIO_AUDITION,
+  PROJECT_AUDIO_MACHINE_APPLY,
+  type ProjectAudioAuditionRequest,
+  type ProjectAudioMachineApplyRequest,
+  type ProjectAudioRequestResult,
+} from '../shared/project-performance';
 import type { ProjectInputFence, PianoRollAuditionRequest } from '../shared/project-performance';
 import {
   LIVE_ORCHESTRA_APPLY,
@@ -1076,6 +1083,11 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.send('sync-audition-score-object-availability', canAudition),
   auditionScoreObjects: (objectIds: string[] | { librarySessionId: string }) =>
     ipcRenderer.invoke('audition-score-objects', objectIds) as Promise<boolean>,
+
+  requestScoreObjectAudition: (request: ProjectAudioAuditionRequest) =>
+    ipcRenderer.invoke(PROJECT_AUDIO_AUDITION, request) as Promise<ProjectAudioRequestResult>,
+  applyMachineToAudio: (request: ProjectAudioMachineApplyRequest) =>
+    ipcRenderer.invoke(PROJECT_AUDIO_MACHINE_APPLY, request) as Promise<ProjectAudioRequestResult>,
 
   // Project info
   getProjectInfo: () => ipcRenderer.invoke('get-project-info'),

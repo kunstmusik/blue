@@ -5,6 +5,7 @@ import type {
   InstrumentPatch,
   MachineEditorPatch,
   OrchestraPatch,
+  ScoreObjectEditorTargetSnapshot,
 } from '../../../../../../shared/project-editor';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
 import { ConfirmationDialog } from '../../../../dialogs/ConfirmationDialog';
@@ -14,6 +15,9 @@ import { portalEventIsolationProps } from '../../../../../hooks/host-portals';
 import { AppSelect } from '../../../../AppSelect';
 import { cn } from '../../../../../lib/cn';
 import { usePlaybackStore } from '../../../../../stores/playback-store';
+import { useProjectStore, getProjectDocumentRevision } from '../../../../../stores/project-store';
+import { executeProjectCommand } from '../../../../../lib/history-scope-router';
+import { createProjectAudioAttempt } from '../../../../../hooks/use-shared-playback';
 import SelectedCodeEditor from '../../editors/SelectedCodeEditor';
 import { createBsbReplacementKeys } from '../../orchestra/bsb/bsb-completions';
 import BSBCodeEditor from '../../orchestra/bsb/BSBCodeEditor';
@@ -61,6 +65,9 @@ const LANGUAGE_MODES = {
   CLOJURE: 'clojure',
   EXTERNAL: 'text',
 } as const;
+const MACHINE_APPLY_COMPATIBILITY =
+  'Start Project Audio with a compatible Blue Engine to apply instrument changes.';
+
 const HISTORY_LABELS: Record<MachineEditorPatch['type'], string> = {
   setOutputMode: 'Change Machine output',
   setScoreSource: 'Change Machine score source',
@@ -75,6 +82,166 @@ const HISTORY_LABELS: Record<MachineEditorPatch['type'], string> = {
 export default function MachineEditor(props: ScoreObjectEditorComponentProps): React.ReactElement {
   if (props.document.editor.kind !== 'machine') return <></>;
   return <MachineEditorContent {...props} editor={props.document.editor} />;
+}
+
+function MachineAudioApply({
+  target,
+  documentId,
+  sessionId,
+  hostDocument,
+}: {
+  target: ScoreObjectEditorTargetSnapshot;
+  documentId: string;
+  sessionId: number;
+  hostDocument: Document | null;
+}): React.ReactElement {
+  const currentAudio = (state: ReturnType<typeof usePlaybackStore.getState>) => {
+    const shared = state.sharedPlaybackStatus;
+    return shared?.fence?.documentId === documentId && shared.fence.sessionId === sessionId
+      ? shared
+      : null;
+  };
+  const audio = usePlaybackStore(currentAudio);
+  const application = audio?.machineApplications?.[target.selectionId];
+  const incompatible = audio?.readiness === 'ready' && !audio.machineApplications;
+  const [busy, setBusy] = useState(false);
+  const [feedback, setFeedback] = useState<{
+    generation: string | undefined;
+    revision: number;
+    failure?: string;
+  } | null>(null);
+  const active = useRef(false);
+  const inFlight = useRef(false);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  const waiting = busy || application?.state === 'preparing';
+  const currentFeedback =
+    feedback &&
+    feedback.generation === audio?.fence?.generation &&
+    (audio?.fence?.documentRevision ?? 0) <= feedback.revision
+      ? feedback
+      : null;
+  let statusText = currentFeedback?.failure ?? null;
+  if (incompatible) {
+    statusText = MACHINE_APPLY_COMPATIBILITY;
+  } else if (waiting) {
+    statusText = 'Applying instrument';
+  } else if (!statusText) {
+    switch (application?.state) {
+      case 'applied':
+        statusText = 'Instrument applied';
+        break;
+      case 'pending':
+        statusText = 'Instrument changes pending';
+        break;
+      case 'failed':
+      case 'restart-required':
+        statusText = [
+          application.reason,
+          application.recovery ??
+            (application.state === 'restart-required'
+              ? 'Restart Project Audio to apply the instrument.'
+              : 'Correct the instrument and apply again.'),
+        ]
+          .filter(Boolean)
+          .join(' · ');
+        break;
+      default:
+        if (currentFeedback) statusText = 'Instrument applied';
+    }
+  }
+
+  const apply = async () => {
+    const request = window.blueAPI?.applyMachineToAudio;
+    if (!request || inFlight.current || waiting || incompatible) return;
+    inFlight.current = true;
+    setBusy(true);
+    setFeedback(null);
+    const generation = currentAudio(usePlaybackStore.getState())?.fence?.generation;
+    let revision = getProjectDocumentRevision();
+    const hostWindow = hostDocument?.defaultView;
+    const isCurrent = () => {
+      const project = useProjectStore.getState();
+      return (
+        active.current &&
+        !hostWindow?.closed &&
+        project.documentId === documentId &&
+        project.sessionId === sessionId
+      );
+    };
+    const stillOwnsApply = () =>
+      isCurrent() && currentAudio(usePlaybackStore.getState())?.fence?.generation === generation;
+    try {
+      await executeProjectCommand(async () => {
+        if (!stillOwnsApply()) return;
+        await useProjectStore.getState().flushPendingPatches();
+        if (!stillOwnsApply()) return;
+        revision = getProjectDocumentRevision();
+        const result = await request({
+          ...createProjectAudioAttempt({ documentId, sessionId }),
+          target,
+          expectedSourceRevision: revision,
+        });
+        if (!stillOwnsApply()) return;
+        if (result.disposition === 'accepted') {
+          setFeedback({ generation, revision });
+          void window.blueAPI.getSharedPlaybackStatus?.().then(
+            (status) => {
+              if (stillOwnsApply()) usePlaybackStore.getState().acceptSharedPlaybackStatus(status);
+            },
+            () => {},
+          );
+        } else if (result.disposition !== 'superseded' && result.disposition !== 'cancelled') {
+          setFeedback({
+            generation,
+            revision,
+            failure: [
+              result.reason,
+              result.recovery ??
+                (result.disposition === 'unavailable'
+                  ? MACHINE_APPLY_COMPATIBILITY
+                  : 'Correct the instrument and apply again.'),
+            ]
+              .filter(Boolean)
+              .join(' · '),
+          });
+        }
+      }, hostDocument ?? undefined);
+    } catch (error) {
+      if (stillOwnsApply()) {
+        setFeedback({
+          generation,
+          revision,
+          failure: error instanceof Error ? error.message : String(error),
+        });
+      }
+    } finally {
+      inFlight.current = false;
+      if (isCurrent()) setBusy(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        type="button"
+        className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body disabled:opacity-50"
+        disabled={waiting || incompatible}
+        onClick={() => void apply()}
+      >
+        Apply to Audio
+      </button>
+      {statusText && (
+        <span role="status" className="max-w-56 text-role-callout text-app-text-muted">
+          {statusText}
+        </span>
+      )}
+    </>
+  );
 }
 
 function MachineEditorContent({
@@ -92,6 +259,8 @@ function MachineEditorContent({
   const [draftOutput, setDraftOutput] = useState<typeof editor.outputMode | null>(null);
   const hostDocument = useHostDocument();
   const outputId = useId();
+  const projectDocumentId = useProjectStore((state) => state.documentId);
+  const projectSessionId = useProjectStore((state) => state.sessionId);
   useEffect(() => {
     setDraftOutput(null);
   }, [document.target.selectionId, editor.outputMode, librarySessionId]);
@@ -108,6 +277,10 @@ function MachineEditorContent({
   const auditioning = usePlaybackStore(
     (state) => state.isAuditioning && state.auditionOwner === auditionOwner.current,
   );
+  const preparingAudition = usePlaybackStore(
+    (state) => state.localAuditionAttempt?.owner === auditionOwner.current,
+  );
+  const [auditionFailure, setAuditionFailure] = useState<string | null>(null);
   const audition = usePlaybackStore((state) => state.auditionScoreObjects);
   const stopAudition = usePlaybackStore((state) => state.stopAuditioning);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -116,10 +289,14 @@ function MachineEditorContent({
     useScoreObjectTest(document.target, librarySessionId, preparePreview);
   useEffect(() => {
     mountedRef.current = true;
+    setAuditionFailure(null);
     return () => {
       mountedRef.current = false;
       const playback = usePlaybackStore.getState();
-      if (playback.isAuditioning && playback.auditionOwner === auditionOwner.current) {
+      if (
+        (playback.isAuditioning && playback.auditionOwner === auditionOwner.current) ||
+        playback.localAuditionAttempt?.owner === auditionOwner.current
+      ) {
         void playback.stopAuditioning(auditionOwner.current);
       }
       auditionOwner.current = {};
@@ -236,28 +413,51 @@ function MachineEditorContent({
           >
             <Settings className="size-4" aria-hidden="true" />
           </button>
+          {!librarySessionId &&
+            editor.hasPrivateInstrument &&
+            projectDocumentId &&
+            window.blueAPI?.applyMachineToAudio && (
+              <MachineAudioApply
+                key={JSON.stringify([
+                  projectDocumentId,
+                  projectSessionId,
+                  document.target.selectionId,
+                  document.target.ownerKind,
+                ])}
+                target={document.target}
+                documentId={projectDocumentId}
+                sessionId={projectSessionId}
+                hostDocument={hostDocument}
+              />
+            )}
           {librarySessionId && (
             <button
               type="button"
               className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body"
               onClick={() => {
                 const owner = auditionOwner.current;
-                if (auditioning) void stopAudition(auditionOwner.current);
+                if (auditioning || preparingAudition) void stopAudition(owner);
                 else
                   void (async () => {
+                    setAuditionFailure(null);
                     await preparePreview?.();
                     if (mountedRef.current && auditionOwner.current === owner) {
                       await audition({ librarySessionId }, owner);
                     }
                   })().catch((error: unknown) => {
-                    usePlaybackStore
-                      .getState()
-                      .setError(error instanceof Error ? error.message : String(error));
+                    if (mountedRef.current && auditionOwner.current === owner) {
+                      setAuditionFailure(error instanceof Error ? error.message : String(error));
+                    }
                   });
               }}
             >
-              {auditioning ? 'Stop audition' : 'Audition'}
+              {preparingAudition ? 'Cancel audition' : auditioning ? 'Stop audition' : 'Audition'}
             </button>
+          )}
+          {auditionFailure && (
+            <span role="status" className="text-role-callout text-app-text-muted">
+              {auditionFailure}
+            </span>
           )}
         </div>
       </div>

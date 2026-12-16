@@ -16,6 +16,9 @@
  * The controller accepts injected accessors so it can be unit-tested without
  * importing main.ts internals or spawning processes.
  */
+import { transferProjectEditorIdentities } from '../shared/project-editor/identity';
+import { dirname } from 'node:path';
+import { createExternalMachineExecutor } from './external-executor';
 import type { BlueData } from '@blue/data';
 import {
   prepareTriggerBatch,
@@ -45,6 +48,7 @@ export interface BlueLiveTriggerEngineSession {
   getStatus(): BlueLiveStatusSnapshot;
   readonly cancellationEpoch?: bigint;
   retainInput?: ProjectPerformance['retainInput'];
+  machineContext?: ProjectPerformance['machineContext'];
   submitPreparedBatch: ProjectPerformance['submitPreparedBatch'];
 }
 
@@ -349,15 +353,27 @@ export class BlueLiveTriggerController {
     current: () => boolean,
   ): Promise<LegacyBlueLiveTriggerResult> {
     // Deep-copy the canonical project for isolated preparation.
-    const isolatedCopy = project.deepCopy() as BlueData;
+    const isolatedCopy = project.deepCopy('history') as BlueData;
+    const machines = this.accessors.getBlueLiveSession()?.machineContext?.();
+    if (machines) transferProjectEditorIdentities(project, isolatedCopy);
 
-    const runtime = await this.resolveRuntime(project, projectSessionId);
-
+    const filename = this.accessors.getCurrentFilePath();
+    const preparingCurrent = () =>
+      current() && this.accessors.getDocumentRevision() === documentRevision;
+    const runtime = this.resolveRuntime(project, projectSessionId, filename, preparingCurrent);
     const result = await prepareTriggerBatch(
       isolatedCopy,
       request.mode,
       'liveObjectId' in request ? request.liveObjectId : undefined,
-      runtime,
+      {
+        ...runtime,
+        ...machines,
+        executeExternalMachine: createExternalMachineExecutor(
+          filename ? dirname(filename) : null,
+          undefined,
+          preparingCurrent,
+        ),
+      },
     );
 
     // Fence: check document revision and session generation after preparation.
@@ -464,41 +480,23 @@ export class BlueLiveTriggerController {
     };
   }
 
-  /**
-   * Resolve the runtime context for preparation. Acquires the Java runtime
-   * client when the copied project reports it uses one, and always supplies
-   * the active JavaScript session.
-   */
-  private async resolveRuntime(
+  private resolveRuntime(
     project: BlueData,
     projectSessionId: number,
-  ): Promise<TriggerRuntimeContext> {
-    const context: TriggerRuntimeContext = {
+    filePath: string | null,
+    isCurrent: () => boolean,
+  ): TriggerRuntimeContext {
+    return {
+      isCurrent,
+      javaScriptSession: this.accessors.getJavaScriptSession() ?? undefined,
+      ensureJavaRuntime: async () => {
+        if (!isCurrent()) return undefined;
+        const manager = this.accessors.getJavaRuntimeSessionManager();
+        return manager?.ensureReady(project, projectSessionId, filePath);
+      },
       resolveTuningDependencies: (soundObject) =>
         resolveTuningDependencies(soundObject, { scope: 'performance' }),
     };
-
-    const jsSession = this.accessors.getJavaScriptSession();
-    if (jsSession) {
-      context.javaScriptSession = jsSession;
-    }
-
-    if (project.usesJavaRuntime()) {
-      const manager = this.accessors.getJavaRuntimeSessionManager();
-      if (manager) {
-        try {
-          context.javaRuntimeClient = await manager.ensureReady(
-            project,
-            projectSessionId,
-            this.accessors.getCurrentFilePath(),
-          );
-        } catch {
-          context.javaRuntimeClient = null;
-        }
-      }
-    }
-
-    return context;
   }
 }
 

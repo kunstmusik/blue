@@ -96,6 +96,14 @@ import {
   NATIVE_CONFIRMATION_CHANNEL,
   type NativeConfirmationResult,
 } from '../shared/confirmation-dialog';
+import {
+  PROJECT_AUDIO_AUDITION,
+  PROJECT_AUDIO_MACHINE_APPLY,
+  isProjectAudioAuditionRequest,
+  isProjectAudioMachineApplyRequest,
+  type ProjectAudioAuditionRequest,
+  type ProjectAudioRequestResult,
+} from '../shared/project-performance';
 import { showNativeConfirmation } from './native-confirmation';
 import { BLUE_X7_IMPORT_SYSEX_CHANNEL, selectBlueX7SysexFile } from './blue-x7-sysex-import';
 import {
@@ -496,6 +504,7 @@ import { DEFAULT_BLUESHARE_ORIGIN } from './blueshare/transport';
 import { registerBlueShareIpc } from './blueshare/ipc';
 import { registerMainProcessDomainIpc } from './ipc/main-process-domain-ipc';
 import {
+  createAudioAttemptGate,
   createClipEligibilityHandlers,
   createLiveOrchestraHandlers,
 } from './ipc/playback-runtime-ipc';
@@ -1301,6 +1310,7 @@ const directMixerDeviceBaseline =
   process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct';
 let lastLiveProjection = '';
 const sharedProjectPlayback = new SharedProjectPlayback({
+  ensureJava: (data) => ensureJavaRuntimeSession(data, true),
   prepareLiveOnly: async (data, options) => {
     await ensureJavaScriptEngine();
     if (getCurrentData() !== data) throw new Error('The Live project changed.');
@@ -1386,12 +1396,22 @@ const clipPlayback = new ClipPlaybackController({
     const directory = base ? path.dirname(base) : null;
     const samples = getProjectMediaDirectory(data, directory);
     const sfDir = samples && fs.existsSync(samples) ? samples : process.env.SFDIR;
-    const preparation = { sfDir, preparation: clipStretchPreparation, scope };
+    const preparation = {
+      sfDir,
+      preparation: clipStretchPreparation,
+      scope,
+      ensureJavaRuntime: async () =>
+        (await runProjectOnLoad(
+          data,
+          false,
+          true,
+          () => getCurrentData() === data && !scope?.signal.aborted,
+        )) ?? undefined,
+    };
     if (compiled)
       return prepareProjectClips(data, selection, directory, { ...preparation, compiled });
     await ensureJavaScriptEngine();
     if (getCurrentData() !== data) throw new Error('The project changed during Clips preparation.');
-    const runtimeClient = await runProjectOnLoad(data);
     const [emitMetering, mixerSupported] = await Promise.all([
       engineBridge?.probeMixerMeteringSupport(),
       engineBridge?.probeLiveMixerRevisionSupport(),
@@ -1400,7 +1420,6 @@ const clipPlayback = new ClipPlaybackController({
     return prepareProjectClips(data, selection, directory, {
       ...preparation,
       session: javaScriptSession ?? undefined,
-      runtimeClient,
       emitMetering,
       liveMixer: mixerSupported ? engineBridge?.getLiveMixerCompileOptions() : undefined,
     });
@@ -3937,8 +3956,11 @@ function clojureProjectPatchChangesRuntimeDependencies(
   });
 }
 
-async function ensureJavaRuntimeSession(data: BlueData | null): Promise<JavaRuntimeClient | null> {
-  if (!data || !javaRuntimeSessionManager || !data.usesJavaRuntime()) {
+async function ensureJavaRuntimeSession(
+  data: BlueData | null,
+  required = false,
+): Promise<JavaRuntimeClient | null> {
+  if (!data || !javaRuntimeSessionManager || (!required && !data.usesJavaRuntime())) {
     return null;
   }
 
@@ -3949,12 +3971,9 @@ async function ensureJavaRuntimeSession(data: BlueData | null): Promise<JavaRunt
   );
 }
 
-function getProjectOnLoadState(
-  data: BlueData,
-  javaRuntimeClient: JavaRuntimeClient | null,
-): ProjectOnLoadState {
+function getProjectOnLoadState(javaRuntimeClient: JavaRuntimeClient | null): ProjectOnLoadState {
   const jythonStateRevision =
-    data.usesJavaRuntime() && javaRuntimeClient && javaRuntimeSessionManager
+    javaRuntimeClient && javaRuntimeSessionManager
       ? javaRuntimeSessionManager.getJythonStateRevision()
       : null;
 
@@ -3977,13 +3996,19 @@ function projectOnLoadStateMatches(
   );
 }
 
-async function runProjectOnLoad(data: BlueData, force = false): Promise<JavaRuntimeClient | null> {
-  const javaRuntimeClient = await ensureJavaRuntimeSession(data);
-  const nextState = getProjectOnLoadState(data, javaRuntimeClient);
+async function runProjectOnLoad(
+  data: BlueData,
+  force = false,
+  requireJava = false,
+  isCurrent: () => boolean = () => true,
+): Promise<JavaRuntimeClient | null> {
+  const javaRuntimeClient = await ensureJavaRuntimeSession(data, requireJava);
+  if (!isCurrent()) throw new Error('Project script preparation was cancelled.');
+  const nextState = getProjectOnLoadState(javaRuntimeClient);
 
   if (force || !projectOnLoadStateMatches(lastProjectOnLoadState, nextState)) {
     await data.processOnLoadAsync(javaScriptSession ?? undefined, javaRuntimeClient ?? undefined);
-    if (!force) lastProjectOnLoadState = nextState;
+    if (isCurrent() && !force) lastProjectOnLoadState = nextState;
   }
 
   return javaRuntimeClient;
@@ -4018,6 +4043,7 @@ async function togglePlay(): Promise<boolean> {
   }
 
   const shared = sharedProjectPlayback.status();
+  if (shared.audition?.sounding) return trackPlaybackStart(startSharedScore());
   if (
     shared.transport === 'playing' ||
     shared.transport === 'draining' ||
@@ -4884,12 +4910,16 @@ function endAuditionAudio(owner: symbol | null): void {
   sharedProjectPlayback.exclusiveEnded('audition');
 }
 
-async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
+async function auditionScoreObjects(
+  objectIds: unknown,
+  current: () => boolean = () => true,
+): Promise<boolean> {
   const data = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   if (!data || !engineBridge || !mainWindow || isRenderOperationActive()) return false;
   const engine = engineBridge;
   const isCurrentProject = () =>
+    current() &&
     engineBridge === engine &&
     getCurrentData() === data &&
     getCurrentProjectSessionId() === projectSessionAtStart;
@@ -4921,7 +4951,10 @@ async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
       librarySessionId === null ? null : prepareLibraryScorePreview(data, librarySessionId);
     if (activeAuditionPlayback) await stopPlayback();
     if (!isCurrentProject()) return false;
-    if (!(await sharedProjectPlayback.yieldForExclusive('audition'))) {
+    if (
+      !sharedProjectPlayback.canYieldAudition() ||
+      !(await sharedProjectPlayback.yieldForExclusive('audition'))
+    ) {
       if (isCurrentProject())
         broadcastPlaybackError('Stop project playback before auditioning score objects.');
       return false;
@@ -5401,8 +5434,120 @@ ipcRegistration.handle(
   },
 );
 
-ipcRegistration.handle('audition-score-objects', async (_event, objectIds: unknown) => {
-  return auditionScoreObjects(objectIds);
+const auditionGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
+const applyGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
+let legacyAttempt = 0;
+let auditionIntent = 0;
+async function dispatchAudition(
+  event: Electron.IpcMainInvokeEvent,
+  request: ProjectAudioAuditionRequest,
+): Promise<ProjectAudioRequestResult> {
+  const result = { attemptId: request.attemptId, requestId: null };
+  if (!auditionGate(event, request)) return { ...result, disposition: 'superseded' };
+  const intent = ++auditionIntent;
+  if (request.operation === 'cancel')
+    return sharedProjectPlayback.audition(event.sender.id, request);
+  const data = getCurrentData();
+  if (
+    !data ||
+    !engineBridge ||
+    !mainWindow ||
+    isRenderOperationActive() ||
+    clipPlayback.ownsPerformance ||
+    activeAuditionPlayback
+  )
+    return {
+      ...result,
+      disposition: 'unavailable',
+      reason: 'Finish the exclusive performance before auditioning.',
+    };
+  try {
+    if (request.operation === 'exclusive') {
+      if (!sharedProjectPlayback.canYieldAudition())
+        return {
+          ...result,
+          disposition: 'unavailable',
+          reason: 'Stop playback and release live input first.',
+        };
+      const revision = projectSession.read().revision;
+      const confirm = await showNativeConfirmation(mainWindow, {
+        id: 'exclusive-audition',
+        type: 'question',
+        title: 'Render selection separately?',
+        message: 'Temporarily close project audio to render the selection?',
+        actions: [
+          { id: 'render', role: 'accept', label: 'Render separately' },
+          { id: 'cancel', role: 'cancel', label: 'Cancel' },
+        ],
+        defaultActionId: 'cancel',
+        cancelActionId: 'cancel',
+      });
+      if (
+        intent !== auditionIntent ||
+        projectSession.read().revision !== revision ||
+        clipPlayback.ownsPerformance ||
+        activeAuditionPlayback ||
+        confirm.actionId !== 'render' ||
+        confirm.outcome !== 'selected' ||
+        !sharedProjectPlayback.canYieldAudition() ||
+        getCurrentData() !== data ||
+        getCurrentProjectSessionId() !== request.sessionId ||
+        isRenderOperationActive() ||
+        !isPerformanceWindow(event)
+      )
+        return { ...result, disposition: 'cancelled' };
+      const played = await auditionScoreObjects(
+        'timelineIds' in request.target ? request.target.timelineIds : request.target,
+        () =>
+          intent === auditionIntent &&
+          projectSession.read().revision === revision &&
+          isPerformanceWindow(event),
+      );
+      return { ...result, disposition: played ? 'accepted' : 'rejected' };
+    }
+    const library =
+      'librarySessionId' in request.target
+        ? prepareLibraryScorePreview(data, request.target.librarySessionId, true)
+        : undefined;
+    return await sharedProjectPlayback.audition(event.sender.id, request, library);
+  } catch (error) {
+    return {
+      ...result,
+      disposition: 'rejected',
+      reason: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+ipcRegistration.handle(PROJECT_AUDIO_AUDITION, (event, value: unknown) => {
+  if (!isProjectAudioAuditionRequest(value)) throw new Error('Invalid audition request.');
+  return dispatchAudition(event, value);
+});
+ipcRegistration.handle(PROJECT_AUDIO_MACHINE_APPLY, (event, value: unknown) => {
+  if (!isProjectAudioMachineApplyRequest(value) || !applyGate(event, value))
+    throw new Error('Invalid Machine application.');
+  const project = projectSession.read();
+  if (
+    !project.data ||
+    project.revision !== value.expectedSourceRevision ||
+    !resolveEditorTarget(project.data, value.target)
+  )
+    return { disposition: 'superseded', attemptId: value.attemptId, requestId: null };
+  return sharedProjectPlayback.applyMachine(value);
+});
+ipcRegistration.handle('audition-score-objects', async (event, objectIds: unknown) => {
+  const { documentId, sessionId } = projectSession.read();
+  const request = {
+    documentId,
+    sessionId,
+    callerId: 'legacy',
+    attemptId: ++legacyAttempt,
+    operation: 'start',
+    target: Array.isArray(objectIds) ? { timelineIds: objectIds } : objectIds,
+  };
+  return (
+    isProjectAudioAuditionRequest(request) &&
+    (await dispatchAudition(event, request)).disposition === 'accepted'
+  );
 });
 
 ipcRegistration.on('sync-audition-score-object-availability', (event, enabled: unknown) => {
@@ -7331,13 +7476,13 @@ async function runScoreObjectTestRequest(
   });
 }
 
-function prepareLibraryScorePreview(source: BlueData, sessionId: string) {
+function prepareLibraryScorePreview(source: BlueData, sessionId: string, shared = false) {
   const draft = unifiedLibraryService?.getSoundObjectDraftForPreview(sessionId);
   if (!draft) throw new Error('The library editor is unavailable.');
   if (draft.key.scope !== 'user' && draft.key.projectSessionId !== getCurrentProjectSessionId()) {
     throw new Error('The library editor belongs to a different project.');
   }
-  return createLibraryScorePreview(source, draft.payloadXml);
+  return createLibraryScorePreview(source, draft.payloadXml, shared);
 }
 
 for (const channel of [
@@ -7428,7 +7573,7 @@ ipcRegistration.handle('java-runtime:reinitialize', async () => {
       getCurrentFilePath(),
     );
     await getCurrentData().processOnLoadAsync(javaScriptSession ?? undefined, javaRuntimeClient);
-    lastProjectOnLoadState = getProjectOnLoadState(getCurrentData(), javaRuntimeClient);
+    lastProjectOnLoadState = getProjectOnLoadState(javaRuntimeClient);
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

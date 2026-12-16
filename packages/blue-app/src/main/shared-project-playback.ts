@@ -1,3 +1,22 @@
+import { createExternalMachineExecutor } from './external-executor';
+import { SharedAudition } from './shared-audition';
+import {
+  bindPrivateMachines,
+  SharedMachineReconciliation,
+  type MachineEventSource,
+} from './shared-machine-reconciliation';
+import { resolveMachineApplyTarget, resolveTimelineScoreObjects } from '../shared/project-editor';
+import type {
+  ProjectAudioAuditionRequest,
+  ProjectAudioRequestResult,
+} from '../shared/project-performance';
+import {
+  prepareSharedMachineInstrument,
+  prepareSharedAudition,
+  collectSharedAuditionAudioReaders,
+  createSharedAuditionBase,
+  type ScoreObject,
+} from '@blue/data';
 import type { EvaluateCodeRequest, EvaluateCodeResult } from '../shared/project-performance';
 import { ProjectPerformance } from './project-performance';
 import { createHash } from 'node:crypto';
@@ -40,6 +59,7 @@ import type {
   RuntimeScoreSharedReaderEntry,
   RuntimeScoreSharedResult,
   RuntimeScoreSharedSnapshot,
+  SharedMachineControlValue,
 } from '@blue/engine-client';
 import type {
   ClipPlaybackResult,
@@ -111,6 +131,7 @@ import type {
 type Eligible = PreparedSharedScore;
 type Lease = Awaited<ReturnType<ClipStretchPreparation['prepare']>>;
 interface SharedClip {
+  machine?: Pick<MachineEventSource, 'plan' | 'targets'>;
   id: string;
   sceneId: string;
   wire: RuntimeScoreClip;
@@ -123,6 +144,7 @@ interface SharedClip {
 }
 
 interface Graph {
+  machines: SharedMachineReconciliation;
   performance?: ProjectPerformance;
   /** Last confirmed publication. The UI poll can still describe an earlier score. */
   confirmedRevision?: bigint;
@@ -194,6 +216,27 @@ function orchestraOptions(graph: Graph): LiveOrchestraCompileOptions | undefined
   };
 }
 
+function machineResources(
+  prepared: Eligible,
+  candidate: RuntimeScoreSharedCandidate,
+  keys: SharedPlaybackKeys,
+  clips: readonly SharedClip[] = [],
+) {
+  return bindPrivateMachines(
+    [
+      {
+        instance: 0n,
+        plan: prepared.privateMachinePlan,
+        events: candidate.events,
+        targets: prepared.events.map((e) => e.target),
+      },
+      ...clips.flatMap((c) =>
+        c.machine ? [{ instance: c.wire.instanceId, events: c.wire.events, ...c.machine }] : [],
+      ),
+    ],
+    keys.trackTargets,
+  );
+}
 function projectForGraph(graph: Graph, data: BlueData): BlueData {
   const projected = graph.orchestra?.projectForPlayback(data) ?? data;
   if (!graph.routingPending && !graph.installedMixer) return projected;
@@ -242,6 +285,7 @@ interface SharedProjectPlaybackDeps {
   bridge(): EngineBridge | null;
   projectDirectory(): string | null;
   sampleDirectory?(data: BlueData, directory: string | null): string | null;
+  ensureJava?(data: BlueData): Promise<import('@blue/data').JavaRuntimeClientContract | null>;
   prepareLiveOnly?: typeof prepareSharedLiveOnly;
   inputDiagnostic?(message: string): void;
   repeatArmed?(): boolean;
@@ -361,6 +405,8 @@ function publicationRejection(
 /** Binds accepted document revisions and authored Clip IDs to one native host. */
 export class SharedProjectPlayback {
   private readonly coordinator: ProjectAudioCoordinator;
+  private readonly auditions = new SharedAudition(() => this.publishStatus());
+  private auditionStartup?: ProjectAudioFence;
   private graph: Graph | null = null;
   private observation: NodeJS.Timeout | undefined;
   private reason: string | undefined;
@@ -417,6 +463,15 @@ export class SharedProjectPlayback {
           const fence = this.audioFence();
           if (fence && this.coordinator.snapshot().native) {
             void this.coordinator.refresh(fence);
+            const host = this.graph?.handle.audition;
+            const native = this.coordinator.snapshot().native;
+            if (host && native)
+              void this.auditions.poll(host, native.owner).catch((error: unknown) => {
+                if (this.graph?.handle.audition === host) {
+                  this.reason = String(error);
+                  this.publishStatus();
+                }
+              });
             void this.graph?.performance?.poll();
             void this.graph?.orchestra?.pollInitializationFailures();
           }
@@ -438,6 +493,7 @@ export class SharedProjectPlayback {
     if (this.deps.enabled()) {
       const changed = this.coordinator.snapshot().documentId !== project.documentId;
       if (changed) {
+        this.auditions.invalidate();
         this.reason = undefined;
         this.trackIntents.clear();
         this.trackIssues.clear();
@@ -453,6 +509,7 @@ export class SharedProjectPlayback {
   }
 
   async outputChanged(): Promise<void> {
+    this.auditions.invalidate();
     this.syncProject();
     const fence = this.audioFence();
     if (!fence || !this.deps.enabled()) return;
@@ -660,11 +717,15 @@ export class SharedProjectPlayback {
     );
   }
 
-  private async queueScoreUpdate(extension?: {
-    startBeat: number;
-    unbounded: boolean;
-    current: () => boolean;
-  }): Promise<void> {
+  private async queueScoreUpdate(
+    extension?: {
+      startBeat: number;
+      unbounded: boolean;
+      current: () => boolean;
+    },
+    applyOwner?: string,
+    onApplied?: () => void,
+  ): Promise<void> {
     this.syncProject();
     const graph = this.graph;
     const before = this.deps.readProject();
@@ -681,11 +742,13 @@ export class SharedProjectPlayback {
     }
     const fence = this.audioFence();
     if (!graph || !before.data || !fence) return;
-    if (!extension && graph.documentRevision === before.revision) return;
+    graph.machines.sync(before.data, before.revision, before.stateId);
+    if (!applyOwner && !extension && graph.documentRevision === before.revision) return;
     const { documentId, revision } = before;
     const data = projectForGraph(graph, before.data);
     if (
       !extension &&
+      !applyOwner &&
       graph.documentRevision === revision - 1 &&
       this.deps.bridge()?.handledLiveMixerRevision?.(revision)
     ) {
@@ -784,11 +847,14 @@ export class SharedProjectPlayback {
           readerUnbounded ? -1 : data.getRenderEndTime(),
           orchestraOptions(graph),
           graph.startupTrackIds,
-          extension && graph.scoreDocumentRevision === revision
+          (extension || applyOwner) && graph.scoreDocumentRevision === revision
             ? graph.prepared.startup
             : undefined,
+          undefined,
+          applyOwner,
         );
         if (!preparingCurrent()) return;
+
         const panningChanged =
           graph.installedMixer &&
           graph.installedMixer.isPanningEnabled() !== before.data!.getMixer().isPanningEnabled();
@@ -805,6 +871,8 @@ export class SharedProjectPlayback {
           (Boolean(graph.orchestra) &&
             requested.startup.liveOrchestra?.fixedProgram !==
               graph.prepared.startup.liveOrchestra?.fixedProgram);
+        if (applyOwner && needsReopen)
+          throw new Error('The Machine requires new startup dependencies. Reopen project audio.');
         const keptTracks = new Set(requested.trackIds);
         const removedTracks = graph.prepared.trackIds.filter((id) => !keptTracks.has(id));
         // A removed source must stop even when the new mixer or instrument
@@ -841,8 +909,10 @@ export class SharedProjectPlayback {
         const loops = new Map(
           retained.filter(({ wire }) => wire.loop).map((clip) => [clip.id, clip]),
         );
+        // A reader-only extension keeps the accepted Clip evaluation for this project revision.
+        const readerOnly = extension && graph.scoreDocumentRevision === revision;
         const refreshed =
-          !needsReopen && loops.size
+          !needsReopen && !readerOnly && loops.size
             ? await this.prepareClipBindings(
                 data,
                 prepared,
@@ -854,6 +924,8 @@ export class SharedProjectPlayback {
                 })),
                 new Map([...loops.values()].map(({ id, wire }) => [id, wire.instanceId])),
                 clipLeases,
+                preparingCurrent,
+                applyOwner,
               )
             : [];
         const bindings = new Map(refreshed.map((clip) => [clip.id, clip]));
@@ -868,6 +940,13 @@ export class SharedProjectPlayback {
             : clip;
         });
         if (!preparingCurrent()) return;
+        if (
+          applyOwner &&
+          ![prepared.privateMachinePlan, ...clips.map((c) => c.machine?.plan)].some((plan) =>
+            plan?.occurrences.some((o) => o.ownerId === applyOwner),
+          )
+        )
+          throw new Error('The active schedule no longer uses this instrument.');
         const latest = await graph.handle.read();
         if (!preparingCurrent()) return;
         const candidate = makeSharedPlaybackCandidate(
@@ -885,6 +964,9 @@ export class SharedProjectPlayback {
           (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
         );
         fenceMixerFixedValues(graph, candidate, true);
+        const machineControls = graph.handle.audition?.privateMachines
+          ? graph.machines.changedControls()
+          : [];
         let admittedRevision = false;
         const submit = async (next: RuntimeScoreSharedCandidate) => {
           if (!preparingCurrent())
@@ -896,6 +978,8 @@ export class SharedProjectPlayback {
             latest.runToken,
             preparingCurrent,
             leases,
+            clips,
+            machineControls,
           );
           if (!admitted(result))
             throw new Error(
@@ -905,6 +989,9 @@ export class SharedProjectPlayback {
           admittedRevision = true;
           this.retainClips(graph, clips, next.revision, snapshot.limits.appliedRecords, clipLeases);
           await this.awaitRevision(graph, next.revision, latest.runToken);
+          // The engine has accepted this sound even if the author typed a newer draft
+          // while the receipt was in flight. Record it before the next queued rebuild.
+          onApplied?.();
         };
         const gateIntent = needsReopen
           ? null
@@ -966,6 +1053,7 @@ export class SharedProjectPlayback {
         graph.scoreReaderStartBeat = readerStart;
         graph.scoreReaderUnbounded = readerUnbounded;
         graph.scoreIssue = undefined;
+        graph.machines.published(revision);
         graph.loopEnabled = data.isLoopRendering();
         if (changeLoop && (latest.transport === 'playing' || latest.transport === 'paused')) {
           await this.musical(fence, await graph.handle.read(), {
@@ -987,7 +1075,7 @@ export class SharedProjectPlayback {
         }
         this.reason = undefined;
       } catch (error) {
-        if (extension) throw error;
+        if (extension || applyOwner) throw error;
         scoreIssue = {
           kind: 'failed',
           revision,
@@ -996,6 +1084,10 @@ export class SharedProjectPlayback {
       } finally {
         if (scoreIssue && current()) {
           graph.scoreIssue = scoreIssue;
+          graph.machines.published(
+            revision,
+            scoreIssue.reason ?? 'Reopen Project Audio to update the Machine.',
+          );
           const snapshot = await graph.handle.read().catch(() => null);
           const groups = new Set(
             snapshot?.tracks.flatMap(({ pending }) =>
@@ -1026,6 +1118,7 @@ export class SharedProjectPlayback {
   }
 
   async dispose(): Promise<void> {
+    this.auditions.invalidate();
     const fence = this.audioFence();
     const stopped = fence ? this.coordinator.audioOff(fence) : undefined;
     this.exclusive = undefined;
@@ -1040,6 +1133,260 @@ export class SharedProjectPlayback {
     if (this.graph || readiness === 'ready' || readiness === 'preparing') {
       return 'Shared project audio is active. Use its Clip launch and stop controls, or turn project audio off first.';
     }
+  }
+
+  async applyMachine(
+    request: import('../shared/project-performance').ProjectAudioMachineApplyRequest,
+  ): Promise<ProjectAudioRequestResult> {
+    const result = { attemptId: request.attemptId, requestId: null };
+    const project = this.deps.readProject(),
+      graph = this.graph;
+    if (!graph?.handle.audition?.privateMachines || graph.prepared.liveOnly)
+      return {
+        ...result,
+        disposition: 'unavailable',
+        reason: 'A private Machine capable Project Audio session is required.',
+      };
+    if (
+      !project.data ||
+      project.documentId !== request.documentId ||
+      project.sessionId !== request.sessionId ||
+      project.revision !== request.expectedSourceRevision
+    )
+      return { ...result, disposition: 'superseded' };
+    const machine = resolveMachineApplyTarget(project.data, request.target);
+    if (!machine || machine.getOutputMode() === 'SCORE')
+      return {
+        ...result,
+        disposition: 'rejected',
+        reason: 'Select a current Audio or Both Machine.',
+      };
+    graph.machines.sync(project.data, project.revision, project.stateId);
+    const application = graph.machines.begin(machine);
+    if (!application) return { ...result, disposition: 'superseded' };
+    this.publishStatus();
+    try {
+      const scheduled = [
+        graph.prepared.privateMachinePlan,
+        ...Array.from(graph.clips.values(), (c) => (c.wire.loop ? c.machine?.plan : undefined)),
+      ].some((plan) => plan?.occurrences.some((o) => o.ownerId === application.owner));
+      if (scheduled) {
+        await this.queueScoreUpdate(undefined, application.owner, () => {
+          if (this.graph === graph && !graph.signal.aborted) application.finish();
+        });
+      } else {
+        const route = request.target.clips?.trackId ?? null;
+        const { definition, controls } = prepareSharedMachineInstrument(
+          machine.getBlueSynthBuilder(),
+          route,
+          {
+            csdText: graph.prepared.startup.csdText,
+            dependencySignature: graph.prepared.startupDependencySignature,
+          },
+        );
+        const resources = bindPrivateMachines(
+          [
+            {
+              instance: 0n,
+              events: [{ key: 1n }],
+              targets: [{ kind: 'self', occurrenceId: 'validation' }],
+              plan: {
+                definitions: [definition],
+                occurrences: [
+                  {
+                    id: 'validation',
+                    ownerId: application.owner,
+                    trackId: route,
+                    definitionKey: definition.key,
+                    originBeat: 0,
+                    spanBeats: 1,
+                    originSeconds: 0,
+                    spanSeconds: 1,
+                    controls,
+                  },
+                ],
+              },
+            },
+          ],
+          graph.keys.trackTargets,
+        );
+        const native = await graph.handle.read();
+        await this.auditions.validateInstrument(
+          graph.handle.audition,
+          native.owner,
+          resources!,
+          () => this.graph === graph && application.current() && !graph.signal.aborted,
+        );
+      }
+      if (
+        graph !== this.graph ||
+        !application.current() ||
+        graph.signal.aborted ||
+        this.deps.readProject().revision !== application.revision
+      )
+        return { ...result, disposition: 'superseded' };
+      if (!scheduled) application.finish();
+      return { ...result, disposition: 'accepted' };
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      application.finish(reason);
+      return { ...result, disposition: 'rejected', reason };
+    } finally {
+      this.publishStatus();
+    }
+  }
+
+  /** Library previews are detached by main. Resolve timeline IDs against the installed projection. */
+  async audition(
+    sender: number,
+    request: ProjectAudioAuditionRequest,
+    library?: { data: BlueData; target: { selectionId: string } },
+  ): Promise<ProjectAudioRequestResult> {
+    const { attemptId, callerId } = request;
+    const requestResult = { attemptId, requestId: null };
+    const before = this.deps.readProject();
+    if (
+      request.documentId !== before.documentId ||
+      before.sessionId !== request.sessionId ||
+      !before.data
+    )
+      return { ...requestResult, disposition: 'superseded' };
+    if (request.operation === 'cancel') {
+      const cancelled = this.auditions.cancel(sender, callerId, request);
+      return { ...requestResult, disposition: cancelled ? 'cancelled' : 'superseded' };
+    }
+    this.syncProject();
+    const fence = this.audioFence();
+    if (!fence || this.exclusive || !this.deps.enabled() || request.operation !== 'start')
+      return {
+        ...requestResult,
+        disposition: 'unavailable',
+        reason: 'Project audio is unavailable.',
+      };
+    const attempt = this.auditions.begin(sender, { attemptId, callerId, target: request.target });
+    const result = { attemptId, requestId: attempt.requestId };
+    const leases: Lease[] = [];
+    let release: (() => void) | null = null;
+    const current = () =>
+      !attempt.controller.signal.aborted &&
+      this.audioFence()?.generation === fence.generation &&
+      this.deps.readProject().documentId === before.documentId &&
+      this.deps.readProject().revision === before.revision;
+    try {
+      const ids =
+        'timelineIds' in request.target
+          ? request.target.timelineIds
+          : library
+            ? [library.target.selectionId]
+            : [];
+      if (!resolveTimelineScoreObjects(library?.data ?? before.data, ids))
+        throw new Error('Select current Score objects to audition.');
+      if (!this.graph && this.coordinator.snapshot().readiness !== 'preparing')
+        this.auditionStartup = fence;
+      const acquired = await this.coordinator.acquire(fence);
+      if (!current()) return { ...result, disposition: 'superseded' };
+      const graph = this.graph;
+      const host = graph?.handle.audition;
+      if (!graph || !host || !acquired?.native || graph.prepared.liveOnly)
+        throw new Error(acquired?.diagnostic ?? 'This session does not support shared audition.');
+      release = this.coordinator.retainInput(fence);
+      if (!release) throw new Error('The project audio session changed.');
+      const data = projectForGraph(graph, library?.data ?? before.data);
+      const selected = resolveTimelineScoreObjects(data, ids);
+      if (!selected) throw new Error('The selection changed during preparation.');
+      const valid = () => current() && graph === this.graph && !graph.signal.aborted;
+      const prepared = await this.prepareScore(
+        data,
+        this.deps.projectDirectory(),
+        AbortSignal.any([graph.signal, attempt.controller.signal]),
+        valid,
+        leases,
+        graph.emitMetering,
+        graph.liveMixer,
+        0,
+        -1,
+        orchestraOptions(graph),
+        graph.startupTrackIds,
+        undefined,
+        selected,
+      );
+      if (!valid()) return { ...result, disposition: 'superseded' };
+      if (
+        prepared.startupDependencySignature !== graph.prepared.startupDependencySignature ||
+        (graph.orchestra &&
+          prepared.startup.liveOrchestra?.fixedProgram !==
+            graph.prepared.startup.liveOrchestra?.fixedProgram)
+      )
+        throw new Error(
+          'The selection requires different startup resources. Reopen project audio.',
+        );
+      const use = release;
+      release = null;
+      const media = leases.splice(0);
+      await this.auditions.publish(
+        attempt,
+        host,
+        acquired.native.owner,
+        (id) => {
+          const score = makeSharedPlaybackCandidate(
+            prepared,
+            { owner: acquired.native!.owner, revision: id, expectedAppliedRevision: 0n },
+            { ...graph.keys, events: new Map() },
+            acquired.native!.limits,
+          );
+          return {
+            machines: machineResources(prepared, score, graph.keys),
+            startBeat: prepared.startBeat,
+            endBeat: prepared.endBeat,
+            score: { ...score, loop: undefined, fixedChannels: undefined, reanchorBeat: undefined },
+          };
+        },
+        () => {
+          for (const lease of media) lease.release();
+          use();
+        },
+        valid,
+      );
+      if (!current()) return { ...result, disposition: 'superseded' };
+      this.trackIntents.clear();
+      this.trackIssues.clear();
+      await this.coordinator.refresh(fence);
+      return { ...result, disposition: 'accepted' };
+    } catch (error) {
+      if (!current()) return { ...result, disposition: 'superseded' };
+      release?.();
+      release = null;
+      this.auditions.finish(attempt);
+      return {
+        ...result,
+        disposition: 'rejected',
+        reason: error instanceof Error ? error.message : String(error),
+        exclusiveAvailable: this.canYieldAudition(),
+      };
+    } finally {
+      if (this.auditionStartup === fence) this.auditionStartup = undefined;
+      this.auditions.finish(attempt);
+      for (const lease of leases) lease.release();
+      release?.();
+      if (!this.auditions.pending && !this.auditions.sounding)
+        await this.releaseFailedColdStart(fence);
+    }
+  }
+
+  canYieldAudition() {
+    const { native, inputUses, readiness } = this.coordinator.snapshot();
+    return (
+      !this.exclusive &&
+      !this.playbackStarts.size &&
+      !this.auditions.pending &&
+      !this.auditions.sounding &&
+      !this.deps.repeatArmed?.() &&
+      !inputUses &&
+      readiness !== 'preparing' &&
+      (!native ||
+        ((native.transport === 'stopped' || native.transport === 'completed') &&
+          !native.tracks.some((t) => t.pending)))
+    );
   }
 
   async yieldForExclusive(owner: 'audition'): Promise<boolean> {
@@ -1098,6 +1445,7 @@ export class SharedProjectPlayback {
 
   joinRunningScore(): Promise<boolean> | null {
     const status = this.status();
+    if (status.audition?.sounding) return this.play().then(Boolean);
     if (status.transport !== 'playing' || status.scoreParticipating || !status.fence) return null;
     return this.command({ ...status.fence, type: 'join-score' }).then(({ ok }) => ok);
   }
@@ -1169,6 +1517,18 @@ export class SharedProjectPlayback {
             trackIntents: Object.fromEntries(this.trackIntents),
           }
         : null,
+      machineApplications:
+        this.graph?.handle.audition?.privateMachines && !this.graph.prepared.liveOnly
+          ? this.graph.machines.status()
+          : undefined,
+      audition: {
+        available:
+          this.deps.enabled() &&
+          !this.exclusive &&
+          (!this.graph || (!!this.graph.handle.audition && !this.graph.prepared.liveOnly)),
+        pending: this.auditions.pending,
+        sounding: this.auditions.sounding,
+      },
       powerHeld: audio.powerHeld,
       liveOnly: !!this.graph?.prepared.liveOnly && !!native,
       evaluationReady: !!native && !!this.graph?.handle.evaluate,
@@ -1242,9 +1602,13 @@ export class SharedProjectPlayback {
   }
 
   async play(canStart: () => boolean = () => true): Promise<boolean | null> {
+    this.syncProject();
+    const intent = this.auditions.invalidate();
+    const requested = canStart;
+    canStart = () => this.auditions.isTransportCurrent(intent) && requested();
+    await this.auditions.settle();
     if (this.replacingStockHost) await this.replacingStockHost;
     if (!canStart()) return false;
-    this.syncProject();
     let fence = this.audioFence();
     if (!fence || !this.deps.enabled()) return null;
     if (this.exclusive) return false;
@@ -1271,6 +1635,7 @@ export class SharedProjectPlayback {
       await this.whenEditsSettled();
       const graph = this.graph;
       if (state.readiness !== 'ready' || !state.native || !graph) return null;
+      if (graph.scoreDocumentRevision === -1) await this.queueScoreUpdate();
       if (graph.prepared.liveOnly) {
         this.reason =
           'Live-only audio is active. Turn Project Audio off before starting the Score.';
@@ -1283,6 +1648,20 @@ export class SharedProjectPlayback {
         this.graph === graph &&
         !graph.signal.aborted &&
         this.deps.readProject().revision === graph.scoreDocumentRevision;
+      if (!current()) return false;
+      if (graph.handle.audition && this.auditions.owns(graph.handle.audition)) {
+        playing = await this.auditions.leave(
+          graph.handle.audition,
+          native.owner,
+          graph.prepared.startBeat,
+          intent,
+        );
+        if (!current()) return false;
+        if (playing) {
+          await this.coordinator.refresh(fence);
+          return true;
+        }
+      }
       if (!current()) return false;
       playing = native.transport === 'playing' && native.scoreParticipating;
       if (playing) return true;
@@ -1333,8 +1712,15 @@ export class SharedProjectPlayback {
   }
 
   async stop(): Promise<boolean> {
+    const intent = this.auditions.invalidate();
     this.graph?.orchestra?.cancel();
     const fence = this.audioFence();
+    await this.auditions.settle();
+    if (
+      !this.auditions.isTransportCurrent(intent) ||
+      fence?.generation !== this.audioFence()?.generation
+    )
+      return false;
     const state = this.coordinator.snapshot();
     if (!fence || (state.readiness !== 'preparing' && state.readiness !== 'ready')) return false;
     const graph = this.graph;
@@ -1344,9 +1730,16 @@ export class SharedProjectPlayback {
       return true;
     }
 
+    if (graph.handle.audition && this.auditions.owns(graph.handle.audition)) {
+      if (await this.auditions.leave(graph.handle.audition, requested.owner, undefined, intent)) {
+        await this.coordinator.refresh(fence);
+        return true;
+      }
+    }
     // A Score edit may supersede the revision checked for Stop. The host and
     // musical run observed at invocation still own the request.
     const sameRun = (native: RuntimeScoreSharedSnapshot | null | undefined) =>
+      this.auditions.isTransportCurrent(intent) &&
       this.graph === graph &&
       !graph.signal.aborted &&
       native?.owner.sessionId === requested.owner.sessionId &&
@@ -1668,6 +2061,7 @@ export class SharedProjectPlayback {
     try {
       this.reason = undefined;
       if (request.type === 'audio-off') {
+        this.auditions.invalidate();
         if (this.exclusive) this.exclusive.rearm = false;
         return (await this.coordinator.audioOff(fence))
           ? succeeded
@@ -1680,6 +2074,11 @@ export class SharedProjectPlayback {
         return selected && selected.readiness !== 'failed'
           ? succeeded
           : failed(selected?.diagnostic ?? 'Project audio was replaced.');
+      }
+      if (this.auditions.sounding) {
+        if (request.type === 'join-score')
+          return (await this.play()) ? succeeded : failed('Unable to return to the Score.');
+        return failed('Stop the audition or press Play to return to the Score.');
       }
       const state =
         request.type === 'launch'
@@ -2008,8 +2407,11 @@ export class SharedProjectPlayback {
           ? bridge.getLiveMixerCompileOptions()
           : undefined;
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
+      const coldAudition = this.auditionStartup?.generation === generation;
+      const startupData = coldAudition ? createSharedAuditionBase(data) : data;
+      if (coldAudition) transferProjectEditorIdentities(data, startupData);
       const prepared = await this.prepareScore(
-        data,
+        startupData,
         dir,
         signal,
         isCurrent,
@@ -2048,7 +2450,7 @@ export class SharedProjectPlayback {
             )
           : undefined,
       };
-      const revision = BigInt(project.revision) + 1n;
+      let revision = BigInt(project.revision) + 1n;
       const handle = await bridge.startSharedPlayback({
         startup: {
           sessionId: generation,
@@ -2077,7 +2479,7 @@ export class SharedProjectPlayback {
             if (!initial.retainedClips || initial.retirementThroughCommandId === undefined)
               throw new Error('Shared playback needs a Blue Engine that reports Clip retirement.');
             return makeSharedPlaybackCandidate(
-              prepared,
+              prepared.privateMachinePlan ? { ...prepared, events: [] } : prepared,
               { owner, revision, expectedAppliedRevision: 0n },
               keys,
               initial.limits,
@@ -2120,6 +2522,25 @@ export class SharedProjectPlayback {
           'This engine cannot play Blue Live input. Select the bundled Blue Engine or press Play for ordinary Score playback.',
         );
       }
+      if (prepared.privateMachinePlan) {
+        const initial = await handle.read();
+        const candidate = makeSharedPlaybackCandidate(
+          prepared,
+          {
+            owner: initial.owner,
+            revision: ++revision,
+            expectedAppliedRevision: initial.appliedRevision,
+          },
+          keys,
+          initial.limits,
+          [],
+          launchGrid(data),
+        );
+        const machines = machineResources(prepared, candidate, keys);
+        if (!machines) throw new Error('Missing startup Machine bindings.');
+        await this.auditions.publishProject(handle.audition, candidate, machines, isCurrent);
+        if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
+      }
       startupAdmitted = true;
       const mixerParameterIds = this.deps.registerRuntimePerformance
         ? new Set(
@@ -2135,6 +2556,7 @@ export class SharedProjectPlayback {
           }),
         );
       const graph: Graph = {
+        machines: new SharedMachineReconciliation(data, project.revision, project.stateId),
         liveMixerControlChannels,
         startupTrackIds: prepared.trackIds,
         installedMixer: prepared.startup.liveMixer?.routing
@@ -2151,8 +2573,8 @@ export class SharedProjectPlayback {
         scoreLeases: new Map(),
         scoreSubmissions: new Map(),
         revision,
-        documentRevision: project.revision,
-        scoreDocumentRevision: project.revision,
+        documentRevision: coldAudition ? -1 : project.revision,
+        scoreDocumentRevision: coldAudition ? -1 : project.revision,
         scoreReaderStartBeat: data.getRenderStartTime(),
         scoreReaderUnbounded: false,
         nextCommand: 1n,
@@ -2186,6 +2608,7 @@ export class SharedProjectPlayback {
           // Detach once, but keep the engine's media pinned across close retries.
           await close();
           closed = true;
+          if (handle.audition) this.auditions.closed(handle.audition);
           for (const lease of graph.scoreLeases.values()) lease.release();
           graph.scoreLeases.clear();
           for (const lease of graph.clipLeases.keys()) lease.release();
@@ -2213,6 +2636,26 @@ export class SharedProjectPlayback {
         graph.performance = new ProjectPerformance({
           generation: Number(generation),
           transport: handle.input,
+          machineContext: handle.audition?.privateMachines
+            ? () => ({
+                privateMachineStartup: {
+                  csdText: graph.prepared.startup.csdText,
+                  dependencySignature: graph.prepared.startupDependencySignature,
+                },
+                acceptedPrivateMachineInstruments: graph.machines.instruments(),
+                getMachineIdentity: getRuntimeScoreSourceIdentity,
+              })
+            : undefined,
+          publishPrivate: handle.audition?.privateMachines
+            ? (input, machines, current) =>
+                this.auditions.publishLive(
+                  handle.audition!,
+                  handle.input!.owner,
+                  input,
+                  machines,
+                  current,
+                )
+            : undefined,
           snapshot: () => {
             if (this.graph !== graph || signal.aborted) return null;
             const native = this.coordinator.snapshot().native;
@@ -2434,6 +2877,8 @@ export class SharedProjectPlayback {
     runToken: bigint,
     current: () => boolean,
     leases: Lease[] = [],
+    clips: readonly SharedClip[] = [],
+    controls: readonly SharedMachineControlValue[] = [],
   ): Promise<RuntimeScoreSharedResult> {
     graph.scoreSubmissions.set(candidate.revision, prepared);
     let mayOwnReaders = false;
@@ -2445,6 +2890,27 @@ export class SharedProjectPlayback {
     try {
       for (let attempt = 0; ; attempt++) {
         mayOwnReaders = true;
+        const machines = machineResources(prepared, candidate, graph.keys, clips);
+        if (machines || controls.length) {
+          const result = await this.auditions.publishProject(
+            graph.handle.audition,
+            candidate,
+            machines,
+            canRetry,
+            controls.length ? controls : undefined,
+          );
+          graph.machines.confirmControls(controls);
+          return {
+            code: 'applied',
+            kind: 'publish',
+            identity: candidate.revision,
+            targetCommandId: 0n,
+            runToken: result.run,
+            revision: candidate.revision,
+            reason: 'none',
+            members: [],
+          };
+        }
         const result = await graph.handle.publish(candidate);
         mayOwnReaders = admitted(result);
         // The native Orchestra epoch can change during Score preparation.
@@ -2549,6 +3015,8 @@ export class SharedProjectPlayback {
     orchestra?: LiveOrchestraCompileOptions,
     startupTrackIds?: readonly string[],
     readerExtensionOf?: Eligible['startup'],
+    selected?: readonly ScoreObject[],
+    applyOwner?: string,
   ): Promise<Eligible> {
     const assertCurrent = () => {
       signal.throwIfAborted();
@@ -2561,7 +3029,8 @@ export class SharedProjectPlayback {
       : this.deps.prepareStockScore;
     let readers: AudioClip[] = [];
     let readerFailure: Error | undefined;
-    if (!prepareStockScore) {
+    if (selected) readers = collectSharedAuditionAudioReaders(data, selected);
+    else if (!prepareStockScore) {
       try {
         readers = collectSharedScoreAudioReaders(data, readerStartBeat, readerEndBeat);
       } catch (error) {
@@ -2613,32 +3082,43 @@ export class SharedProjectPlayback {
       paths.set(key, playablePath);
     }
     assertCurrent();
-    const prepared = await prepareSharedScoreAsync(
-      data,
-      {
-        startupTrackIds,
-        readerExtensionOf,
-        liveOrchestra: orchestra
-          ? {
-              ...orchestra,
-              ownerByAssignmentId: new Map(
-                data
-                  .getArrangement()
-                  .getArrangement()
-                  .map((a) => [a.arrangementId, getLiveOrchestraAssignmentKey(a)]),
-              ),
-            }
-          : undefined,
-        liveMixer,
-        layoutManifest: layout.manifest,
-        emitMetering,
-        getSourceIdentity: getRuntimeScoreSourceIdentity,
-        preparedAudioBySourceKey: paths,
-        audioWindowStartBeat: readerStartBeat,
-        audioWindowEndBeat: readerEndBeat,
+    let preparingMachine = false;
+    const options = {
+      onMachinePreparation: () => {
+        preparingMachine = true;
       },
-      current,
-    );
+      executeExternalMachine: createExternalMachineExecutor(dir, signal, current),
+      ensureJavaRuntime: async () => {
+        assertCurrent();
+        const client = await this.deps.ensureJava?.(data);
+        assertCurrent();
+        return client ?? undefined;
+      },
+      acceptedPrivateMachineInstruments: this.graph?.machines.instruments(applyOwner, !selected),
+      startupTrackIds,
+      readerExtensionOf,
+      liveOrchestra: orchestra
+        ? {
+            ...orchestra,
+            ownerByAssignmentId: new Map(
+              data
+                .getArrangement()
+                .getArrangement()
+                .map((a) => [a.arrangementId, getLiveOrchestraAssignmentKey(a)]),
+            ),
+          }
+        : undefined,
+      liveMixer,
+      layoutManifest: layout.manifest,
+      emitMetering,
+      getSourceIdentity: getRuntimeScoreSourceIdentity,
+      preparedAudioBySourceKey: paths,
+      audioWindowStartBeat: readerStartBeat,
+      audioWindowEndBeat: readerEndBeat,
+    };
+    const prepared = selected
+      ? await prepareSharedAudition(data, selected, options, current)
+      : await prepareSharedScoreAsync(data, options, current);
     assertCurrent();
     if (readerFailure && prepared.eligible) throw readerFailure;
     // A Sound Object layer can use the same transport as a Track. Only fall
@@ -2668,7 +3148,8 @@ export class SharedProjectPlayback {
         if (!live.eligible) throw new Error(live.reason);
         return { ...live, scoreMedia: new Map() };
       }
-      if (!prepareStockScore) throw new Error(unavailable);
+      // Generation may already have run external code. A second render needs explicit consent.
+      if (selected || preparingMachine || !prepareStockScore) throw new Error(unavailable);
       const stock = await prepareStockScore(data, {
         layoutManifest: layout.manifest,
         emitMetering,
@@ -2886,6 +3367,7 @@ export class SharedProjectPlayback {
         selection,
         instances,
         leases,
+        () => this.graph === graph && this.deps.readProject().revision === request.documentRevision,
       );
       mark?.('prepare-end');
       // Keep preparation concurrent, but publish and admit against one native revision
@@ -2955,6 +3437,8 @@ export class SharedProjectPlayback {
           () =>
             this.deps.readProject().revision === request.documentRevision &&
             surviving.every(({ trackKey }) => survives(trackKey)),
+          [],
+          publishedClips,
         );
         mark?.('publish-response', undefined, publication);
         if (!admitted(publication)) {
@@ -3073,6 +3557,8 @@ export class SharedProjectPlayback {
     selection: readonly ClipPlaybackSelection[],
     instances: ReadonlyMap<string, bigint>,
     leases: Lease[],
+    isCurrent: () => boolean,
+    applyOwner?: string,
   ): Promise<SharedClip[]> {
     const base = clipMediaBasePath(this.deps.readProject());
     const directory = base ? dirname(base) : this.deps.projectDirectory();
@@ -3083,6 +3569,11 @@ export class SharedProjectPlayback {
       preparation: this.deps.prepareMedia,
       outputPrecision: 'float64',
       sharedOrchestra: true,
+      privateMachines: !!graph.handle.audition?.privateMachines,
+      isCurrent,
+      ensureJavaRuntime: async () => (await this.deps.ensureJava?.(data)) ?? undefined,
+      acceptedPrivateMachineInstruments: graph.machines.instruments(applyOwner, true),
+      getSourceIdentity: getRuntimeScoreSourceIdentity,
       liveOrchestra: orchestraOptions(graph),
       startupTrackIds: graph.startupTrackIds,
       scope: {
@@ -3107,6 +3598,9 @@ export class SharedProjectPlayback {
       });
       const binding: SharedClip = {
         id: clip.clipId,
+        machine: clip.privateMachinePlan
+          ? { plan: clip.privateMachinePlan, targets: clip.events.map((e) => e.target) }
+          : undefined,
         sceneId: scenes.get(clip.clipId)!,
         lease: byClip.get(clip.clipId),
         wire: {

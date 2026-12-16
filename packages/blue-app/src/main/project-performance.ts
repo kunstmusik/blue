@@ -1,4 +1,7 @@
+import { bindPrivateMachines } from './shared-machine-reconciliation';
 import type {
+  TriggerRuntimeContext,
+  SharedMachinePlan,
   CompiledMidiInstrumentTarget,
   PreparedLiveNote,
   PreparedScoreBatch,
@@ -25,6 +28,12 @@ export interface ProjectInputTransport {
   >;
 }
 interface PerformanceHost {
+  machineContext?: () => TriggerRuntimeContext;
+  publishPrivate?: (
+    input: import('@blue/engine-client').ProjectInputBatch,
+    machines: import('@blue/engine-client').SharedMachineResources,
+    current: () => boolean,
+  ) => Promise<{ ok: true } | { ok: false; message: string }>;
   transport: ProjectInputTransport;
   generation: number;
   targets: () => readonly CompiledMidiInstrumentTarget[];
@@ -77,6 +86,9 @@ export class ProjectPerformance {
   get active() {
     return this.voices.size > 0;
   }
+  machineContext() {
+    return this.host.machineContext?.();
+  }
   async submitPreparedBatch(
     batch: PreparedScoreBatch,
     expected: number,
@@ -86,25 +98,36 @@ export class ProjectPerformance {
     if (expected !== this.host.generation || !current()) return stale;
     if (batch.managedError || batch.rows.length !== batch.noteCount)
       return { ok: false, message: batch.managedError ?? 'Incomplete Live note batch.' };
-    return this.submit(batch.rows, owner, current);
+    return this.submit(batch.rows, owner, current, undefined, batch.privateMachinePlan);
   }
   async submit(
     notes: readonly PreparedLiveNote[],
     owner: bigint,
     current: () => boolean = () => true,
     token?: bigint,
+    plan?: SharedMachinePlan,
   ): Promise<ProjectInputOutcome> {
     const snapshot = this.host.snapshot();
     if (!snapshot || !this.isRunning() || !current()) return stale;
     if (!notes.length) return { ok: true };
     if (token !== undefined && (notes.length !== 1 || this.voices.has(token)))
       return { ok: false, message: 'Invalid activation token.' };
+    const machines = bindPrivateMachines([
+      {
+        instance: 0n,
+        events: notes.map((_, index) => ({ key: BigInt(index + 1) })),
+        targets: notes.map((note) => note.target),
+        plan,
+      },
+    ]);
+    if (machines && !this.host.publishPrivate)
+      return { ok: false, message: 'This engine cannot bind private Live Machine notes.' };
     const targets = new Set(this.targets.map((t) => t.runtimeInstrumentId));
     const rows: ProjectInputRow[] = [];
     for (const note of notes) {
       const instrument = note.instrument;
       const target = typeof instrument === 'number' ? Math.trunc(instrument) : instrument;
-      if (!targets.has(target))
+      if (note.target?.kind !== 'self' && !targets.has(target))
         return {
           ok: false,
           message: `Live cell ${note.liveObjectId} needs instrument ${instrument}, which is unavailable in Project Audio.`,
@@ -137,6 +160,18 @@ export class ProjectPerformance {
       for (const row of rows) this.retire(row.token, identity.request);
     };
     try {
+      if (machines) {
+        const sent = await this.host.publishPrivate!(
+          { identity, owner, epoch, revision: snapshot.appliedRevision, rows },
+          machines,
+          canSend,
+        );
+        if (!sent.ok) {
+          reject();
+          return sent;
+        }
+        return canSend() ? { ok: true } : stale;
+      }
       const result = await this.host.transport.client.projectInputBatch(
         { identity, owner, epoch, revision: snapshot.appliedRevision, rows },
         canSend,

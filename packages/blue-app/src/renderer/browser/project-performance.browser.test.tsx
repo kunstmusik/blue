@@ -9,9 +9,11 @@ import SelectedCodeEditor from '../components/workbench/panels/editors/SelectedC
 import { SHARED_EVALUATION_GUIDANCE, type SharedPlaybackStatus } from '../../shared/clip-playback';
 import MainToolbar from '../components/menu-bar/MainToolbar';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
-import { BlueData, PianoNote, PianoRoll, PolyObject, SoundLayer } from '@blue/data';
+import { BlueData, Machine, PianoNote, PianoRoll, PolyObject, SoundLayer } from '@blue/data';
 import type {
   PianoRollAuditionRequest,
+  ProjectAudioMachineApplyRequest,
+  ProjectAudioRequestResult,
   ProjectInputOutcome,
 } from '../../shared/project-performance';
 import {
@@ -21,6 +23,7 @@ import {
 } from '../../shared/project-editor';
 import { HostDocumentContext } from '../hooks/use-host-document';
 import { useIPCListeners } from '../hooks/use-ipc-listeners';
+import MachineEditor from '../components/workbench/panels/score-object/editors/MachineEditor';
 import PianoRollEditor from '../components/workbench/panels/score-object/editors/PianoRollEditor';
 import { acceptProjectDocumentRevision, useProjectStore } from '../stores/project-store';
 import { useBlueLiveStore } from '../stores/blue-live-store';
@@ -457,6 +460,208 @@ describe('Piano Roll audition in a workbench window', () => {
     expect(onPatch).toHaveBeenCalledOnce();
   });
 });
+
+it.each(['attached', 'detached'] as const)(
+  'fences Machine Apply and restores canonical feedback in the %s editor (T050)',
+  async (placement) => {
+    const data = new BlueData();
+    const container = new PolyObject();
+    container.newLayerAt(0).push(new Machine());
+    data.getScore().length = 0;
+    data.getScore().push(container);
+    const documentId = 'machine-apply-browser';
+    const sessionId = 39;
+    const info = createProjectEditorSnapshot(data, null, sessionId, documentId);
+    const machineTarget = info.score!.layerGroups[0]!.layers[0]!.items[0]!.editorTarget;
+    const editor = createScoreObjectEditorDocument(data, { target: machineTarget });
+    if (!editor) throw new Error('Expected a Machine editor');
+
+    const subscriptionHost = document.createElement('div');
+    const frame = placement === 'detached' ? document.createElement('iframe') : undefined;
+    document.body.appendChild(subscriptionHost);
+    if (frame) {
+      frame.style.cssText = 'width: 900px; height: 580px';
+      document.body.appendChild(frame);
+    }
+    const hostDocument = frame?.contentDocument ?? document;
+    const host = hostDocument.createElement('div');
+    host.style.cssText = 'width: 880px; height: 540px';
+    hostDocument.body.appendChild(host);
+    const subscription = createRoot(subscriptionHost);
+    const panel = createRoot(host);
+    const flush = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<ProjectAudioRequestResult>();
+    const apply = vi.fn(
+      (_request: ProjectAudioMachineApplyRequest): Promise<ProjectAudioRequestResult> =>
+        reply.promise,
+    );
+    const originalFlush = useProjectStore.getState().flushPendingPatches;
+    const flushPatches = vi.fn().mockReturnValueOnce(flush.promise).mockResolvedValue(undefined);
+    const listeners = new Set<(status: SharedPlaybackStatus) => void>();
+    const fence = {
+      documentId,
+      sessionId,
+      documentRevision: 4,
+      generation: '2',
+      runToken: '1',
+      appliedRevision: '1',
+    };
+    let status: SharedPlaybackStatus = {
+      sequence: '1',
+      available: true,
+      fence,
+      desired: 'alwaysOn',
+      effective: 'alwaysOn',
+      readiness: 'ready',
+      transport: 'playing',
+      scoreParticipating: true,
+      tracks: [],
+      machineApplications: {
+        [machineTarget.selectionId]: { state: 'pending', authoredRevision: 4, acceptedRevision: 3 },
+      },
+    };
+    function publish(next: SharedPlaybackStatus) {
+      status = next;
+      for (const listener of listeners) listener(next);
+    }
+    vi.stubGlobal('blueAPI', {
+      ...unrelatedIpc,
+      applyMachineToAudio: apply,
+      getSharedPlaybackStatus: async () => status,
+      onSharedPlaybackStatus: (listener: (value: SharedPlaybackStatus) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    useProjectStore.getState().setProjectInfo({ ...info, loaded: true });
+    useProjectStore.setState({ flushPendingPatches: flushPatches });
+    const onPatch = vi.fn();
+    const renderEditor = () =>
+      panel.render(
+        <HostDocumentContext.Provider value={hostDocument}>
+          <MachineEditor document={editor} onPatch={onPatch} />
+        </HostDocumentContext.Provider>,
+      );
+    const applyButton = () =>
+      [...host.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Apply to Audio',
+      )!;
+    const feedback = () => host.querySelector('[role="status"]')?.textContent;
+
+    try {
+      await act(async () => {
+        subscription.render(<ProjectAudioSubscription />);
+        renderEditor();
+      });
+      expect(feedback()).toContain('Instrument changes pending');
+      await act(async () => applyButton().click());
+      expect(feedback()).toContain('Applying instrument');
+      expect(applyButton().disabled).toBe(true);
+      expect(apply).not.toHaveBeenCalled();
+
+      await act(async () => {
+        acceptProjectDocumentRevision(sessionId, 5);
+        flush.resolve();
+      });
+      expect(apply).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          documentId,
+          sessionId,
+          target: editor.target,
+          expectedSourceRevision: 5,
+        }),
+      );
+      const attemptId = apply.mock.calls[0]![0].attemptId;
+
+      await act(async () => panel.render(null));
+      expect(host.textContent).toBe('');
+      await act(async () => {
+        reply.resolve({
+          attemptId,
+          requestId: null,
+          disposition: 'rejected',
+          reason: 'Stale reply from the dismissed editor.',
+        });
+        publish({
+          ...status,
+          sequence: '2',
+          fence: { ...fence, documentRevision: 5 },
+          machineApplications: {
+            [machineTarget.selectionId]: {
+              state: 'failed',
+              authoredRevision: 5,
+              acceptedRevision: 3,
+              reason: 'Instrument compilation failed.',
+            },
+          },
+        });
+        renderEditor();
+      });
+      expect(feedback()).toContain('Instrument compilation failed.');
+      expect(feedback()).toContain('Correct the instrument and apply again.');
+      expect(feedback()).not.toContain('Stale reply');
+      expect(applyButton().disabled).toBe(false);
+
+      const retry = Promise.withResolvers<ProjectAudioRequestResult>();
+      apply.mockReturnValueOnce(retry.promise);
+      await act(async () => applyButton().click());
+      expect(feedback()).toContain('Applying instrument');
+      expect(feedback()).not.toContain('Instrument applied');
+      await act(async () => {
+        retry.resolve({
+          attemptId: apply.mock.calls[1]![0].attemptId,
+          requestId: null,
+          disposition: 'accepted',
+        });
+        publish({
+          ...status,
+          sequence: '3',
+          machineApplications: {
+            [machineTarget.selectionId]: {
+              state: 'applied',
+              authoredRevision: 5,
+              acceptedRevision: 5,
+            },
+          },
+        });
+      });
+      expect(feedback()).toContain('Instrument applied');
+
+      const previousSession = Promise.withResolvers<ProjectAudioRequestResult>();
+      apply.mockReturnValueOnce(previousSession.promise);
+      await act(async () => applyButton().click());
+      expect(apply).toHaveBeenCalledTimes(3);
+      await act(async () =>
+        publish({
+          ...status,
+          sequence: '4',
+          fence: { ...fence, generation: '3' },
+          machineApplications: undefined,
+        }),
+      );
+      await act(async () =>
+        previousSession.reject(new Error('Stale reply from the previous Project Audio session.')),
+      );
+      expect(feedback()).toContain('compatible Blue Engine');
+      expect(feedback()).not.toContain('Stale reply');
+      expect(applyButton().disabled).toBe(true);
+      expect(onPatch).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        panel.unmount();
+        subscription.unmount();
+      });
+      host.remove();
+      frame?.remove();
+      subscriptionHost.remove();
+      useProjectStore.setState({ flushPendingPatches: originalFlush });
+      useProjectStore.getState().clearProject();
+      usePlaybackStore.getState().reset();
+      useBlueLiveStore.getState().reset();
+      vi.unstubAllGlobals();
+    }
+  },
+);
 
 it('announces Project Audio and lets detached Live Space arm saved Repeat by keyboard', async () => {
   const frame = document.createElement('iframe');

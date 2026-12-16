@@ -268,6 +268,29 @@ describe('BlueLiveTriggerController (US2 stale fence)', () => {
     controller = new BlueLiveTriggerController(buildAccessors(harness));
   }
 
+  it('does not evaluate a selected Java source whose runtime finishes acquiring after cancellation', async () => {
+    setup(createRuntimeBackedLiveData().data);
+    const started = createDeferred();
+    const ready = createDeferred();
+    const ensureReady = vi.fn(async () => {
+      started.resolve();
+      await ready.promise;
+      return harness.javaRuntime;
+    });
+    controller = new BlueLiveTriggerController({
+      ...buildAccessors(harness),
+      getJavaRuntimeSessionManager: () => ({ ensureReady }),
+    });
+    const trigger = controller.trigger({ mode: 'selected', liveObjectId: 'rt-py' });
+    await started.promise;
+    harness.canonicalProject.advanceRevision();
+    ready.resolve();
+    await expect(trigger).resolves.toMatchObject({ status: 'stale', code: 'stale-document' });
+    expect(ensureReady).toHaveBeenCalledOnce();
+    expect(harness.javaRuntime.calls.jythonScore).toBe(0);
+    expect(harness.engine.submissions).toHaveLength(0);
+  });
+
   it('returns stale-session when the Blue Live session generation changes during preparation', async () => {
     const fixture = createRuntimeBackedLiveData();
     setup(fixture.data);

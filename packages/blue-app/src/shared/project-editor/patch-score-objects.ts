@@ -1,5 +1,4 @@
 import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
-import { assertMachineLiveEligibility } from './machine-live-eligibility';
 import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   BlueData,
@@ -933,7 +932,6 @@ export function applyMachineEditorPatch(
   data: BlueData | undefined,
   machine: Machine,
   value: unknown,
-  liveTarget = machine,
 ): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid Machine edit');
@@ -969,7 +967,6 @@ export function applyMachineEditorPatch(
         throw new Error('Invalid Machine output mode');
       }
       if (!data) throw new Error('Machine output edits require project context');
-      assertMachineLiveEligibility(data, liveTarget, mode);
       if (machine.getOutputMode() === mode) return false;
       machine.setOutputMode(mode);
       return true;
@@ -1156,7 +1153,7 @@ export function applyScoreObjectLeafPatch(
   sObj: SoundObject | AudioClip,
   patch: ScoreObjectLeafPatch,
   context: TimeContext,
-  options?: { colorAccepted?: boolean; projectData?: BlueData; liveTarget?: Machine },
+  options?: { colorAccepted?: boolean; projectData?: BlueData },
 ): boolean {
   switch (patch.type) {
     case 'editAudioClipTiming': {
@@ -1329,12 +1326,7 @@ export function applyScoreObjectLeafPatch(
         ) {
           throw new Error('Machine edits must target a Machine and contain one explicit intent');
         }
-        return applyMachineEditorPatch(
-          options?.projectData,
-          sObj,
-          patch.patch.machine,
-          options?.liveTarget,
-        );
+        return applyMachineEditorPatch(options?.projectData, sObj, patch.patch.machine);
       }
       if (sObj instanceof Machine && !(sObj instanceof Sound) && !(sObj instanceof ObjectBuilder)) {
         throw new Error('Machine edits require an explicit Machine intent');

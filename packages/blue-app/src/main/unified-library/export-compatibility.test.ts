@@ -7,13 +7,22 @@ import { UnifiedLibraryRepositoryClient } from './repository-client';
 import { UnifiedLibraryImportExportService } from './import-export-service';
 
 describe('legacy export compatibility', () => {
-  it.each(['direct', 'nested'] as const)(
-    'rejects %s Machine exports before changing Java library files',
-    async (placement) => {
+  it.each([
+    ['direct', 'AUDIO'],
+    ['direct', 'SCORE'],
+    ['direct', 'BOTH'],
+    ['nested', 'AUDIO'],
+    ['nested', 'SCORE'],
+    ['nested', 'BOTH'],
+  ] as const)(
+    'rejects %s %s Machine exports before changing Java library files',
+    async (placement, outputMode) => {
       const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'blue-machine-export-'));
       const client = UnifiedLibraryRepositoryClient.openForTesting(':memory:');
       try {
         const machine = new Machine();
+        machine.setOutputMode(outputMode);
+        machine.setCode('  retained Machine source\n');
         const root = await client.getRoot('soundObject');
         const outer = new PolyObject();
         outer.newLayerAt(0).push(machine);

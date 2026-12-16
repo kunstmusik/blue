@@ -7,7 +7,6 @@ import {
   type BlueData,
   type SoundObject,
 } from '@blue/data';
-import type { MachineOutputMode } from '@blue/data';
 
 export class LiveMachinePlacementError extends Error {
   constructor() {
@@ -41,16 +40,6 @@ export function hasLiveReferenceToMachine(data: BlueData, target: SoundObject): 
     }
   }
   return false;
-}
-
-export function assertMachineLiveEligibility(
-  data: BlueData,
-  target: SoundObject,
-  outputMode: MachineOutputMode,
-): void {
-  if (outputMode !== 'SCORE' && hasLiveReferenceToMachine(data, target)) {
-    throw new LiveMachinePlacementError();
-  }
 }
 
 export function assertLiveSoundObjectReplacement(

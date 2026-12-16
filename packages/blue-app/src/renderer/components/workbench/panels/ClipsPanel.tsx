@@ -57,6 +57,7 @@ import {
 } from '../../../hooks/host-portals';
 import {
   requestSharedPlayback,
+  AUDITION_CLIP_LAUNCH_REASON,
   getSharedPlaybackStatusSnapshot,
   ClipPlaybackError,
   StandaloneClipLaunchError,
@@ -349,6 +350,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     preparing,
     error: playbackError,
     sharedDiagnostic,
+    auditioning,
   } = useClipPlayback();
   const openPanel = useWorkbenchStore((s) => s.openPanel);
   const clipboard = useScoreSelectionStore((s) => s.clipboard);
@@ -689,6 +691,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   }
 
   async function runPlayback(action: ClipPlaybackAction, column?: ClipColumn) {
+    if (auditioning && (action.type === 'launch-clip' || action.type === 'launch-scene')) {
+      reportPlaybackError(AUDITION_CLIP_LAUNCH_REASON);
+      return;
+    }
     const captured = captureClipsContext();
     const initiatingWindow = section.current?.ownerDocument.defaultView;
     if (!captured || !initiatingWindow) return;
@@ -2006,6 +2012,8 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                       <button
                         type="button"
                         data-scene-launch
+                        aria-disabled={auditioning || undefined}
+                        title={auditioning ? AUDITION_CLIP_LAUNCH_REASON : undefined}
                         tabIndex={
                           chosen?.sceneId === s.id && !chosenColumn && !sceneActionsFocused ? 0 : -1
                         }
@@ -2125,7 +2133,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           cell={cell}
                           playing={cell?.kind === 'clip' && playingClipIds.has(cell.clipId)}
                           queued={cell?.kind === 'clip' && queuedClipIds.has(cell.clipId)}
-                          sharedPhase={sharedPlaying?.clipPhase}
+                          sharedPhase={auditioning ? undefined : sharedPlaying?.clipPhase}
+                          launchDisabledReason={
+                            auditioning ? AUDITION_CLIP_LAUNCH_REASON : undefined
+                          }
                           activeInstance={
                             cell?.kind === 'clip'
                               ? (instances.find(

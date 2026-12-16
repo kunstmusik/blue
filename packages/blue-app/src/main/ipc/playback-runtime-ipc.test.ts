@@ -1,3 +1,4 @@
+import { createAudioAttemptGate } from './playback-runtime-ipc';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { EventEmitter } from 'node:events';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
@@ -832,4 +833,20 @@ describe('playback/runtime IPC registrar', () => {
       broadcastSpy.mockRestore();
     }
   });
+});
+
+it('fences audition and apply attempts by sender, project and renderer caller', () => {
+  const sender = new EventEmitter() as WebContents;
+  const event = { sender } as IpcMainInvokeEvent;
+  const gate = createAudioAttemptGate(
+    (e) => e.sender === sender,
+    () => ({ documentId: 'doc', sessionId: 5 }),
+  );
+  const request = { attemptId: 3, callerId: 'editor', sessionId: 5, documentId: 'doc' };
+  expect(gate({} as IpcMainInvokeEvent, request)).toBe(false);
+  expect(gate(event, { ...request, sessionId: 4 })).toBe(false);
+  expect(gate(event, request)).toBe(true);
+  expect(gate(event, request)).toBe(false);
+  expect(gate(event, { ...request, attemptId: 2 })).toBe(false);
+  expect(gate(event, { ...request, callerId: 'other' })).toBe(true);
 });

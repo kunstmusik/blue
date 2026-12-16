@@ -107,10 +107,7 @@ describe('project library transfer', () => {
     expect(cell.item.getStartTime()).toEqual(TimePosition.beats(0));
     expect(assessClipPlaybackEligibility(project.data, { sceneId, clipId: cell.id })).toMatchObject(
       {
-        status: 'blocked',
-        reasons: expect.arrayContaining([
-          expect.objectContaining({ code: 'unsupported-sound-object' }),
-        ]),
+        status: 'outstanding',
       },
     );
     cell.item.setName('Local Machine');
@@ -996,27 +993,31 @@ describe('project library transfer', () => {
   });
 
   it.each(['AUDIO', 'BOTH'] as const)(
-    'rejects %s Machine library insertion into Live before committing',
+    'inserts a %s Machine into Live as an independent copy in one commit',
     (mode) => {
       const project = activeProject();
       const adapter = new UnifiedLibraryProjectAdapter(project.provider);
       const machine = new Machine();
       machine.setOutputMode(mode);
-      const before = project.data.saveToString();
-      expect(() =>
-        adapter.applyInsertion({
-          key: { scope: 'user', libraryType: 'soundObject', nodeId: 'machine' },
-          payloadXml: machine.saveAsXML().toXml(),
-          target: {
-            ...target('soundObject', project.revision),
-            destinationKind: 'blueLive',
-            liveCell: { column: 0, row: 0, expectedLiveObjectId: null },
-          },
-          mode: 'independent',
-        }),
-      ).toThrow(/Live Space/);
-      expect(project.commit).not.toHaveBeenCalled();
-      expect(project.data.saveToString()).toBe(before);
+      adapter.applyInsertion({
+        key: { scope: 'user', libraryType: 'soundObject', nodeId: 'machine' },
+        payloadXml: machine.saveAsXML().toXml(),
+        target: {
+          ...target('soundObject', project.revision),
+          destinationKind: 'blueLive',
+          liveCell: { column: 0, row: 0, expectedLiveObjectId: null },
+        },
+        mode: 'independent',
+      });
+      expect(project.commit).toHaveBeenCalledOnce();
+      const copy = project.data
+        .getLiveData()
+        .getLiveObjectBins()
+        .getLiveObject(0, 0)
+        ?.getSoundObject();
+      expect(copy).not.toBe(machine);
+      expect(copy).toBeInstanceOf(Machine);
+      expect((copy as Machine).getOutputMode()).toBe(mode);
     },
   );
 });

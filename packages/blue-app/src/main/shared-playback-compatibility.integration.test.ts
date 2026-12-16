@@ -11,6 +11,7 @@ import {
   GenericInstrument,
   GenericScore,
   LiveObject,
+  Machine,
   TimeBehavior,
   TimeDuration,
   TimePosition,
@@ -207,6 +208,29 @@ it('leaves the global lifetime unchanged when the toolbar is unavailable', async
       await app.shared.command({ ...status.fence!, type: 'set-lifetime', lifetime: 'alwaysOn' }),
     ).toMatchObject({ ok: false, reason: /unavailable/i });
     expect(app.shared.status().desired).toBe(status.desired);
+  } finally {
+    await app.dispose();
+  }
+});
+
+it('never reruns an active Machine through the whole Score fallback after generation fails', async () => {
+  updateProjectAudioLifetime('renderOnPlay');
+  const { data } = createProjectPerformanceFixture({ kind: 'zero-track' });
+  const machine = new Machine();
+  machine.setOutputMode('SCORE');
+  machine.setScoreMode('SCRIPT');
+  machine.setLanguageType('JAVASCRIPT');
+  machine.setCode('throw new Error("generator failed");');
+  (data.getScore()[0] as PolyObject)[0]!.splice(0, 1, machine);
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const start = vi.spyOn(bridge, 'startSharedPlayback');
+  const prepareStockScore = vi.fn(async (snapshot: BlueData) => snapshot.toRealtimePlaybackCSD());
+  const app = harness(data, bridge, null, () => true, undefined, { prepareStockScore });
+  try {
+    expect(await app.shared.play()).toBeFalsy();
+    expect(app.shared.status().reason).toContain('generator failed');
+    expect(prepareStockScore).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
   } finally {
     await app.dispose();
   }

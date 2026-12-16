@@ -4,7 +4,6 @@ import * as ContextMenu from '@radix-ui/react-context-menu';
 import { ChevronRight } from 'lucide-react';
 import {
   Element,
-  Machine,
   TimeContext,
   TimePosition,
   createSoundObject,
@@ -1305,7 +1304,6 @@ function createLiveObjectCellSnapshot(args: {
     const soundObject = args.serializedXml
       ? loadSoundObjectFromXML(Element.parse(args.serializedXml))
       : createSoundObject(args.objectType);
-    if (!args.serializedXml && soundObject instanceof Machine) soundObject.setOutputMode('SCORE');
     if (!soundObject || !isBlueLiveSoundObjectType(soundObject.constructor.name)) {
       throw new Error('Unable to load Live Space sound object');
     }

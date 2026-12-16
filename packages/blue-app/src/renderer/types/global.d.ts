@@ -1,4 +1,9 @@
 import type {
+  ProjectAudioAuditionRequest,
+  ProjectAudioMachineApplyRequest,
+  ProjectAudioRequestResult,
+} from '../../shared/project-performance';
+import type {
   LiveOrchestraApplyRequest,
   LiveOrchestraApplyResult,
   LiveOrchestraStatusSnapshot,
@@ -534,6 +539,12 @@ declare global {
       auditionScoreObjects: (
         objectIds: string[] | { librarySessionId: string },
       ) => Promise<boolean>;
+      requestScoreObjectAudition?: (
+        request: ProjectAudioAuditionRequest,
+      ) => Promise<ProjectAudioRequestResult>;
+      applyMachineToAudio?: (
+        request: ProjectAudioMachineApplyRequest,
+      ) => Promise<ProjectAudioRequestResult>;
       getProjectInfo: () => Promise<Record<string, string> | null>;
       getPathForFile: (file: File) => string;
       selectSoundFontFile: () => Promise<string | null>;

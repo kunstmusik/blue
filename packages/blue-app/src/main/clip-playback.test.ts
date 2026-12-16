@@ -14,6 +14,8 @@ import {
   GenericInstrument,
   GenericScore,
   JavaScriptInstrument,
+  Machine,
+  type JavaRuntimeClientContract,
   PianoNote,
   PianoRoll,
   TimeBehavior,
@@ -142,6 +144,44 @@ function launcher(grid: ClipLaunchQuantization = 'None', followHistory = false) 
 }
 
 describe('Clips launcher ownership', () => {
+  it('passes a lazy Java adapter to cold and cached Clip Machine preparation', async () => {
+    const { data, verse, fill, addr } = launcher();
+    const machine = new Machine();
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('SCRIPT');
+    machine.setLanguageType('PYTHON');
+    machine.setTimeBehavior(TimeBehavior.NONE);
+    machine.setSubjectiveDuration(TimeDuration.beats(2));
+    machine.setCode('fixture');
+    data
+      .getClips()
+      .setCell(fill.id, { ...addr(0), id: 'script', kind: 'clip', item: machine, mode: 'loop' });
+    const evaluateJythonObjectBuilder = vi.fn().mockResolvedValue({
+      ok: true,
+      result: { scoreText: 'i1 0 1 440' },
+    });
+    const ensureJavaRuntime = vi.fn().mockResolvedValue({
+      evaluateJythonObjectBuilder,
+    } as unknown as JavaRuntimeClientContract);
+    const installed = await prepareProjectClips(
+      data,
+      [{ sceneId: verse.id, clipId: 'drum' }],
+      null,
+      {
+        ensureJavaRuntime,
+      },
+    );
+    if (!installed.eligible) throw new Error(installed.reason);
+    expect(ensureJavaRuntime).not.toHaveBeenCalled();
+    const launch = await prepareProjectClips(data, [{ sceneId: fill.id, clipId: 'script' }], null, {
+      compiled: installed,
+      ensureJavaRuntime,
+    });
+    if (!launch.eligible) throw new Error(launch.reason);
+    expect(launch.clips[0]?.events).toMatchObject([{ startBeat: 0, endBeat: 1 }]);
+    expect(evaluateJythonObjectBuilder).toHaveBeenCalledOnce();
+  });
+
   it('binds metered clip audio to the project mixer strips and reuses those bindings on later launches', async () => {
     const { data, verse, group } = launcher();
     const mixer = data.getMixer();
