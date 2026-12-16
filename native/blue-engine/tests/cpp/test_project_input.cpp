@@ -70,8 +70,9 @@ struct FakeVoiceHost {
       *handle = {generation, host.starts, slot, 0};
       return 0;
     };
-    result.ownedTrigger = [](csound::CSOUND *, const csound::ScoreActivation *, uint32_t *outcome) -> int32_t {
-      *outcome = 1;
+    result.ownedTrigger = [](csound::CSOUND *cs, const csound::ScoreActivation *handle,
+                             uint32_t *outcome) -> int32_t {
+      *outcome = reinterpret_cast<FakeVoiceHost *>(cs)->voices[handle->slot].state;
       return 0;
     };
     result.activation = [](csound::CSOUND *cs, const csound::ScoreActivation *handle,
@@ -190,6 +191,22 @@ void saturationAndPanic() {
   const auto events = input.read(identity(7));
   require(count(events, Disposition::Started) == 1 && count(events, Disposition::RuntimeFailure) == 1,
           "Host failure did not settle the outstanding voice");
+}
+
+void selfTurnoffDuringInitialization() {
+  FakeVoiceHost host;
+  ProjectPerformance input(identity(0), sampleRate, quantum,
+      reinterpret_cast<csound::CSOUND *>(&host), host.api());
+  require(input.submit(batch(1, {row(101)}), applied, orchestra).disposition == Disposition::Admitted,
+          "Could not reserve the self-terminating voice");
+  input.boundary(quantum, applied, orchestra);
+  host.voices[0].state = 3; // Csound can finish a self-terminating activation during init.
+  input.performed(quantum);
+  const auto receipts = input.read(identity(2));
+  require(host.retired == 1 && host.releases == 0 && receipts.size() == 1 &&
+              receipts.front().token == 101 && receipts.front().frame == quantum &&
+              receipts.front().disposition == Disposition::Finished,
+          "A successful self-turnoff should finish without reporting a release tail or failure");
 }
 
 int actualActivations() {
@@ -332,7 +349,10 @@ endin
 int main(int argc, char **argv) {
   try {
     const std::string_view mode = argc == 2 ? argv[1] : "";
-    if (mode == "reservation") reservationAndCancellation();
+    if (mode == "reservation") {
+      reservationAndCancellation();
+      selfTurnoffDuringInitialization();
+    }
     else if (mode == "saturation") saturationAndPanic();
     else if (mode == "activations") return actualActivations();
     else throw std::runtime_error("Specify a project input test mode");

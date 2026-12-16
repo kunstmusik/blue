@@ -1,5 +1,6 @@
 #include "engine/RuntimeScoreSession.h"
 #include "csound/CsoundLoader.h"
+#include "csound/LiveMixerHost.h"
 #include "csound/RuntimeScoreHost.h"
 #include "csound/StockOrchestraRevision.h"
 
@@ -27,6 +28,40 @@ using Code = RuntimeScoreResultCode;
 void require(bool condition, const char *message) {
   if (!condition) {
     throw std::runtime_error(message);
+  }
+}
+
+void testRouteManifestRejectsNonFiniteControls() {
+  const auto read = [](std::string_view level, std::string_view pan, std::string_view gate,
+                        std::string_view sendAmount, std::string_view sendGate) {
+    std::string source = ";@blue-live-mixer-v1\n"
+                         ";@blue-live-mixer-site\n"
+                         ";@blue-live-mixer-site " + std::to_string(MixerSendOffset) + "\n"
+                         ";@blue-live-mixer-site\n"
+                         ";@blue-live-mixer-site\n"
+                         ";@blue-live-mixer-routing-v1 2\n"
+                         ";@blue-live-mixer-route-strip 1 2 65535 1 0 0 1\n"
+                         ";@blue-live-mixer-route-strip 0 0 1 1 ";
+    source.append(level).append(" ").append(pan).append(" ").append(gate).append("\n");
+    source += ";@blue-live-mixer-route-send " + std::to_string(MixerSendOffset) + " 1 1 1 ";
+    source.append(sendAmount).append(" ").append(sendGate).append("\n");
+    MixerStartup startup;
+    return readMixerStartup(source, startup);
+  };
+  require(read("0", "0", "1", "0.5", "1") == MixerStartupResult::Valid,
+          "the routing manifest fixture must be valid");
+  require(read("-inf", "0", "1", "0.5", "1") == MixerStartupResult::Valid,
+          "negative infinity remains the zero-gain fader position");
+  for (const auto token : {"inf", "-inf", "nan"}) {
+    require(read("0", token, "1", "0.5", "1") == MixerStartupResult::Invalid &&
+                read("0", "0", token, "0.5", "1") == MixerStartupResult::Invalid &&
+                read("0", "0", "1", token, "1") == MixerStartupResult::Invalid &&
+                read("0", "0", "1", "0.5", token) == MixerStartupResult::Invalid,
+            "pan, gate and Send controls must reject non-finite manifest values");
+  }
+  for (const auto token : {"inf", "nan"}) {
+    require(read(token, "0", "1", "0.5", "1") == MixerStartupResult::Invalid,
+            "fader levels must reject positive infinity and NaN");
   }
 }
 
@@ -942,9 +977,9 @@ void testClipsFeedbackStatesLegatoEmptyAndLateCancel() {
     // Step through frame 4 (expiredLegato expires, activeLoop stops, queuedLoop starts) and frame 8 (oneShot ends).
     step(); // frame 4 -> 6
     fb = session.clipsFeedback();
-    require(fb.count == 3 &&
+    require(fb.frame == 4 && fb.count == 3 &&
                 fb.rows[0].instanceId == 1 && fb.rows[1].instanceId == 2 && fb.rows[2].instanceId == 5,
-            "expired legato entry and stopped clip leave feedback; queued replacement becomes active");
+            "on the stop block the stopped clip leaves feedback and its replacement becomes active");
     step(); // frame 6 -> 8
     step(); // frame 8 -> 10 (oneShot completes at frame 8)
     fb = session.clipsFeedback();
@@ -3754,6 +3789,7 @@ int main() {
     testCommonInstrumentScopedRelease();
     testSilentClockRelaunchAfterEmptySet();
     testClipsFeedbackAudibleRevisionPhaseAndWrap();
+    testRouteManifestRejectsNonFiniteControls();
     testClipsFeedbackStatesLegatoEmptyAndLateCancel();
     testClipsFeedbackBounded128Instances();
     testDurationAndUndo();
