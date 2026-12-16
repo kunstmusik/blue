@@ -116,11 +116,17 @@ function run() {
     if (settings.realtimeRender?.[key] !== undefined)
       configuredAudio[key] = settings.realtimeRender[key];
   }
-  const edits = readText(editsPath)
-    .trim()
-    .split(/\r?\n/)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
+  const edits = [];
+  for (const [index, line] of readText(editsPath).split(/\r?\n/).entries()) {
+    if (!line.trim()) continue;
+    try {
+      edits.push(JSON.parse(line));
+    } catch (error) {
+      throw new Error(
+        `Invalid edit receipt in ${editsPath} at line ${index + 1}. ${error.message}`,
+      );
+    }
+  }
   const report = {
     scope: 'listening-and-application-evidence',
     requestedPlayback: playback,
