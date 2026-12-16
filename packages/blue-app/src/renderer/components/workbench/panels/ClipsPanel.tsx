@@ -2017,13 +2017,16 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                         tabIndex={
                           chosen?.sceneId === s.id && !chosenColumn && !sceneActionsFocused ? 0 : -1
                         }
-                        className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
+                        className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus aria-disabled:opacity-50"
                         aria-label={
                           sceneState === 'idle'
                             ? 'Launch scene ' + s.name
                             : `Launch scene ${s.name}, ${sceneState === 'mixed' ? 'Mixed' : 'Playing'}`
                         }
-                        onClick={() => void runPlayback({ type: 'launch-scene', sceneId: s.id })}
+                        onClick={() => {
+                          if (!auditioning)
+                            void runPlayback({ type: 'launch-scene', sceneId: s.id });
+                        }}
                         onFocus={() => selectTarget(rowTarget)}
                         onKeyDown={(event) => navigate(event, row, -2)}
                       >

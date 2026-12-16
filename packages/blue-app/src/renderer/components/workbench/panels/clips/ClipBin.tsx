@@ -212,7 +212,7 @@ export default function ClipBin({
             aria-disabled={Boolean(launchDisabled) || undefined}
             tabIndex={-1}
             className={cn(
-              'grid place-items-center rounded-l border-r border-app-border text-app-text-muted hover:bg-app-hover active:bg-app-surface-strong focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
+              'grid place-items-center rounded-l border-r border-app-border text-app-text-muted aria-disabled:opacity-50 hover:bg-app-hover active:bg-app-surface-strong focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
               playing && 'bg-app-accent text-app-accent-foreground hover:bg-app-accent-hover',
               queued && !playing && 'text-app-warning',
             )}

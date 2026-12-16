@@ -586,6 +586,7 @@ interface LocalAuditionAttempt extends ProjectAudioAttempt {
   readonly owner?: object;
   readonly target: ProjectAudioAuditionTarget;
   accepted?: boolean;
+  exclusive?: boolean;
 }
 
 export function selectPreparingAudition(state: PlaybackState): boolean {
@@ -854,7 +855,12 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     const { documentId, sessionId } = useProjectStore.getState();
     if (!request || !documentId) return;
     const attempt = createProjectAudioAttempt({ documentId, sessionId });
-    const local: LocalAuditionAttempt = { ...attempt, owner, target };
+    const local: LocalAuditionAttempt = {
+      ...attempt,
+      owner,
+      target,
+      exclusive: operation === 'exclusive',
+    };
     set({ localAuditionAttempt: local });
     const isCurrentProject = () => {
       const project = useProjectStore.getState();
@@ -867,11 +873,41 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       flushFocusedProjectEditor();
       await useProjectStore.getState().flushPendingPatches();
       if (!isCurrent()) return;
+      const previousLifecycle = get().lifecycle;
       dispatchedAudition = local;
       const result = await request({ ...attempt, operation, target });
       if (!isCurrent()) return;
       if (result.disposition === 'accepted') {
         local.accepted = true;
+        if (local.exclusive) {
+          // The invoke may win the race with the first status push. Never
+          // resurrect a terminal transition received during this request.
+          if (
+            get().lifecycle === previousLifecycle &&
+            isPlaybackLifecycleTerminal(previousLifecycle)
+          )
+            get().setStatus({ status: 'playing', auditioning: true });
+          const active = get().lifecycle;
+          if (
+            (active.phase === 'playing' || active.phase === 'starting') &&
+            active.mode === 'audition'
+          ) {
+            const owned = {
+              ...active,
+              mode: 'audition' as const,
+              audition: {
+                owner: local.owner ?? {},
+                librarySessionId: 'librarySessionId' in target ? target.librarySessionId : null,
+              },
+            };
+            set({
+              lifecycle: owned,
+              ...projectPlaybackLifecycle(owned),
+              localAuditionAttempt: null,
+            });
+          } else set({ localAuditionAttempt: null });
+          return;
+        }
         void window.blueAPI.getSharedPlaybackStatus?.().then(
           (status) => {
             if (isCurrentProject()) get().acceptSharedPlaybackStatus(status);
@@ -883,7 +919,9 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
               set({ localAuditionAttempt: null });
             }
           },
-          () => {},
+          () => {
+            if (isCurrent()) set({ localAuditionAttempt: null });
+          },
         );
         return;
       }
@@ -1339,7 +1377,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
         const pending = state.sharedPlaybackStatus?.audition?.pending;
         const authoritativePending =
           pending?.callerId === local.callerId && pending.attemptId === local.attemptId;
-        if (dispatchedAudition === local || authoritativePending) {
+        if (local.accepted || dispatchedAudition === local || authoritativePending) {
           const attempt = createProjectAudioAttempt({
             documentId: local.documentId,
             sessionId: local.sessionId,
@@ -1584,7 +1622,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       const pending = status.audition?.pending;
       const ownPending =
         pending && local?.callerId === pending.callerId && local.attemptId === pending.attemptId;
-      const clearSettledAttempt = local?.accepted && !ownPending;
+      const clearSettledAttempt = !local?.exclusive && local?.accepted && !ownPending;
       if (
         sounding &&
         (!sameRun || (!state.isAuditioning && state.lifecycle.phase !== 'stopping'))

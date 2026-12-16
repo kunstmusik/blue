@@ -51,7 +51,11 @@ import { useMidiRoutingStore } from '../../../stores/midi-routing-store';
 import { useLayerSelectionStore } from '../../../stores/layer-selection-store';
 import { useScoreRulerSelection } from './score/useScoreRulerSelection';
 import { ScorePlaybackAutoFollow } from './score/use-live-time-pointer-beats';
-import { usePlaybackDisplayTicker, usePlaybackStore } from '../../../stores/playback-store';
+import {
+  selectPreparingAudition,
+  usePlaybackDisplayTicker,
+  usePlaybackStore,
+} from '../../../stores/playback-store';
 import ScoreOverlayLines from './score/ScoreOverlayLines';
 import {
   createScoreViewportScrollStore,
@@ -937,7 +941,11 @@ export default function ScorePanel() {
                         (e.target as HTMLElement)?.closest?.('[data-layer-resize-handle]')
                       )
                         return;
-                      if (!usePlaybackStore.getState().sharedPlaybackStatus?.audition?.sounding) {
+                      const playback = usePlaybackStore.getState();
+                      if (
+                        !selectPreparingAudition(playback) &&
+                        !playback.sharedPlaybackStatus?.audition?.sounding
+                      ) {
                         void stopAuditioning();
                       }
                     }}

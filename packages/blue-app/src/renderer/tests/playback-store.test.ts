@@ -2142,6 +2142,63 @@ describe('shared playback render-start seeks', () => {
     });
   });
 
+  it.each([true, false])(
+    'keeps exclusive ownership when the status arrives first = %s',
+    async (statusFirst) => {
+      fixture('stopped');
+      const playback = usePlaybackStore.getState();
+      const owner = {};
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ disposition: 'unavailable', exclusiveAvailable: true })
+        .mockImplementationOnce(async () => {
+          if (statusFirst) playback.setStatus({ status: 'playing', auditioning: true });
+          return { disposition: 'accepted' };
+        });
+      window.blueAPI.requestScoreObjectAudition = request;
+      await playback.auditionScoreObjects(['sobj-1'], owner);
+      const action = vi.mocked(toast.error).mock.calls[0]?.[1]?.action;
+      if (!action || typeof action !== 'object' || !('onClick' in action))
+        throw new Error('Missing separate render action');
+      action.onClick({} as never);
+      await vi.waitFor(() => expect(usePlaybackStore.getState().auditionOwner).toBe(owner));
+      if (!statusFirst) playback.setStatus({ status: 'playing', auditioning: true });
+      expect(usePlaybackStore.getState().auditionOwner).toBe(owner);
+      await playback.stopAuditioning(owner);
+      expect(window.blueAPI.stopPlayback).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('targets the accepted request when its owner stops before the status read returns', async () => {
+    fixture();
+    const reply = Promise.withResolvers<never>();
+    window.blueAPI.getSharedPlaybackStatus = vi.fn().mockReturnValue(reply.promise);
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ disposition: 'accepted', requestId: '6' })
+      .mockResolvedValueOnce({ disposition: 'cancelled' });
+    window.blueAPI.requestScoreObjectAudition = request;
+    const playback = usePlaybackStore.getState();
+    const owner = {};
+    await playback.auditionScoreObjects(['sobj-1'], owner);
+    await playback.stopAuditioning(owner);
+    expect(request.mock.calls[1]?.[0]).toMatchObject({
+      operation: 'cancel',
+      targetAttemptId: request.mock.calls[0]![0].attemptId,
+    });
+    reply.reject(new Error('closed'));
+  });
+
+  it('clears local preparation when the accepted status read fails', async () => {
+    fixture();
+    window.blueAPI.getSharedPlaybackStatus = vi.fn().mockRejectedValue(new Error('closed'));
+    window.blueAPI.requestScoreObjectAudition = vi
+      .fn()
+      .mockResolvedValue({ disposition: 'accepted', requestId: '6' });
+    await usePlaybackStore.getState().auditionScoreObjects(['sobj-1']);
+    expect(usePlaybackStore.getState().localAuditionAttempt).toBeNull();
+  });
+
   it('stops an in-flight request before main returns a request ID', async () => {
     fixture();
     const reply = Promise.withResolvers<never>();

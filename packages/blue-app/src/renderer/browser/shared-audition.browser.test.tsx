@@ -103,3 +103,21 @@ it('shows independent audition preparation and takeover in each host document', 
     expect.objectContaining({ type: 'join-score', ...identity }),
   );
 });
+
+it('starts the project when Play project is pressed during a separate render', async () => {
+  const restartPlayback = vi.fn().mockResolvedValue(true);
+  const stopPlayback = vi.fn();
+  vi.stubGlobal('blueAPI', { restartPlayback, stopPlayback });
+  useProjectStore.setState({ documentId: 'exclusive-preview', sessionId: 5, loaded: true });
+  usePlaybackStore.getState().setStatus({ status: 'playing', auditioning: true });
+  mount = document.createElement('div');
+  document.body.appendChild(mount);
+  const root = createRoot(mount);
+  roots.push(root);
+  await act(async () => root.render(<PlaybackControls />));
+  const button = mount.querySelector<HTMLButtonElement>('[aria-label="Play project"]')!;
+  await act(async () => button.click());
+  expect(restartPlayback).toHaveBeenCalledOnce();
+  expect(stopPlayback).not.toHaveBeenCalled();
+  expect(usePlaybackStore.getState()).toMatchObject({ isPlaying: true, isAuditioning: false });
+});

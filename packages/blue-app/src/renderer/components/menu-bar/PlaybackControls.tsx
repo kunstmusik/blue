@@ -184,6 +184,7 @@ export default function PlaybackControls({
   const followPlayback = usePlaybackStore((s) => s.followPlayback);
   const toggleFollowPlayback = usePlaybackStore((s) => s.toggleFollowPlayback);
   const togglePlay = usePlaybackStore((s) => s.togglePlay);
+  const startFresh = usePlaybackStore((s) => s.startFresh);
   const stopPlayback = usePlaybackStore((s) => s.stop);
   const runtimeTransport = usePlaybackStore((s) =>
     s.runtimeScoreStatus?.path === 'runtime' ? s.runtimeScoreStatus.transport : null,
@@ -227,7 +228,8 @@ export default function PlaybackControls({
       return;
     }
     await flushPatches();
-    await togglePlay();
+    if (auditioning && !shared?.audition?.sounding) await startFresh();
+    else await togglePlay();
   };
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
