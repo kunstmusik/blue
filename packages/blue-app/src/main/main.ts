@@ -101,8 +101,6 @@ import {
   PROJECT_AUDIO_MACHINE_APPLY,
   isProjectAudioAuditionRequest,
   isProjectAudioMachineApplyRequest,
-  type ProjectAudioAuditionRequest,
-  type ProjectAudioRequestResult,
 } from '../shared/project-performance';
 import { showNativeConfirmation } from './native-confirmation';
 import { BLUE_X7_IMPORT_SYSEX_CHANNEL, selectBlueX7SysexFile } from './blue-x7-sysex-import';
@@ -133,7 +131,7 @@ import type { EngineProbeRequest, EngineProbeResult } from '../shared/engine-run
 import type { CsoundIoQueryRequest, CsoundIoQueryResult } from '../shared/csound-runtime';
 import { initializeJavaScriptRuntime, JavaScriptSession } from '@blue/data';
 import type { AudioLayoutManifest } from '@blue/data';
-import { EngineBridge } from './engine-bridge';
+import { EngineBridge, type EnginePlaybackFence } from './engine-bridge';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
 import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import { SharedProjectPlayback } from './shared-project-playback';
@@ -506,6 +504,7 @@ import { registerMainProcessDomainIpc } from './ipc/main-process-domain-ipc';
 import {
   createAudioAttemptGate,
   createClipEligibilityHandlers,
+  createAuditionDispatcher,
   createLiveOrchestraHandlers,
 } from './ipc/playback-runtime-ipc';
 import {
@@ -1695,7 +1694,7 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
     }
     return { ok: true, value: undefined };
   },
-  stopPlayback: () => stopPlaybackInternal(),
+  stopPlayback: () => auditionDispatcher.stop(),
 });
 
 const mcpBridge = new McpBridge({
@@ -4070,38 +4069,35 @@ async function restartPlayback(): Promise<boolean> {
 
   mcpPlaybackController.clearMcpPlaybackGrant();
 
-  if (playbackStartPromise) {
-    await playbackStartPromise;
-  }
-  const shared = sharedProjectPlayback.status();
-  const joined = sharedProjectPlayback.joinRunningScore();
-  if (joined) return joined;
-  const sharedTransport = shared.transport;
-  if (
-    clipPlayback.ownsPerformance ||
-    engineBridge.isCurrentlyPlaying() ||
-    sharedTransport === 'playing' ||
-    sharedTransport === 'paused' ||
-    sharedTransport === 'draining'
-  ) {
-    await stopPlayback();
-  }
-
-  return trackPlaybackStart(startSharedScore());
+  return auditionDispatcher.restart({
+    pending: playbackStartPromise,
+    join: () => sharedProjectPlayback.joinRunningScore(),
+    needsStop: () => {
+      const { transport } = sharedProjectPlayback.status();
+      return (
+        clipPlayback.ownsPerformance ||
+        Boolean(engineBridge?.isCurrentlyPlaying()) ||
+        transport === 'playing' ||
+        transport === 'paused' ||
+        transport === 'draining'
+      );
+    },
+    start: (current) => trackPlaybackStart(startSharedScore(current)),
+  });
 }
 
-async function startSharedScore(canStart: () => boolean = () => true): Promise<boolean> {
-  const documentId = projectSession.read().documentId;
+async function startSharedScore(requested: () => boolean = () => true): Promise<boolean> {
+  const current = auditionDispatcher.captureStart();
+  const canStart = () => current() && requested();
   try {
     const started = await sharedProjectPlayback.play(canStart);
     if (started) return true;
-    if (canStart() && projectSession.read().documentId === documentId) {
+    if (canStart()) {
       const { reason } = sharedProjectPlayback.status();
       broadcastPlaybackError(reason ?? 'Blue could not start Score playback.');
     }
   } catch (error) {
-    if (canStart() && projectSession.read().documentId === documentId)
-      broadcastPlaybackError(error);
+    if (canStart()) broadcastPlaybackError(error);
   }
   return false;
 }
@@ -4374,11 +4370,11 @@ function startRuntimeScorePublication(
 async function startPlayback(
   data: BlueData | null = getCurrentData(),
   forceProcessOnLoad = false,
-  mcpFence?: McpPlaybackFence,
+  requestFence?: McpPlaybackFence,
 ): Promise<boolean> {
   if (!engineBridge || !data || !mainWindow) return false;
   if (clipPlayback.ownsPerformance) return false;
-  if (mcpFence && !mcpFence.check().ok) return false;
+  if (requestFence && !requestFence.check().ok) return false;
   const canonicalDataAtStart = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   const attemptGeneration = timelinePerformanceGeneration;
@@ -4387,6 +4383,7 @@ async function startPlayback(
   const audition = data !== canonicalDataAtStart;
   activeAuditionPlayback = audition;
   let registeredPerformance = false;
+  let reportedStarting = false;
 
   const isSessionCurrent = (): boolean =>
     timelineStartupOwner === owner &&
@@ -4394,11 +4391,12 @@ async function startPlayback(
     getCurrentProjectSessionId() === projectSessionAtStart &&
     getCurrentData() === canonicalDataAtStart;
 
-  const attemptFence: McpPlaybackFence = {
+  const attemptFence: McpPlaybackFence & EnginePlaybackFence = {
+    cancelPendingStart: audition,
     check: () =>
       !isSessionCurrent()
         ? { ok: false, code: 'CANCELLED', message: 'Playback was stopped or the project changed.' }
-        : (mcpFence?.check() ?? { ok: true, value: true }),
+        : (requestFence?.check() ?? { ok: true, value: true }),
   };
 
   const documentAtStart = projectSession.read();
@@ -4431,6 +4429,7 @@ async function startPlayback(
     const dispatched = await runGuardedPlaybackSequence(
       {
         prepareRuntime: async () => {
+          reportedStarting = true;
           broadcastToWorkbenchWindows('playback-status', {
             status: 'starting',
             message: 'Preparing playback...',
@@ -4473,7 +4472,8 @@ async function startPlayback(
           }
           return isSessionCurrent();
         },
-        runProjectOnLoad: () => runProjectOnLoad(data, forceProcessOnLoad),
+        runProjectOnLoad: () =>
+          runProjectOnLoad(data, forceProcessOnLoad, false, () => attemptFence.check().ok),
         generateRealtimeCsd: async (javaRuntimeClient) => {
           renderWholeCsd = () => {
             renderMixerRevision = projectSession.read().revision;
@@ -4690,8 +4690,15 @@ async function startPlayback(
     return false;
   } finally {
     if (timelineStartupOwner === owner) {
-      if (audition && !registeredPerformance && timelinePerformanceGeneration === attemptGeneration)
+      if (
+        audition &&
+        !registeredPerformance &&
+        timelinePerformanceGeneration === attemptGeneration
+      ) {
         activeAuditionPlayback = false;
+        if (reportedStarting && requestFence && !requestFence.check().ok)
+          broadcastToWorkbenchWindows('playback-status', { status: 'stopped' });
+      }
       timelineStartupOwner = null;
     }
     endMixerPreparation?.();
@@ -4903,6 +4910,12 @@ function endAuditionAudio(owner: symbol | null): void {
   sharedProjectPlayback.exclusiveEnded('audition');
 }
 
+// The approved handoff may need to close a prior render without cancelling itself.
+async function stopForAuditionHandoff() {
+  mcpPlaybackController.clearMcpPlaybackGrant();
+  await stopCurrentPlayback();
+}
+
 async function auditionScoreObjects(
   objectIds: unknown,
   current: () => boolean = () => true,
@@ -4942,7 +4955,7 @@ async function auditionScoreObjects(
     if (!isCurrentProject()) return false;
     const preview =
       librarySessionId === null ? null : prepareLibraryScorePreview(data, librarySessionId);
-    if (activeAuditionPlayback) await stopPlayback();
+    if (activeAuditionPlayback) await stopForAuditionHandoff();
     if (!isCurrentProject()) return false;
     if (
       !sharedProjectPlayback.canYieldAudition() ||
@@ -4955,19 +4968,26 @@ async function auditionScoreObjects(
     auditionAudioOwner = owner;
     if (!isCurrentProject()) return false;
 
+    const mayStart = () =>
+      isCurrentProject() && auditionAudioOwner === owner && !isRenderOperationActive();
     const startAudition = async (auditionData: BlueData) =>
-      isCurrentProject() &&
-      auditionAudioOwner === owner &&
-      !isRenderOperationActive() &&
-      trackPlaybackStart(startPlayback(auditionData, true));
+      mayStart() &&
+      trackPlaybackStart(
+        startPlayback(auditionData, true, {
+          check: () =>
+            mayStart()
+              ? { ok: true, value: true }
+              : { ok: false, code: 'CANCELLED', message: 'The audition request was cancelled.' },
+        }),
+      );
     if (preview) {
-      if (engine.isCurrentlyPlaying()) await stopPlayback();
+      if (engine.isCurrentlyPlaying()) await stopForAuditionHandoff();
       started = await startAudition(preview.data);
     } else if (selected) {
       started = await auditionSelectedScoreObjects(data, selected, {
         isRenderOperationActive: isRenderOperationActive(),
         isRealtimePlaying: () => engine.isCurrentlyPlaying(),
-        stopRealtime: stopPlayback,
+        stopRealtime: stopForAuditionHandoff,
         startRealtime: startAudition,
       });
     }
@@ -4980,7 +5000,7 @@ async function auditionScoreObjects(
   }
 }
 
-async function stopPlaybackInternal(): Promise<void> {
+async function stopCurrentPlayback(): Promise<void> {
   const auditionOwner = activeAuditionPlayback ? auditionAudioOwner : null;
   activeAuditionPlayback = false;
   activePlaybackDocumentId = null;
@@ -4995,7 +5015,7 @@ async function stopPlaybackInternal(): Promise<void> {
 
 async function stopPlayback(): Promise<void> {
   mcpPlaybackController.clearMcpPlaybackGrant();
-  await stopPlaybackInternal();
+  await auditionDispatcher.stop();
 }
 
 async function blueLiveAllNotesOff() {
@@ -5427,121 +5447,48 @@ ipcRegistration.handle(
   },
 );
 
-const auditionGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
 const applyGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
 const legacyAuditionGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
 let legacyAttempt = 0;
-let exclusiveConfirmation: { sender: number; callerId: string; attemptId: number } | undefined;
-let auditionIntent = 0;
-async function dispatchAudition(
-  event: Electron.IpcMainInvokeEvent,
-  request: ProjectAudioAuditionRequest,
-  gate = auditionGate,
-): Promise<ProjectAudioRequestResult> {
-  const result = { attemptId: request.attemptId, requestId: null };
-  if (!gate(event, request)) return { ...result, disposition: 'superseded' };
-  if (request.operation === 'cancel') {
-    if (
-      'targetAttemptId' in request &&
-      exclusiveConfirmation?.sender === event.sender.id &&
-      exclusiveConfirmation.callerId === request.callerId &&
-      exclusiveConfirmation.attemptId === request.targetAttemptId
-    ) {
-      auditionIntent++;
-      exclusiveConfirmation = undefined;
-      return { ...result, disposition: 'cancelled' };
-    }
-    return sharedProjectPlayback.audition(event.sender.id, request);
-  }
-  exclusiveConfirmation = undefined;
-  const intent = ++auditionIntent;
-  const data = getCurrentData();
-  if (
-    !data ||
-    !engineBridge ||
-    !mainWindow ||
-    isRenderOperationActive() ||
-    clipPlayback.ownsPerformance ||
-    activeAuditionPlayback
-  )
-    return {
-      ...result,
-      disposition: 'unavailable',
-      reason: 'Finish the exclusive performance before auditioning.',
-    };
-  try {
-    if (request.operation === 'exclusive') {
-      if (!sharedProjectPlayback.canYieldAudition())
-        return {
-          ...result,
-          disposition: 'unavailable',
-          reason: 'Stop playback and release live input first.',
-        };
-      const revision = projectSession.read().revision;
-      exclusiveConfirmation = {
-        sender: event.sender.id,
-        callerId: request.callerId,
-        attemptId: request.attemptId,
-      };
-      const confirm = await showNativeConfirmation(mainWindow, {
-        id: 'exclusive-audition',
-        type: 'question',
-        title: 'Render selection separately?',
-        message: 'Temporarily close project audio to render the selection?',
-        actions: [
-          { id: 'render', role: 'accept', label: 'Render separately' },
-          { id: 'cancel', role: 'cancel', label: 'Cancel' },
-        ],
-        defaultActionId: 'cancel',
-        cancelActionId: 'cancel',
-      });
-      if (
-        intent !== auditionIntent ||
-        projectSession.read().revision !== revision ||
-        clipPlayback.ownsPerformance ||
-        activeAuditionPlayback ||
-        confirm.actionId !== 'render' ||
-        confirm.outcome !== 'selected' ||
-        !sharedProjectPlayback.canYieldAudition() ||
-        getCurrentData() !== data ||
-        getCurrentProjectSessionId() !== request.sessionId ||
-        isRenderOperationActive() ||
-        !isPerformanceWindow(event)
-      )
-        return { ...result, disposition: 'cancelled' };
-      const played = await auditionScoreObjects(
-        'timelineIds' in request.target ? request.target.timelineIds : request.target,
-        () =>
-          intent === auditionIntent &&
-          projectSession.read().revision === revision &&
-          isPerformanceWindow(event),
-      );
-      return played
-        ? { ...result, disposition: 'accepted' }
-        : {
-            ...result,
-            disposition: 'rejected',
-            reason: 'Could not start the separate render. Check the Output panel for details.',
-          };
-    }
+const auditionDispatcher = createAuditionDispatcher({
+  allowed: isPerformanceWindow,
+  read: () => projectSession.read(),
+  available: () =>
+    Boolean(engineBridge && mainWindow) &&
+    !isRenderOperationActive() &&
+    !clipPlayback.ownsPerformance &&
+    !activeAuditionPlayback,
+  canYield: () => sharedProjectPlayback.canYieldAudition(),
+  confirm: async () => {
+    if (!mainWindow) return false;
+    const confirm = await showNativeConfirmation(mainWindow, {
+      id: 'exclusive-audition',
+      type: 'question',
+      title: 'Render selection separately?',
+      message: 'Temporarily close project audio to render the selection?',
+      actions: [
+        { id: 'render', role: 'accept', label: 'Render separately' },
+        { id: 'cancel', role: 'cancel', label: 'Cancel' },
+      ],
+      defaultActionId: 'cancel',
+      cancelActionId: 'cancel',
+    });
+    return confirm.actionId === 'render' && confirm.outcome === 'selected';
+  },
+  render: (target, current) =>
+    auditionScoreObjects('timelineIds' in target ? target.timelineIds : target, current),
+  shared: (sender, request, data) => {
     const library =
-      'librarySessionId' in request.target
+      request.operation === 'start' && 'librarySessionId' in request.target
         ? prepareLibraryScorePreview(data, request.target.librarySessionId, true)
         : undefined;
-    return await sharedProjectPlayback.audition(event.sender.id, request, library);
-  } catch (error) {
-    return {
-      ...result,
-      disposition: 'rejected',
-      reason: error instanceof Error ? error.message : String(error),
-    };
-  } finally {
-    if (intent === auditionIntent) exclusiveConfirmation = undefined;
-  }
-}
+    return sharedProjectPlayback.audition(sender, request, library);
+  },
+  stop: stopCurrentPlayback,
+});
 ipcRegistration.handle(PROJECT_AUDIO_AUDITION, (event, value: unknown) => {
   if (!isProjectAudioAuditionRequest(value)) throw new Error('Invalid audition request.');
-  return dispatchAudition(event, value);
+  return auditionDispatcher.dispatch(event, value);
 });
 ipcRegistration.handle(PROJECT_AUDIO_MACHINE_APPLY, (event, value: unknown) => {
   if (!isProjectAudioMachineApplyRequest(value)) throw new Error('Invalid Machine application.');
@@ -5568,7 +5515,10 @@ ipcRegistration.handle('audition-score-objects', async (event, objectIds: unknow
   };
   if (!isProjectAudioAuditionRequest(request)) return false;
   legacyAttempt = request.attemptId;
-  return (await dispatchAudition(event, request, legacyAuditionGate)).disposition === 'accepted';
+  return (
+    (await auditionDispatcher.dispatch(event, request, legacyAuditionGate)).disposition ===
+    'accepted'
+  );
 });
 
 ipcRegistration.on('sync-audition-score-object-availability', (event, enabled: unknown) => {

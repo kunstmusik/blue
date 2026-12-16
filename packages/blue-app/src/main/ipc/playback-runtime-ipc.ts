@@ -1,4 +1,10 @@
-import type { ProjectAudioAttempt } from '../../shared/project-performance';
+import type { BlueData } from '@blue/data';
+import type {
+  ProjectAudioAttempt,
+  ProjectAudioAuditionRequest,
+  ProjectAudioAuditionTarget,
+  ProjectAudioRequestResult,
+} from '../../shared/project-performance';
 import {
   isRuntimeScoreControlRequest,
   RUNTIME_SCORE_CONTROL_CHANNEL,
@@ -34,6 +40,150 @@ import {
   type IpcMainInvokeHandler,
   type IpcMainLike,
 } from './ipc-registration';
+
+interface AuditionDependencies {
+  allowed(event: IpcMainInvokeEvent): boolean;
+  read(): { data: BlueData | null; documentId: string | null; sessionId: number; revision: number };
+  available(): boolean;
+  canYield(): boolean;
+  confirm(): Promise<boolean>;
+  render(target: ProjectAudioAuditionTarget, current: () => boolean): Promise<boolean>;
+  shared(
+    sender: number,
+    request: ProjectAudioAuditionRequest,
+    data: BlueData,
+  ): Promise<ProjectAudioRequestResult>;
+  stop(): Promise<void>;
+}
+
+/** A confirmation is replaceable. Once approved, only its owner or an external
+ * Stop can cancel the handoff, including the interval before an engine exists. */
+export function createAuditionDispatcher(deps: AuditionDependencies) {
+  const gate = createAudioAttemptGate(deps.allowed, deps.read);
+  let active: { sender: number; request: ProjectAudioAttempt; rendering: boolean } | undefined;
+  let restartIntent = 0;
+  function captureStart() {
+    const intent = restartIntent;
+    const { sessionId, documentId } = deps.read();
+    return () => {
+      const project = deps.read();
+      return (
+        intent === restartIntent &&
+        sessionId === project.sessionId &&
+        documentId === project.documentId
+      );
+    };
+  }
+
+  async function dispatch(
+    event: IpcMainInvokeEvent,
+    request: ProjectAudioAuditionRequest,
+    accept = gate,
+  ): Promise<ProjectAudioRequestResult> {
+    const result = { attemptId: request.attemptId, requestId: null };
+    if (!accept(event, request)) return { ...result, disposition: 'superseded' };
+    const sender = event.sender.id;
+    const { data, revision } = deps.read();
+    if (request.operation === 'cancel') {
+      if (
+        'targetAttemptId' in request &&
+        active?.sender === sender &&
+        active.request.documentId === request.documentId &&
+        active.request.sessionId === request.sessionId &&
+        active.request.callerId === request.callerId &&
+        active.request.attemptId === request.targetAttemptId
+      ) {
+        active = undefined;
+        return { ...result, disposition: 'cancelled' };
+      }
+      if (!data) return { ...result, disposition: 'superseded' };
+      return deps.shared(sender, request, data);
+    }
+
+    if (!data || active?.rendering || !deps.available())
+      return {
+        ...result,
+        disposition: 'unavailable',
+        reason: 'Finish the exclusive performance before auditioning.',
+      };
+
+    try {
+      if (request.operation === 'start') {
+        active = undefined;
+        return await deps.shared(sender, request, data);
+      }
+      if (!deps.canYield())
+        return {
+          ...result,
+          disposition: 'unavailable',
+          reason: 'Stop playback and release live input first.',
+        };
+      const attempt = { sender, request, rendering: false };
+      active = attempt;
+      const current = () => {
+        const project = deps.read();
+        return (
+          active === attempt &&
+          project.data === data &&
+          project.revision === revision &&
+          project.sessionId === request.sessionId &&
+          deps.allowed(event)
+        );
+      };
+      try {
+        if (!(await deps.confirm()) || !current() || !deps.available() || !deps.canYield())
+          return { ...result, disposition: 'cancelled' };
+        attempt.rendering = true;
+        if (await deps.render(request.target, current))
+          return { ...result, disposition: 'accepted' };
+        if (!current()) return { ...result, disposition: 'cancelled' };
+        return {
+          ...result,
+          disposition: 'rejected',
+          reason: 'Could not start the separate render. Check the Output panel for details.',
+        };
+      } catch (error) {
+        if (!current()) return { ...result, disposition: 'cancelled' };
+        throw error;
+      } finally {
+        if (active === attempt) active = undefined;
+      }
+    } catch (error) {
+      return {
+        ...result,
+        disposition: 'rejected',
+        reason: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+
+  return {
+    dispatch,
+    captureStart,
+    // Play project can wait for a pending start and then for the old engine
+    // to close. Only the external Stop below invalidates that handoff.
+    async restart(options: {
+      pending: Promise<boolean> | null;
+      join(): Promise<boolean> | null;
+      needsStop(): boolean;
+      start(current: () => boolean): Promise<boolean>;
+    }) {
+      ++restartIntent;
+      const current = captureStart();
+      if (options.pending) await options.pending;
+      if (!current()) return false;
+      const joined = options.join();
+      if (joined) return joined;
+      if (options.needsStop()) await deps.stop();
+      return current() && options.start(current);
+    },
+    stop() {
+      ++restartIntent;
+      active = undefined;
+      return deps.stop();
+    },
+  };
+}
 
 export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   'toggle-play',
