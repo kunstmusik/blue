@@ -139,14 +139,16 @@ function terminateCommandTree(child, windows) {
       { stdio: 'ignore', windowsHide: true },
     );
     return new Promise((resolve) => {
-      taskkill.once('error', () => {
-        child.kill('SIGKILL');
-        resolve();
-      });
-      taskkill.once('close', (status) => {
+      // A failed spawn can emit both error and close. Fall back only once.
+      let settled = false;
+      const finish = (status) => {
+        if (settled) return;
+        settled = true;
         if (status !== 0) child.kill('SIGKILL');
         resolve();
-      });
+      };
+      taskkill.once('error', () => finish(null));
+      taskkill.once('close', finish);
     });
   }
   try {
