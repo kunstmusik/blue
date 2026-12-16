@@ -240,9 +240,21 @@ it.skipIf(skipNative).each([
     invalidScore: false,
   },
   { title: 'updates a held Machine while an unrelated Score edit is rejected', invalidScore: true },
+  {
+    title: 'replaces a held Machine curve at its current phase and returns to manual control',
+    invalidScore: false,
+    automated: true,
+  },
+  {
+    title: 'updates a held Machine curve independently of an invalid Score edit',
+    invalidScore: true,
+    automated: true,
+  },
 ])(
   '$title',
-  async ({ invalidScore }) => {
+  async (scenario) => {
+    const { invalidScore } = scenario;
+    const automated = 'automated' in scenario && scenario.automated;
     const dir = await mkdtemp(join(tmpdir(), 'blue-machine-stem-'));
     setSettingsFilePathForTesting(join(dir, 'settings.json'));
     clearSettingsCache();
@@ -262,6 +274,13 @@ it.skipIf(skipNative).each([
     instrument.getGraphicInterface().getRootGroup().addChild(knob);
     const parameter = instrument.getParameters()[0]!;
     parameter.setUniqueId('machine-gain');
+    if (automated) {
+      parameter.setAutomationEnabled(true);
+      parameter.setPoints([
+        { time: 0, value: 0.25 },
+        { time: 1, value: 0.25 },
+      ]);
+    }
     instrument.setInstrumentText('aPhase line 0, 4, 1\naGain = <gain>\nouts aGain, aPhase');
     const layer = (data.getScore()[0] as PolyObject)[0]!;
     layer.splice(0, 1, machine);
@@ -277,6 +296,7 @@ it.skipIf(skipNative).each([
     };
     try {
       let early = 0,
+        manual = 0,
         late = 0;
       try {
         await host.power();
@@ -293,7 +313,12 @@ it.skipIf(skipNative).each([
           layer.push(broken);
         }
         instrument.setInstrumentText('invalid draft that must not affect sending a preset');
-        expect(instrument.updateWidgetValue('gain', 0.75)).toBe(true);
+        if (automated)
+          parameter.setPoints([
+            { time: 0, value: 0.5 },
+            { time: 1, value: 1 },
+          ]);
+        else expect(instrument.updateWidgetValue('gain', 0.75)).toBe(true);
         project.recordMutation({ changed: true });
         shared.onProjectEdit();
         await shared.whenEditsSettled();
@@ -307,6 +332,14 @@ it.skipIf(skipNative).each([
           expect(after.appliedRevision).toBeGreaterThan(before.appliedRevision);
         }
         late = await capture();
+        if (automated) {
+          parameter.setAutomationEnabled(false);
+          expect(instrument.updateWidgetValue('gain', 0.875)).toBe(true);
+          project.recordMutation({ changed: true });
+          shared.onProjectEdit();
+          await shared.whenEditsSettled();
+          manual = await capture();
+        }
         expect(host.start).toHaveBeenCalledTimes(1);
       } finally {
         await host.dispose();
@@ -316,7 +349,11 @@ it.skipIf(skipNative).each([
       const sample = (frame: number, channel: number) =>
         pcm.readDoubleLE(16 + 16 * frame + 8 * channel);
       expect(sample(early, 0)).toBeCloseTo(0.25, 5);
-      expect(sample(late, 0)).toBeCloseTo(0.75, 5);
+      if (automated) {
+        expect(sample(late, 0)).toBeCloseTo(0.5 + 0.5 * sample(late, 1), 3);
+        expect(sample(manual, 0)).toBeCloseTo(0.875, 5);
+        expect(sample(manual, 1) - sample(early, 1)).toBeCloseTo((manual - early) / (48000 * 4), 4);
+      } else expect(sample(late, 0)).toBeCloseTo(0.75, 5);
       expect(sample(late, 1) - sample(early, 1)).toBeCloseTo((late - early) / (48000 * 4), 4);
     } finally {
       vi.unstubAllEnvs();

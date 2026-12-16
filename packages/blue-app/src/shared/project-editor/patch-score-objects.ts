@@ -80,6 +80,7 @@ import {
   assignScoreObjectId,
   recordScoreObjectIdForData,
 } from './identity';
+import { editMachinePoint, machineGestureValues } from './machine-automation';
 import { applyBsbInterfacePatch, applyEmbeddedOpcodeListPatch } from './bsb-widgets';
 import {
   findPatternsLayerGroupByGroupId,
@@ -944,7 +945,7 @@ export function applyMachineEditorPatch(
     setInstrument: ['type', 'field', 'value'],
     setComment: ['type', 'value'],
     setEditEnabled: ['type', 'value'],
-    bsbInterface: ['type', 'patch'],
+    bsbInterface: ['type', 'patch', 'automationPhase'],
     setAutomation: [
       'type',
       'parameterId',
@@ -1057,6 +1058,15 @@ export function applyMachineEditorPatch(
       if (!MACHINE_BSB_PATCH_TYPES.has(interfacePatch.type))
         throw new Error('Invalid Machine interface edit');
       const instrument = machine.getBlueSynthBuilder();
+      const phase = patch.automationPhase;
+      if (
+        phase !== undefined &&
+        (typeof phase !== 'number' ||
+          !(phase >= 0 && phase <= 1) ||
+          (interfacePatch.type !== 'updateWidgetProperties' &&
+            interfacePatch.type !== 'updateSliderBankValue'))
+      )
+        throw new Error('Invalid Machine automation phase');
       if (interfacePatch.type === 'setEditEnabled') {
         if (typeof interfacePatch.value !== 'boolean')
           throw new Error('Invalid Machine layout lock');
@@ -1065,12 +1075,33 @@ export function applyMachineEditorPatch(
         layout.setEditEnabled(interfacePatch.value);
         return true;
       }
-      const changed = applyBsbInterfacePatch(instrument, interfacePatch);
-      if (changed) {
-        instrument.getParameters();
-        if (machine.getOutputMode() === 'BOTH' && machine.hasReservedMachineIdControl()) {
-          throw new Error('Machine BOTH output reserves the MACHINE_ID control name');
+      let changed = applyBsbInterfacePatch(instrument, interfacePatch);
+      // Synchronize parameter identities after structural edits as well as gestures.
+      if (!changed && phase === undefined) return false;
+      const parameters = instrument.getParameters();
+      if (
+        phase !== undefined &&
+        (interfacePatch.type === 'updateWidgetProperties' ||
+          interfacePatch.type === 'updateSliderBankValue')
+      ) {
+        const widget = instrument.getGraphicInterface().findWidgetById(interfacePatch.widgetId);
+        const values = machineGestureValues(widget?.objectName ?? '', interfacePatch);
+        for (const parameter of parameters) {
+          if (!parameter.isAutomationEnabled() || !values.has(parameter.getName())) continue;
+          // The widget has already applied its range and resolution constraints.
+          const points = parameter.getPoints().map(({ time, value }) => ({ x: time, y: value }));
+          const edited = editMachinePoint(points, phase, parameter.getFixedValue());
+          if (
+            points.length === edited.length &&
+            points.every((point, i) => point.y === edited[i]!.y)
+          )
+            continue;
+          parameter.setPoints(edited.map(({ x, y }) => ({ time: x, value: y })));
+          changed = true;
         }
+      }
+      if (changed && machine.getOutputMode() === 'BOTH' && machine.hasReservedMachineIdControl()) {
+        throw new Error('Machine BOTH output reserves the MACHINE_ID control name');
       }
       return changed;
     }

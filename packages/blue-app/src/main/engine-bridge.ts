@@ -326,6 +326,7 @@ export interface SharedPlaybackStartup {
 export interface SharedPlaybackEngineHandle {
   readonly audition?: Pick<EngineClient, 'readSharedTransaction' | 'sendSharedTransaction'> & {
     privateMachines?: boolean;
+    machineAutomation?: boolean;
     dependencies?(): Promise<{ orchestraRevision: bigint; mixerRevision: bigint }>;
   };
   readonly evaluate?: ReturnType<typeof projectEvaluator>;
@@ -3230,6 +3231,7 @@ export class EngineBridge {
             !shared.stockScore && client.supportsSharedAudition?.()
               ? {
                   privateMachines: client.supportsPrivateMachines?.(),
+                  machineAutomation: client.supportsMachineAutomation?.(),
                   dependencies: async () => {
                     requireCurrent();
                     const orchestra = client.supportsLiveOrchestra()

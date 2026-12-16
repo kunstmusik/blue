@@ -57,6 +57,7 @@ export interface EditableLineCanvasProps<TLine extends EditableLineLike> {
   backgroundColor?: string;
   plotBackgroundColor?: string;
   plotBorderColor?: string;
+  playheadRatio?: number | null;
   tooltipFormatter?: (args: {
     line: TLine;
     lineIndex: number;
@@ -324,6 +325,7 @@ export function EditableLineCanvas<TLine extends EditableLineLike>({
   backgroundColor = 'var(--color-app-input)',
   plotBackgroundColor = 'var(--color-app-canvas)',
   plotBorderColor = 'var(--color-app-text-soft)',
+  playheadRatio,
   tooltipFormatter,
 }: EditableLineCanvasProps<TLine>): React.ReactElement {
   const [draftLines, setDraftLines] = useState<TLine[] | null>(null);
@@ -1001,6 +1003,18 @@ export function EditableLineCanvas<TLine extends EditableLineLike>({
             vectorEffect="non-scaling-stroke"
           />
 
+          {playheadRatio != null && (
+            <line
+              data-testid="automation-playhead"
+              x1={plotLeft + plotWidth * playheadRatio}
+              x2={plotLeft + plotWidth * playheadRatio}
+              y1={plotTop}
+              y2={plotTop + plotHeight}
+              stroke="var(--color-app-accent)"
+              vectorEffect="non-scaling-stroke"
+              pointerEvents="none"
+            />
+          )}
           {showAxes && (
             <g className="pointer-events-none">
               {Array.from({ length: axisTicks + 1 }, (_, index) => {

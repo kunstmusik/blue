@@ -28,6 +28,7 @@ interface SoundAutomationPanelProps {
   ) => void;
   startTimeBeats: number;
   durationBeats: number;
+  cursorPhase?: number | null;
 }
 
 interface AutomationLineView {
@@ -85,6 +86,7 @@ export function SoundAutomationPanel({
   onAutomationPatch,
   startTimeBeats,
   durationBeats,
+  cursorPhase,
 }: SoundAutomationPanelProps): React.ReactElement {
   const sortedParameters = useMemo(
     () =>
@@ -230,6 +232,7 @@ export function SoundAutomationPanel({
           selectedLineIndex={selectedLineIndex}
           startTimeBeats={startTimeBeats}
           durationBeats={durationBeats}
+          cursorPhase={cursorPhase}
           onLinesChange={handleLinesChange}
         />
       </div>
@@ -352,6 +355,7 @@ interface SoundAutomationCanvasProps {
   selectedLineIndex: number;
   startTimeBeats: number;
   durationBeats: number;
+  cursorPhase?: number | null;
   onLinesChange: (nextLines: AutomationLineView[]) => void;
 }
 
@@ -360,6 +364,7 @@ function SoundAutomationCanvas({
   selectedLineIndex,
   startTimeBeats,
   durationBeats,
+  cursorPhase,
   onLinesChange,
 }: SoundAutomationCanvasProps): React.ReactElement {
   const { ref: canvasHostRef, size: canvasSize } = useMeasuredElementSize<HTMLDivElement>({
@@ -411,6 +416,7 @@ function SoundAutomationCanvas({
           plotBackgroundColor="var(--color-app-canvas)"
           plotBorderColor="var(--color-app-text-soft)"
           tooltipFormatter={tooltipFormatter}
+          playheadRatio={cursorPhase}
         />
       </div>
     </div>

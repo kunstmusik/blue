@@ -484,6 +484,10 @@ it.each(['attached', 'detached'] as const)(
       document.body.appendChild(frame);
     }
     const hostDocument = frame?.contentDocument ?? document;
+    if (frame) {
+      for (const sheet of document.head.querySelectorAll('style, link[rel="stylesheet"]'))
+        hostDocument.head.appendChild(sheet.cloneNode(true));
+    }
     const host = hostDocument.createElement('div');
     host.style.cssText = 'width: 880px; height: 540px';
     hostDocument.body.appendChild(host);
@@ -627,10 +631,33 @@ it.each(['attached', 'detached'] as const)(
       });
       expect(feedback()).toContain('Instrument applied');
 
+      const restart = 'Reopen Project Audio to load the updated tables for Machine “partikkel”.';
+      apply.mockResolvedValueOnce({
+        attemptId,
+        requestId: null,
+        disposition: 'rejected',
+        reason: restart,
+      });
+      await act(async () => applyButton().click());
+      expect(feedback()).toBe(restart);
+      const message = host.querySelector('[role="status"]')!;
+      const bounds = message.getBoundingClientRect();
+      expect(bounds.top).toBeGreaterThanOrEqual(applyButton().getBoundingClientRect().bottom);
+      expect(bounds.width).toBeGreaterThan(host.clientWidth * 0.8);
+      const top = applyButton().getBoundingClientRect().top;
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('[aria-label="Dismiss audio message"]')!.click(),
+      );
+      expect(feedback()).toBeUndefined();
+      expect(applyButton().getBoundingClientRect().top).toBe(top);
+      await act(async () =>
+        host.querySelector<HTMLButtonElement>('[aria-label="Show audio message"]')!.click(),
+      );
+      expect(feedback()).toBe(restart);
       const previousSession = Promise.withResolvers<ProjectAudioRequestResult>();
       apply.mockReturnValueOnce(previousSession.promise);
       await act(async () => applyButton().click());
-      expect(apply).toHaveBeenCalledTimes(3);
+      expect(apply).toHaveBeenCalledTimes(4);
       await act(async () =>
         publish({
           ...status,

@@ -1,5 +1,5 @@
 import { createPortal } from 'react-dom';
-import { Info, Settings } from 'lucide-react';
+import { Check, CircleAlert, Info, LoaderCircle, Settings, X } from 'lucide-react';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import type {
   InstrumentPatch,
@@ -21,14 +21,13 @@ import { createProjectAudioAttempt } from '../../../../../hooks/use-shared-playb
 import SelectedCodeEditor from '../../editors/SelectedCodeEditor';
 import { createBsbReplacementKeys } from '../../orchestra/bsb/bsb-completions';
 import BSBCodeEditor from '../../orchestra/bsb/BSBCodeEditor';
-import BSBInterfaceEditor from '../../orchestra/bsb/BSBInterfaceEditor';
 import BSBUDOPanel from '../../orchestra/bsb/BSBUDOPanel';
 import type { ScoreObjectEditorComponentProps } from '../editor-registry';
 import ScoreObjectErrorDialog from './ScoreObjectErrorDialog';
 import GeneratedScoreModal from './GeneratedScoreModal';
 import JavaScriptRuntimeStatusIndicator from './JavaScriptRuntimeStatusIndicator';
 import JythonRuntimeStatusIndicator from './JythonRuntimeStatusIndicator';
-import { SoundAutomationPanel } from './SoundAutomationPanel';
+import { MachineAutomationEnvelope, MachineInterface } from './MachineAutomationControls';
 import { useScoreObjectTest } from './useScoreObjectTest';
 
 type MachineTab = 'interface' | 'score' | 'instrument' | 'automation' | 'udo' | 'comments';
@@ -84,6 +83,19 @@ export default function MachineEditor(props: ScoreObjectEditorComponentProps): R
   return <MachineEditorContent {...props} editor={props.document.editor} />;
 }
 
+function applyProblem(reason?: string, recovery?: string, restart = false): string {
+  const detail = reason?.trim();
+  // A restart instruction is already a complete recovery action, including
+  // in the direct IPC reply that can arrive before the canonical status.
+  if (detail && /(?:reopen|restart) project audio/i.test(detail)) return detail;
+  const action =
+    recovery ??
+    (restart
+      ? 'Restart Project Audio to apply the instrument.'
+      : 'Correct the instrument and apply again.');
+  return detail && !detail.includes(action) ? [detail, action].join(' ') : detail || action;
+}
+
 function MachineAudioApply({
   target,
   documentId,
@@ -125,35 +137,31 @@ function MachineAudioApply({
     (audio?.fence?.documentRevision ?? 0) <= feedback.revision
       ? feedback
       : null;
-  let statusText = currentFeedback?.failure ?? null;
-  if (incompatible) {
-    statusText = MACHINE_APPLY_COMPATIBILITY;
-  } else if (waiting) {
-    statusText = 'Applying instrument';
-  } else if (!statusText) {
-    switch (application?.state) {
-      case 'applied':
-        statusText = 'Instrument applied';
-        break;
-      case 'pending':
-        statusText = 'Instrument changes pending';
-        break;
-      case 'failed':
-      case 'restart-required':
-        statusText = [
-          application.reason,
-          application.recovery ??
-            (application.state === 'restart-required'
-              ? 'Restart Project Audio to apply the instrument.'
-              : 'Correct the instrument and apply again.'),
-        ]
-          .filter(Boolean)
-          .join(' · ');
-        break;
-      default:
-        if (currentFeedback) statusText = 'Instrument applied';
-    }
-  }
+  const [dismissed, setDismissed] = useState<string>();
+  const problem = incompatible
+    ? MACHINE_APPLY_COMPATIBILITY
+    : waiting
+      ? undefined
+      : (currentFeedback?.failure ??
+        (application?.state === 'failed' || application?.state === 'restart-required'
+          ? applyProblem(
+              application.reason,
+              application.recovery,
+              application.state === 'restart-required',
+            )
+          : undefined));
+  const statusText = waiting
+    ? 'Applying instrument'
+    : application?.state === 'pending'
+      ? 'Instrument changes pending'
+      : application?.state === 'applied' || currentFeedback
+        ? 'Instrument applied'
+        : undefined;
+  const expanded = !!problem && problem !== dismissed;
+  const statusId = useId();
+  useEffect(() => {
+    setDismissed(undefined);
+  }, [problem]);
 
   const apply = async () => {
     const request = window.blueAPI?.applyMachineToAudio;
@@ -199,15 +207,10 @@ function MachineAudioApply({
           setFeedback({
             generation,
             revision,
-            failure: [
-              result.reason,
-              result.recovery ??
-                (result.disposition === 'unavailable'
-                  ? MACHINE_APPLY_COMPATIBILITY
-                  : 'Correct the instrument and apply again.'),
-            ]
-              .filter(Boolean)
-              .join(' · '),
+            failure:
+              result.disposition === 'unavailable'
+                ? (result.recovery ?? MACHINE_APPLY_COMPATIBILITY)
+                : applyProblem(result.reason, result.recovery),
           });
         }
       }, hostDocument ?? undefined);
@@ -227,18 +230,62 @@ function MachineAudioApply({
 
   return (
     <>
-      <button
-        type="button"
-        className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body disabled:opacity-50"
-        disabled={waiting || incompatible}
-        onClick={() => void apply()}
-      >
-        Apply to Audio
-      </button>
-      {statusText && (
-        <span role="status" className="max-w-56 text-role-callout text-app-text-muted">
-          {statusText}
-        </span>
+      <div className="flex shrink-0 items-center gap-1">
+        {problem && !expanded && (
+          <button
+            type="button"
+            aria-label="Show audio message"
+            title={problem}
+            className="rounded p-1 text-app-warning hover:bg-app-hover"
+            onClick={() => setDismissed(undefined)}
+          >
+            <CircleAlert className="size-4" aria-hidden="true" />
+          </button>
+        )}
+        <button
+          type="button"
+          className="inline-flex items-center gap-1.5 whitespace-nowrap rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body hover:bg-app-hover disabled:opacity-50"
+          disabled={waiting || incompatible}
+          title={!problem ? statusText : undefined}
+          aria-describedby={expanded || (!problem && statusText) ? statusId : undefined}
+          onClick={() => void apply()}
+        >
+          {!problem &&
+            (waiting ? (
+              <LoaderCircle className="size-3 animate-spin" aria-hidden="true" />
+            ) : application?.state === 'pending' ? (
+              <span className="size-1.5 rounded-full bg-app-accent" aria-hidden="true" />
+            ) : (
+              statusText && <Check className="size-3 text-app-success" aria-hidden="true" />
+            ))}
+          Apply to Audio
+        </button>
+        {!problem && statusText && (
+          <span role="status" id={statusId} className="sr-only">
+            {statusText}
+          </span>
+        )}
+      </div>
+      {expanded && (
+        <div className="order-last flex min-w-0 basis-full items-start gap-2 border-t border-app-border py-1.5 text-role-body">
+          <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-app-warning" />
+          <div
+            role="status"
+            id={statusId}
+            className="max-h-20 min-w-0 flex-1 overflow-y-auto py-0.5 break-words whitespace-pre-wrap text-app-text"
+          >
+            {problem}
+          </div>
+          <button
+            type="button"
+            aria-label="Dismiss audio message"
+            title="Dismiss audio message"
+            className="shrink-0 rounded p-0.5 text-app-text-muted hover:bg-app-hover hover:text-app-text-strong"
+            onClick={() => setDismissed(problem)}
+          >
+            <X aria-hidden="true" className="size-4" />
+          </button>
+        </div>
       )}
     </>
   );
@@ -373,8 +420,8 @@ function MachineEditorContent({
       className="flex h-full min-h-0 flex-col bg-app-bg text-app-text"
       tabIndex={-1}
     >
-      <div className="flex shrink-0 flex-wrap items-end justify-between gap-2 border-b border-app-border bg-app-surface-strong px-2">
-        <div className="flex flex-wrap items-end gap-1">
+      <div className="flex shrink-0 flex-wrap items-center gap-x-2 border-b border-app-border bg-app-surface-strong px-2">
+        <div className="mr-auto flex flex-wrap items-end gap-1">
           {visibleTabs.map((tab) => (
             <button
               key={tab.id}
@@ -391,7 +438,7 @@ function MachineEditorContent({
             </button>
           ))}
         </div>
-        <div className="mb-1 flex items-center gap-2">
+        <div className="flex items-center gap-2 py-1">
           <button
             type="button"
             className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body aria-disabled:opacity-50"
@@ -413,60 +460,68 @@ function MachineEditorContent({
           >
             <Settings className="size-4" aria-hidden="true" />
           </button>
-          {!librarySessionId &&
-            editor.hasPrivateInstrument &&
-            projectDocumentId &&
-            window.blueAPI?.applyMachineToAudio && (
-              <MachineAudioApply
-                key={JSON.stringify([
-                  projectDocumentId,
-                  projectSessionId,
-                  document.target.selectionId,
-                  document.target.ownerKind,
-                ])}
-                target={document.target}
-                documentId={projectDocumentId}
-                sessionId={projectSessionId}
-                hostDocument={hostDocument}
-              />
-            )}
-          {librarySessionId && (
-            <button
-              type="button"
-              className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body"
-              onClick={() => {
-                const owner = auditionOwner.current;
-                if (auditioning || preparingAudition) void stopAudition(owner);
-                else
-                  void (async () => {
-                    setAuditionFailure(null);
-                    await preparePreview?.();
-                    if (mountedRef.current && auditionOwner.current === owner) {
-                      await audition({ librarySessionId }, owner);
-                    }
-                  })().catch((error: unknown) => {
-                    if (mountedRef.current && auditionOwner.current === owner) {
-                      setAuditionFailure(error instanceof Error ? error.message : String(error));
-                    }
-                  });
-              }}
-            >
-              {preparingAudition ? 'Cancel audition' : auditioning ? 'Stop audition' : 'Audition'}
-            </button>
-          )}
-          {auditionFailure && (
-            <span role="status" className="text-role-callout text-app-text-muted">
-              {auditionFailure}
-            </span>
-          )}
         </div>
+        {!librarySessionId &&
+          editor.hasPrivateInstrument &&
+          projectDocumentId &&
+          window.blueAPI?.applyMachineToAudio && (
+            <MachineAudioApply
+              key={JSON.stringify([
+                projectDocumentId,
+                projectSessionId,
+                document.target.selectionId,
+                document.target.ownerKind,
+              ])}
+              target={document.target}
+              documentId={projectDocumentId}
+              sessionId={projectSessionId}
+              hostDocument={hostDocument}
+            />
+          )}
+        {librarySessionId && (
+          <button
+            type="button"
+            className="rounded border border-app-border bg-app-surface px-2 py-0.5 text-role-body"
+            onClick={() => {
+              const owner = auditionOwner.current;
+              if (auditioning || preparingAudition) void stopAudition(owner);
+              else
+                void (async () => {
+                  setAuditionFailure(null);
+                  await preparePreview?.();
+                  if (mountedRef.current && auditionOwner.current === owner) {
+                    await audition({ librarySessionId }, owner);
+                  }
+                })().catch((error: unknown) => {
+                  if (mountedRef.current && auditionOwner.current === owner) {
+                    setAuditionFailure(error instanceof Error ? error.message : String(error));
+                  }
+                });
+            }}
+          >
+            {preparingAudition ? 'Cancel audition' : auditioning ? 'Stop audition' : 'Audition'}
+          </button>
+        )}
+        {auditionFailure && (
+          <span
+            role="status"
+            className="max-h-20 min-w-0 basis-full overflow-y-auto border-t border-app-border py-1.5 text-role-body break-words text-app-text"
+          >
+            {auditionFailure}
+          </span>
+        )}
       </div>
       <ScoreObjectErrorDialog error={testError} onClose={clearTestError} />
       <div className="min-h-0 flex-1 overflow-hidden">
         {activeTab === 'interface' && (
-          <BSBInterfaceEditor
+          <MachineInterface
+            key={document.target.selectionId}
+            document={document}
+            librarySessionId={librarySessionId}
             instrument={bsbInstrument}
-            onInstrumentPatch={handleInstrumentPatch}
+            onBsbInterfacePatch={(value, metadata, automationPhase) =>
+              patch({ type: 'bsbInterface', patch: value, automationPhase }, metadata)
+            }
           />
         )}
         {activeTab === 'score' && (
@@ -579,10 +634,10 @@ function MachineEditorContent({
         {activeTab === 'automation' && (
           <div className="flex h-full flex-col">
             <div className="min-h-0 flex-1">
-              <SoundAutomationPanel
+              <MachineAutomationEnvelope
+                document={document}
+                librarySessionId={librarySessionId}
                 parameters={editor.automationParameters}
-                startTimeBeats={document.shared.startTime.value}
-                durationBeats={document.shared.subjectiveDuration.value}
                 onAutomationPatch={(parameterId, updates, metadata) =>
                   patch({ type: 'setAutomation', parameterId, ...updates }, metadata)
                 }

@@ -50,7 +50,7 @@ interface Owner {
 export class SharedMachineReconciliation {
   private owners = new Map<string, Owner>();
   private selections = new Map<string, string>();
-  private readonly audibleValues = new Map<bigint, Map<bigint, number>>();
+  private readonly audibleValues = new Map<bigint, Map<bigint, SharedMachineControlValue>>();
   // ProjectHistory revisits an exact state ID on undo and redo. Equal source
   // text entered by hand is a new state and must never count as Apply.
   private readonly history = new Map<string, Map<string, Version>>();
@@ -103,8 +103,8 @@ export class SharedMachineReconciliation {
     }
     if (!history) this.remember();
   }
-  /** Static values with an accepted schema can update held voices without replaying their events. */
-  changedControls(): SharedMachineControlValue[] {
+  /** Compare against the last confirmed audio publication, including the entire local envelope. */
+  changedControls(machineAutomation = true): SharedMachineControlValue[] {
     const rows: SharedMachineControlValue[] = [];
     for (const [id, row] of this.owners) {
       const owner = token(id);
@@ -113,7 +113,8 @@ export class SharedMachineReconciliation {
         row.accepted.model.getParameters().map((parameter) => [parameter.getUniqueId(), parameter]),
       );
       for (const parameter of row.current.model.getParameters()) {
-        if (parameter.isAutomationEnabled()) continue;
+        const automated = parameter.isAutomationEnabled();
+        if (automated && !machineAutomation) continue;
         const id = parameter.getUniqueId();
         const schema = accepted.get(id);
         if (
@@ -125,17 +126,51 @@ export class SharedMachineReconciliation {
           continue;
         const value = parameter.getValue(0);
         const control = token(id);
-        if (Number.isFinite(value) && value !== audible?.get(control))
-          rows.push({ owner, control, value });
+        const previous = audible?.get(control);
+        const lastCurve = previous?.automation;
+        if (!Number.isFinite(value)) continue;
+        if (!automated) {
+          // An explicit empty envelope releases an already sounding voice
+          // from automation. Ordinary scalar writes retain v1 precedence.
+          if (machineAutomation && lastCurve?.points.length)
+            rows.push({
+              owner,
+              control,
+              value,
+              automation: { curve: parameter.getCurve(), points: [] },
+            });
+          else if (previous?.value !== value) rows.push({ owner, control, value });
+          continue;
+        }
+        const points = parameter.getPoints();
+        const curve = parameter.getCurve();
+        if (
+          previous?.value === value &&
+          lastCurve?.curve === curve &&
+          lastCurve.points.length === points.length &&
+          points.every(
+            ({ time, value }, i) =>
+              lastCurve.points[i]!.phase === time && lastCurve.points[i]!.value === value,
+          )
+        )
+          continue;
+        rows.push({
+          owner,
+          control,
+          value,
+          automation: { curve, points: points.map(({ time, value }) => ({ phase: time, value })) },
+        });
       }
     }
     return rows;
   }
 
   confirmControls(values: readonly SharedMachineControlValue[]) {
-    for (const { owner, control, value } of values) {
-      const controls = this.audibleValues.get(owner) ?? new Map<bigint, number>();
-      controls.set(control, value);
+    for (const row of values) {
+      const { owner, control } = row;
+      const controls =
+        this.audibleValues.get(owner) ?? new Map<bigint, SharedMachineControlValue>();
+      controls.set(control, row);
       this.audibleValues.set(owner, controls);
     }
   }

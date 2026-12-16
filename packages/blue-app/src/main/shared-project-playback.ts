@@ -963,7 +963,7 @@ export class SharedProjectPlayback {
         );
         fenceMixerFixedValues(graph, candidate, true);
         const machineControls = graph.handle.audition?.privateMachines
-          ? graph.machines.changedControls()
+          ? graph.machines.changedControls(!!graph.handle.audition.machineAutomation)
           : [];
         let admittedRevision = false;
         const submit = async (next: RuntimeScoreSharedCandidate) => {
@@ -1076,7 +1076,7 @@ export class SharedProjectPlayback {
           revision,
           reason: error instanceof Error ? error.message : String(error),
         };
-        // Static Machine controls use the installed definitions. A rejected
+        // Machine controls use the installed definitions. A rejected
         // Score edit must not delay them or replace the accepted timeline.
         try {
           await this.publishMachineControlsAfterScoreFailure(graph, current);
@@ -1124,7 +1124,7 @@ export class SharedProjectPlayback {
   private async publishMachineControlsAfterScoreFailure(graph: Graph, current: () => boolean) {
     const host = graph.handle.audition;
     if (!host?.privateMachines || !current()) return;
-    const controls = graph.machines.changedControls();
+    const controls = graph.machines.changedControls(!!host.machineAutomation);
     if (!controls.length) return;
     const { owner } = await graph.handle.read();
     if (!current()) return;

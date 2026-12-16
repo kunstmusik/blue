@@ -85,6 +85,49 @@ it('distinguishes a startup widget edit from a realtime body control', () => {
   expect([...runtime.instruments().values()][0]?.generateGlobalOrc()).toContain('0.25');
 });
 
+it('publishes later points once per linked owner and waits for confirmation before retiring an edit', () => {
+  const { data, machine } = fixture();
+  const instrument = machine.getBlueSynthBuilder();
+  const knob = new BSBKnob();
+  knob.id = 'gain';
+  knob.objectName = 'gain';
+  knob.value = 0.25;
+  instrument.getGraphicInterface().getRootGroup().addChild(knob);
+  const parameter = instrument.getParameters()[0]!;
+  parameter.setAutomationEnabled(true);
+  const curve = (end: number) => [
+    { time: 0, value: 0.25 },
+    { time: 1, value: end },
+  ];
+  parameter.setPoints(curve(0.5));
+  const runtime = new SharedMachineReconciliation(data, 1);
+  expect(runtime.changedControls()).toEqual([]);
+  parameter.setPoints(curve(0.75));
+  runtime.sync(data, 2);
+  expect(runtime.changedControls(false)).toEqual([]);
+  const pending = runtime.changedControls();
+  expect(pending).toMatchObject([
+    {
+      value: 0.25,
+      automation: {
+        points: [
+          { phase: 0, value: 0.25 },
+          { phase: 1, value: 0.75 },
+        ],
+      },
+    },
+  ]);
+  expect(runtime.changedControls()).toEqual(pending);
+  runtime.confirmControls(pending);
+  expect(runtime.changedControls()).toEqual([]);
+  parameter.setAutomationEnabled(false);
+  runtime.sync(data, 3);
+  const disabled = runtime.changedControls();
+  expect(disabled).toMatchObject([{ automation: { points: [] } }]);
+  runtime.confirmControls(disabled);
+  expect(runtime.changedControls()).toEqual([]);
+});
+
 it('does not acknowledge a newer edit when a delayed decision arrives', () => {
   const { data, machine, runtime, selections, accepted } = fixture();
   machine.getBlueSynthBuilder().setInstrumentText('second');
