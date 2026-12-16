@@ -8,6 +8,7 @@
  */
 import { InstrumentAssignment } from './instruments/instrument-assignment';
 import { Instrument } from './instruments/instrument';
+import { JavaScriptInstrument } from './instruments/javascript-instrument';
 import { CompileData } from './compile-data';
 import { Parameter } from './automation/parameter';
 import { replaceAll } from './utilities/text';
@@ -19,6 +20,7 @@ import { Channel } from './mixer/channel';
 import { Tables } from './tables';
 import {
   compiledClipTargets,
+  generateJavaScriptInstrument,
   compiledNamedPerformanceTargets,
   isRuntimeScoreGeneration,
   sharedPlaybackCompilations,
@@ -300,7 +302,9 @@ export class Arrangement {
 
       // Use parameter-aware generateInstrument if parameters are available
       let instrumentText: string;
-      if (instrParams && typeof (ia.instr as any).generateInstrument === 'function') {
+      if (ia.instr instanceof JavaScriptInstrument) {
+        instrumentText = generateJavaScriptInstrument(compileData, ia.instr, ia.arrangementId);
+      } else if (instrParams && typeof (ia.instr as any).generateInstrument === 'function') {
         instrumentText = (ia.instr as any).generateInstrument(instrParams);
       } else {
         instrumentText = ia.instr.generateInstrument();

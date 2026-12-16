@@ -12,6 +12,7 @@ import {
   buildSharedLiveOnlyCSD,
   type RenderCsdResult,
 } from '../blue-data/csd-policy';
+import { JavaScriptInstrument } from '../instruments/javascript-instrument';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import type { Instrument } from '../instruments/instrument';
 import {
@@ -205,7 +206,10 @@ export interface SharedScoreOptions extends RuntimeScoreOptions {
 
 // Keep raw output private and only as long as the installed revision needs it.
 // A reader extension rebuilds the CSD but must not resample stateful generators.
-const generatedByStartup = new WeakMap<RenderCsdResult, ReadonlyMap<string, NoteList>>();
+const generatedByStartup = new WeakMap<
+  RenderCsdResult,
+  { notes: ReadonlyMap<string, NoteList>; instruments: ReadonlyMap<string, string> }
+>();
 
 const PORTABLE_SOURCE_IDS = new WeakMap<object, string>();
 let nextPortableSourceId = 1;
@@ -990,8 +994,9 @@ export function collectSharedScoreAudioReaders(
 }
 
 /**
- * Prepares a shared Score including JavaScript SoundObjects. Initializes QuickJS only for
- * scripted timelines. Each preparation uses an isolated session with authored on-load definitions.
+ * Prepares a shared Score with JavaScript SoundObjects and enabled Arrangement or Track
+ * instruments. Scripts share one isolated session with authored on-load definitions.
+ * Reader extensions reuse installed output without initializing QuickJS.
  * @param data - Project to read after runtime initialization.
  * @param options - Shared Score identities and audio dependencies.
  * @param isCurrent - Host authority check after asynchronous initialization. Returning false cancels generation.
@@ -1003,13 +1008,25 @@ export async function prepareSharedScoreAsync(
   isCurrent: () => boolean = () => true,
 ): Promise<SharedScorePreparation> {
   if (options.readerExtensionOf) return prepareSharedScore(data, options);
-  const scripted = data
-    .getScore()
-    .some(
-      (group) =>
+  const scripted =
+    data
+      .getArrangement()
+      .getArrangement()
+      .some(({ enabled, instr }) => enabled && instr instanceof JavaScriptInstrument) ||
+    data.getScore().some((group) => {
+      if (
+        group instanceof TrackLayerGroup &&
+        group.some((track) => {
+          const instrument = track.getInstrument();
+          return instrument instanceof JavaScriptInstrument && instrument.isEnabled();
+        })
+      )
+        return true;
+      return (
         (group instanceof PolyObject || group instanceof TrackLayerGroup) &&
-        group.some((layer) => layer.some((item) => item instanceof JavaScriptObject)),
-    );
+        group.some((layer) => layer.some((item) => item instanceof JavaScriptObject))
+      );
+    });
   if (!scripted) return prepareSharedScore(data, options);
   try {
     await initializeJavaScriptRuntime();
@@ -1083,6 +1100,7 @@ function compileSharedScore(
     const budget = { remainingFields: MAX_RUNTIME_SCORE_TOTAL_PFIELDS };
     const placementKeys = new Set<string>();
     const retained = options.readerExtensionOf && generatedByStartup.get(options.readerExtensionOf);
+    const instruments = new Map(retained?.instruments);
     const sharedSources = new Map<object, SharedScoreSource>();
     const pianoSources = new Map<PianoRoll, RuntimePianoRollSource>();
     const preparedAudio = new Map<AudioClip, string>();
@@ -1098,8 +1116,7 @@ function compileSharedScore(
       sharedSources.set(item, {
         placementKey,
         owner,
-        reuseOnly: !!options.readerExtensionOf,
-        generated: retained?.get(placementKey),
+        generated: retained?.notes.get(placementKey),
       });
       if (item instanceof PianoRoll && source instanceof PianoRoll) {
         const notes = source.getNotes();
@@ -1123,7 +1140,13 @@ function compileSharedScore(
         budget.remainingFields = MAX_RUNTIME_SCORE_TOTAL_PFIELDS;
         if (session) setJavaScriptSession(compileData, session);
         setRuntimeScoreSources(compileData, pianoSources);
-        setSharedScoreSources(compileData, sharedSources, budget);
+        setSharedScoreSources(
+          compileData,
+          sharedSources,
+          budget,
+          instruments,
+          !!options.readerExtensionOf,
+        );
         prepareClipAudioReaders(
           compileData,
           options.startupTrackIds ?? original.trackIds,
@@ -1238,7 +1261,8 @@ function compileSharedScore(
     for (const source of sharedSources.values()) {
       if (source.generated) generated.set(source.placementKey, source.generated);
     }
-    if (generated.size) generatedByStartup.set(compiled.startup, generated);
+    if (generated.size || instruments.size)
+      generatedByStartup.set(compiled.startup, { notes: generated, instruments });
     return {
       eligible: true,
       startup: compiled.startup,

@@ -1,3 +1,4 @@
+import type { JavaScriptInstrument } from '../instruments/javascript-instrument';
 import type { CompileData } from '../compile-data';
 import type { Note } from '../sound-objects/note';
 import type { PianoRoll } from '../sound-objects/piano-roll';
@@ -34,8 +35,6 @@ export interface SharedScoreOwner {
 export interface SharedScoreSource {
   readonly placementKey: string;
   readonly owner: SharedScoreOwner;
-  /** A reader-only extension must find its placement in the installed generation. */
-  readonly reuseOnly?: boolean;
   /** Unprocessed notes for compilation retries and extensions of the same revision. */
   generated?: NoteList;
 }
@@ -100,7 +99,12 @@ export function recordPerformedTrackNotes(
 const SOURCE_KEYS = new WeakMap<CompileData, ReadonlyMap<PianoRoll, RuntimePianoRollSource>>();
 const SHARED_SOURCES = new WeakMap<
   CompileData,
-  { sources: ReadonlyMap<object, SharedScoreSource>; budget: RuntimePianoRollSource['budget'] }
+  {
+    sources: ReadonlyMap<object, SharedScoreSource>;
+    budget: RuntimePianoRollSource['budget'];
+    instruments: Map<string, string>;
+    reuseOnly: boolean;
+  }
 >();
 const CLIP_SCORE_BUDGETS = new WeakMap<CompileData, RuntimePianoRollSource['budget']>();
 const EVENTS = new WeakMap<
@@ -136,8 +140,30 @@ export function setSharedScoreSources(
   compileData: CompileData,
   sources: ReadonlyMap<object, SharedScoreSource>,
   budget: RuntimePianoRollSource['budget'],
+  instruments: Map<string, string>,
+  reuseOnly: boolean,
 ): void {
-  SHARED_SOURCES.set(compileData, { sources, budget });
+  SHARED_SOURCES.set(compileData, { sources, budget, instruments, reuseOnly });
+}
+
+/** Retain raw bodies before ID and mixer substitutions. Each compile clones the instruments. */
+export function generateJavaScriptInstrument(
+  compileData: CompileData,
+  instrument: JavaScriptInstrument,
+  arrangementId: string,
+): string {
+  const shared = SHARED_SOURCES.get(compileData);
+  if (!shared) return instrument.generateInstrument();
+
+  const trackId = compileData.getInstrSourceId(instrument);
+  const key = trackId === undefined ? `arrangement:${arrangementId}` : `track:${trackId}`;
+  const body = shared.instruments.get(key);
+  if (body !== undefined) return body;
+  if (shared.reuseOnly)
+    throw new Error('The installed Score has no generation for this JavaScript instrument.');
+  const generated = instrument.generateInstrument(compileData);
+  shared.instruments.set(key, generated);
+  return generated;
 }
 
 /**
@@ -155,7 +181,7 @@ export function generatePlacementNotes(
   if (!shared || !source) return generate();
 
   if (!source.generated) {
-    if (source.reuseOnly)
+    if (shared.reuseOnly)
       throw new Error('The installed Score has no generation for this placement.');
     let events = MAX_RUNTIME_SCORE_EVENTS;
     let fields = shared.budget.remainingFields;

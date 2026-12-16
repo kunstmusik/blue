@@ -8,6 +8,7 @@ import {
   GenericInstrument,
   GenericScore,
   Instance,
+  JavaScriptInstrument,
   JavaScriptObject,
   PianoNote,
   type PianoRoll,
@@ -419,6 +420,40 @@ function componentAmplitude(
   }
   return (2 * Math.hypot(sine, cosine)) / (to - from);
 }
+
+it.skipIf(skipNative)(
+  'starts a shared Piano Roll with a JavaScript Track instrument and no scripted placements',
+  async () => {
+    const { data, roll } = createProjectPerformanceFixture({ kind: 'zero-track' });
+    const instrument = new JavaScriptInstrument();
+    instrument.setGlobalOrc('chn_k "track-frequency", 3');
+    instrument.setText('instrument = \'chnset p4, "track-frequency"\';');
+    const track = new ScoreTrack();
+    track.setInstrument(instrument);
+    track.push(roll);
+    const group = new TrackLayerGroup();
+    group.push(track);
+    data.getScore().push(group);
+
+    const host = performanceHost(directory, 'renderOnPlay', data);
+    try {
+      host.shared.syncProject();
+      expect(await host.shared.play(), host.shared.status().reason).toBe(true);
+      await vi.waitFor(
+        async () =>
+          expect(await host.bridge.getChannels(['track-frequency'])).toEqual({
+            ok: true,
+            values: [300],
+          }),
+        { timeout: 3000 },
+      );
+      expect(host.start).toHaveBeenCalledOnce();
+    } finally {
+      await host.dispose();
+    }
+  },
+  10000,
+);
 
 it.skipIf(skipNative)(
   'plays a roll added during a scripted Score and replays with fixed BSB helpers still running',
