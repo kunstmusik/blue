@@ -22,6 +22,8 @@ import {
 } from '../score/runtime-score-provenance';
 import { Track } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { JavaScriptObject } from '../sound-objects/javascript-object';
+import { ClojureObject } from '../sound-objects/clojure-object';
 import { Machine } from '../sound-objects/machine';
 import { GenericScore } from '../sound-objects/generic-score';
 import { Instance } from '../sound-objects/instance';
@@ -120,7 +122,11 @@ describe('portable Clips playback', () => {
     machine.setLanguageType('JAVASCRIPT');
     machine.setTimeBehavior(TimeBehavior.NONE);
     machine.setSubjectiveDuration(TimeDuration.beats(2));
-    machine.setCode('score = "i<MACHINE_ID> 0 1 440";');
+    machine.setCode('score = "i<MACHINE_ID> 0 1 " + clipPitch;');
+    const setup = new JavaScriptObject();
+    setup.setOnLoadProcessable(true);
+    setup.setJavaScriptCode('globalThis.clipPitch = (globalThis.clipPitch ?? 439) + 1;');
+    track.push(setup);
     machine
       .getBlueSynthBuilder()
       .setInstrumentText('aTone oscili 0.03, p4\nblueMixerOut aTone, aTone');
@@ -147,7 +153,24 @@ describe('portable Clips playback', () => {
         liveOrchestra: {},
       });
       if (!admitted.eligible) throw new Error(admitted.reason);
+      const warm = await prepareClipPlaybackAsync(
+        data,
+        [selection],
+        {
+          privateMachines: true,
+          liveOrchestra: {},
+        },
+        undefined,
+        undefined,
+        admitted,
+      );
+      if (!warm.eligible) throw new Error(warm.reason);
       const cycle = admitted.clips[0]!;
+      expect(warm.clips).toEqual(admitted.clips);
+      expect(cycle.events[0]?.pfields[3]).toBe(440);
+      expect(cycle.privateMachinePlan?.definitions[0]?.dependencySignature).toBe(
+        admitted.startupDependencySignature,
+      );
       expect(cycle.events[0]).not.toHaveProperty('trackTarget');
       expect(cycle).toMatchObject({
         clipId: selection.clipId,
@@ -183,10 +206,17 @@ describe('portable Clips playback', () => {
         mode: 'loop',
         item: copyClipItem(data, machine),
       });
+      const setup = language === 'PYTHON' ? new PythonObject() : new ClojureObject();
+      if (setup instanceof PythonObject) setup.setPythonCode('project definitions');
+      else setup.setClojureCode('project definitions');
+      setup.setOnLoadProcessable(true);
+      track.push(setup);
+      const onLoad = vi.fn().mockResolvedValue({ ok: true });
       const evaluate = vi.fn().mockResolvedValue({ ok: true, result: { scoreText: 'i1 0 1 440' } });
       const client = {
         [language === 'PYTHON' ? 'evaluateJythonObjectBuilder' : 'evaluateClojureScoreObject']:
           evaluate,
+        [language === 'PYTHON' ? 'evaluateJythonScoreObject' : 'evaluateClojure']: onLoad,
       } as unknown as JavaRuntimeClientContract;
       const ensureJavaRuntime = vi.fn().mockResolvedValue(client);
       const startup = await prepareClipPlaybackAsync(data, [rollSelection], { ensureJavaRuntime });
@@ -204,6 +234,11 @@ describe('portable Clips playback', () => {
       expect(prepared.clips[0]?.events[0]).toMatchObject({ startBeat: 0, endBeat: 1 });
       expect(ensureJavaRuntime).toHaveBeenCalledTimes(1);
       expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(onLoad).toHaveBeenCalledOnce();
+      expect(onLoad).toHaveBeenCalledWith(expect.objectContaining({ code: 'project definitions' }));
+      expect(onLoad.mock.invocationCallOrder[0]).toBeLessThan(
+        evaluate.mock.invocationCallOrder[0]!,
+      );
       const missing = await prepareClipPlaybackAsync(data, [selection]);
       expect(missing).toMatchObject({
         eligible: false,

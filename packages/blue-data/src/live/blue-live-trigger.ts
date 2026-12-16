@@ -442,8 +442,6 @@ export async function prepareTriggerBatch(
                 trackId: null,
               },
               occurrence,
-              note.getStartTime(),
-              note.getSubjectiveDuration(),
             );
           } catch (error) {
             return {

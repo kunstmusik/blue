@@ -1288,7 +1288,10 @@ export async function buildSharedRuntimeScoreCSDAsync(
     },
   );
   const orchestra = options.liveOrchestra;
-  if (!startup.liveOrchestra && (orchestra?.coldSources || orchestra?.coldTrackSources)) {
+  if (
+    !startup.liveOrchestra &&
+    (orchestra?.coldSources === true || orchestra?.coldTrackSources === true)
+  ) {
     return buildSharedRuntimeScoreCSDAsync(data, configureGeneration, {
       ...options,
       liveOrchestra: { ownerByAssignmentId: orchestra.ownerByAssignmentId },

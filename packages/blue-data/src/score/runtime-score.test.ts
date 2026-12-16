@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
+import { prepareSharedMachineInstrument } from '../blue-data/shared-machine-plan';
+import { buildSharedRuntimeScoreCSDAsync } from '../blue-data/csd-policy';
 import { BlueData } from '../blue-data';
 import { Parameter } from '../automation/parameter';
 import { GenericInstrument } from '../instruments/generic-instrument';
@@ -293,6 +295,62 @@ describe('shared Score Machines', () => {
     expect(audio.startupDependencySignature).toBe(result.startupDependencySignature);
   });
 
+  it('retains the full Audio Machine envelope on a clipped final repetition', () => {
+    const { data, group, machine } = createSharedMachineFixture();
+    machine.setOutputMode('AUDIO');
+    const parent = new PolyObject(false);
+    parent.setTimeBehavior(TimeBehavior.REPEAT);
+    parent.setSubjectiveDuration(TimeDuration.beats(4));
+    parent.newLayerAt(0).push(machine);
+    group[0]!.push(parent);
+    const result = prepareSharedScore(data);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.events.map(({ startBeat, endBeat }) => [startBeat, endBeat])).toEqual([
+      [0, 3],
+      [3, 4],
+    ]);
+    expect(
+      result.privateMachinePlan!.occurrences.map(({ originBeat, spanBeats }) => [
+        originBeat,
+        spanBeats,
+      ]),
+    ).toEqual([
+      [0, 3],
+      [3, 3],
+    ]);
+  });
+
+  it('requires complete startup dependency statements outside comments, strings and instruments', () => {
+    const { machine } = createSharedMachineFixture();
+    const instrument = machine.getBlueSynthBuilder();
+    instrument.setGlobalOrc('giPitch init 440');
+    const prepare = (orchestra: string) =>
+      prepareSharedMachineInstrument(instrument, null, {
+        csdText: `<CsInstruments>\n${orchestra}\n</CsInstruments>`,
+        dependencySignature: 'startup',
+      });
+    expect(() => prepare('giPitch init 440 ; installed')).not.toThrow();
+    for (const fragment of [
+      'giPitch init 4400',
+      '/*\ngiPitch init 440\n*/',
+      'SExample = {{\ngiPitch init 440\n}}',
+      'instr 10\ngiPitch init 440\nendin',
+    ]) {
+      expect(() => prepare(fragment)).toThrow(/standalone/);
+    }
+  });
+
+  it('does not recompile rejected warm Orchestra reservations as cold startup', async () => {
+    const { data } = createSharedMachineFixture();
+    data.getGlobalOrcSco().setGlobalOrc('schedule 99, 0, 1');
+    const configure = vi.fn();
+    const { startup } = await buildSharedRuntimeScoreCSDAsync(data, configure, {
+      liveOrchestra: { coldSources: [] },
+    });
+    expect(startup.liveOrchestra).toBeUndefined();
+    expect(configure).toHaveBeenCalledTimes(1);
+  });
+
   it('namespaces fixed tables by owner, retains the installed bank and never mutates authored code', async () => {
     const { data, selectedTrack, otherTrack, machine, linked } = createSharedMachineFixture();
     const instrument = machine.getBlueSynthBuilder();
@@ -322,6 +380,23 @@ describe('shared Score Machines', () => {
         ),
       ),
     );
+    for (const { key, trackId, dependencySignature } of cold.privateMachinePlan!.definitions) {
+      expect(dependencySignature).toBe(cold.startupDependencySignature);
+      const ownerId = cold.privateMachinePlan!.occurrences.find(
+        (occurrence) => occurrence.definitionKey === key,
+      )!.ownerId;
+      const { definition } = prepareSharedMachineInstrument(
+        instrument,
+        trackId,
+        {
+          csdText: cold.startup.csdText,
+          dependencySignature,
+          machineTables: banks,
+        },
+        ownerId,
+      );
+      expect(definition.key).toBe(key);
+    }
     expect(cold.startup.csdText).not.toContain('ftgentmp');
     expect(await data.toCSDAsync()).toBe(original);
     const extension = prepareSharedScore(data, { readerExtensionOf: cold.startup });

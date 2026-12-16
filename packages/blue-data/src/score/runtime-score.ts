@@ -1492,8 +1492,6 @@ function compileSharedScore(
           privateMachines.capture(
             { id: occurrenceId, ownerId: owner.machineId, trackId: owner.trackId },
             occurrence,
-            onset!,
-            duration!,
             machineNames.get(owner.machineId),
           );
         }
@@ -1534,8 +1532,8 @@ function compileSharedScore(
       for (const source of cachedSources) {
         if (source.generated) generated.set(source.placementKey, source.generated);
       }
-      const privateMachinePlan = privateMachines.finish();
       const fixed = tables.finish(compiled.startup, compiled.startupDependencySignature);
+      const privateMachinePlan = privateMachines.finish(fixed.startupDependencySignature);
       if (generated.size || instruments.size)
         generatedByStartup.set(fixed.startup, { notes: generated, instruments });
       return {

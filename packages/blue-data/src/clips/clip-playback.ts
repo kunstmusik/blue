@@ -1931,12 +1931,13 @@ function clipPlan(
         }
       }
     }
+    const startupDependencySignature = cachedTargets
+      ? compiled.startupDependencySignature
+      : `Clips tempo ${bpm}\n${compiled.startupDependencySignature}`;
     return {
       eligible: true,
       startup: compiled.startup,
-      startupDependencySignature: cachedTargets
-        ? compiled.startupDependencySignature
-        : `Clips tempo ${bpm}\n${compiled.startupDependencySignature}`,
+      startupDependencySignature,
       instrumentNumbers,
       tempo: [{ beat: 0, bpm, linear: false }],
       clips: prepared.map((clip) => {
@@ -1947,7 +1948,7 @@ function clipPlan(
           {
             csdText: compiled.startup.csdText,
             machineTables: compiled.startup.machineTables,
-            dependencySignature: compiled.startupDependencySignature,
+            dependencySignature: startupDependencySignature,
           },
           options.acceptedPrivateMachineInstruments,
         );
@@ -1955,11 +1956,9 @@ function clipPlan(
           privateMachines.capture(
             { id, ownerId: plan.ownerId, trackId: plan.trackId },
             resolveSoundOccurrence(note)!,
-            note.getStartTime(),
-            note.getSubjectiveDuration(),
           );
         }
-        return { ...clip, privateMachinePlan: privateMachines.finish() };
+        return { ...clip, privateMachinePlan: privateMachines.finish(startupDependencySignature) };
       }),
     };
   };
@@ -2030,18 +2029,21 @@ function selectedClipMachines(data: BlueData, clips: readonly ClipPlaybackSelect
   return machines;
 }
 
-function clipStartupUsesJava(data: BlueData): boolean {
+function clipStartupUsesInstrument(
+  data: BlueData,
+  matches: (instrument: Instrument) => boolean,
+): boolean {
   return (
     data
       .getArrangement()
       .getArrangement()
-      .some(({ enabled, instr }) => enabled && instr instanceof PythonInstrument) ||
+      .some(({ enabled, instr }) => enabled && matches(instr)) ||
     data.getScore().some(
       (group) =>
         group instanceof TrackLayerGroup &&
         group.some((track) => {
           const instrument = track.getInstrument();
-          return instrument instanceof PythonInstrument && instrument.isEnabled();
+          return !!instrument && matches(instrument) && instrument.isEnabled();
         }),
     )
   );
@@ -2052,8 +2054,8 @@ function clipStartupUsesJava(data: BlueData): boolean {
  * @param data - Canonical project containing the clips.
  * @param clips - Occupied cells in launch order.
  * @param options - Resolved audio layout and optional mixer metering.
- * @param session - Project JavaScript session for instrument generators.
- * @param runtimeClient - Host Java runtime for Python instruments.
+ * @param session - JavaScript session for on-load scripts and generation. Creates a temporary session when needed.
+ * @param runtimeClient - Host Java runtime for Java-backed scripts and instruments.
  * @param compiled - Orchestra prepared with the same startup dependencies, to generate only the requested notes.
  * @returns Startup CSD and cycles, or an actionable preparation error.
  */
@@ -2071,25 +2073,40 @@ export async function prepareClipPlaybackAsync(
     const machines = selectedClipMachines(data, clips);
     const needsJava =
       machines.some((machine) => machine.usesJavaRuntime()) ||
-      (!compiled && clipStartupUsesJava(data));
+      (!compiled &&
+        clipStartupUsesInstrument(data, (instrument) => instrument instanceof PythonInstrument));
     if (needsJava && !runtimeClient) {
       runtimeClient = await options.ensureJavaRuntime?.();
       assertClipPreparationCurrent(options);
     }
     if (
       !session &&
-      machines.some(
+      (machines.some(
         (machine) =>
           machine.hasCustomScore() &&
           machine.getScoreMode() === 'SCRIPT' &&
           machine.getLanguageType() === 'JAVASCRIPT',
-      )
+      ) ||
+        (!compiled &&
+          clipStartupUsesInstrument(
+            data,
+            (instrument) => instrument instanceof JavaScriptInstrument,
+          )))
     ) {
       await initializeJavaScriptRuntime();
       assertClipPreparationCurrent(options);
       session = ownedSession = new JavaScriptSession();
     }
     const plan = clipPlan(data, clips, options);
+    // The Clips score is synthetic. Initialize script definitions from the
+    // authored Score and Live graph in the same session used for generation.
+    if (session || (needsJava && runtimeClient)) {
+      const scriptProject = data.deepCopy('history');
+      if (needsJava && runtimeClient)
+        await scriptProject.processOnLoadAsync(session, runtimeClient);
+      else scriptProject.processOnLoad(session);
+      assertClipPreparationCurrent(options);
+    }
     if (compiled) {
       const { compileData, mixer } = createRenderSnapshot(
         plan.snapshot,

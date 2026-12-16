@@ -47,6 +47,7 @@ import {
 } from './missing-audio-assets';
 import { preflightBlueEngineScoreAudioLayout } from './audio-layout-preflight';
 import { blueEngineReaderFilename } from './csound-windows-filename';
+import { createExternalMachineExecutor } from './external-executor';
 import type {
   RuntimeScoreClipObservationRow,
   RuntimeScoreClipsObservation,
@@ -391,7 +392,6 @@ function clipRequiresVerifiedAudioSamples(clip: AudioClip): boolean {
   return clip.getExcerpt() !== undefined || needsPreparedClipAudio(clip);
 }
 
-import { createExternalMachineExecutor } from './external-executor';
 export async function prepareProjectClips(
   data: BlueData,
   selection: readonly ClipPlaybackSelection[],

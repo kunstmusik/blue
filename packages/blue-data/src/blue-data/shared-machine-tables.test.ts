@@ -47,6 +47,18 @@ describe('Machine table source preparation', () => {
     );
   });
 
+  it.each(['i1', 'gi1', 'i<INSTR_ID>', 'gi<INSTR_NAME>'])('binds i-rate table %s', (name) => {
+    expect(
+      compileMachineTables('', `${name} ftgen 0, 0, 32, 2, 1\ntableiw 2, 1, ${name}`, 'owner').body,
+    ).toBe('iMachineOwnTable0 ftgentmp 0, 0, 32, 2, 1\ntableiw 2, 1, iMachineOwnTable0');
+  });
+
+  it('preserves comment markers and identifiers inside multiline strings', () => {
+    const literal =
+      'SNote = {{ ;@blue-example\n/* iMachineOwnTable0 */\ni1 ftgen 0, 0, 32, 2, 1\n}}';
+    expect(compileMachineTables('', literal, 'owner').body).toBe(literal);
+  });
+
   it('omits fixed length and RAW files from deferred sample validation', () => {
     const orchestra =
       'giFixed ftgen 0, 0, 512, 1, "example.wav", 1, 0, 1\n' +
@@ -74,6 +86,9 @@ describe('Machine table source preparation', () => {
     ['iTable ftgen 0, 0, 32, 2, 1\ntableiw 1, 32, iTable', /within the private table/],
     ['iTable ftgen 0, 0, 32, 2, 1\ntableiw 1, iIndex, iTable', /literal index/],
     ['iTable ftgen 0, 0, 32, 2, 1\niTable = 42', /cannot be reassigned/],
+    ['iTab_<INSTR_ID> ftgen 0, 0, 32, 2, 1\niTab_<INSTR_ID> = 42', /cannot be reassigned/],
+    ['iTable ftgen 0, 0, 32, 2, 1\nlabel: iAnother, iTable someOpcode 0', /cannot be reassigned/],
+    ['label: tableiw 1, 2, giStartup', /directly/],
     ['iAlias = giTable\ngiTable ftgen 0, 0, 32, 2, 1', /used before its allocation/],
     ['giStartup ftgen 0, 0, 32, 2, 1', /distinct i-rate/],
     ['iTable ftgentmp 0, 0, 32, 1, "sample.wav", 0, 0, 1', /unsupported generator/],

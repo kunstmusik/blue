@@ -4,6 +4,7 @@ import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import type { SoundOccurrence } from '../sound-objects/note';
 import type { TimeContext } from '../time/time-context';
 import { qualifyFixedCode } from './live-orchestra-fixed-bsb';
+import { readMachineStatements } from './shared-machine-tables';
 
 /** Numeric control address and schema expected by an immutable private definition. */
 export interface SharedMachineParameter {
@@ -114,15 +115,16 @@ export function prepareSharedMachineInstrument(
   /** Ordered initial values and curves for the instrument's controls. */
   controls: readonly SharedMachineControl[];
 } {
-  return preparePrivateInstrument(
+  const { definition, controls } = preparePrivateInstrument(
     model,
     model,
     trackId,
-    startup,
+    startupDependencyCheck(startup.csdText),
     machineTableRegistry(startup.machineTables ?? []),
     ownerId,
     machineName,
   );
+  return { definition: bindDefinition(definition, startup.dependencySignature), controls };
 }
 
 export function createSharedMachinePlanBuilder(
@@ -131,7 +133,8 @@ export function createSharedMachinePlanBuilder(
   acceptedInstruments?: ReadonlyMap<string, BlueSynthBuilder>,
   tables = machineTableRegistry(startup.machineTables ?? []),
 ) {
-  const definitions = new Map<string, SharedMachineDefinition>();
+  const hasDependency = startupDependencyCheck(startup.csdText);
+  const definitions = new Map<string, PreparedDefinition>();
   const occurrences = new Map<string, SharedMachineOccurrence>();
   const groupById = new Map<string, object>();
   const instrumentCache = new Map<
@@ -139,7 +142,7 @@ export function createSharedMachinePlanBuilder(
     Map<
       string | null,
       {
-        definition: SharedMachineDefinition;
+        definition: PreparedDefinition;
         controls: readonly SharedMachineControl[];
       }
     >
@@ -148,8 +151,6 @@ export function createSharedMachinePlanBuilder(
   function capture(
     info: { id: string; ownerId: string; trackId: string | null },
     occurrence: SoundOccurrence,
-    onset: number,
-    duration: number,
     machineName?: string,
   ): void {
     const existing = occurrences.get(info.id);
@@ -163,8 +164,8 @@ export function createSharedMachinePlanBuilder(
         throw new Error('Shared Machine event has an ambiguous private occurrence.');
       return;
     }
-    const originBeat = occurrence.groupId ? occurrence.envelopeStart : onset;
-    const spanBeats = occurrence.groupId ? occurrence.envelopeDuration : duration;
+    const originBeat = occurrence.envelopeStart;
+    const spanBeats = occurrence.envelopeDuration;
     const originSeconds = clock.beatsToSeconds(originBeat);
     const spanSeconds = clock.beatsToSeconds(originBeat + spanBeats) - originSeconds;
     if (
@@ -193,7 +194,7 @@ export function createSharedMachinePlanBuilder(
         accepted,
         authored,
         info.trackId,
-        startup,
+        hasDependency,
         tables,
         info.ownerId,
         machineName ?? occurrence.machine?.getName() ?? accepted.getName(),
@@ -201,11 +202,11 @@ export function createSharedMachinePlanBuilder(
       byRoute.set(info.trackId, prepared);
     }
     const { definition, controls } = prepared;
-    definitions.set(definition.key, definition);
+    definitions.set(definition.identity, definition);
     if (occurrence.groupId) groupById.set(info.id, occurrence.groupId);
     occurrences.set(info.id, {
       ...info,
-      definitionKey: definition.key,
+      definitionKey: definition.identity,
       originBeat,
       spanBeats,
       originSeconds,
@@ -216,10 +217,73 @@ export function createSharedMachinePlanBuilder(
 
   return {
     capture,
-    finish: (): SharedMachinePlan => ({
-      definitions: [...definitions.values()],
-      occurrences: [...occurrences.values()],
-    }),
+    finish(dependencySignature = startup.dependencySignature): SharedMachinePlan {
+      const bound = new Map(
+        [...definitions].map(([identity, definition]) => [
+          identity,
+          bindDefinition(definition, dependencySignature),
+        ]),
+      );
+      return {
+        definitions: [...bound.values()],
+        occurrences: [...occurrences.values()].map((occurrence) => ({
+          ...occurrence,
+          definitionKey: bound.get(occurrence.definitionKey)!.key,
+        })),
+      };
+    },
+  };
+}
+
+type PreparedDefinition = Omit<SharedMachineDefinition, 'key' | 'dependencySignature'> & {
+  identity: string;
+};
+
+function bindDefinition(
+  { identity, ...definition }: PreparedDefinition,
+  dependencySignature: string,
+): SharedMachineDefinition {
+  return {
+    ...definition,
+    dependencySignature,
+    key: JSON.stringify([dependencySignature, identity]),
+  };
+}
+
+function readStartupSection(csdText: string, tag: 'CsInstruments' | 'CsScore'): string[] {
+  const opening = `<${tag}>`;
+  const start = csdText.indexOf(opening);
+  const end = csdText.lastIndexOf(`</${tag}>`);
+  if (start === -1 || end < start) return [];
+  const statements = readMachineStatements(csdText.slice(start + opening.length, end));
+  let inInstrument = false;
+  return statements
+    .map((statement) => {
+      if (/^instr\b/i.test(statement)) inInstrument = true;
+      if (!inInstrument) return statement;
+      if (/^endin\b/i.test(statement)) inInstrument = false;
+      // Reserve the position so matches cannot span an intervening instrument.
+      return '\0';
+    })
+    .filter(Boolean);
+}
+
+function startupDependencyCheck(csdText: string) {
+  const sections = new Map<'CsInstruments' | 'CsScore', readonly string[]>();
+  return (section: 'CsInstruments' | 'CsScore', source: string | null) => {
+    if (!source?.trim()) return true;
+    const statements = readMachineStatements(source).filter(Boolean);
+    if (!statements.length) return true;
+    let installed = sections.get(section);
+    if (!installed) {
+      installed = readStartupSection(csdText, section);
+      sections.set(section, installed);
+    }
+    return installed.some(
+      (statement, index, all) =>
+        statement === statements[0] &&
+        statements.every((line, offset) => all[index + offset] === line),
+    );
   };
 }
 
@@ -227,7 +291,7 @@ function preparePrivateInstrument(
   model: BlueSynthBuilder,
   liveControls: BlueSynthBuilder,
   trackId: string | null,
-  startup: SharedMachineStartup,
+  hasDependency: ReturnType<typeof startupDependencyCheck>,
   tables: ReturnType<typeof machineTableRegistry>,
   ownerId: string,
   name: string,
@@ -239,14 +303,13 @@ function preparePrivateInstrument(
   // the control variables that are only available inside the private voice.
   for (const parameter of instrument.getParameters()) parameter.setCompilationVarName('');
   const globals = instrument.generateGlobalOrc()?.trim() ?? '';
-  const needsTableCompilation = /\bftgen\b/i.test(globals) || !startup.csdText.includes(globals);
-  const dependencies = [instrument.generateGlobalSco(), instrument.getOpcodeListText()];
-  for (const dependency of dependencies) {
-    const source = dependency?.trim();
-    if (source && !startup.csdText.includes(source))
-      throw new Error(
-        'Shared Machine private dependencies require a compatible startup orchestra.',
-      );
+  const udo = instrument.getOpcodeListText();
+  const score = instrument.generateGlobalSco();
+  const needsTableCompilation =
+    readMachineStatements(globals).some((statement) => /^[^\s]+[ \t]+ftgen\b/i.test(statement)) ||
+    !hasDependency('CsInstruments', globals);
+  if (!hasDependency('CsInstruments', udo) || !hasDependency('CsScore', score)) {
+    throw new Error('Shared Machine private dependencies require a compatible startup orchestra.');
   }
   if (instrument.getStringChannels().length)
     throw new Error('Shared Machine private string channels require a compatible runtime binding.');
@@ -313,7 +376,6 @@ function preparePrivateInstrument(
     source,
   );
   qualifyFixedCode(body, 'generic');
-  const dependencySignature = startup.dependencySignature;
-  const key = JSON.stringify([trackId, body, dependencySignature, parameterSchema, declarations]);
-  return { definition: { key, body, trackId, dependencySignature, parameterSchema }, controls };
+  const identity = JSON.stringify([trackId, body, parameterSchema, declarations]);
+  return { definition: { identity, body, trackId, parameterSchema }, controls };
 }

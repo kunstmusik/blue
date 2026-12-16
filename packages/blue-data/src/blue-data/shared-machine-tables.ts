@@ -2,28 +2,58 @@ const numberLiteral = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 const identifier = '[A-Za-z_](?:[A-Za-z0-9_]|<INSTR_(?:ID|NAME)>)*';
 const startupDeclaration = new RegExp('^(' + identifier + ')[ \\t]+ftgen[ \\t]+(.+)$');
 const voiceDeclaration = new RegExp('^(' + identifier + ')[ \\t]+ftgen(?:tmp)?[ \\t]+(.+)$');
-const stringLiteral = /"(?:[^"\\\r\n]|\\[^\r\n])*"/;
+const stringLiteral = /"(?:[^"\\\r\n]|\\[^\r\n])*"|\{\{[\s\S]*?\}\}/;
 const identifierOrString = new RegExp(stringLiteral.source + '|\\b' + identifier, 'g');
+const leadingOutputs = new RegExp(
+  String.raw`^${identifier}(?::\w+)?(?:[ \t]*,[ \t]*${identifier}(?::\w+)?)*`,
+);
+const outputName = new RegExp('^' + identifier);
 const maxTableSize = 1_048_576;
 const voiceGenerators = new Set([2, 5, 7, 9, 10, 20, 24]);
 const startupGenerators = new Set([...voiceGenerators, 1, 21]);
 const startupTablePrefix = 'giBlueMachineTable_';
 const voiceTablePrefix = 'iMachineOwnTable';
 
-function normalizeOrchestra(source: string): string {
-  // Scanner alternatives preserve comment and continuation markers inside strings.
-  const tokens = /"(?:[^"\\\r\n]|\\[^\r\n])*"|\/\*[\s\S]*?\*\/|(?:;|\/\/)[^\r\n]*|\\[ \t]*\r?\n/g;
-  return source.replace(tokens, (token) => {
-    if (token.startsWith('"')) return token;
-    if (token.startsWith(';@blue-'))
+const sourceTokens = new RegExp(
+  stringLiteral.source + String.raw`|/\*[\s\S]*?\*/|(?:;|//)[^\r\n]*|\\[ \t]*\r?\n|\r?\n`,
+  'g',
+);
+
+export function readMachineStatements(source: string, rejectMetadata = false): string[] {
+  const statements: string[] = [];
+  let statement = '';
+  let start = 0;
+  for (const { 0: token, index } of source.matchAll(sourceTokens)) {
+    statement += source.slice(start, index);
+    start = index + token.length;
+    if (isString(token)) {
+      statement += token;
+    } else if (token.startsWith(';@blue-') && rejectMetadata) {
       throw new Error('Shared Machine source cannot declare Blue Engine metadata.');
-    if (token.startsWith('\\')) return ' ';
-    return token.startsWith('/*') ? token.replace(/[^\r\n]/g, ' ') : '';
-  });
+    } else if (token.startsWith('\\')) {
+      statement += ' ';
+    } else if (token.startsWith('/*')) {
+      // Keep physical line boundaries and prevent tokens on either side merging.
+      if (!token.includes('\n')) statement += ' ';
+      else {
+        statements.push(statement.trim());
+        statement = ' ';
+      }
+    } else if (token.endsWith('\n')) {
+      statements.push(statement.trim());
+      statement = '';
+    }
+  }
+  statements.push((statement + source.slice(start)).trim());
+  return statements;
+}
+
+function isString(token: string): boolean {
+  return token.startsWith('"') || token.startsWith('{{');
 }
 
 function mapIdentifiers(line: string, map: (name: string) => string): string {
-  return line.replace(identifierOrString, (name) => (name.startsWith('"') ? name : map(name)));
+  return line.replace(identifierOrString, (name) => (isString(name) ? name : map(name)));
 }
 
 function protectGeneratedNames(line: string): string {
@@ -41,7 +71,7 @@ function protectGeneratedNames(line: string): string {
 
 function splitArguments(text: string): string[] {
   const args: string[] = [];
-  const tokens = /"(?:[^"\\\r\n]|\\[^\r\n])*"|[()[\],"]/g;
+  const tokens = new RegExp(stringLiteral.source + String.raw`|[()[\],"]`, 'g');
   const stack: string[] = [];
   let start = 0;
   for (const { 0: token, index } of text.matchAll(tokens)) {
@@ -139,10 +169,9 @@ export function compileMachineTables(
     throw new Error('Shared Machine table namespace is invalid.');
   const startupNames = new Map<string, string>();
   const files: { path: string; skipSeconds: number }[] = [];
-  const startup = normalizeOrchestra(globalOrc)
-    .split('\n')
+  const startup = readMachineStatements(globalOrc, true)
     .flatMap((source) => {
-      const line = protectGeneratedNames(source.trim());
+      const line = protectGeneratedNames(source);
       if (!line) return [];
       const declaration = startupDeclaration.exec(line);
       if (!declaration || !declaration[1]!.startsWith('gi'))
@@ -178,9 +207,7 @@ export function compileMachineTables(
     .join('\n');
 
   const voiceNames = new Map<string, { handle: string; length: number }>();
-  const voiceLines = normalizeOrchestra(body)
-    .split('\n')
-    .map((source) => protectGeneratedNames(source.trim()));
+  const voiceLines = readMachineStatements(body, true).map(protectGeneratedNames);
   const declaredVoiceTables = new Set(
     voiceLines.flatMap((line) => {
       const declaration = voiceDeclaration.exec(line);
@@ -191,7 +218,7 @@ export function compileMachineTables(
     const declaration = voiceDeclaration.exec(line);
     if (declaration) {
       const name = declaration[1]!;
-      if (!/^(?:gi|i)[A-Za-z_]/.test(name) || voiceNames.has(name) || startupNames.has(name))
+      if (!/^g?i.+$/.test(name) || voiceNames.has(name) || startupNames.has(name))
         throw new Error('Shared Machine voice table must have a distinct i-rate destination.');
       if (voiceNames.size >= 8)
         throw new Error('Shared Machine voice has too many temporary tables.');
@@ -201,8 +228,10 @@ export function compileMachineTables(
       voiceNames.set(name, { handle, length });
       return handle + ' ftgentmp ' + rewritten.join(', ');
     }
-    if (/^tableiw\b/.test(line)) {
-      const args = splitArguments(line.slice('tableiw'.length));
+    const statement = line.replace(/^\w+:[ \t]+/, '');
+    const write = /^tableiw\b/.exec(statement);
+    if (write) {
+      const args = splitArguments(statement.slice(write[0].length));
       const table = voiceNames.get(args[2] ?? '');
       if (args.length !== 3 || !table)
         throw new Error(
@@ -214,9 +243,12 @@ export function compileMachineTables(
           'Shared Machine tableiw requires a literal index within the private table.',
         );
     }
-    const destination = /^[A-Za-z_]\w*/.exec(line)?.[0];
-    if (destination && voiceNames.has(destination))
-      throw new Error('Shared Machine voice table handles cannot be reassigned.');
+    const outputs = leadingOutputs.exec(statement)?.[0];
+    for (const output of outputs?.split(',') ?? []) {
+      const destination = outputName.exec(output.trim())?.[0];
+      if (destination && voiceNames.has(destination))
+        throw new Error('Shared Machine voice table handles cannot be reassigned.');
+    }
     return mapIdentifiers(line, rewriteName);
   });
   return { startup, body: voice.join('\n'), files };

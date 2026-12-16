@@ -1400,17 +1400,11 @@ const clipPlayback = new ClipPlaybackController({
       sfDir,
       preparation: clipStretchPreparation,
       scope,
-      ensureJavaRuntime: async () =>
-        (await runProjectOnLoad(
-          data,
-          false,
-          true,
-          () => getCurrentData() === data && !scope?.signal.aborted,
-        )) ?? undefined,
+      ensureJavaRuntime: async () => (await ensureJavaRuntimeSession(data, true)) ?? undefined,
+      isCurrent: () => getCurrentData() === data,
     };
     if (compiled)
       return prepareProjectClips(data, selection, directory, { ...preparation, compiled });
-    await ensureJavaScriptEngine();
     if (getCurrentData() !== data) throw new Error('The project changed during Clips preparation.');
     const [emitMetering, mixerSupported] = await Promise.all([
       engineBridge?.probeMixerMeteringSupport(),
@@ -1419,7 +1413,6 @@ const clipPlayback = new ClipPlaybackController({
     if (mixerSupported) ensureMixerEditorIdentities(data);
     return prepareProjectClips(data, selection, directory, {
       ...preparation,
-      session: javaScriptSession ?? undefined,
       emitMetering,
       liveMixer: mixerSupported ? engineBridge?.getLiveMixerCompileOptions() : undefined,
     });
