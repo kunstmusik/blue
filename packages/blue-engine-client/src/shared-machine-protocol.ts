@@ -170,14 +170,18 @@ export function encodeMachineResources(
   const eligible = (rows: RuntimeScoreSharedCandidate['events']) =>
     new Set(rows.filter((e) => !e.trackTarget).map((e) => e.key));
   const events = new Map([[0n, eligible(score.events)]]);
-  for (const clip of score.clips ?? [])
+  for (const clip of score.clips ?? []) {
+    // Instance zero belongs exclusively to the Score.
+    check(clip.instanceId > 0n);
     if (!clip.audioReader) events.set(clip.instanceId, eligible(clip.events));
+  }
   for (const reader of score.readerEntries ?? [])
     events.get(reader.clipInstanceId)?.delete(reader.eventKey);
   const scope = new Map<number, bigint>();
   for (const r of bindings) {
     check(
-      Number.isInteger(r.occurrence) &&
+      r.eventKey > 0n &&
+        Number.isInteger(r.occurrence) &&
         occurrences[r.occurrence] &&
         events.get(r.clipInstance)?.delete(r.eventKey),
     );

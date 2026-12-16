@@ -179,6 +179,15 @@ it('binds exact Score events and rejects incomplete or malformed private resourc
   const clipPlan = { ...machines, bindings: [{ ...binding, clipInstance: 4n }] };
   expect(() => encodeMachineResources(clipPlan, { events: [], clips: [clip] })).not.toThrow();
   expect(() =>
+    encodeMachineResources(machines, { events: [], clips: [{ ...clip, instanceId: 0n }] }),
+  ).toThrow(/Machine resources/);
+  expect(() =>
+    encodeMachineResources(
+      { ...machines, bindings: [{ ...binding, eventKey: 0n }] },
+      { events: [{ ...score.events[0]!, key: 0n }] },
+    ),
+  ).toThrow(/Machine resources/);
+  expect(() =>
     encodeMachineResources(clipPlan, { events: [], clips: [{ ...clip, audioReader: true }] }),
   ).toThrow();
   expect(() =>
