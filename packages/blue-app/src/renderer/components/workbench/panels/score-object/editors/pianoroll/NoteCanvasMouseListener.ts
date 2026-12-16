@@ -1,5 +1,8 @@
+import { overlapsRollNote } from '../../../../../../../shared/project-performance';
 import type { NoteSnapshot, ScaleSnapshot, FieldDefSnapshot, DragMode, NoteData } from './types';
+import type { PianoRollAudition } from './PianoRollAudition';
 import {
+  pianoRollPitchAtY,
   snapBeatFloor,
   snapBeatRound,
   OCTAVES,
@@ -25,6 +28,7 @@ export interface NoteCanvasListenerCallbacks {
   readonly selectedFieldDef: FieldDefSnapshot | null;
   readonly pchGenerationMethod: number;
 
+  audition?: Pick<PianoRollAudition, 'begin' | 'replace' | 'end'>;
   addNote: (start: number, scaleDegree: number, octave: number, duration?: number) => void;
   commitNoteTimeEdit: (noteData: NoteData[], endData: NoteData[]) => void;
   commitFieldEdit: (
@@ -274,20 +278,7 @@ export class NoteCanvasMouseListener {
   }
 
   private yToPitch(y: number): { octave: number; scaleDegree: number } {
-    if (this.isMidi()) {
-      const rowFromTop = Math.floor(y / this.callbacks.noteHeight);
-      const midiNote = Math.max(0, Math.min(127, MIDI_NOTE_COUNT - 1 - rowFromTop));
-      const octave = Math.floor(midiNote / 12);
-      const scaleDegree = midiNote % 12;
-      return { octave, scaleDegree };
-    }
-    const nd = this.numDegrees();
-    const rowFromTop = Math.floor(y / this.callbacks.noteHeight);
-    const totalDegFromTop = OCTAVES * nd - 1 - rowFromTop;
-    const minOctave = CENTER_OCTAVE - Math.floor(OCTAVES / 2);
-    const octave = minOctave + Math.floor(totalDegFromTop / nd);
-    const scaleDegree = ((totalDegFromTop % nd) + nd) % nd;
-    return { octave: Math.max(minOctave, Math.min(minOctave + OCTAVES - 1, octave)), scaleDegree };
+    return pianoRollPitchAtY(y, this.callbacks.noteHeight, this.numDegrees(), this.isMidi());
   }
 
   private hitTestNotes(
@@ -298,13 +289,15 @@ export class NoteCanvasMouseListener {
     for (let i = notes.length - 1; i >= 0; i--) {
       const n = notes[i]!;
       const nx = this.beatToX(n.start);
-      const nw = n.duration * this.callbacks.pixelSecond;
+      const nw = Math.max(4, n.duration * this.callbacks.pixelSecond);
       const ny = this.pitchToY(n.octave, n.scaleDegree);
       if (x >= nx && x <= nx + nw && y >= ny && y <= ny + this.callbacks.noteHeight) {
         const fromLeft = x - nx;
         const fromRight = nx + nw - x;
-        if (fromLeft < EDGE) return { index: i, edge: 'left' };
-        if (fromRight < EDGE) return { index: i, edge: 'right' };
+        // Keep a playable body on short notes at low zoom.
+        const resizeEdge = Math.min(EDGE, nw / 3);
+        if (fromLeft < resizeEdge) return { index: i, edge: 'left' };
+        if (fromRight < resizeEdge) return { index: i, edge: 'right' };
         return { index: i, edge: 'body' };
       }
     }
@@ -403,9 +396,8 @@ export class NoteCanvasMouseListener {
         return;
       }
 
-      if (!this.callbacks.selectedIndices.has(hit.index)) {
-        this.callbacks.setSelection(new Set([hit.index]));
-      }
+      const wasSelected = this.callbacks.selectedIndices.has(hit.index);
+      if (!wasSelected) this.callbacks.setSelection(new Set([hit.index]));
 
       const { sourceData, sourceByIndex, sourceStart, minTimeAdjust } = this.getSourceData(
         hit.index,
@@ -446,6 +438,18 @@ export class NoteCanvasMouseListener {
           pointerX: e.clientX,
           pointerY: e.clientY,
         };
+        const { notes, audition } = this.callbacks;
+        const grabbed = notes[hit.index];
+        if (grabbed && audition) {
+          // Capture companions from the pre-drag selection and original note intervals.
+          const companionIndices = wasSelected
+            ? sourceData
+                .map(({ noteIndex }) => noteIndex)
+                .filter((index) => index !== hit.index && overlapsRollNote(grabbed, notes[index]!))
+                .sort((a, b) => a - b)
+            : undefined;
+          audition.begin('canvas', grabbed, hit.index, companionIndices);
+        }
       }
     } else {
       if (ctrlOrMeta) {
@@ -475,6 +479,7 @@ export class NoteCanvasMouseListener {
           pointerY: e.clientY,
         };
         this.previewNotes = new Map([[this.callbacks.notes.length, createNote]]);
+        this.callbacks.audition?.begin('canvas', createNote);
         this.callbacks.requestRedraw();
         return;
       }
@@ -494,13 +499,14 @@ export class NoteCanvasMouseListener {
   }
 
   mouseDragged(e: React.MouseEvent | MouseEvent): void {
-    this.updateGestureFromPointer(e.clientX, e.clientY);
+    this.updateGestureFromPointer(e.clientX, e.clientY, true);
   }
 
-  private updateGestureFromPointer(clientX: number, clientY: number): void {
+  private updateGestureFromPointer(clientX: number, clientY: number, physicalMotion = false): void {
     if (this.state.kind === 'idle') return;
     const rect = this.callbacks.getCanvasRect();
     if (!rect) return;
+    const pitchMotion = physicalMotion && clientY !== this.state.pointerY;
     const x = clientX - rect.left;
     const y = clientY - rect.top;
 
@@ -526,8 +532,27 @@ export class NoteCanvasMouseListener {
         this.state.pointerY = clientY;
         const deltaBeat = beat - this.state.startBeat;
         const nd = this.numDegrees();
-        const deltaOctave = octave - this.state.startOctave;
-        const deltaDegree = scaleDegree - this.state.startScaleDegree;
+        const requestedPitchDelta =
+          (octave - this.state.startOctave) * nd + scaleDegree - this.state.startScaleDegree;
+        const minOctave = this.isMidi() ? 0 : CENTER_OCTAVE - Math.floor(OCTAVES / 2);
+        const minPitch = minOctave * nd;
+        const maxPitch = minPitch + this.totalRows() - 1;
+        let pitchDelta = requestedPitchDelta;
+        if (pitchDelta > 0) {
+          for (const src of this.state.sourceData) {
+            pitchDelta = Math.min(
+              pitchDelta,
+              Math.max(0, maxPitch - (src.octave * nd + src.scaleDegree)),
+            );
+          }
+        } else if (pitchDelta < 0) {
+          for (const src of this.state.sourceData) {
+            pitchDelta = Math.max(
+              pitchDelta,
+              Math.min(0, minPitch - (src.octave * nd + src.scaleDegree)),
+            );
+          }
+        }
         const notes = this.callbacks.notes;
         const selected = this.callbacks.selectedIndices;
         const preview = new Map<number, NoteSnapshot>();
@@ -535,14 +560,19 @@ export class NoteCanvasMouseListener {
           const i = src.noteIndex;
           const note = notes[i];
           if (!note || (!selected.has(i) && i !== this.state.mouseNoteIndex)) continue;
+          const pitch = src.octave * nd + src.scaleDegree + pitchDelta;
           preview.set(i, {
             ...note,
             start: src.originStart + deltaBeat,
-            octave: src.octave + deltaOctave,
-            scaleDegree: (((src.scaleDegree + deltaDegree) % nd) + nd) % nd,
+            octave: Math.floor(pitch / nd),
+            scaleDegree: ((pitch % nd) + nd) % nd,
           });
         }
         this.previewNotes = preview;
+        if (pitchMotion) {
+          const grabbed = preview.get(this.state.mouseNoteIndex);
+          if (grabbed) this.callbacks.audition?.replace('canvas', grabbed);
+        }
         this.autoScroller.start();
         this.callbacks.requestRedraw();
         break;
@@ -575,6 +605,7 @@ export class NoteCanvasMouseListener {
           duration = Math.max(minDuration, duration);
         }
 
+        if (pitchMotion) this.callbacks.audition?.replace('canvas', { octave, scaleDegree });
         this.state.createNote = { ...this.state.createNote, duration };
         this.previewNotes = new Map([[this.callbacks.notes.length, this.state.createNote]]);
         this.callbacks.requestRedraw();
@@ -694,6 +725,7 @@ export class NoteCanvasMouseListener {
   }
 
   mouseReleased(_e?: React.MouseEvent | MouseEvent): void {
+    this.callbacks.audition?.end('canvas');
     this.autoScroller.stop();
     const state = this.state;
 
@@ -794,6 +826,7 @@ export class NoteCanvasMouseListener {
   }
 
   cancel(): void {
+    this.callbacks.audition?.end('canvas');
     if (this.state.kind === 'idle') return;
     this.autoScroller.stop();
     this.state = { kind: 'idle' };
@@ -802,6 +835,7 @@ export class NoteCanvasMouseListener {
   }
 
   dispose(): void {
+    this.callbacks.audition?.end('canvas');
     this.autoScroller.dispose();
     this.state = { kind: 'idle' };
     this.previewNotes = null;

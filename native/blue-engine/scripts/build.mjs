@@ -26,7 +26,8 @@ const target = parseTargetArgs();
 const buildTypeIndex = process.argv.indexOf('--build-type');
 const buildType = buildTypeIndex === -1 ? 'Release' : process.argv[buildTypeIndex + 1];
 const tracking = process.argv.includes('--performance-tracking');
-const noStage = process.argv.includes('--no-stage');
+const stage = !process.argv.includes('--no-stage') && buildType === 'Release' && !tracking;
+const requireSdk = stage && !process.argv.includes('--allow-missing-csound-sdk');
 const vcpkgRoot = await resolveVcpkgRoot();
 
 const suffix = tracking ? '-profiling' : '';
@@ -47,6 +48,7 @@ const configureArgs = [
   `-DVCPKG_TARGET_TRIPLET=${target.triplet}`,
   `-DVCPKG_OVERLAY_TRIPLETS=${join(packageRoot, 'triplets')}`,
   '-DBUILD_EXAMPLES=OFF',
+  `-DBLUE_REQUIRE_CSOUND_SDK=${requireSdk ? 'ON' : 'OFF'}`,
   `-DUSE_PERFORMANCE_TRACKING=${tracking ? 'ON' : 'OFF'}`,
   `-DBLUE_ENGINE_SOURCE_REVISION=${sourceRevision()}`,
 ];
@@ -63,7 +65,7 @@ const executable = join(
   target.executableName,
 );
 await access(executable, constants.X_OK);
-if (!noStage && buildType === 'Release' && !tracking) {
+if (stage) {
   const artifact = await stageArtifact({ target, builtExecutable: executable, buildType });
   process.stdout.write(`${artifact.executablePath}\n`);
 }

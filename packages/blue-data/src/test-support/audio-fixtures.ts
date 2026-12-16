@@ -90,6 +90,30 @@ export function buildWavBytes(
   return new Uint8Array(buf);
 }
 
+/** Build a silent WAV with a WAVE_FORMAT_EXTENSIBLE PCM or IEEE float layout. */
+export function buildExtensibleWavBytes(
+  channels: number,
+  sampleRate: number,
+  bitsPerSample: number,
+  frameCount: number,
+  formatTag: 1 | 3 = 1,
+): Uint8Array {
+  const wav = buildWavBytes(channels, sampleRate, bitsPerSample, frameCount);
+  const bytes = new Uint8Array(wav.length + 24);
+  bytes.set(wav.subarray(0, 36));
+  bytes.set(wav.subarray(36), 60);
+
+  const header = new DataView(bytes.buffer);
+  header.setUint32(4, bytes.length - 8, true);
+  header.setUint32(16, 40, true);
+  header.setUint16(20, 0xfffe, true);
+  header.setUint16(36, 22, true);
+  header.setUint16(38, bitsPerSample, true);
+  header.setUint32(44, formatTag, true);
+  bytes.set([0, 0, 0x10, 0, 0x80, 0, 0, 0xaa, 0, 0x38, 0x9b, 0x71], 48);
+  return bytes;
+}
+
 /**
  * Build a minimal deterministic AIFF byte array for testing.
  * The `SSND` chunk is omitted (not needed for COMM-based parsing).

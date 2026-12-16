@@ -4,9 +4,8 @@
  * This module implements the Java-compatible target selection, isolated-copy
  * preparation, synchronous/asynchronous SoundObject generation, Java-compatible
  * `60 / tempo` note scaling, atomic batch merging, and prepared-score-text
- * conversion. It performs NO engine submission, NO process spawning, NO I/O,
- * and imports no host (Electron/Node) modules — it is reusable by `@blue/data`
- * unit tests and the main-owned trigger controller alike.
+ * conversion. The host owns engine submission and external dependency
+ * resolution, so this module imports no host (Electron/Node) modules.
  *
  * Java parity reference (see specs/065-blue-live-parity/research.md):
  *   - Selected trigger targets one populated cell regardless of `enabled`.
@@ -27,6 +26,7 @@ import { LiveObject } from './live-object';
 import { LiveObjectBins } from './live-object-bins';
 import { CompileData } from '../compile-data';
 import { NoteList } from '../sound-objects/note-list';
+import { prepareLiveNote } from './prepare-live-note';
 import { SoundObject } from '../sound-objects/sound-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { TimePosition } from '../time/time-position';
@@ -65,6 +65,20 @@ export type TriggerPreparationResult =
       empty: TriggerEmptyResult;
     };
 
+/** One processed Live note in trigger order, ready for resolution against the sounding orchestra. */
+export interface PreparedLiveNote {
+  /** Stable ID of the Live cell that generated this note. */
+  readonly liveObjectId: string;
+  /** Authored Csound instrument name or positive numeric p1, including its fractional instance tag. */
+  readonly instrument: number | string;
+  /** Relative start in seconds after applying Live tempo. */
+  readonly startSeconds: number;
+  /** Signed score duration in seconds. A negative value denotes a held or tied note. */
+  readonly durationSeconds: number;
+  /** Numeric or decoded Csound string values from p4 onward in original order. */
+  readonly pfields: readonly (number | string)[];
+}
+
 /** Generated Csound score and context for one Blue Live trigger request. */
 export interface PreparedScoreBatch {
   /** Stable LiveObject IDs in deterministic column-major target order. */
@@ -75,6 +89,10 @@ export interface PreparedScoreBatch {
   noteCount: number;
   /** Score text; empty only when the generated note count is zero. */
   scoreText: string;
+  /** Complete structured notes in score text order, or an empty array if managed admission is unsupported. */
+  rows: readonly PreparedLiveNote[];
+  /** Reason the whole batch requires score-text semantics outside managed Live input. */
+  managedError?: string;
   /** Exactly `60 / tempo`. */
   tempoScale: number;
   /** The tempo used for scaling. */
@@ -121,6 +139,8 @@ export interface TriggerRuntimeContext {
   javaScriptSession?: JavaScriptSession;
   /** Host adapter for Clojure and Jython execution. */
   javaRuntimeClient?: JavaRuntimeClientContract | null;
+  /** Optionally resolves external Scala files on each selected target's isolated SoundObject. */
+  resolveTuningDependencies?: (soundObject: SoundObject) => void;
 }
 
 /**
@@ -245,6 +265,8 @@ export async function prepareTriggerBatch(
   // only on the isolated copy: set the copied TimeBehavior to NONE so the
   // generated notes preserve their authored timing, then scale by tempo.
   const merged = new NoteList();
+  const rows: PreparedLiveNote[] = [];
+  let managedError: string | undefined;
 
   try {
     for (const target of targets) {
@@ -266,6 +288,19 @@ export async function prepareTriggerBatch(
           failure: {
             code: 'generation-failed',
             message: LIVE_MACHINE_OUTPUT_MESSAGE,
+            targetId: target.getUniqueId(),
+          },
+        };
+      }
+
+      try {
+        runtime?.resolveTuningDependencies?.(soundObject);
+      } catch (error) {
+        return {
+          kind: 'failure',
+          failure: {
+            code: 'generation-failed',
+            message: error instanceof Error ? error.message : String(error),
             targetId: target.getUniqueId(),
           },
         };
@@ -306,6 +341,17 @@ export async function prepareTriggerBatch(
 
         scaleNotesByTempo(notes, tempoScale);
         merged.merge(notes);
+        if (managedError === undefined) {
+          for (const note of notes) {
+            const prepared = prepareLiveNote(note, target.getUniqueId());
+            if (typeof prepared === 'string') {
+              managedError = prepared;
+              rows.length = 0;
+              break;
+            }
+            rows.push(prepared);
+          }
+        }
       } finally {
         // Restore the copied object's authored TimeBehavior on the isolated copy.
         soundObject.setTimeBehavior(originalTimeBehavior);
@@ -337,6 +383,8 @@ export async function prepareTriggerBatch(
       targetCount: targets.length,
       noteCount,
       scoreText,
+      rows,
+      ...(managedError === undefined ? {} : { managedError }),
       tempoScale,
       tempo,
     },

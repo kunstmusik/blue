@@ -173,6 +173,8 @@ describe('workbench tree movement lifecycle', () => {
     document.body.appendChild(host);
     root = createRoot(host);
 
+    installLayoutFixtureStyles();
+
     (window as unknown as { blueAPI: Record<string, unknown> }).blueAPI = {
       getFileManagerRoots: async () => makeRoots(),
       listFileManagerDirectory: async () => directoryResult(),
@@ -273,9 +275,11 @@ describe('workbench tree movement lifecycle', () => {
       await act(async () => {});
       expect(audioRow.className).toContain('bg-app-accent');
 
-      const initialScrollContainer = document.querySelector<HTMLElement>(
-        '[data-testid="panel-host-BlueFileManagerTopComponent"] div[style*="overflow: auto"]',
-      )!;
+      const fileManagerScroller = () =>
+        host.querySelector<HTMLElement>(
+          '[data-testid="panel-host-BlueFileManagerTopComponent"] div[style*="overflow: auto"]',
+        );
+      const initialScrollContainer = fileManagerScroller()!;
       initialScrollContainer.scrollTo(0, 8);
       initialScrollContainer.dispatchEvent(new Event('scroll', { bubbles: true }));
       await act(async () => {});
@@ -285,6 +289,9 @@ describe('workbench tree movement lifecycle', () => {
       const bottomHeightBefore = api.groups
         .find((group) => group.id === 'blue-aux-edge-bottom')!
         .element.getBoundingClientRect().height;
+      expect(initialScrollContainer.clientHeight, 'tree viewport fits its dock').toBeLessThan(
+        bottomHeightBefore,
+      );
 
       const fileManagerPanel = api.getPanel('BlueFileManagerTopComponent');
       expect(fileManagerPanel).toBeDefined();
@@ -313,7 +320,12 @@ describe('workbench tree movement lifecycle', () => {
         await act(async () => {
           api.getPanel('BlueFileManagerTopComponent')?.api.setActive();
         });
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        // File Manager can restore the physical position on the next layout frame.
+        await expect
+          .poll(() => fileManagerScroller()?.scrollTop, {
+            message: `cycle ${cycle}: scroll retained across ${targetEdge}`,
+          })
+          .toBe(8);
 
         expect(
           document.querySelector('[title="/work/project.blue"]'),
@@ -326,14 +338,6 @@ describe('workbench tree movement lifecycle', () => {
           selectedRow.className,
           `cycle ${cycle}: selection retained across ${targetEdge}`,
         ).toContain('bg-app-accent');
-        const scrollContainer = document.querySelector<HTMLElement>(
-          '[data-testid="panel-host-BlueFileManagerTopComponent"] div[style*="overflow: auto"]',
-        )!;
-        expect(
-          scrollContainer.scrollTop,
-          `cycle ${cycle}: scroll retained across ${targetEdge}`,
-        ).toBe(8);
-
         const bottomGroupAfter = api.groups.find((group) => group.id === 'blue-aux-edge-bottom')!;
         expect(
           bottomGroupAfter.element.getBoundingClientRect().height,

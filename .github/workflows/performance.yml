@@ -80,7 +80,7 @@ jobs:
         run: |
           pnpm --filter @blue/data build
           pnpm --filter @blue/engine-client build
-          pnpm --filter @blue/engine-native build
+          pnpm --filter @blue/engine-native build --allow-missing-csound-sdk
       - name: Install pinned Csound runtime for tests
         shell: bash
         run: |
@@ -93,7 +93,11 @@ jobs:
           runtime="$RUNNER_TEMP/csound/csound-linux-minimal-x86_64-7.0.0"
           echo "LIBCSOUND_PATH=$runtime/libcsound64.so" >> "$GITHUB_ENV"
           echo "OPCODE7DIR64=$runtime/plugins" >> "$GITHUB_ENV"
+      # This job builds the sidecar before installing the runtime-only archive.
+      # It collects the five core cases without the optional plugin SDK.
       - name: Engine measurements
+        env:
+          BLUE_REQUIRE_TRACKED_PERFORMANCE_ENGINE: '0'
         run: pnpm --filter @blue/app test:performance:engine
       - name: Upload observations
         if: always()

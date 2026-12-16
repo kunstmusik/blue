@@ -1,4 +1,5 @@
 import type { ScoreRowObjectSnapshot } from '../types';
+import type { TimeConversionContext } from '../../../../../time/time-unit-logic';
 import GenericScoreObjectBar from './GenericScoreObjectBar';
 import CommentScoreObjectBar from './CommentScoreObjectBar';
 import LetterScoreObjectBar from './LetterScoreObjectBar';
@@ -15,10 +16,15 @@ export interface BarRendererProps {
   rowHeight: number;
   durationBeats: number;
   startBeats?: number;
+  audioClipClock?: TimeConversionContext;
+  /** Absolute Score position when the bar is placed inside an already-positioned wrapper. */
+  timelineStartBeats?: number;
   audioClipPreview?: {
     fadeInBeats?: number;
     fadeOutBeats?: number;
     fileStartTimeBeats?: number;
+    sourceStartSeconds?: number;
+    sourceEndSeconds?: number;
   };
 }
 

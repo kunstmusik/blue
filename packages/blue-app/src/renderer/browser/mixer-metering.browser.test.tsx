@@ -1,3 +1,4 @@
+import '../styles/index.css';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -8,8 +9,51 @@ import {
   type MixerSnapshot,
 } from '../../shared/project-editor';
 import ChannelStrip from '../components/workbench/panels/mixer/ChannelStrip';
-import { meterStore } from '../stores/meter-store';
+import { MeterCanvas } from '../components/workbench/panels/mixer/MeterCanvas';
+import { MeterStore, meterStore } from '../stores/meter-store';
 import type { MeterBindingMapPayload } from '../../shared/meter-types';
+
+it('keeps a renamed return reading and rejects stale frames for a reused meter slot', () => {
+  const store = new MeterStore();
+  const binding = (
+    bindingRevision: number,
+    stripId: string,
+    displayName: string,
+    incarnation: string,
+  ) => ({
+    nchnls: 2,
+    bindingRevision,
+    retainExisting: bindingRevision > 1,
+    entries: [{ kind: 'sub' as const, csdKey: 'slot-7', stripId, displayName, incarnation }],
+  });
+  const frame = (bindingRevision: number, sequence: number, peak: number) => ({
+    sequence,
+    bindingRevision,
+    channels: [{ csdKey: 'slot-7', rms: [peak, peak], peak: [peak, peak] }],
+  });
+  store.setBindingMap(binding(1, 'room', 'Room', '112'));
+  store.processMeterFrame(frame(1, 1, 0.5));
+  const peak = store.getMaxHeldPeak('room');
+  expect(peak).toBeCloseTo(-6.02);
+
+  store.setBindingMap(binding(2, 'room', 'Chamber', '112'));
+  expect(store.getMaxHeldPeak('room')).toBe(peak);
+  store.setBindingMap(binding(3, 'replacement', 'Room', '113'));
+  expect(store.getStripState('room')).toBeUndefined();
+  expect(store.getMaxHeldPeak('replacement')).toBe(-Infinity);
+  store.processMeterFrame(frame(2, 100, 2));
+  store.setBindingMap(binding(2, 'room', 'Chamber', '112'));
+  expect(store.getIsClipped('replacement')).toBe(false);
+  expect(store.getStripState('room')).toBeUndefined();
+  store.processMeterFrame(frame(3, 2, 0.25));
+  expect(store.getMaxHeldPeak('replacement')).toBeCloseTo(-12.04);
+
+  store.setBindingMap(binding(4, 'replacement', 'Room', '114'));
+  expect(store.getMaxHeldPeak('replacement')).toBe(-Infinity);
+  store.reset();
+  store.processMeterFrame(frame(4, 3, 2));
+  expect(store.getMaxHeldPeak('replacement')).toBe(-Infinity);
+});
 
 // Production-style mixer metering performance gate (Spec 104 T045, FR-013,
 // SC-003): mounts 64 real ChannelStrip components (with live MeterCanvas
@@ -302,6 +346,75 @@ describe('Mounted 64-strip mixer metering frame-rate gate (SC-003, FR-013)', () 
       }
       // The runner evaluates all fixed pairs across processes; assertions above
       // still fail immediately for broken fixtures, handlers, or cleanup.
+    },
+  );
+
+  it.each([9, 128, 256])('fits the rightmost lane of a %i-channel strip', async (nchnls) => {
+    host.style.transform = 'none';
+    host.style.height = '460px';
+    setupBindingMap(channels, nchnls);
+    await act(async () => {
+      root.render(
+        <ChannelStrip
+          mixer={{ ...mixer, enableMeters: true }}
+          channel={mixer.master}
+          isMaster
+          isSubChannel={false}
+          projectSessionId={1}
+          projectRevision={1}
+          onPatch={onPatch}
+        />,
+      );
+    });
+    const strip = host.querySelector('.mixer-channel-strip')!;
+    const area = strip.querySelector('.mixer-level-controls')!.getBoundingClientRect();
+    const meter = strip.querySelector('canvas')!.getBoundingClientRect();
+    expect(strip.getBoundingClientRect().width).toBe(88);
+    expect(meter.width).toBe(36);
+    expect(meter.right).toBeLessThanOrEqual(area.right);
+  });
+
+  it.each([128, 256])(
+    'renders and clears the highest lanes of a %i-channel meter',
+    async (nchnls) => {
+      host.style.transform = 'none';
+      meterStore.setBindingMap({
+        nchnls,
+        entries: [
+          { kind: 'master', csdKey: 'sub_Master', stripId: 'master', displayName: 'Master' },
+        ],
+      });
+      await act(async () => {
+        root.render(<MeterCanvas stripId="master" height={80} />);
+      });
+
+      const canvas = host.querySelector('canvas')!;
+      expect(canvas.getBoundingClientRect().width).toBe(36);
+      const dpr = window.devicePixelRatio || 1;
+      const context = canvas.getContext('2d')!;
+      const lastLanesShowOverload = () => {
+        // Read the top of the clip boxes, above the white notch indicator.
+        const pixels = context.getImageData(
+          Math.floor(32 * dpr),
+          Math.ceil(3 * dpr),
+          Math.ceil(3 * dpr),
+          1,
+        ).data;
+        for (let index = 0; index < pixels.length; index += 4) {
+          if (pixels[index]! > pixels[index + 1]! + 20) return true;
+        }
+        return false;
+      };
+
+      const rms = Array.from({ length: nchnls }, () => 0);
+      const peak = Array.from({ length: nchnls }, (_, lane) => (lane >= nchnls - 16 ? 1.1 : 0));
+      meterStore.processMeterFrame({
+        sequence: 1,
+        channels: [{ csdKey: 'sub_Master', rms, peak }],
+      });
+      await expect.poll(lastLanesShowOverload).toBe(true);
+      await act(async () => canvas.click());
+      await expect.poll(lastLanesShowOverload).toBe(false);
     },
   );
 

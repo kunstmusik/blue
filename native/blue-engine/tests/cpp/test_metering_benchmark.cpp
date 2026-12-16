@@ -73,6 +73,7 @@ std::string buildOrchestra(bool metered) {
     orc += "  kMeterSamples += ksmps\n";
     orc += "  if kMeterSamples >= kMeterWindow then\n";
     orc += "    kMeterTrig = 1\n";
+    orc += "    kMeterBlocks = kMeterSamples / ksmps\n";
     orc += "    kMeterSamples = 0\n";
     orc += "  else\n";
     orc += "    kMeterTrig = 0\n";
@@ -81,9 +82,13 @@ std::string buildOrchestra(bool metered) {
       for (int ch = 0; ch < kChannels; ++ch) {
         const std::string key =
             "src" + std::to_string(i) + "_" + std::to_string(ch);
-        orc += "  kRms_" + key + " rms aSig\n";
+        orc += "  kSum_" + key + " init 0\n";
+        orc += "  kPower_" + key + " downsamp aSig * aSig, ksmps\n";
+        orc += "  kSum_" + key + " += kPower_" + key + "\n";
         orc += "  kPk_" + key + " maxk aSig, kMeterTrig, 1\n";
         orc += "  if kMeterTrig == 1 then\n";
+        orc += "    kRms_" + key + " = sqrt(kSum_" + key + " / kMeterBlocks)\n";
+        orc += "    kSum_" + key + " = 0\n";
         orc += "    chnset kRms_" + key + ", \"bm_meter_rms_" + key + "\"\n";
         orc += "    chnset kPk_" + key + ", \"bm_meter_peak_" + key + "\"\n";
         orc += "  endif\n";

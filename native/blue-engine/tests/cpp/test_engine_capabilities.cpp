@@ -1,5 +1,7 @@
 #include "protocol/Capabilities.h"
 #include "protocol/Protocol.h"
+#include "csound/LiveMixerHost.h"
+#include "csound/RuntimeScoreHost.h"
 
 #include <cassert>
 #include <cstring>
@@ -19,6 +21,8 @@ int main() {
   assert(json.find(blue::BLUE_ENGINE_AUTOMATION_DECIMAL_FEATURE) != std::string::npos);
   assert(json.find(blue::BLUE_ENGINE_OWNER_LIVENESS_FEATURE) != std::string::npos);
   assert(json.find(blue::BLUE_ENGINE_BATCH_CHANNELS_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_GATE_WRITE_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_CHANNEL_ORDER_FEATURE) != std::string::npos);
   static_assert(static_cast<uint8_t>(blue::Command::BATCH_SET_CHANNELS) == 0x14);
   static_assert(static_cast<uint8_t>(blue::Command::BATCH_GET_CHANNELS) == 0x15);
   assert(json.find(blue::BLUE_ENGINE_BATCH_AUTOMATIONS_FEATURE) != std::string::npos);
@@ -29,11 +33,41 @@ int main() {
   assert(json.find("\"csound-utility-v1\"") != std::string::npos);
   assert(json.find("\"csound-performance-v1\"") != std::string::npos);
   assert(json.find("\"csound-confined-render-v5\"") != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE) != std::string::npos);
+  assert(json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE) != std::string::npos);
+  static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_STATUS) == 0x34);
+  static_assert(static_cast<uint8_t>(blue::Command::RUNTIME_SCORE_CLIPS_FEEDBACK) == 0x35);
+  assert(json.find("\"runtime-score-wide-pfields-v1\"") != std::string::npos);
+  assert(json.find("runtimeScoreHost") == std::string::npos);
+  static_assert(static_cast<uint8_t>(blue::Command::PROJECT_EVALUATE) == 0x63);
+  if ((json.find(blue::BLUE_ENGINE_PROJECT_EVALUATE_FEATURE) != std::string::npos) !=
+      blue::runtimeScoreHostBuilt()) {
+    std::cerr << "Project evaluation capability did not match the built shared host\n";
+    return 1;
+  }
+  static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_STATUS) == 0x47);
+  static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_CONTROL) == 0x4c);
+  for (const auto *feature : {blue::BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE,
+                              blue::BLUE_ENGINE_LIVE_MIXER_ROUTING_FEATURE}) {
+    if ((json.find(feature) != std::string::npos) != blue::liveMixerHostBuilt()) {
+      std::cerr << feature << " capability did not match the built mixer host\n";
+      return 1;
+    }
+  }
 
   blue::CsoundLoadReport loadReport;
   loadReport.status = blue::CsoundLoadStatus::READY;
   loadReport.versionRaw = 7000;
   loadReport.message = "ready";
+  auto probeJson = blue::csoundProbeJson(loadReport);
+  assert(probeJson.find("\"runtimeScoreHost\":\"not-present\"") != std::string::npos);
+  loadReport.scoreHostStatus = blue::RuntimeScoreHostStatus::AVAILABLE;
+  probeJson = blue::csoundProbeJson(loadReport);
+  assert(probeJson.find("\"runtimeScoreHost\":\"available\"") != std::string::npos);
   blue::CsoundIoReport ioReport;
   ioReport.audioModules.push_back({"module\"name", "audio"});
   ioReport.audioOutputs.push_back({"audio", "output", "module\"name",

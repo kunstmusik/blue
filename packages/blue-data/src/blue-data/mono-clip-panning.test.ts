@@ -105,6 +105,22 @@ function extractBlueMixer(csdText: string): string {
 }
 
 describe('mono clip panning mixer stage CSD (Spec 112 T072)', () => {
+  it('emits both panner layouts before the first stereo effect is inserted', () => {
+    const data = createPanningProject({ sourcePan: 0.25 });
+    const manifest = monoObservationManifest();
+    const before = data.toRealtimePlaybackCSD(undefined, false, manifest, {});
+    expect(extractBlueMixer(before.csdText)).toMatch(
+      /kMixStereo blueMixerStereo 0, 1.*?kBlueSmoothTopology = 1.*?if kMixStereo == 0 then/s,
+    );
+    const effect = new Effect();
+    effect.setCode('aout1 = ain1\naout2 = ain2 * -1');
+    data.getMixer().getChannels()[0]!.getPreEffects().push(effect);
+    const after = data.toRealtimePlaybackCSD(undefined, false, manifest, {});
+    expect(after.startupDependencySignature).toBe(before.startupDependencySignature);
+    expect(after.csdText).toContain(';@blue-live-mixer-stereo 0');
+    expect(extractBlueMixer(data.toDiskCSD(undefined, manifest))).not.toContain('blueMixerStereo');
+  });
+
   it('emits the equal-power Mono Pan law for a verified all-mono channel', () => {
     const data = createPanningProject({ clips: [{ file: MONO_CLIP }], sourcePan: 0.25 });
     const { csdText } = data.toRealtimePlaybackCSD(undefined, false, monoObservationManifest());
@@ -174,7 +190,7 @@ describe('mono clip panning mixer stage CSD (Spec 112 T072)', () => {
     const panStage = mixerText.indexOf('$BLUE_MIXER_CALC_PAN_GAINS(');
     const panApply = mixerText.indexOf('ga_bluemix_0_0 *= 1.4142135623730951 * k_pan_l');
     const outputGate = mixerText.indexOf('ga_bluemix_0_0 = ga_bluemix_0_0 * kMixGateState_1');
-    const meterTap = mixerText.indexOf('kMeter_rms_0 rms ga_bluemix_0_0');
+    const meterTap = mixerText.indexOf('kMeter_power_0 downsamp ga_bluemix_0_0');
     const parentRouting = mixerText.indexOf('ga_bluesub_Master_0\t+=\tga_bluemix_0_0');
 
     expect(sendTap).toBeGreaterThanOrEqual(0);

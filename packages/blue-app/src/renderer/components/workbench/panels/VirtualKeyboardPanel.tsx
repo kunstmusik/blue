@@ -1,4 +1,12 @@
-import { useCallback, useMemo, type KeyboardEvent, type ReactElement } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  type KeyboardEvent,
+  type ReactElement,
+} from 'react';
 import { useProjectStore } from '../../../stores/project-store';
 import { useBlueLiveStore } from '../../../stores/blue-live-store';
 import { useMidiRoutingStore } from '../../../stores/midi-routing-store';
@@ -20,6 +28,10 @@ function clampMidiNote(note: number): number {
 export default function VirtualKeyboardPanel(): ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
   const running = useBlueLiveStore((state) => state.running);
+  const sessionId = useBlueLiveStore((state) => state.sessionId);
+  const inputEpoch = useBlueLiveStore((state) => state.inputEpoch);
+  const panelId = useId();
+  const computerNotes = useRef(new Map<string, number>());
   // Spec 067: shared routing mode + focus authority for hardware and Virtual Keyboard.
   const routingMode = useMidiRoutingStore((state) => state.mode);
   const focusedTarget = useMidiRoutingStore((state) => state.focusedTarget);
@@ -59,50 +71,48 @@ export default function VirtualKeyboardPanel(): ReactElement {
       midiNote: number,
       source: 'mouse' | 'computer',
     ): Promise<boolean> => {
-      if (!loaded || !running) return false;
-      const requestVelocity = velocityOverride ? velocity : 127;
-      try {
-        // SPEC 058: route through the shared renderer note router so hardware
-        // and Virtual Keyboard inputs follow identical mapping and held-note
-        // cleanup behavior.
-        const result = await routeVirtualKeyboardNote({
-          type,
-          midiNote: clampMidiNote(midiNote),
-          velocity: requestVelocity,
-          channel,
-          source,
-          timestamp: performance.now(),
-        });
-        if (!result.accepted) return false;
-      } catch {
-        return false;
-      }
-      if (type === 'noteOn') {
-        pressNote(clampMidiNote(midiNote), source);
-      } else {
-        releaseNote(clampMidiNote(midiNote), source);
-      }
-      return true;
+      const pitch = clampMidiNote(midiNote);
+      if (type === 'noteOn' && (!loaded || !running)) return false;
+      const token = type === 'noteOn' ? pressNote(pitch, source) : undefined;
+      if (type === 'noteOn' && !token) return false;
+      if (type === 'noteOff' && !releaseNote(pitch, source)) return false;
+      const result = await routeVirtualKeyboardNote({
+        type,
+        midiNote: pitch,
+        velocity: velocityOverride ? velocity : 127,
+        channel,
+        source,
+        panelId,
+        timestamp: performance.now(),
+      });
+      if (!result.accepted && token) releaseNote(pitch, source, token);
+      return result.accepted;
     },
-    [channel, loaded, pressNote, releaseNote, running, velocity, velocityOverride],
+    [channel, loaded, panelId, pressNote, releaseNote, running, velocity, velocityOverride],
   );
 
-  const releaseAllPressedNotes = useCallback(async () => {
-    if (!loaded || !running) {
-      clearPressedNotes();
-      return;
-    }
-    try {
-      // Release Virtual Keyboard source's held notes through the shared router
-      // so engine-level note-offs are emitted deterministically.
-      const sentByRouter = await releaseAllVirtualKeyboardSources();
-      if (!sentByRouter) {
-        await window.blueAPI?.sendBlueLiveAllNotesOff?.();
-      }
-    } finally {
-      clearPressedNotes();
-    }
-  }, [clearPressedNotes, loaded, running]);
+  const releasePanelNotes = useCallback(() => {
+    computerNotes.current.clear();
+    clearPressedNotes();
+    void releaseAllVirtualKeyboardSources(panelId);
+  }, [clearPressedNotes, panelId]);
+
+  useEffect(() => {
+    computerNotes.current.clear();
+    clearPressedNotes();
+  }, [clearPressedNotes, inputEpoch, loaded, running, sessionId]);
+
+  useEffect(
+    () => () => {
+      void releaseAllVirtualKeyboardSources(panelId);
+    },
+    [panelId],
+  );
+
+  const panic = useCallback(() => {
+    // The main-owned cancellation epoch invalidates every outstanding press.
+    if (running) void window.blueAPI?.sendBlueLiveAllNotesOff?.(sessionId);
+  }, [running, sessionId]);
 
   const handleNoteOn = useCallback(
     (keyIndex: number) => {
@@ -149,11 +159,13 @@ export default function VirtualKeyboardPanel(): ReactElement {
 
       const note = getMidiNoteFromComputerKey(event.key, octave);
       if (note === null) return;
-      if (event.repeat || hasPressedNote(note, 'computer')) {
+      const key = event.code || event.key;
+      if (event.repeat || computerNotes.current.has(key) || hasPressedNote(note, 'computer')) {
         event.preventDefault();
         return;
       }
       event.preventDefault();
+      computerNotes.current.set(key, note);
       void sendTrigger('noteOn', note, 'computer');
     },
     [channel, hasPressedNote, loaded, octave, running, sendTrigger, setChannel, setOctave],
@@ -161,20 +173,20 @@ export default function VirtualKeyboardPanel(): ReactElement {
 
   const handleKeyUp = useCallback(
     (event: KeyboardEvent<HTMLCanvasElement>) => {
-      const note = getMidiNoteFromComputerKey(event.key, octave);
-      if (note === null) return;
+      const key = event.code || event.key;
+      const note = computerNotes.current.get(key);
+      if (note === undefined) return;
       event.preventDefault();
-      if (hasPressedNote(note, 'computer')) {
-        void sendTrigger('noteOff', note, 'computer');
-      }
+      computerNotes.current.delete(key);
+      void sendTrigger('noteOff', note, 'computer');
     },
-    [hasPressedNote, octave, sendTrigger],
+    [sendTrigger],
   );
 
   const handleBlur = useCallback(() => {
     setFocused(false);
-    void releaseAllPressedNotes();
-  }, [releaseAllPressedNotes, setFocused]);
+    releasePanelNotes();
+  }, [releasePanelNotes, setFocused]);
 
   const displayChannel = channel + 1;
 
@@ -272,8 +284,8 @@ export default function VirtualKeyboardPanel(): ReactElement {
         <button
           type="button"
           className="ml-auto rounded border border-blue-border bg-blue-surface px-3 py-1 text-role-body text-gray-100 transition hover:border-blue-accent disabled:opacity-50"
-          onClick={() => void releaseAllPressedNotes()}
-          disabled={!loaded}
+          onClick={panic}
+          disabled={!loaded || !running}
         >
           All Notes Off
         </button>

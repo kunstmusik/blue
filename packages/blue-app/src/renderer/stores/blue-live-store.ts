@@ -1,5 +1,4 @@
 import { create } from 'zustand';
-import type { AudioLayoutDiagnostic } from '../../shared/audio-layout';
 import type { BlueLiveStatus, BlueLiveStatusSnapshot } from '../../shared/blue-live-status';
 
 /**
@@ -19,8 +18,10 @@ interface BlueLiveState {
   running: boolean;
   message: string;
   sessionId: number;
+  sequence?: string;
+  repeatArmed: boolean;
+  inputEpoch: string;
   projectRevision: number | null;
-  layoutDiagnostic: AudioLayoutDiagnostic | null;
   initialized: boolean;
   trigger: BlueLiveTriggerFeedback;
 }
@@ -28,7 +29,7 @@ interface BlueLiveState {
 interface BlueLiveActions {
   setStatusFromSnapshot: (snapshot: BlueLiveStatusSnapshot) => void;
   reset: () => void;
-  setTriggerBusy: () => void;
+  setTriggerBusy: () => number;
   setTriggerResult: (status: Omit<BlueLiveTriggerFeedback, 'token'>) => void;
   clearTrigger: () => void;
 }
@@ -46,8 +47,9 @@ const initialState: BlueLiveState = {
   running: false,
   message: '',
   sessionId: 0,
+  repeatArmed: false,
+  inputEpoch: '1',
   projectRevision: null,
-  layoutDiagnostic: null,
   initialized: false,
   trigger: initialTrigger,
 };
@@ -58,26 +60,40 @@ export const useBlueLiveStore = create<BlueLiveStore>((set) => ({
   ...initialState,
 
   setStatusFromSnapshot: (snapshot) =>
-    set({
-      status: snapshot.status,
-      running: snapshot.running,
-      message: snapshot.message ?? '',
-      sessionId: snapshot.sessionId,
-      projectRevision: snapshot.projectRevision ?? null,
-      layoutDiagnostic: snapshot.layoutDiagnostic ?? null,
-      initialized: true,
+    set((state) => {
+      if (
+        snapshot.sequence !== undefined &&
+        state.sequence !== undefined &&
+        (BigInt(snapshot.sequence) < BigInt(state.sequence) ||
+          (state.initialized && snapshot.sequence === state.sequence))
+      )
+        return state;
+      return {
+        status: snapshot.status,
+        running: snapshot.running,
+        message: snapshot.message ?? '',
+        sessionId: snapshot.sessionId,
+        sequence: snapshot.sequence ?? state.sequence,
+        repeatArmed: snapshot.repeatArmed ?? false,
+        inputEpoch: snapshot.inputEpoch ?? '1',
+        projectRevision: snapshot.projectRevision ?? null,
+        initialized: true,
+        trigger:
+          state.sessionId !== snapshot.sessionId ||
+          state.inputEpoch !== (snapshot.inputEpoch ?? '1') ||
+          (state.running && !snapshot.running)
+            ? { ...initialTrigger, token: ++triggerTokenCounter }
+            : state.trigger,
+      };
     }),
 
-  reset: () => set(initialState),
+  reset: () => set((state) => ({ ...initialState, sequence: state.sequence })),
 
-  setTriggerBusy: () =>
-    set(() => ({
-      trigger: {
-        status: 'busy',
-        message: '',
-        token: ++triggerTokenCounter,
-      },
-    })),
+  setTriggerBusy: () => {
+    const token = ++triggerTokenCounter;
+    set({ trigger: { status: 'busy', message: '', token } });
+    return token;
+  },
 
   setTriggerResult: (result) =>
     set(() => ({

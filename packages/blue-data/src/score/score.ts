@@ -118,8 +118,9 @@ export class Score extends Array<LayerGroup<Layer>> {
    * This must run before Arrangement UDO, parameter, string, ftable, and
    * global dependency collection so Track instruments participate exactly
    * like project Arrangement instruments without mutating the project.
+   * @param mode - Use the render Arrangement's copy mode to preserve parameter IDs for live bindings.
    */
-  prepareTrackInstruments(compileData: CompileData): void {
+  prepareTrackInstruments(compileData: CompileData, mode: CopyMode = 'duplication'): void {
     for (const layerGroup of this) {
       if (!(layerGroup instanceof TrackLayerGroup)) continue;
       for (const track of layerGroup) {
@@ -127,7 +128,7 @@ export class Score extends Array<LayerGroup<Layer>> {
         if (!instrument || !instrument.isEnabled()) continue;
         if (compileData.getTrackInstrumentId(track.getUniqueId()) !== undefined) continue;
 
-        const renderInstrument = instrument.deepCopy();
+        const renderInstrument = instrument.deepCopy(mode);
         const runtimeId = compileData.addInstrument(renderInstrument);
         compileData.addInstrSourceId(renderInstrument, track.getUniqueId());
         compileData.setTrackInstrumentId(track.getUniqueId(), runtimeId);

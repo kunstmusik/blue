@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { BlueData } from '@blue/data';
+import { BlueData, PianoRoll, TrackLayerGroup } from '@blue/data';
 import {
   runCsdImportReplacement,
   runMidiImportReplacement,
@@ -11,6 +11,7 @@ import {
 import { createProjectLifecycle } from './project-lifecycle';
 import { ProjectSession } from './project-session';
 import { ProjectHistory } from './project-history';
+import { MockHistoryContext } from './project-history-test-support';
 import { prepareProjectXml, resolveProjectSaveDecision } from './project-replacement-flow';
 
 describe('CSD replacement entry point', () => {
@@ -959,59 +960,116 @@ describe('terminal decision boundary pass-through (spec 109 T029)', () => {
   });
 });
 
-it('noninteractive XML rejection keeps the active session and runtimes untouched', async () => {
-  const session = new ProjectSession();
-  const active = new BlueData();
-  active.getProjectProperties().title = 'Active document';
-  session.replace(active, 'C:\\Users\\Blue\\active.blue');
-  const history = new ProjectHistory({ session });
-  history.checkpointSave();
-  session.recordMutation({ changed: true });
-  const before = session.read();
-  const beforeXml = active.saveToString();
-  const beforeHistory = history.readEntries();
-  const beforeSaveState = history.getSaveState();
-  let runtime = 'playing';
-  const events: string[] = [];
-  const lifecycle = createProjectLifecycle({
-    session,
-    history,
-    stopProjectRuntimes: () => {
-      runtime = 'stopped';
-      events.push('stop-runtime');
-    },
-    closeProjectEditors: () => {
-      events.push('close-editors');
-    },
-    clearProjectServices: () => {
-      events.push('clear-services');
-    },
-  });
-  const result = await runNonInteractiveProjectLoad({
-    filePath: '/native/rejected.blue',
-    preflight: () => true,
-    readProject: (path) =>
-      prepareProjectXml('<blueData><unknown/></blueData>', path, () => {
-        events.push('warning');
-      }),
-    installProject: async (data, filePath) => {
-      await lifecycle.replace({ data, filePath });
-      events.push('on-load');
-    },
-    reportError: (path, error) => {
-      expect(path).toBe('/native/rejected.blue');
-      expect(error).toMatchObject({
-        diagnostics: [expect.objectContaining({ severity: 'error', path: '/blueData/unknown[1]' })],
-      });
-      events.push('error');
-    },
-  });
-  expect(result).toBe(false);
-  expect(events).toEqual(['error']);
-  expect(session.read()).toEqual(before);
-  expect(session.read().data).toBe(active);
-  expect(active.saveToString()).toBe(beforeXml);
-  expect(history.readEntries()).toEqual(beforeHistory);
-  expect(history.getSaveState()).toBe(beforeSaveState);
-  expect(runtime).toBe('playing');
-});
+function projectWithDuplicateClipsGroupId(): string {
+  const data = new BlueData();
+  const clips = data.getClips();
+  const scene = clips.addScene();
+  for (const groupId of ['shared-group', 'second-group']) {
+    const group = new TrackLayerGroup();
+    group.setUniqueId(groupId);
+    group.newLayerAt(0);
+    const track = group[0];
+    track.setUniqueId('track-' + groupId);
+    data.getScore().push(group);
+    clips.setCell(scene.id, {
+      kind: 'clip',
+      id: 'clip-' + groupId,
+      groupId,
+      trackId: track.getUniqueId(),
+      mode: 'oneShot',
+      item: new PianoRoll(),
+    });
+  }
+  return data
+    .saveToString()
+    .replace('uniqueId="second-group"', 'uniqueId="shared-group"')
+    .replace('groupId="second-group"', 'groupId="shared-group"');
+}
+
+it.each([
+  ['unknown project element', '<blueData><unknown/></blueData>', '/blueData/unknown[1]'],
+  [
+    'missing Track',
+    '<blueData><clips version="1"><scene id="row" name="Scene" color="#000000"><stop groupId="gone" trackId="gone"/></scene></clips></blueData>',
+    expect.stringMatching(/clips.*scene.*stop/),
+  ],
+  [
+    'duplicate Track group ID',
+    projectWithDuplicateClipsGroupId(),
+    expect.stringMatching(/clips.*scene.*clip.*@groupId/),
+    'shared-group',
+  ],
+] as const)(
+  'noninteractive XML rejection keeps the active session and runtimes untouched (%s)',
+  async (_case, xml, diagnosticPath, groupId?) => {
+    const session = new ProjectSession();
+    const active = new BlueData();
+    active.getProjectProperties().title = 'Active document';
+    session.replace(active, 'C:\\Users\\Blue\\active.blue');
+    const history = new ProjectHistory({ session });
+    history.checkpointSave();
+    const context = new MockHistoryContext('replacement');
+    const { documentId, revision } = session.read();
+    const changed = await history.commit(
+      context.nextCommitRequest(documentId!, revision, 'Edit title', [
+        { projectProperties: { title: 'Unsaved active document' } },
+      ]),
+    );
+    expect(changed.status).toBe('committed');
+    expect(history.read().canUndo).toBe(true);
+    const before = session.read();
+    const beforeXml = active.saveToString();
+    const beforeHistory = history.readEntries();
+    const beforeSaveState = history.getSaveState();
+    let runtime = 'playing';
+    const events: string[] = [];
+    const lifecycle = createProjectLifecycle({
+      session,
+      history,
+      stopProjectRuntimes: () => {
+        runtime = 'stopped';
+        events.push('stop-runtime');
+      },
+      closeProjectEditors: () => {
+        events.push('close-editors');
+      },
+      clearProjectServices: () => {
+        events.push('clear-services');
+      },
+    });
+    const result = await runNonInteractiveProjectLoad({
+      filePath: '/native/rejected.blue',
+      preflight: () => true,
+      readProject: (path) =>
+        prepareProjectXml(xml, path, () => {
+          events.push('warning');
+        }),
+      installProject: async (data, filePath) => {
+        await lifecycle.replace({ data, filePath });
+        events.push('on-load');
+      },
+      reportError: (path, error) => {
+        expect(path).toBe('/native/rejected.blue');
+        expect(error).toMatchObject({
+          diagnostics: [
+            expect.objectContaining({
+              severity: 'error',
+              path: diagnosticPath,
+              ...(groupId ? { member: '@groupId', value: groupId } : {}),
+            }),
+          ],
+          ...(groupId ? { message: expect.stringContaining(groupId) } : {}),
+        });
+        events.push('error');
+      },
+    });
+    expect(result).toBe(false);
+    expect(events).toEqual(['error']);
+    expect(session.read()).toEqual(before);
+    expect(session.read().data).toBe(active);
+    expect(active.saveToString()).toBe(beforeXml);
+    expect(history.readEntries()).toEqual(beforeHistory);
+    expect(history.getSaveState()).toBe(beforeSaveState);
+    expect(runtime).toBe('playing');
+  },
+);

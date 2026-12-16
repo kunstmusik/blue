@@ -23,6 +23,43 @@ import {
 } from './unified-library';
 
 describe('Unified Library shared contracts', () => {
+  it('requires an exact revision-bound Clips bin address and observed occupant', () => {
+    const track = {
+      rootGroupId: 'tracks',
+      trackId: 'lead',
+      projectSessionId: 4,
+      projectRevision: 7,
+    };
+    const target = {
+      kind: 'clipsBin',
+      projectSessionId: 4,
+      projectRevision: 7,
+      sceneId: 'scene-1',
+      track,
+      expected: { kind: 'clip', clipId: 'clip-1' },
+    };
+    for (const expected of [target.expected, { kind: 'keep' }, { kind: 'stop' }]) {
+      expect(isLibraryExactTransferTarget({ ...target, expected })).toBe(true);
+    }
+    for (const invalid of [
+      { ...target, kind: 'projectSoundObjectLibrary' },
+      { ...target, sceneId: ' ' },
+      { ...target, projectRevision: Number.MAX_SAFE_INTEGER + 1 },
+      { ...target, track: { ...track, projectRevision: 6 } },
+      { ...target, track: { ...track, projectSessionId: 5 } },
+      { ...target, track: { ...track, rootGroupId: '' } },
+      { ...target, track: { ...track, trackId: ' ' } },
+      { ...target, track: { ...track, sceneId: 'other' } },
+      { ...target, expected: { kind: 'clip' } },
+      { ...target, expected: { kind: 'clip', clipId: ' ' } },
+      { ...target, expected: { kind: 'keep', clipId: 'clip-1' } },
+      { ...target, expected: { kind: 'blank' } },
+      { ...target, liveCell: { column: 0, row: 0, expectedLiveObjectId: null } },
+    ]) {
+      expect(isLibraryExactTransferTarget(invalid)).toBe(false);
+    }
+  });
+
   it('guards stable library types and service phases', () => {
     expect(['instrument', 'udo', 'soundObject', 'effect'].every(isLibraryType)).toBe(true);
     expect(isLibraryType('all')).toBe(false);

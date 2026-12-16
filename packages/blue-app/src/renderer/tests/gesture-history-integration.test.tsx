@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { usePlaybackStore } from '../stores/playback-store';
+import { useBlueLiveStore } from '../stores/blue-live-store';
 
 import os from 'node:os';
 import path from 'node:path';
@@ -656,6 +658,66 @@ describe('timeline gesture → document queue → canonical history', () => {
     },
   );
 
+  it('seeks once per ruler click, without replaying the seek on history or range gestures', async () => {
+    const f = fixture();
+    const ruler = mountTimeline(f, 'ruler');
+    const { documentId, sessionId, revision } = f.session.read();
+    const fence = {
+      documentId: documentId!,
+      sessionId,
+      documentRevision: revision,
+      generation: '1',
+      runToken: '2',
+      appliedRevision: '3',
+    };
+    const seek = vi.fn().mockResolvedValue({ ok: true });
+    window.blueAPI.requestSharedPlayback = seek;
+    const previous = usePlaybackStore.getState().sharedPlaybackStatus;
+    usePlaybackStore.setState({
+      sharedPlaybackStatus: {
+        sequence: '1',
+        available: true,
+        fence,
+        desired: 'alwaysOn',
+        effective: 'alwaysOn',
+        readiness: 'ready',
+        transport: 'playing',
+        scoreParticipating: true,
+        tracks: [],
+      },
+    });
+    try {
+      for (let click = 1; click <= 2; click++) {
+        mouse(ruler, 'mousedown', 80);
+        mouse(window, 'mouseup', 80);
+        await f.flush();
+        expect(f.session.read().data!.getRenderStartTime()).toBe(4);
+        expect(seek).toHaveBeenCalledTimes(click);
+        expect(seek).toHaveBeenLastCalledWith({
+          ...fence,
+          documentRevision: f.session.read().revision,
+          type: 'seek',
+          positionBeat: 4,
+          fromRenderStart: true,
+        });
+      }
+      expect(f.history.read()).toMatchObject({ length: 1, undoLabel: 'Set Render Start Time' });
+      await act(async () => executeProjectUndo());
+      expect(f.session.read().data!.getRenderStartTime()).toBe(0);
+      expect(f.history.isDirty()).toBe(false);
+      await act(async () => executeProjectRedo());
+      expect(f.session.read().data!.getRenderStartTime()).toBe(4);
+      mouse(ruler, 'mousedown', 40);
+      mouse(window, 'mousemove', 140);
+      mouse(window, 'mouseup', 140);
+      await f.flush();
+      expect(f.session.read().data!.getRenderEndTime()).toBe(7);
+      expect(seek).toHaveBeenCalledTimes(2);
+    } finally {
+      usePlaybackStore.setState({ sharedPlaybackStatus: previous });
+    }
+  });
+
   it.each(['marker', 'marker-move', 'ruler', 'tempo'] as const)(
     'commits %s as one action and restores content and identities on Undo/Redo',
     async (kind) => {
@@ -922,6 +984,58 @@ describe('score-object gesture → document queue → canonical history', () => 
     await f.flush();
     expect(f.state()).toBe(baseline);
     expect(f.history.read().length).toBe(0);
+  });
+
+  it('commits a sounding Piano Roll draw once and keeps preview events out of Undo and Redo', async () => {
+    const roll = new PianoRoll();
+    roll.setPchGenerationMethod(2);
+    roll.setSnapEnabled(false);
+    const anchor = new PianoNote();
+    anchor.start = 1;
+    anchor.octave = 8;
+    anchor.scaleDegree = 0;
+    anchor.initFields(roll.getFieldDefinitions());
+    roll.addNote(anchor);
+    const f = fixture(roll);
+    const audition = vi.fn(async () => ({ ok: true }));
+    window.blueAPI.auditionPianoRoll = audition;
+    useBlueLiveStore.setState({ running: true, sessionId: 21, inputEpoch: '1' });
+    try {
+      mountObjectEditor(f, 'PianoRoll');
+      const canvas = f.container.querySelector('[title^="Note:"]')!.parentElement!;
+      rect(canvas, 800, 1920);
+      const before = f.state();
+      const id = f.identity();
+      mouse(canvas, 'mousedown', 16, 470, true);
+      mouse(window, 'mousemove', 32, 440, true);
+      expect(f.state()).toBe(before);
+      expect(f.history.isDirty()).toBe(false);
+      escape();
+      expect(f.history.read().length).toBe(0);
+      expect(audition).toHaveBeenCalledTimes(3);
+
+      mouse(canvas, 'mousedown', 16, 470, true);
+      mouse(window, 'mousemove', 32, 440, true);
+      mouse(window, 'mouseup', 32, 440, true);
+      await f.flush();
+      const committed = f.state();
+      expect(committed).not.toBe(before);
+      expect(f.history.read()).toMatchObject({ length: 1, undoLabel: 'Add note' });
+      expect(f.identity()).toBe(id);
+      expect(f.history.isDirty()).toBe(true);
+      expect(audition).toHaveBeenCalledTimes(6);
+
+      await act(async () => executeProjectUndo());
+      expect(f.state()).toBe(before);
+      expect(f.history.isDirty()).toBe(false);
+      expect(f.identity()).toBe(id);
+      await act(async () => executeProjectRedo());
+      expect(f.state()).toBe(committed);
+      expect(f.identity()).toBe(id);
+      expect(audition).toHaveBeenCalledTimes(6);
+    } finally {
+      useBlueLiveStore.getState().reset();
+    }
   });
 
   it.each(['LineObject', 'JMask', 'PianoRoll'] as const)(

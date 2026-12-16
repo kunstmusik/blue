@@ -1,3 +1,4 @@
+import { SHARED_EVALUATION_GUIDANCE } from '../../../../../shared/clip-playback';
 import type { CodeRepositoryNode } from '@blue/data';
 import type {
   CsoundDocumentMode,
@@ -319,9 +320,7 @@ export function createJavaBlueCsoundEditorMenuItems(
             shortcutLabel: getEvaluateCodeShortcutLabel(),
             command: 'evaluate-code' as const,
             disabled: !options.evaluateCodeEnabled,
-            disabledReason: !options.evaluateCodeEnabled
-              ? 'Start Blue Live or realtime playback to evaluate code'
-              : undefined,
+            disabledReason: !options.evaluateCodeEnabled ? SHARED_EVALUATION_GUIDANCE : undefined,
           } satisfies CsoundEditorMenuItem,
         ]
       : []),

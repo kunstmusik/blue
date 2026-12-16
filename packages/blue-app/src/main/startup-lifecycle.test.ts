@@ -143,7 +143,7 @@ describe('StartupLifecycle', () => {
       'unregisterCodeRepositoryIpc?.()',
       'await codeRepositoryService?.stop()',
       'await midiInputCoordinator?.requestShutdown()',
-      'await blueLiveSession.stop()',
+      'sharedProjectPlayback.dispose()',
       'await engineBridge.dispose()',
       'await javaRuntimeSessionManager?.dispose()',
       'disposeJavaScriptSession()',

@@ -1,3 +1,9 @@
+import {
+  beginSoundObjectClipboardAction,
+  clearLibraryClipboardIntent,
+  clearPublishedLibraryClipboardIntent,
+  finishLibraryClipboardAction,
+} from './sound-object-clipboard-intent';
 import { formatLibraryError, formatXmlDiagnostics } from '../../shared/xml-diagnostics';
 import { create } from 'zustand';
 import {
@@ -8,6 +14,8 @@ import {
   type BrowseLibraryRequest,
   type LibraryChangedEvent,
   type LibraryInteractionClipboard,
+  type MixerSendClipboard,
+  type SharedLibraryClipboard,
   type LibraryResult,
   type LibraryExactTransferTarget,
   type LibraryInsertionMode,
@@ -49,6 +57,30 @@ function receiveSharedCopyBuffers(snapshot: LibraryServiceSnapshot): void {
   if (snapshot.bsbClipboard !== undefined) {
     useBsbClipboardStore.getState().receiveClipboard(snapshot.bsbClipboard);
   }
+}
+
+function toClipboardState(clipboard: SharedLibraryClipboard | null) {
+  return clipboard && 'kind' in clipboard
+    ? { clipboard: null, mixerSendClipboard: clipboard }
+    : { clipboard, mixerSendClipboard: null };
+}
+
+function canRecordLibraryCopy(
+  current: SharedLibraryClipboard | null | undefined,
+  previous: SharedLibraryClipboard | null | undefined,
+  copied: LibraryInteractionClipboard,
+): boolean {
+  // An IPC reply can arrive after a newer clipboard broadcast. The reply still
+  // reports success, but it no longer owns the local SoundObject copy intent.
+  return (
+    current === previous ||
+    (!!current &&
+      'source' in current &&
+      current.operation === copied.operation &&
+      current.capturedAt === copied.capturedAt &&
+      current.objectType === copied.objectType &&
+      JSON.stringify(current.source) === JSON.stringify(copied.source))
+  );
 }
 
 async function captureWithSettledProject<T extends { readonly projectRevision: number }, R>(
@@ -94,6 +126,7 @@ interface LibraryState {
   nextSearchCursor: string | null;
   selectedKey: LibraryItemKey | null;
   clipboard: LibraryInteractionClipboard | null;
+  mixerSendClipboard: MixerSendClipboard | null;
   transferPreview: LibraryTransferPreview | null;
   transferSource: LibraryTransferSourceReference | null;
   transferBlueLiveGridVersion: number | null;
@@ -111,6 +144,7 @@ interface LibraryState {
   expandNode: (node: LibraryBrowseNode) => Promise<void>;
   selectItem: (key: LibraryItemKey) => Promise<void>;
   captureClipboard: (node: LibraryBrowseNode, operation: 'copy' | 'cut') => Promise<boolean>;
+  captureMixerSend: (clipboard: MixerSendClipboard) => Promise<boolean>;
   captureScoreSoundObject: (request: ScoreTimelineSoundObjectRequest) => Promise<boolean>;
   captureTrackInstrument: (request: TrackInstrumentClipboardRequest) => Promise<boolean>;
   captureBlueLiveSoundObject: (request: BlueLiveSoundObjectClipboardRequest) => Promise<boolean>;
@@ -152,6 +186,7 @@ interface LibraryState {
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let unsubscribeSnapshot: (() => void) | null = null;
 let unsubscribeChanged: (() => void) | null = null;
+let initializeGeneration = 0;
 let refreshGeneration = 0;
 let searchGeneration = 0;
 // Cancel and replacement invalidate pending work before it can submit a preview token.
@@ -242,6 +277,7 @@ function initialState() {
     nextSearchCursor: null,
     selectedKey: null,
     clipboard: null,
+    mixerSendClipboard: null,
     transferPreview: null,
     transferSource: null,
     transferBlueLiveGridVersion: null,
@@ -256,36 +292,44 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
 
   initialize: async () => {
     if (get().initialized || get().loading) return;
+    const generation = ++initializeGeneration;
     set({ loading: true, error: null });
-    try {
-      const snapshot = await window.blueAPI.getLibraryServiceSnapshot();
+    let receivedSnapshot = false;
+    const receiveSnapshot = (snapshot: LibraryServiceSnapshot) => {
+      if (generation !== initializeGeneration) return;
+      receivedSnapshot = true;
       receiveSharedCopyBuffers(snapshot);
+      const state = get();
+      const projectChanged = state.snapshot?.projectSessionId !== snapshot.projectSessionId;
+      const clipboardState =
+        snapshot.clipboard === undefined ? undefined : toClipboardState(snapshot.clipboard);
+      if (clipboardState?.clipboard === null && state.clipboard)
+        clearPublishedLibraryClipboardIntent();
       set({
         snapshot,
-        initialized: true,
-        ...(snapshot.clipboard !== undefined ? { clipboard: snapshot.clipboard } : {}),
+        ...clipboardState,
+        ...(projectChanged ? { selectedKey: null } : {}),
       });
+      if (state.initialized && projectChanged) void get().refresh();
+    };
+    try {
       unsubscribeSnapshot?.();
       unsubscribeChanged?.();
-      unsubscribeSnapshot = window.blueAPI.onLibraryServiceSnapshot((next) => {
-        receiveSharedCopyBuffers(next);
-        const projectChanged = get().snapshot?.projectSessionId !== next.projectSessionId;
-        set({
-          snapshot: next,
-          ...(next.clipboard !== undefined ? { clipboard: next.clipboard } : {}),
-          ...(projectChanged ? { selectedKey: null } : {}),
-        });
-        if (projectChanged) void get().refresh();
-      });
+      unsubscribeSnapshot = window.blueAPI.onLibraryServiceSnapshot(receiveSnapshot);
+      const snapshot = await window.blueAPI.getLibraryServiceSnapshot();
+      if (generation !== initializeGeneration) return;
+      if (!receivedSnapshot) receiveSnapshot(snapshot);
+      set({ initialized: true });
       unsubscribeChanged = window.blueAPI.onLibraryChanged((event: LibraryChangedEvent) => {
         if ((get().snapshot?.contentRevision ?? 0) > event.contentRevision) return;
         void get().refresh();
       });
       await get().refresh();
     } catch (error) {
-      set({ error: error instanceof Error ? error.message : 'Unable to load Libraries' });
+      if (generation === initializeGeneration)
+        set({ error: error instanceof Error ? error.message : 'Unable to load Libraries' });
     } finally {
-      set({ loading: false });
+      if (generation === initializeGeneration) set({ loading: false });
     }
   },
 
@@ -296,10 +340,12 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     unsubscribeChanged?.();
     unsubscribeSnapshot = null;
     unsubscribeChanged = null;
+    initializeGeneration += 1;
     refreshGeneration += 1;
     searchGeneration += 1;
     transferGeneration += 1;
     expandGenerations.clear();
+    set({ initialized: false, loading: false });
   },
 
   reset: () => {
@@ -489,28 +535,31 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
             revision: node.revision,
           };
     if (operation === 'copy') {
+      const generation = beginSoundObjectClipboardAction('library');
+      const previousClipboard = get().snapshot?.clipboard;
       const clipboard: LibraryInteractionClipboard = {
         operation,
         source,
         capturedAt: Date.now(),
         objectType: node.objectType,
       };
-      const previousClipboard = get().clipboard;
-      set({
-        clipboard,
-        error: null,
-      });
       const publishClipboard = window.blueAPI.setLibraryClipboard;
       if (typeof publishClipboard === 'function') {
         try {
-          if (!(await publishClipboard(clipboard))) {
-            if (get().clipboard === clipboard) set({ clipboard: previousClipboard });
-            return false;
-          }
+          if (!(await publishClipboard(clipboard))) return false;
         } catch {
-          if (get().clipboard === clipboard) set({ clipboard: previousClipboard });
           return false;
         }
+      }
+      const currentClipboard = get().snapshot?.clipboard;
+      if (
+        canRecordLibraryCopy(currentClipboard, previousClipboard, clipboard) &&
+        finishLibraryClipboardAction(generation, clipboard)
+      ) {
+        set({
+          ...(currentClipboard === undefined ? toClipboardState(clipboard) : {}),
+          error: null,
+        });
       }
       return true;
     }
@@ -594,6 +643,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       }
     }
 
+    const generation = beginSoundObjectClipboardAction('library');
+    const previousClipboard = get().snapshot?.clipboard;
     const result = await window.blueAPI.cutLibraryToClipboard({ source, confirmationToken });
     if (!result.ok) {
       set({ error: formatLibraryError(result.error) });
@@ -608,8 +659,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       });
       useWorkbenchStore.getState().closePanel(libraryEditorPanelId(sessionId));
     }
+    const currentClipboard = get().snapshot?.clipboard;
+    const isLatest =
+      canRecordLibraryCopy(currentClipboard, previousClipboard, result.value.clipboard) &&
+      finishLibraryClipboardAction(generation, result.value.clipboard);
     set({
-      clipboard: result.value.clipboard,
+      ...(isLatest && currentClipboard === undefined
+        ? toClipboardState(result.value.clipboard)
+        : {}),
       selectedKey:
         node.key && JSON.stringify(get().selectedKey) === JSON.stringify(node.key)
           ? null
@@ -621,6 +678,14 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
     return true;
   },
 
+  captureMixerSend: async (clipboard) => {
+    try {
+      return await window.blueAPI.setLibraryClipboard(clipboard);
+    } catch {
+      return false;
+    }
+  },
+
   captureScoreSoundObject: async (request) => {
     const result = await captureWithSettledProject(request, (settled) =>
       window.blueAPI.captureScoreSoundObjectClipboard(settled),
@@ -630,7 +695,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       toast.error(formatLibraryError(result.error));
       return false;
     }
-    set({ clipboard: result.value, error: null });
+    set({
+      ...(get().snapshot?.clipboard === undefined ? toClipboardState(result.value) : {}),
+      error: null,
+    });
     return true;
   },
 
@@ -643,7 +711,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       toast.error(formatLibraryError(result.error));
       return false;
     }
-    set({ clipboard: result.value, error: null });
+    set({
+      ...(get().snapshot?.clipboard === undefined ? toClipboardState(result.value) : {}),
+      error: null,
+    });
     return true;
   },
 
@@ -656,7 +727,10 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
       toast.error(formatLibraryError(result.error));
       return false;
     }
-    set({ clipboard: result.value, error: null });
+    set({
+      ...(get().snapshot?.clipboard === undefined ? toClipboardState(result.value) : {}),
+      error: null,
+    });
     return true;
   },
 
@@ -677,7 +751,8 @@ export const useLibraryStore = create<LibraryState>((set, get) => ({
   },
 
   cancelClipboard: () => {
-    set({ clipboard: null });
+    clearLibraryClipboardIntent();
+    if (get().snapshot?.clipboard === undefined) set(toClipboardState(null));
     void window.blueAPI.setLibraryClipboard(null);
   },
 

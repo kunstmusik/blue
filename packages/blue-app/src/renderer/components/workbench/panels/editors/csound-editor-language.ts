@@ -6,6 +6,7 @@ import { python } from '@codemirror/lang-python';
 import { clojure } from '@nextjournal/lang-clojure';
 
 import { createDynamicCsoundCompletionSource } from './csound-completions';
+import { blueOrchestraHighlighting } from './csound-blue-highlighting';
 import {
   createBsbReplacementCompletionSource,
   createJavaBlueCsoundCompletionSource,
@@ -61,12 +62,12 @@ function modeSupportsCsoundCompletion(mode: CsoundDocumentMode): boolean {
 }
 
 /**
- * The autocompletion extension, built from the supplied Java Blue options and
+ * Completions and highlighting built from the supplied Java Blue options and
  * dynamic providers. Returned as a single Extension so the host can hold it in
  * a Compartment and reconfigure it without rebuilding the EditorView (which
  * would reset the cursor/selection). Non-Csound modes receive only supplied template replacements.
  */
-export function createCsoundCompletionExtension(
+export function createCsoundContextExtension(
   dynamicCompletionProviders: DynamicCsoundCompletionProvider[] = [],
   javaBlueCompletionOptions: JavaBlueCsoundCompletionOptions = {},
   mode: CsoundDocumentMode = 'orc',
@@ -89,7 +90,10 @@ export function createCsoundCompletionExtension(
     completionSources.push(createDynamicCsoundCompletionSource(dynamicCompletionProviders));
   }
 
-  return autocompletion({ override: completionSources });
+  return [
+    autocompletion({ override: completionSources }),
+    mode === 'orc' ? blueOrchestraHighlighting(mergedOptions) : [],
+  ];
 }
 
 export function createCsoundEditorExtensions(mode: CsoundDocumentMode = 'orc'): Extension[] {

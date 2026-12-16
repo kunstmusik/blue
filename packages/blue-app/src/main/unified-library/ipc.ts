@@ -74,7 +74,7 @@ import {
   isUserLibraryMutation,
   isPrepareLibraryMutationRequest,
   isCutLibraryToClipboardRequest,
-  isLibraryInteractionClipboard,
+  isSharedLibraryClipboard,
   isBsbCanvasClipboard,
   isScoreTimelineSoundObjectRequest,
   isTrackInstrumentClipboardRequest,
@@ -283,7 +283,7 @@ export function registerUnifiedLibraryIpc(options: UnifiedLibraryIpcOptions): ()
           }),
     );
     scope.handle(UNIFIED_LIBRARY_SET_CLIPBOARD_CHANNEL, (_event, clipboard: unknown) =>
-      clipboard === null || isLibraryInteractionClipboard(clipboard)
+      clipboard === null || isSharedLibraryClipboard(clipboard)
         ? service.setClipboard(clipboard)
         : false,
     );

@@ -18,8 +18,7 @@ export interface OscBlueLiveState {
 }
 
 export interface OscBlueLiveApi {
-  toggleBlueLive(): Promise<unknown>;
-  recompileBlueLive(): Promise<unknown>;
+  toggleProjectAudio(): Promise<unknown>;
   sendBlueLiveAllNotesOff(): Promise<unknown>;
 }
 
@@ -60,8 +59,7 @@ export class OscCommandRouter {
       playback: this.deps.getPlayback(),
       blueLive: {
         running: blueLive.running,
-        toggle: () => this.deps.blueLiveApi.toggleBlueLive(),
-        recompile: () => this.deps.blueLiveApi.recompileBlueLive(),
+        toggleProjectAudio: () => this.deps.blueLiveApi.toggleProjectAudio(),
         allNotesOff: () => this.deps.blueLiveApi.sendBlueLiveAllNotesOff(),
       },
     });

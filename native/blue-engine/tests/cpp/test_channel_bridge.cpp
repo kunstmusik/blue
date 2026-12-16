@@ -7,9 +7,11 @@
 
 #include <zmq.h>
 
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -146,6 +148,247 @@ std::string makeBatchGetPayload(const std::vector<std::string>& names) {
     payload.append(name);
   }
   return payload;
+}
+
+class GatePerformance {
+public:
+  explicit GatePerformance(blue::CsoundEngine &engine) : engine_(engine) {
+    perform_ = blue::CsoundLoader::csoundPerformKsmps;
+    reset_ = blue::CsoundLoader::csoundReset;
+    hold_.store(false);
+    blocked_.store(false);
+    complete_.store(false);
+    holdReset_.store(false);
+    blockedInReset_.store(false);
+    blue::CsoundLoader::csoundPerformKsmps = [](blue::csound::CSOUND *cs) {
+      if (hold_.load()) {
+        blocked_.store(true);
+        while (hold_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        blocked_.store(false);
+      }
+      return complete_.load() ? 1 : perform_(cs);
+    };
+    blue::CsoundLoader::csoundReset = [](blue::csound::CSOUND *cs) {
+      if (holdReset_.load()) {
+        blockedInReset_.store(true);
+        while (holdReset_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+      reset_(cs);
+    };
+  }
+
+  ~GatePerformance() {
+    hold_.store(false);
+    holdReset_.store(false);
+    engine_.stop();
+    blue::CsoundLoader::csoundPerformKsmps = perform_;
+    blue::CsoundLoader::csoundReset = reset_;
+  }
+
+  void hold() {
+    hold_.store(true);
+    waitFor([] { return blocked_.load(); });
+  }
+
+  void release() {
+    hold_.store(false);
+    waitFor([] { return !blocked_.load(); });
+  }
+
+  void releaseForRecompile() {
+    try {
+      waitFor([this] { return engine_.isPerformStopRequestedForTesting(); });
+      release();
+    } catch (...) {
+      hold_.store(false);
+      throw;
+    }
+  }
+
+  void completeAtReset() {
+    holdReset_.store(true);
+    complete_.store(true);
+    hold_.store(false);
+    waitFor([] { return blockedInReset_.load(); });
+  }
+
+  void finishReset() {
+    holdReset_.store(false);
+    waitFor([this] { return engine_.getStateSnapshot().state == blue::EngineLifecycleState::STOPPED; });
+  }
+
+private:
+  template <typename Condition>
+  void waitFor(const Condition &condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!condition() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    require(condition(), "timed out controlling the gate performance thread");
+  }
+
+  blue::CsoundEngine &engine_;
+  static inline decltype(blue::CsoundLoader::csoundPerformKsmps) perform_;
+  static inline decltype(blue::CsoundLoader::csoundReset) reset_;
+  static inline std::atomic<bool> hold_, blocked_, complete_, holdReset_, blockedInReset_;
+};
+
+void testOrderedGateWritesThroughHandler(blue::ZmqHandler& handler,
+                                        const std::string& endpoint,
+                                        blue::CsoundEngine& engine) {
+  auto send = [&](blue::Command command, const std::string& payload) {
+    auto reply = batchRoundTrip(handler, endpoint, makeProtocolRequest(command, payload));
+    require(reply.transportOk && reply.status == static_cast<uint8_t>(blue::Status::OK),
+            "ordered gate request failed: " + reply.payload);
+    return reply.payload;
+  };
+  auto write = [&](const std::string& writer, uint64_t id, const std::string& body = "") {
+    std::string identity = writer;
+    for (unsigned shift = 0; shift < 64; shift += 8) {
+      identity.push_back(static_cast<char>((id >> shift) & 0xff));
+    }
+    auto reply = send(blue::Command::ORDERED_GATE_WRITE, identity + body);
+    require(reply.size() >= 25 && reply.compare(0, 24, identity) == 0,
+            "ordered gate receipt must echo the exact writer and 64-bit request ID");
+    return reply.substr(24);
+  };
+  const std::string applied(1, 0), rejected(1, 1), fenced(1, 2), expired(1, 3), queued(1, 4);
+  const std::string createdWriter(16, 'C'), liveWriter(16, 'L'), nextWriter(16, 'N');
+  const uint64_t firstId = (uint64_t{1} << 54) + 37;
+  auto apply = [&](uint64_t id, const std::string& body) {
+    auto receipt = write(liveWriter, id, body);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+    while (receipt == queued && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      receipt = write(liveWriter, id);
+    }
+    require(receipt == applied && engine.channelWriteProgress().drained.position != 0,
+            "applied receipt must follow consumption by the audio FIFO");
+    require(write(liveWriter, id) == applied,
+            "same-ID lookup must retain the drained audio FIFO receipt");
+  };
+  auto requireValues = [&](double a, double b) {
+    std::vector<double> values;
+    require(engine.getChannels({"gate-a", "gate-b"}, values) &&
+                values == std::vector<double>({a, b}),
+            "ordered gate writes must preserve both staged channel values");
+  };
+
+  send(blue::Command::CREATE_ENGINE, createdWriter);
+  require(engine.setOption("-+rtaudio=null"), engine.getLastError());
+  require(engine.setOption("-odac"), engine.getLastError());
+  const std::string orchestra = R"(
+sr = 48000
+ksmps = 32
+nchnls = 2
+0dbfs = 1
+chn_k "gate-a", 3
+chn_k "gate-b", 3
+chn_k "gate-commit", 3
+instr 1
+endin
+)";
+  require(engine.compileOrc(orchestra), engine.getLastError());
+  require(engine.readScore("i1 0 5"), engine.getLastError());
+  GatePerformance performance(engine);
+  send(blue::Command::START, liveWriter);
+
+  const auto delayed = makeBatchSetPayload({{"gate-a", 9}, {"gate-b", 8}});
+  require(write(createdWriter, firstId + 20, delayed) == expired,
+          "START must retire the pre-performance writer");
+  require(write(liveWriter, firstId) == fenced &&
+              write(liveWriter, firstId, delayed) == fenced,
+          "resolving an unseen ID must fence its later payload");
+  const auto invalid = makeBatchSetPayload({{"gate-a", 7}, {"missing-gate", 1}});
+  auto rejection = write(liveWriter, firstId + 1, invalid);
+  require(rejection.size() > 1 && rejection.front() == rejected.front() &&
+              write(liveWriter, firstId + 1) == rejection,
+          "same-ID lookup must retain the authoritative batch rejection");
+  requireValues(0, 0);
+
+  apply(firstId + 2, makeBatchSetPayload({{"gate-a", 1}, {"gate-b", 0}}));
+  requireValues(1, 0);
+  apply(firstId + 3, makeBatchSetPayload({{"gate-a", 0}, {"gate-b", 1}}));
+  require(write(liveWriter, firstId + 2) == applied && write(liveWriter, firstId + 1) == rejection,
+          "a later write must preserve the definitive receipts of earlier writes");
+  require(write(liveWriter, firstId, delayed) == fenced,
+          "a retained fence must still reject delivery of the original batch");
+  // Drain a later FIFO item without rewriting either staged channel.
+  apply(firstId + 4, makeBatchSetPayload({{"gate-commit", 1}}));
+  requireValues(0, 1);
+
+  const auto recompileWhileHeld = [&](const std::string& orc) {
+    // Hold the last k-cycle until the control thread commits to joining it.
+    // The successful block drains exactly one of two queued writes.
+    auto release = std::async(std::launch::async, [&] { performance.releaseForRecompile(); });
+    auto reply = batchRoundTrip(
+        handler, endpoint, makeProtocolRequest(blue::Command::COMPILE_ORC, orc));
+    release.get();
+    require(reply.transportOk, "live recompile did not return a reply");
+    return reply.status;
+  };
+  for (bool valid : {true, false}) {
+    const auto first = firstId + (valid ? 5 : 7);
+    performance.hold();
+    require(write(liveWriter, first, delayed) == queued &&
+                write(liveWriter, first + 1, makeBatchSetPayload({{"gate-a", 21}})) == queued,
+            "both ordered writes must wait for the held audio block");
+    const auto status = recompileWhileHeld(valid ? "instr 2\nendin\n" : "instr");
+    require((status == static_cast<uint8_t>(blue::Status::OK)) == valid,
+            "recompile result must match validity of the orchestra");
+    require(write(liveWriter, first) == applied && write(liveWriter, first + 1) == fenced,
+            "recompile must distinguish drained and discarded gate writes");
+    require(write(liveWriter, first + 1, delayed) == fenced,
+            "retrying a discarded request must not apply it to new bindings");
+    requireValues(9, 8);
+  }
+  require(write(liveWriter, firstId + 5) == applied && write(liveWriter, firstId + 6) == fenced,
+          "another recompile must preserve the previous final outcomes");
+  apply(firstId + 9, makeBatchSetPayload({{"gate-a", 0}, {"gate-b", 1}}));
+  requireValues(0, 1);
+
+  performance.hold();
+  const auto pending = firstId + 10;
+  require(write(liveWriter, pending, delayed) == queued, "an unconsumed write is queued");
+  for (size_t i = 1; i <= blue::RealtimeChannelMailbox::kCapacity + 32; ++i)
+    require(write(liveWriter, pending + i) == fenced, "an unseen lookup records its fence");
+  require(write(liveWriter, pending) == queued,
+          "bounded terminal history must retain a still-queued receipt when its slot comes up for reuse");
+  performance.release();
+  apply(pending, delayed);
+  performance.hold();
+  const auto abandoned = pending + blue::RealtimeChannelMailbox::kCapacity + 33;
+  require(write(liveWriter, abandoned, makeBatchSetPayload({{"gate-a", 21}, {"gate-b", 22}})) == queued,
+          "another ordered write waits in the stopped block");
+  require(engine.setChannel("gate-b", 12), "an ordinary write also waits in the stopped block");
+  require(!engine.channelWriteProgress().ended, "live progress can precede admission of the next write");
+  performance.completeAtReset();
+  require(engine.channelWriteProgress().ended && engine.isRunning(),
+          "the FIFO must close before Csound finishes resetting");
+  const auto late = engine.writeChannels({{"gate-a", 41}}, true);
+  require(late.status == blue::CsoundEngine::ChannelWriteStatus::Unavailable && late.error.empty(),
+          "a valid live write crossing the terminal FIFO edge must be unavailable");
+  require(!engine.setChannel("gate-b", 42), "ordinary writes cannot queue during reset");
+  require(write(liveWriter, abandoned + 1, delayed) == expired,
+          "new live IDs must expire while the closed performance resets");
+  performance.finishReset();
+  require(write(liveWriter, pending) == applied && write(liveWriter, abandoned) == expired,
+          "natural completion preserves drained receipts and expires writes left in the FIFO");
+  require(write(liveWriter, abandoned + 1, delayed) == expired,
+          "a writer bound by START cannot write after natural completion");
+
+  require(engine.compileOrc(orchestra), engine.getLastError());
+  requireValues(9, 12);
+  send(blue::Command::STOP, "");
+  require(write(liveWriter, firstId + 5, delayed) == expired,
+          "a stopped performance must retire its writer");
+  send(blue::Command::DESTROY_ENGINE, "");
+  send(blue::Command::CREATE_ENGINE, nextWriter);
+  require(write(nextWriter, 1, makeBatchSetPayload({{"gate-a", 1}, {"gate-b", 0}})) == applied,
+          "a replacement engine must accept its new writer starting at one");
+  require(write(liveWriter, firstId + 5, delayed) == expired && write(nextWriter, 1) == applied,
+          "an old writer must leave the replacement engine receipt intact");
+  requireValues(1, 0);
+  send(blue::Command::DESTROY_ENGINE, "");
 }
 
 void testBatchChannelCommandsThroughHandler(blue::CsoundEngine& engine) {
@@ -351,6 +594,7 @@ endin
           "stopped batch set must mirror unbound channel to SharedMemory");
 
   batchEngine.destroy();
+  testOrderedGateWritesThroughHandler(handler, controlEndpoint, batchEngine);
 }
 
 }  // namespace

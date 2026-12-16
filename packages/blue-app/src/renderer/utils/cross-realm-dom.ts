@@ -42,6 +42,7 @@ export function isEventInsidePortalPopup(target: EventTarget | null): boolean {
     if (node.nodeType === 1) {
       const name = (node as Element).getAttribute?.('role');
       if (
+        (node as Element).localName === 'dialog' ||
         name === 'menu' ||
         name === 'menuitem' ||
         name === 'dialog' ||

@@ -59,6 +59,7 @@ export interface ToolbarPlaybackSnapshot {
   hasClock: boolean;
   elapsedSeconds: number;
   source: ToolbarDisplaySource;
+  appliedPosition?: { beat: number; seconds?: number };
 }
 
 export interface ToolbarPlayheadDisplayPreferences {
@@ -354,12 +355,14 @@ function formatToolbarPosition(
   beat: number,
   format: TimeBase,
   transport: TransportFormatAdapter,
+  appliedSeconds?: number,
 ): string {
-  const tempoAdapter = createTempoMapAdapter(transport.tempoMap);
+  const positionSeconds = () =>
+    appliedSeconds ?? createTempoMapAdapter(transport.tempoMap).beatsToSeconds(beat);
 
   if (format === TimeBase.SMPTE) {
     return formatSMPTE(
-      tempoAdapter.beatsToSeconds(beat),
+      positionSeconds(),
       transport.smpteFrameRate,
       transport.smpteDropFrame ?? false,
     );
@@ -381,11 +384,11 @@ function formatToolbarPosition(
       return `${bbf.bar}.${bbf.beat}.${String(bbf.fraction).padStart(2, '0')}`;
     }
     case TimeBase.TIME:
-      return formatSeconds(tempoAdapter.beatsToSeconds(beat));
+      return formatSeconds(positionSeconds());
     case TimeBase.SECONDS:
-      return tempoAdapter.beatsToSeconds(beat).toFixed(1);
+      return positionSeconds().toFixed(1);
     case TimeBase.FRAME:
-      return String(Math.round(tempoAdapter.beatsToSeconds(beat) * transport.sampleRate));
+      return String(Math.round(positionSeconds() * transport.sampleRate));
     default:
       return formatBeatText(beat);
   }
@@ -453,7 +456,6 @@ export function buildPlayheadDisplayState(
   playback: ToolbarPlaybackSnapshot,
   preferences: ToolbarPlayheadDisplayPreferences = {},
 ): ToolbarPlayheadDisplayState {
-  const tempoMap = createTempoMapAdapter(transport.tempoMap);
   const primaryFormat =
     resolveDisplayMode(
       preferences.primaryMode,
@@ -463,6 +465,23 @@ export function buildPlayheadDisplayState(
     preferences.secondaryMode,
     preferences.syncSecondaryFormat ?? DEFAULT_SECONDARY_FORMAT,
   );
+  if (playback.appliedPosition) {
+    const { beat } = playback.appliedPosition;
+    const seconds =
+      playback.appliedPosition.seconds ??
+      createTempoMapAdapter(transport.tempoMap).beatsToSeconds(beat);
+    return {
+      primaryText: formatToolbarPosition(beat, primaryFormat, transport, seconds),
+      secondaryText: secondaryFormat
+        ? formatToolbarPosition(beat, secondaryFormat, transport, seconds)
+        : null,
+      displayBeat: beat,
+      displaySeconds: seconds,
+      source: 'engine-authority',
+    };
+  }
+
+  const tempoMap = createTempoMapAdapter(transport.tempoMap);
   const anchorBeat = transport.renderStartTime;
   const anchorSeconds = tempoMap.beatsToSeconds(anchorBeat);
   const hasLiveClock =

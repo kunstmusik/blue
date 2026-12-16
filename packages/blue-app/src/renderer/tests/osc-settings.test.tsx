@@ -58,7 +58,7 @@ describe('OscSettings', () => {
     expect(container.textContent).toContain('Supported OSC Messages');
     expect(container.textContent).toContain('Score');
     expect(container.textContent).toContain('Blue Live');
-    expect(container.querySelectorAll('[data-osc-command]')).toHaveLength(8);
+    expect(container.querySelectorAll('[data-osc-command]')).toHaveLength(7);
     expect(container.textContent).toContain('/score/play');
     expect(container.textContent).toContain('Start a fresh regular-score performance.');
     expect(container.textContent).toContain('/blueLive/allNotesOff');

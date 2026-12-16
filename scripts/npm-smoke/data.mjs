@@ -32,7 +32,7 @@ const REQUIRED_DATA_ARCHIVE_FILES = [
 ];
 
 const TEST_ARTIFACT_PATTERN =
-  /(?:\.(?:test|spec)\.(?:js|cjs|mjs|d\.ts|js\.map|d\.ts\.map)$|-test-fixtures\.(?:js|cjs|mjs|d\.ts|js\.map|d\.ts\.map)$)/i;
+  /(?:\.(?:test|spec)\.(?:js|cjs|mjs|d\.ts|js\.map|d\.ts\.map)$|(?:live-(?:orchestra|routing)|-test)-fixtures\.(?:js|cjs|mjs|d\.ts|js\.map|d\.ts\.map)$)/i;
 
 /**
  * Validate @kunstmusik/blue-data tarball inventory, notice links, and test exclusion.

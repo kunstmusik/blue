@@ -1,6 +1,7 @@
 import React, {
   useCallback,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -14,10 +15,12 @@ import type {
   EffectEditorRequest,
   EffectEditorSnapshot,
   EffectEditablePatch,
+  MixerChainClipboardPayload,
   MixerChainEntrySnapshot,
   MixerChainKind,
   MixerChannelSnapshot,
   MixerEffectEntrySnapshot,
+  MixerPatch,
   MixerPannerParameterId,
   MixerSendEntrySnapshot,
   MixerSnapshot,
@@ -33,11 +36,16 @@ import {
   createEffectEditorSnapshot,
 } from '../../../../../shared/project-editor';
 import {
-  getValidOutputTargets,
-  getValidSendTargets,
+  getOutputTargetChoices,
+  getSendTargetChoices,
+  mixerChannels,
+  validateChainEntryMove,
+  validateChainEntryPaste,
   validateOutputTarget,
   validateSendTarget,
+  validateSubChannelRename,
   type MixerRoutingIssue,
+  type MixerTargetChoice,
 } from '../../../../../shared/mixer-routing-validation';
 import { cn } from '../../../../lib/cn';
 import EffectEditorPanel from '../../../effect-editor/EffectEditorPanel';
@@ -53,12 +61,20 @@ import {
 import { registerHistoryEditorSettlement } from '../../../../lib/history-scope-router';
 import { isTextEditingTarget } from '../../../../hooks/use-keyboard-shortcuts';
 import { ProjectLibraryDragSource } from '../../../libraries/ProjectLibraryDragSource';
-import { PopoutContextMenuPortal, PopoutDropdownMenuPortal } from '../../../../hooks/host-portals';
+import {
+  navigatePopoutMenu,
+  PopoutContextMenuPortal,
+  PopoutDropdownMenuPortal,
+  portalEventIsolationProps,
+} from '../../../../hooks/host-portals';
+import { containsNode, isNodeLike } from '../../../../utils/cross-realm-dom';
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import { meterStore } from '../../../../stores/meter-store';
 import { AppSelect } from '../../../AppSelect';
 import { MeterCanvas } from './MeterCanvas';
 import { MeterScaleRuler } from './MeterScaleRuler';
+import { MixerSendDestinationDialog, MixerSendEditorDialog } from './MixerSendDialogs';
+import { nextMixerGestureSequence } from './mixer-gesture-sequence';
 import { MixerLevelSlider } from './MixerLevelSlider';
 import { MixerPanSlider } from './MixerPanSlider';
 import { METER_PROFILES, type MeterProfileKey } from './meter-profiles';
@@ -197,7 +213,7 @@ const StripMeterArea = React.memo(function StripMeterArea({
   );
 });
 
-const BLUE_MIXER_EFFECT_DRAG_MIME = 'application/x-blue-mixer-effect';
+const BLUE_MIXER_ENTRY_DRAG_MIME = 'application/x-blue-mixer-entry';
 
 export interface MixerChainSelection {
   readonly channelId: string;
@@ -210,7 +226,7 @@ const MIXER_TRACK_W = 4;
 const MIXER_THUMB_R = 7;
 const MIXER_SLIDER_MIN_H = 60;
 
-const EMPTY_CHANNELS: MixerChannelSnapshot[] = [];
+const EMPTY_TARGET_CHOICES: MixerTargetChoice[] = [];
 
 function readProjectUdos(): readonly UdoDefinitionSnapshot[] {
   return typeof useProjectStore.getState === 'function'
@@ -224,7 +240,7 @@ interface ChannelStripProps {
   unnamedDisplayName?: string;
   isMaster: boolean;
   isSubChannel: boolean;
-  onPatch: (patch: Record<string, unknown>) => void;
+  onPatch: (patch: MixerPatch) => void;
   projectSessionId: number;
   projectRevision?: number;
   getMixer?: () => MixerSnapshot;
@@ -232,8 +248,9 @@ interface ChannelStripProps {
   mixerEnabled?: boolean;
   enableMeters?: boolean;
   meterProfileKey?: MixerSnapshot['meterProfileKey'];
-  validOutputTargets?: MixerChannelSnapshot[];
+  outputTargetChoices?: MixerTargetChoice[];
   outputRoutingWarning?: MixerRoutingIssue | null;
+  onRoutingIssue?: (message?: string) => void;
   onOpenEffectInterface: (request: EffectEditorRequest) => void;
   onRemoveSubChannel?: (channelId: string) => void;
   selection?: MixerChainSelection | null;
@@ -314,6 +331,16 @@ function ChainEntry({ entry }: { entry: MixerChainEntrySnapshot }): React.ReactE
   );
 }
 
+function focusMixerChain(opener: HTMLElement | null, channelId: string, chain: MixerChainKind) {
+  if (!opener?.isConnected) return;
+  const scope = opener.closest('.mixer-main') ?? opener.ownerDocument;
+  scope
+    .querySelector<HTMLElement>(
+      `[data-mixer-channel-id="${CSS.escape(channelId)}"][data-mixer-chain="${chain}"]`,
+    )
+    ?.focus();
+}
+
 function ChainList({
   label,
   entries,
@@ -322,9 +349,12 @@ function ChainList({
   isMaster,
   onPatch,
   onAddNewEffect,
+  onAddSend,
   onOpenEffectInterface,
   onOpenSendEditor,
   onOpenEditEffectDialog,
+  getMixer,
+  onRoutingIssue,
   projectSessionId,
   projectRevision,
   getProjectRevision,
@@ -337,11 +367,18 @@ function ChainList({
   channel: MixerChannelSnapshot;
   chain: MixerChainKind;
   isMaster: boolean;
-  onPatch: (patch: Record<string, unknown>) => void;
+  onPatch: (patch: MixerPatch) => void;
   onAddNewEffect: (chain: MixerChainKind) => void;
+  onAddSend: (chain: MixerChainKind, opener: HTMLDivElement | null) => void;
   onOpenEffectInterface: (entry: MixerEffectEntrySnapshot) => void;
-  onOpenSendEditor: (entry: MixerSendEntrySnapshot, chain: MixerChainKind) => void;
+  onOpenSendEditor: (
+    entry: MixerSendEntrySnapshot,
+    chain: MixerChainKind,
+    opener: HTMLDivElement | null,
+  ) => void;
   onOpenEditEffectDialog: (entry: MixerEffectEntrySnapshot, chain: MixerChainKind) => void;
+  getMixer: () => MixerSnapshot | undefined;
+  onRoutingIssue: (message?: string) => void;
   projectSessionId: number;
   projectRevision?: number;
   getProjectRevision?: () => number;
@@ -353,16 +390,43 @@ function ChainList({
     selection?.channelId === channel.id && selection.chain === chain
       ? entries.findIndex((entry) => entry.entryId === selection.entryId)
       : -1;
+  const selectedEntry = entries[selectedIndex];
+  const listId = useId();
+  const [moveRequest, setMoveRequest] = useState<{ entryId: string; sessionId: number } | null>(
+    null,
+  );
+  const [moveFocus, setMoveFocus] = useState<{ channelId: string; chain: MixerChainKind } | null>(
+    null,
+  );
+  const moveTopology = useProjectStore((state) => (moveRequest ? state.mixer : undefined));
+  const getCurrentSendClipboard = useCallback((): MixerChainClipboardPayload | undefined => {
+    const copy = useLibraryStore.getState().mixerSendClipboard;
+    return copy?.projectSessionId === projectSessionId
+      ? { sourceKind: 'project', entries: [copy.entry] }
+      : undefined;
+  }, [projectSessionId]);
+  const hasSendClipboard = useLibraryStore((state) =>
+    Boolean(
+      state.mixerSendClipboard && state.mixerSendClipboard.projectSessionId === projectSessionId,
+    ),
+  );
   const libraryEffectAvailable = useLibraryStore((state) =>
     state.clipboard ? getLibraryTransferSourceType(state.clipboard.source) === 'effect' : false,
   );
   const transferLibraryItem = useLibraryStore((state) => state.transferToProject);
   const captureClipboard = useLibraryStore((state) => state.captureClipboard);
+  const captureMixerSend = useLibraryStore((state) => state.captureMixerSend);
   const chainRevision = useMemo(
     () => entries.map((candidate) => candidate.entryId).join(':'),
     [entries],
   );
-  const libraryTargetChannelId = channel.channelKind === 'subChannel' ? channel.name : channel.id;
+  const libraryTargetChannelId = channel.id;
+  const listRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moveFocus) return;
+    focusMixerChain(listRef.current, moveFocus.channelId, moveFocus.chain);
+    setMoveFocus(null);
+  }, [moveFocus]);
   const resolveRevision = useCallback(
     () => (getProjectRevision ? getProjectRevision() : (projectRevision ?? 0)),
     [getProjectRevision, projectRevision],
@@ -398,6 +462,7 @@ function ChainList({
     (index: number) => {
       const entry = entries[index];
       if (!entry) return;
+      listRef.current?.focus();
       onSelectionChange(
         selectedIndex === index ? null : { channelId: channel.id, chain, entryId: entry.entryId },
       );
@@ -412,52 +477,42 @@ function ChainList({
       if (entry.kind === 'effect') {
         onOpenEffectInterface(entry);
       } else {
-        onOpenSendEditor(entry, chain);
+        onOpenSendEditor(entry, chain, listRef.current);
       }
     },
     [entries, onOpenEffectInterface, onOpenSendEditor, chain],
   );
 
-  const handleKeyDown = useCallback(
-    (e: React.KeyboardEvent) => {
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.key.toLocaleLowerCase() === 'v' &&
-        libraryEffectAvailable &&
-        !isTextEditingTarget(e.target)
-      ) {
-        e.preventDefault();
-        pasteLibraryEffect(selectedIndex >= 0 ? selectedIndex + 1 : entries.length);
-      } else if (e.key === 'ArrowDown') {
-        e.preventDefault();
-        const next = Math.min(selectedIndex + 1, entries.length - 1);
-        const entry = entries[next];
-        if (entry) onSelectionChange({ channelId: channel.id, chain, entryId: entry.entryId });
-      } else if (e.key === 'ArrowUp') {
-        e.preventDefault();
-        const next = Math.max(selectedIndex - 1, 0);
-        const entry = entries[next];
-        if (entry) onSelectionChange({ channelId: channel.id, chain, entryId: entry.entryId });
-      } else if (e.key === 'Enter' && selectedIndex >= 0) {
-        handleItemDoubleClick(selectedIndex);
-      }
-    },
-    [
-      chain,
-      channel.id,
-      entries,
-      handleItemDoubleClick,
-      libraryEffectAvailable,
-      onSelectionChange,
-      pasteLibraryEffect,
-      selectedIndex,
-    ],
-  );
-
-  const captureSelectedEffect = useCallback(
+  const captureSelectedEntry = useCallback(
     (operation: 'copy' | 'cut') => {
-      const selected = entries[selectedIndex];
-      if (!selected || selected.kind !== 'effect') return;
+      const selected = selectedEntry;
+      if (!selected) return;
+      if (selected.kind === 'send') {
+        if (operation !== 'copy') return;
+        const mixer = getMixer();
+        const target =
+          mixer &&
+          [...mixer.subChannels, mixer.master].filter(
+            (candidate) =>
+              candidate.name === selected.sendChannel ||
+              (candidate === mixer.master && selected.sendChannel === 'master'),
+          );
+        if (target?.length !== 1) {
+          onRoutingIssue(`Send destination “${selected.sendChannel}” is unavailable or ambiguous.`);
+          return;
+        }
+        void captureMixerSend({
+          kind: 'mixerSend',
+          projectSessionId,
+          entry: { ...selected, targetChannelId: target[0]!.id },
+        }).then((copied) => {
+          if (!copied && useProjectStore.getState().sessionId === projectSessionId) {
+            onRoutingIssue('Unable to copy this Send.');
+          }
+        });
+        onRoutingIssue();
+        return;
+      }
       const node = projectEffectNodes.find(
         (candidate) =>
           candidate.key?.scope === 'projectOwned' &&
@@ -468,58 +523,249 @@ function ChainList({
       );
       if (node) void captureClipboard(node, operation);
     },
-    [captureClipboard, chain, channel.id, entries, projectEffectNodes, selectedIndex],
+    [
+      captureClipboard,
+      captureMixerSend,
+      chain,
+      channel.id,
+      getMixer,
+      onRoutingIssue,
+      projectEffectNodes,
+      projectSessionId,
+      selectedEntry,
+    ],
   );
 
-  const handleInternalDragOver = useCallback((event: React.DragEvent<HTMLElement>) => {
-    if (!event.dataTransfer.types.includes(BLUE_MIXER_EFFECT_DRAG_MIME)) return;
+  const inspectPaste = (payload: MixerChainClipboardPayload) => {
+    const current = getMixer();
+    return current
+      ? validateChainEntryPaste(current, channel.id, payload)?.message
+      : 'The Mixer is unavailable.';
+  };
+  const paste = () => {
+    const insertIndex = selectedIndex >= 0 ? selectedIndex + 1 : entries.length;
+    const payload = getCurrentSendClipboard();
+    if (!payload) {
+      pasteLibraryEffect(insertIndex);
+      return;
+    }
+    const issue = inspectPaste(payload);
+    onRoutingIssue(issue);
+    if (issue) return;
+    const entryId = crypto.randomUUID();
+    onPatch({
+      type: 'pasteChainEntries',
+      channelId: channel.id,
+      chain,
+      index: insertIndex,
+      payload,
+      newEntryIds: [entryId],
+    });
+    onSelectionChange({ channelId: channel.id, chain, entryId });
+  };
+
+  const openMoveSend = (entry: MixerSendEntrySnapshot) => {
+    listRef.current?.focus();
+    setMoveRequest({ entryId: entry.entryId, sessionId: projectSessionId });
+  };
+
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!containsNode(event.currentTarget, event.target) || isTextEditingTarget(event.target))
+      return;
+    const { key, altKey, shiftKey, ctrlKey, metaKey } = event;
+    const command = ctrlKey || metaKey;
+    if (
+      !command &&
+      !shiftKey &&
+      !isMaster &&
+      ((key === 'Insert' && !altKey) || (key === 'Enter' && altKey))
+    ) {
+      onAddSend(chain, listRef.current);
+    } else if (
+      command &&
+      !altKey &&
+      !shiftKey &&
+      key.toLowerCase() === 'v' &&
+      (hasSendClipboard || libraryEffectAvailable)
+    ) {
+      paste();
+    } else if (command && !altKey && !shiftKey && key.toLowerCase() === 'c' && selectedEntry) {
+      captureSelectedEntry('copy');
+    } else if (
+      command &&
+      !altKey &&
+      !shiftKey &&
+      key.toLowerCase() === 'd' &&
+      selectedEntry?.kind === 'send'
+    ) {
+      onPatch({
+        type: 'duplicateChainEntry',
+        channelId: channel.id,
+        chain,
+        entryId: selectedEntry.entryId,
+      });
+    } else if (
+      !command &&
+      altKey &&
+      !shiftKey &&
+      key.toLowerCase() === 'm' &&
+      selectedEntry?.kind === 'send'
+    ) {
+      openMoveSend(selectedEntry);
+    } else if (!command && !shiftKey && (key === 'ArrowDown' || key === 'ArrowUp')) {
+      const next = Math.min(
+        Math.max(0, selectedIndex + (key === 'ArrowDown' ? 1 : -1)),
+        entries.length - 1,
+      );
+      if (altKey) {
+        if (selectedEntry && selectedIndex !== next)
+          onPatch({
+            type: 'reorderChainEntry',
+            channelId: channel.id,
+            chain,
+            entryId: selectedEntry.entryId,
+            from: selectedIndex,
+            to: next,
+          });
+      } else if (entries[next]) {
+        onSelectionChange({ channelId: channel.id, chain, entryId: entries[next].entryId });
+      }
+    } else if (!command && !altKey && !shiftKey && key === 'Enter' && selectedEntry) {
+      handleItemDoubleClick(selectedIndex);
+    } else if (!command && !altKey && !shiftKey && key === ' ' && selectedEntry?.kind === 'send') {
+      onPatch({
+        type: 'updateSend',
+        channelId: channel.id,
+        chain,
+        entryId: selectedEntry.entryId,
+        patch: { enabled: !selectedEntry.enabled },
+      });
+    } else if (
+      !command &&
+      !altKey &&
+      !shiftKey &&
+      (key === 'Delete' || key === 'Backspace') &&
+      selectedEntry
+    ) {
+      onPatch({
+        type: 'removeChainEntry',
+        channelId: channel.id,
+        chain,
+        entryId: selectedEntry.entryId,
+      });
+      const nearby = entries[selectedIndex + 1] ?? entries[selectedIndex - 1];
+      onSelectionChange(nearby ? { channelId: channel.id, chain, entryId: nearby.entryId } : null);
+    } else return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
+
+  const moveEntry = (
+    source: MixerChainSelection,
+    destination: { channelId: string; chain: MixerChainKind; index?: number },
+  ): boolean => {
+    const current = getMixer();
+    if (!current) return false;
+    const from = mixerChannels(current).find(({ id }) => id === source.channelId);
+    const sourceEntries = source.chain === 'pre' ? from?.preChain : from?.postChain;
+    if (!sourceEntries?.some(({ entryId }) => entryId === source.entryId)) return false;
+    const issue = validateChainEntryMove(
+      current,
+      source.channelId,
+      source.entryId,
+      destination.channelId,
+    );
+    onRoutingIssue(issue?.message);
+    if (issue) return false;
+    onPatch({
+      type: 'moveChainEntryAcrossChains',
+      fromChannelId: source.channelId,
+      fromChain: source.chain,
+      toChannelId: destination.channelId,
+      toChain: destination.chain,
+      entryId: source.entryId,
+      index: destination.index,
+    });
+    onSelectionChange({
+      channelId: destination.channelId,
+      chain: destination.chain,
+      entryId: source.entryId,
+    });
+    return true;
+  };
+
+  const handleInternalDragOver = (event: React.DragEvent<HTMLElement>) => {
+    if (!event.dataTransfer.types.includes(BLUE_MIXER_ENTRY_DRAG_MIME)) return;
     event.preventDefault();
     event.stopPropagation();
     event.dataTransfer.dropEffect = 'move';
-  }, []);
+  };
 
-  const handleInternalDrop = useCallback(
-    (event: React.DragEvent<HTMLElement>) => {
-      const raw = event.dataTransfer.getData(BLUE_MIXER_EFFECT_DRAG_MIME);
-      if (!raw) return;
-      event.preventDefault();
-      event.stopPropagation();
-      try {
-        const source = JSON.parse(raw) as Partial<MixerChainSelection>;
-        const marker = (event.target as HTMLElement).closest<HTMLElement>(
-          '[data-mixer-insert-index]',
-        );
-        const insertIndex = Number(marker?.dataset.mixerInsertIndex ?? entries.length);
-        if (
-          typeof source.channelId !== 'string' ||
-          (source.chain !== 'pre' && source.chain !== 'post') ||
-          typeof source.entryId !== 'string' ||
-          !Number.isInteger(insertIndex)
-        )
-          return;
-        const sourceIndex =
-          source.channelId === channel.id && source.chain === chain
-            ? entries.findIndex((entry) => entry.entryId === source.entryId)
-            : -1;
-        const destinationIndex =
-          sourceIndex >= 0 && sourceIndex < insertIndex ? insertIndex - 1 : insertIndex;
-        if (sourceIndex === destinationIndex) return;
-        onPatch({
-          type: 'moveChainEntryAcrossChains',
-          fromChannelId: source.channelId,
-          fromChain: source.chain,
-          toChannelId: channel.id,
-          toChain: chain,
-          entryId: source.entryId,
-          index: destinationIndex,
-        });
-        onSelectionChange({ channelId: channel.id, chain, entryId: source.entryId });
-      } catch {
-        return;
-      }
-    },
-    [chain, channel.id, entries.length, onPatch, onSelectionChange],
-  );
+  const handleInternalDrop = (event: React.DragEvent<HTMLElement>) => {
+    const raw = event.dataTransfer.getData(BLUE_MIXER_ENTRY_DRAG_MIME);
+    if (!raw) return;
+    event.preventDefault();
+    event.stopPropagation();
+    let source: Partial<MixerChainSelection & { sessionId: number }>;
+    try {
+      source = JSON.parse(raw);
+    } catch {
+      return;
+    }
+    if (
+      !source ||
+      source.sessionId !== projectSessionId ||
+      typeof source.channelId !== 'string' ||
+      (source.chain !== 'pre' && source.chain !== 'post') ||
+      typeof source.entryId !== 'string'
+    )
+      return;
+    const target =
+      isNodeLike(event.target) && event.target.nodeType === 1
+        ? (event.target as HTMLElement)
+        : null;
+    const marker = target?.closest<HTMLElement>('[data-mixer-insert-index]');
+    const insertIndex = Number(marker?.dataset.mixerInsertIndex ?? entries.length);
+    const sourceIndex =
+      source.channelId === channel.id && source.chain === chain
+        ? entries.findIndex((entry) => entry.entryId === source.entryId)
+        : -1;
+    const destinationIndex =
+      sourceIndex >= 0 && sourceIndex < insertIndex ? insertIndex - 1 : insertIndex;
+    if (sourceIndex === destinationIndex) return;
+    const moved = moveEntry(
+      { channelId: source.channelId, chain: source.chain, entryId: source.entryId },
+      { channelId: channel.id, chain, index: destinationIndex },
+    );
+    if (moved) listRef.current?.focus();
+  };
+
+  const moveEntryId =
+    moveRequest &&
+    moveRequest.sessionId === projectSessionId &&
+    entries.some((entry) => entry.entryId === moveRequest.entryId && entry.kind === 'send')
+      ? moveRequest.entryId
+      : undefined;
+  const moveMixer = moveEntryId ? (getMixer() ?? moveTopology) : undefined;
+  const moveChoices =
+    moveMixer && moveEntryId
+      ? mixerChannels(moveMixer).flatMap((targetChannel) => {
+          const moveIssue = validateChainEntryMove(
+            moveMixer,
+            channel.id,
+            moveEntryId,
+            targetChannel.id,
+          );
+          return (['pre', 'post'] as const)
+            .filter((targetChain) => targetChannel.id !== channel.id || targetChain !== chain)
+            .map((targetChain) => ({
+              id: `${targetChannel.id}:${targetChain}`,
+              label: `${targetChannel.name || targetChannel.association || 'Unnamed'} ${targetChain === 'pre' ? 'Pre' : 'Post'}`,
+              target: { channelId: targetChannel.id, chain: targetChain },
+              reason: moveIssue?.message,
+            }));
+        })
+      : [];
 
   return (
     <div className="mixer-chain-section">
@@ -532,23 +778,40 @@ function ChainList({
         isMaster={isMaster}
         onPatch={onPatch}
         onAddNewEffect={() => onAddNewEffect(chain)}
+        onAddSend={() => onAddSend(chain, listRef.current)}
         onOpenEffectEditor={onOpenEffectInterface}
-        onOpenSendEditor={onOpenSendEditor}
-        onOpenEditEffectDialog={onOpenEditEffectDialog}
-        canPasteLibraryEffect={libraryEffectAvailable}
-        onPasteLibraryEffect={() =>
-          pasteLibraryEffect(selectedIndex >= 0 ? selectedIndex + 1 : entries.length)
+        onOpenSendEditor={(entry, targetChain) =>
+          onOpenSendEditor(entry, targetChain, listRef.current)
         }
-        onProjectClipboardCapture={captureSelectedEffect}
+        onOpenEditEffectDialog={onOpenEditEffectDialog}
+        onMoveSend={openMoveSend}
+        canPaste={hasSendClipboard || libraryEffectAvailable}
+        getPasteIssue={() => {
+          const payload = getCurrentSendClipboard();
+          return payload ? inspectPaste(payload) : undefined;
+        }}
+        onPaste={paste}
+        onProjectClipboardCapture={captureSelectedEntry}
       >
         <div
           className={cn(
-            'mixer-chain-list focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-app-focus focus-visible:ring-inset',
+            // Keep absolute drop-marker announcements inside this scroll area.
+            'mixer-chain-list relative focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-app-focus focus-visible:ring-inset',
           )}
+          ref={listRef}
           tabIndex={0}
           onKeyDown={handleKeyDown}
+          onContextMenu={(event) => event.stopPropagation()}
           role="listbox"
           aria-label={`${label} chain for ${channel.name}`}
+          aria-activedescendant={selectedEntry ? `${listId}-${selectedIndex}` : undefined}
+          aria-keyshortcuts={
+            isMaster
+              ? undefined
+              : 'Insert Alt+Enter Alt+M Alt+ArrowUp Alt+ArrowDown Control+C Meta+C Control+V Meta+V Control+D Meta+D Space Delete'
+          }
+          data-mixer-channel-id={channel.id}
+          data-mixer-chain={chain}
           onDragOverCapture={handleInternalDragOver}
           onDropCapture={handleInternalDrop}
         >
@@ -606,15 +869,23 @@ function ChainList({
                         )}
                         onClick={() => handleItemClick(index)}
                         onDoubleClick={() => handleItemDoubleClick(index)}
+                        onContextMenu={() =>
+                          onSelectionChange({
+                            channelId: channel.id,
+                            chain,
+                            entryId: entry.entryId,
+                          })
+                        }
                         role="option"
+                        id={`${listId}-${index}`}
                         aria-selected={index === selectedIndex}
-                        draggable={entry.kind === 'effect'}
+                        draggable
                         data-mixer-insert-index={index + 1}
                         onDragStart={(event) => {
-                          if (entry.kind !== 'effect') return;
                           event.dataTransfer.setData(
-                            BLUE_MIXER_EFFECT_DRAG_MIME,
+                            BLUE_MIXER_ENTRY_DRAG_MIME,
                             JSON.stringify({
+                              sessionId: projectSessionId,
                               channelId: channel.id,
                               chain,
                               entryId: entry.entryId,
@@ -649,86 +920,20 @@ function ChainList({
           </div>
         </div>
       </EffectsChainContextMenu>
-    </div>
-  );
-}
-
-function SendEditorDialog({
-  send,
-  sendTargets,
-  mixer,
-  channelId,
-  onPatch,
-  chain,
-  onClose,
-}: {
-  send: MixerSendEntrySnapshot;
-  sendTargets: MixerChannelSnapshot[];
-  mixer: MixerSnapshot;
-  channelId: string;
-  onPatch: (patch: Record<string, unknown>) => void;
-  chain: MixerChainKind;
-  onClose: () => void;
-}): React.ReactElement {
-  const levelPercent = Math.round(send.level * 100);
-
-  return (
-    <div className="mixer-send-editor-backdrop" onClick={onClose}>
-      <div className="mixer-send-editor" onClick={(e) => e.stopPropagation()}>
-        <div className="mixer-send-editor__header">Edit Send</div>
-        <label className="mixer-send-editor__field">
-          <span>Send Channel</span>
-          <AppSelect
-            value={send.sendChannel}
-            onValueChange={(target) => {
-              const issue = validateSendTarget(mixer, channelId, target);
-              if (issue && issue.severity === 'error') return;
-              onPatch({
-                type: 'updateSend',
-                channelId,
-                chain,
-                entryId: send.entryId,
-                patch: { sendChannel: target },
-              });
-            }}
-            options={sendTargets.map((channel) => ({ value: channel.name, label: channel.name }))}
-          />
-        </label>
-        <label className="mixer-send-editor__field">
-          <span>Amount</span>
-          <div className="mixer-send-editor__slider-row">
-            <span className="mixer-send-editor__slider-bound">0.0</span>
-            <input
-              type="range"
-              min={0}
-              max={100}
-              value={levelPercent}
-              onChange={(e) =>
-                onPatch({
-                  type: 'updateSend',
-                  channelId,
-                  chain,
-                  entryId: send.entryId,
-                  patch: { level: Number(e.target.value) / 100 },
-                })
-              }
-              aria-label={send.sendChannel ? `Send amount for ${send.sendChannel}` : 'Send amount'}
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={levelPercent}
-              aria-valuetext={send.level.toFixed(2)}
-              className="mixer-send-editor__slider"
-            />
-            <span className="mixer-send-editor__slider-bound">1.0</span>
-          </div>
-          <div className="mixer-send-editor__level-value">{send.level.toFixed(2)}</div>
-        </label>
-        <div className="mixer-send-editor__actions">
-          <button type="button" className="toolbar-text-button" onClick={onClose}>
-            Close
-          </button>
-        </div>
-      </div>
+      {moveEntryId && (
+        <MixerSendDestinationDialog
+          title="Move Send"
+          prompt="Choose a destination chain"
+          choices={moveChoices}
+          onClose={() => setMoveRequest(null)}
+          onSelect={(destination) => {
+            if (moveEntry({ channelId: channel.id, chain, entryId: moveEntryId }, destination)) {
+              setMoveRequest(null);
+              setMoveFocus(destination);
+            }
+          }}
+        />
+      )}
     </div>
   );
 }
@@ -776,8 +981,6 @@ function MixerEffectEditorDialog({
   );
 }
 
-let nextMixerGestureSequence = 1;
-
 interface MixerChannelGesture {
   gestureId: string;
   gestureSequence: number;
@@ -799,8 +1002,9 @@ export default React.memo(function ChannelStrip({
   mixerEnabled: controlledMixerEnabled,
   enableMeters: controlledEnableMeters,
   meterProfileKey: controlledMeterProfileKey,
-  validOutputTargets: controlledValidOutputTargets,
+  outputTargetChoices: controlledOutputTargetChoices,
   outputRoutingWarning: controlledOutputRoutingWarning,
+  onRoutingIssue: controlledOnRoutingIssue,
   onOpenEffectInterface,
   onRemoveSubChannel,
   selection: controlledSelection,
@@ -810,6 +1014,8 @@ export default React.memo(function ChannelStrip({
   panningEnabled = true,
 }: ChannelStripProps): React.ReactElement {
   const [localSelection, setLocalSelection] = useState<MixerChainSelection | null>(null);
+  const [localRoutingIssue, setLocalRoutingIssue] = useState<string>();
+  const onRoutingIssue = controlledOnRoutingIssue ?? setLocalRoutingIssue;
   const selection = controlledSelection === undefined ? localSelection : controlledSelection;
   const onSelectionChange = controlledOnSelectionChange ?? setLocalSelection;
   const applyProjectDocumentPatch = useProjectStore((state) => state.applyProjectDocumentPatch);
@@ -821,12 +1027,55 @@ export default React.memo(function ChannelStrip({
   const hostDocument = useHostDocument({ fallbackToGlobal: true });
   const [editingLevel, setEditingLevel] = useState(false);
   const [levelInput, setLevelInput] = useState('');
-  const [editingName, setEditingName] = useState(false);
-  const [nameInput, setNameInput] = useState('');
+  const [nameDraft, setNameDraft] = useState<{
+    sessionId: number;
+    original: string;
+    value: string;
+  } | null>(null);
+  const [nameIssue, setNameIssue] = useState<string>();
+  const nameIssueId = useId();
   const [sendEditorEntryId, setSendEditorEntryId] = useState<string | null>(null);
-  const [sendEditorChain, setSendEditorChain] = useState<MixerChainKind>('pre');
+
+  const [addSend, setAddSend] = useState<{
+    chain: MixerChainKind;
+    opener: HTMLDivElement | null;
+    sessionId: number;
+  } | null>(null);
+  const handleAddSend = useCallback(
+    (chain: MixerChainKind, opener: HTMLDivElement | null) => {
+      opener?.focus();
+      setAddSend({ chain, opener, sessionId: projectSessionId });
+    },
+    [projectSessionId],
+  );
+  useEffect(() => {
+    setAddSend(null);
+    setSendEditorEntryId(null);
+  }, [projectSessionId]);
+  const closeAddSend = () => {
+    setAddSend(null);
+    if (addSend?.opener?.isConnected) addSend.opener.focus();
+  };
   const [effectDialog, setEffectDialog] = useState<EffectDialogState | null>(null);
   const nameRef = useRef<HTMLDivElement>(null);
+  const nameInputRef = useRef<HTMLInputElement>(null);
+  const restoreNameFocus = useRef(false);
+  const editingName =
+    nameDraft !== null &&
+    nameDraft.sessionId === projectSessionId &&
+    nameDraft.original === channel.name;
+  useEffect(() => {
+    if (editingName) {
+      nameInputRef.current?.focus();
+      nameInputRef.current?.select();
+    } else if (restoreNameFocus.current) {
+      restoreNameFocus.current = false;
+      nameRef.current?.focus();
+    }
+  }, [editingName]);
+  useEffect(() => {
+    if (nameDraft && !editingName) setNameDraft(null);
+  }, [editingName, nameDraft]);
   const levelControlsRef = useRef<HTMLDivElement>(null);
   const [sliderHeight, setSliderHeight] = useState(MIXER_SLIDER_MIN_H);
   const activeGestureRef = useRef<MixerChannelGesture | null>(null);
@@ -859,7 +1108,7 @@ export default React.memo(function ChannelStrip({
         if (!gestureRef.current) {
           gestureRef.current = {
             gestureId: crypto.randomUUID(),
-            gestureSequence: nextMixerGestureSequence++,
+            gestureSequence: nextMixerGestureSequence(),
             baseRevision: getProjectDocumentRevision(),
             documentId: docId,
           };
@@ -1097,11 +1346,14 @@ export default React.memo(function ChannelStrip({
     isUsingUnnamedDisplayName && 'mixer-channel-name--fallback',
   );
 
-  const validOutputTargets = useMemo(
+  const outputTargetChoices = useMemo(
     () =>
-      controlledValidOutputTargets ??
-      (mixer ? getValidOutputTargets(mixer, channel.id) : EMPTY_CHANNELS),
-    [controlledValidOutputTargets, mixer, channel.id],
+      controlledOutputTargetChoices ??
+      (mixer ? getOutputTargetChoices(mixer, channel.id) : EMPTY_TARGET_CHOICES),
+    [controlledOutputTargetChoices, mixer, channel.id],
+  );
+  const selectedOutput = outputTargetChoices.find(
+    ({ target }) => target.name === channel.outChannel,
   );
 
   const outputRoutingWarning = useMemo(
@@ -1115,18 +1367,19 @@ export default React.memo(function ChannelStrip({
   );
 
   const storeSendDialogMixer = useProjectStore((state) =>
-    mixer === undefined && sendEditorEntryId ? state.mixer : undefined,
+    mixer === undefined && (sendEditorEntryId || addSend) ? state.mixer : undefined,
   );
   const sendDialogMixer = useMemo(
-    () => (sendEditorEntryId ? (mixer ?? storeSendDialogMixer ?? resolveMixer()) : undefined),
-    [mixer, resolveMixer, sendEditorEntryId, storeSendDialogMixer],
+    () =>
+      sendEditorEntryId || addSend ? (mixer ?? storeSendDialogMixer ?? resolveMixer()) : undefined,
+    [mixer, resolveMixer, sendEditorEntryId, addSend, storeSendDialogMixer],
   );
 
-  const validSendTargets = useMemo(
+  const sendTargetChoices = useMemo(
     () =>
-      sendEditorEntryId && sendDialogMixer
-        ? getValidSendTargets(sendDialogMixer, channel.id)
-        : EMPTY_CHANNELS,
+      sendDialogMixer
+        ? getSendTargetChoices(sendDialogMixer, channel.id, sendEditorEntryId ?? undefined)
+        : EMPTY_TARGET_CHOICES,
     [sendEditorEntryId, sendDialogMixer, channel.id],
   );
 
@@ -1139,7 +1392,7 @@ export default React.memo(function ChannelStrip({
       if (!activeGestureRef.current) {
         activeGestureRef.current = {
           gestureId: crypto.randomUUID(),
-          gestureSequence: nextMixerGestureSequence++,
+          gestureSequence: nextMixerGestureSequence(),
           baseRevision: getProjectDocumentRevision(),
           documentId: docId,
         };
@@ -1332,9 +1585,9 @@ export default React.memo(function ChannelStrip({
   );
 
   const handleOpenSendEditorForEntry = useCallback(
-    (entry: MixerSendEntrySnapshot, chain: MixerChainKind) => {
+    (entry: MixerSendEntrySnapshot, _chain: MixerChainKind, opener: HTMLDivElement | null) => {
+      opener?.focus();
       setSendEditorEntryId(entry.entryId);
-      setSendEditorChain(chain);
     },
     [],
   );
@@ -1451,20 +1704,44 @@ export default React.memo(function ChannelStrip({
     setEffectDialog(null);
   }, [channel.id, effectDialog, onPatch]);
 
-  const handleNameDoubleClick = useCallback(() => {
+  const beginNameEdit = () => {
     if (!canRename) return;
-    setNameInput(channel.name);
-    setEditingName(true);
-  }, [canRename, channel.name]);
+    onRoutingIssue();
+    setNameIssue(undefined);
+    setNameDraft({ sessionId: projectSessionId, original: channel.name, value: channel.name });
+  };
 
-  const commitNameEdit = useCallback(() => {
-    const trimmed = nameInput.trim();
-    if (trimmed && trimmed !== channel.name) {
-      onPatch({ type: 'updateChannel', channelId: channel.id, patch: { name: trimmed } });
+  const finishNameEdit = (restoreFocus: boolean) => {
+    restoreNameFocus.current = restoreFocus;
+    setNameDraft(null);
+    setNameIssue(undefined);
+  };
+
+  const commitNameEdit = (restoreFocus: boolean) => {
+    if (!editingName || !nameDraft) return;
+    const trimmed = nameDraft.value.trim();
+    if (trimmed !== channel.name) {
+      const current = resolveMixer();
+      const issue =
+        isSubChannel && current ? validateSubChannelRename(current, channel.id, trimmed) : null;
+      if (issue) {
+        if (restoreFocus) {
+          setNameIssue(issue.message);
+          return;
+        }
+        onRoutingIssue(issue.message);
+      } else if (trimmed) {
+        onPatch({ type: 'updateChannel', channelId: channel.id, patch: { name: trimmed } });
+      }
     }
-    setEditingName(false);
-  }, [channel.id, channel.name, nameInput, onPatch]);
+    finishNameEdit(restoreFocus);
+  };
 
+  const sendEditorChain: MixerChainKind = channel.preChain.some(
+    (entry) => entry.entryId === sendEditorEntryId,
+  )
+    ? 'pre'
+    : 'post';
   const sendEditorEntry = sendEditorEntryId
     ? ([...channel.preChain, ...channel.postChain].find(
         (e): e is MixerSendEntrySnapshot => e.kind === 'send' && e.entryId === sendEditorEntryId,
@@ -1494,28 +1771,81 @@ export default React.memo(function ChannelStrip({
   const stripContent = (
     <>
       <div
-        className={channelNameClassName}
+        className={cn(
+          channelNameClassName,
+          canRename && 'focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-focus',
+        )}
         title={canRename ? `${displayName} (double-click to rename)` : displayName}
-        onDoubleClick={handleNameDoubleClick}
+        aria-label={canRename && !editingName ? `Rename ${displayName}` : undefined}
+        aria-keyshortcuts={
+          canRename && !editingName ? (isSubChannel ? 'Enter F2 Delete' : 'Enter F2') : undefined
+        }
+        data-mixer-rename={canRename && !editingName ? '' : undefined}
+        role={canRename && !editingName ? 'button' : undefined}
+        tabIndex={canRename && !editingName ? 0 : undefined}
+        onDoubleClick={(event) => {
+          if (event.target === event.currentTarget) beginNameEdit();
+        }}
+        onClick={(event) => {
+          if (!editingName && event.target === event.currentTarget && event.detail === 0)
+            beginNameEdit();
+        }}
+        onKeyDown={(event) => {
+          if (
+            !canRename ||
+            editingName ||
+            event.target !== event.currentTarget ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey ||
+            event.shiftKey
+          )
+            return;
+          if (event.key === 'F2' || event.key === 'Enter' || event.key === ' ') beginNameEdit();
+          else if (isSubChannel && event.key === 'Delete') onRemoveSubChannel?.(channel.id);
+          else return;
+          event.stopPropagation();
+          event.preventDefault();
+        }}
         ref={nameRef}
       >
-        {editingName ? (
+        {editingName && nameDraft ? (
           <input
+            ref={nameInputRef}
             type="text"
             className="mixer-channel-name-input"
-            value={nameInput}
-            onChange={(e) => setNameInput(e.target.value)}
-            onBlur={commitNameEdit}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.nativeEvent.isComposing) commitNameEdit();
-              if (e.key === 'Escape') setEditingName(false);
+            value={nameDraft.value}
+            aria-label={isSubChannel ? 'Subchannel name' : 'Channel name'}
+            aria-invalid={Boolean(nameIssue)}
+            aria-describedby={nameIssue ? nameIssueId : undefined}
+            onChange={(event) => {
+              setNameDraft({ ...nameDraft, value: event.target.value });
+              setNameIssue(undefined);
             }}
-            autoFocus
+            onBlur={() => commitNameEdit(false)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'Enter') commitNameEdit(true);
+              else if (event.key === 'Escape') finishNameEdit(true);
+              else return;
+              event.stopPropagation();
+              event.preventDefault();
+            }}
           />
         ) : (
           displayName
         )}
       </div>
+      {editingName && nameIssue && (
+        <p id={nameIssueId} role="alert" className="px-1 text-role-callout text-app-warning">
+          {nameIssue}
+        </p>
+      )}
+      {!controlledOnRoutingIssue && localRoutingIssue && (
+        <p role="status" className="px-1 text-role-callout text-app-warning">
+          {localRoutingIssue}
+        </p>
+      )}
 
       <div className="mixer-strip-ms flex flex-row items-center justify-center gap-1">
         <button
@@ -1586,9 +1916,12 @@ export default React.memo(function ChannelStrip({
         isMaster={isMaster}
         onPatch={onPatch}
         onAddNewEffect={handleAddNewEffectDialog}
+        onAddSend={handleAddSend}
         onOpenEffectInterface={handleOpenInterface}
         onOpenSendEditor={handleOpenSendEditorForEntry}
         onOpenEditEffectDialog={handleOpenEditDialog}
+        getMixer={resolveMixer}
+        onRoutingIssue={onRoutingIssue}
         projectSessionId={projectSessionId}
         projectRevision={projectRevision}
         getProjectRevision={getProjectRevision}
@@ -1617,7 +1950,7 @@ export default React.memo(function ChannelStrip({
         {renderMeter && enableMeters && <PeakReadout stripId={channel.id} />}
         <div
           ref={levelControlsRef}
-          className="mixer-level-controls flex flex-row items-center justify-center gap-1.5 flex-1 min-h-[60px] w-full overflow-hidden"
+          className="mixer-level-controls flex flex-row items-center justify-center gap-0.5 flex-1 min-h-[60px] w-full overflow-hidden"
         >
           <MixerLevelSlider
             channelName={displayName}
@@ -1672,9 +2005,12 @@ export default React.memo(function ChannelStrip({
         isMaster={isMaster}
         onPatch={onPatch}
         onAddNewEffect={handleAddNewEffectDialog}
+        onAddSend={handleAddSend}
         onOpenEffectInterface={handleOpenInterface}
         onOpenSendEditor={handleOpenSendEditorForEntry}
         onOpenEditEffectDialog={handleOpenEditDialog}
+        getMixer={resolveMixer}
+        onRoutingIssue={onRoutingIssue}
         projectSessionId={projectSessionId}
         projectRevision={projectRevision}
         getProjectRevision={getProjectRevision}
@@ -1692,14 +2028,24 @@ export default React.memo(function ChannelStrip({
           />
           <AppSelect
             className="mixer-output-select"
-            value={channel.outChannel}
-            onValueChange={handleOutChannelChange}
+            value={selectedOutput?.target.id ?? ''}
+            onValueChange={(id) => {
+              const choice = outputTargetChoices.find(({ target }) => target.id === id);
+              if (choice && !choice.issue) handleOutChannelChange(choice.target.name);
+            }}
             title={channel.outChannel}
             aria-label={`Output for ${displayName}`}
-            options={validOutputTargets.map((target) => ({
-              value: target.name,
-              label: target.name,
-            }))}
+            options={[
+              ...(!selectedOutput
+                ? [{ value: '', label: channel.outChannel, disabled: true }]
+                : []),
+              ...outputTargetChoices.map(({ target, issue }) => ({
+                value: target.id,
+                label: target.name,
+                disabled: Boolean(issue),
+                description: issue?.message,
+              })),
+            ]}
           />
           {outputRoutingWarning && (
             <div className="mixer-routing-warning" title={outputRoutingWarning.message}>
@@ -1716,10 +2062,16 @@ export default React.memo(function ChannelStrip({
       {isSubChannel ? (
         <ContextMenu.Root>
           <ContextMenu.Trigger asChild>
-            <div className="mixer-channel-strip">{stripContent}</div>
+            <div className="mixer-channel-strip" data-mixer-strip-id={channel.id}>
+              {stripContent}
+            </div>
           </ContextMenu.Trigger>
           <PopoutContextMenuPortal>
-            <ContextMenu.Content className="editor-context-menu">
+            <ContextMenu.Content
+              {...portalEventIsolationProps}
+              onKeyDownCapture={navigatePopoutMenu}
+              className="editor-context-menu"
+            >
               <ContextMenu.Item
                 className="editor-context-menu__item"
                 onSelect={() => onRemoveSubChannel?.(channel.id)}
@@ -1730,17 +2082,94 @@ export default React.memo(function ChannelStrip({
           </PopoutContextMenuPortal>
         </ContextMenu.Root>
       ) : (
-        <div className="mixer-channel-strip">{stripContent}</div>
+        <div className="mixer-channel-strip" data-mixer-strip-id={channel.id}>
+          {stripContent}
+        </div>
+      )}
+
+      {addSend && addSend.sessionId === projectSessionId && (
+        <MixerSendDestinationDialog
+          title="Add Send"
+          prompt="Choose a destination"
+          choices={sendTargetChoices.map(({ target, issue }) => ({
+            id: target.id,
+            label: target.name,
+            target,
+            reason: issue?.message,
+          }))}
+          onClose={closeAddSend}
+          onSelect={(target) => {
+            const current = resolveMixer();
+            if (
+              !current ||
+              !getSendTargetChoices(current, channel.id).some(
+                (candidate) =>
+                  candidate.target.id === target.id &&
+                  candidate.target.name === target.name &&
+                  !candidate.issue,
+              )
+            )
+              return;
+            onPatch({
+              type: 'addSend',
+              channelId: channel.id,
+              chain: addSend.chain,
+              sendChannel: target.name,
+            });
+            closeAddSend();
+          }}
+        />
       )}
 
       {sendEditorEntry && sendDialogMixer && (
-        <SendEditorDialog
+        <MixerSendEditorDialog
+          key={`${projectSessionId}:${channel.id}:${sendEditorEntry.entryId}:${sendEditorChain}`}
           send={sendEditorEntry}
-          sendTargets={validSendTargets}
-          mixer={sendDialogMixer}
+          targets={sendTargetChoices}
           channelId={channel.id}
-          onPatch={onPatch}
-          chain={sendEditorChain}
+          projectSessionId={projectSessionId}
+          getRevision={
+            getProjectRevision ?? (() => projectRevision ?? getProjectDocumentRevision())
+          }
+          onRetarget={(target) => {
+            const current = resolveMixer();
+            if (
+              !current ||
+              validateSendTarget(current, channel.id, target, sendEditorEntry.entryId)
+            )
+              return;
+            onPatch({
+              type: 'updateSend',
+              channelId: channel.id,
+              chain: sendEditorChain,
+              entryId: sendEditorEntry.entryId,
+              patch: { sendChannel: target },
+            });
+          }}
+          onCommitAmount={async (level, gesture) => {
+            const patch = {
+              type: 'updateSend' as const,
+              channelId: channel.id,
+              chain: sendEditorChain,
+              entryId: sendEditorEntry.entryId,
+              patch: { level },
+            };
+            if (!gesture) {
+              onPatch(patch);
+              return;
+            }
+            await applyProjectDocumentPatch(
+              { mixer: patch },
+              {
+                label: 'Set Send Amount',
+                gestureId: gesture.gestureId,
+                fieldId: `mixer:send:${sendEditorEntry.entryId}:amount`,
+                phase: 'end',
+                expectedRevision: gesture.baseRevision,
+              },
+            );
+            await flushPendingPatches();
+          }}
           onClose={() => setSendEditorEntryId(null)}
         />
       )}

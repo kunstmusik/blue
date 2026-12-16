@@ -971,7 +971,7 @@ export function createPopoutOpenGuard(api: DockviewApi): PopoutOpenGuard {
   };
 }
 
-function getAddMarkerTargetBeat(): number {
+export function getAddMarkerTargetBeat(): number {
   const project = useProjectStore.getState();
   const playback = usePlaybackStore.getState();
   if (

@@ -13,11 +13,7 @@ import { useProjectStore } from '../stores/project-store';
 import { useMidiInputStore } from '../stores/midi-input-store';
 import { useMidiRoutingStore } from '../stores/midi-routing-store';
 import { MidiInputService } from '../services/midi-input-service';
-import {
-  MidiNoteRouter,
-  type BlueLiveAllNotesOffFn,
-  type BlueLiveTriggerFn,
-} from '../services/midi-note-router';
+import { MidiNoteRouter, type BlueLiveTriggerFn } from '../services/midi-note-router';
 import {
   getHardwareMidiSourceId,
   type MidiInputServiceCommand,
@@ -27,7 +23,8 @@ import {
   type MidiNoteRouteResult,
 } from '../../shared/midi-input';
 
-const PRIMARY_VIRTUAL_SOURCE = 'virtual-keyboard:mouse';
+const virtualSourceId = (panelId: string, source: 'mouse' | 'computer') =>
+  `virtual-keyboard:${panelId}:${source}`;
 
 export function useMidiInputService(): void {
   const setSnapshot = useMidiInputStore((s) => s.setSnapshot);
@@ -46,19 +43,16 @@ export function useMidiInputService(): void {
 
     const trigger: BlueLiveTriggerFn = (request) =>
       blueAPI.triggerBlueLiveNote(request) as Promise<{ ok: boolean; message?: string }>;
-    const allNotesOff: BlueLiveAllNotesOffFn = () =>
-      blueAPI.sendBlueLiveAllNotesOff() as Promise<{ ok: boolean; message?: string }>;
-
     // Spec 067: resolve the routing target and current Blue Live session id at
     // note-on from the shared focus authority. Returns null to fail closed.
     const resolveTarget = (channel: number) => {
-      const liveSessionId = useBlueLiveStore.getState().sessionId;
+      const { sessionId: liveSessionId, inputEpoch } = useBlueLiveStore.getState();
       const target = useMidiRoutingStore.getState().resolveTargetForNote(channel);
       if (!target) return null;
-      return { target, liveSessionId };
+      return { target, liveSessionId, inputEpoch };
     };
 
-    const router = new MidiNoteRouter({ trigger, allNotesOff, isLiveActive, resolveTarget });
+    const router = new MidiNoteRouter({ trigger, isLiveActive, resolveTarget });
     _installVirtualKeyboardRouter(router);
 
     const routeNote = (event: MidiNoteEvent): Promise<MidiNoteRouteResult> =>
@@ -109,7 +103,8 @@ export function useMidiInputService(): void {
     const unsubscribeBlueLive = useBlueLiveStore.subscribe((state, previous) => {
       if (
         (previous.running && !state.running) ||
-        (previous.initialized && state.sessionId !== previous.sessionId)
+        (previous.initialized &&
+          (state.sessionId !== previous.sessionId || state.inputEpoch !== previous.inputEpoch))
       ) {
         releaseAtSessionBoundary();
       }
@@ -224,6 +219,7 @@ export function useMidiInputService(): void {
 export async function routeVirtualKeyboardNote(
   event: Omit<MidiNoteEvent, 'sourceKind' | 'sourceId' | 'deviceId'> & {
     source: 'mouse' | 'computer';
+    panelId?: string;
   },
 ): Promise<MidiNoteRouteResult> {
   const router = globalVirtualKeyboardRouter;
@@ -235,7 +231,7 @@ export async function routeVirtualKeyboardNote(
   return router.routeNote({
     type: event.type,
     sourceKind: event.source,
-    sourceId: `${PRIMARY_VIRTUAL_SOURCE}:${event.source}`,
+    sourceId: virtualSourceId(event.panelId ?? 'mouse', event.source),
     deviceId: null,
     channel: event.channel,
     midiNote: event.midiNote,
@@ -244,16 +240,13 @@ export async function routeVirtualKeyboardNote(
   });
 }
 
-export async function releaseVirtualKeyboardSource(source: 'mouse' | 'computer'): Promise<void> {
+export async function releaseAllVirtualKeyboardSources(panelId = 'mouse'): Promise<void> {
   const router = globalVirtualKeyboardRouter;
   if (!router) return;
-  await router.releaseSource(`${PRIMARY_VIRTUAL_SOURCE}:${source}`);
-}
-
-export async function releaseAllVirtualKeyboardSources(): Promise<boolean> {
-  const router = globalVirtualKeyboardRouter;
-  if (!router) return false;
-  return router.releaseAll();
+  await Promise.all([
+    router.releaseSource(virtualSourceId(panelId, 'mouse')),
+    router.releaseSource(virtualSourceId(panelId, 'computer')),
+  ]);
 }
 
 // Internal: the host hook installs the active router here so Virtual Keyboard
@@ -264,6 +257,5 @@ export function _installVirtualKeyboardRouter(router: MidiNoteRouter | null): vo
   globalVirtualKeyboardRouter = router;
 }
 
-export { PRIMARY_VIRTUAL_SOURCE };
 export const HARDWARE_SOURCE_PREFIX = 'midi:';
 export { getHardwareMidiSourceId };

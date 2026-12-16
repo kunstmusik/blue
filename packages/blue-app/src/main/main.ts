@@ -1,5 +1,13 @@
 import { recoverMacRenderScratch } from './macos-render-scratch';
 import { AudioFileAccess } from './audio-file-access';
+import { AudioClipMediaEdits } from './audio-clip-media-edits';
+import { clipboardSaveRefs } from '../shared/project-editor/sound-object-clipboard';
+import {
+  clipMediaBasePath,
+  prepareProjectForSave,
+  relocateClipMediaPath,
+  visitClipItemMedia,
+} from './clip-media-paths';
 import { AUDIO_FILE_PLAYER_EXTENSIONS } from '../shared/audio-player-formats';
 /**
  * Electron main process — manages app window, file dialogs, and engine lifecycle.
@@ -20,9 +28,11 @@ import { pathToFileURL } from 'node:url';
 import { configureWorkbenchPopouts } from './workbench-popout';
 import { tmpdir } from 'node:os';
 import * as fs from 'fs';
+import { readArrangementInstrumentImport } from './ipc/arrangement-instrument-import';
 import { randomUUID } from 'node:crypto';
 
 import {
+  AudioClip,
   BlueData,
   type XmlDiagnostic,
   XmlLoadError,
@@ -33,7 +43,12 @@ import {
   convertOrcScoToBlue,
   CSDImportMode,
   buildMidiImportProject,
+  buildMixerRouteGraph,
   resolveMixerGateIntent,
+  prepareRuntimeScore,
+  type RuntimeScorePreparation,
+  type LiveMixerCompileOptions,
+  Send,
 } from '@blue/data';
 import { buildBatchedEngineOutputPayload, type EngineOutputChunk } from '../shared/io-provider';
 import { buildMeterBindingMapPayload } from './meter-binding';
@@ -41,6 +56,7 @@ import {
   openSettingsWindow,
   requestSettingsWindowCloseForQuit,
   resolveSettingsWindowClose,
+  sendProjectAudioStatusToSettings,
 } from './settings-window';
 import { closeAboutWindow, openAboutWindow, syncAboutWindowZoom } from './about-window';
 import { resolveAppMetadata } from './app-metadata';
@@ -67,9 +83,12 @@ import { applyProgramSettingsToNewProject } from './program-settings-application
 import {
   buildRealtimeEngineOptions as buildRealtimeEngineOptionsFromSettings,
   buildUsageMatrix,
+  getSharedOutputSettingsIdentity,
 } from './program-settings-usage';
 import {
   commitAudioFileDrop,
+  AudioClipDropGrants,
+  importAudioClip,
   getFileManagerRoots,
   validateFileManagerDirectory,
 } from './file-manager-service';
@@ -81,10 +100,11 @@ import { showNativeConfirmation } from './native-confirmation';
 import { BLUE_X7_IMPORT_SYSEX_CHANNEL, selectBlueX7SysexFile } from './blue-x7-sysex-import';
 import {
   COMMIT_AUDIO_FILE_DROP_CHANNEL,
+  AUDIO_CLIP_DROP_CHANNEL,
+  IMPORT_AUDIO_CLIP_CHANNEL,
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
   FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
-  type CommitAudioFileDropRequest,
 } from '../shared/file-manager';
 import type { ProgramSettingsSnapshot } from '../shared/program-settings';
 import {
@@ -106,6 +126,38 @@ import type { CsoundIoQueryRequest, CsoundIoQueryResult } from '../shared/csound
 import { initializeJavaScriptRuntime, JavaScriptSession } from '@blue/data';
 import type { AudioLayoutManifest } from '@blue/data';
 import { EngineBridge } from './engine-bridge';
+import { ClipStretchPreparation } from './clip-stretch-preparation';
+import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
+import { SharedProjectPlayback } from './shared-project-playback';
+import {
+  CLIP_ELIGIBILITY_CANCEL,
+  CLIP_ELIGIBILITY_READ,
+  CLIP_PLAYBACK_READ,
+  CLIP_PLAYBACK_REQUEST,
+  CLIP_PLAYBACK_STATUS,
+  SHARED_PLAYBACK_READ,
+  SHARED_PLAYBACK_INTENT,
+  SHARED_PLAYBACK_STATUS,
+  isClipPlaybackRequest,
+  isSharedPlaybackActive,
+  codeEvaluationTarget,
+  SHARED_EVALUATION_GUIDANCE,
+  isSharedPlaybackIntent,
+  type ClipPlaybackResult,
+} from '../shared/clip-playback';
+import { RuntimeScoreFixedChannels, makeRuntimeScoreCandidate } from './runtime-score-candidate';
+import {
+  RuntimeScoreMixerGates,
+  RuntimeScorePublisher,
+  createRuntimeScoreSubmissionController,
+  formatRuntimeScoreIneligibleReason,
+  runtimeScoreProfileReason,
+} from './runtime-score-publication';
+import {
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  isRuntimeScoreControlRequest,
+  type RuntimeScoreControlResult,
+} from '../shared/runtime-score-playback';
 import {
   clearActiveBlueX7Bindings,
   createBlueX7RuntimeEnvironment,
@@ -118,14 +170,30 @@ import {
 import { requestBlueX7EffectiveValues } from './blue-x7-runtime-sync';
 import {
   isBlueX7EffectiveValuesRequest,
-  type BlueX7PerformanceKind,
   type BlueX7EffectiveValuesRequest,
 } from '../shared/project-editor/contract';
 import {
-  getKnownMixerChannelSnapshotId,
+  getKnownMixerEntrySnapshotId,
+  getMixerChannelSnapshotId,
+  getLiveOrchestraTrackKey,
+  getRuntimeScoreSourceIdentity,
   transferProjectEditorIdentities,
 } from '../shared/project-editor/identity';
-import { BlueLiveEngineSession, type BlueLiveStatusSnapshot } from './blue-live-engine';
+import { syncRuntimeChannel } from './runtime-channel-sync';
+import { ProjectMidiInput } from './project-midi-input';
+import { liveStatus } from '../shared/blue-live-status';
+import { PianoRollAuditions, resolveRollNotes } from './piano-roll-audition';
+import { evaluateOrdinaryProject, type ProjectPerformance } from './project-performance';
+import {
+  acceptsPerformanceSender,
+  createEvaluationRequests,
+  createPerformanceOwners,
+  isRollRequest,
+  matchesInputFence,
+  matchesInputSession,
+  isPerformanceNote,
+} from './ipc/project-performance';
+import { prepareSharedLiveOnly } from '@blue/data';
 import {
   BlueLiveTriggerController,
   stopBlueLiveForProjectReplacement,
@@ -165,11 +233,7 @@ import {
 } from './project-replacement-entry-points';
 import { createAppZoomController } from './app-zoom-controller';
 import { sweepStaleBlueEngineProcesses } from './engine-process-registry';
-import {
-  classifyEngineFailure,
-  EngineRecoveryCoordinator,
-  EngineRecoveryError,
-} from './engine-recovery';
+import { EngineRecoveryCoordinator, EngineRecoveryError } from './engine-recovery';
 import { MixerGainPreviewAdapter } from './mixer-gain-preview';
 import { showEngineRecoveryFailureDialog } from './engine-recovery-dialog';
 import type { EngineRecoverySessionKind } from '../shared/engine-recovery';
@@ -183,10 +247,13 @@ import {
 } from './effect-editor-window-manager';
 import {
   broadcastProjectDocumentUpdateToTrackInstrumentWindows,
+  broadcastTrackOrchestraStatus,
+  trackOrchestraBinding,
   closeTrackInstrumentEditorWindows,
   focusTrackInstrumentEditorWindow,
   getOpenTrackInstrumentTargets,
   isTrackInstrumentEditorWebContents,
+  lowerTrackInstrumentEditorWindow,
   openTrackInstrumentEditorWindow,
 } from './track-instrument-editor-window-manager';
 import {
@@ -221,6 +288,14 @@ import {
   buildRuntimeBindingRegistry,
   syncCompiledRuntimeParameterNames,
 } from './runtime-parameter-sync';
+import { reconcileLiveMixerCommit } from './live-mixer-commit';
+import {
+  compileLiveMixer,
+  ensureMixerEditorIdentities,
+  findMixerEffect,
+  liveMixerStartup,
+} from './live-mixer-project';
+import type { LiveMixerIssue } from './live-mixer-reconciliation';
 import {
   ProjectRuntimeReconciliation,
   applyRuntimeChannelValuesBatch,
@@ -241,10 +316,12 @@ import {
   hasFloatingWorkbenchWindows,
   initWorkbenchWindowHost,
   registerFloatingWindow,
+  getWorkbenchWindowManager,
   registerMainWindow,
   routeFocusPanel,
   sendToFocusedWorkbenchWindow,
   sendToMainWindow,
+  someLiveWorkbenchWebContents,
 } from './workbench-window-host';
 import { getWindowTitle } from '../shared/window-title';
 import { PROJECT_DOCUMENT_UPDATED_CHANNEL } from '../shared/workbench-window-contract';
@@ -340,7 +417,6 @@ import {
   type TrackInstrumentEditorPatchRequest,
   type TrackInstrumentEditorRequest,
   type TrackInstrumentEditorPatchResult,
-  type BlueLiveNoteTriggerRequest,
   type BlueLiveNoteTriggerResult,
   type LegacyBlueLiveTriggerRequest,
   type LegacyBlueLiveTriggerResult,
@@ -382,18 +458,22 @@ import {
   isFreezeScoreObjectsRequest,
   isRenderToDiskRequest,
 } from '../shared/render-freeze-contract';
-import { generateDiskCsdForScreen, generateRealtimeCsdForScreen } from './csd-generation';
+import {
+  generateDiskCsdForScreen,
+  generateRealtimeCsdForScreen,
+  generateRealtimePlaybackCsd,
+} from './csd-generation';
 import {
   audioLayoutDiagnosticFromError,
   preflightAudioLayout,
+  preflightBlueEngineScoreAudioLayout,
   type PreflightAudioLayoutOptions,
 } from './audio-layout-preflight';
 import { type AudioLayoutDiagnostic, type AudioLayoutErrorPayload } from '../shared/audio-layout';
 import { BlueSynthBuilder } from '@blue/data';
 import {
   collectMissingAudioFiles,
-  buildReplacementMappings,
-  applyReplacementMappings,
+  prepareMissingAudioRelink,
   getActiveMissingAudioSession,
   setActiveMissingAudioSession,
   clearMissingAudioSession,
@@ -415,6 +495,16 @@ import { RememberedSessionStore } from './blueshare/remembered-session';
 import { DEFAULT_BLUESHARE_ORIGIN } from './blueshare/transport';
 import { registerBlueShareIpc } from './blueshare/ipc';
 import { registerMainProcessDomainIpc } from './ipc/main-process-domain-ipc';
+import {
+  createClipEligibilityHandlers,
+  createLiveOrchestraHandlers,
+} from './ipc/playback-runtime-ipc';
+import {
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_APPLY,
+  LIVE_ORCHESTRA_STATUS,
+} from '../shared/live-orchestra';
+import { getClipPlacementPreview } from './ipc/project-document-ipc';
 import type {
   IpcMainEventListener,
   IpcMainInvokeHandler,
@@ -478,52 +568,99 @@ const audioFiles = new AudioFileAccess(() => projectSession.read());
 // announce them when that candidate is actually installed (opens may cancel).
 const projectCompatibilityWarnings = new WeakMap<BlueData, readonly XmlDiagnostic[]>();
 let timelinePerformanceGeneration = 0;
-let blueLivePerformanceGeneration = 0;
+let runtimeScorePlaybackDocumentId: string | null = null;
+const runtimeScorePublisher = new RuntimeScorePublisher();
+let runtimeScoreMixerGates: RuntimeScoreMixerGates | undefined;
+let onRuntimeScoreGestureStart:
+  | ((gestureId: string, positionBeat: number, changesStart: boolean) => void)
+  | null = null;
 
 function invalidateTimelinePerformanceGeneration(): void {
   const stoppedGeneration = timelinePerformanceGeneration;
   timelinePerformanceGeneration += 1;
+  runtimeScorePlaybackDocumentId = null;
+  runtimeScorePublisher.stop();
+  runtimeScoreMixerGates = undefined;
+  onRuntimeScoreGestureStart = null;
   projectRuntimeReconciliation.stopPerformance('timeline');
   timelineGatePublisher.reset('timeline');
   broadcastRuntimePerformanceCleared('timeline');
   clearActiveBlueX7Bindings(stoppedGeneration);
 }
 
-function invalidateBlueLivePerformanceGeneration(): void {
-  const stoppedGeneration = blueLivePerformanceGeneration;
-  blueLivePerformanceGeneration += 1;
-  projectRuntimeReconciliation.stopPerformance('blueLive');
-  blueLiveGatePublisher.reset('blueLive');
-  broadcastRuntimePerformanceCleared('blueLive');
-  clearActiveBlueX7Bindings(stoppedGeneration);
-}
-
 const timelineGatePublisher = new MixerGatePublisher({
   setChannels: (entries) =>
     engineBridge
-      ? engineBridge.setChannels(entries)
+      ? engineBridge.setChannels(entries, { orderedGateWrite: true })
       : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
   getChannels: (names) =>
     engineBridge
       ? engineBridge.getChannels(names)
       : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
 });
-const blueLiveGatePublisher = new MixerGatePublisher({
-  setChannels: (entries) =>
-    blueLiveSession
-      ? blueLiveSession.setChannels(entries)
-      : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-  getChannels: (names) =>
-    blueLiveSession
-      ? blueLiveSession.getChannels(names)
-      : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-});
+function broadcastLiveMixerIssue(issue: LiveMixerIssue): void {
+  const current = projectSession.read();
+  if (current.documentId !== issue.documentId) return;
+  if (issue.detail === null) {
+    broadcastRuntimePerformanceCleared('mixer');
+    return;
+  }
+  const event: ProjectRuntimeOutcomeEvent = {
+    documentId: issue.documentId,
+    revision: current.revision,
+    outcomes: [
+      {
+        performanceKind: 'mixer',
+        generation: timelinePerformanceGeneration,
+        desiredRevision: issue.revision,
+        status: issue.restartRequired ? 'restart-required' : 'failed',
+        affectedOwnerIds: [...issue.owners],
+        message: issue.detail,
+      },
+    ],
+  };
+  broadcastToWorkbenchWindows(PROJECT_RUNTIME_OUTCOME_CHANNEL, event);
+}
 
 const projectRuntimeReconciliation = new ProjectRuntimeReconciliation({
+  onProjectPerformanceCommit: ({ documentId, revision }) => {
+    const project = projectSession.read();
+    if (project.documentId === documentId && project.revision === revision)
+      blueLiveTriggerController?.syncRepeatSchedule();
+  },
+  onLiveOrchestraCommit: (commit) => sharedProjectPlayback.onOrchestraCommit(commit),
+  getLiveOrchestraHistoryBytes: (ids) => sharedProjectPlayback.getOrchestraHistoryBytes(ids),
+  previewLiveRoute: (key, value, current) => engineBridge?.previewLiveRoute(key, value, current),
+  onLiveMixerCommit: (commit) =>
+    reconcileLiveMixerCommit(engineBridge, () => projectSession.read(), commit),
+  resolveRuntimeScoreGateChange: (kind) => {
+    const current = getCurrentData();
+    if (current && getCurrentProjectSessionDocumentId() === runtimeScorePlaybackDocumentId) {
+      return runtimeScoreMixerGates?.observe(buildMixerRouteGraph(current.getMixer()), kind);
+    }
+    return undefined;
+  },
+  onRuntimeScoreCommit: (
+    { documentId, revision, label, gestureId, patches },
+    gates,
+    independent,
+  ) => {
+    if (independent && documentId === runtimeScorePlaybackDocumentId) return;
+    if (gestureId && documentId === runtimeScorePlaybackDocumentId) {
+      const current = getCurrentData();
+      if (current)
+        onRuntimeScoreGestureStart?.(
+          gestureId,
+          current.getRenderStartTime(),
+          patches.some((patch) => patch.transport?.renderStartTime !== undefined),
+        );
+    }
+    runtimeScorePublisher.onCommit(documentId, revision, label, gates);
+  },
   resolveMixerGates: () => {
     const data = getCurrentData();
     if (!data) return null;
-    return resolveMixerGateIntent(data.getMixer());
+    return resolveMixerGateIntent(data.getMixer(), engineBridge?.hasLiveMixerRevision());
   },
   onOutcome: (outcome, context) => {
     const current = projectSession.read();
@@ -688,6 +825,15 @@ const projectHistory = createProjectHistory({
       broadcastProjectDocumentUpdateToEffectWindows(fullEvent as never);
       broadcastProjectDocumentUpdateToTrackInstrumentWindows(fullEvent as never);
     }
+    if (event.publicationKind !== 'checkpoint') {
+      clipPlayback.onProjectEdit(
+        changedTargets,
+        engineBridge?.handledLiveMixerRevision(event.revision),
+      );
+      sharedProjectPlayback.onProjectEdit();
+    } else {
+      sharedProjectPlayback.syncProject();
+    }
     if (hasLibraryRelevantChangedTargets(changedTargets)) {
       unifiedLibraryService?.publishProjectChanged();
     }
@@ -823,16 +969,14 @@ let unregisterBlueShareIpc: (() => void) | null = null;
 let unregisterDomainIpc: (() => void) | null = null;
 
 let engineBridge: EngineBridge | null = null;
-let blueLiveSession: BlueLiveEngineSession | null = null;
 let blueLiveTriggerController: BlueLiveTriggerController | null = null;
 let clearOrFlushTimelineOutputBatch: ((discard: boolean) => void) | null = null;
-let clearOrFlushBlueLiveOutputBatch: ((discard: boolean) => void) | null = null;
 let trackEditorRuntimeStatusCoordinator: TrackEditorRuntimeStatusCoordinator | null = null;
 
 function publishTrackEditorRuntimeStatus(): void {
   trackEditorRuntimeStatusCoordinator?.publish({
     playbackRunning: engineBridge?.isCurrentlyPlaying() ?? false,
-    blueLiveRunning: blueLiveSession?.isRunning() ?? false,
+    blueLiveRunning: !!sharedProjectPlayback.performance,
   });
 }
 
@@ -847,7 +991,8 @@ function getBlueLiveTriggerController(): BlueLiveTriggerController {
     getCanonicalProject: () => getCurrentData(),
     getProjectSessionId: () => getCurrentProjectSessionId(),
     getDocumentRevision: () => getCurrentProjectRevision(),
-    getBlueLiveSession: () => blueLiveSession,
+    getBlueLiveSession: () => sharedProjectPlayback.performance,
+    onRepeatStateChanged: () => sharedProjectPlayback.publishPerformanceStatus(),
     getJavaScriptSession: () => javaScriptSession,
     getJavaRuntimeSessionManager: () => javaRuntimeSessionManager,
     getCurrentFilePath: () => getCurrentFilePath(),
@@ -865,6 +1010,8 @@ const SHUTDOWN_STEP_TIMEOUT_MS = 2_000;
 let playbackStartPromise: Promise<boolean> | null = null;
 const engineRecoveryCoordinator = new EngineRecoveryCoordinator();
 let activeAuditionPlayback = false;
+let auditionAudioOwner: symbol | null = null;
+let timelineStartupOwner: symbol | null = null;
 let javaScriptRuntimeReady: Promise<void> | null = null;
 let javaScriptSession: JavaScriptSession | null = null;
 let javaRuntimeSessionManager: JavaRuntimeSessionManager | null = null;
@@ -1053,7 +1200,7 @@ const secondaryEditorCoordinator = createSecondaryEditorCoordinator({
   getCurrentProjectSessionId,
   getCurrentProjectRevision,
   getEngineBridge: () => engineBridge,
-  isBlueLiveRunning: () => blueLiveSession?.isRunning() ?? false,
+  isBlueLiveRunning: () => !!sharedProjectPlayback.performance,
   commitProjectDocumentPatchBatch: (patches, options) =>
     commitProjectDocumentPatchBatch(patches, options),
   syncEngineWithProjectPatch: (data, patch) => syncEngineWithProjectPatch(data, patch),
@@ -1143,6 +1290,252 @@ const {
   handleCancelRenderOperation,
 } = renderFreezeCoordinator;
 
+const clipStretchPreparation = new ClipStretchPreparation({
+  executeCsound: (request, hooks) => {
+    if (!engineRuntimeService) throw new Error('Blue Engine is unavailable for audio preparation.');
+    return engineRuntimeService.executeCsound(request, hooks);
+  },
+});
+const directMixerDeviceBaseline =
+  Boolean(process.env.BLUE_LIVE_MIXER_CAPTURE_PATH) &&
+  process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct';
+let lastLiveProjection = '';
+const sharedProjectPlayback = new SharedProjectPlayback({
+  prepareLiveOnly: async (data, options) => {
+    await ensureJavaScriptEngine();
+    if (getCurrentData() !== data) throw new Error('The Live project changed.');
+    const runtimeClient = await runProjectOnLoad(data);
+    if (getCurrentData() !== data) throw new Error('The Live project changed.');
+    return prepareSharedLiveOnly(data, options, javaScriptSession ?? undefined, runtimeClient);
+  },
+  inputDiagnostic: (message) => {
+    const payload = buildBatchedEngineOutputPayload('Csound', [
+      { text: message + '\n', type: 'stderr' },
+    ]);
+    if (payload) mainWindow?.webContents.send('engine-output', payload);
+  },
+  notifyOrchestra: (snapshot) => {
+    broadcastToWorkbenchWindows(LIVE_ORCHESTRA_STATUS, snapshot);
+    broadcastTrackOrchestraStatus(snapshot, resolveTrackOrchestraKey);
+  },
+  enabled: () => true,
+  requireLiveMixer: !directMixerDeviceBaseline,
+  readProject: () => projectSession.read(),
+  bridge: () => engineBridge,
+  projectDirectory: getCurrentProjectDirectory,
+  sampleDirectory: (data, directory) => {
+    const media = getProjectMediaDirectory(data, directory);
+    return media && fs.existsSync(media) ? media : null;
+  },
+  prepareStockScore: async (data, options) => {
+    await ensureJavaScriptEngine();
+    if (getCurrentData() !== data) throw new Error('The project changed during Score preparation.');
+    const runtimeClient = await runProjectOnLoad(data);
+    if (getCurrentData() !== data) throw new Error('The project changed during Score preparation.');
+    return generateRealtimePlaybackCsd(data, {
+      ...options,
+      session: javaScriptSession ?? undefined,
+      runtimeClient,
+    });
+  },
+  repeatArmed: () => blueLiveTriggerController?.repeatArmed ?? false,
+  automationTiming: buildAutomationRuntimeTimingContext,
+  restartStockLoop: () => {
+    if (!mcpPlaybackController.canRestartLoopPlayback()) return;
+    const fence = mcpPlaybackController.createLoopRestartFence();
+    void trackPlaybackStart(startSharedScore(() => fence?.check().ok ?? true));
+  },
+  engineOptions: buildRealtimeEngineOptions,
+  prepareMedia: clipStretchPreparation,
+  notify: (status) => {
+    broadcastToWorkbenchWindows(SHARED_PLAYBACK_STATUS, status);
+    const live = liveStatus(status);
+    const projection = JSON.stringify({ ...live, sequence: undefined });
+    if (projection !== lastLiveProjection) {
+      lastLiveProjection = projection;
+      if (!live.running) blueLiveTriggerController?.stopRepeatSchedule();
+      publishTrackEditorRuntimeStatus();
+    }
+    sendProjectAudioStatusToSettings(status);
+  },
+  onMixerIssue: broadcastLiveMixerIssue,
+  registerRuntimePerformance: (data, render, bridge, isCurrent) => {
+    syncCompiledRuntimeParameterNames(
+      data.getArrangement(),
+      data.getMixer(),
+      render.parameters,
+      data.getScore(),
+      render.liveMixer,
+    );
+    const generation = registerRealtimePerformance(data, render, bridge, {
+      sharedCurrent: isCurrent,
+    });
+    broadcastRuntimePerformanceCleared('timeline');
+    return () => {
+      if (timelinePerformanceGeneration !== generation) return;
+      activePlaybackDocumentId = null;
+      invalidateTimelinePerformanceGeneration();
+    };
+  },
+});
+const clipPlayback = new ClipPlaybackController({
+  playbackProject: (data) => sharedProjectPlayback.playbackProject(data),
+  read: () => projectSession.read(),
+  prepare: async (data, selection, compiled, scope) => {
+    const base = clipMediaBasePath(projectSession.read());
+    const directory = base ? path.dirname(base) : null;
+    const samples = getProjectMediaDirectory(data, directory);
+    const sfDir = samples && fs.existsSync(samples) ? samples : process.env.SFDIR;
+    const preparation = { sfDir, preparation: clipStretchPreparation, scope };
+    if (compiled)
+      return prepareProjectClips(data, selection, directory, { ...preparation, compiled });
+    await ensureJavaScriptEngine();
+    if (getCurrentData() !== data) throw new Error('The project changed during Clips preparation.');
+    const runtimeClient = await runProjectOnLoad(data);
+    const [emitMetering, mixerSupported] = await Promise.all([
+      engineBridge?.probeMixerMeteringSupport(),
+      engineBridge?.probeLiveMixerRevisionSupport(),
+    ]);
+    if (mixerSupported) ensureMixerEditorIdentities(data);
+    return prepareProjectClips(data, selection, directory, {
+      ...preparation,
+      session: javaScriptSession ?? undefined,
+      runtimeClient,
+      emitMetering,
+      liveMixer: mixerSupported ? engineBridge?.getLiveMixerCompileOptions() : undefined,
+    });
+  },
+  async start(prepared, candidate, documentId, isCurrent, onClipsStatus, onClipsReadersClosed) {
+    const bridge = engineBridge;
+    if (!bridge || isQuitting) {
+      onClipsReadersClosed();
+      throw new Error('Open Blue Engine settings and select an available engine.');
+    }
+    const conflict = sharedProjectPlayback.standaloneClipsConflict();
+    if (conflict) {
+      onClipsReadersClosed();
+      throw new Error(conflict);
+    }
+    if (playbackStartPromise || bridge.isCurrentlyPlaying()) {
+      onClipsReadersClosed();
+      throw new Error('Stop Score playback or audition before launching clips.');
+    }
+    const data = getCurrentData(),
+      directory = getCurrentProjectDirectory();
+    let transportGeneration = timelinePerformanceGeneration;
+    const isCurrentTransport = () =>
+      bridge === engineBridge &&
+      transportGeneration === timelinePerformanceGeneration &&
+      projectSession.read().documentId === documentId;
+    const discardStart = async (error: unknown) => {
+      const disposal = bridge.discardClipsStartup(onClipsStatus);
+      if (!disposal) return;
+      if (isCurrentTransport()) {
+        activeAuditionPlayback = false;
+        activePlaybackDocumentId = null;
+        invalidateTimelinePerformanceGeneration();
+        clearOrFlushTimelineOutputBatch?.(false);
+        broadcastPlaybackError(error);
+      }
+      await disposal;
+    };
+    let readersHandedOff = false;
+    try {
+      const options = buildRealtimeEngineOptions(data, directory);
+      const meterBindings =
+        prepared.startup.meterBindingMap &&
+        buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap);
+      mcpPlaybackController.clearMcpPlaybackGrant();
+      timelineStartupOwner = null;
+      activeAuditionPlayback = true;
+      broadcastToWorkbenchWindows('playback-status', {
+        status: 'starting',
+        message: 'Starting Clips…',
+        auditioning: true,
+      });
+      readersHandedOff = true;
+      const result = await bridge.playCSD(
+        prepared.startup.csdText,
+        prepared.startup.parameters,
+        undefined,
+        directory,
+        options,
+        meterBindings,
+        undefined,
+        {
+          candidate,
+          startBeat: 0,
+          loop: null,
+          documentId,
+          isCurrent,
+          onClipsStatus,
+          onClipsReadersClosed,
+        },
+        undefined,
+        liveMixerStartup(
+          prepared.startup.liveMixer,
+          documentId,
+          projectSession.read().revision,
+          broadcastLiveMixerIssue,
+          data,
+        ),
+      );
+      if (!result.ok)
+        throw new Error(
+          result.runtimeFallbackReason ??
+            result.errorMessage ??
+            'Blue Engine could not start Clips.',
+        );
+    } catch (error) {
+      if (!readersHandedOff) onClipsReadersClosed();
+      if (isCurrentTransport()) {
+        activeAuditionPlayback = false;
+        broadcastPlaybackError(error);
+      }
+      throw error;
+    }
+    try {
+      if (!isCurrentTransport() || !isCurrent())
+        throw new Error('The Clips performance is no longer current.');
+      syncCompiledRuntimeParameterNames(
+        data.getArrangement(),
+        data.getMixer(),
+        prepared.startup.parameters,
+        data.getScore(),
+        prepared.startup.liveMixer,
+      );
+      try {
+        registerRealtimePerformance(data, prepared.startup, bridge);
+      } finally {
+        transportGeneration = timelinePerformanceGeneration;
+      }
+      broadcastRuntimePerformanceCleared('timeline');
+      return discardStart;
+    } catch (error) {
+      await discardStart(error);
+      throw error;
+    }
+  },
+  async publish(candidate, isCurrent) {
+    const bridge = engineBridge;
+    if (!bridge) throw new Error('The Clips performance stopped.');
+    const session = bridge.getActiveSession();
+    const result = await bridge.publishClipRevision(candidate, isCurrent);
+    if (!result.ok) {
+      if (
+        result.ambiguous &&
+        bridge === engineBridge &&
+        session &&
+        session === bridge.getActiveSession()
+      )
+        await stopPlayback();
+      throw new Error(result.message);
+    }
+  },
+  stop: () => stopPlayback(),
+  notify: (status) => broadcastToWorkbenchWindows(CLIP_PLAYBACK_STATUS, status),
+});
+
 function getCurrentProjectReceipt(): McpDocumentReceipt | null {
   const snap = projectSession.read();
   if (!snap.data || !snap.documentId || !snap.stateId) return null;
@@ -1225,8 +1618,19 @@ function checkMcpRuntimeGate(
 const mcpPlaybackController = createGuardedMcpPlaybackController({
   getCurrentReceipt: getCurrentProjectReceipt,
   isEngineAvailable: () => Boolean(engineBridge && engineRuntimeService && !isQuitting),
-  isCurrentlyPlaying: () => Boolean(engineBridge?.isCurrentlyPlaying()),
-  getPlayingDocumentId: () => activePlaybackDocumentId,
+  isCurrentlyPlaying: () =>
+    Boolean(
+      engineBridge?.isCurrentlyPlaying() || sharedProjectPlayback.status().scoreParticipating,
+    ),
+  isTransportActive: () =>
+    Boolean(engineBridge?.isCurrentlyPlaying()) ||
+    isSharedPlaybackActive(sharedProjectPlayback.status()),
+  getPlayingDocumentId: () => {
+    const shared = sharedProjectPlayback.status();
+    return isSharedPlaybackActive(shared)
+      ? (shared.fence?.documentId ?? null)
+      : activePlaybackDocumentId;
+  },
   isLoopAuthorityCurrent: (grant) => Boolean(mcpServerService?.isWriteGrantCurrent(grant)),
   confirmPlayback: async ({ receipt, signal }) =>
     confirmMcpAction(
@@ -1263,13 +1667,8 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
     if (!gateBefore.ok) {
       return gateBefore;
     }
-    const startPromise = startPlayback(getCurrentData(), false, trackedFence).finally(() => {
-      if (playbackStartPromise === startPromise) {
-        playbackStartPromise = null;
-      }
-    });
-    playbackStartPromise = startPromise;
-    const started = await startPromise;
+    const started = await trackPlaybackStart(startSharedScore(() => trackedFence.check().ok));
+    if (started) activePlaybackDocumentId = projectSession.read().documentId;
     if (fenceFailure) {
       return fenceFailure;
     }
@@ -1277,7 +1676,9 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
       return {
         ok: false,
         code: 'ENGINE_UNAVAILABLE',
-        message: 'Timeline playback failed to start in the Blue Csound engine.',
+        message:
+          sharedProjectPlayback.status().reason ??
+          'Timeline playback failed to start in the Blue Csound engine.',
       };
     }
     return { ok: true, value: undefined };
@@ -1295,6 +1696,7 @@ const mcpBridge = new McpBridge({
       hasBridge: Boolean(engineBridge),
       hasRuntimeService: Boolean(engineRuntimeService),
       isPlaying: Boolean(engineBridge?.isCurrentlyPlaying()),
+      sharedPlayback: sharedProjectPlayback.status(),
       activeSessionAcceptingCommands: Boolean(
         engineBridge?.getActiveSession()?.isCommandAccepting(),
       ),
@@ -1640,7 +2042,7 @@ function sendNativeMenuCommandToFocusedWindow(command: NativeMenuCommand): void 
 }
 
 function sendHistoryCommandToFocusedWindow(command: { type: 'undo' | 'redo' }): void {
-  sendNativeMenuCommandToFocusedWindow(command);
+  sendToFocusedWorkbenchWindow('native-menu-command', command);
 }
 
 function applyWindowMenuBarVisibility(window: BrowserWindow): void {
@@ -1860,12 +2262,6 @@ function rebuildApplicationMenu(): void {
       onAuditionScoreObjects: () => {
         mainWindow?.webContents.send('native-menu-command', { type: 'audition-score-objects' });
       },
-      onToggleBlueLive: () => {
-        void blueLiveToggle();
-      },
-      onRecompileBlueLive: () => {
-        void blueLiveRecompile();
-      },
       onBlueLiveAllNotesOff: () => {
         void blueLiveAllNotesOff();
       },
@@ -1970,6 +2366,7 @@ function createWindow(): void {
   });
 
   mainWindow.on('closed', () => {
+    closeTrackInstrumentEditorWindows();
     mainWindow = null;
   });
 
@@ -2036,7 +2433,12 @@ function createWindow(): void {
     process.env.VITE_DEV_SERVER_URL || pathToFileURL(rendererEntry).href,
     path.join(__dirname, '..', 'preload', 'preload.js'),
     () => appZoomController.getCurrentFactor(),
-    registerFloatingWindow,
+    (child, options) => {
+      registerFloatingWindow(child, options);
+      // Dockview can mount and read before did-finish-load registers this sender.
+      // Publish once after registration even when the running Orchestra is idle.
+      liveOrchestraIpc.publish(child.webContents, sharedProjectPlayback.readLiveOrchestra());
+    },
   );
 
   // During development, load from Vite dev server for HMR
@@ -2073,6 +2475,9 @@ function createWindow(): void {
     undefined,
     'realtime',
     engineRuntimeService,
+    {
+      liveMixerEnabled: !directMixerDeviceBaseline,
+    },
   );
   engineBridge.setPlaybackStateChangeCallback(() => publishTrackEditorRuntimeStatus());
   engineBridge.setPlaybackErrorWarningCallback((message) => {
@@ -2080,15 +2485,19 @@ function createWindow(): void {
   });
 
   engineBridge.setPlaybackCompleteCallback((stopReason) => {
+    const runtimeCompleted = runtimeScorePlaybackDocumentId !== null;
     activePlaybackDocumentId = null;
+    // Native terminal status can already have retired Clips with a diagnostic.
+    if (clipPlayback.ownsPerformance) clipPlayback.reset();
     invalidateTimelinePerformanceGeneration();
     if (activeAuditionPlayback) {
       activeAuditionPlayback = false;
       mcpPlaybackController.clearMcpPlaybackGrant();
       clearOrFlushTimelineOutputBatch?.(false);
+      endAuditionAudio(auditionAudioOwner);
       return;
     }
-    if (stopReason !== 'completed') {
+    if (runtimeCompleted || stopReason !== 'completed') {
       mcpPlaybackController.clearMcpPlaybackGrant();
       clearOrFlushTimelineOutputBatch?.(false);
       return;
@@ -2105,7 +2514,7 @@ function createWindow(): void {
       return;
     }
     const loopFence = mcpPlaybackController.createLoopRestartFence();
-    void startPlayback(getCurrentData(), false, loopFence);
+    void startSharedScore(() => loopFence?.check().ok ?? true);
   });
 
   let outputBatch: EngineOutputChunk[] = [];
@@ -2136,58 +2545,12 @@ function createWindow(): void {
     }
   });
 
-  // Initialize Blue Live engine session on separate port
-  blueLiveSession = new BlueLiveEngineSession(
-    mainWindow,
-    undefined,
-    5560,
-    5561,
-    engineRuntimeService,
-  );
-  blueLiveSession.setRuntimeStateChangeCallback(() => {
-    if (blueLiveSession?.isRunning()) {
-      const repeatSync = getBlueLiveTriggerController().syncRepeatSchedule();
-      if (!repeatSync.ok) console.warn(`[Blue Live] ${repeatSync.message}`);
-    } else {
-      getBlueLiveTriggerController().stopRepeatSchedule();
-      invalidateBlueLivePerformanceGeneration();
-      clearOrFlushBlueLiveOutputBatch?.(false);
-    }
-    publishTrackEditorRuntimeStatus();
-  });
   javaRuntimeSessionManager = new JavaRuntimeSessionManager({
     isPackaged: app.isPackaged,
     mainModuleDir: __dirname,
     resourcesPath: process.resourcesPath,
     userDataPath: app.getPath('userData'),
   });
-  let blueLiveOutputBatch: EngineOutputChunk[] = [];
-  let blueLiveOutputTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function flushBlueLiveOutputBatch(discard = false) {
-    if (blueLiveOutputTimer) {
-      clearTimeout(blueLiveOutputTimer);
-      blueLiveOutputTimer = null;
-    }
-    if (blueLiveOutputBatch.length === 0) return;
-    const batch = blueLiveOutputBatch;
-    blueLiveOutputBatch = [];
-    if (discard || !mainWindow || mainWindow.isDestroyed()) return;
-
-    const payload = buildBatchedEngineOutputPayload('Csound (Blue Live)', batch);
-    if (payload) {
-      mainWindow.webContents.send('engine-output', payload);
-    }
-  }
-  clearOrFlushBlueLiveOutputBatch = flushBlueLiveOutputBatch;
-
-  blueLiveSession.setOutputCallback((text, type) => {
-    blueLiveOutputBatch.push({ text, type });
-    if (!blueLiveOutputTimer) {
-      blueLiveOutputTimer = setTimeout(() => flushBlueLiveOutputBatch(false), 50);
-    }
-  });
-
   lastApplicationMenuStateKey = null;
   lastWindowTitle = null;
   rebuildApplicationMenuIfChanged();
@@ -2402,21 +2765,14 @@ async function doQuit(trigger: ShutdownTrigger = 'user'): Promise<void> {
       midiInputCoordinator = null;
 
       projectRuntimeReconciliation.stopPerformance('timeline');
-      projectRuntimeReconciliation.stopPerformance('blueLive');
       timelineGatePublisher.reset('timeline');
-      blueLiveGatePublisher.reset('blueLive');
 
-      await runShutdownStep('Blue Live', async () => {
-        if (blueLiveSession) {
-          await blueLiveSession.stop();
-        }
-      });
-
-      // Gracefully stop engine
+      await runShutdownStep('project audio', () => sharedProjectPlayback.dispose());
+      // Close the native readers before releasing prepared media.
+      clipPlayback.reset();
       await runShutdownStep('engine', async () => {
-        if (engineBridge) {
-          await engineBridge.dispose();
-        }
+        if (engineBridge) await engineBridge.dispose();
+        await clipStretchPreparation.dispose();
       });
       engineBridge = null;
       activePlaybackDocumentId = null;
@@ -2426,7 +2782,6 @@ async function doQuit(trigger: ShutdownTrigger = 'user'): Promise<void> {
       trackEditorRuntimeStatusCoordinator?.dispose();
       trackEditorRuntimeStatusCoordinator = null;
 
-      blueLiveSession = null;
       await runShutdownStep('Java runtime', async () => {
         await javaRuntimeSessionManager?.dispose();
       });
@@ -2508,9 +2863,9 @@ function scanMissingAudioAssets(
 
   const projectDirectory = path.dirname(filePath);
   const sfDir = process.env.SFDIR && process.env.SFDIR.length > 0 ? process.env.SFDIR : null;
-  const rows = collectMissingAudioFiles(data, { projectDirectory, sfDir });
+  const missingFiles = collectMissingAudioFiles(data, { projectDirectory, sfDir });
 
-  if (rows.length === 0) {
+  if (missingFiles.length === 0) {
     return undefined;
   }
 
@@ -2518,9 +2873,9 @@ function scanMissingAudioAssets(
     sessionId: createMissingAudioSessionId(),
     projectSessionId: getCurrentProjectSessionId(),
     projectFilePath: filePath,
-    missingFiles: rows,
+    missingFiles: missingFiles.map(({ originalPath }) => ({ originalPath, replacementPath: '' })),
   };
-  setActiveMissingAudioSession(session);
+  setActiveMissingAudioSession({ ...session, missingFiles });
   return session;
 }
 
@@ -2528,6 +2883,7 @@ const projectLifecycle = createProjectLifecycle({
   session: projectSession,
   history: projectHistory,
   stopProjectRuntimes: async () => {
+    await sharedProjectPlayback.dispose();
     await stopActiveBlueLiveBeforeProjectReplacement();
     await disposeJavaRuntimeSession();
   },
@@ -2546,7 +2902,9 @@ const projectLifecycle = createProjectLifecycle({
   publishProjectChanged: () => {
     unifiedLibraryService?.publishProjectChanged();
   },
-  publishProjectLoaded: () => {
+  publishProjectLoaded: (snapshot) => {
+    sharedProjectPlayback.syncProject();
+    clipPlayback.reset(snapshot.sessionId);
     historyAvailabilityBySender.clear();
     lastApplicationMenuStateKey = null;
     lastWindowTitle = null;
@@ -2554,7 +2912,9 @@ const projectLifecycle = createProjectLifecycle({
     rebuildApplicationMenuIfChanged();
     updateWindowTitleIfChanged();
   },
-  publishProjectClosed: () => {
+  publishProjectClosed: (snapshot) => {
+    sharedProjectPlayback.syncProject();
+    clipPlayback.reset(snapshot.sessionId);
     historyAvailabilityBySender.clear();
     lastApplicationMenuStateKey = null;
     lastWindowTitle = null;
@@ -3156,9 +3516,8 @@ async function runPackagedProjectVerificationAndExit(): Promise<never> {
           }
         : null,
     saveProjectCopy: async (savePath) => {
-      if (!getCurrentData()) return false;
+      if (!writeProjectToDisk(savePath)) return false;
       try {
-        writeProjectXml(savePath, getCurrentData().saveToString());
         await readProjectFromDisk(savePath);
         return true;
       } catch {
@@ -3307,6 +3666,7 @@ async function saveFileAsInternal(): Promise<boolean> {
 
   if (!saved) return false;
 
+  sharedProjectPlayback.onProjectSavedAs();
   // Save As succeeds against the same document content, so it takes the same
   // history checkpoint and fenced projection publication as a regular save
   // (spec 106 FR-009 / T035).
@@ -3434,9 +3794,14 @@ async function copyBsbFileSelectorToMediaFolder(currentValue?: string): Promise<
  * replacement rather than discard consent. Never performs shutdown.
  */
 function writeProjectToDisk(filePath: string): boolean {
-  if (!getCurrentData()) return false;
+  const snapshot = projectSession.read();
+  if (!snapshot.data) return false;
   try {
-    const xml = getCurrentData().saveToString();
+    const xml = prepareProjectForSave(
+      snapshot.data,
+      clipMediaBasePath(snapshot),
+      filePath,
+    ).saveToString();
     writeProjectXml(filePath, xml);
     return true;
   } catch (err: unknown) {
@@ -3626,6 +3991,14 @@ async function runProjectOnLoad(data: BlueData, force = false): Promise<JavaRunt
 
 // ─── Playback ───
 
+function trackPlaybackStart(start: Promise<boolean>): Promise<boolean> {
+  const pending = start.finally(() => {
+    if (playbackStartPromise === pending) playbackStartPromise = null;
+  });
+  playbackStartPromise = pending;
+  return pending;
+}
+
 async function togglePlay(): Promise<boolean> {
   if (!engineBridge) return false;
   if (!getCurrentData()) {
@@ -3635,8 +4008,25 @@ async function togglePlay(): Promise<boolean> {
 
   mcpPlaybackController.clearMcpPlaybackGrant();
 
+  if (clipPlayback.ownsPerformance) {
+    await stopPlayback();
+    return false;
+  }
+
   if (playbackStartPromise) {
     return playbackStartPromise;
+  }
+
+  const shared = sharedProjectPlayback.status();
+  if (
+    shared.transport === 'playing' ||
+    shared.transport === 'draining' ||
+    shared.transport === 'paused'
+  ) {
+    const joined = sharedProjectPlayback.joinRunningScore();
+    if (joined) return joined;
+    await stopPlayback();
+    return false;
   }
 
   if (engineBridge.isCurrentlyPlaying()) {
@@ -3644,11 +4034,7 @@ async function togglePlay(): Promise<boolean> {
     return false;
   }
 
-  playbackStartPromise = startPlayback().finally(() => {
-    playbackStartPromise = null;
-  });
-
-  return playbackStartPromise;
+  return trackPlaybackStart(startSharedScore());
 }
 
 /**
@@ -3668,14 +4054,37 @@ async function restartPlayback(): Promise<boolean> {
   if (playbackStartPromise) {
     await playbackStartPromise;
   }
-  if (engineBridge.isCurrentlyPlaying()) {
+  const shared = sharedProjectPlayback.status();
+  const joined = sharedProjectPlayback.joinRunningScore();
+  if (joined) return joined;
+  const sharedTransport = shared.transport;
+  if (
+    clipPlayback.ownsPerformance ||
+    engineBridge.isCurrentlyPlaying() ||
+    sharedTransport === 'playing' ||
+    sharedTransport === 'paused' ||
+    sharedTransport === 'draining'
+  ) {
     await stopPlayback();
   }
 
-  playbackStartPromise = startPlayback().finally(() => {
-    playbackStartPromise = null;
-  });
-  return playbackStartPromise;
+  return trackPlaybackStart(startSharedScore());
+}
+
+async function startSharedScore(canStart: () => boolean = () => true): Promise<boolean> {
+  const documentId = projectSession.read().documentId;
+  try {
+    const started = await sharedProjectPlayback.play(canStart);
+    if (started) return true;
+    if (canStart() && projectSession.read().documentId === documentId) {
+      const { reason } = sharedProjectPlayback.status();
+      broadcastPlaybackError(reason ?? 'Blue could not start Score playback.');
+    }
+  } catch (error) {
+    if (canStart() && projectSession.read().documentId === documentId)
+      broadcastPlaybackError(error);
+  }
+  return false;
 }
 
 function resolveBsbInstrumentByOwnerKey(data: BlueData, ownerKey: string): BlueSynthBuilder | null {
@@ -3706,8 +4115,9 @@ async function applyMixerGatesOperation(
   const result = await publisher.publish(
     kind,
     operation.signature,
-    operation.values,
+    operation.change?.values ?? operation.values,
     operation.expectedGeneration,
+    { onApplied: operation.change?.applied },
   );
   return result.ok
     ? { status: 'applied' }
@@ -3727,17 +4137,10 @@ async function applyRuntimeWorkOperation(
   }
 
   if (operation.kind === 'channel-value') {
-    try {
-      const response = await setChannel(operation.channel, operation.value);
-      return response.ok
-        ? { status: 'applied' }
-        : { status: 'rejected', message: response.message || 'Engine rejected the channel write' };
-    } catch (err) {
-      return {
-        status: 'rejected',
-        message: err instanceof Error ? err.message : String(err),
-      };
-    }
+    const response = await syncRuntimeChannel(setChannel, operation.channel, operation.value);
+    return response.ok
+      ? { status: 'applied' }
+      : { status: 'rejected', message: response.message || 'Engine rejected the channel write' };
   }
 
   if (operation.kind === 'automation' && operation.parameterId === 'bluex7:voice') {
@@ -3788,29 +4191,224 @@ async function applyRuntimeWorkOperation(
   return { status: 'applied' };
 }
 
+type EligibleRuntimeScore = Extract<RuntimeScorePreparation, { eligible: true }>;
+function getRuntimeScoreLoop(prepared: EligibleRuntimeScore, data: BlueData) {
+  return data.isLoopRendering()
+    ? { startBeat: prepared.startBeat, endBeat: prepared.endBeat }
+    : null;
+}
+
+function startRuntimeScorePublication(
+  bridge: EngineBridge,
+  documentId: string,
+  initial: EligibleRuntimeScore,
+  revision: bigint,
+  keys: Map<string, bigint>,
+  emitMetering: boolean,
+  mixerGates: RuntimeScoreMixerGates | undefined,
+  fixedChannels: RuntimeScoreFixedChannels,
+): void {
+  const sessionId = bridge.getRuntimeScoreSessionId();
+  if (sessionId === null) return;
+  runtimeScorePlaybackDocumentId = documentId;
+  runtimeScoreMixerGates = mixerGates;
+  const isOwner = () =>
+    getCurrentProjectSessionDocumentId() === documentId &&
+    bridge.getRuntimeScoreSessionId() === sessionId;
+  const submission = createRuntimeScoreSubmissionController({
+    bridge,
+    sessionId,
+    initialStartBeat: initial.startBeat,
+    isOwner,
+    isStartCurrent: (beat) => getCurrentData()?.getRenderStartTime() === beat,
+  });
+  onRuntimeScoreGestureStart = submission.onGestureStartBeat;
+
+  runtimeScorePublisher.start({
+    documentId,
+    revision,
+    prepare(nextRevision, editLabel) {
+      const current = getCurrentData();
+      if (!current || !isOwner()) {
+        return { ok: false, reason: 'The Runtime Score session has ended' };
+      }
+      const preflight = preflightBlueEngineScoreAudioLayout(current, {
+        projectDirectory: getCurrentProjectDirectory(),
+      });
+      if (!preflight.success) {
+        return {
+          ok: false,
+          reason: formatRuntimeScoreIneligibleReason(
+            preflight.diagnostics[0]?.message ?? 'Audio layout is unavailable',
+          ),
+        };
+      }
+      const prepared = prepareRuntimeScore(current, {
+        emitMetering,
+        liveMixer: initial.startup.liveMixer
+          ? {
+              ...compileLiveMixer,
+              routing: Boolean(initial.startup.liveMixer.routing),
+              coldInstrumentBank: initial.startup.liveMixer.coldInstrumentBank,
+            }
+          : undefined,
+        layoutManifest: preflight.manifest,
+        getSourceIdentity: getRuntimeScoreSourceIdentity,
+      });
+      if (!prepared.eligible) {
+        return { ok: false, reason: formatRuntimeScoreIneligibleReason(prepared.reason) };
+      }
+      if (prepared.startupDependencySignature !== initial.startupDependencySignature) {
+        return {
+          ok: false,
+          reason: 'The orchestra or startup dependencies changed. Stop and play to apply them.',
+        };
+      }
+      return {
+        ok: true,
+        snapshot: {
+          candidate: {
+            ...makeRuntimeScoreCandidate(prepared, nextRevision, keys, (entry) =>
+              bridge.isMixerEffectAudible(entry),
+            ),
+            editLabel,
+          },
+          gates: prepared.startup.mixerGateBindings,
+          startBeat: prepared.startBeat,
+          loop: getRuntimeScoreLoop(prepared, current),
+        },
+      };
+    },
+    async submit(snapshot, isCurrent, _label, withGates) {
+      const settled = await timelineGatePublisher.settleScoreCommit(
+        'timeline',
+        timelinePerformanceGeneration,
+      );
+      const superseded = {
+        ok: false as const,
+        message: 'Runtime Score revision was superseded before publication.',
+      };
+      if (!isCurrent()) return superseded;
+      if (!settled.ok)
+        return {
+          ok: false,
+          message: settled.message ?? 'The previous mixer gate switch is unconfirmed.',
+        };
+      const gateChange = withGates ? mixerGates?.pending() : undefined;
+      const recover = () =>
+        bridge.getRuntimeScoreRevisionOutcome(sessionId, snapshot.candidate.revision);
+      return fixedChannels.publish(
+        snapshot.candidate,
+        async (candidate) => {
+          if (!isCurrent()) return superseded;
+          const gates = snapshot.gates;
+          if (!gateChange || !gates)
+            return submission.submit({ ...snapshot, candidate }, isCurrent);
+          let submitted = false;
+          const result = await timelineGatePublisher.publish(
+            'timeline',
+            gates.signature,
+            gateChange.values,
+            timelinePerformanceGeneration,
+            {
+              adoptWithScore: async (entries) => {
+                if (!isCurrent()) return superseded;
+                submitted = true;
+                return submission.submit(
+                  {
+                    ...snapshot,
+                    candidate: {
+                      ...candidate,
+                      fixedChannels: [...candidate.fixedChannels, ...entries],
+                    },
+                  },
+                  isCurrent,
+                );
+              },
+              onApplied: () => {
+                if (gateChange.applied() && isOwner()) {
+                  projectRuntimeReconciliation.confirmRuntimeScoreMixerGates(
+                    documentId,
+                    Number(candidate.revision - 1n),
+                    timelinePerformanceGeneration,
+                  );
+                }
+              },
+              recoverScore: recover,
+            },
+          );
+          return result.ok
+            ? { ok: true, appliedRevision: candidate.revision }
+            : {
+                ok: false,
+                ambiguous: (submitted && result.unconfirmed) || undefined,
+                message: result.message ?? 'Runtime Score mixer gates could not be applied.',
+              };
+        },
+        recover,
+      );
+    },
+    report: (requested, diagnostic) => bridge.reportRuntimeScorePreparation(requested, diagnostic),
+  });
+}
+
 async function startPlayback(
   data: BlueData | null = getCurrentData(),
   forceProcessOnLoad = false,
   mcpFence?: McpPlaybackFence,
 ): Promise<boolean> {
   if (!engineBridge || !data || !mainWindow) return false;
+  if (clipPlayback.ownsPerformance) return false;
   if (mcpFence && !mcpFence.check().ok) return false;
   const canonicalDataAtStart = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
-  activeAuditionPlayback = data !== getCurrentData();
+  const attemptGeneration = timelinePerformanceGeneration;
+  const owner = Symbol();
+  timelineStartupOwner = owner;
+  const audition = data !== canonicalDataAtStart;
+  activeAuditionPlayback = audition;
+  let registeredPerformance = false;
 
   const isSessionCurrent = (): boolean =>
+    timelineStartupOwner === owner &&
+    timelinePerformanceGeneration === attemptGeneration &&
     getCurrentProjectSessionId() === projectSessionAtStart &&
-    getCurrentData() === canonicalDataAtStart &&
-    !(data !== getCurrentData() && !activeAuditionPlayback);
+    getCurrentData() === canonicalDataAtStart;
+
+  const attemptFence: McpPlaybackFence = {
+    check: () =>
+      !isSessionCurrent()
+        ? { ok: false, code: 'CANCELLED', message: 'Playback was stopped or the project changed.' }
+        : (mcpFence?.check() ?? { ok: true, value: true }),
+  };
+
+  const documentAtStart = projectSession.read();
+  const endMixerPreparation =
+    !audition && documentAtStart.documentId
+      ? engineBridge.beginMixerPreparation(documentAtStart.documentId)
+      : undefined;
 
   try {
-    const preflight = preflightAudioLayout(data, {
+    const preflight = preflightBlueEngineScoreAudioLayout(data, {
       projectDirectory: getCurrentProjectDirectory(),
     });
     let emitMetering = false;
+    let liveMixer: LiveMixerCompileOptions | undefined;
 
-    let preparedRender: ReturnType<BlueData['toRealtimePlaybackCSD']> | null = null;
+    type PlaybackRender = ReturnType<BlueData['toRealtimePlaybackCSD']>;
+    let preparedRender: PlaybackRender | null = null;
+    let renderWholeCsd = (): PlaybackRender | Promise<PlaybackRender> => {
+      throw new Error('Playback preparation was skipped');
+    };
+    let runtimeScore: EligibleRuntimeScore | null = null;
+    let initialGates: RuntimeScoreMixerGates | undefined;
+    let fixedForPerformance: RuntimeScoreFixedChannels | undefined;
+    let runtimeFallbackReason: string | undefined;
+    const runtimeKeys = new Map<string, bigint>();
+    let renderMixerRevision = documentAtStart.revision;
+    const runtimeRevision = BigInt(documentAtStart.revision) + 1n;
+    let beginPublication: (() => void) | undefined;
+    let extraRealtimeOptions: string[] = [];
     const dispatched = await runGuardedPlaybackSequence(
       {
         prepareRuntime: async () => {
@@ -3822,7 +4420,7 @@ async function startPlayback(
           });
 
           clearOrFlushTimelineOutputBatch?.(true);
-          if (!activeAuditionPlayback) {
+          if (!audition) {
             mcpConsoleTail.clear();
           }
           mainWindow!.webContents.send('engine-output-reset', { tabName: 'Csound' });
@@ -3845,78 +4443,175 @@ async function startPlayback(
           }
 
           await ensureJavaScriptEngine();
-          emitMetering = (await engineBridge?.probeMixerMeteringSupport()) ?? false;
+          const [meters, mixerSupported] = await Promise.all([
+            engineBridge?.probeMixerMeteringSupport(),
+            engineBridge?.probeLiveMixerRevisionSupport(),
+          ]);
+          emitMetering = meters ?? false;
+          if (mixerSupported && !audition && documentAtStart.documentId) {
+            ensureMixerEditorIdentities(data);
+            liveMixer = engineBridge?.getLiveMixerCompileOptions();
+          }
           return isSessionCurrent();
         },
         runProjectOnLoad: () => runProjectOnLoad(data, forceProcessOnLoad),
         generateRealtimeCsd: async (javaRuntimeClient) => {
-          const render = javaRuntimeClient
-            ? await data.toRealtimePlaybackCSDAsync(
-                javaScriptSession ?? undefined,
-                javaRuntimeClient,
-                emitMetering,
-                preflight.manifest,
-              )
-            : data.toRealtimePlaybackCSD(
-                javaScriptSession ?? undefined,
-                emitMetering,
-                preflight.manifest,
-              );
-          preparedRender = render;
-          return render;
+          renderWholeCsd = () => {
+            renderMixerRevision = projectSession.read().revision;
+            return generateRealtimePlaybackCsd(data, {
+              session: javaScriptSession ?? undefined,
+              runtimeClient: javaRuntimeClient,
+              emitMetering,
+              layoutManifest: preflight.manifest,
+              liveMixer,
+            });
+          };
+          extraRealtimeOptions = buildRealtimeEngineOptions(data, getCurrentProjectDirectory());
+          const timeline = !audition && documentAtStart.documentId !== null;
+          const properties = data.getProjectProperties();
+          if (timeline) {
+            runtimeFallbackReason = runtimeScoreProfileReason({
+              platform: process.platform,
+              arch: process.arch,
+              isPackaged: app.isPackaged,
+              testProfileEnv: process.env.BLUE_RUNTIME_SCORE_TEST_PROFILE,
+              sampleRate: Number(properties.sampleRate),
+              ksmps: Number(properties.ksmps),
+              options: extraRealtimeOptions,
+            });
+          }
+          if (timeline && !runtimeFallbackReason) {
+            renderMixerRevision = projectSession.read().revision;
+            const prepared = prepareRuntimeScore(data, {
+              emitMetering,
+              liveMixer,
+              layoutManifest: preflight.manifest,
+              getSourceIdentity: getRuntimeScoreSourceIdentity,
+            });
+            if (prepared.eligible) {
+              runtimeScore = prepared;
+              initialGates = prepared.startup.mixerGateBindings
+                ? new RuntimeScoreMixerGates(
+                    buildMixerRouteGraph(data.getMixer()),
+                    Boolean(prepared.startup.liveMixer),
+                  )
+                : undefined;
+              preparedRender = prepared.startup;
+              return preparedRender;
+            }
+            runtimeFallbackReason = prepared.reason;
+          }
+          preparedRender = await renderWholeCsd();
+          return preparedRender;
         },
         dispatchAndRecover: async (render) => {
-          const csd = render.csdText;
-          const parameters = render.parameters;
-          const meterBindingMapPayload =
-            render.meterBindingMap && emitMetering
-              ? buildMeterBindingMapPayload(data, render.meterBindingMap)
-              : undefined;
-          const runtimeParameterSync = syncCompiledRuntimeParameterNames(
-            data.getArrangement(),
-            data.getMixer(),
-            parameters,
-            data.getScore(),
-          );
-          if (runtimeParameterSync.liveCount !== runtimeParameterSync.compiledCount) {
-            console.warn(
-              '[main] Runtime parameter sync count mismatch:',
-              runtimeParameterSync.liveCount,
-              runtimeParameterSync.compiledCount,
-            );
-          }
-
           const automationTiming = buildAutomationRuntimeTimingContext(data);
           const projectDirectory = getCurrentProjectDirectory();
-          const extraRealtimeOptions = buildRealtimeEngineOptions(data, projectDirectory);
-
-          // Project replacement/close may complete while CSD generation or runtime
-          // setup is awaiting. Never submit an old canonical session or its audition
-          // copy to the engine after that fence has advanced.
-          if (!isSessionCurrent() || (mcpFence && !mcpFence.check().ok)) {
-            return false;
-          }
+          let selectedRender = render;
 
           const playAttempt = async (): Promise<boolean> => {
-            if (!isSessionCurrent() || (mcpFence && !mcpFence.check().ok)) {
-              return false;
+            if (!attemptFence.check().ok) return false;
+            const bridge = engineBridge!;
+            const initialCandidate = runtimeScore
+              ? makeRuntimeScoreCandidate(runtimeScore, runtimeRevision, runtimeKeys)
+              : undefined;
+            const launch = (runtime?: EligibleRuntimeScore) => {
+              const parameters = selectedRender.parameters;
+              const runtimeParameterSync = syncCompiledRuntimeParameterNames(
+                data.getArrangement(),
+                data.getMixer(),
+                parameters,
+                data.getScore(),
+                selectedRender.liveMixer,
+              );
+              if (runtimeParameterSync.liveCount !== runtimeParameterSync.compiledCount) {
+                console.warn(
+                  '[main] Runtime parameter sync count mismatch:',
+                  runtimeParameterSync.liveCount,
+                  runtimeParameterSync.compiledCount,
+                );
+              }
+              const meterBindingMapPayload =
+                selectedRender.meterBindingMap && emitMetering
+                  ? buildMeterBindingMapPayload(data, selectedRender.meterBindingMap)
+                  : undefined;
+              return bridge.playCSD(
+                selectedRender.csdText,
+                parameters,
+                automationTiming,
+                projectDirectory,
+                extraRealtimeOptions,
+                meterBindingMapPayload,
+                attemptFence,
+                runtime && initialCandidate && documentAtStart.documentId
+                  ? {
+                      candidate: initialCandidate,
+                      startBeat: runtime.startBeat,
+                      loop: getRuntimeScoreLoop(runtime, data),
+                      documentId: documentAtStart.documentId,
+                      isCurrent: isSessionCurrent,
+                    }
+                  : undefined,
+                undefined,
+                liveMixerStartup(
+                  selectedRender.liveMixer,
+                  documentAtStart.documentId,
+                  renderMixerRevision,
+                  broadcastLiveMixerIssue,
+                  data,
+                ),
+              );
+            };
+            let result = await launch(runtimeScore ?? undefined);
+            if (result.runtimeFallbackReason && runtimeScore) {
+              runtimeFallbackReason = result.runtimeFallbackReason;
+              if (!attemptFence.check().ok) return false;
+              selectedRender = await renderWholeCsd();
+              runtimeScore = null;
+              if (!attemptFence.check().ok) return false;
+              result = await launch();
             }
-            const result = await engineBridge!.playCSD(
-              csd,
-              parameters,
-              automationTiming,
-              projectDirectory,
-              extraRealtimeOptions,
-              meterBindingMapPayload,
-              mcpFence,
-            );
             if (!result.ok) {
-              // Invalid orchestra/score or a fenced MCP abort should not trigger engine recovery.
               if (result.fenced || result.failureKind === 'project') return false;
               throw new EngineRecoveryError(
                 result.errorMessage || 'Engine playback initialization failed',
                 result.failureCategory || 'unexpected',
               );
+            }
+            preparedRender = selectedRender;
+            if (runtimeScore && initialCandidate && documentAtStart.documentId) {
+              runtimeScorePlaybackDocumentId = documentAtStart.documentId;
+              const initial = runtimeScore;
+              const fixedChannels = new RuntimeScoreFixedChannels(initialCandidate);
+              fixedForPerformance = fixedChannels;
+              const documentId = documentAtStart.documentId;
+              beginPublication = () => {
+                startRuntimeScorePublication(
+                  bridge,
+                  documentId,
+                  initial,
+                  runtimeRevision,
+                  runtimeKeys,
+                  emitMetering,
+                  initialGates,
+                  fixedChannels,
+                );
+                const current = projectSession.read();
+                if (
+                  current.documentId === documentId &&
+                  projectRuntimeReconciliation.hasRuntimeCommitAfter(
+                    documentId,
+                    documentAtStart.revision,
+                  )
+                ) {
+                  // Edits committed during startup predate the live gate bindings.
+                  if (current.data)
+                    initialGates?.observe(buildMixerRouteGraph(current.data.getMixer()), 'mixed');
+                  runtimeScorePublisher.onCommit(documentId, current.revision, undefined, 'mixed');
+                }
+              };
+            } else if (runtimeFallbackReason && documentAtStart.documentId) {
+              bridge.sendRuntimeScoreFallback(documentAtStart.documentId, runtimeFallbackReason);
             }
             return true;
           };
@@ -3925,7 +4620,7 @@ async function startPlayback(
             'realtime',
             playAttempt,
             async () => {
-              if (mcpFence && !mcpFence.check().ok) return;
+              if (!attemptFence.check().ok) return;
               await engineBridge?.killAndWait();
               // FR-017: recovery cleanup also removes obsolete records and
               // terminates only provably orphaned managed engines (dead owner plus
@@ -3934,6 +4629,7 @@ async function startPlayback(
             },
           );
 
+          if (!attemptFence.check().ok) return false;
           if (!recoveryResult.ok) {
             activeAuditionPlayback = false;
             broadcastToWorkbenchWindows('playback-status', {
@@ -3954,131 +4650,174 @@ async function startPlayback(
           return Boolean(recoveryResult.result);
         },
       },
-      mcpFence,
+      attemptFence,
     );
 
+    if (!attemptFence.check().ok) return false;
     if (!dispatched || !preparedRender) {
       activeAuditionPlayback = false;
       return false;
     }
-    const render: ReturnType<BlueData['toRealtimePlaybackCSD']> = preparedRender;
-    const parameters = render.parameters;
-
-    activePlaybackDocumentId = activeAuditionPlayback ? null : projectSession.read().documentId;
-    timelinePerformanceGeneration += 1;
-    const timelineGeneration = timelinePerformanceGeneration;
-    const bridgedEngine = engineBridge;
-    const timelineSession = bridgedEngine?.getActiveSession() ?? null;
-    const expectedTimelineGeneration = timelineGeneration;
-    const isTimelineGenerationCurrent = (): boolean =>
-      timelinePerformanceGeneration === expectedTimelineGeneration &&
-      Boolean(bridgedEngine?.isCurrentlyPlaying()) &&
-      timelineSession !== null &&
-      bridgedEngine?.getActiveSession() === timelineSession;
-    const timelineEngineClient = bridgedEngine.getClient();
-    const timelineGateIO: MixerGateEngineIO = timelineEngineClient
-      ? {
-          setChannels: (entries) => timelineEngineClient.setChannels(entries),
-          getChannels: (names) => timelineEngineClient.getChannels(names),
-        }
-      : {
-          setChannels: async () => ({ ok: false, message: 'no-active-engine-session' }),
-          getChannels: async () => ({ ok: false, message: 'no-active-engine-session' }),
-        };
-    setActiveBlueX7Bindings(render.blueX7Bindings, timelineGeneration);
-    const timelineBlueX7Bindings = new Map(
-      render.blueX7Bindings.map((binding) => [binding.ownerIdentity, binding]),
-    );
-    const timelineBlueX7Deps = getBlueX7EngineSyncDeps('timeline', {
-      isPlaying: () => isTimelineGenerationCurrent(),
-      getBinding: (ownerIdentity) =>
-        isTimelineGenerationCurrent() ? timelineBlueX7Bindings.get(ownerIdentity) : undefined,
-      writeChannels: (entries) =>
-        isTimelineGenerationCurrent()
-          ? bridgedEngine.setChannels(entries)
-          : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
-      readChannels: (names) =>
-        isTimelineGenerationCurrent()
-          ? bridgedEngine.getChannels(names)
-          : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
-    });
-    const timelineClient: AcknowledgedRuntimeClient = {
-      applyOperation(operation) {
-        if (!isTimelineGenerationCurrent()) {
-          return Promise.resolve({
-            status: 'rejected',
-            message: 'Timeline performance is no longer active',
-          });
-        }
-        if (operation.kind === 'mixer-gates') {
-          return applyMixerGatesOperation(timelineGatePublisher, 'timeline', operation);
-        }
-        return applyRuntimeWorkOperation(
-          operation,
-          (channel, value) =>
-            isTimelineGenerationCurrent()
-              ? bridgedEngine.setChannel(channel, value)
-              : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
-          timelineBlueX7Deps,
-        );
-      },
-      applyChannelValues(operations, isExecutionCurrent) {
-        if (!isTimelineGenerationCurrent()) {
-          return Promise.resolve({
-            status: 'rejected',
-            message: 'Timeline performance is no longer active',
-          });
-        }
-        return applyRuntimeChannelValuesBatch(operations, {
-          isCurrent: () =>
-            isTimelineGenerationCurrent() && (isExecutionCurrent ? isExecutionCurrent() : true),
-          supportsBatchChannels: () => bridgedEngine.supportsBatchChannels(),
-          setChannels: (entries) =>
-            isTimelineGenerationCurrent()
-              ? bridgedEngine.setChannels(entries)
-              : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
-          setChannel: (channel, value) =>
-            isTimelineGenerationCurrent()
-              ? bridgedEngine.setChannel(channel, value)
-              : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
-        });
-      },
-    };
-    const timelineBindings = buildRuntimeBindingRegistry(
-      data,
-      parameters,
-      render.blueX7Bindings,
-      render.pannerBindings,
-    );
-    if (render.mixerGateBindings) {
-      timelineGatePublisher.setBindings('timeline', render.mixerGateBindings, {
-        generation: timelineGeneration,
-        io: timelineGateIO,
-      });
-      timelineBindings.set('mixer-gates::gates', {
-        kind: 'mixer-gates',
-        signature: render.mixerGateBindings.signature,
-      });
-    } else {
-      timelineGatePublisher.setBindings('timeline', null, {
-        generation: timelineGeneration,
-        io: timelineGateIO,
-      });
-    }
-    projectRuntimeReconciliation.registerPerformance(
-      'timeline',
-      timelineGeneration,
-      timelineClient,
-      timelineBindings,
-    );
+    registerRealtimePerformance(data, preparedRender, engineBridge, { fixedForPerformance });
+    registeredPerformance = true;
+    beginPublication?.();
     broadcastRuntimePerformanceCleared('timeline');
 
     return true;
   } catch (err: unknown) {
+    if (!attemptFence.check().ok) return false;
     activeAuditionPlayback = false;
     broadcastPlaybackError(err);
     return false;
+  } finally {
+    if (timelineStartupOwner === owner) {
+      if (audition && !registeredPerformance && timelinePerformanceGeneration === attemptGeneration)
+        activeAuditionPlayback = false;
+      timelineStartupOwner = null;
+    }
+    endMixerPreparation?.();
   }
+}
+
+function registerRealtimePerformance(
+  data: BlueData,
+  render: ReturnType<BlueData['toRealtimePlaybackCSD']>,
+  bridgedEngine: EngineBridge,
+  {
+    fixedForPerformance,
+    sharedCurrent,
+  }: {
+    fixedForPerformance?: RuntimeScoreFixedChannels;
+    sharedCurrent?: () => boolean;
+  } = {},
+): number {
+  const parameters = render.parameters;
+
+  if (!sharedCurrent) {
+    activePlaybackDocumentId = activeAuditionPlayback ? null : projectSession.read().documentId;
+  }
+  timelinePerformanceGeneration += 1;
+  const timelineGeneration = timelinePerformanceGeneration;
+  const timelineSession = bridgedEngine?.getActiveSession() ?? null;
+  const expectedTimelineGeneration = timelineGeneration;
+  const isTimelineGenerationCurrent = (): boolean =>
+    timelinePerformanceGeneration === expectedTimelineGeneration &&
+    (sharedCurrent ? sharedCurrent() : bridgedEngine.isCurrentlyPlaying()) &&
+    timelineSession !== null &&
+    bridgedEngine?.getActiveSession() === timelineSession;
+  const timelineEngineClient = bridgedEngine.getClient();
+  const timelineGateIO: MixerGateEngineIO = timelineEngineClient
+    ? {
+        setChannels: (entries) =>
+          timelineEngineClient.setChannels(entries, { orderedGateWrite: true }),
+        getChannels: (names) => timelineEngineClient.getChannels(names),
+      }
+    : {
+        setChannels: async () => ({ ok: false, message: 'no-active-engine-session' }),
+        getChannels: async () => ({ ok: false, message: 'no-active-engine-session' }),
+      };
+  setActiveBlueX7Bindings(render.blueX7Bindings, timelineGeneration);
+  const timelineBlueX7Bindings = new Map(
+    render.blueX7Bindings.map((binding) => [binding.ownerIdentity, binding]),
+  );
+  const timelineBlueX7Deps = getBlueX7EngineSyncDeps({
+    isPlaying: () => isTimelineGenerationCurrent(),
+    getBinding: (ownerIdentity) =>
+      isTimelineGenerationCurrent() ? timelineBlueX7Bindings.get(ownerIdentity) : undefined,
+    writeChannels: (entries) =>
+      isTimelineGenerationCurrent()
+        ? bridgedEngine.setChannels(entries)
+        : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
+    readChannels: (names) =>
+      isTimelineGenerationCurrent()
+        ? bridgedEngine.getChannels(names)
+        : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
+  });
+  const timelineFixedChannels = fixedForPerformance;
+  const writeTimelineChannels = (entries: readonly { name: string; value: number }[]) =>
+    timelineFixedChannels &&
+    entries.some((entry) => timelineFixedChannels.parameters.has(entry.name))
+      ? timelineFixedChannels.writeLive(entries, () => bridgedEngine.setChannels(entries))
+      : bridgedEngine.setChannels(entries);
+  const writeTimelineChannel = (channel: string, value: number) =>
+    timelineFixedChannels?.parameters.has(channel)
+      ? writeTimelineChannels([{ name: channel, value }])
+      : bridgedEngine.setChannel(channel, value);
+  const timelineClient: AcknowledgedRuntimeClient = {
+    applyOperation(operation) {
+      if (!isTimelineGenerationCurrent()) {
+        return Promise.resolve({
+          status: 'rejected',
+          message: 'Timeline performance is no longer active',
+        });
+      }
+      if (operation.kind === 'mixer-gates') {
+        return applyMixerGatesOperation(timelineGatePublisher, 'timeline', operation);
+      }
+      return applyRuntimeWorkOperation(
+        operation,
+        (channel, value) =>
+          isTimelineGenerationCurrent()
+            ? writeTimelineChannel(channel, value)
+            : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
+        timelineBlueX7Deps,
+      );
+    },
+    applyChannelValues(operations, isExecutionCurrent) {
+      if (!isTimelineGenerationCurrent()) {
+        return Promise.resolve({
+          status: 'rejected',
+          message: 'Timeline performance is no longer active',
+        });
+      }
+      return applyRuntimeChannelValuesBatch(operations, {
+        isCurrent: () =>
+          isTimelineGenerationCurrent() && (isExecutionCurrent ? isExecutionCurrent() : true),
+        supportsBatchChannels: () => bridgedEngine.supportsBatchChannels(),
+        setChannels: (entries) =>
+          isTimelineGenerationCurrent()
+            ? writeTimelineChannels(entries)
+            : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
+        setChannel: (channel, value) =>
+          isTimelineGenerationCurrent()
+            ? writeTimelineChannel(channel, value)
+            : Promise.resolve({ ok: false, message: 'no-active-engine-session' }),
+      });
+    },
+  };
+  const timelineBindings = buildRuntimeBindingRegistry(
+    data,
+    parameters,
+    render.blueX7Bindings,
+    render.pannerBindings,
+  );
+  if (!sharedCurrent && render.mixerGateBindings) {
+    timelineGatePublisher.setBindings('timeline', render.mixerGateBindings, {
+      generation: timelineGeneration,
+      io: timelineGateIO,
+    });
+    timelineBindings.set('mixer-gates::gates', {
+      kind: 'mixer-gates',
+      signature: render.mixerGateBindings.signature,
+    });
+  } else {
+    timelineGatePublisher.setBindings('timeline', null, {
+      generation: timelineGeneration,
+      io: timelineGateIO,
+    });
+  }
+  projectRuntimeReconciliation.registerPerformance(
+    'timeline',
+    timelineGeneration,
+    timelineClient,
+    timelineBindings,
+    {
+      runtimeScoreOwned: runtimeScorePlaybackDocumentId !== null,
+      sharedScoreOwned: Boolean(sharedCurrent),
+      fixedChannels: fixedForPerformance,
+    },
+  );
+  return timelineGeneration;
 }
 
 /**
@@ -4097,10 +4836,7 @@ function collectEngineDiagnostics(
   if (base && base.trim()) {
     sections.push(base.trim());
   }
-  const lifecycleReport =
-    kind === 'blue-live'
-      ? blueLiveSession?.getLastDiagnosticReport()
-      : engineBridge?.getLastDiagnosticReport();
+  const lifecycleReport = engineBridge?.getLastDiagnosticReport();
   if (lifecycleReport) {
     sections.push(lifecycleReport);
   }
@@ -4112,13 +4848,9 @@ function collectEngineDiagnostics(
  * terminate only provably orphaned managed engines, then make one fresh
  * attempt at the requested engine activity.
  */
-async function restartEngineActivityAfterRecovery(kind: EngineRecoverySessionKind): Promise<void> {
+async function restartEngineActivityAfterRecovery(_kind: EngineRecoverySessionKind): Promise<void> {
   try {
-    if (kind === 'blue-live') {
-      await blueLiveSession?.stop();
-    } else {
-      await engineBridge?.killAndWait();
-    }
+    await engineBridge?.killAndWait();
     await sweepStaleBlueEngineProcesses();
   } catch (error: unknown) {
     console.warn(
@@ -4126,11 +4858,7 @@ async function restartEngineActivityAfterRecovery(kind: EngineRecoverySessionKin
     );
   }
 
-  if (kind === 'blue-live') {
-    await blueLiveToggle();
-  } else {
-    await restartPlayback();
-  }
+  await restartPlayback();
 }
 
 async function presentEngineRecoveryFailure(
@@ -4150,79 +4878,92 @@ async function presentEngineRecoveryFailure(
   );
 }
 
+function endAuditionAudio(owner: symbol | null): void {
+  if (!owner || auditionAudioOwner !== owner) return;
+  auditionAudioOwner = null;
+  sharedProjectPlayback.exclusiveEnded('audition');
+}
+
 async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
   const data = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   if (!data || !engineBridge || !mainWindow || isRenderOperationActive()) return false;
-  if (
+  const engine = engineBridge;
+  const isCurrentProject = () =>
+    engineBridge === engine &&
+    getCurrentData() === data &&
+    getCurrentProjectSessionId() === projectSessionAtStart;
+  const librarySessionId =
     objectIds &&
     typeof objectIds === 'object' &&
     !Array.isArray(objectIds) &&
     'librarySessionId' in objectIds &&
     typeof objectIds.librarySessionId === 'string'
-  ) {
-    try {
-      if (playbackStartPromise) await playbackStartPromise;
-      if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
-        return false;
-      const preview = prepareLibraryScorePreview(data, objectIds.librarySessionId);
-      if (engineBridge.isCurrentlyPlaying()) await stopPlayback();
-      if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
-        return false;
-      playbackStartPromise = startPlayback(preview.data, true).finally(() => {
-        playbackStartPromise = null;
-      });
-      return await playbackStartPromise;
-    } catch (error) {
-      activeAuditionPlayback = false;
-      broadcastPlaybackError(error);
-      return false;
-    }
-  }
-  if (
-    !Array.isArray(objectIds) ||
-    objectIds.length === 0 ||
-    objectIds.some((id) => typeof id !== 'string')
-  ) {
+      ? objectIds.librarySessionId
+      : null;
+  const selected =
+    Array.isArray(objectIds) &&
+    objectIds.length > 0 &&
+    objectIds.every((id) => typeof id === 'string')
+      ? resolveTimelineScoreObjects(data, objectIds)
+      : null;
+  if (librarySessionId === null && !selected) {
     setAuditionScoreObjectAvailability(false);
     return false;
   }
 
-  const selected = resolveTimelineScoreObjects(data, objectIds);
-  if (!selected) {
-    setAuditionScoreObjectAvailability(false);
-    return false;
-  }
-
+  const owner = Symbol();
+  let started = false;
   try {
     if (playbackStartPromise) await playbackStartPromise;
-    if (getCurrentData() !== data || getCurrentProjectSessionId() !== projectSessionAtStart)
+    if (!isCurrentProject()) return false;
+    const preview =
+      librarySessionId === null ? null : prepareLibraryScorePreview(data, librarySessionId);
+    if (activeAuditionPlayback) await stopPlayback();
+    if (!isCurrentProject()) return false;
+    if (!(await sharedProjectPlayback.yieldForExclusive('audition'))) {
+      if (isCurrentProject())
+        broadcastPlaybackError('Stop project playback before auditioning score objects.');
       return false;
+    }
+    auditionAudioOwner = owner;
+    if (!isCurrentProject()) return false;
 
-    return await auditionSelectedScoreObjects(data, selected, {
-      isRenderOperationActive: isRenderOperationActive(),
-      isRealtimePlaying: () => engineBridge?.isCurrentlyPlaying() ?? false,
-      stopRealtime: stopPlayback,
-      startRealtime: async (auditionData) => {
-        playbackStartPromise = startPlayback(auditionData, true).finally(() => {
-          playbackStartPromise = null;
-        });
-        return playbackStartPromise;
-      },
-    });
-  } catch (err: unknown) {
-    activeAuditionPlayback = false;
-    broadcastPlaybackError(err);
+    const startAudition = async (auditionData: BlueData) =>
+      isCurrentProject() &&
+      auditionAudioOwner === owner &&
+      !isRenderOperationActive() &&
+      trackPlaybackStart(startPlayback(auditionData, true));
+    if (preview) {
+      if (engine.isCurrentlyPlaying()) await stopPlayback();
+      started = await startAudition(preview.data);
+    } else if (selected) {
+      started = await auditionSelectedScoreObjects(data, selected, {
+        isRenderOperationActive: isRenderOperationActive(),
+        isRealtimePlaying: () => engine.isCurrentlyPlaying(),
+        stopRealtime: stopPlayback,
+        startRealtime: startAudition,
+      });
+    }
+    return started;
+  } catch (error) {
+    if (isCurrentProject()) broadcastPlaybackError(error);
     return false;
+  } finally {
+    if (!started) endAuditionAudio(owner);
   }
 }
 
 async function stopPlaybackInternal(): Promise<void> {
+  const auditionOwner = activeAuditionPlayback ? auditionAudioOwner : null;
   activeAuditionPlayback = false;
   activePlaybackDocumentId = null;
-  invalidateTimelinePerformanceGeneration();
-  if (!engineBridge) return;
-  await engineBridge.stopPlayback();
+  clipPlayback.reset();
+  if (!(await sharedProjectPlayback.stop())) {
+    invalidateTimelinePerformanceGeneration();
+    await engineBridge?.stopPlayback();
+  }
+  endAuditionAudio(auditionOwner);
   clearOrFlushTimelineOutputBatch?.(false);
 }
 
@@ -4231,226 +4972,20 @@ async function stopPlayback(): Promise<void> {
   await stopPlaybackInternal();
 }
 
-function registerBlueLivePerformance(): void {
-  if (!blueLiveSession || !blueLiveSession.isRunning() || !getCurrentData()) return;
-  blueLivePerformanceGeneration += 1;
-  const generation = blueLivePerformanceGeneration;
-  const liveSession = blueLiveSession;
-  const expectedBlueLiveSessionId = liveSession.getStatus().sessionId ?? null;
-  const expectedBlueLiveGeneration = generation;
-  const isBlueLiveGenerationCurrent = (): boolean =>
-    blueLivePerformanceGeneration === expectedBlueLiveGeneration &&
-    Boolean(liveSession?.isRunning()) &&
-    expectedBlueLiveSessionId !== null &&
-    liveSession.getStatus().sessionId === expectedBlueLiveSessionId;
-  const blueLiveBindings = liveSession.getBlueX7Bindings();
-  setActiveBlueX7Bindings(blueLiveBindings, generation);
-  const blueLiveBlueX7Deps = getBlueX7EngineSyncDeps('blueLive', {
-    isPlaying: () => isBlueLiveGenerationCurrent(),
-    getBinding: (ownerIdentity) =>
-      isBlueLiveGenerationCurrent()
-        ? blueLiveBindings.find((binding) => binding.ownerIdentity === ownerIdentity)
-        : undefined,
-    writeChannels: (entries) =>
-      isBlueLiveGenerationCurrent()
-        ? liveSession.setChannels(entries)
-        : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-    readChannels: (names) =>
-      isBlueLiveGenerationCurrent()
-        ? liveSession.getChannels(names)
-        : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-  });
-  const client: AcknowledgedRuntimeClient = {
-    applyOperation(operation) {
-      if (!isBlueLiveGenerationCurrent()) {
-        return Promise.resolve({
-          status: 'rejected',
-          message: 'Blue Live performance is no longer active',
-        });
-      }
-      if (operation.kind === 'blue-live-repeat') {
-        const result = getBlueLiveTriggerController().syncRepeatSchedule();
-        return Promise.resolve(
-          result.ok ? { status: 'applied' } : { status: 'rejected', message: result.message },
-        );
-      }
-      if (operation.kind === 'mixer-gates') {
-        return applyMixerGatesOperation(blueLiveGatePublisher, 'blueLive', operation);
-      }
-      return applyRuntimeWorkOperation(
-        operation,
-        (channel, value) =>
-          isBlueLiveGenerationCurrent()
-            ? liveSession.setChannel(channel, value)
-            : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-        blueLiveBlueX7Deps,
-      );
-    },
-    applyChannelValues(operations, isExecutionCurrent) {
-      if (!isBlueLiveGenerationCurrent()) {
-        return Promise.resolve({
-          status: 'rejected',
-          message: 'Blue Live performance is no longer active',
-        });
-      }
-      return applyRuntimeChannelValuesBatch(operations, {
-        isCurrent: () =>
-          isBlueLiveGenerationCurrent() && (isExecutionCurrent ? isExecutionCurrent() : true),
-        supportsBatchChannels: () => liveSession.supportsBatchChannels(),
-        setChannels: (entries) =>
-          isBlueLiveGenerationCurrent()
-            ? liveSession.setChannels(entries)
-            : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-        setChannel: (channel, value) =>
-          isBlueLiveGenerationCurrent()
-            ? liveSession.setChannel(channel, value)
-            : Promise.resolve({ ok: false, message: 'no-active-blue-live-session' }),
-      });
-    },
-  };
-  const bindings = buildRuntimeBindingRegistry(
-    getCurrentData()!,
-    blueLiveSession.getParameters?.() ?? [],
-    blueLiveBindings,
-    blueLiveSession.getPannerBindings?.() ?? undefined,
-  );
-  const blueLiveGateBindings = blueLiveSession.getMixerGateBindings();
-  const blueLiveGateIO = blueLiveSession.getMixerGateEngineIO();
-  if (blueLiveGateBindings) {
-    blueLiveGatePublisher.setBindings('blueLive', blueLiveGateBindings, {
-      generation,
-      io: blueLiveGateIO ?? {
-        setChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-        getChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-      },
-    });
-    bindings.set('mixer-gates::gates', {
-      kind: 'mixer-gates',
-      signature: blueLiveGateBindings.signature,
-    });
-  } else {
-    blueLiveGatePublisher.setBindings('blueLive', null, {
-      generation,
-      io: blueLiveGateIO ?? {
-        setChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-        getChannels: async () => ({ ok: false, message: 'no-active-blue-live-session' }),
-      },
-    });
-  }
-  projectRuntimeReconciliation.registerPerformance('blueLive', generation, client, bindings);
-  broadcastRuntimePerformanceCleared('blueLive');
+async function blueLiveAllNotesOff() {
+  const input = sharedProjectPlayback.performance;
+  if (!input) return { ok: false, message: 'Project Audio is unavailable.' };
+  liveNotes.get(input)?.clear();
+  rollAuditions.get(input)?.clear();
+  const panic = input.panic();
+  blueLiveTriggerController?.stopRepeatSchedule();
+  sharedProjectPlayback.publishPerformanceStatus();
+  return panic;
 }
 
-async function blueLiveToggle(): Promise<
-  | ReturnType<BlueLiveEngineSession['start'] | BlueLiveEngineSession['stop']>
-  | { status: string; running: boolean; sessionId: number; message?: string }
-> {
-  if (!blueLiveSession || !getCurrentData()) {
-    return { status: 'idle', running: false, sessionId: 0, message: 'No project loaded' };
-  }
-
-  if (blueLiveSession.isRunning()) {
-    invalidateBlueLivePerformanceGeneration();
-    const stopped = await blueLiveSession.stop();
-    return stopped;
-  }
-
-  // Start/recompile is a runtime lifecycle change, not a project edit: do not
-  // advance the document revision. The Blue Live engine session generation
-  // (sessionId) is the independent runtime fence key.
-  clearOrFlushBlueLiveOutputBatch?.(true);
-  mainWindow?.webContents.send('engine-output-reset', { tabName: 'Csound (Blue Live)' });
-  mainWindow?.webContents.send('engine-output-select', { tabName: 'Csound (Blue Live)' });
-
-  const liveProjectData = getCurrentData();
-  let startSnapshot: BlueLiveStatusSnapshot | null = null;
-  const liveStart = async (): Promise<boolean> => {
-    startSnapshot = await blueLiveSession!.start(
-      liveProjectData,
-      getCurrentProjectRevision(),
-      getCurrentProjectDirectory(),
-      javaScriptSession ?? undefined,
-      await runProjectOnLoad(liveProjectData),
-    );
-    if (startSnapshot.status === 'error') {
-      const message = startSnapshot.message || 'Blue Live engine start failed';
-      throw new EngineRecoveryError(message, classifyEngineFailure(message));
-    }
-    return true;
-  };
-
-  const liveRecovery = await engineRecoveryCoordinator.runWithRecovery(
-    'blue-live',
-    liveStart,
-    async () => {
-      await blueLiveSession?.stop();
-      await sweepStaleBlueEngineProcesses();
-    },
-  );
-
-  if (!liveRecovery.ok) {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      void presentEngineRecoveryFailure(
-        'blue-live',
-        liveRecovery.errorMessage || 'Failed to start Blue Live',
-        liveRecovery.diagnostics,
-      );
-    }
-    if (!startSnapshot) {
-      return {
-        status: 'error',
-        running: false,
-        sessionId: 0,
-        message: liveRecovery.errorMessage || 'Failed to start Blue Live',
-      };
-    }
-  }
-
-  if (blueLiveSession.isRunning()) {
-    registerBlueLivePerformance();
-  }
-  return startSnapshot!;
-}
-
-async function blueLiveRecompile(): Promise<void> {
-  if (!blueLiveSession || !getCurrentData()) return;
-  // Start/recompile is a runtime lifecycle change, not a project edit: do not
-  // advance the document revision.
-  // Fence the old generation before stopping/rebuilding the engine. A delayed
-  // project history outcome must not target the performance while its client
-  // is being torn down, and a failed recompile should leave no stale action
-  // enabled for the stopped generation.
-  invalidateBlueLivePerformanceGeneration();
-  clearOrFlushBlueLiveOutputBatch?.(true);
-  mainWindow?.webContents.send('engine-output-reset', { tabName: 'Csound (Blue Live)' });
-  mainWindow?.webContents.send('engine-output-select', { tabName: 'Csound (Blue Live)' });
-  await blueLiveSession.recompile(
-    getCurrentData(),
-    getCurrentProjectRevision(),
-    getCurrentProjectDirectory(),
-    javaScriptSession ?? undefined,
-    await runProjectOnLoad(getCurrentData()),
-  );
-  if (blueLiveSession.isRunning()) {
-    registerBlueLivePerformance();
-  }
-}
-
-async function blueLiveAllNotesOff(): Promise<void> {
-  if (!blueLiveSession) return;
-  await blueLiveSession.sendAllNotesOff();
-}
-
-/**
- * Stop any non-idle Blue Live session (starting/running/stopping) before a
- * project replacement (close/new/open/revert). A session still starting can
- * retain the old BlueData reference and complete after replacement, so the
- * full active lifecycle must be awaited — not just `isRunning()`.
- */
 async function stopActiveBlueLiveBeforeProjectReplacement(): Promise<void> {
+  await stopBlueLiveForProjectReplacement(getBlueLiveTriggerController(), null);
   await stopPlayback();
-  invalidateBlueLivePerformanceGeneration();
-  await stopBlueLiveForProjectReplacement(getBlueLiveTriggerController(), blueLiveSession);
 }
 
 interface CsdGenerationPreparation {
@@ -4585,12 +5120,13 @@ async function resolveMissingAudioAssets(
   request: MissingAudioAssetsResolveRequest,
 ): Promise<MissingAudioAssetsResolveResult> {
   const session = getActiveMissingAudioSession();
+  const current = projectSession.read();
 
   if (
     !session ||
     session.sessionId !== request.sessionId ||
-    session.projectSessionId !== getCurrentProjectSessionId() ||
-    !getCurrentData()
+    session.projectSessionId !== current.sessionId ||
+    !current.data
   ) {
     return { ok: false, changed: false, stale: true };
   }
@@ -4600,26 +5136,24 @@ async function resolveMissingAudioAssets(
     return { ok: true, changed: false };
   }
 
-  const projectDirectory = getCurrentFilePath() ? path.dirname(getCurrentFilePath()) : null;
-  const allowedOriginalPaths = new Set(session.missingFiles.map((row) => row.originalPath));
-  const mappings = buildReplacementMappings(
+  const mutation = prepareMissingAudioRelink(
+    current,
+    session.missingFiles,
     request.replacements,
-    projectDirectory,
-    allowedOriginalPaths,
+    session.sessionId,
   );
 
-  if (mappings.size === 0) {
+  if (!mutation) {
     clearMissingAudioSession(session.sessionId);
     return { ok: true, changed: false };
   }
 
   const receipt = await projectHistory.commitScopedMutation({
+    ...mutation,
     label: 'Relink Missing Audio',
-    rootFields: ['score'],
-    expectedDocumentId: getCurrentProjectSessionDocumentId(),
-    expectedSessionId: getCurrentProjectSessionId(),
-    expectedRevision: getCurrentProjectRevision(),
-    mutator: (candidate) => applyReplacementMappings(candidate, mappings),
+    expectedDocumentId: current.documentId ?? undefined,
+    expectedSessionId: current.sessionId,
+    expectedRevision: current.revision,
     proposalToken: request.historyProposalToken,
   });
 
@@ -4799,6 +5333,74 @@ ipcRegistration.handle('stop-playback', async () => {
   await stopPlayback();
 });
 
+ipcRegistration.handle(
+  CLIP_PLAYBACK_REQUEST,
+  async (event, request: unknown): Promise<ClipPlaybackResult> => {
+    if (!isPerformanceWindow(event) || !isClipPlaybackRequest(request))
+      return { ok: false, reason: 'The clip playback request is invalid.' };
+    return sharedProjectPlayback.commandFromClipControls(request);
+  },
+);
+ipcRegistration.handle(CLIP_PLAYBACK_READ, () => clipPlayback.readStatus());
+ipcRegistration.handle(SHARED_PLAYBACK_READ, () => sharedProjectPlayback.status());
+function resolveTrackOrchestraKey({ track }: TrackInstrumentEditorRequest): string | undefined {
+  const current = projectSession.read();
+  if (!current.data || track.projectSessionId !== current.sessionId) return;
+  const group = current.data
+    .getScore()
+    .find(
+      (candidate): candidate is TrackLayerGroup =>
+        candidate instanceof TrackLayerGroup && candidate.getUniqueId() === track.rootGroupId,
+    );
+  const target = group?.find((t) => t.getUniqueId() === track.trackId);
+  return group && target?.getInstrument() ? getLiveOrchestraTrackKey(group, target) : undefined;
+}
+
+const liveOrchestraIpc = createLiveOrchestraHandlers({
+  binding: (sender) => {
+    const window = BrowserWindow.fromWebContents(sender);
+    if (!window || window.isDestroyed() || window.webContents !== sender) return null;
+    return getWorkbenchWindowManager()
+      .getAll()
+      .some((known) => known.browserWindowId === window.id)
+      ? 'project'
+      : trackOrchestraBinding(sender, resolveTrackOrchestraKey);
+  },
+  read: () => sharedProjectPlayback.readLiveOrchestra(),
+  apply: (request) => {
+    projectHistory.closeGroup();
+    return sharedProjectPlayback.applyLiveOrchestra(request);
+  },
+});
+ipcRegistration.handle(LIVE_ORCHESTRA_READ, liveOrchestraIpc.read);
+ipcRegistration.handle(LIVE_ORCHESTRA_APPLY, liveOrchestraIpc.apply);
+ipcRegistration.handle(SHARED_PLAYBACK_INTENT, async (event, value: unknown) => {
+  if (!isPerformanceWindow(event) || !isSharedPlaybackIntent(value))
+    return { ok: false, reason: 'The shared playback request is invalid.' };
+  return sharedProjectPlayback.command(value, true);
+});
+const clipEligibility = createClipEligibilityHandlers((request, signal) =>
+  clipPlayback.assessEligibility(request, signal),
+);
+ipcRegistration.handle(CLIP_ELIGIBILITY_READ, clipEligibility.read);
+ipcRegistration.handle(CLIP_ELIGIBILITY_CANCEL, clipEligibility.cancel);
+
+ipcRegistration.handle(
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  async (_event, request: unknown): Promise<RuntimeScoreControlResult> => {
+    if (!isRuntimeScoreControlRequest(request) || !engineBridge) {
+      return { status: 'unavailable', reason: 'The Runtime Score control is unavailable' };
+    }
+    const result = await engineBridge.runtimeScoreControl(request);
+    if (request.type === 'stop' && result.status === 'applied') {
+      runtimeScorePublisher.stop();
+      onRuntimeScoreGestureStart = null;
+      mcpPlaybackController.clearMcpPlaybackGrant();
+    }
+    return result;
+  },
+);
+
 ipcRegistration.handle('audition-score-objects', async (_event, objectIds: unknown) => {
   return auditionScoreObjects(objectIds);
 });
@@ -4898,8 +5500,7 @@ ipcRegistration.handle('import-arrangement-instrument', async (): Promise<string
     filters: [{ name: 'blue Instrument File', extensions: ['binstr'] }],
     properties: ['openFile'],
   });
-  if (result.canceled || result.filePaths.length === 0) return null;
-  return fs.promises.readFile(result.filePaths[0]!, 'utf-8');
+  return readArrangementInstrumentImport(result);
 });
 
 ipcRegistration.handle('import-csound-udo', async () => {
@@ -5066,69 +5667,128 @@ ipcRegistration.handle(
 
 // ─── Blue Live IPC Handlers ───
 
-ipcRegistration.handle('blue-live:toggle', async () => {
-  return blueLiveToggle();
+const liveNotes = new WeakMap<ProjectPerformance, ProjectMidiInput>();
+const rollAuditions = new WeakMap<ProjectPerformance, PianoRollAuditions>();
+const performanceOwner = createPerformanceOwners((input, owner) => {
+  liveNotes.get(input)?.clearOwner(owner);
+  rollAuditions.get(input)?.disconnect(owner);
 });
-
-ipcRegistration.handle('blue-live:stop', async () => {
-  if (!blueLiveSession) {
-    return { status: 'idle', running: false, sessionId: 0 };
-  }
-  projectRuntimeReconciliation.stopPerformance('blueLive');
-  broadcastRuntimePerformanceCleared('blueLive');
-  const result = await blueLiveSession.stop();
-  clearOrFlushBlueLiveOutputBatch?.(false);
-  return result;
+ipcRegistration.handle('project:audition-piano-roll', async (event, request: unknown) => {
+  const input = sharedProjectPlayback.performance;
+  if (
+    !input ||
+    !isPerformanceWindow(event) ||
+    !isRollRequest(request) ||
+    !matchesInputSession(request.sessionId, input.getStatus().sessionId)
+  )
+    return { ok: true };
+  const owner = performanceOwner(event.sender, input);
+  const auditions = rollAuditions.get(input) ?? new PianoRollAuditions(input);
+  rollAuditions.set(input, auditions);
+  return auditions.handle(
+    owner.id,
+    request,
+    () => owner.current() && projectSession.read().revision === request.documentRevision,
+    () => {
+      const data = getCurrentData();
+      if (!data) throw new Error('Project closed.');
+      if (request.libraryEditorSessionId) {
+        const preview = prepareLibraryScorePreview(data, request.libraryEditorSessionId);
+        return resolveRollNotes(
+          preview.data,
+          { ...request, target: preview.target },
+          input.targets,
+        );
+      }
+      return resolveRollNotes(data, request, input.targets);
+    },
+  );
 });
-
-ipcRegistration.handle('blue-live:recompile', async () => {
-  if (!blueLiveSession || !getCurrentData()) {
-    return { status: 'idle', running: false, sessionId: 0, message: 'No project loaded' };
-  }
-  // Recompile is a runtime lifecycle change, not a project edit.
-  clearOrFlushBlueLiveOutputBatch?.(true);
-  mainWindow?.webContents.send('engine-output-reset', { tabName: 'Csound (Blue Live)' });
-  mainWindow?.webContents.send('engine-output-select', { tabName: 'Csound (Blue Live)' });
-  await blueLiveRecompile();
-  return {
-    status: blueLiveSession.isRunning() ? 'running' : 'idle',
-    running: blueLiveSession.isRunning(),
-    sessionId: blueLiveSession.getStatus().sessionId,
-  };
+function isPerformanceWindow(event: Electron.IpcMainInvokeEvent) {
+  return acceptsPerformanceSender(event, () =>
+    someLiveWorkbenchWebContents((contents) => contents === event.sender),
+  );
+}
+ipcRegistration.handle('blue-live:all-notes-off', async (event, sessionId: unknown) => {
+  const input = sharedProjectPlayback.performance;
+  if (
+    !input ||
+    !isPerformanceWindow(event) ||
+    !matchesInputSession(sessionId, input.getStatus().sessionId)
+  )
+    return { ok: false, message: 'Project Audio changed. Use the current performance controls.' };
+  return blueLiveAllNotesOff();
 });
-
-ipcRegistration.handle('blue-live:all-notes-off', async () => {
-  if (!blueLiveSession) {
-    return { ok: false, message: 'Blue Live not initialized' };
-  }
-  return blueLiveSession.sendAllNotesOff();
+ipcRegistration.handle('blue-live:set-repeat', async (event, armed: unknown, fence: unknown) => {
+  const input = sharedProjectPlayback.performance;
+  if (
+    !input ||
+    !isPerformanceWindow(event) ||
+    typeof armed !== 'boolean' ||
+    !matchesInputFence(fence, input.getStatus().sessionId, getCurrentProjectRevision()) ||
+    fence.inputEpoch !== input.cancellationEpoch.toString()
+  )
+    return { ok: false, message: 'Project Audio or the project changed. Try Repeat again.' };
+  return getBlueLiveTriggerController().changeRepeat(armed, async (current) => {
+    const receipt = await commitGuardedProjectEdit(
+      { blueLive: { type: 'updateTempoRepeat', patch: { repeatEnabled: armed } } },
+      armed ? 'Enable Live Repeat' : 'Disable Live Repeat',
+      current,
+    );
+    return receipt?.patchAccepted?.[0] === true;
+  });
 });
-
 ipcRegistration.handle(
   'blue-live:trigger-note',
-  async (_event, request: BlueLiveNoteTriggerRequest): Promise<BlueLiveNoteTriggerResult> => {
-    if (!blueLiveSession || !getCurrentData()) {
-      return { ok: false, message: 'No project loaded' };
-    }
-
-    return blueLiveSession.triggerNote(request);
+  async (event, request: unknown): Promise<BlueLiveNoteTriggerResult> => {
+    const input = sharedProjectPlayback.performance;
+    const data = getCurrentData();
+    if (
+      !input ||
+      !data ||
+      !isPerformanceWindow(event) ||
+      !isPerformanceNote(request) ||
+      !matchesInputSession(request.liveSessionId, input.getStatus().sessionId)
+    )
+      return { ok: false, message: 'Invalid or unavailable Project Audio input.' };
+    const owner = performanceOwner(event.sender, input);
+    const adapter = liveNotes.get(input) ?? new ProjectMidiInput(input);
+    liveNotes.set(input, adapter);
+    return adapter.trigger(data, owner.id, request, owner.current);
   },
 );
-
 ipcRegistration.handle(
   'blue-live:trigger-objects',
-  async (_event, request: LegacyBlueLiveTriggerRequest): Promise<LegacyBlueLiveTriggerResult> => {
-    const controller = getBlueLiveTriggerController();
-    return controller.trigger(request);
+  async (
+    event,
+    request: LegacyBlueLiveTriggerRequest,
+    fence: unknown,
+  ): Promise<LegacyBlueLiveTriggerResult> => {
+    const input = sharedProjectPlayback.performance;
+    const documentRevision = getCurrentProjectRevision();
+    const blueLiveSessionId = input?.getStatus().sessionId ?? 0;
+    if (
+      !input ||
+      !isPerformanceWindow(event) ||
+      !matchesInputFence(fence, blueLiveSessionId, documentRevision) ||
+      fence.inputEpoch !== input.cancellationEpoch.toString()
+    )
+      return {
+        ok: false,
+        status: 'rejected',
+        code: 'stale-session',
+        message:
+          sharedProjectPlayback.status().inputReason ??
+          'Project Audio or the project changed. Try the trigger again.',
+        targetCount: 0,
+        noteCount: 0,
+        documentRevision,
+        blueLiveSessionId,
+      };
+    const owner = performanceOwner(event.sender, input);
+    return getBlueLiveTriggerController().trigger(request, owner.id, owner.current);
   },
 );
-
-ipcRegistration.handle('blue-live:get-status', async () => {
-  if (!blueLiveSession) {
-    return { status: 'idle', running: false, sessionId: 0 };
-  }
-  return blueLiveSession.getStatus();
-});
 
 // ─── Confirmation and Settings IPC Handlers ───
 
@@ -5244,36 +5904,67 @@ ipcRegistration.handle('program-settings:get', () => {
   return loadProgramSettings();
 });
 
-ipcRegistration.handle('program-settings:save', (_event, snapshot: ProgramSettingsSnapshot) => {
-  const previousOscPort = loadProgramSettings().osc.preferredPort;
-  // SPEC 061: prevent a stale full-Settings renderer draft from reverting a
-  // later main-owned View-menu zoom change. The Settings renderer does not
-  // expose app zoom, so the controller's current value always wins.
-  const preserved = appZoomController.preserveCurrentZoom(snapshot);
-  const result = saveProgramSettings(preserved);
-  if (result.ok) {
-    engineRuntimeService?.invalidate();
-  }
-  if (result.ok && result.snapshot && midiInputCoordinator) {
-    midiInputCoordinator.onProgramSettingsSaved(result.snapshot);
-  }
+function applySharedOutputSettings(
+  previous: ProgramSettingsSnapshot,
+  next: ProgramSettingsSnapshot,
+): void {
+  const data = getCurrentData();
+  const engineOverride = process.env.BLUE_ENGINE_PATH;
   if (
-    result.ok &&
-    result.snapshot &&
-    oscControlService &&
-    previousOscPort !== result.snapshot.osc.preferredPort
+    data &&
+    getSharedOutputSettingsIdentity(data, previous, engineOverride) !==
+      getSharedOutputSettingsIdentity(data, next, engineOverride)
   ) {
-    void oscControlService.restart(result.snapshot.osc);
+    void sharedProjectPlayback.outputChanged();
+  } else {
+    sharedProjectPlayback.syncProject();
   }
-  if (result.ok && result.snapshot && mcpServerService) {
-    void mcpServerService.applyPreferences(result.snapshot.mcp);
-  }
-  // Broadcast changed playback preferences after the full Settings save.
-  if (result.ok && result.snapshot) {
-    syncPlaybackPreferencesFromSnapshot(result.snapshot);
-  }
-  return result;
-});
+}
+
+ipcRegistration.handle(
+  'program-settings:save',
+  (_event, snapshot: ProgramSettingsSnapshot, saveProjectAudioLifetime?: boolean) => {
+    const previous = loadProgramSettings();
+    // SPEC 061: prevent a stale full-Settings renderer draft from reverting a
+    // later main-owned View-menu zoom change. The Settings renderer does not
+    // expose app zoom, so the controller's current value always wins.
+    const preserved = appZoomController.preserveCurrentZoom(snapshot);
+    const result = saveProgramSettings(
+      saveProjectAudioLifetime === true
+        ? preserved
+        : {
+            ...preserved,
+            realtimeRender: {
+              ...preserved.realtimeRender,
+              projectAudioLifetime: previous.realtimeRender.projectAudioLifetime,
+            },
+          },
+    );
+    if (result.ok) {
+      engineRuntimeService?.invalidate();
+    }
+    if (result.ok && result.snapshot && midiInputCoordinator) {
+      midiInputCoordinator.onProgramSettingsSaved(result.snapshot);
+    }
+    if (
+      result.ok &&
+      result.snapshot &&
+      oscControlService &&
+      previous.osc.preferredPort !== result.snapshot.osc.preferredPort
+    ) {
+      void oscControlService.restart(result.snapshot.osc);
+    }
+    if (result.ok && result.snapshot && mcpServerService) {
+      void mcpServerService.applyPreferences(result.snapshot.mcp);
+    }
+    // Broadcast changed playback preferences after the full Settings save.
+    if (result.ok && result.snapshot) {
+      syncPlaybackPreferencesFromSnapshot(result.snapshot);
+      applySharedOutputSettings(previous, result.snapshot);
+    }
+    return result;
+  },
+);
 
 ipcRegistration.handle(
   'engine-runtime:probe',
@@ -5310,6 +6001,7 @@ ipcRegistration.handle(
 );
 
 ipcRegistration.handle('program-settings:reset-panel', (_event, panel: string) => {
+  const previous = loadProgramSettings();
   const snapshot = resetPanel(panel as any);
   if (panel === 'midi' && midiInputCoordinator) {
     midiInputCoordinator.onProgramSettingsSaved(snapshot);
@@ -5323,6 +6015,7 @@ ipcRegistration.handle('program-settings:reset-panel', (_event, panel: string) =
   if (panel === 'playback') {
     syncPlaybackPreferencesFromSnapshot(snapshot);
   }
+  if (panel === 'realtimeRender') applySharedOutputSettings(previous, snapshot);
   return snapshot;
 });
 
@@ -5435,25 +6128,148 @@ ipcRegistration.handle(
   },
 );
 
-ipcRegistration.handle(
-  COMMIT_AUDIO_FILE_DROP_CHANNEL,
-  (_event, request: CommitAudioFileDropRequest) => {
-    return commitAudioFileDrop(request, {
-      getCurrentProject: () =>
-        getCurrentData()
-          ? {
-              sessionId: getCurrentProjectSessionId(),
-              revision: getCurrentProjectRevision(),
-              projectDirectory: getCurrentProjectDirectory(),
-              copyToMediaFileOnImport:
-                getCurrentData().getProjectProperties().copyToMediaFileOnImport,
-              mediaFolder: getCurrentData().getProjectProperties().mediaFolder,
-            }
-          : null,
-      commitProjectDocumentPatch: (patch) => commitProjectDocumentPatchBatch([patch]),
+ipcRegistration.handle(COMMIT_AUDIO_FILE_DROP_CHANNEL, (event, request: unknown) => {
+  const { isOwnerCurrent, consumeNativeDrop, authorizeListedFile } = workbenchMediaOrigin(event);
+  return commitAudioFileDrop(request, {
+    isOwnerCurrent,
+    consumeNativeDrop,
+    authorizeListedFile,
+    getCurrentProject: () =>
+      getCurrentData()
+        ? {
+            sessionId: getCurrentProjectSessionId(),
+            revision: getCurrentProjectRevision(),
+            projectDirectory: getCurrentProjectDirectory(),
+            copyToMediaFileOnImport:
+              getCurrentData().getProjectProperties().copyToMediaFileOnImport,
+            mediaFolder: getCurrentData().getProjectProperties().mediaFolder,
+          }
+        : null,
+    commitProjectDocumentPatch: (patch) =>
+      commitProjectDocumentPatchBatch([patch], { label: 'Drop Audio File on Score' }),
+  });
+});
+
+function workbenchMediaOrigin(event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent) {
+  const owner = BrowserWindow.fromWebContents(event.sender);
+  const frame = event.senderFrame;
+  const isOwnerCurrent = () =>
+    owner !== null &&
+    !owner.isDestroyed() &&
+    !event.sender.isDestroyed() &&
+    frame !== null &&
+    event.sender.mainFrame === frame &&
+    getWorkbenchWindowManager()
+      .getAll()
+      .some((known) => known.browserWindowId === owner.id);
+  async function pickAudioFile(title: string, defaultPath?: string) {
+    if (!owner || !isOwnerCurrent()) return null;
+    const picked = await dialog.showOpenDialog(owner, {
+      title,
+      defaultPath: defaultPath ?? getConfiguredWorkDirectory(),
+      properties: ['openFile'],
+      filters: [
+        { name: 'WAV and AIFF recordings', extensions: ['wav', 'wave', 'aif', 'aiff', 'aifc'] },
+      ],
     });
-  },
-);
+    return !picked.canceled && picked.filePaths.length === 1 ? picked.filePaths[0]! : null;
+  }
+  const consumeNativeDrop = (file: string) =>
+    !!frame &&
+    isOwnerCurrent() &&
+    clipDropGrants.consume(frame, projectSession.read().sessionId, file);
+  // File Manager may enumerate the source in a different workbench window from the drop target.
+  const authorizeListedFile = (file: string) =>
+    isOwnerCurrent() &&
+    someLiveWorkbenchWebContents((contents) =>
+      audioFiles.authorizeListedCsoundFile(contents, file),
+    );
+  return { isOwnerCurrent, pickAudioFile, consumeNativeDrop, authorizeListedFile };
+}
+
+async function commitGuardedProjectEdit(
+  patch: ProjectDocumentPatch,
+  label: string,
+  isCurrent: () => boolean,
+): Promise<ProjectDocumentCommitReceipt | null> {
+  const current = projectSession.read();
+  if (!isCurrent() || !current.documentId || !current.stateId) return null;
+  const result = await projectHistory.commitGuarded(
+    {
+      operationId: randomUUID(),
+      documentId: current.documentId,
+      expectedRevision: current.revision,
+      contextSequence: 0,
+      label,
+      phase: 'single',
+      patches: [patch],
+    },
+    {
+      expectedDocumentId: current.documentId,
+      expectedRevision: current.revision,
+      expectedStateId: current.stateId,
+      authorizeBeforeCommit: () =>
+        isCurrent()
+          ? { ok: true }
+          : { ok: false, code: 'CONFLICT', reason: 'The project edit destination changed.' },
+      rejectOversize: true,
+    },
+  );
+  if (result.status === 'denied' || result.status === 'stale') return null;
+  if (result.status === 'committed' || result.status === 'unchanged') {
+    return (
+      result.receipt ?? {
+        revision: result.revision,
+        sessionId: current.sessionId,
+        changed: result.status === 'committed',
+        documentId: result.documentId,
+      }
+    );
+  }
+  throw new Error(
+    result.status === 'failed'
+      ? result.error
+      : result.status === 'oversize'
+        ? result.explanation
+        : result.reason,
+  );
+}
+
+const audioClipMediaEdits = new AudioClipMediaEdits({
+  readProject: () => projectSession.read(),
+  measurePeak: (...args) => audioFiles.measureExcerptPeak(...args),
+  commit: commitGuardedProjectEdit,
+});
+
+ipcRegistration.handle('edit-audio-clip-media', (event, request: unknown) => {
+  const { isOwnerCurrent, pickAudioFile } = workbenchMediaOrigin(event);
+  return audioClipMediaEdits.edit(request, {
+    owner: event.sender,
+    isOwnerCurrent,
+    pickFile: (defaultPath) => pickAudioFile('Replace Audio Clip File', defaultPath),
+  });
+});
+
+const clipDropGrants = new AudioClipDropGrants();
+ipcRegistration.on(AUDIO_CLIP_DROP_CHANNEL, (event, file: unknown) => {
+  const frame = event.senderFrame;
+  if (frame && workbenchMediaOrigin(event).isOwnerCurrent()) {
+    clipDropGrants.record(frame, projectSession.read().sessionId, file);
+  }
+});
+
+ipcRegistration.handle(IMPORT_AUDIO_CLIP_CHANNEL, (event, request: unknown) => {
+  const { isOwnerCurrent, pickAudioFile, consumeNativeDrop, authorizeListedFile } =
+    workbenchMediaOrigin(event);
+  return importAudioClip(request, {
+    consumeNativeDrop,
+    readProject: () => projectSession.read(),
+    isOwnerCurrent,
+    pickAudioFile: (defaultPath) => pickAudioFile('Import Audio Clip', defaultPath),
+    authorizeListedFile,
+    commit: commitGuardedProjectEdit,
+  });
+});
 
 // ─── Window Layout IPC Handlers ───
 
@@ -5567,6 +6383,7 @@ ipcRegistration.handle(
       mainWindow,
       { track: snapshot.track },
       {
+        orchestraKey: resolveTrackOrchestraKey(request),
         initialZoomFactor: appZoomController.getCurrentFactor(),
       },
     );
@@ -5581,6 +6398,23 @@ ipcRegistration.handle(
     return focusTrackInstrumentEditorWindow(request);
   },
 );
+
+ipcRegistration.handle('show-track-instrument-csound-output', (event, request: unknown) => {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    !isTrackInstrumentEditorRequest(request) ||
+    request.track.projectSessionId !== getCurrentProjectSessionId() ||
+    !lowerTrackInstrumentEditorWindow(event.sender, request)
+  ) {
+    return false;
+  }
+  clearOrFlushTimelineOutputBatch?.(false);
+  sendToMainWindow('engine-output-select', { tabName: 'Csound' });
+  mainWindow.show();
+  routeFocusPanel('OutputTopComponent');
+  return true;
+});
 
 ipcRegistration.handle(
   'get-track-instrument-editor-document',
@@ -5633,48 +6467,63 @@ ipcRegistration.handle(
 
 // ─── Evaluate Code IPC Handler ───
 
+const admitEvaluationRequest = createEvaluationRequests();
 ipcRegistration.handle(
   'engine:evaluate-code',
-  async (_event, request: { editorKind: string; text: string; sourcePanelId: string }) => {
-    const trimmed = request.text?.trim();
-    if (!trimmed) {
-      return { routedTo: 'none', ok: false, message: 'No text selected' };
+  async (event, request: import('../shared/project-performance').EvaluateCodeRequest) => {
+    const reject = (message: string) => ({
+      ok: false,
+      routedTo: 'none' as const,
+      disposition: 'rejected' as const,
+      message,
+    });
+    if (
+      !request ||
+      typeof request.text !== 'string' ||
+      !request.text.trim() ||
+      (request.ordinary !== undefined && typeof request.ordinary !== 'boolean') ||
+      !(
+        (request.editorKind === 'orc' &&
+          ['BlueLiveLiveCodeTab', 'GlobalOrchestraTopComponent'].includes(request.sourcePanelId)) ||
+        (request.editorKind === 'sco' && request.sourcePanelId === 'GlobalScoreTopComponent')
+      )
+    )
+      return reject('Invalid or expired editor request.');
+    const isEditorCurrent = admitEvaluationRequest(event, request.requestId, () =>
+      someLiveWorkbenchWebContents((contents) => contents === event.sender),
+    );
+    if (!isEditorCurrent) return reject('Invalid or expired editor request.');
+    if (!request.ordinary) {
+      const target = codeEvaluationTarget(
+        !!engineBridge?.isCurrentlyPlaying(),
+        sharedProjectPlayback.status(),
+      );
+      return target === 'shared'
+        ? sharedProjectPlayback.evaluate(request, isEditorCurrent)
+        : reject(SHARED_EVALUATION_GUIDANCE);
     }
-
-    if (blueLiveSession?.isRunning()) {
-      if (request.editorKind === 'orc') {
-        return {
-          ...(await blueLiveSession.evaluateOrchestra(trimmed)),
-          routedTo: 'blueLive' as const,
-        };
-      } else {
-        return { ...(await blueLiveSession.sendScore(trimmed)), routedTo: 'blueLive' as const };
-      }
-    }
-
-    if (engineBridge?.isCurrentlyPlaying()) {
-      const client = engineBridge.getClient();
-      if (!client) {
-        return { routedTo: 'none', ok: false, message: 'Realtime engine not connected' };
-      }
-      try {
-        if (request.editorKind === 'orc') {
-          const resp = await client.compileOrc(trimmed);
-          return { routedTo: 'realtime', ok: resp.ok, message: resp.ok ? undefined : resp.message };
-        } else {
-          const resp = await client.readScore(trimmed);
-          return { routedTo: 'realtime', ok: resp.ok, message: resp.ok ? undefined : resp.message };
-        }
-      } catch (err) {
-        return {
-          routedTo: 'realtime',
-          ok: false,
-          message: err instanceof Error ? err.message : String(err),
-        };
-      }
-    }
-
-    return { routedTo: 'none', ok: false, message: 'No engine running' };
+    const bridge = engineBridge;
+    const session = bridge?.getActiveSession();
+    const client = session?.getClient();
+    const fence = request.fence;
+    if (!bridge || !session || !client || !fence) return reject(SHARED_EVALUATION_GUIDANCE);
+    const isCurrent = () => {
+      const latest = sharedProjectPlayback.status();
+      return (
+        engineBridge === bridge &&
+        bridge.getActiveSession() === session &&
+        isEditorCurrent() &&
+        !activeAuditionPlayback &&
+        latest.fence !== null &&
+        activePlaybackDocumentId === latest.fence.documentId &&
+        fence.documentId === latest.fence.documentId &&
+        fence.sessionId === latest.fence.sessionId &&
+        fence.generation === latest.fence.generation &&
+        codeEvaluationTarget(bridge.isCurrentlyPlaying(), latest) === 'realtime'
+      );
+    };
+    if (!isCurrent()) return reject(SHARED_EVALUATION_GUIDANCE);
+    return evaluateOrdinaryProject(client, request, isCurrent);
   },
 );
 
@@ -5693,7 +6542,6 @@ async function syncActiveRuntimeChannels(
 }
 
 function getBlueX7EngineSyncDeps(
-  performanceKind: BlueX7PerformanceKind,
   overrides: Partial<
     Pick<BlueX7EngineSyncDeps, 'isPlaying' | 'getBinding' | 'writeChannels' | 'readChannels'>
   > = {},
@@ -5702,32 +6550,12 @@ function getBlueX7EngineSyncDeps(
     getData: getCurrentData,
     getSessionId: getCurrentProjectSessionId,
     getRevision: getCurrentProjectRevision,
-    isPlaying:
-      overrides.isPlaying ??
-      (performanceKind === 'timeline'
-        ? () => engineBridge?.isCurrentlyPlaying() ?? false
-        : () => blueLiveSession?.isRunning() ?? false),
+    isPlaying: overrides.isPlaying ?? (() => engineBridge?.isCurrentlyPlaying() ?? false),
     getBinding:
       overrides.getBinding ??
-      ((ownerIdentity) =>
-        getActiveBlueX7Binding(
-          ownerIdentity,
-          performanceKind === 'timeline'
-            ? timelinePerformanceGeneration
-            : blueLivePerformanceGeneration,
-        )),
-    writeChannels:
-      overrides.writeChannels ??
-      ((entries) =>
-        performanceKind === 'timeline'
-          ? engineBridge!.setChannels(entries)
-          : blueLiveSession!.setChannels(entries)),
-    readChannels:
-      overrides.readChannels ??
-      ((names) =>
-        performanceKind === 'timeline'
-          ? engineBridge!.getChannels(names)
-          : blueLiveSession!.getChannels(names)),
+      ((owner) => getActiveBlueX7Binding(owner, timelinePerformanceGeneration)),
+    writeChannels: overrides.writeChannels ?? ((entries) => engineBridge!.setChannels(entries)),
+    readChannels: overrides.readChannels ?? ((names) => engineBridge!.getChannels(names)),
   };
 }
 
@@ -5738,7 +6566,7 @@ async function syncEngineWithProjectPatch(
 ) {
   if (scoreAutomationParameterIds.size > 0) {
     const timing = buildAutomationRuntimeTimingContext(data);
-    if (engineBridge?.isCurrentlyPlaying()) {
+    if (engineBridge?.isCurrentlyPlaying() && !engineBridge.hasRuntimeScorePlayback()) {
       await syncScoreAutomationParametersToEngine(
         data,
         scoreAutomationParameterIds,
@@ -5746,17 +6574,9 @@ async function syncEngineWithProjectPatch(
         timing,
       );
     }
-    if (blueLiveSession?.isRunning()) {
-      await syncScoreAutomationParametersToEngine(
-        data,
-        scoreAutomationParameterIds,
-        blueLiveSession,
-        timing,
-      );
-    }
   }
 
-  if ((engineBridge?.isCurrentlyPlaying() || blueLiveSession?.isRunning()) && patch.mixer) {
+  if (engineBridge?.isCurrentlyPlaying() && patch.mixer) {
     const mixerPatch = patch.mixer;
 
     if (mixerPatch.type === 'updateChannel') {
@@ -5824,6 +6644,10 @@ async function syncEngineWithProjectPatch(
   }
 }
 
+ipcRegistration.handle('preview-clip-placement', (_event, request: unknown) =>
+  getClipPlacementPreview(projectSession.read(), request),
+);
+
 ipcRegistration.handle('get-project-document', () => {
   return getCurrentProjectDocument();
 });
@@ -5836,7 +6660,17 @@ ipcRegistration.handle(
       return null;
     }
     const resolved = resolveEditorTarget(data, createScoreObjectPropertiesTarget(target));
-    return resolved ? resolved.sObj.saveAsXML().toXml() : null;
+    if (!resolved) return null;
+    let item = resolved.sObj;
+    const project = projectSession.read();
+    const clipBase = clipMediaBasePath(project);
+    if (target.clips && clipBase !== project.filePath) {
+      item = item instanceof AudioClip ? AudioClip.copyFrom(item) : item.deepCopy('history');
+      visitClipItemMedia(item, (file, set) =>
+        set(relocateClipMediaPath(file, clipBase, project.filePath)),
+      );
+    }
+    return item.saveAsXML(clipboardSaveRefs(data.getSoundObjectLibrary())).toXml();
   },
 );
 
@@ -5933,7 +6767,7 @@ async function commitProjectDocumentPatchBatch(
           scoreAutomationParameterIds.add(id);
         }
       }
-      if (engineBridge?.isCurrentlyPlaying() || blueLiveSession?.isRunning()) {
+      if (engineBridge?.isCurrentlyPlaying()) {
         void syncEngineWithProjectPatch(getCurrentData(), patch, scoreAutomationParameterIds).catch(
           (error) => {
             console.error('[main] Failed to sync engine with project patch:', error);
@@ -6246,16 +7080,18 @@ ipcRegistration.handle('blue-x7-effective-values', async (_event, request: unkno
     return { ok: false, reason: 'channel-unavailable' } as const;
   }
   return requestBlueX7EffectiveValues(
-    createBlueX7RuntimeEnvironment(getBlueX7EngineSyncDeps(request.performanceKind)),
+    createBlueX7RuntimeEnvironment(getBlueX7EngineSyncDeps()),
     request as BlueX7EffectiveValuesRequest,
   );
 });
 
-ipcRegistration.handle('get-audio-file-metadata', (_event, file: unknown) =>
-  audioFiles.metadata(file),
+ipcRegistration.handle('get-audio-file-metadata', (_event, file: unknown, owner?: unknown) =>
+  audioFiles.metadata(file, owner),
 );
-ipcRegistration.handle('read-audio-file-bytes', (_event, file: unknown) =>
-  audioFiles.readScoreBytes(file),
+ipcRegistration.handle(
+  'read-audio-file-bytes',
+  (_event, file: unknown, owner?: unknown, expectedIdentity?: unknown) =>
+    audioFiles.readScoreBytes(file, owner, expectedIdentity),
 );
 ipcRegistration.handle('read-authorized-audio-file-bytes', (_event, file: unknown) =>
   audioFiles.readPlayerBytes(file),
@@ -6625,20 +7461,31 @@ const mixerGainPreviewAdapter = new MixerGainPreviewAdapter({
   getCurrentRevision: () => getCurrentProjectRevision(),
   getChannel: (channelId) => getProjectMixerChannelBySnapshotId(channelId),
   getChannelOwnerKey: (channel) =>
-    getKnownMixerChannelSnapshotId(channel as import('@blue/data').Channel) ?? channel.getName(),
+    getMixerChannelSnapshotId(channel as import('@blue/data').Channel),
+  getCurrentSessionId: getCurrentProjectSessionId,
+  getSendAmount: (channelId, entryId) => {
+    const channel = getProjectMixerChannelBySnapshotId(channelId);
+    if (!channel || getMixerChannelSnapshotId(channel) !== channelId) return undefined;
+    for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+      if (!(entry instanceof Send) || getKnownMixerEntrySnapshotId(entry) !== entryId) continue;
+      return {
+        amount: entry.getLevel(),
+        automated: entry.getLevelParameter().isAutomationEnabled(),
+      };
+    }
+    return undefined;
+  },
   previewChannelValue: (args) => projectRuntimeReconciliation.previewChannelValue(args),
   drainPreviews: (gestureId) => projectRuntimeReconciliation.drainPreviews(gestureId),
-  getActivePerformanceGenerations: () => [
-    timelinePerformanceGeneration,
-    blueLivePerformanceGeneration,
-  ],
+  getActivePerformanceGenerations: () => [timelinePerformanceGeneration],
 });
 
 const mixerPreviewSenders = new WeakSet<Electron.WebContents>();
 function trackMixerPreviewSender(sender: Electron.WebContents): void {
   if (sender.isDestroyed() || mixerPreviewSenders.has(sender)) return;
   mixerPreviewSenders.add(sender);
-  sender.once('destroyed', () => mixerGainPreviewAdapter.onSenderDestroyed(sender.id));
+  const senderId = sender.id;
+  sender.once('destroyed', () => mixerGainPreviewAdapter.onSenderDestroyed(senderId));
 }
 
 ipcRegistration.handle('send-mixer-realtime-level-update', async (event, update: unknown) => {
@@ -6649,6 +7496,15 @@ ipcRegistration.handle('send-mixer-realtime-level-update', async (event, update:
 ipcRegistration.handle('send-mixer-realtime-pan-update', async (event, update: unknown) => {
   trackMixerPreviewSender(event.sender);
   return mixerGainPreviewAdapter.handlePanUpdate(event.sender.id, update);
+});
+
+ipcRegistration.handle('send-mixer-realtime-send-update', async (event, update: unknown) => {
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window || window.isDestroyed() || event.senderFrame !== event.sender.mainFrame) {
+    return { status: 'rejected', reason: 'Sender is unavailable' };
+  }
+  trackMixerPreviewSender(event.sender);
+  return mixerGainPreviewAdapter.handleSendUpdate(event.sender.id, update);
 });
 
 ipcRegistration.handle(
@@ -6664,6 +7520,29 @@ ipcRegistration.handle(
       projectRef: { channelId: update.channelId, chain: update.chain, entryId: update.entryId },
     });
     if (!effectEntry) return;
+
+    const bridged = engineBridge;
+    if (bridged?.hasLiveMixerRevision()) {
+      const parameters = effectEntry.entry.getParameters();
+      const values = Object.entries(update.bsbWidgetValues).flatMap(([name, value]) => {
+        const matches = parameters.filter(
+          (parameter) => parameter.getName() === name && !parameter.isAutomationEnabled(),
+        );
+        return matches.length === 1 ? [{ parameterId: matches[0]!.getUniqueId(), value }] : [];
+      });
+      const documentId = projectSession.read().documentId;
+      await bridged.writeLiveMixerEffectValues(effectEntry.entry, values, () => {
+        const latest = projectSession.read();
+        return (
+          latest.documentId === documentId &&
+          Boolean(
+            latest.data &&
+            findMixerEffect(latest.data, effectEntry.effectId)?.entry === effectEntry.entry,
+          )
+        );
+      });
+      return;
+    }
 
     const gestureId = (update as unknown as { gestureId?: string }).gestureId;
     const params = effectEntry.entry.getParameters();
@@ -6766,12 +7645,7 @@ async function rollbackApplicationShellStage(): Promise<void> {
   midiInputCoordinator?.disposeIpcHandlers();
   midiInputCoordinator = null;
 
-  if (blueLiveSession) {
-    projectRuntimeReconciliation.stopPerformance('blueLive');
-    blueLiveGatePublisher.reset('blueLive');
-    await blueLiveSession.stop();
-  }
-  blueLiveSession = null;
+  await sharedProjectPlayback.dispose();
   blueLiveTriggerController = null;
 
   projectRuntimeReconciliation.stopPerformance('timeline');
@@ -6788,9 +7662,7 @@ async function rollbackApplicationShellStage(): Promise<void> {
   disposeJavaScriptSession();
 
   clearOrFlushTimelineOutputBatch?.(true);
-  clearOrFlushBlueLiveOutputBatch?.(true);
   clearOrFlushTimelineOutputBatch = null;
-  clearOrFlushBlueLiveOutputBatch = null;
 
   for (const window of BrowserWindow.getAllWindows().slice().reverse()) {
     if (!window.isDestroyed()) window.destroy();
@@ -6855,11 +7727,20 @@ async function startUnifiedLibraryStage(): Promise<void> {
           };
         }
         const candidate = forkProjectGraph(data, new Set(options.rootFields));
+        const project = projectSession.read();
         return {
           data: candidate,
           sessionId: initialSessionId,
           revision: initialRevision,
-          commit: async (label?: string) => {
+          relocateClipMedia: options.rootFields.includes('clips')
+            ? (item) =>
+                visitClipItemMedia(item, (file, setPath) =>
+                  setPath(
+                    relocateClipMediaPath(file, project.filePath, clipMediaBasePath(project)),
+                  ),
+                )
+            : undefined,
+          commit: async (label, clipsOnly) => {
             if (
               getCurrentProjectSessionDocumentId() !== initialDocId ||
               getCurrentProjectSessionId() !== initialSessionId ||
@@ -6876,6 +7757,7 @@ async function startUnifiedLibraryStage(): Promise<void> {
               expectedDocumentId: initialDocId,
               expectedSessionId: initialSessionId,
               expectedRevision: initialRevision,
+              clipsOnly,
             });
             const error = receipt.oversizeProposal?.explanation ?? receipt.error;
             if (error) throw new Error(error);
@@ -6886,6 +7768,7 @@ async function startUnifiedLibraryStage(): Promise<void> {
       {
         legacyConfigurationDirectory: path.join(app.getPath('home'), '.blue'),
         migrationStatePath: path.join(app.getPath('userData'), 'blue-libraries-state.json'),
+        settleProjectEdits: () => projectHistory.settleBoundary('save'),
       },
     );
     unregisterUnifiedLibraryIpc = registerUnifiedLibraryIpc({

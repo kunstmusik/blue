@@ -23,6 +23,20 @@ import { useMidiRoutingStore } from '../stores/midi-routing-store';
 import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { useLayerSelectionStore } from '../stores/layer-selection-store';
 import { useWorkbenchStore } from '../stores/workbench-store';
+import {
+  BLUE_CLIPS_DRAG_MIME,
+  clipTransferGesture,
+} from '../components/workbench/panels/clips/clip-transfers';
+import { captureClipsContext } from '../components/workbench/panels/clips/clip-commands';
+
+const showClipDestination = vi.hoisted(() => vi.fn(() => null));
+const showScenePlacement = vi.hoisted(() => vi.fn(() => null));
+vi.mock('../components/workbench/panels/clips/ScenePlacementDialog', () => ({
+  default: showScenePlacement,
+}));
+vi.mock('../components/workbench/panels/clips/ClipDestinationDialog', () => ({
+  default: showClipDestination,
+}));
 
 function makeItem(
   objectId: string,
@@ -191,6 +205,7 @@ function renderTrackCanvas(
   render();
   const surface = host.querySelector('[data-track-layer-group="true"]') as HTMLDivElement;
   Object.defineProperty(surface, 'getBoundingClientRect', {
+    configurable: true,
     value: () => ({
       left: 0,
       top: 0,
@@ -301,7 +316,101 @@ afterEach(() => {
   }
 });
 
+function transferData() {
+  const values = new Map<string, string>();
+  return {
+    get types() {
+      return [...values.keys()];
+    },
+    getData: (type: string) => values.get(type) ?? '',
+    setData: (type: string, data: string) => values.set(type, data),
+  } as DataTransfer;
+}
+
+function dragEvent(target: HTMLElement, type: string, data: DataTransfer, x = 0, y = 0) {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y });
+  Object.defineProperty(event, 'dataTransfer', { value: data });
+  target.dispatchEvent(event);
+}
+
 describe('Track layer timeline gestures', () => {
+  it.each([false, true])(
+    'uses the visible Track and scrolled Score beat when snap is %s',
+    (snapEnabled) => {
+      const group = makeTrackGroup([]);
+      group.layers.push({ ...group.layers[0]!, layerId: 'other-row', name: 'Track Row' });
+      const { root, surface } = renderTrackCanvas(group, [group], {
+        snapEnabled,
+        pixelsPerBeat: 40,
+      });
+      const { documentId, sessionId } = useProjectStore.getState();
+      useProjectStore.setState({ documentId: 'placement-test', sessionId: 1 });
+      const context = captureClipsContext()!;
+      showScenePlacement.mockClear();
+      const rect = surface.getBoundingClientRect();
+      vi.spyOn(surface, 'getBoundingClientRect').mockReturnValue({ ...rect, left: -40, x: -40 });
+      try {
+        const bin = transferData();
+        clipTransferGesture.start(
+          bin,
+          {
+            kind: 'bin',
+            sceneId: 'scene',
+            clipId: 'clip',
+            track: {
+              rootGroupId: 'track-group',
+              trackId: 'track-row',
+              projectSessionId: context.sessionId,
+              projectRevision: context.revision,
+            },
+          },
+          context,
+          window,
+        );
+        act(() => dragEvent(surface, 'dragover', bin, 106, 54));
+        expect(surface.querySelector('[role="status"]')?.textContent).toContain('owning Track');
+        act(() => dragEvent(surface, 'drop', bin, 106, 54));
+        expect(showScenePlacement).not.toHaveBeenCalled();
+        act(() => dragEvent(surface, 'drop', bin, 106, 10));
+        expect(showScenePlacement).toHaveBeenCalledWith(
+          expect.objectContaining({
+            clipId: 'clip',
+            anchor: { context, beat: snapEnabled ? 3 : 3.65 },
+          }),
+          undefined,
+        );
+      } finally {
+        clipTransferGesture.cancel();
+        act(() => root.unmount());
+        useProjectStore.setState({ documentId, sessionId });
+      }
+    },
+  );
+  it('passes the single clicked item and its Track to Copy to Clips without replacing the clipboard', () => {
+    const group = makeTrackGroup([makeItem('snare', 1, 1)]);
+    const { root, surface } = renderTrackCanvas(group);
+    const clipboard = useScoreSelectionStore.getState().clipboard;
+    act(() => mouse(surface, 'contextmenu', 30, 15));
+    clickContextMenuItem('Copy to Clips…');
+    expect(showClipDestination).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: {
+          kind: 'score',
+          item: {
+            objectId: 'snare',
+            track: expect.objectContaining({
+              rootGroupId: group.groupId,
+              trackId: group.layers[0]!.layerId,
+            }),
+          },
+        },
+      }),
+      undefined,
+    );
+    expect(useScoreSelectionStore.getState().clipboard).toBe(clipboard);
+    act(() => root.unmount());
+  });
+
   it('mounts only bars intersecting the visible interval and updates them on scrolling', () => {
     const group = makeTrackGroup(
       Array.from({ length: 1000 }, (_, i) => makeItem(`clip-${i}`, i * 10, 1)),
@@ -886,8 +995,87 @@ describe('Track layer timeline gestures', () => {
     act(() => root.unmount());
   });
 
+  it('settles a fitted left trim or source slip once and discards a trim after selection changes', () => {
+    const item = makeAudioItem('fitted', 2, 4);
+    if (item.barRenderer.kind !== 'audioClip') throw new Error('Expected AudioClip bar');
+    Object.assign(item.barRenderer, {
+      excerpt: { mode: 'sync', endSeconds: 8, sourceBpm: 120 },
+      sourceStartSeconds: 6,
+      sourceDurationSeconds: 10,
+      edgeOffsets: { left: -2, right: 4 },
+    });
+    const group = makeTrackGroup([item]);
+    const { root, surface } = renderTrackCanvas(group);
+    const target = group.layers[0]!.items[0]!.editorTarget;
+    const selectItem = () =>
+      act(() =>
+        useScoreSelectionStore
+          .getState()
+          .setSelection([{ objectId: item.objectId, editorTarget: target }]),
+      );
+    selectItem();
+    const applyPatch = vi.mocked(useProjectStore.getState().applyProjectDocumentPatch);
+    act(() => {
+      mouse(surface, 'mousedown', 51, 20);
+      mouse(window, 'mousemove', 76, 20);
+    });
+    expect(applyPatch).not.toHaveBeenCalled();
+    expect(useScoreSelectionStore.getState().gestureProjection?.objects.fitted).toMatchObject({
+      startBeats: 3,
+      durationBeats: 3,
+    });
+    act(() => useScoreSelectionStore.getState().setSelection([]));
+    act(() => mouse(window, 'mouseup', 76, 20));
+    expect(applyPatch).not.toHaveBeenCalled();
+    expect(useScoreSelectionStore.getState().gestureProjection).toBeNull();
+
+    selectItem();
+    act(() => {
+      mouse(surface, 'mousedown', 51, 20);
+      mouse(window, 'mousemove', 76, 20);
+      mouse(window, 'mouseup', 76, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      { score: { type: 'editAudioClipTiming', target, edit: { kind: 'leftEdge', beat: 3 } } },
+      expect.objectContaining({ label: 'Trim Audio Clip', phase: 'single' }),
+    );
+
+    applyPatch.mockClear();
+    act(() => {
+      mouse(surface, 'mousedown', 95, 20, { altKey: true });
+      mouse(window, 'mousemove', 120, 20);
+      mouse(window, 'mouseup', 120, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      { score: { type: 'editAudioClipTiming', target, edit: { kind: 'slip', startSeconds: 5.5 } } },
+      expect.objectContaining({ label: 'Slip Audio Clip', phase: 'single' }),
+    );
+
+    applyPatch.mockClear();
+    act(() => {
+      mouse(surface, 'mousedown', 95, 20);
+      mouse(window, 'mousemove', 120, 20);
+      mouse(window, 'mouseup', 120, 20);
+    });
+    expect(applyPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        score: {
+          type: 'moveScoreObjects',
+          moves: [expect.objectContaining({ targetStartBeats: 3 })],
+        },
+      },
+      expect.objectContaining({ phase: 'single' }),
+    );
+    act(() => root.unmount());
+  });
+
   it('drags an AudioClip fade handle and commits the fade in seconds', () => {
     const group = makeTrackGroup([makeAudioItem('audio-object', 3, 2)]);
+    group.audioClipTempoMap = {
+      enabled: true,
+      visible: false,
+      points: [{ beat: 0, tempo: 120, curveType: 'constant' }],
+    };
     const { host, root, surface } = renderTrackCanvas(group);
 
     act(() => mouse(surface, 'mousemove', 80, 15));
@@ -919,6 +1107,81 @@ describe('Track layer timeline gestures', () => {
     );
     act(() => root.unmount());
   });
+
+  it('commits a bounded fade drag at the actual timeline onset under Global Score tempo', () => {
+    const item = makeAudioItem('bounded', 8, 4);
+    if (item.barRenderer.kind !== 'audioClip') throw new Error('Missing AudioClip fixture');
+    item.barRenderer.excerpt = { mode: 'original', endSeconds: 3 };
+    item.barRenderer.sourceStartSeconds = 1;
+    const group = makeTrackGroup([item]);
+    group.audioClipTempoMap = {
+      enabled: true,
+      visible: false,
+      points: [
+        { beat: 0, tempo: 60, curveType: 'constant' },
+        { beat: 4, tempo: 120, curveType: 'constant' },
+      ],
+    };
+    const { host, root, surface } = renderTrackCanvas(group, [group], { tempo: 60 });
+    act(() => mouse(surface, 'mousemove', 212, 15));
+    const fadeIn = host.querySelector('[data-fade-handle="in"]');
+    expect(fadeIn).toBeTruthy();
+    act(() => {
+      mouse(fadeIn!, 'mousedown', 213, 4);
+      mouse(window, 'mousemove', 238, 4);
+      mouse(window, 'mouseup', 238, 4);
+    });
+    expect(useProjectStore.getState().applyProjectDocumentPatch).toHaveBeenCalledWith(
+      {
+        score: {
+          type: 'updateTypeSpecificEditor',
+          target: expect.objectContaining(item.editorTarget!),
+          patch: { fadeIn: 0.75 },
+        },
+      },
+      expect.objectContaining({ label: 'Edit Audio Fade', phase: 'single' }),
+    );
+    act(() => root.unmount());
+  });
+
+  it.each([
+    { side: 'in', field: 'fadeIn', dragPixels: 25, seconds: 1.25 },
+    { side: 'out', field: 'fadeOut', dragPixels: -25, seconds: 0.75 },
+  ])(
+    'commits the legacy fade-$side using the clock at its anchor',
+    ({ side, field, dragPixels, seconds }) => {
+      const item = makeAudioItem('legacy-audio', 3, 4);
+      const group = makeTrackGroup([item]);
+      group.audioClipTempoMap = {
+        enabled: true,
+        visible: false,
+        points: [
+          { beat: 0, tempo: 60, curveType: 'constant' },
+          { beat: 4, tempo: 120, curveType: 'constant' },
+        ],
+      };
+      const { host, root, surface } = renderTrackCanvas(group, [group], { tempo: 60 });
+      act(() => mouse(surface, 'mousemove', 100, 15));
+      const handle = host.querySelector(`[data-fade-handle="${side}"]`);
+      expect(handle).toBeTruthy();
+      act(() => {
+        mouse(handle!, 'mousedown', 110, 4);
+        mouse(window, 'mousemove', 110 + dragPixels, 4);
+        mouse(window, 'mouseup', 110 + dragPixels, 4);
+      });
+      expect(useProjectStore.getState().applyProjectDocumentPatch).toHaveBeenCalledExactlyOnceWith(
+        {
+          score: {
+            type: 'updateTypeSpecificEditor',
+            target: expect.objectContaining(item.editorTarget!),
+            patch: { [field]: seconds },
+          },
+        },
+        expect.objectContaining({ label: 'Edit Audio Fade', phase: 'single' }),
+      );
+      act(() => root.unmount());
+    },
+  );
 
   it('shows the Track background selection commands', () => {
     const group = makeTrackGroup([makeItem('track-object', 1, 1)]);
@@ -1051,6 +1314,34 @@ describe('Track layer timeline gestures', () => {
     }
     act(() => root.unmount());
   });
+
+  it.each(['Enter', ' '])(
+    'opens item actions for plain %j and leaves modified shortcuts available',
+    (key) => {
+      const group = makeTrackGroup([makeItem('track-object', 1, 1)]);
+      const { root, host } = renderTrackCanvas(group);
+      const bar = host.querySelector<HTMLElement>('[data-track-item-actions="track-object"]')!;
+      try {
+        for (const modifier of ['altKey', 'ctrlKey', 'metaKey', 'shiftKey'] as const) {
+          const event = new KeyboardEvent('keydown', {
+            key,
+            [modifier]: true,
+            bubbles: true,
+            cancelable: true,
+          });
+          act(() => bar.dispatchEvent(event));
+          expect(event.defaultPrevented).toBe(false);
+          expect(document.querySelector('[role="menu"]')).toBeNull();
+        }
+        const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+        act(() => bar.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(true);
+        expect(document.querySelector('[role="menu"]')).not.toBeNull();
+      } finally {
+        act(() => root.unmount());
+      }
+    },
+  );
 
   it('applies successive picker colors to every selected Track SoundObject', async () => {
     for (const element of [document.documentElement, document.body]) {

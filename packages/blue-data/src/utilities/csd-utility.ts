@@ -304,14 +304,13 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
 
   for (let i = 0; i < lines.length; i++) {
     const rawLine = lines[i];
-    const startedInBlockComment = inBlockComment;
     const scanned = scanScoreLineComments(rawLine, inBlockComment);
     inBlockComment = scanned.inBlockComment;
     const line = scanned.text;
     if (line.length === 0) continue;
 
     if (line.startsWith('f')) {
-      tables += (startedInBlockComment || inBlockComment ? line : rawLine) + '\n';
+      tables += (scanned.hadBlockComment ? line : rawLine) + '\n';
 
       while (!inBlockComment && i < lines.length - 1) {
         const nextRaw = lines[i + 1];
@@ -321,7 +320,7 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
 
         const c = nextLine.charAt(0);
         if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
-          tables += (nextScanned.inBlockComment ? nextLine : nextRaw) + '\n';
+          tables += (nextScanned.hadBlockComment ? nextLine : nextRaw) + '\n';
           inBlockComment = nextScanned.inBlockComment;
           i++;
         } else {
@@ -329,7 +328,7 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
         }
       }
     } else if (line.startsWith('i')) {
-      iStatements += (startedInBlockComment || inBlockComment ? line : rawLine.trim()) + '\n';
+      iStatements += (scanned.hadBlockComment ? line : rawLine.trim()) + '\n';
 
       while (!inBlockComment && i < lines.length - 1) {
         const nextRaw = lines[i + 1];
@@ -339,7 +338,7 @@ export function parseCsScore(data: BlueData, scoreText: string, importMode: CSDI
 
         const c = nextLine.charAt(0);
         if ((c >= '0' && c <= '9') || c === '"' || c === '.') {
-          iStatements += (nextScanned.inBlockComment ? nextLine : nextRaw) + '\n';
+          iStatements += (nextScanned.hadBlockComment ? nextLine : nextRaw) + '\n';
           inBlockComment = nextScanned.inBlockComment;
           i++;
         } else {

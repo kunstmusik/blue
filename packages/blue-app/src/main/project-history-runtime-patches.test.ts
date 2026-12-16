@@ -1,14 +1,58 @@
 import { describe, it, expect } from 'vite-plus/test';
-import { compactHistoryRuntimePatches } from './project-history-runtime-patches';
-import { extractPatchRuntimeWork } from './project-runtime-reconciliation';
+import {
+  compactHistoryRuntimePatches,
+  structuralRuntimeInverse,
+} from './project-history-runtime-patches';
+import { extractPatchRuntimeWork, isDormantClipsCommit } from './project-runtime-reconciliation';
+import type { ProjectDocumentPatch } from '../shared/project-editor';
 import { validateProjectDocumentPatch } from '../shared/project-editor';
 describe('bounded history runtime hints', () => {
+  it('preserves dormant Clips replay without hiding ordinary Score or library work', () => {
+    const clipsOnly: ProjectDocumentPatch = { clips: { type: 'createScene' } };
+    for (const hints of [
+      compactHistoryRuntimePatches([clipsOnly]),
+      structuralRuntimeInverse([clipsOnly]),
+    ]) {
+      expect(isDormantClipsCommit(hints)).toBe(true);
+      expect(validateProjectDocumentPatch(hints[0]!).valid).toBe(false);
+    }
+    const mixed = compactHistoryRuntimePatches([clipsOnly, { globalSco: 'i1 0 1' }]);
+    expect(isDormantClipsCommit(mixed)).toBe(false);
+    expect(extractPatchRuntimeWork(mixed[0]!).restartRequiredOwnerIds).toEqual(['globalSco']);
+  });
   it('drops code payloads while preserving exact restart owners', () => {
     const patches = [{ globalOrc: 'large code'.repeat(100000) }];
     const hints = compactHistoryRuntimePatches(patches);
     expect(JSON.stringify(hints).length).toBeLessThan(300);
     expect(extractPatchRuntimeWork(hints[0]!)).toEqual(extractPatchRuntimeWork(patches[0]!));
     expect(validateProjectDocumentPatch(hints[0]!).valid).toBe(false);
+  });
+
+  it('retains independent Score and mixer work when a Clip removal is also committed', () => {
+    const clipRemoval: ProjectDocumentPatch = {
+      clips: {
+        type: 'clearCell',
+        sceneId: 'scene',
+        track: { rootGroupId: 'group', trackId: 'bass', projectSessionId: 3, projectRevision: 4 },
+        expected: { kind: 'clip', clipId: 'fill' },
+      },
+    };
+    const mask: ProjectDocumentPatch = {
+      mixer: { type: 'updateChannel', channelId: 'master', patch: { muted: true } },
+    };
+    const removeTrack: ProjectDocumentPatch = {
+      score: { type: 'removeLayer', groupId: 'group', layerIndex: 1 },
+    };
+    expect(isDormantClipsCommit(compactHistoryRuntimePatches([clipRemoval]))).toBe(true);
+    for (const hints of [
+      compactHistoryRuntimePatches([clipRemoval, mask, removeTrack]),
+      structuralRuntimeInverse([clipRemoval, mask, removeTrack]),
+    ]) {
+      expect(isDormantClipsCommit(hints)).toBe(false);
+      expect(hints.flatMap((hint) => extractPatchRuntimeWork(hint).operations)).toContainEqual(
+        expect.objectContaining({ kind: 'mixer-gates' }),
+      );
+    }
   });
   it('keeps latest values forward and earliest values backward per runtime target', () => {
     const patches = [0.2, 0.4, 0.9].map((level) => ({

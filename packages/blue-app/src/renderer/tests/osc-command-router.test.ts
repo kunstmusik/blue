@@ -38,11 +38,8 @@ function makeRouter(options: { loaded?: boolean; running?: boolean } = {}) {
   };
   const blueLive = { running: options.running ?? false };
   const api = {
-    toggleBlueLive: vi.fn(async () => {
-      calls.push('live-toggle');
-    }),
-    recompileBlueLive: vi.fn(async () => {
-      calls.push('live-recompile');
+    toggleProjectAudio: vi.fn(async () => {
+      calls.push('audio-toggle');
     }),
     sendBlueLiveAllNotesOff: vi.fn(async () => {
       calls.push('live-all-notes-off');
@@ -101,22 +98,18 @@ describe('OscCommandRouter', () => {
   it('routes all retained Blue Live commands under their preconditions', async () => {
     const harness = makeRouter({ loaded: true, running: true });
     await harness.router.dispatch(event('blueLive.onOff', 1));
-    await harness.router.dispatch(event('blueLive.recompile', 2));
     await harness.router.dispatch(event('blueLive.allNotesOff', 3));
 
-    expect(harness.api.toggleBlueLive).toHaveBeenCalledOnce();
-    expect(harness.api.recompileBlueLive).toHaveBeenCalledOnce();
+    expect(harness.api.toggleProjectAudio).toHaveBeenCalledOnce();
     expect(harness.api.sendBlueLiveAllNotesOff).toHaveBeenCalledOnce();
   });
 
-  it('does not start/recompile Blue Live without a project or send notes while stopped', async () => {
+  it('does not toggle Project Audio without a project or send notes while stopped', async () => {
     const harness = makeRouter({ loaded: false, running: false });
     await harness.router.dispatch(event('blueLive.onOff', 1));
-    await harness.router.dispatch(event('blueLive.recompile', 2));
     await harness.router.dispatch(event('blueLive.allNotesOff', 3));
 
-    expect(harness.api.toggleBlueLive).not.toHaveBeenCalled();
-    expect(harness.api.recompileBlueLive).not.toHaveBeenCalled();
+    expect(harness.api.toggleProjectAudio).not.toHaveBeenCalled();
     expect(harness.api.sendBlueLiveAllNotesOff).not.toHaveBeenCalled();
   });
 

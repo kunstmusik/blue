@@ -4,6 +4,7 @@ import type {
   ProgramSettingsSnapshot,
   ProgramSettingsPanelId,
   ProgramSettingsSaveResult,
+  ProjectAudioLifetime,
   SettingsValidationIssue,
 } from '../../../shared/program-settings';
 import { cn } from '../../lib/cn';
@@ -25,6 +26,8 @@ export default function SettingsApp(): React.ReactElement {
   const [active, setActive] = useState<ProgramSettingsPanelId>('general');
   const [savedSnapshot, setSavedSnapshot] = useState<ProgramSettingsSnapshot | null>(null);
   const [draft, setDraft] = useState<ProgramSettingsSnapshot | null>(null);
+  const [projectAudioLifetimeDraft, setProjectAudioLifetimeDraft] =
+    useState<ProjectAudioLifetime | null>(null);
   const [dirty, setDirty] = useState(false);
   const [validationIssues, setValidationIssues] = useState<SettingsValidationIssue[]>([]);
   const [loading, setLoading] = useState(true);
@@ -35,6 +38,7 @@ export default function SettingsApp(): React.ReactElement {
   const setMidiSnapshot = useMidiInputStore((s) => s.setSnapshot);
   const midiDraft = useMidiInputStore((s) => s.draftMidiInput);
   const midiDraftDirty = useMidiInputStore((s) => s.draftDirty);
+  const hasUnsavedChanges = dirty || midiDraftDirty || projectAudioLifetimeDraft !== null;
 
   useEffect(() => {
     let cancelled = false;
@@ -134,11 +138,20 @@ export default function SettingsApp(): React.ReactElement {
     const merged: ProgramSettingsSnapshot = {
       ...draft,
       midiInput: midiDraft,
+      realtimeRender: {
+        ...draft.realtimeRender,
+        projectAudioLifetime:
+          projectAudioLifetimeDraft ?? draft.realtimeRender.projectAudioLifetime,
+      },
     };
-    const result: ProgramSettingsSaveResult = await window.blueAPI.saveProgramSettings(merged);
+    const result: ProgramSettingsSaveResult = await window.blueAPI.saveProgramSettings(
+      merged,
+      projectAudioLifetimeDraft !== null,
+    );
     if (result.ok && result.snapshot) {
       setSavedSnapshot(result.snapshot);
       setDraft(result.snapshot);
+      setProjectAudioLifetimeDraft(null);
       setMidiSavedPreferences(result.snapshot.midiInput);
       setDirty(false);
       setValidationIssues(result.validationIssues ?? []);
@@ -147,7 +160,7 @@ export default function SettingsApp(): React.ReactElement {
       setValidationIssues(result.validationIssues ?? []);
       return false;
     }
-  }, [draft, midiDraft, setMidiSavedPreferences]);
+  }, [draft, midiDraft, projectAudioLifetimeDraft, setMidiSavedPreferences]);
 
   const handleSettingsCloseRequest = useCallback(async () => {
     const api = window.blueAPI as unknown as {
@@ -155,7 +168,7 @@ export default function SettingsApp(): React.ReactElement {
       resolveSettingsClose?: (resolution: 'allow' | 'cancel') => void;
     };
     if (!api.resolveSettingsClose) return;
-    if (!dirty && !midiDraftDirty) {
+    if (!hasUnsavedChanges) {
       api.resolveSettingsClose('allow');
       return;
     }
@@ -177,7 +190,7 @@ export default function SettingsApp(): React.ReactElement {
     } else {
       api.resolveSettingsClose('cancel');
     }
-  }, [dirty, handleApply, midiDraftDirty]);
+  }, [hasUnsavedChanges, handleApply]);
 
   useEffect(() => {
     const api = window.blueAPI as unknown as {
@@ -192,6 +205,7 @@ export default function SettingsApp(): React.ReactElement {
   const handleCancel = useCallback(() => {
     if (savedSnapshot) {
       setDraft(savedSnapshot);
+      setProjectAudioLifetimeDraft(null);
       setMidiSavedPreferences(savedSnapshot.midiInput);
       setDirty(false);
       setValidationIssues([]);
@@ -202,6 +216,7 @@ export default function SettingsApp(): React.ReactElement {
     const snapshot = await window.blueAPI.resetProgramSettingsPanel(active);
     setSavedSnapshot(snapshot);
     setDraft(snapshot);
+    setProjectAudioLifetimeDraft(null);
     if (active === 'midi') {
       setMidiSavedPreferences(snapshot.midiInput);
     }
@@ -254,6 +269,11 @@ export default function SettingsApp(): React.ReactElement {
             settings={draft.realtimeRender}
             enginePath={draft.appSpecific.enginePath}
             csoundLibraryPath={draft.appSpecific.csoundLibraryPath}
+            projectAudioLifetimeDraft={projectAudioLifetimeDraft}
+            onProjectAudioLifetimeChange={(lifetime) => {
+              setProjectAudioLifetimeDraft(lifetime);
+              setValidationIssues([]);
+            }}
             onChange={(realtimeRender) => handleDraftChange({ ...draft, realtimeRender })}
             onEnginePathChange={(enginePath) =>
               handleDraftChange({
@@ -336,10 +356,10 @@ export default function SettingsApp(): React.ReactElement {
           <button
             type="button"
             onClick={handleCancel}
-            disabled={!dirty && !midiDraftDirty}
+            disabled={!hasUnsavedChanges}
             className={cn(
               secondaryButtonClass,
-              dirty || midiDraftDirty ? 'text-app-text' : 'text-app-text-subtle',
+              hasUnsavedChanges ? 'text-app-text' : 'text-app-text-subtle',
             )}
           >
             Cancel
@@ -347,7 +367,7 @@ export default function SettingsApp(): React.ReactElement {
           <button
             type="button"
             onClick={handleApply}
-            disabled={(!dirty && !midiDraftDirty) || hasInvalidOscDraft || hasInvalidMcpDraft}
+            disabled={!hasUnsavedChanges || hasInvalidOscDraft || hasInvalidMcpDraft}
             className="inline-flex items-center rounded-md bg-app-accent px-4 py-1.5 text-role-body text-app-accent-foreground transition-colors enabled:hover:bg-app-accent-hover disabled:cursor-default disabled:bg-app-surface-strong disabled:text-app-text-subtle"
           >
             Apply

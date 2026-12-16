@@ -12,6 +12,11 @@
     "**/*.test.tsx",
     "**/*.spec.ts",
     "**/*.spec.tsx",
-    "**/*-test-fixtures.ts"
+    "**/*-test-fixtures.ts",
+    "src/instruments/blue-x7/pop-song-fixture.ts",
+    "src/libraries/fixtures/legacy-library-corpus.ts",
+    "src/test-support/java-parity-fixtures.ts",
+    "src/test-support/performance-fixtures.ts",
+    "src/test-support/shared-playback-project.ts"
   ]
 }

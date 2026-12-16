@@ -63,11 +63,72 @@ Double-click a send, or choose **Open Editor for Send**, to select its target
 and **Amount** from 0 to 1. A Pre send taps the signal before the fader; a
 Post send taps it afterward. The target choices prevent a routing loop.
 
-For example, route a dry instrument channel to Master, add a subchannel for
-reverb, and put a Send in the instrument's Post chain targeting that
-subchannel. Put the reverb effect on the subchannel and route the subchannel
-to Master. Adjust the send amount to change how much of the instrument
-reaches the reverb bus.
+### Share a reverb during playback {#room-send}
+
+1. Start Score or launch a clip. Leave the source strip’s output on Master.
+2. Choose **Add Subchannel**, name the new return **Room**, and add a wet reverb to Room. Leave Room’s output on Master.
+3. Add a Post Send to Room on each source you want to hear through the reverb. Adjust each Send’s **Amount** independently. To hear only the processed path, remove the Send and change the source output to Room.
+4. Drag a Send across an effect or to a different strip, or use **Move Send…** from its context menu. The Send taps the signal at its exact position. A duplicate or pasted Send starts at the stored Send amount with independent controls. Its automation curve stays inactive until you assign the new Send to a Score automation lane. Moving a Send keeps its existing automation assignment.
+
+You can feed one return into another. For example, send a delay into Room.
+A disabled Send or one at zero still counts when Blue checks for feedback.
+Renaming Room keeps its connections. Removing it redirects incoming Sends
+and outputs to Master. Undo restores its routing with fresh effect state.
+
+Blue uses live routing automatically when the engine and session support it.
+Adding or enabling a Send fades it in over 5 ms. You can automate a new
+Send’s **Amount** and a new return’s level and balance during playback.
+When you move the Send, its automation follows it at the current beat.
+
+When a return disappears, Blue smooths the change to the remaining routes
+over 10 ms. An instrument writing directly to a named return still needs
+that destination. Correct its routing before removing the return.
+
+If the Mixer shows a routing change as pending, the current mix keeps playing.
+To load pending routing, turn **Project Audio** off with the power button,
+then press **Play**. This starts a new audio session using the current project,
+including any unapplied instrument edits.
+
+A compatible instrument added during playback uses its reserved route. A
+new instrument with the default routing feeds Master or plays directly when
+the mixer is disabled. A custom route can require a fresh audio session.
+Removing or renumbering a live instrument leaves its old route available
+for notes that began before the change to finish their releases.
+
+### Edit an effect during playback {#edit-effects-during-playback}
+
+You can edit the effect chain on an existing strip while Score or Clips
+plays in a session with live Mixer support.
+
+During Score or Clips playback, use **Push Up** or **Push Down** to move a
+running effect in its chain. Drag its row to move it across a send, between
+Pre and Post, or to another compatible strip. A moving echo keeps its repeats.
+Moving the echo from before a send to after it changes where the send receives
+the signal. Clip launch quantization sets when clips start. A Mixer move can
+take effect partway through a bar.
+
+Right-click **Pre** or **Post** to choose **Add New Effect** or paste a copy from
+the Effects Library. Confirm the change while audio runs. A compatible new
+effect starts as soon as the running Csound instance prepares it. It uses its
+own settings and processing state, including when it is a copy of an effect
+already in the chain. An automated effect starts with the value at the current
+musical position. Editing its automation lane during playback updates that
+copy's controls. If Csound declines a definition or cannot start another
+processor, the Mixer identifies the edit and keeps playing the current mix.
+
+**Disable Effect** fades from the processed signal to the dry signal over
+10 ms, then pauses the effect. **Enable Effect** resumes the same processor
+and fades it back in over 10 ms. For example, a delay can resume with echoes
+still in its buffer.
+
+**Remove** and **Cut** fade to dry over 10 ms and discard the effect’s state.
+**Edit → Undo** restores its settings with a fresh processor. Downstream
+effects keep their own state. If a note ends while the reverb stays enabled,
+its sound decays naturally.
+
+Save preserves the current Mixer chain, including an edit awaiting audio or
+one the running Mixer declined. Undo an unwanted edit in the usual project
+history.
 
 ## Project mixer settings
 

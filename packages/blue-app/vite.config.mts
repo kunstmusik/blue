@@ -72,6 +72,8 @@ export default defineConfig(({ command }) => ({
     outDir: resolve(projectRoot, 'dist/renderer'),
     emptyOutDir: true,
     rolldownOptions: {
+      // Blue model class names identify widget types in snapshots and serialized effect XML.
+      output: { keepNames: true },
       input: {
         main: resolve(projectRoot, 'src/renderer/index.html'),
         settings: resolve(projectRoot, 'src/renderer/settings.html'),

@@ -8,6 +8,7 @@ on:
       - 'native/blue-engine/**'
       - 'packages/blue-app/**'
       - '.github/actions/setup-blue-build/**'
+      - '.github/actions/setup-stock-csound/**'
       - '.github/workflows/appimage-compat.yml'
 
 permissions:
@@ -19,6 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
       - name: Build and verify Linux AppImage
         run: |
           pnpm --filter @blue/app package:linux-x64

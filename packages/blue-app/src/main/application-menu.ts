@@ -51,8 +51,6 @@ export interface ApplicationMenuTemplateOptions {
   onRewindToStart: () => void;
   onRenderStopProject: () => void;
   onAuditionScoreObjects: () => void;
-  onToggleBlueLive: () => void;
-  onRecompileBlueLive: () => void;
   onBlueLiveAllNotesOff: () => void;
   onEditTempoMap: () => void;
   onEditMeterMap: () => void;
@@ -243,8 +241,6 @@ function buildProjectMenuTemplate(
       label: 'Blue Live',
       enabled: hasProject,
       submenu: [
-        { label: 'Start/Stop Blue Live', click: () => options.onToggleBlueLive() },
-        { label: 'Recompile', click: () => options.onRecompileBlueLive() },
         { label: 'All Notes Off', click: () => options.onBlueLiveAllNotesOff() },
         { label: 'MIDI Input', click: () => options.onFocusPanel('MidiInputPanelTopComponent') },
       ],
@@ -346,22 +342,26 @@ function buildWindowMenuTemplate(
 function buildEditMenuTemplate(
   options: ApplicationMenuTemplateOptions,
 ): MenuItemConstructorOptions[] {
-  const canUndo = options.focusedHistory
-    ? options.focusedHistory.canUndo
-    : Boolean(options.canUndo || options.draftCanUndo);
-  const canRedo = options.focusedHistory
-    ? options.focusedHistory.canRedo
-    : Boolean(options.canRedo || options.draftCanRedo);
-  const undoLabel = options.focusedHistory
-    ? (options.focusedHistory.undoLabel ?? undefined)
+  const focused = options.focusedHistory;
+  const local = focused?.scope === 'project' ? undefined : focused;
+  // A renderer identifies the focused scope. Main owns the current history cursor,
+  // so a projection sent before a commit or replay cannot override project entries.
+  const canUndo = local?.canUndo ?? Boolean(options.canUndo || (!focused && options.draftCanUndo));
+  const canRedo = local?.canRedo ?? Boolean(options.canRedo || (!focused && options.draftCanRedo));
+  const undoLabel = local
+    ? (local.undoLabel ?? undefined)
     : options.canUndo
       ? options.undoLabel
-      : options.draftUndoLabel;
-  const redoLabel = options.focusedHistory
-    ? (options.focusedHistory.redoLabel ?? undefined)
+      : !focused
+        ? options.draftUndoLabel
+        : undefined;
+  const redoLabel = local
+    ? (local.redoLabel ?? undefined)
     : options.canRedo
       ? options.redoLabel
-      : options.draftRedoLabel;
+      : !focused
+        ? options.draftRedoLabel
+        : undefined;
   const undoItem: MenuItemConstructorOptions = {
     label: undoLabel ? `Undo ${undoLabel}` : 'Undo',
     accelerator: 'CmdOrCtrl+Z',

@@ -63,6 +63,7 @@ export const WORKBENCH_PANEL_REGISTRY: PanelDescriptor[] = [
     position: 800,
     icon: '🔴',
   },
+  { id: 'ClipsTopComponent', title: 'Clips', mode: 'editor', openAtStartup: false, position: 850 },
   {
     id: 'ScratchPadTopComponent',
     title: 'Scratch Pad',

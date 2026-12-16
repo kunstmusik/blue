@@ -81,10 +81,6 @@ beforeEach(() => {
       }
       return { ok: true };
     },
-    allNotesOff: async () => {
-      await window.blueAPI?.sendBlueLiveAllNotesOff?.();
-      return { ok: true };
-    },
     isLiveActive: () => useProjectStore.getState().loaded && useBlueLiveStore.getState().running,
   });
   _installVirtualKeyboardRouter(router);

@@ -149,6 +149,7 @@ describe('Mixer chain editing', () => {
           type: 'addSend',
           channelId,
           chain: 'post',
+          sendChannel: 'Master',
           entryId: 'send-2',
         },
       }),

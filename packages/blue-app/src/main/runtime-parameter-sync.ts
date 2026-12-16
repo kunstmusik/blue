@@ -21,6 +21,7 @@ import type {
   CompiledPannerBindings,
   EffectsChain,
   Mixer,
+  LiveMixerManifest,
   Parameter,
   Score,
 } from '@blue/data';
@@ -41,6 +42,7 @@ export function syncCompiledRuntimeParameterNames(
   mixer: Mixer,
   compiledParameters?: Parameter[],
   score?: Score,
+  liveMixer?: LiveMixerManifest,
 ): RuntimeParameterSyncResult {
   const liveParameters = [
     ...getArrangementOwnerParameters(arrangement).map((entry) => entry.parameter),
@@ -72,8 +74,45 @@ export function syncCompiledRuntimeParameterNames(
     }
   }
 
+  const ownedEffectParameters = new Set<Parameter>();
+  if (liveMixer) {
+    const effectBindings = new Map(
+      liveMixer.sites.flatMap(({ entries }) =>
+        entries.flatMap((entry) =>
+          entry.kind === 'effect' && entry.slot !== null
+            ? [
+                [
+                  entry.id,
+                  new Map(entry.numericBindings.map(({ id, channel }) => [id, channel])),
+                ] as const,
+              ]
+            : [],
+        ),
+      ),
+    );
+    const channels = [
+      ...mixer.getAllSourceChannels(),
+      ...mixer.getSubChannels(),
+      mixer.getMaster(),
+    ];
+    for (const channel of channels) {
+      for (const effect of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+        if (!(effect instanceof Effect)) continue;
+        const bindings = effectBindings.get(
+          getKnownMixerEntrySnapshotId(effect) ?? effect.getRuntimeIdentity(),
+        );
+        for (const parameter of effect.getParameters()) {
+          ownedEffectParameters.add(parameter);
+          const name = bindings?.get(parameter.getUniqueId());
+          if (name) parameter.setCompilationVarName(name);
+        }
+      }
+    }
+  }
+
   let matchedAny = false;
   for (const lp of liveParameters) {
+    if (ownedEffectParameters.has(lp)) continue;
     const varName = compiledById.get(lp.getUniqueId());
     if (varName) {
       lp.setCompilationVarName(varName);
@@ -82,7 +121,7 @@ export function syncCompiledRuntimeParameterNames(
   }
 
   // Fall back to positional copying if unique IDs did not match (e.g. synthetic test fixtures)
-  if (!matchedAny) {
+  if (!matchedAny && !liveMixer) {
     const count = Math.min(liveParameters.length, compiledParameters.length);
     for (let index = 0; index < count; index += 1) {
       liveParameters[index]!.setCompilationVarName(
@@ -170,29 +209,34 @@ export function buildRuntimeBindingRegistry(
     visit(owner.getGraphicInterface().getRootGroup());
   };
 
+  // A freshly authored mixer control has no binding in an older CSD.
+  // Channel/Send parameter names repeat and cannot prove ownership.
+  const resolveMixerVarName = (parameter: Parameter) =>
+    compiledById.get(parameter.getUniqueId()) || parameter.getCompilationVarName() || undefined;
+
   // 1. Mixer Channels, Sends, Effects
   const mixer = data.getMixer();
   if (mixer.isEnabled()) {
     const registerChannel = (channel: Channel, channelId: string) => {
       const levelParam = channel.getLevelParameter();
-      const levelVar = resolveVarName(levelParam);
+      const levelVar = resolveMixerVarName(levelParam);
       if (levelVar) {
         registry.set(`${channelId}::level`, { kind: 'channel', channel: levelVar });
         registry.set(`${channelId}::volume`, { kind: 'channel', channel: levelVar });
       }
-      const panVar = resolveVarName(channel.getPanParameter());
+      const panVar = resolveMixerVarName(channel.getPanParameter());
       if (panVar) {
         registry.set(`${channelId}::pan`, { kind: 'channel', channel: panVar });
       }
-      const panWidthVar = resolveVarName(channel.getPanWidthParameter());
+      const panWidthVar = resolveMixerVarName(channel.getPanWidthParameter());
       if (panWidthVar) {
         registry.set(`${channelId}::panWidth`, { kind: 'channel', channel: panWidthVar });
       }
-      const dualPanLeftVar = resolveVarName(channel.getDualPanLeftParameter());
+      const dualPanLeftVar = resolveMixerVarName(channel.getDualPanLeftParameter());
       if (dualPanLeftVar) {
         registry.set(`${channelId}::dualPanLeft`, { kind: 'channel', channel: dualPanLeftVar });
       }
-      const dualPanRightVar = resolveVarName(channel.getDualPanRightParameter());
+      const dualPanRightVar = resolveMixerVarName(channel.getDualPanRightParameter());
       if (dualPanRightVar) {
         registry.set(`${channelId}::dualPanRight`, { kind: 'channel', channel: dualPanRightVar });
       }
@@ -207,7 +251,7 @@ export function buildRuntimeBindingRegistry(
 
           if (entry instanceof Send) {
             const sendLevelParam = entry.getLevelParameter();
-            const sendVar = resolveVarName(sendLevelParam);
+            const sendVar = resolveMixerVarName(sendLevelParam);
             if (sendVar) {
               if (entrySnapshotId) {
                 registry.set(`${channelId}:${entrySnapshotId}::sendLevel`, {
@@ -227,10 +271,9 @@ export function buildRuntimeBindingRegistry(
               const pVar = resolveVarName(param);
               if (pVar) {
                 if (entrySnapshotId) {
-                  registry.set(`${channelId}:${entrySnapshotId}::bsb:${param.getName()}`, {
-                    kind: 'channel',
-                    channel: pVar,
-                  });
+                  const binding = { kind: 'channel' as const, channel: pVar };
+                  registry.set(`${channelId}:${entrySnapshotId}::bsb:${param.getName()}`, binding);
+                  registry.set(`effect:${entrySnapshotId}::bsb:${param.getName()}`, binding);
                 }
                 if (entryUniqueId && entryUniqueId !== entrySnapshotId) {
                   registry.set(`${channelId}:${entryUniqueId}::bsb:${param.getName()}`, {
@@ -240,7 +283,9 @@ export function buildRuntimeBindingRegistry(
                 }
               }
             }
-            const ownerKeys = entrySnapshotId ? [`${channelId}:${entrySnapshotId}`] : [];
+            const ownerKeys = entrySnapshotId
+              ? [`${channelId}:${entrySnapshotId}`, `effect:${entrySnapshotId}`]
+              : [];
             if (entryUniqueId && entryUniqueId !== entrySnapshotId) {
               ownerKeys.push(`${channelId}:${entryUniqueId}`);
             }
@@ -253,25 +298,30 @@ export function buildRuntimeBindingRegistry(
       registerChain(channel.getPostEffects());
     };
 
-    // Master channel
-    registerChannel(mixer.getMaster(), 'Master');
-    registerChannel(mixer.getMaster(), 'master');
-    const masterSnapshotId = getKnownMixerChannelSnapshotId(mixer.getMaster());
-    if (masterSnapshotId && masterSnapshotId !== 'Master' && masterSnapshotId !== 'master') {
-      registerChannel(mixer.getMaster(), masterSnapshotId);
+    const channels = [
+      mixer.getMaster(),
+      ...mixer.getAllSourceChannels(),
+      ...mixer.getSubChannels(),
+    ];
+    const canonicalIds = new Set<string>();
+    for (const channel of channels) {
+      const id = getMixerChannelSnapshotId(channel);
+      canonicalIds.add(id);
+      registerChannel(channel, id);
     }
 
-    // All source channels and subchannels
-    for (const ch of mixer.getAllSourceChannels()) {
-      const chSnapshotId = getKnownMixerChannelSnapshotId(ch);
-      if (chSnapshotId) registerChannel(ch, chSnapshotId);
-      if (ch.getName()) registerChannel(ch, ch.getName());
-      if (ch.getAssociation()) registerChannel(ch, ch.getAssociation());
+    // Some older callers use a name or a previous snapshot ID. Only retain
+    // aliases that still identify one owner and cannot overwrite canonical IDs.
+    const aliases = new Map<string, Channel | null>();
+    for (const channel of channels) {
+      for (const alias of [channel.getName(), getKnownMixerChannelSnapshotId(channel)]) {
+        if (!alias || canonicalIds.has(alias)) continue;
+        const previous = aliases.get(alias);
+        aliases.set(alias, previous === undefined || previous === channel ? channel : null);
+      }
     }
-    for (const ch of mixer.getSubChannels()) {
-      const chSnapshotId = getKnownMixerChannelSnapshotId(ch);
-      if (chSnapshotId) registerChannel(ch, chSnapshotId);
-      if (ch.getName()) registerChannel(ch, ch.getName());
+    for (const [alias, channel] of aliases) {
+      if (channel) registerChannel(channel, alias);
     }
   }
 

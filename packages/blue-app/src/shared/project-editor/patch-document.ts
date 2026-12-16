@@ -48,6 +48,7 @@ import {
   scorePatchTouchesMixerAudioChannels,
   isNonEmptyScorePatch,
 } from './patch-score';
+import { applyClipsPatch, isClipsPatch } from './patch-clips';
 import { snapshotToUdo } from './bsb-widgets';
 
 export function applyProjectDocumentPatch(
@@ -63,7 +64,7 @@ export function applyProjectDocumentPatch(
     );
   }
 
-  let changed = false;
+  let changed = patch.clips === undefined ? false : applyClipsPatch(data, patch.clips, context);
 
   if (patch.globalOrc !== undefined) {
     data.getGlobalOrcSco().setGlobalOrc(patch.globalOrc);
@@ -154,12 +155,18 @@ export function applyProjectDocumentPatch(
       case 'updateAssignment': {
         const oldId = orchestraPatch.assignmentId;
         const newId = orchestraPatch.nextAssignmentId?.trim();
-        changed =
-          arrangement.updateAssignment(oldId, {
-            enabled: orchestraPatch.enabled,
-            nextArrangementId: newId,
-          }) || changed;
-        if (newId && newId !== oldId) {
+        const assignmentChanged = arrangement.updateAssignment(oldId, {
+          enabled: orchestraPatch.enabled,
+          nextArrangementId: newId,
+        });
+        if (newId !== undefined && (newId === '' || newId !== oldId)) {
+          if (!assignmentChanged) {
+            if (newId === '') throw new Error('The instrument ID must not be blank.');
+            if (arrangement.getInstrumentById(newId)) {
+              throw new Error(`Instrument ID '${newId}' is already assigned.`);
+            }
+            throw new Error(`Instrument ID '${oldId}' no longer exists.`);
+          }
           const channel = data
             .getMixer()
             .getAllSourceChannels()
@@ -169,6 +176,7 @@ export function applyProjectDocumentPatch(
             channel.setName(newId);
           }
         }
+        changed = assignmentChanged || changed;
         break;
       }
       case 'replaceInstrument':
@@ -337,6 +345,7 @@ export const KNOWN_PROJECT_DOCUMENT_PATCH_KEYS = [
   'transport',
   'mixer',
   'score',
+  'clips',
   'blueLive',
   'midiInput',
 ] as const;
@@ -354,6 +363,10 @@ export function validateProjectDocumentPatch(patch: ProjectDocumentPatch): {
   );
   if (unexpectedKeys.length > 0) {
     return { valid: false, unexpectedKeys };
+  }
+
+  if (patch.clips !== undefined && !isClipsPatch(patch.clips)) {
+    return { valid: false, reason: 'Invalid Clips command, fields, or target.' };
   }
 
   if (patch.score?.type === 'setSubjectiveDurationToObjective') {
@@ -422,6 +435,89 @@ export function validateProjectDocumentPatch(patch: ProjectDocumentPatch): {
         valid: false,
         reason: 'Mixer panOffCenterBoost must be a boolean',
       };
+    }
+  }
+
+  const routing = patch.mixer;
+  if (routing && 'chain' in routing && routing.chain !== 'pre' && routing.chain !== 'post') {
+    return { valid: false, reason: 'The mixer chain must be Pre or Post.' };
+  }
+  if (
+    routing?.type === 'moveChainEntryAcrossChains' &&
+    ((routing.fromChain !== 'pre' && routing.fromChain !== 'post') ||
+      (routing.toChain !== 'pre' && routing.toChain !== 'post'))
+  ) {
+    return {
+      valid: false,
+      reason: 'The mixer move source and destination chains must be Pre or Post.',
+    };
+  }
+  if (routing?.type === 'addSend' || routing?.type === 'updateSend') {
+    const fields = routing.type === 'addSend' ? routing : routing.patch;
+    const level = fields.level;
+    if (
+      level !== undefined &&
+      (typeof level !== 'number' || !Number.isFinite(level) || level < 0 || level > 1)
+    ) {
+      return { valid: false, reason: 'Send amount must be a finite number between 0 and 1' };
+    }
+    if (
+      (routing.type === 'addSend' || fields.sendChannel !== undefined) &&
+      (typeof fields.sendChannel !== 'string' || !fields.sendChannel.trim())
+    ) {
+      return { valid: false, reason: 'Send destination must be a nonempty name' };
+    }
+    if (
+      routing.type === 'updateSend' &&
+      routing.patch.enabled !== undefined &&
+      typeof routing.patch.enabled !== 'boolean'
+    ) {
+      return { valid: false, reason: 'Send enabled must be a boolean' };
+    }
+  }
+  if (
+    routing?.type === 'addSubChannel' &&
+    routing.name !== undefined &&
+    (typeof routing.name !== 'string' || !routing.name.trim())
+  ) {
+    return { valid: false, reason: 'Subchannel name must be nonempty' };
+  }
+  if (routing?.type === 'pasteChainEntries') {
+    if (routing.payload?.sourceKind !== 'project' || !Array.isArray(routing.payload.entries))
+      return { valid: false, reason: 'Invalid mixer clipboard payload.' };
+    if (
+      routing.payload.entries.some((entry) => {
+        if (!entry) return true;
+        if (entry.kind === 'effect') return typeof entry.effectXml !== 'string' || !entry.effectXml;
+        if (entry.kind !== 'send') return true;
+        return (
+          typeof entry.level !== 'number' ||
+          !Number.isFinite(entry.level) ||
+          entry.level < 0 ||
+          entry.level > 1 ||
+          typeof entry.enabled !== 'boolean' ||
+          typeof entry.sendChannel !== 'string' ||
+          !entry.sendChannel.trim() ||
+          (entry.sendXml !== undefined && typeof entry.sendXml !== 'string') ||
+          (entry.targetChannelId !== undefined &&
+            (typeof entry.targetChannelId !== 'string' || !entry.targetChannelId.trim()))
+        );
+      })
+    ) {
+      return {
+        valid: false,
+        reason:
+          'Clipboard effects require XML. Clipboard Sends require a valid destination, amount and enabled state.',
+      };
+    }
+  }
+  if (routing?.type === 'updateChannel') {
+    const { name, outChannel } = routing.patch;
+    if (name !== undefined && (typeof name !== 'string' || !name.trim())) {
+      return { valid: false, reason: 'Channel name must be nonempty' };
+    }
+    if (outChannel !== undefined && (typeof outChannel !== 'string' || !outChannel.trim())) {
+      return { valid: false, reason: 'Output destination must be a nonempty name' };
     }
   }
 
@@ -500,6 +596,7 @@ function isEmptyValidatedProjectDocumentPatch(patch: ProjectDocumentPatch): bool
     !hasTransport &&
     !hasOrchestra &&
     !hasProjectUdo &&
+    patch.clips === undefined &&
     !hasBlueLive &&
     !hasMidiInput &&
     !hasScratchPad &&
@@ -526,6 +623,7 @@ export function isScalarProjectDocumentPatch(patch: ProjectDocumentPatch): boole
 }
 
 function isScalarValidatedProjectDocumentPatch(patch: ProjectDocumentPatch): boolean {
+  if (patch.clips !== undefined) return false;
   if (patch.score !== undefined && SCORE_PATCH_PREPARATION_CLASS[patch.score.type] !== 'scalar') {
     return false;
   }

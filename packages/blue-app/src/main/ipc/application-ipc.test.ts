@@ -13,18 +13,19 @@ import {
 
 const LISTENER_CHANNELS = [
   'settings:close-response',
+  'clips:native-file-drop',
 ] as const satisfies readonly ApplicationListenerChannel[];
 const HANDLER_CHANNELS = APPLICATION_IPC_CHANNELS.filter(
   (channel) => !LISTENER_CHANNELS.includes(channel as ApplicationListenerChannel),
 );
 
 describe('application IPC registrar', () => {
-  it('registers the exact 30-channel invoke/listener sequence and exact teardown', () => {
+  it('registers the exact 31-channel invoke/listener sequence and exact teardown', () => {
     const ipcMain = new FakeRegistrarIpcMain();
-    const listeners = { 'settings:close-response': vi.fn() } satisfies Record<
-      ApplicationListenerChannel,
-      IpcMainEventListener
-    >;
+    const listeners = {
+      'settings:close-response': vi.fn(),
+      'clips:native-file-drop': vi.fn(),
+    } satisfies Record<ApplicationListenerChannel, IpcMainEventListener>;
     const dispose = registerApplicationIpc({
       ipcMain,
       handlers: createHandlerRecord(HANDLER_CHANNELS),
@@ -32,7 +33,7 @@ describe('application IPC registrar', () => {
     });
     expect(ipcMain.registrations).toEqual(
       APPLICATION_IPC_CHANNELS.map((channel) =>
-        channel === 'settings:close-response' ? `on:${channel}` : `handle:${channel}`,
+        channel in listeners ? `on:${channel}` : `handle:${channel}`,
       ),
     );
     expect(ipcMain.listeners.get('settings:close-response')).toBe(
@@ -65,6 +66,7 @@ describe('application IPC registrar', () => {
       ipcMain,
       handlers,
       listeners: {
+        'clips:native-file-drop': vi.fn(),
         'settings:close-response': vi.fn((_event, response) => closeResponses.push(response)),
       },
     });
@@ -104,7 +106,7 @@ describe('application IPC registrar', () => {
     registerApplicationIpc({
       ipcMain,
       handlers,
-      listeners: { 'settings:close-response': vi.fn() },
+      listeners: { 'settings:close-response': vi.fn(), 'clips:native-file-drop': vi.fn() },
     });
     expect(() => ipcMain.handlers.get('program-settings:save')?.({}, null)).toThrow(
       'invalid settings',
@@ -128,7 +130,7 @@ describe('application IPC registrar', () => {
     registerApplicationIpc({
       ipcMain,
       handlers,
-      listeners: { 'settings:close-response': vi.fn() },
+      listeners: { 'settings:close-response': vi.fn(), 'clips:native-file-drop': vi.fn() },
     });
 
     await expect(

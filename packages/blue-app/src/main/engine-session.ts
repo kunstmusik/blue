@@ -40,6 +40,8 @@ export interface EngineSessionEndpoints {
 }
 
 export interface EngineSessionCreationRequest {
+  /** Library verified by the playback probe for this child. */
+  csoundLibraryPath?: string;
   kind: EngineSessionKind;
   enginePath: string;
   generation?: number;
@@ -169,7 +171,9 @@ export function classifyProcessError(
     `${error instanceof Error ? error.message : (error ?? '')} ${stderr}`.toLowerCase();
 
   if (
+    exitCode === 73 || // Native sidecar could not bind an occupied endpoint.
     message.includes('address already in use') ||
+    message.includes('address in use') ||
     message.includes('eaddrinuse') ||
     message.includes('zmq_bind') ||
     message.includes('bind error') ||
@@ -331,6 +335,7 @@ export class EngineSession {
     args: string[],
     options: SpawnOptions,
   ) => ChildProcess;
+  private readonly csoundLibraryPath?: string;
   private readonly createClientFn: (options: EngineClientOptions) => EngineClient;
   private readonly registerManifestFn: (manifest: EngineProcessManifest) => Promise<string>;
   private readonly removeManifestFn: (path: string | null | undefined) => Promise<void>;
@@ -346,6 +351,7 @@ export class EngineSession {
     this.ownerPid = request.ownerPid ?? dependencies.ownerPid ?? process.pid;
     this.shmName = createEngineSharedMemoryName(this.kind, this.ownerPid, this.sessionId);
     this.enginePath = request.enginePath;
+    this.csoundLibraryPath = request.csoundLibraryPath;
     this.clock = dependencies.clock ?? defaultClock;
     this.createdAt = this.clock.now();
 
@@ -478,8 +484,13 @@ export class EngineSession {
     let child: ChildProcess;
     try {
       child = this.spawnFn(this.enginePath, [...this.spawnArgs], {
-        stdio: ['pipe', 'pipe', 'pipe'],
+        // Blue Live's control input is IPC. Explicit -L stdin must see EOF
+        // instead of blocking stock Windows Csound on an undrained pipe.
+        stdio: [this.kind === 'blue-live' ? 'ignore' : 'pipe', 'pipe', 'pipe'],
         cwd: spawnCwd,
+        ...(this.csoundLibraryPath && {
+          env: { ...process.env, LIBCSOUND_PATH: this.csoundLibraryPath },
+        }),
       });
     } catch (error: unknown) {
       const processError = error instanceof Error ? error : new Error(String(error));
@@ -588,7 +599,15 @@ export class EngineSession {
           }
         });
 
-        const createResp = await client.createEngine();
+        const createResp = await client.createEngine(
+          this.transport === 'tcp'
+            ? {
+                name: this.shmName,
+                hasLegacyReadySignal: () =>
+                  /^blue-engine ready\. Press Ctrl\+C to quit\.\r?$/m.test(this.stdoutBuffer),
+              }
+            : undefined,
+        );
         if (!createResp.ok) {
           throw new Error(createResp.message || 'Failed to create engine');
         }
@@ -615,6 +634,8 @@ export class EngineSession {
       this.failureCategory = classifyProcessError(
         err instanceof Error ? err : String(err),
         this.stderrBuffer,
+        this.exitCode,
+        this.signalCode,
       );
       this.outcomeMessage = `Readiness failed: ${errorMessage}`;
       this.actionsPerformed.push(`readiness-failure:${this.failureCategory}`);

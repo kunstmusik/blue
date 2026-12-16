@@ -36,6 +36,30 @@ void AutomationManager::process(int64_t currentSample, double sampleRate) {
     processElapsed(static_cast<double>(currentSample) / sampleRate);
 }
 
+void AutomationManager::resolveChannel(ActiveAutomation& active, uint64_t generation) {
+    auto& state = active.state;
+    state.channelPointer = resolver_ ? resolver_(*active.channelName) : nullptr;
+    state.cachedBindingGeneration = generation;
+    state.bindingGenerationInitialized = true;
+    state.hasLastWrittenValue = false;
+}
+
+const std::string* AutomationManager::bindProjectChannels(uint64_t bindingGeneration) {
+    activeListSnapshot_ = store_->getList();
+    rebuildActiveAutomations(activeListSnapshot_);
+    cachedSnapshotRevision_ = store_->getRevision();
+    for (size_t i = 0; i < activeAutomationCount_; ++i) {
+        auto& active = activeAutomations_[i];
+        resolveChannel(active, bindingGeneration);
+        if (!active.state.channelPointer) return active.channelName;
+    }
+    return nullptr;
+}
+
+void AutomationManager::processAtProjectBeat(double beat) {
+    processElapsed(beat);
+}
+
 #ifdef BLUE_ENGINE_TESTING
 void AutomationManager::processAtElapsedTimeForTesting(double elapsed) {
     processElapsed(elapsed);
@@ -97,10 +121,7 @@ void AutomationManager::processElapsed(double elapsed) {
             (!state.bindingGenerationInitialized ||
              state.cachedBindingGeneration != bindingGeneration);
         if (bindingChanged) {
-            state.cachedBindingGeneration = bindingGeneration;
-            state.bindingGenerationInitialized = true;
-            state.channelPointer = resolver_(channelName);
-            state.hasLastWrittenValue = false;
+            resolveChannel(active, bindingGeneration);
         }
 
         // 3. Early-out for completed envelope (when time has not moved

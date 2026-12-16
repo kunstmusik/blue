@@ -1,4 +1,8 @@
 import { beforeAll, describe, expect, it } from 'vite-plus/test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { BlueData } from './blue-data';
 import { Arrangement } from './arrangement';
 import { Channel } from './mixer/channel';
@@ -17,6 +21,176 @@ import {
   processCommandBlocks,
 } from './utilities/csd-render';
 import { initializeJavaScriptRuntime } from './javascript-runtime';
+import { prepareRuntimeScore, prepareSharedScore } from './score/runtime-score';
+import { GenericScore } from './sound-objects/generic-score';
+import { PianoRoll } from './sound-objects/piano-roll';
+import { PianoNote } from './sound-objects/piano-roll/piano-note';
+import { PolyObject } from './sound-objects/poly-object';
+import { TimeBehavior } from './sound-objects/time-behavior';
+
+it('keeps the left tempo of a ramp with a step at the render endpoint', () => {
+  const clock = getTempoMapFromScoreText('t 0 60 4 120 4 90 8 90')!;
+  expect(getTempoScore(clock, 0, 4).trim()).toBe('t 0 60.0 4.0 120.0');
+  expect(getTempoScore(clock, 4, 8).trim()).toBe('t 0 90.0 4.0 90.0');
+});
+
+it('uses the same UDO rename in Always On, global, and main instrument code', () => {
+  const data = new BlueData();
+  const voice = new BlueSynthBuilder();
+  const other = new GenericInstrument();
+  const shape = (constant: number) => {
+    const opcode = new OpcodeDefinition();
+    opcode.setName('ReviewShape');
+    opcode.setOutTypes('i');
+    opcode.setInTypes('i');
+    opcode.setCode('iIn xin\nxout iIn * ' + constant);
+    return opcode;
+  };
+  other.getOpcodeList().addOpcode(shape(2));
+  other.setText('iFirst ReviewShape 1');
+  voice.getOpcodeList().addOpcode(shape(3));
+  voice.setAlwaysOnInstrumentText('iAlways ReviewShape 1');
+  voice.setGlobalOrc('giShared ReviewShape 1');
+  voice.setInstrumentText('iVoice ReviewShape 1');
+  data.getArrangement().addInstrumentWithId(other, '1');
+  data.getArrangement().addInstrumentWithId(voice, '2');
+  const notes = new GenericScore();
+  notes.setScoreText('i1 0 1\ni2 0 1');
+  (data.getScore()[0] as PolyObject)[0]!.push(notes);
+  const render = data.toDiskCSD();
+  expect(render).toMatch(/\biFirst ReviewShape 1/);
+  expect(render).toMatch(/\biVoice uniqueUDO0 1/);
+  expect(render).toMatch(/\bgiShared uniqueUDO0 1/);
+  expect(render).toMatch(/\biAlways uniqueUDO0 1/);
+});
+
+const csoundVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
+const hasCsound7 =
+  csoundVersion.status === 0 &&
+  /Csound version 7\./.test(csoundVersion.stdout + csoundVersion.stderr);
+
+function globalUdoFixture(
+  createVoice: () => GenericInstrument | BlueSynthBuilder,
+  printValues = false,
+): BlueData {
+  const data = new BlueData();
+  data.getMixer().setEnabled(false);
+  const other = new GenericInstrument();
+  const voice = createVoice();
+  const classic = new OpcodeDefinition();
+  classic.setName('ReviewGain');
+  classic.setOutTypes('i');
+  classic.setInTypes('i');
+  classic.setCode('iValue xin\nxout iValue * 2');
+  other.getOpcodeList().addOpcode(classic);
+  other.setText('iFirst ReviewGain 4\naSig oscili iFirst * .001, 220\noutc aSig, aSig');
+  const modern = new OpcodeDefinition();
+  modern.setName('ReviewGain');
+  modern.setStyle(UDOStyle.MODERN);
+  modern.setOutTypes('i');
+  modern.setInputArguments('value:i');
+  modern.setCode('xout value + giReviewBase');
+  voice.getOpcodeList().addOpcode(modern);
+  voice.setGlobalOrc(
+    [
+      'giReviewBase init 3',
+      '; A ReviewGain B and declare ReviewGain(value:i):i stay in the comment',
+      'declare /* before */ ReviewGain /* after */ (value:i):i',
+      'giReviewResult = ReviewGain:i (4)',
+      'giReviewPositional ReviewGain 5',
+      'gSReviewLiteral = "A ReviewGain B or ReviewGain(4)"',
+    ].join('\n'),
+  );
+  const body = [
+    'aSig oscili giReviewResult * .001, 440',
+    'outc aSig, aSig',
+    ...(printValues
+      ? ['prints "GLOBAL UDO RESULT: %d %d\\n", giReviewResult, giReviewPositional']
+      : []),
+  ].join('\n');
+  if (voice instanceof GenericInstrument) voice.setText(body);
+  else voice.setInstrumentText(body);
+  data.getArrangement().addInstrumentWithId(other, '1');
+  data.getArrangement().addInstrumentWithId(voice, '2');
+  const notes = new GenericScore();
+  notes.setScoreText('i1 0 .01\ni2 0 .01');
+  (data.getScore()[0] as PolyObject)[0]!.push(notes);
+  return data;
+}
+
+describe.each([
+  ['Generic Instrument', () => new GenericInstrument()],
+  ['BlueSynthBuilder', () => new BlueSynthBuilder()],
+] as const)('%s Global Orc UDO declarations', (_, createVoice) => {
+  it('renames a declared UDO and its calls after a collision', () => {
+    const data = globalUdoFixture(createVoice);
+    const common = prepareSharedScore(data, { liveOrchestra: {} });
+    if (!common.eligible) throw new Error(common.reason);
+    expect(common.startup.liveOrchestraUnavailable).toBeUndefined();
+    for (const csd of [
+      data.toDiskCSD(),
+      data.toRealtimePlaybackCSD().csdText,
+      common.startup.csdText,
+    ]) {
+      const declaration = 'declare /* before */ uniqueUDO0 /* after */ (value:i):i';
+      const call = 'giReviewResult = uniqueUDO0:i (4)';
+      const definition = 'opcode uniqueUDO0(value:i):i';
+      expect(csd).toContain(declaration + '\n' + call + '\ngiReviewPositional uniqueUDO0 5');
+      expect(csd).toContain(definition);
+      expect(csd.indexOf('giReviewBase init 3')).toBeLessThan(csd.indexOf(declaration));
+      expect(csd.indexOf(call)).toBeLessThan(csd.indexOf(definition));
+      expect(csd).toContain(
+        '; A ReviewGain B and declare ReviewGain(value:i):i stay in the comment',
+      );
+      expect(csd).toContain('gSReviewLiteral = "A ReviewGain B or ReviewGain(4)"');
+    }
+  });
+
+  it.skipIf(!hasCsound7 && process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS !== '1')(
+    'calls the matching embedded definition and reads instrument globals in stock Csound',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'blue-global-udo-'));
+      try {
+        const csd = join(directory, 'global-udo.csd');
+        const data = globalUdoFixture(createVoice, true);
+        for (const text of [data.toDiskCSD(), data.toRealtimePlaybackCSD().csdText]) {
+          writeFileSync(csd, text);
+          const performance = spawnSync('csound', ['-n', '-d', csd], { encoding: 'utf8' });
+          expect(performance.status, performance.stderr).toBe(0);
+          expect(performance.stdout + performance.stderr).toContain('GLOBAL UDO RESULT: 7 8');
+        }
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+});
+
+it('expands every enabled Always On mixer lane and preserves direct outputs when disabled', () => {
+  const data = new BlueData();
+  const voice = new BlueSynthBuilder();
+  const channel = new Channel();
+  channel.setName('1');
+  channel.setAssociation('1');
+  data.getMixer().getChannels().push(channel);
+  data.getMixer().setPanningEnabled(false);
+  data.getProjectProperties().diskChannels = '4';
+  data.getArrangement().addInstrumentWithId(voice, '1');
+  voice.setInstrumentText('outc 0, 0, 0, 0');
+  voice.setAlwaysOnInstrumentText('a1,a2,a3,a4 blueMixerIn\nblueMixerOut a1,a2,a3,a4');
+
+  const mixed = data.toDiskCSD();
+  for (let channel = 0; channel < 4; channel++) {
+    expect(mixed).toContain('a' + (channel + 1) + ' = ga_bluemix_0_' + channel);
+    expect(mixed).toMatch(new RegExp('ga_bluemix_0_' + channel + ' =\\s*a' + (channel + 1)));
+  }
+
+  data.getMixer().setEnabled(false);
+  voice.setAlwaysOnInstrumentText('blueMixerOut 0, 0, 0, 0');
+  const direct = data.toDiskCSD();
+  expect(direct).toContain('outc 0, 0, 0, 0');
+  expect(direct).not.toContain('ga_bluemix_');
+});
 
 beforeAll(async () => {
   await initializeJavaScriptRuntime();
@@ -521,11 +695,75 @@ describe('mixer optimization Java parity (Spec 118 T022)', () => {
     );
   });
 
-  it('preserves legacy XML byte-for-byte across optimized generation', () => {
+  it('preserves historical project XML and whole-CSD output across runtime eligibility checks', () => {
     const data = BlueData.loadFromString(legacyProjectXml);
     const before = data.saveToString();
-    data.toCSD();
-    data.toDiskCSD();
+    const realtime = data.toCSD();
+    const disk = data.toDiskCSD();
+
+    expect(prepareRuntimeScore(data)).toHaveProperty('eligible');
     expect(data.saveToString()).toBe(before);
+    expect(data.toCSD()).toBe(realtime);
+    expect(data.toDiskCSD()).toBe(disk);
+
+    const reloaded = BlueData.loadFromString(before);
+    expect(reloaded.saveToString()).toBe(before);
+    expect(reloaded.toCSD()).toBe(realtime);
+    expect(reloaded.toDiskCSD()).toBe(disk);
+  });
+
+  it('preserves current/historical whole-CSD, standalone instrument resources, and XML round-trips without runtime metadata', () => {
+    // 1. Standalone instrument XML loads and saves identically before/after runtime Score preparation
+    const standalone = new GenericInstrument();
+    standalone.setName('StandaloneSine');
+    standalone.setText('aout oscili p5, p4\nouts aout, aout');
+    const standaloneXml = standalone.saveAsXML();
+    const reloadedStandalone = GenericInstrument.loadFromXML(standaloneXml);
+    expect(reloadedStandalone.saveAsXML().toString()).toBe(standaloneXml.toString());
+
+    // 2. Qualified current project keeps canonical XML, historyCopy, toCSD, and toDiskCSD unchanged
+    const eligibleProject = new BlueData();
+    eligibleProject.getMixer().setEnabled(false);
+    eligibleProject.getArrangement().addInstrument(reloadedStandalone, '1');
+    const roll = new PianoRoll();
+    roll.setTimeBehavior(TimeBehavior.NONE);
+    const note = new PianoNote();
+    note.start = 0;
+    note.duration = 1;
+    note.initFields(roll.getFieldDefinitions());
+    roll.addNote(note);
+    (eligibleProject.getScore()[0] as PolyObject)[0]!.push(roll);
+
+    const eligibleXml = eligibleProject.saveToString();
+    const eligibleHistoryXml = eligibleProject.historyCopy().saveToString();
+    const eligibleCsd = eligibleProject.toCSD();
+    const eligibleDisk = eligibleProject.toDiskCSD();
+
+    const prepared = prepareRuntimeScore(eligibleProject);
+    expect(prepared.eligible).toBe(true);
+    expect(eligibleProject.saveToString()).toBe(eligibleXml);
+    expect(eligibleProject.historyCopy().saveToString()).toBe(eligibleHistoryXml);
+    expect(eligibleProject.toCSD()).toBe(eligibleCsd);
+    expect(eligibleProject.toDiskCSD()).toBe(eligibleDisk);
+
+    // 3. Ineligible held/tied & named-event historical project rejects without altering XML, history, or static renders
+    const historicalWithScore = BlueData.loadFromString(legacyProjectXml);
+    const scoreObj = new GenericScore();
+    scoreObj.setScoreText('i 1 0 -1\ni "Pad" 1 2');
+    (historicalWithScore.getScore()[0] as PolyObject)[0]!.push(scoreObj);
+    const histXml = historicalWithScore.saveToString();
+    const histHistoryXml = historicalWithScore.historyCopy().saveToString();
+    const histCsd = historicalWithScore.toCSD();
+    const histDisk = historicalWithScore.toDiskCSD();
+
+    expect(prepareRuntimeScore(historicalWithScore)).toMatchObject({ eligible: false });
+    expect(historicalWithScore.saveToString()).toBe(histXml);
+    expect(historicalWithScore.historyCopy().saveToString()).toBe(histHistoryXml);
+    expect(historicalWithScore.toCSD()).toBe(histCsd);
+    expect(historicalWithScore.toDiskCSD()).toBe(histDisk);
+    for (const marker of ['runtimeScore', 'preparedRevision', 'trigger', 'runtimeStatus']) {
+      expect(eligibleXml).not.toContain(marker);
+      expect(histXml).not.toContain(marker);
+    }
   });
 });

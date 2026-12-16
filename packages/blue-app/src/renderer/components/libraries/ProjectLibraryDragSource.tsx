@@ -1,4 +1,15 @@
-import { cloneElement, forwardRef, useCallback, useRef, type ReactElement } from 'react';
+import { clipTransferGesture } from '../workbench/panels/clips/clip-transfers';
+import { captureClipsContext } from '../workbench/panels/clips/clip-commands';
+import {
+  cloneElement,
+  forwardRef,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactElement,
+} from 'react';
+import { createPortal } from 'react-dom';
 
 import type { LibraryBrowseNode, LibraryDragDescriptor } from '../../../shared/unified-library';
 import {
@@ -20,6 +31,17 @@ export const ProjectLibraryDragSource = forwardRef<HTMLElement, ProjectLibraryDr
     forwardedRef,
   ): React.ReactElement {
     const descriptorRef = useRef<LibraryDragDescriptor | null>(null);
+    const feedbackDragId = useRef<string | null>(null);
+    const [feedback, setFeedback] = useState<{ document: Document; message: string } | null>(null);
+    useEffect(
+      () => () => {
+        const id = feedbackDragId.current;
+        if (!id) return;
+        clipTransferGesture.finishLibraryDrag(id, true);
+        clipTransferGesture.clearLibraryResult(id);
+      },
+      [],
+    );
     const prepare = useCallback(() => {
       if (!descriptorRef.current && node) descriptorRef.current = beginLibraryNodeDrag(node);
     }, [node]);
@@ -33,7 +55,7 @@ export const ProjectLibraryDragSource = forwardRef<HTMLElement, ProjectLibraryDr
       ...restForwardedProps
     } = forwardedProps;
 
-    return cloneElement(children, {
+    const trigger = cloneElement(children, {
       ...restForwardedProps,
       ref: forwardedRef,
       draggable: Boolean(node) || Boolean(forwardedDraggable) || Boolean(children.props.draggable),
@@ -59,20 +81,59 @@ export const ProjectLibraryDragSource = forwardRef<HTMLElement, ProjectLibraryDr
           return;
         }
         writeLibraryDragDescriptor(event.dataTransfer, descriptor);
+        const context = captureClipsContext();
+        const document = event.currentTarget.ownerDocument;
+        const host = document.defaultView;
+        if (context && host) {
+          const announce = (message: string) => setFeedback(message ? { document, message } : null);
+          feedbackDragId.current = clipTransferGesture.start(
+            event.dataTransfer,
+            { kind: 'library', descriptor },
+            context,
+            host,
+            announce,
+          );
+          announce(`Dragging ${node.displayName}`);
+        }
       },
       onDragEnd: (event: React.DragEvent<HTMLElement>) => {
         children.props.onDragEnd?.(event);
         forwardedDragEnd?.(event);
         const descriptor = descriptorRef.current;
+        const reported =
+          descriptor &&
+          clipTransferGesture.finishLibraryDrag(
+            descriptor.dragSessionId,
+            event.dataTransfer.dropEffect === 'none',
+          );
+        if (descriptor && clipTransferGesture.wasLibraryDragClaimed(descriptor.dragSessionId)) {
+          descriptorRef.current = null;
+          return;
+        }
         if (event.dataTransfer.dropEffect === 'move') {
           void cancelLibraryNodeDrag(descriptor);
         } else if (event.dataTransfer.dropEffect === 'none') {
-          window.setTimeout(() => {
-            void cancelLibraryNodeDrag(descriptor);
-          }, 5_000);
+          event.currentTarget.ownerDocument.defaultView?.setTimeout(
+            () => void cancelLibraryNodeDrag(descriptor),
+            5_000,
+          );
         }
+        if (!reported && descriptor)
+          clipTransferGesture.clearLibraryResult(descriptor.dragSessionId);
         descriptorRef.current = null;
       },
     });
+    return (
+      <>
+        {trigger}
+        {feedback &&
+          createPortal(
+            <span role="status" className="sr-only">
+              {feedback.message}
+            </span>,
+            feedback.document.body,
+          )}
+      </>
+    );
   },
 );

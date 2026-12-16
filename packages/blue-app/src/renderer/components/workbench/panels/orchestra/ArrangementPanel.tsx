@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useRef, useCallback, useEffect } from 'react';
 import { flexRender, getCoreRowModel, useReactTable } from '@tanstack/react-table';
 import { Element, loadInstrumentFromXML } from '@blue/data';
-import { toast } from 'sonner';
+import { usePanelErrorToast } from '../../PanelToasts';
 import { attachHostGesture } from '../../../../lib/host-gesture';
 import {
   createInstrumentSnapshot,
@@ -40,6 +40,7 @@ function ArrangementPanel({
   projectSessionId,
   projectRevision,
 }: ArrangementPanelProps): React.ReactElement {
+  const reportError = usePanelErrorToast();
   const libraryClipboard = useLibraryStore((state) => state.clipboard);
   const transferLibraryItem = useLibraryStore((state) => state.transferToProject);
   const captureClipboard = useLibraryStore((state) => state.captureClipboard);
@@ -80,12 +81,25 @@ function ArrangementPanel({
           }),
         onCommitAssignmentId: (row, assignmentId) => {
           const nextAssignmentId = assignmentId.trim();
-          if (!nextAssignmentId || nextAssignmentId === row.assignmentId) return;
-          void onOrchestraPatch({
-            type: 'updateAssignment',
-            assignmentId: row.assignmentId,
-            nextAssignmentId,
-          });
+          if (nextAssignmentId === row.assignmentId) return;
+          if (
+            !nextAssignmentId ||
+            rows.some((candidate) => candidate.assignmentId === nextAssignmentId)
+          ) {
+            reportError(
+              nextAssignmentId
+                ? 'That instrument ID is already in use.'
+                : 'Enter an instrument ID.',
+            );
+            return;
+          }
+          void Promise.resolve(
+            onOrchestraPatch({
+              type: 'updateAssignment',
+              assignmentId: row.assignmentId,
+              nextAssignmentId,
+            }),
+          ).catch(() => reportError('Could not change the instrument ID.'));
         },
         onCommitInstrumentName: (row, name) => {
           const trimmed = name.trim();
@@ -97,7 +111,7 @@ function ArrangementPanel({
           });
         },
       }),
-    [onOrchestraPatch],
+    [onOrchestraPatch, reportError, rows],
   );
 
   const [columnSizing, setColumnSizing] = useState<Record<string, number>>({});
@@ -278,21 +292,24 @@ function ArrangementPanel({
           insertAfterAssignmentId,
         });
       } catch (error) {
-        toast.error(
+        reportError(
           error instanceof Error ? error.message : 'Could not read instrument from file.',
         );
       }
     },
-    [onOrchestraPatch],
+    [onOrchestraPatch, reportError],
   );
 
-  const exportInstrument = useCallback(async (assignmentId: string) => {
-    try {
-      await window.blueAPI.exportArrangementInstrument(assignmentId);
-    } catch (error) {
-      toast.error(error instanceof Error ? error.message : 'Could not export instrument.');
-    }
-  }, []);
+  const exportInstrument = useCallback(
+    async (assignmentId: string) => {
+      try {
+        await window.blueAPI.exportArrangementInstrument(assignmentId);
+      } catch (error) {
+        reportError(error instanceof Error ? error.message : 'Could not export instrument.');
+      }
+    },
+    [reportError],
+  );
 
   return (
     <section

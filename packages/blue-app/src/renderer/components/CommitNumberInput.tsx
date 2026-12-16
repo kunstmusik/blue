@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useProjectInputSettlement } from '../hooks/use-project-input-settlement';
 import { cn } from '../lib/cn';
 
 const BASE_INPUT_CLASS =
@@ -8,6 +9,7 @@ interface NumberInputCommonProps extends Omit<
   React.InputHTMLAttributes<HTMLInputElement>,
   'value' | 'onChange' | 'defaultValue' | 'type' | 'step' | 'min' | 'max' | 'onInvalid'
 > {
+  settleProjectEdit?: boolean;
   step?: number | 'any';
   min?: number;
   max?: number;
@@ -118,6 +120,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       onFocus,
       onBlur,
       onKeyDown,
+      settleProjectEdit = false,
       ...restCommonProps
     } = commonProps;
 
@@ -360,6 +363,22 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       }
     }, [localValue]);
 
+    const finishDraft = useCallback(
+      (explicit = false) => {
+        if (settleProjectEdit && !explicit && !isDirtyRef.current) return;
+        isDirtyRef.current = false;
+        const draftProps = latestPropsRef.current as DraftNumberInputProps;
+        draftProps.onFinish?.(draftProps.value);
+      },
+      [settleProjectEdit],
+    );
+
+    useProjectInputSettlement(
+      inputRef,
+      mode === 'draft' ? finishDraft : commitDeferred,
+      settleProjectEdit && mode !== 'live' && !disabled && !readOnly,
+    );
+
     // Focus & Blur
     const handleFocus = useCallback(
       (e: React.FocusEvent<HTMLInputElement>) => {
@@ -379,11 +398,10 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
         if (currentMode === 'deferred') {
           commitDeferred();
         } else if (currentMode === 'draft') {
-          const draftProps = currentProps as DraftNumberInputProps;
           if (skipDraftBlurFinishRef.current) {
             skipDraftBlurFinishRef.current = false;
           } else {
-            draftProps.onFinish?.(draftProps.value);
+            finishDraft();
           }
         } else if (currentMode === 'live') {
           // Live mode: if invalid or dirty, revert display to accepted
@@ -395,7 +413,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
 
         onBlur?.(e);
       },
-      [commitDeferred, onBlur],
+      [commitDeferred, finishDraft, onBlur],
     );
 
     // Input change handler
@@ -405,6 +423,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
       const currentMode = currentProps.mode;
 
       if (currentMode === 'draft') {
+        isDirtyRef.current = true;
         (currentProps as DraftNumberInputProps).onChange(text);
         return;
       }
@@ -456,7 +475,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
             e.preventDefault();
             e.stopPropagation();
             skipDraftBlurFinishRef.current = true;
-            onFinish((currentProps as DraftNumberInputProps).value);
+            finishDraft(true);
           } else {
             e.preventDefault();
             if (currentMode === 'deferred') commitDeferred();
@@ -474,6 +493,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
             e.preventDefault();
             e.stopPropagation();
             skipDraftBlurFinishRef.current = true;
+            isDirtyRef.current = false;
             onCancel();
           } else {
             e.preventDefault();
@@ -490,7 +510,7 @@ const NumberInput = React.forwardRef<HTMLInputElement, NumberInputProps>(
           return;
         }
       },
-      [commitDeferred, handleStep, onKeyDown],
+      [commitDeferred, finishDraft, handleStep, onKeyDown],
     );
 
     const inputValue: string =

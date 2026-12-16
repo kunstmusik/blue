@@ -122,6 +122,27 @@ export interface NoteData {
   scaleDegree: number;
 }
 
+export interface PianoRollPitch {
+  octave: number;
+  scaleDegree: number;
+}
+
+export function pianoRollPitchAtY(
+  y: number,
+  noteHeight: number,
+  numDegrees: number,
+  isMidi: boolean,
+): PianoRollPitch {
+  const rows = isMidi ? MIDI_NOTE_COUNT : OCTAVES * numDegrees;
+  const row = Math.min(rows - 1, Math.max(0, Math.floor(y / noteHeight)));
+  const pitch = rows - 1 - row;
+  const minimumOctave = isMidi ? 0 : CENTER_OCTAVE - Math.floor(OCTAVES / 2);
+  return {
+    octave: minimumOctave + Math.floor(pitch / numDegrees),
+    scaleDegree: pitch % numDegrees,
+  };
+}
+
 export function getPitchLabel(scaleDegree: number, ratios: number[]): string {
   const numDegrees = ratios.length || 12;
   const degree = ((scaleDegree % numDegrees) + numDegrees) % numDegrees;

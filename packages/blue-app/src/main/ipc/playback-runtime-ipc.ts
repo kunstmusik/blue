@@ -1,4 +1,33 @@
 import {
+  isRuntimeScoreControlRequest,
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  type RuntimeScoreControlResult,
+} from '../../shared/runtime-score-playback';
+import {
+  CLIP_ELIGIBILITY_CANCEL,
+  CLIP_ELIGIBILITY_READ,
+  CLIP_PLAYBACK_READ,
+  CLIP_PLAYBACK_REQUEST,
+  SHARED_PLAYBACK_READ,
+  SHARED_PLAYBACK_INTENT,
+  isClipEligibilityRequest,
+  type ClipEligibilityRequest,
+  type ClipEligibilityResult,
+} from '../../shared/clip-playback';
+import {
+  LIVE_ORCHESTRA_APPLY,
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_STATUS,
+  getLiveOrchestraSnapshotForBinding,
+  isLiveOrchestraApplyRequest,
+  sameLiveOrchestraOwner,
+  type LiveOrchestraApplyRequest,
+  type LiveOrchestraApplyResult,
+  type LiveOrchestraSenderBinding,
+  type LiveOrchestraStatusSnapshot,
+} from '../../shared/live-orchestra';
+import type { IpcMainInvokeEvent, WebContents } from 'electron';
+import {
   registerIpcTransaction,
   type IpcMainEventListener,
   type IpcMainInvokeHandler,
@@ -9,20 +38,27 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   'toggle-play',
   'restart-playback',
   'stop-playback',
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  CLIP_PLAYBACK_REQUEST,
+  CLIP_PLAYBACK_READ,
+  SHARED_PLAYBACK_READ,
+  SHARED_PLAYBACK_INTENT,
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_APPLY,
+  CLIP_ELIGIBILITY_READ,
+  CLIP_ELIGIBILITY_CANCEL,
   'audition-score-objects',
   'sync-audition-score-object-availability',
   'sync-follow-playback-state',
   'generate-csd-to-screen',
   'generate-realtime-csd-to-screen',
   'generate-csd-to-disk',
-  'blue-live:toggle',
-  'blue-live:stop',
-  'blue-live:recompile',
   'blue-live:all-notes-off',
   'blue-live:trigger-note',
+  'blue-live:set-repeat',
   'blue-live:trigger-objects',
-  'blue-live:get-status',
   'engine:evaluate-code',
+  'project:audition-piano-roll',
   'repl-console:open',
   'repl-console:evaluate',
   'repl-console:reinitialize',
@@ -33,6 +69,7 @@ export const PLAYBACK_RUNTIME_IPC_CHANNELS = [
   'send-bsb-realtime-control-update',
   'send-mixer-realtime-level-update',
   'send-mixer-realtime-pan-update',
+  'send-mixer-realtime-send-update',
   'send-effect-realtime-update',
   'render-to-disk',
   'freeze-score-objects',
@@ -52,6 +89,134 @@ export interface PlaybackRuntimeIpcOptions {
   readonly listeners: Readonly<Record<PlaybackRuntimeListenerChannel, IpcMainEventListener>>;
 }
 
+function isEligibilityRequestId(id: unknown): id is string {
+  return typeof id === 'string' && id.length <= 64 && id.trim().length > 0;
+}
+
+export function createClipEligibilityHandlers(
+  assess: (request: ClipEligibilityRequest, signal: AbortSignal) => Promise<ClipEligibilityResult>,
+) {
+  const senders = new WeakMap<
+    WebContents,
+    {
+      pending: Map<string, AbortController>;
+      onDestroyed: () => void;
+    }
+  >();
+
+  return {
+    async read({ sender }: IpcMainInvokeEvent, request: unknown, id: unknown) {
+      if (!isClipEligibilityRequest(request) || !isEligibilityRequestId(id)) {
+        throw new Error('The clip eligibility request is invalid.');
+      }
+      let owner = senders.get(sender);
+      if (!owner) {
+        const pending = new Map<string, AbortController>();
+        const onDestroyed = () => {
+          for (const controller of pending.values()) controller.abort();
+        };
+        owner = { pending, onDestroyed };
+        senders.set(sender, owner);
+        sender.once('destroyed', onDestroyed);
+      }
+      if (owner.pending.has(id))
+        throw new Error('The clip eligibility request is already running.');
+      const controller = new AbortController();
+      owner.pending.set(id, controller);
+      try {
+        return await assess(request, controller.signal);
+      } finally {
+        owner.pending.delete(id);
+        if (owner.pending.size === 0) {
+          sender.removeListener('destroyed', owner.onDestroyed);
+          senders.delete(sender);
+        }
+      }
+    },
+    cancel({ sender }: IpcMainInvokeEvent, id: unknown) {
+      if (isEligibilityRequestId(id)) senders.get(sender)?.pending.get(id)?.abort();
+    },
+  };
+}
+
+interface LiveOrchestraHandlerOptions {
+  readonly read: () => LiveOrchestraStatusSnapshot | null;
+  readonly apply: (
+    request: LiveOrchestraApplyRequest,
+  ) => LiveOrchestraApplyResult | Promise<LiveOrchestraApplyResult>;
+  readonly binding: (sender: WebContents) => LiveOrchestraSenderBinding;
+}
+
+export function createLiveOrchestraHandlers(options: LiveOrchestraHandlerOptions) {
+  function bindingFor(sender: WebContents): LiveOrchestraSenderBinding {
+    if (sender.isDestroyed() || sender.isCrashed()) return null;
+    const frame = sender.mainFrame;
+    if (frame.detached || frame.isDestroyed()) return null;
+    return options.binding(sender);
+  }
+
+  function requestBinding(event: IpcMainInvokeEvent): LiveOrchestraSenderBinding {
+    const binding = bindingFor(event.sender);
+    return binding && event.senderFrame === event.sender.mainFrame ? binding : null;
+  }
+
+  return {
+    read(event: IpcMainInvokeEvent) {
+      const binding = requestBinding(event);
+      return binding ? getLiveOrchestraSnapshotForBinding(options.read(), binding) : null;
+    },
+
+    apply(
+      event: IpcMainInvokeEvent,
+      value: unknown,
+    ): LiveOrchestraApplyResult | Promise<LiveOrchestraApplyResult> {
+      if (!isLiveOrchestraApplyRequest(value))
+        return {
+          status: 'refused',
+          reason: { code: 'invalid-request', message: 'The Apply to Audio request is invalid.' },
+        };
+
+      const binding = requestBinding(event);
+      if (!binding || (binding !== 'project' && !sameLiveOrchestraOwner(binding, value.owner)))
+        return {
+          status: 'refused',
+          correlation: value.correlation,
+          reason: { code: 'unauthorized', message: 'This editor does not own that instrument.' },
+        };
+
+      const status = options.read();
+      if (
+        !status ||
+        status.documentId !== value.documentId ||
+        status.generation !== value.generation
+      )
+        return {
+          status: 'refused',
+          correlation: value.correlation,
+          reason: { code: 'stale-session', message: 'The project or audio session has changed.' },
+        };
+
+      const owner = status.owners.find((entry) => sameLiveOrchestraOwner(entry.owner, value.owner));
+      if (owner?.authored.version !== value.expectedVersion)
+        return {
+          status: 'refused',
+          correlation: value.correlation,
+          reason: {
+            code: 'stale-version',
+            message: 'The committed instrument version changed. Try Apply to Audio again.',
+          },
+        };
+      return options.apply(value);
+    },
+
+    publish(sender: WebContents, snapshot: LiveOrchestraStatusSnapshot | null): void {
+      const binding = bindingFor(sender);
+      if (binding)
+        sender.send(LIVE_ORCHESTRA_STATUS, getLiveOrchestraSnapshotForBinding(snapshot, binding));
+    },
+  };
+}
+
 export function registerPlaybackRuntimeIpc(options: PlaybackRuntimeIpcOptions): () => void {
   return registerIpcTransaction(options.ipcMain, 'playback-runtime', (scope) => {
     for (const channel of PLAYBACK_RUNTIME_IPC_CHANNELS) {
@@ -60,6 +225,16 @@ export function registerPlaybackRuntimeIpc(options: PlaybackRuntimeIpcOptions): 
         channel === 'sync-follow-playback-state'
       ) {
         scope.on(channel, options.listeners[channel]);
+      } else if (channel === RUNTIME_SCORE_CONTROL_CHANNEL) {
+        scope.handle(channel, (event, request: unknown) => {
+          if (!isRuntimeScoreControlRequest(request)) {
+            return {
+              status: 'rejected',
+              reason: 'The Runtime Score transport request is invalid.',
+            } satisfies RuntimeScoreControlResult;
+          }
+          return options.handlers[channel](event, request);
+        });
       } else {
         scope.handle(channel, options.handlers[channel]);
       }

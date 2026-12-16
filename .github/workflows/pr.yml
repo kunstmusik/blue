@@ -48,6 +48,8 @@ jobs:
 
       - name: Bootstrap workspace
         uses: ./.github/actions/setup-blue-build
+        with:
+          require-runtime-score-host: 'true'
 
       - name: Read app version
         id: version
@@ -55,6 +57,16 @@ jobs:
         run: |
           APP_VERSION=$(node -e "console.log(require('./packages/blue-app/package.json').version)")
           echo "app-version=${APP_VERSION}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify native Clips transfers
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" node packages/blue-app/scripts/verify-clips-transfers.mjs
+          else
+            node packages/blue-app/scripts/verify-clips-transfers.mjs
+          fi
 
       - name: Verify native workspace and artifact
         shell: bash
@@ -91,6 +103,48 @@ jobs:
         shell: bash
         run: xvfb-run --auto-servernum pnpm --filter @blue/app verify:appimage
 
+      - name: Add and undo an effect in the packaged Mixer
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum node packages/blue-app/scripts/verify-packaged-app.mjs --mixer-editor
+          else
+            node packages/blue-app/scripts/verify-packaged-app.mjs --mixer-editor
+          fi
+
+      - name: Verify packaged Mixer routing by keyboard
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" node packages/blue-app/scripts/verify-packaged-app.mjs --mixer-routing-keyboard
+          else
+            node packages/blue-app/scripts/verify-packaged-app.mjs --mixer-routing-keyboard
+          fi
+
+      - name: Exercise live Orchestra edits in the packaged app
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          export CSOUND_LIBRARY_PATH="$LIBCSOUND_PATH"
+          release=packages/blue-app/release
+          case "$RUNNER_OS" in
+            macOS) export BLUE_ELECTRON_BINARY="$release/mac-arm64/Blue.app/Contents/MacOS/Blue" ;;
+            Windows) export BLUE_ELECTRON_BINARY="$release/win-unpacked/Blue.exe" ;;
+            Linux)
+              export BLUE_ELECTRON_BINARY="$release/linux-unpacked/blue"
+              if [[ ! -x "$BLUE_ELECTRON_BINARY" ]]; then
+                export BLUE_ELECTRON_BINARY="$release/linux-unpacked/Blue"
+              fi
+              ;;
+          esac
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" node packages/blue-app/scripts/verify-live-orchestra.mjs
+          else
+            node packages/blue-app/scripts/verify-live-orchestra.mjs
+          fi
+
       - name: Stage installer artifacts
         shell: bash
         env:
@@ -123,6 +177,7 @@ jobs:
 
       - name: Upload macOS installer
         if: matrix.target-id == 'macos-arm64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-macos-arm64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.dmg
@@ -133,6 +188,7 @@ jobs:
 
       - name: Upload Windows installer
         if: matrix.target-id == 'windows-x64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-windows-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.exe
@@ -143,6 +199,7 @@ jobs:
 
       - name: Upload Linux AppImage
         if: matrix.target-id == 'linux-x64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.AppImage
@@ -153,6 +210,7 @@ jobs:
 
       - name: Upload Linux Debian package
         if: matrix.target-id == 'linux-x64'
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           path: packages/blue-app/release/artifacts/blue-linux-x64-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}.deb
@@ -163,6 +221,7 @@ jobs:
 
       - name: Upload diagnostics
         if: always()
+        timeout-minutes: 10
         uses: actions/upload-artifact@v7
         with:
           name: blue-${{ matrix.target-id }}-${{ steps.version.outputs.app-version }}-pr${{ github.event.pull_request.number }}-diagnostics.zip

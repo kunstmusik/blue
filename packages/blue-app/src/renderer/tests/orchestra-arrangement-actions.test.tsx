@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { BlueData, BlueSynthBuilder, GenericInstrument, JavaScriptInstrument } from '@blue/data';
+import { orchestraPatchActionLabel } from '../../shared/project-editor/snapshot-mixer-orchestra';
 import { applyProjectDocumentPatch } from '../../shared/project-editor';
 
 function createProject(): BlueData {
@@ -11,6 +12,14 @@ function createProject(): BlueData {
 }
 
 describe('Orchestra arrangement actions', () => {
+  it('labels the ID gesture separately from toggling Use', () => {
+    const patch = { type: 'updateAssignment', assignmentId: '1' } as const;
+    expect(orchestraPatchActionLabel({ ...patch, nextAssignmentId: '2' })).toBe(
+      'Renumber Instrument',
+    );
+    expect(orchestraPatchActionLabel({ ...patch, enabled: false })).toBe('Disable Instrument');
+  });
+
   it('adds supported instrument types to the arrangement', () => {
     const data = createProject();
 

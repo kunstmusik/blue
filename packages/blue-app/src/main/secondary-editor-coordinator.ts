@@ -8,6 +8,7 @@ import {
   type Channel,
 } from '@blue/data';
 import type { EngineBridge } from './engine-bridge';
+import { findMixerEffect } from './live-mixer-project';
 import type { ProjectDocumentCommitMetadata } from '../shared/project-history';
 import {
   createBsbRealtimeControlUpdate,
@@ -51,6 +52,7 @@ export interface ProjectEffectEntryMatch {
   chain: ReturnType<Channel['getPreEffects']>;
   entry: Effect;
   effectId: string;
+  ref: NonNullable<EffectEditorRequest['projectRef']>;
 }
 
 export interface SecondaryEditorCoordinator {
@@ -236,31 +238,8 @@ export function createSecondaryEditorCoordinator(
       return null;
     }
 
-    const channel = getProjectMixerChannelBySnapshotId(request.projectRef.channelId);
-    if (!channel) {
-      return null;
-    }
-
-    const chain =
-      request.projectRef.chain === 'pre' ? channel.getPreEffects() : channel.getPostEffects();
-    const index = chain.findIndex(
-      (entry) => getMixerEntrySnapshotId(entry) === request.projectRef?.entryId,
-    );
-    if (index < 0) {
-      return null;
-    }
-
-    const entry = chain[index];
-    if (!(entry instanceof Effect)) {
-      return null;
-    }
-
-    return {
-      channel,
-      chain,
-      entry,
-      effectId: request.projectRef.entryId,
-    };
+    if (request.effectId !== request.projectRef.entryId) return null;
+    return findMixerEffect(data, request.projectRef.entryId);
   }
 
   function getProjectEffectEditorSnapshot(
@@ -277,7 +256,7 @@ export function createSecondaryEditorCoordinator(
         ? createEffectEditorViewSnapshot
         : createEffectEditorSnapshot;
     return createSnapshot(result.entry, result.effectId, 'project', {
-      projectRef: request.projectRef,
+      projectRef: result.ref,
       projectUdos: data ? createProjectUdoListSnapshot(data) : [],
     });
   }
@@ -412,9 +391,7 @@ export function createSecondaryEditorCoordinator(
     const patch: ProjectDocumentPatch = {
       mixer: {
         type: 'updateEffect',
-        channelId: request.projectRef.channelId,
-        chain: request.projectRef.chain,
-        entryId: request.projectRef.entryId,
+        ...effectEntry.ref,
         patch: request.patch,
       },
     };
@@ -443,7 +420,11 @@ export function createSecondaryEditorCoordinator(
     }
 
     const engineBridge = deps.getEngineBridge();
-    if (engineBridge?.isCurrentlyPlaying() && request.patch.bsbInterface) {
+    if (
+      engineBridge?.isCurrentlyPlaying() &&
+      !engineBridge.hasLiveMixerRevision?.() &&
+      request.patch.bsbInterface
+    ) {
       const params = updatedEntry.entry.getParameters();
       for (const param of params) {
         const varName = param.getCompilationVarName();
@@ -459,7 +440,7 @@ export function createSecondaryEditorCoordinator(
         ? createEffectEditorViewSnapshot
         : createEffectEditorSnapshot;
     return createSnapshot(updatedEntry.entry, updatedEntry.effectId, 'project', {
-      projectRef: request.projectRef,
+      projectRef: updatedEntry.ref,
       projectUdos: data ? createProjectUdoListSnapshot(data) : [],
     });
   }

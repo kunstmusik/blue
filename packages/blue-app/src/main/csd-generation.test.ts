@@ -1,4 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import {
   AddProcessor,
   AudioClip,
@@ -282,6 +285,28 @@ function createAuth(overrides: Partial<McpAuthContext> = {}): McpAuthContext {
 }
 
 describe('observation-only disk CSD generation', () => {
+  it('formats authored audio references without needing to read their files', async () => {
+    const filename = join(tmpdir(), 'unread WAV for CSD observation.wav');
+    for (const authored of [filename, pathToFileURL(filename).href]) {
+      const data = new BlueData();
+      data.getMixer().setPanningEnabled(false);
+      const group = new TrackLayerGroup();
+      const track = group.newLayerAt(0);
+      data.getScore().push(group);
+      const clip = new AudioClip();
+      clip.setAudioFile(authored);
+      clip.setSubjectiveDuration(TimeDuration.beats(1));
+      track.push(clip);
+
+      const observed = await generateObservationOnlyDiskCsd(data);
+      expect(observed).toMatchObject({
+        ok: true,
+        csd: expect.stringContaining('"' + filename.replaceAll('\\', '/') + '"'),
+      });
+      expect(clip.getAudioFile()).toBe(authored);
+    }
+  });
+
   it('matches generateDiskCsdForScreen output on eligible projects without mutating canonical data', async () => {
     const data = createEligibleProject();
     const beforeXml = data.saveToString();

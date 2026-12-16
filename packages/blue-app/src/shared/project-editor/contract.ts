@@ -1,6 +1,14 @@
 import {
   getBlueX7Descriptor,
   type MeterProfileKey,
+  type ClipPlacementSelection,
+  type ClipLaunchMode,
+  type ClipLaunchQuantization,
+  type ClipPlacementPreview,
+  type TrackItem,
+  type AudioClipChannelMode,
+  type AudioClipExcerpt,
+  type AudioClipTimingEdit,
   type XmlDiagnostic,
   type TrackLayerMuteSoloMode,
   type PanLawDb,
@@ -116,12 +124,24 @@ export interface AudioClipBarRendererSnapshot {
   audioFilePath: string;
   waveformKey: string | null;
   fileStartTimeBeats: number;
+  sourceStartSeconds?: number;
+  sourceDurationSeconds?: number;
+  reverse?: boolean;
+  excerpt?: AudioClipExcerpt;
+  edgeOffsets?: { left: number; right: number };
   audioDurationBeats: number;
   looping: boolean;
   fadeInBeats: number;
   fadeInType: AudioFadeType;
   fadeOutBeats: number;
   fadeOutType: AudioFadeType;
+  /** Full historical fade geometry and the last audible position, measured from the item start. */
+  legacyFadeOverlay?: {
+    fadeInEndBeats: number;
+    fadeOutStartBeats: number;
+    fadeOutEndBeats: number;
+    audibleEndBeats: number;
+  };
 }
 
 export interface FallbackBarRendererSnapshot {
@@ -267,6 +287,8 @@ export interface TrackLayerGroupSnapshot {
   layerCount: number;
   isOpenableContainer: boolean;
   layers: TrackSnapshot[];
+  /** Effective Global Score clock for the group's AudioClips when the project map is disabled. */
+  audioClipTempoMap?: TempoMapSnapshot;
   noteProcessorChain?: NoteProcessorChainSnapshot;
 }
 
@@ -348,12 +370,13 @@ export interface ScoreObjectEditorTargetSnapshot {
   selectionId: string;
   selectedObjectType: string;
   editorObjectType: string;
-  ownerKind: 'timeline' | 'library' | 'blueLive';
-  displayContext: 'timeline' | 'library' | 'instance' | 'blueLive';
+  ownerKind: 'timeline' | 'library' | 'blueLive' | 'clips';
+  displayContext: 'timeline' | 'library' | 'instance' | 'blueLive' | 'clips';
   location?: ScoreObjectLocationRef;
   sourceInstanceLocation?: ScoreObjectLocationRef;
   library?: ScoreObjectLibraryEntryRef;
   blueLive?: BlueLiveScoreObjectRef;
+  clips?: ClipTrackAddress & { sceneId: string; clipId: string };
   /** Present when the target is a pattern layer's embedded source object.
    *  Such targets are resolved through the pattern group/row/source chain and
    *  are invalid for ordinary timeline add/move/remove/conversion handlers. */
@@ -532,11 +555,23 @@ export type TypeSpecificScoreObjectEditorSnapshot =
       numChannels: number;
       audioDuration: number;
       fileStartTime: number;
+      excerpt?: AudioClipExcerpt;
+      /** Effective Global Score clock when the authored tempo map is disabled. */
+      playbackTempoPoints?: TempoPointSnapshot[];
+      /** Bin duration when its playback clock converts the authored time unit differently. */
+      playbackDurationBeats?: number;
       fadeIn: number;
-      fadeInType: string;
+      fadeInType: AudioFadeType;
       fadeOut: number;
-      fadeOutType: string;
+      fadeOutType: AudioFadeType;
       looping: boolean;
+      gainDb: number;
+      transposeSemitones: number;
+      detuneCents: number;
+      reverse: boolean;
+      invertPolarity: boolean;
+      channelMode: AudioClipChannelMode;
+      clipMode?: 'oneShot' | 'loop';
     }
   | {
       kind: 'audioFile';
@@ -660,6 +695,92 @@ export interface TrackItemRef {
   readonly objectIndex?: number;
 }
 
+export type ClipCellExpected = { kind: 'keep' | 'stop' } | { kind: 'clip'; clipId: string };
+type ClipTrackAddress = { groupId: string; trackId: string };
+export type ClipCellSnapshot = ClipTrackAddress &
+  (
+    | { kind: 'stop' }
+    | {
+        kind: 'clip';
+        clipId: string;
+        name: string;
+        color: string;
+        itemType: string;
+        durationTimeBase?: string;
+        editorTarget: ScoreObjectEditorTargetSnapshot;
+        durationBeats: number;
+        mode: 'oneShot' | 'loop';
+      }
+  );
+export interface ClipSceneSnapshot {
+  id: string;
+  name: string;
+  color: string;
+  cells: ClipCellSnapshot[];
+}
+export interface ClipsSnapshot {
+  launchQuantization?: ClipLaunchQuantization;
+  launchMode?: ClipLaunchMode;
+  scenes: ClipSceneSnapshot[];
+}
+type ClipSlot = { sceneId: string; track: TrackRef };
+export type ClipsPatch =
+  | { type: 'createScene' }
+  | { type: 'setLaunchQuantization'; value: ClipLaunchQuantization }
+  | { type: 'setLaunchMode'; value: ClipLaunchMode }
+  | { type: 'updateScene'; sceneId: string; name?: string; color?: string }
+  | { type: 'moveScene'; sceneId: string; beforeSceneId: string | null }
+  | { type: 'duplicateScene' | 'removeScene'; sceneId: string }
+  | (ClipSlot & { type: 'setStop' | 'clearCell'; expected: ClipCellExpected })
+  | (ClipSlot & {
+      type: 'createClip';
+      clipId: string;
+      objectType: string;
+      expected: { kind: 'keep' | 'stop' };
+    })
+  | (ClipSlot & {
+      type: 'updateClip';
+      clipId: string;
+      name?: string;
+      color?: string;
+      mode?: 'oneShot' | 'loop';
+    })
+  | (ClipSlot & {
+      type: 'duplicateClip';
+      clipId: string;
+      destinationSceneId: string;
+      expected: ClipCellExpected;
+    })
+  | (ClipSlot & {
+      type: 'transferClip';
+      source: ClipSlot & { clipId: string };
+      expected: ClipCellExpected;
+    } & ({ intent: 'move' } | { intent: 'copy'; newClipId: string }))
+  | (ClipSlot & {
+      type: 'pasteClip';
+      clipId: string;
+      serializedXml: string;
+      mode: 'oneShot' | 'loop';
+      expected: ClipCellExpected;
+    })
+  | (ClipSlot & { type: 'copyScore'; source: TrackItemRef; expected: ClipCellExpected })
+  | (ClipSlot & { type: 'copyLive'; liveObjectId: string; expected: ClipCellExpected })
+  | (ClipPlacementSelection & { type: 'place'; previewRevision: number });
+export interface ClipPlacementPreviewRequest extends ClipPlacementSelection {
+  documentId: string;
+  sessionId: number;
+  revision: number;
+}
+export type ClipPlacementPreviewResponse =
+  | {
+      ok: true;
+      documentId: string;
+      sessionId: number;
+      revision: number;
+      preview: ClipPlacementPreview;
+    }
+  | { ok: false; reason: string };
+
 export interface TrackItemMove {
   readonly source: TrackItemRef;
   readonly destination: TrackRef;
@@ -723,6 +844,11 @@ export type ScorePatch =
   | TrackScorePatch
   | PatternScorePatch
   | { type: 'updateTimeState'; patch: Partial<ScoreTimeStateSnapshot> }
+  | {
+      type: 'editAudioClipTiming';
+      target: ScoreObjectEditorTargetSnapshot;
+      edit: AudioClipTimingEdit;
+    }
   | {
       type: 'updateSharedProperties';
       target: ScoreObjectEditorTargetSnapshot;
@@ -1328,6 +1454,10 @@ export interface MixerSendEntrySnapshot {
   sendChannel: string;
   level: number;
   enabled: boolean;
+  /** Captured Send settings and automation for duplication through the clipboard. */
+  sendXml?: string;
+  /** Same-project clipboard reference to the selected destination's stable editor identity. */
+  targetChannelId?: string;
 }
 
 export type MixerChainEntrySnapshot = MixerEffectEntrySnapshot | MixerSendEntrySnapshot;
@@ -1510,7 +1640,7 @@ export type MixerPatch =
       type: 'addSend';
       channelId: string;
       chain: MixerChainKind;
-      sendChannel?: string;
+      sendChannel: string;
       level?: number;
       insertIndex?: number;
       entryId?: string;
@@ -1534,6 +1664,7 @@ export type MixerPatch =
       type: 'reorderChainEntry';
       channelId: string;
       chain: MixerChainKind;
+      entryId?: string;
       from: number;
       to: number;
     }
@@ -1625,6 +1756,10 @@ export interface BlueLiveNoteTriggerRequest {
   velocity: number;
   channel: number;
   source: 'mouse' | 'computer' | 'hardware';
+  /** Non-reused press identifier scoped to the sender and Project Audio generation. */
+  pressId?: number;
+  /** Input cancellation epoch observed before this press. */
+  inputEpoch?: string;
   /** Stable runtime source identity for hardware events (e.g. `midi:<port-id>`). */
   sourceId?: string;
   /** Hardware device ID, when sourced from a physical MIDI input. */
@@ -1637,9 +1772,8 @@ export interface BlueLiveNoteTriggerRequest {
    */
   target?: BlueLiveNoteTarget;
   /**
-   * Optional Blue Live session fence. The shared focus-aware router always supplies
-   * the current main-owned session id; main rejects a supplied id that does not match
-   * the active Blue Live session. Omission remains accepted for legacy callers.
+   * Project Audio requires the current main-owned session ID. Shared callers
+   * that only use the MIDI mapping model may omit it.
    */
   liveSessionId?: number;
 }
@@ -1769,6 +1903,7 @@ export interface ProjectEditorSnapshot {
   scratchPad: ScratchPadSnapshot;
   projectUdos: UdoDefinitionSnapshot[];
   loaded: boolean;
+  clips?: ClipsSnapshot;
   blueLive?: BlueLiveProjectSnapshot;
   midiInput?: MidiInputProcessorSnapshot;
   score?: ScoreDocumentSnapshot;
@@ -1800,6 +1935,7 @@ export interface ProjectDocumentPatch {
   tablesText?: string;
   scratchPad?: ScratchPadPatch;
   projectUdo?: ProjectUdoPatch;
+  clips?: ClipsPatch;
   blueLive?: BlueLivePatch;
   midiInput?: MidiInputPatch;
   score?: ScorePatch;
@@ -1861,6 +1997,7 @@ export const SCORE_PATCH_PREPARATION_CLASS: Readonly<
   updateMarker: 'structural',
   updatePatternBeatsLength: 'structural',
   updatePatternCells: 'structural',
+  editAudioClipTiming: 'structural',
   updateSharedProperties: 'structural',
   updateSoundObjectBehavior: 'structural',
   updateTimeState: 'structural',
@@ -1997,6 +2134,8 @@ export interface ScratchPadSnapshot {
 export type ScratchPadPatch = Partial<ScratchPadSnapshot>;
 
 export interface ProjectDocumentCommitReceipt {
+  /** New Score object identities in placement order. */
+  placementIds?: string[];
   revision: number;
   sessionId: number;
   /**
@@ -2035,6 +2174,8 @@ export interface ProjectDocumentCommitReceipt {
 export interface ProjectDocumentPatchContext {
   readonly projectSessionId: number;
   readonly projectRevision: number;
+  readonly recordPlacementId?: (id: string) => void;
+  readonly relocateClipMedia?: (copy: TrackItem, destination: 'clips' | 'score') => void;
   readonly defaultLayerGroupType?: 'TRACK' | 'SOUND_OBJECT';
 }
 
@@ -2365,6 +2506,39 @@ export function isMixerRealtimePanUpdate(value: unknown): value is MixerRealtime
     );
   }
   return update.phase === 'finish' || update.phase === 'cancel';
+}
+
+/**
+ * A transient Send amount gesture on one editor entry of one project session.
+ * The renderer commits the durable amount through project history.
+ */
+export type MixerRealtimeSendUpdate = MixerRealtimeLevelBaseRequest & {
+  sessionId: number;
+  entryId: string;
+} & ({ phase: 'preview'; amount: number } | { phase: 'finish' | 'cancel' });
+
+export function isMixerRealtimeSendUpdate(value: unknown): value is MixerRealtimeSendUpdate {
+  if (!isValidMixerRealtimeBaseRequest(value)) return false;
+  if (
+    !Number.isSafeInteger(value.gestureSequence) ||
+    !Number.isSafeInteger(value.baseRevision) ||
+    typeof value.sessionId !== 'number' ||
+    !Number.isSafeInteger(value.sessionId) ||
+    value.sessionId < 0 ||
+    typeof value.entryId !== 'string' ||
+    !value.entryId.trim()
+  ) {
+    return false;
+  }
+  if (value.phase === 'preview') {
+    return (
+      typeof value.amount === 'number' &&
+      Number.isFinite(value.amount) &&
+      value.amount >= 0 &&
+      value.amount <= 1
+    );
+  }
+  return value.phase === 'finish' || value.phase === 'cancel';
 }
 
 export interface EffectRealtimeUpdate {
@@ -2908,6 +3082,8 @@ export interface UnknownInstrumentSnapshot extends InstrumentSnapshotBase {
 
 export interface ArrangementRowSnapshot {
   assignmentId: string;
+  /** Present after main confirms the assignment and assigns its session identity. */
+  liveOrchestraOwnerKey?: string;
   enabled: boolean;
   instrumentName: string;
   instrumentType: InstrumentSnapshot['type'];
@@ -3031,6 +3207,7 @@ export type ProjectLoadedPayload = ProjectSummarySnapshot &
       | 'scratchPad'
       | 'projectUdos'
       | 'loaded'
+      | 'clips'
       | 'blueLive'
       | 'midiInput'
       | 'score'

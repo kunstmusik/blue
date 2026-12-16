@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import { PROJECT_DOCUMENT_IPC_CHANNELS, registerProjectDocumentIpc } from './project-document-ipc';
+import {
+  getClipPlacementPreview,
+  PROJECT_DOCUMENT_IPC_CHANNELS,
+  registerProjectDocumentIpc,
+} from './project-document-ipc';
+import { BlueData } from '@blue/data';
+import { ProjectSession } from '../project-session';
 import {
   createHandlerRecord,
   expectIdempotentReverseDisposal,
@@ -7,6 +13,40 @@ import {
 } from './ipc-registrar-test-utils';
 
 describe('project document IPC registrar', () => {
+  it('validates the preview against the active document, session and exact revision', () => {
+    const session = new ProjectSession();
+    const data = new BlueData();
+    const scene = data.getClips().addScene();
+    const before = session.replace(data, null);
+    const request = {
+      documentId: before.documentId,
+      sessionId: before.sessionId,
+      revision: before.revision,
+      sceneId: scene.id,
+      startBeat: 0,
+    };
+    expect(getClipPlacementPreview(before, request)).toMatchObject({
+      ok: true,
+      documentId: before.documentId,
+      revision: before.revision,
+      preview: { blockers: ['This scene is empty.'] },
+    });
+    expect(getClipPlacementPreview(before, { ...request, startBeat: Infinity })).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/invalid/i),
+    });
+    expect(getClipPlacementPreview(before, { ...request, durationBeats: 0 }).ok).toBe(false);
+    expect(getClipPlacementPreview(before, { ...request, unknown: 1 }).ok).toBe(false);
+    expect(
+      getClipPlacementPreview(before, { ...request, revision: before.revision + 1 }),
+    ).toMatchObject({
+      ok: false,
+      reason: expect.stringMatching(/project changed/i),
+    });
+    expect(getClipPlacementPreview(before, { ...request, documentId: 'another' }).ok).toBe(false);
+    expect(session.read()).toEqual(before);
+  });
+
   it('registers and disposes the exact channel invoke sequence', () => {
     const ipcMain = new FakeRegistrarIpcMain();
     const dispose = registerProjectDocumentIpc({

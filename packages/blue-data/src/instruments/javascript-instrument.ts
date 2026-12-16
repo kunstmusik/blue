@@ -97,18 +97,23 @@ export class JavaScriptInstrument extends Instrument {
     return this._globalSco || null;
   }
 
-  override generateInstrument(): string {
-    const compileData = CompileData.createEmptyCompileData();
+  /**
+   * Runs the instrument script after QuickJS initialization.
+   * @param compileData - Use the compilation's session and on-load definitions. Without a
+   * compilation, the instrument owns a temporary session for this call.
+   */
+  override generateInstrument(compileData?: CompileData): string {
+    if (compileData) return executeInstrumentScript(this._text, compileData);
+    const standalone = CompileData.createEmptyCompileData();
     try {
-      return executeInstrumentScript(this._text, compileData);
+      return executeInstrumentScript(this._text, standalone);
     } finally {
-      disposeJavaScriptCompileState(compileData);
+      disposeJavaScriptCompileState(standalone);
     }
   }
 
   override async generateInstrumentAsync(compileData?: CompileData): Promise<string> {
-    if (!compileData) return this.generateInstrument();
-    return executeInstrumentScript(this._text, compileData);
+    return this.generateInstrument(compileData);
   }
 
   saveAsXML(): Element {

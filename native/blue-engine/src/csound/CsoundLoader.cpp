@@ -1,7 +1,9 @@
 #include "CsoundLoader.h"
+#include "RuntimeScoreHost.h"
 
 #include <algorithm>
 #include <cstdlib>
+#include <type_traits>
 #include <utility>
 
 #ifdef _WIN32
@@ -13,17 +15,37 @@
 
 namespace blue {
 
+decltype(CsoundLoader::csoundErrCnt) CsoundLoader::csoundErrCnt = nullptr;
+decltype(CsoundLoader::csoundGetChannels) CsoundLoader::csoundGetChannels = nullptr;
+decltype(CsoundLoader::csoundGetParams) CsoundLoader::csoundGetParams = nullptr;
+decltype(CsoundLoader::csoundEvent) CsoundLoader::csoundEvent = nullptr;
+decltype(CsoundLoader::csoundGetHostData) CsoundLoader::csoundGetHostData = nullptr;
+decltype(CsoundLoader::csoundSetHostData) CsoundLoader::csoundSetHostData = nullptr;
+decltype(CsoundLoader::csoundAppendOpcode) CsoundLoader::csoundAppendOpcode = nullptr;
+decltype(CsoundLoader::csoundGetInstrNumber) CsoundLoader::csoundGetInstrNumber = nullptr;
+decltype(CsoundLoader::csoundNewOpcodeList) CsoundLoader::csoundNewOpcodeList = nullptr;
+decltype(CsoundLoader::csoundDisposeOpcodeList) CsoundLoader::csoundDisposeOpcodeList = nullptr;
 csound::csoundGetVersion_t CsoundLoader::csoundGetVersion = nullptr;
 csound::csoundInitialize_t CsoundLoader::csoundInitialize = nullptr;
 csound::csoundCreate_t CsoundLoader::csoundCreate = nullptr;
 csound::csoundDestroy_t CsoundLoader::csoundDestroy = nullptr;
 csound::csoundReset_t CsoundLoader::csoundReset = nullptr;
+csound::csoundGetOutputName_t CsoundLoader::csoundGetOutputName = nullptr;
+decltype(CsoundLoader::csoundGetRtPlayUserData) CsoundLoader::csoundGetRtPlayUserData = nullptr;
+decltype(CsoundLoader::csoundGetRtRecordUserData) CsoundLoader::csoundGetRtRecordUserData = nullptr;
+csound::csoundQueryGlobalVariable_t CsoundLoader::csoundQueryGlobalVariable = nullptr;
+decltype(CsoundLoader::csoundCreateGlobalVariable) CsoundLoader::csoundCreateGlobalVariable = nullptr;
+decltype(CsoundLoader::csoundSetStringChannel) CsoundLoader::csoundSetStringChannel = nullptr;
 csound::csoundSetOption_t CsoundLoader::csoundSetOption = nullptr;
+decltype(CsoundLoader::csoundSetSndfileCallbacks) CsoundLoader::csoundSetSndfileCallbacks = nullptr;
+decltype(CsoundLoader::csoundSetOpenSoundFileCallback) CsoundLoader::csoundSetOpenSoundFileCallback = nullptr;
 csound::csoundCompileOrc_t CsoundLoader::csoundCompileOrc = nullptr;
 csound::csoundCompileCSD_t CsoundLoader::csoundCompileCSD = nullptr;
 csound::csoundCompile_t CsoundLoader::csoundCompile = nullptr;
 csound::csoundStart_t CsoundLoader::csoundStart = nullptr;
 csound::csoundPerformKsmps_t CsoundLoader::csoundPerformKsmps = nullptr;
+csound::csoundGetSizeOfMYFLT_t CsoundLoader::csoundGetSizeOfMYFLT = nullptr;
+csound::csoundGetSpout_t CsoundLoader::csoundGetSpout = nullptr;
 csound::csoundEventString_t CsoundLoader::csoundEventString = nullptr;
 csound::csoundGetModule_t CsoundLoader::csoundGetModule = nullptr;
 csound::csoundSetRTAudioModule_t CsoundLoader::csoundSetRTAudioModule = nullptr;
@@ -38,6 +60,12 @@ csound::csoundGetFirstMessage_t CsoundLoader::csoundGetFirstMessage = nullptr;
 csound::csoundPopFirstMessage_t CsoundLoader::csoundPopFirstMessage = nullptr;
 csound::csoundGetMessageCnt_t CsoundLoader::csoundGetMessageCnt = nullptr;
 csound::csoundDestroyMessageBuffer_t CsoundLoader::csoundDestroyMessageBuffer = nullptr;
+decltype(CsoundLoader::csoundSetMessageStringCallback) CsoundLoader::csoundSetMessageStringCallback = nullptr;
+decltype(CsoundLoader::csoundGetMessageLevel) CsoundLoader::csoundGetMessageLevel = nullptr;
+decltype(CsoundLoader::csoundSetMessageLevel) CsoundLoader::csoundSetMessageLevel = nullptr;
+decltype(CsoundLoader::csoundSetMessageCallback) CsoundLoader::csoundSetMessageCallback = nullptr;
+decltype(CsoundLoader::csoundParseOrc) CsoundLoader::csoundParseOrc = nullptr;
+decltype(CsoundLoader::csoundDeleteTree) CsoundLoader::csoundDeleteTree = nullptr;
 csound::csoundGetSr_t CsoundLoader::csoundGetSr = nullptr;
 csound::csoundGetKsmps_t CsoundLoader::csoundGetKsmps = nullptr;
 csound::csoundGetChannelPtr_t CsoundLoader::csoundGetChannelPtr = nullptr;
@@ -53,6 +81,7 @@ struct LoaderState {
   bool loadAttempted = false;
   bool initialized = false;
   CsoundLoadReport report;
+  csound::ScoreVoiceApi scoreHostApi;
 };
 
 LoaderState &state() {
@@ -114,18 +143,64 @@ std::string loaderError() {
 
 #endif
 
+RuntimeScoreHostStatus loadScoreHost(void *handle,
+                                      csound::ScoreVoiceApi &destination) {
+  const auto bind = [&](const char *name, auto &pointer) {
+    using Pointer = std::decay_t<decltype(pointer)>;
+    pointer = reinterpret_cast<Pointer>(getSymbol(handle, name));
+    return pointer != nullptr;
+  };
+  int32_t (*sampleBytes)() = nullptr;
+  int32_t (*calculationBytes)() = nullptr;
+  const bool available = bind("csoundGetSizeOfCsFloat", sampleBytes) && bind("csoundGetSizeOfCsDouble", calculationBytes) &&
+      bind("csoundGetChannels", CsoundLoader::csoundGetChannels) &&
+      bind("csoundErrCnt", CsoundLoader::csoundErrCnt) &&
+      bind("csoundEvent", CsoundLoader::csoundEvent) &&
+      bind("csoundGetParams", CsoundLoader::csoundGetParams) &&
+      bind("csoundGetInstrNumber", CsoundLoader::csoundGetInstrNumber) &&
+      bind("csoundAppendOpcode", CsoundLoader::csoundAppendOpcode) &&
+      bind("csoundGetHostData", CsoundLoader::csoundGetHostData) &&
+      bind("csoundSetHostData", CsoundLoader::csoundSetHostData);
+  if (!available) return RuntimeScoreHostStatus::NOT_PRESENT;
+  if (sampleBytes() != sizeof(double) || calculationBytes() != sizeof(double)) return RuntimeScoreHostStatus::INCOMPATIBLE_ABI;
+  if (!runtimeScoreHostBuilt())
+    return RuntimeScoreHostStatus::UNSUPPORTED_MODE;
+  destination = runtimeScoreHostApi();
+  return RuntimeScoreHostStatus::AVAILABLE;
+}
+
 void clearSymbols() {
+  CsoundLoader::csoundErrCnt = nullptr;
+  CsoundLoader::csoundGetChannels = nullptr;
+  CsoundLoader::csoundGetParams = nullptr;
+  CsoundLoader::csoundEvent = nullptr;
+  CsoundLoader::csoundGetInstrNumber = nullptr;
+  CsoundLoader::csoundAppendOpcode = nullptr;
+  CsoundLoader::csoundNewOpcodeList = nullptr;
+  CsoundLoader::csoundDisposeOpcodeList = nullptr;
+  CsoundLoader::csoundGetHostData = nullptr;
+  CsoundLoader::csoundSetHostData = nullptr;
   CsoundLoader::csoundGetVersion = nullptr;
   CsoundLoader::csoundInitialize = nullptr;
   CsoundLoader::csoundCreate = nullptr;
   CsoundLoader::csoundDestroy = nullptr;
   CsoundLoader::csoundReset = nullptr;
+  CsoundLoader::csoundGetOutputName = nullptr;
+  CsoundLoader::csoundGetRtPlayUserData = nullptr;
+  CsoundLoader::csoundGetRtRecordUserData = nullptr;
+  CsoundLoader::csoundQueryGlobalVariable = nullptr;
+  CsoundLoader::csoundCreateGlobalVariable = nullptr;
+  CsoundLoader::csoundSetStringChannel = nullptr;
   CsoundLoader::csoundSetOption = nullptr;
+  CsoundLoader::csoundSetSndfileCallbacks = nullptr;
+  CsoundLoader::csoundSetOpenSoundFileCallback = nullptr;
   CsoundLoader::csoundCompileOrc = nullptr;
   CsoundLoader::csoundCompileCSD = nullptr;
   CsoundLoader::csoundCompile = nullptr;
   CsoundLoader::csoundStart = nullptr;
   CsoundLoader::csoundPerformKsmps = nullptr;
+  CsoundLoader::csoundGetSizeOfMYFLT = nullptr;
+  CsoundLoader::csoundGetSpout = nullptr;
   CsoundLoader::csoundEventString = nullptr;
   CsoundLoader::csoundGetModule = nullptr;
   CsoundLoader::csoundSetRTAudioModule = nullptr;
@@ -140,6 +215,12 @@ void clearSymbols() {
   CsoundLoader::csoundPopFirstMessage = nullptr;
   CsoundLoader::csoundGetMessageCnt = nullptr;
   CsoundLoader::csoundDestroyMessageBuffer = nullptr;
+  CsoundLoader::csoundSetMessageStringCallback = nullptr;
+  CsoundLoader::csoundGetMessageLevel = nullptr;
+  CsoundLoader::csoundSetMessageLevel = nullptr;
+  CsoundLoader::csoundSetMessageCallback = nullptr;
+  CsoundLoader::csoundParseOrc = nullptr;
+  CsoundLoader::csoundDeleteTree = nullptr;
   CsoundLoader::csoundGetSr = nullptr;
   CsoundLoader::csoundGetKsmps = nullptr;
   CsoundLoader::csoundGetChannelPtr = nullptr;
@@ -170,8 +251,30 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundReset", CsoundLoader::csoundReset,
                      missingSymbols);
+  CsoundLoader::csoundGetOutputName = reinterpret_cast<csound::csoundGetOutputName_t>(
+      getSymbol(handle, "csoundGetOutputName"));
+  CsoundLoader::csoundGetRtPlayUserData = reinterpret_cast<decltype(CsoundLoader::csoundGetRtPlayUserData)>(
+      getSymbol(handle, "csoundGetRtPlayUserData"));
+  CsoundLoader::csoundGetRtRecordUserData = reinterpret_cast<decltype(CsoundLoader::csoundGetRtRecordUserData)>(
+      getSymbol(handle, "csoundGetRtRecordUserData"));
+  CsoundLoader::csoundQueryGlobalVariable = reinterpret_cast<csound::csoundQueryGlobalVariable_t>(
+      getSymbol(handle, "csoundQueryGlobalVariable"));
+  CsoundLoader::csoundCreateGlobalVariable = reinterpret_cast<decltype(CsoundLoader::csoundCreateGlobalVariable)>(
+      getSymbol(handle, "csoundCreateGlobalVariable"));
+  CsoundLoader::csoundSetStringChannel = reinterpret_cast<decltype(CsoundLoader::csoundSetStringChannel)>(
+      getSymbol(handle, "csoundSetStringChannel"));
+  CsoundLoader::csoundNewOpcodeList = reinterpret_cast<decltype(CsoundLoader::csoundNewOpcodeList)>(
+      getSymbol(handle, "csoundNewOpcodeList"));
+  CsoundLoader::csoundDisposeOpcodeList = reinterpret_cast<decltype(CsoundLoader::csoundDisposeOpcodeList)>(
+      getSymbol(handle, "csoundDisposeOpcodeList"));
   loadRequiredSymbol(handle, "csoundSetOption", CsoundLoader::csoundSetOption,
                      missingSymbols);
+  CsoundLoader::csoundSetSndfileCallbacks =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetSndfileCallbacks)>(
+          getSymbol(handle, "csoundSetSndfileCallbacks"));
+  CsoundLoader::csoundSetOpenSoundFileCallback =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetOpenSoundFileCallback)>(
+          getSymbol(handle, "csoundSetOpenSoundFileCallback"));
   loadRequiredSymbol(handle, "csoundCompileOrc", CsoundLoader::csoundCompileOrc,
                      missingSymbols);
   CsoundLoader::csoundCompileCSD = reinterpret_cast<csound::csoundCompileCSD_t>(
@@ -182,6 +285,10 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundPerformKsmps",
                      CsoundLoader::csoundPerformKsmps, missingSymbols);
+  CsoundLoader::csoundGetSizeOfMYFLT = reinterpret_cast<csound::csoundGetSizeOfMYFLT_t>(
+      getSymbol(handle, "csoundGetSizeOfMYFLT"));
+  CsoundLoader::csoundGetSpout = reinterpret_cast<csound::csoundGetSpout_t>(
+      getSymbol(handle, "csoundGetSpout"));
   loadRequiredSymbol(handle, "csoundEventString",
                      CsoundLoader::csoundEventString, missingSymbols);
   loadRequiredSymbol(handle, "csoundGetModule", CsoundLoader::csoundGetModule,
@@ -210,6 +317,19 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      CsoundLoader::csoundGetMessageCnt, missingSymbols);
   loadRequiredSymbol(handle, "csoundDestroyMessageBuffer",
                      CsoundLoader::csoundDestroyMessageBuffer, missingSymbols);
+  CsoundLoader::csoundSetMessageStringCallback =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetMessageStringCallback)>(
+          getSymbol(handle, "csoundSetMessageStringCallback"));
+  CsoundLoader::csoundGetMessageLevel =
+      reinterpret_cast<decltype(CsoundLoader::csoundGetMessageLevel)>(getSymbol(handle, "csoundGetMessageLevel"));
+  CsoundLoader::csoundSetMessageLevel =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetMessageLevel)>(getSymbol(handle, "csoundSetMessageLevel"));
+  CsoundLoader::csoundSetMessageCallback =
+      reinterpret_cast<decltype(CsoundLoader::csoundSetMessageCallback)>(getSymbol(handle, "csoundSetMessageCallback"));
+  CsoundLoader::csoundParseOrc =
+      reinterpret_cast<decltype(CsoundLoader::csoundParseOrc)>(getSymbol(handle, "csoundParseOrc"));
+  CsoundLoader::csoundDeleteTree =
+      reinterpret_cast<decltype(CsoundLoader::csoundDeleteTree)>(getSymbol(handle, "csoundDeleteTree"));
   loadRequiredSymbol(handle, "csoundGetSr", CsoundLoader::csoundGetSr,
                      missingSymbols);
   loadRequiredSymbol(handle, "csoundGetKsmps", CsoundLoader::csoundGetKsmps,
@@ -373,6 +493,7 @@ bool CsoundLoader::load(const std::string &explicitPath) {
     loaderState.report.patch = version % 10;
     loaderState.report.missingSymbols.clear();
     loaderState.report.message = "Csound 7 is ready";
+    loaderState.report.scoreHostStatus = loadScoreHost(handle, loaderState.scoreHostApi);
     return true;
   }
 
@@ -443,6 +564,27 @@ const char *CsoundLoader::statusName(CsoundLoadStatus status) {
 }
 
 bool CsoundLoader::isLoaded() { return state().libraryHandle != nullptr; }
+
+const char *CsoundLoader::scoreHostStatusName(RuntimeScoreHostStatus status) {
+  switch (status) {
+  case RuntimeScoreHostStatus::NOT_PRESENT:
+    return "not-present";
+  case RuntimeScoreHostStatus::INCOMPATIBLE_ABI:
+    return "incompatible-abi";
+  case RuntimeScoreHostStatus::UNSUPPORTED_MODE:
+    return "unsupported-mode";
+  case RuntimeScoreHostStatus::AVAILABLE:
+    return "available";
+  }
+  return "incompatible-abi";
+}
+
+const csound::ScoreVoiceApi *CsoundLoader::scoreHostApi() {
+  const auto &loaderState = state();
+  return loaderState.report.scoreHostStatus == RuntimeScoreHostStatus::AVAILABLE
+             ? &loaderState.scoreHostApi
+             : nullptr;
+}
 
 const std::string &CsoundLoader::getError() { return state().report.message; }
 

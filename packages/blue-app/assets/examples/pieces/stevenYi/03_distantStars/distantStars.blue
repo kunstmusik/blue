@@ -2122,7 +2122,7 @@ iout	= (ipch &lt; 15 ? cpspch(ipch) : ipch)
     <timeUnit>5</timeUnit>
     <soundLayer name='' muted='false' solo='false' heightIndex='0'>
       <noteProcessorChain/>
-      <soundObject type='blue.soundObject.PythonObject'>
+      <soundObject type='blue.soundObject.PythonObject' onLoadProcessable='true'>
         <subjectiveDuration>8.958333</subjectiveDuration>
         <startTime>0.0</startTime>
         <name>Setup</name>

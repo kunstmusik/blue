@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
+import { isScoreObjectLeafPatch } from '../shared/project-editor/patch-score-objects';
 import {
   BSBCheckBox,
+  BSBFileSelector,
   BSBGroup,
   BSBHSliderBank,
   BSBDropdown,
+  BSBTextField,
   BSBVSliderBank,
   BSBWidget,
   BSBXYController,
@@ -12,6 +15,7 @@ import {
   cloneBlueX7Voice,
   Effect,
   Instrument,
+  Send,
   TrackLayerGroup,
   getProjectParameterCatalog,
   type BlueData,
@@ -32,6 +36,7 @@ import {
   getKnownMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
 } from '../shared/project-editor/identity';
+import { findMixerChannelById } from '../shared/project-editor/patch-mixer-bluelive';
 import { collectAffectedScoreAutomationParameterIds } from './score-automation-runtime-sync';
 import {
   applyTextChange,
@@ -42,6 +47,7 @@ import {
   type ProjectGraphDelta,
 } from './project-history-graph';
 import type { ScalarFieldRecord } from './project-history-memento';
+import { isMixerRouteStripPatch } from './project-runtime-reconciliation';
 
 /**
  * Derives stable changed-target hints from committed patches so replies and
@@ -66,6 +72,13 @@ export function collectChangedTargets(patches: readonly ProjectDocumentPatch[]):
     }
     if (patch.projectUdo !== undefined) targets.add('udo');
     if (patch.midiInput !== undefined) targets.add('midiInput');
+    if (patch.clips !== undefined) targets.add(patch.clips.type === 'place' ? 'score' : 'clips');
+    if (
+      patch.score?.type === 'removeLayer' ||
+      patch.score?.type === 'removeLayerGroup' ||
+      patch.score?.type === 'removeLayerRanges'
+    )
+      targets.add('clips');
     if (patch.blueLive !== undefined) targets.add('blueLive');
     if (patch.mixer !== undefined) {
       const m = patch.mixer;
@@ -126,7 +139,13 @@ export function collectChangedTargets(patches: readonly ProjectDocumentPatch[]):
     }
     if (patch.score !== undefined) {
       const sp = patch.score;
-      if (sp.type === 'updateSharedProperties' || sp.type === 'updateSoundObjectBehavior') {
+      if (isScoreObjectLeafPatch(sp) && sp.target.ownerKind === 'clips') {
+        targets.add('clips');
+      } else if (
+        sp.type === 'editAudioClipTiming' ||
+        sp.type === 'updateSharedProperties' ||
+        sp.type === 'updateSoundObjectBehavior'
+      ) {
         targets.add(`scoreObject:${sp.target.selectionId}`);
       } else if (sp.type === 'updateLayerState') {
         targets.add(`layer:${sp.groupId}:${sp.layerIndex}`);
@@ -475,6 +494,8 @@ function previousBsbPropertyValue(widget: BSBWidget, key: string): unknown | und
       return widget instanceof BSBCheckBox ? widget.selected : undefined;
     case 'selectedIndex':
       return widget instanceof BSBDropdown ? widget.selectedIndex : undefined;
+    case 'fileName':
+      return widget instanceof BSBFileSelector ? widget.fileName : undefined;
     case 'xValue':
       return widget instanceof BSBXYController ? widget.xValue : undefined;
     case 'yValue':
@@ -525,6 +546,10 @@ function invertBsbInterfacePatch(
       ];
     }
     case 'applyPreset': {
+      const presetValues =
+        owner instanceof BlueSynthBuilder
+          ? owner.getPresetGroup()?.findPresetByUniqueId(patch.presetUniqueId)?.getValuesMap()
+          : undefined;
       const inverse: BsbInterfacePatch[] = [];
       const visit = (widget: BSBWidget): void => {
         if (widget instanceof BSBGroup) {
@@ -562,6 +587,34 @@ function invertBsbInterfacePatch(
             type: 'updateWidgetProperties',
             widgetId: widget.id,
             properties: { selected: widget.selected },
+          });
+        } else if (widget instanceof BSBFileSelector) {
+          const nextFileName = presetValues?.get(widget.objectName);
+          if (nextFileName === undefined || nextFileName === widget.fileName) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { fileName: widget.fileName },
+          });
+        } else if (widget instanceof BSBTextField) {
+          const nextText = presetValues?.get(widget.objectName);
+          if (nextText === undefined || nextText === widget.textValue) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { textValue: widget.textValue },
+          });
+        } else if ('lines' in widget) {
+          const nextValue = presetValues?.get(widget.objectName);
+          if (nextValue === undefined) return;
+          // Compare the actual points after applying the preset's line encoding.
+          const nextWidget = widget.deepCopy('history');
+          nextWidget.setPresetValue(nextValue);
+          if (nextWidget.getPresetValue() === widget.getPresetValue()) return;
+          inverse.push({
+            type: 'updateWidgetProperties',
+            widgetId: widget.id,
+            properties: { lines: structuredClone(widget.lines) },
           });
         } else {
           inverse.push({
@@ -797,6 +850,41 @@ export function computeStructuralInversePatches(
     }
 
     const mixerPatch = patch.mixer;
+    if (mixerPatch?.type === 'updateChannel' && isMixerRouteStripPatch(patch)) {
+      const channel = findMixerChannelById(data.getMixer(), mixerPatch.channelId);
+      if (!channel) return null;
+      const fields = mixerPatch.patch;
+      inverse.push({
+        mixer: {
+          ...mixerPatch,
+          patch: {
+            ...(fields.name !== undefined && { name: channel.getName() }),
+            ...(fields.outChannel !== undefined && { outChannel: channel.getOutChannel() }),
+            ...(fields.muted !== undefined && { muted: channel.isMuted() }),
+            ...(fields.solo !== undefined && { solo: channel.isSolo() }),
+            ...(fields.level !== undefined && { level: channel.getLevel() }),
+            ...(fields.volume !== undefined && { volume: channel.getVolume() }),
+            ...(fields.pan !== undefined && { pan: channel.getPan() }),
+          },
+        },
+      });
+      continue;
+    }
+    if (
+      mixerPatch?.type === 'updateSend' &&
+      Object.keys(mixerPatch.patch).length === 1 &&
+      mixerPatch.patch.level !== undefined
+    ) {
+      const channel = findMixerChannelById(data.getMixer(), mixerPatch.channelId);
+      const chain =
+        mixerPatch.chain === 'pre' ? channel?.getPreEffects() : channel?.getPostEffects();
+      const send = chain?.find(
+        (entry) => entry instanceof Send && getMixerEntrySnapshotId(entry) === mixerPatch.entryId,
+      );
+      if (!(send instanceof Send)) return null;
+      inverse.push({ mixer: { ...mixerPatch, patch: { level: send.getLevel() } } });
+      continue;
+    }
     if (mixerPatch?.type === 'updateEffect') {
       const effect = findMixerEffect(
         data,

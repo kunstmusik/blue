@@ -1,23 +1,41 @@
 /**
  * Missing Audio Asset service (Electron main process).
  *
- * Mirrors Java Blue's AudioFile dependency check on project open:
+ * Extends Java Blue's project-open AudioFile dependency check to Track clips
+ * and Clips media. Legacy behavior follows:
  *   - OpenProjectAction.checkDependencies / checkAudioFiles / reconcileAudioFiles
  *   - BlueSystem.findFile / BlueSystem.getRelativePath
  *
- * Filesystem probing and AudioFile mutation live here so that @blue/data stays
- * free of Node built-ins. All functions are pure with respect to injected
- * dependencies (project directory, SFDIR) to keep them unit-testable.
+ * Electron main probes the filesystem and prepares mutations for project history.
  */
 import * as fs from 'fs';
 import * as path from 'path';
-import { AudioFile, PolyObject, type BlueData } from '@blue/data';
+import { AudioClip, AudioFile, PolyObject, TrackLayerGroup, type BlueData } from '@blue/data';
+import { joinPosixAudioPath, resolveAudioPath } from './audio-path';
+import {
+  clipMediaBasePath,
+  forEachOwnedClipMedia,
+  relocateClipMediaPath,
+} from './clip-media-paths';
+import type { ProjectSessionSnapshot } from './project-session';
 import type { Score, SoundObject } from '@blue/data';
 import type {
   MissingAudioAssetReplacement,
-  MissingAudioAssetRow,
   MissingAudioAssetsSession,
 } from '../shared/missing-audio-assets';
+
+type AudioRelinkRoot = 'score' | 'clips';
+// Legacy AudioFiles and Track AudioClips resolve paths differently within the same Score root.
+type AudioRelinkOwner = 'scoreAudioFile' | 'scoreAudioClip' | 'clips';
+
+interface MissingAudioReference {
+  originalPath: string;
+  owners: Set<AudioRelinkOwner>;
+}
+
+export interface ActiveMissingAudioSession extends Omit<MissingAudioAssetsSession, 'missingFiles'> {
+  missingFiles: MissingAudioReference[];
+}
 
 export interface MissingAudioResolutionContext {
   /** Current project directory, or null when unavailable (e.g. unsaved project). */
@@ -46,7 +64,8 @@ export const defaultFileProbe: MissingAudioFileProbe = {
 };
 
 /**
- * Java BlueSystem.findFile parity. Returns a resolved existing path or null.
+ * File URLs are probed at their decoded native path. Other references use
+ * Java BlueSystem.findFile lookup order.
  *
  * Order:
  *   1. projectDirectory + separator + path (when projectDirectory available)
@@ -58,10 +77,24 @@ export function findAudioFile(
   context: MissingAudioResolutionContext,
   probe: MissingAudioFileProbe = defaultFileProbe,
 ): string | null {
+  if (/^file:/i.test(originalPath)) {
+    const native = resolveAudioPath(originalPath, null);
+    return native && probe.isFile(native) ? native : null;
+  }
+  return findAudioInSearchPath(originalPath, context, probe, path.join, path.sep);
+}
+
+function findAudioInSearchPath(
+  originalPath: string,
+  context: MissingAudioResolutionContext,
+  probe: MissingAudioFileProbe,
+  join: (directory: string, name: string) => string,
+  separator: string,
+): string | null {
   const { projectDirectory, sfDir } = context;
 
   if (projectDirectory) {
-    const candidate = path.join(projectDirectory, originalPath);
+    const candidate = join(projectDirectory, originalPath);
     if (probe.isFile(candidate)) {
       return candidate;
     }
@@ -71,14 +104,38 @@ export function findAudioFile(
     return originalPath;
   }
 
-  if (!originalPath.includes(path.sep) && sfDir) {
-    const candidate = path.join(sfDir, originalPath);
+  if (!originalPath.includes(separator) && sfDir) {
+    const candidate = join(sfDir, originalPath);
     if (probe.isFile(candidate)) {
       return candidate;
     }
   }
 
   return null;
+}
+
+/** Absolute clip references identify one native file. Relative clips use the project's search order. */
+export function findClipAudioFile(
+  file: string,
+  context: MissingAudioResolutionContext,
+  probe: MissingAudioFileProbe = defaultFileProbe,
+  native: typeof path.posix = path,
+): string | null {
+  if (/^file:/i.test(file)) {
+    const candidate = resolveAudioPath(file, null, native.sep === '\\' ? 'win32' : 'linux');
+    return candidate && probe.isFile(candidate) ? candidate : null;
+  }
+  if (!native.isAbsolute(file))
+    return findAudioInSearchPath(
+      file,
+      context,
+      probe,
+      native.sep === '/' ? joinPosixAudioPath : native.join,
+      native.sep,
+    );
+  const driveRooted = native.sep === '\\' && native.parse(file).root.length === 1;
+  const candidate = driveRooted ? native.resolve(context.projectDirectory ?? '.', file) : file;
+  return probe.isFile(candidate) ? candidate : null;
 }
 
 /**
@@ -121,76 +178,62 @@ function* iterateSoundObjects(polyObject: PolyObject): Generator<SoundObject> {
 }
 
 /**
- * Collect unique unresolved AudioFile original paths. Mirrors Java
- * checkAudioFiles with the spec's blank-path guard: empty names are skipped,
- * found files are skipped, and duplicates collapse to a single entry
- * preserving first-seen order.
+ * Collect unique unresolved paths in first-seen order and record which project
+ * owners could not resolve each path. The project-open scan uses the initial
+ * project directory for both Score and Clips.
  */
 export function collectMissingAudioFiles(
   data: BlueData,
   context: MissingAudioResolutionContext,
   probe: MissingAudioFileProbe = defaultFileProbe,
-): MissingAudioAssetRow[] {
-  const seen = new Set<string>();
-  const rows: MissingAudioAssetRow[] = [];
-
-  forEachAudioFile(data.getScore(), (audioFile) => {
-    const soundFileName = audioFile.getSoundFileName();
-    if (soundFileName.length === 0 || soundFileName.trim().length === 0) {
-      return;
-    }
-    if (seen.has(soundFileName)) {
-      return;
-    }
-    if (findAudioFile(soundFileName, context, probe) !== null) {
-      return;
-    }
-    seen.add(soundFileName);
-    rows.push({ originalPath: soundFileName, replacementPath: '' });
+): MissingAudioReference[] {
+  const missing = new Map<string, MissingAudioReference>();
+  forEachRelinkableFile(data, (owner, originalPath) => {
+    const row = missing.get(originalPath);
+    if (!originalPath.trim() || row?.owners.has(owner)) return;
+    const find = owner === 'scoreAudioFile' ? findAudioFile : findClipAudioFile;
+    if (find(originalPath, context, probe) !== null) return;
+    if (row) row.owners.add(owner);
+    else missing.set(originalPath, { originalPath, owners: new Set([owner]) });
   });
 
-  return rows;
+  return Array.from(missing.values());
 }
 
 /**
- * Java BlueSystem.getRelativePath parity. Returns "" when the selected path is
- * the project directory, a project-relative path when the selected path is a
- * child of the project directory, and the chosen path otherwise.
+ * Java BlueSystem.getRelativePath parity. Compare both native filesystem paths
+ * before storing the relative suffix, and preserve the chosen spelling outside
+ * the project. Resolve raw paths first so that symlink traversal keeps its meaning.
  */
 export function normalizeReplacementPath(
   selectedPath: string,
   projectDirectory: string | null,
+  {
+    platform = process.platform,
+    realpath = fs.realpathSync.native,
+  }: { platform?: NodeJS.Platform; realpath?: (nativePath: string) => string } = {},
 ): string {
-  if (!projectDirectory) {
-    return selectedPath;
-  }
+  const native = platform === 'win32' ? path.win32 : path.posix;
+  if (!projectDirectory || !native.isAbsolute(selectedPath)) return selectedPath;
 
-  const projectPath = canonicalize(projectDirectory);
-  if (!projectPath) {
-    return selectedPath;
-  }
-
-  if (selectedPath === projectPath) {
-    return '';
-  }
-
-  if (selectedPath.startsWith(projectPath + path.sep)) {
-    return selectedPath.substring(projectPath.length + 1);
-  }
-
-  return selectedPath;
-}
-
-function canonicalize(target: string): string | null {
-  try {
-    return fs.realpathSync(target);
-  } catch {
+  const separator = platform === 'win32' ? /[\\/]/ : '/';
+  function comparisonPath(value: string): string | null {
     try {
-      return path.resolve(target);
+      return realpath(value);
     } catch {
-      return null;
+      // Keep the lexical fallback for unresolved paths with no parent traversal.
+      return value.split(separator).includes('..') ? null : value;
     }
   }
+
+  const projectPath = comparisonPath(projectDirectory);
+  const filePath = comparisonPath(selectedPath);
+  if (!projectPath || !filePath) return selectedPath;
+
+  const relative = native.relative(projectPath, filePath);
+  return native.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + native.sep)
+    ? selectedPath
+    : relative;
 }
 
 /**
@@ -202,7 +245,7 @@ function canonicalize(target: string): string | null {
 export function buildReplacementMappings(
   rows: MissingAudioAssetReplacement[],
   projectDirectory: string | null,
-  allowedOriginalPaths?: ReadonlySet<string>,
+  allowedOriginalPaths?: Pick<ReadonlySet<string>, 'has'>,
 ): Map<string, string> {
   const map = new Map<string, string>();
 
@@ -227,45 +270,96 @@ export function buildReplacementMappings(
   return map;
 }
 
-/**
- * Apply replacement mappings to every AudioFile whose current path exactly
- * matches a mapped original path. Mirrors Java reconcileAudioFiles. Returns
- * true when at least one AudioFile path changed.
- */
-export function applyReplacementMappings(
-  data: Pick<BlueData, 'getScore'>,
-  mappings: Map<string, string>,
-): boolean {
-  if (mappings.size === 0) {
-    return false;
-  }
+export function prepareMissingAudioRelink(
+  project: Pick<ProjectSessionSnapshot, 'data' | 'filePath' | 'clipMediaBasePath'>,
+  missingFiles: readonly MissingAudioReference[],
+  replacements: MissingAudioAssetReplacement[],
+  activeSessionId?: string,
+) {
+  if (!project.data) return null;
+  const ownersByPath = new Map(missingFiles.map((row) => [row.originalPath, row.owners]));
+  const mappings = buildReplacementMappings(
+    replacements,
+    project.filePath ? path.dirname(project.filePath) : null,
+    ownersByPath,
+  );
+  if (mappings.size === 0) return null;
 
-  let changed = false;
-  forEachAudioFile(data.getScore(), (audioFile) => {
-    const current = audioFile.getSoundFileName();
-    if (mappings.has(current)) {
-      const next = mappings.get(current);
-      if (next !== undefined && next !== current) {
-        audioFile.setSoundFileName(next);
-        changed = true;
-      }
+  // Match the authored path from open. Save As keeps canonical clip paths at
+  // their original base, so rebase only a new clip replacement.
+  const clipBase = clipMediaBasePath(project);
+  const getReplacement = (owner: AudioRelinkOwner, current: string) => {
+    if (!ownersByPath.get(current)?.has(owner)) return;
+    const replacement = mappings.get(current);
+    if (replacement === undefined) return;
+    const next =
+      owner === 'clips'
+        ? relocateClipMediaPath(replacement, project.filePath, clipBase)
+        : replacement;
+    return next === current ? undefined : next;
+  };
+
+  const rootFields = new Set<AudioRelinkRoot>();
+  forEachRelinkableFile(project.data, (owner, current) => {
+    if (getReplacement(owner, current) !== undefined) {
+      rootFields.add(owner === 'clips' ? 'clips' : 'score');
     }
   });
+  return {
+    rootFields: Array.from(rootFields),
+    validateBeforeCommit: (current: ProjectSessionSnapshot) => {
+      if (activeSessionId && getActiveMissingAudioSession()?.sessionId !== activeSessionId) {
+        return 'The missing-audio repair is no longer active.';
+      }
+      if (current.filePath !== project.filePath) {
+        return 'The project location changed. Apply the replacements again.';
+      }
+    },
+    mutator: (candidate: Pick<BlueData, 'getScore' | 'getClips'>) => {
+      let changed = false;
+      forEachRelinkableFile(candidate, (owner, current, setPath) => {
+        const replacement = getReplacement(owner, current);
+        if (replacement === undefined) return;
+        setPath(replacement);
+        changed = true;
+      });
+      return changed;
+    },
+  };
+}
 
-  return changed;
+function forEachRelinkableFile(
+  data: Pick<BlueData, 'getScore' | 'getClips'>,
+  visit: (owner: AudioRelinkOwner, file: string, setPath: (path: string) => void) => void,
+): void {
+  const score = data.getScore();
+  forEachAudioFile(score, (item) =>
+    visit('scoreAudioFile', item.getSoundFileName(), (file) => item.setSoundFileName(file)),
+  );
+  for (const group of score) {
+    if (!(group instanceof TrackLayerGroup)) continue;
+    for (const track of group) {
+      for (const item of track) {
+        if (item instanceof AudioClip) {
+          visit('scoreAudioClip', item.getAudioFile(), (file) => item.setAudioFile(file));
+        }
+      }
+    }
+  }
+  forEachOwnedClipMedia(data, (file, setPath) => visit('clips', file, setPath));
 }
 
 /**
  * Session manager. Only one missing-audio session is active at a time; loading
  * another project supersedes (stales) the previous session.
  */
-let activeSession: MissingAudioAssetsSession | null = null;
+let activeSession: ActiveMissingAudioSession | null = null;
 
-export function getActiveMissingAudioSession(): MissingAudioAssetsSession | null {
+export function getActiveMissingAudioSession(): ActiveMissingAudioSession | null {
   return activeSession;
 }
 
-export function setActiveMissingAudioSession(session: MissingAudioAssetsSession | null): void {
+export function setActiveMissingAudioSession(session: ActiveMissingAudioSession | null): void {
   activeSession = session;
 }
 
@@ -281,7 +375,7 @@ export function clearMissingAudioSession(sessionId?: string): void {
  * project session id than the one supplied by the caller.
  */
 export function isSessionStale(
-  session: MissingAudioAssetsSession | null,
+  session: ActiveMissingAudioSession | null,
   currentProjectSessionId: number,
 ): boolean {
   return !session || session.projectSessionId !== currentProjectSessionId;

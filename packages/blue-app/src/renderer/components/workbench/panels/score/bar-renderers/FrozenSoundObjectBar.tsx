@@ -8,6 +8,7 @@ const FROZEN_NORMAL_RGB = (193 << 16) | (205 << 8) | 205;
 export default function FrozenSoundObjectBar({
   item,
   startBeats = item.startBeats,
+  timelineStartBeats = startBeats,
   selected,
   pixelsPerBeat,
   pixelsPerSecond,
@@ -99,7 +100,7 @@ export default function FrozenSoundObjectBar({
           filePath={br.frozenWaveFileName}
           pixelSecond={pixelsPerSecond ?? pixelsPerBeat}
           pixelsPerBeat={pixelsPerBeat}
-          timelineLeftPx={left}
+          timelineLeftPx={timelineStartBeats * pixelsPerBeat}
           width={Math.max(width - 2, 0)}
           height={Math.max(barHeight - 4, 1)}
           color={waveColor}

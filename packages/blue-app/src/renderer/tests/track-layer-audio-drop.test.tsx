@@ -108,7 +108,6 @@ describe('Track audio-layer file drop target', () => {
   let root: ReturnType<typeof createRoot> | null = null;
   let surface: HTMLDivElement | null = null;
   const commitAudioFileDrop = vi.fn();
-  const getPathForFile = vi.fn();
 
   const originalProjectActions = {
     applyProjectDocumentPatch: useProjectStore.getState().applyProjectDocumentPatch,
@@ -181,13 +180,9 @@ describe('Track audio-layer file drop target', () => {
       copiedToMedia: true,
       receipt: { revision: 4, sessionId: 7, changed: true },
     });
-    getPathForFile.mockImplementation(
-      (file: { name?: string }) => `/Dropped/${file?.name ?? 'file'}`,
-    );
     window.blueAPI = {
       ...window.blueAPI,
       commitAudioFileDrop,
-      getPathForFile,
     } as typeof window.blueAPI;
   });
 
@@ -241,8 +236,7 @@ describe('Track audio-layer file drop target', () => {
 
     expect(commitAudioFileDrop).toHaveBeenCalledOnce();
     expect(commitAudioFileDrop).toHaveBeenCalledWith({
-      sourcePath: '/Users/me/a.wav',
-      sourceKind: 'file-manager',
+      source: { kind: 'file-manager', path: '/Users/me/a.wav' },
       track: {
         rootGroupId: 'track-group',
         trackId: 'track-row',
@@ -254,9 +248,10 @@ describe('Track audio-layer file drop target', () => {
   });
 
   it('accepts one external OS audio file through the same commit path', async () => {
+    const file = new File(['wave'], 'ext.wav');
     const dataTransfer = makeDataTransfer({
       types: ['Files'],
-      files: [{ name: 'ext.wav' } as unknown as File],
+      files: [file],
     });
 
     act(() => {
@@ -271,8 +266,7 @@ describe('Track audio-layer file drop target', () => {
     expect(commitAudioFileDrop).toHaveBeenCalledOnce();
     expect(commitAudioFileDrop).toHaveBeenCalledWith(
       expect.objectContaining({
-        sourcePath: '/Dropped/ext.wav',
-        sourceKind: 'external-os',
+        source: { kind: 'external-os', file },
         startBeats: 1,
       }),
     );
@@ -359,12 +353,19 @@ describe('Track audio-layer file drop target', () => {
     expect(dataTransfer.dropEffect).toBe('none');
   });
 
-  it('rejects a non-file URI without fetching it', async () => {
+  it.each([
+    ['text/uri-list', 'https://example.com/a.wav'],
+    ['text/uri-list', 'file:///Users/me/a.wav'],
+    ['text/plain', 'file:///Users/me/a.wav'],
+  ])('does not advertise or commit a text-only %s drop (%s)', async (type, uri) => {
     const dataTransfer = makeDataTransfer({
-      payloadByType: {
-        'text/uri-list': 'https://example.com/a.wav',
-      },
+      payloadByType: { [type]: uri },
     });
+
+    act(() => {
+      surface!.dispatchEvent(dragEvent('dragover', dataTransfer, 50, 22));
+    });
+    expect(dataTransfer.dropEffect).toBe('none');
 
     await act(async () => {
       surface!.dispatchEvent(dragEvent('drop', dataTransfer, 50, 22));

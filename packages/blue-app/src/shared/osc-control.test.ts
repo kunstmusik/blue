@@ -31,8 +31,8 @@ describe('OSC control shared contracts', () => {
     expect(isValidOscPort('8000')).toBe(false);
   });
 
-  it('keeps exactly the eight retained Java commands in ordered, displayable definitions', () => {
-    expect(OSC_COMMAND_REGISTRY).toHaveLength(8);
+  it('keeps the seven retained commands in ordered, displayable definitions', () => {
+    expect(OSC_COMMAND_REGISTRY).toHaveLength(7);
     expect(OSC_COMMAND_REGISTRY.map((command) => command.addressPrefix)).toEqual([
       '/score/play',
       '/score/stop',
@@ -40,7 +40,6 @@ describe('OSC control shared contracts', () => {
       '/score/markerNext',
       '/score/markerPrevious',
       '/blueLive/onOff',
-      '/blueLive/recompile',
       '/blueLive/allNotesOff',
     ]);
     expect(OSC_COMMAND_REGISTRY.map((command) => command.category)).toEqual([
@@ -49,7 +48,6 @@ describe('OSC control shared contracts', () => {
       'Score',
       'Score',
       'Score',
-      'Blue Live',
       'Blue Live',
       'Blue Live',
     ]);
@@ -63,7 +61,8 @@ describe('OSC control shared contracts', () => {
     expect(findOscCommand('/score/play/alternate')?.id).toBe('score.play');
     expect(findOscCommand('/Score/play')).toBeNull();
     expect(findOscCommand('/blueLive/toggleMidiInput')).toBeNull();
-    expect(findOscCommandById('blueLive.recompile')?.addressPrefix).toBe('/blueLive/recompile');
+    expect(findOscCommand('/blueLive/recompile')).toBeNull();
+    expect(findOscCommandById('blueLive.onOff')?.addressPrefix).toBe('/blueLive/onOff');
   });
 
   it('recognizes serializable runtime payloads', () => {

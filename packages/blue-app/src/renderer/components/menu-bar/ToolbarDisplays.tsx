@@ -10,6 +10,7 @@ import * as ContextMenu from '@radix-ui/react-context-menu';
 import { Check, ChevronRight } from 'lucide-react';
 import {
   createIdlePlaybackDisplayState,
+  selectSharedPlayheadBeat,
   usePlaybackDisplayTicker,
   usePlaybackStore,
   type PlaybackStatus,
@@ -25,6 +26,7 @@ import {
   type ToolbarDisplayMode,
 } from './toolbar-formatters';
 import { SMPTE_FORMAT_CHOICES } from '../../../shared/program-settings';
+import { isTerminalRuntimeScoreTransport } from '../../../shared/runtime-score-playback';
 import { TimeBase } from '../../../shared/time-base';
 import { usePortalContainer } from '../../hooks/use-host-document';
 import { cn } from '../../lib/cn';
@@ -70,8 +72,14 @@ const PlayheadDisplayCard = memo(
     const clock = usePlaybackStore((state) => state.clock);
     const storeDisplay = usePlaybackStore((state) => state.display);
     const transportAnchor = usePlaybackStore((state) => state.transportAnchor);
+    const sharedBeat = usePlaybackStore(selectSharedPlayheadBeat);
+    const runtime = usePlaybackStore((state) =>
+      state.runtimeScoreStatus?.path === 'runtime' ? state.runtimeScoreStatus : null,
+    );
     const isLive = isLivePlaybackStatus(status);
-    usePlaybackDisplayTicker(isLive);
+    const hasActiveRuntime =
+      runtime !== null && !isTerminalRuntimeScoreTransport(runtime.transport);
+    usePlaybackDisplayTicker(isLive && sharedBeat === null && !hasActiveRuntime);
     const display = clock && isLive ? storeDisplay : createIdlePlaybackDisplayState();
 
     const playhead = useMemo(() => {
@@ -95,6 +103,12 @@ const PlayheadDisplayCard = memo(
           hasClock: clock !== null,
           elapsedSeconds: display.elapsedSeconds,
           source: display.source,
+          appliedPosition:
+            sharedBeat !== null
+              ? { beat: sharedBeat }
+              : hasActiveRuntime
+                ? { beat: runtime.positionBeat, seconds: runtime.positionSeconds }
+                : undefined,
         },
         {
           primaryMode,
@@ -115,6 +129,8 @@ const PlayheadDisplayCard = memo(
       clock,
       display.elapsedSeconds,
       display.source,
+      sharedBeat,
+      runtime,
       primaryMode,
       secondaryMode,
       syncPrimaryFormat,
@@ -122,13 +138,19 @@ const PlayheadDisplayCard = memo(
     ]);
 
     return (
-      <ToolbarDisplayCard ref={ref} title="Playhead" className="w-59" {...props}>
-        <div className="toolbar-display-values toolbar-display-values--playhead">
-          <div className="toolbar-display-main toolbar-display-main--playhead">
+      <ToolbarDisplayCard ref={ref} title="Playhead" className="w-48 min-[1360px]:w-59" {...props}>
+        <div className="toolbar-display-values toolbar-display-values--playhead grid-cols-[minmax(0,2fr)_minmax(0,3fr)] gap-x-2 min-[1360px]:grid-cols-2 min-[1360px]:gap-x-5">
+          <div
+            className="toolbar-display-main toolbar-display-main--playhead"
+            title={playhead.primaryText}
+          >
             {playhead.primaryText}
           </div>
           {playhead.secondaryText ? (
-            <div className="toolbar-display-secondary toolbar-display-secondary--playhead">
+            <div
+              className="toolbar-display-secondary toolbar-display-secondary--playhead"
+              title={playhead.secondaryText}
+            >
               {playhead.secondaryText}
             </div>
           ) : null}
@@ -176,8 +198,13 @@ const SelectionDisplayCard = memo(
       );
 
       return (
-        <ToolbarDisplayCard ref={ref} title="Selection" className="w-64" {...props}>
-          <div className="toolbar-display-values toolbar-display-values--selection">
+        <ToolbarDisplayCard
+          ref={ref}
+          title="Selection"
+          className="w-48 min-[1360px]:w-64"
+          {...props}
+        >
+          <div className="toolbar-display-values toolbar-display-values--selection gap-2 min-[1360px]:gap-4">
             <div
               className="toolbar-display-secondary toolbar-display-secondary--selection"
               title="Selection Start"

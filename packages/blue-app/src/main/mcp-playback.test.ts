@@ -23,6 +23,7 @@ function createPlaybackHarness() {
 
   let engineAvailable = true;
   let currentlyPlaying = false;
+  let clipsOnly = false;
   let playingDocumentId: string | null = null;
   let listenerGeneration = 1;
   let credentialEpoch = 1;
@@ -43,6 +44,7 @@ function createPlaybackHarness() {
 
   const stopSpy = vi.fn(async () => {
     currentlyPlaying = false;
+    clipsOnly = false;
     playingDocumentId = null;
   });
 
@@ -79,6 +81,7 @@ function createPlaybackHarness() {
     getCurrentReceipt: currentReceipt,
     isEngineAvailable: () => engineAvailable,
     isCurrentlyPlaying: () => currentlyPlaying,
+    isTransportActive: () => currentlyPlaying || clipsOnly,
     getPlayingDocumentId: () => playingDocumentId,
     isLoopAuthorityCurrent: (grant) =>
       grant.listenerGeneration === listenerGeneration &&
@@ -111,6 +114,10 @@ function createPlaybackHarness() {
     },
     setCurrentlyPlaying: (playing: boolean, docId: string | null) => {
       currentlyPlaying = playing;
+      playingDocumentId = docId;
+    },
+    startClipsOnly: (docId: string) => {
+      clipsOnly = true;
       playingDocumentId = docId;
     },
     setConfirmationOutcome: (outcome: McpPlaybackConfirmationOutcome) => {
@@ -409,5 +416,20 @@ describe('createGuardedMcpPlaybackController', () => {
     });
     expect(h.stopSpy).toHaveBeenCalledTimes(1);
     expect(h.history.read().canUndo).toBe(false);
+  });
+
+  it('stops Clips-first playback without granting an unauthorized stop', async () => {
+    const h = createPlaybackHarness();
+    const receipt = h.currentReceipt()!;
+    h.startClipsOnly(receipt.documentId);
+    expect(
+      await h.controller.transportStop(h.makeAuth({ isAuthorized: () => false }), receipt),
+    ).toMatchObject({ ok: false, code: 'ACCESS_DENIED' });
+    expect(h.stopSpy).not.toHaveBeenCalled();
+    expect(await h.controller.transportStop(h.makeAuth(), receipt)).toMatchObject({
+      ok: true,
+      value: { status: 'stopped', playing: false },
+    });
+    expect(h.stopSpy).toHaveBeenCalledOnce();
   });
 });

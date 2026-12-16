@@ -1,7 +1,8 @@
+import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
 import { assertMachineLiveEligibility } from './machine-live-eligibility';
+import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   BlueData,
-  Element,
   Score,
   PolyObject,
   SoundLayer,
@@ -20,7 +21,7 @@ import {
   parseJavaDecimal,
   NoteProcessorChain,
   AudioClip,
-  ObjRefLoadMap,
+  isAudioClipChannelMode,
   TimePosition,
   TimeContext,
   PythonObject,
@@ -43,7 +44,6 @@ import {
   loadFieldFromSnapshot,
   Sound,
   createSoundObject,
-  loadSoundObjectFromXML,
   beatsToTimePosition,
   beatsToDuration,
   FadeType,
@@ -225,7 +225,7 @@ interface ResolvedTrackRef {
   trackIndex: number;
 }
 
-function resolveTrackRef(
+export function resolveTrackRef(
   score: Score,
   ref: TrackRef,
   context?: ProjectDocumentPatchContext,
@@ -238,18 +238,20 @@ function resolveTrackRef(
   if (ref.projectSessionId !== context.projectSessionId) return null;
   if (ref.projectRevision !== context.projectRevision) return null;
 
+  let found: ResolvedTrackRef | null = null;
+  let matchedGroup = false;
   for (const group of score) {
     if (!(group instanceof TrackLayerGroup) || group.getUniqueId() !== ref.rootGroupId) continue;
-    let found: ResolvedTrackRef | null = null;
+    if (matchedGroup) return null;
+    matchedGroup = true;
     for (let index = 0; index < group.length; index++) {
       const track = group[index];
       if (track.getUniqueId() !== ref.trackId) continue;
       if (found) return null;
       found = { group, track, trackIndex: index };
     }
-    return found;
   }
-  return null;
+  return found;
 }
 
 interface ResolvedTrackItem {
@@ -313,7 +315,7 @@ function setTrackItemTiming(
         );
   if (item instanceof AudioClip) {
     item.setStartTime(start);
-    if (duration) item.setSubjectiveDuration(duration);
+    if (duration && !item.getExcerpt()) item.setSubjectiveDuration(duration);
   } else if (item instanceof AbstractSoundObject) {
     item.setStartTime(start);
     if (duration) item.setSubjectiveDuration(duration);
@@ -329,18 +331,11 @@ function reifyTrackItemTransfer(
   let item: TrackLayer[number] | null = null;
   if (transfer.serializedXml) {
     try {
-      const serialized = Element.parse(transfer.serializedXml);
-      if (serialized.getName() === 'audioClip') {
-        item = AudioClip.loadFromXML(serialized);
-      } else {
-        const soundObjectRefMap = new ObjRefLoadMap();
-        if (soundObjectLibrary) {
-          for (const entry of soundObjectLibrary.getEntries()) {
-            soundObjectRefMap.register(entry.libraryId, entry.object);
-          }
-        }
-        item = loadSoundObjectFromXML(serialized, soundObjectRefMap)?.deepCopy() ?? null;
-      }
+      const loaded = readClipboardItem(
+        transfer.serializedXml,
+        clipboardLibraryRefs(soundObjectLibrary),
+      );
+      item = loaded instanceof AudioClip ? loaded : loaded.deepCopy();
     } catch {
       return null;
     }
@@ -466,12 +461,24 @@ export function applyTrackScorePatch(
       }
     }
     for (const entry of entries) {
-      setTrackItemTiming(
-        entry.target.item,
-        context,
-        entry.resize.targetStartBeats,
-        entry.resize.targetDurationBeats,
-      );
+      const { item } = entry.target;
+      const { targetStartBeats, targetDurationBeats } = entry.resize;
+      if (item instanceof AudioClip && item.getExcerpt()) {
+        const start = item.getStartTime().toBeats(context);
+        const targetEnd = targetStartBeats + targetDurationBeats;
+        if (
+          start !== targetStartBeats &&
+          targetEnd === start + item.getTimelineDurationBeats(context)
+        ) {
+          item.resizeLeft(context, targetStartBeats);
+        } else {
+          setTrackItemTiming(item, context, targetStartBeats);
+          if (targetDurationBeats !== item.getTimelineDurationBeats(context))
+            item.resizeRight(context, targetEnd);
+        }
+      } else {
+        setTrackItemTiming(item, context, targetStartBeats, targetDurationBeats);
+      }
     }
     return entries.length > 0;
   }
@@ -861,6 +868,7 @@ export type ScoreObjectLeafPatch = Extract<
   ScorePatch,
   {
     type:
+      | 'editAudioClipTiming'
       | 'updateSharedProperties'
       | 'updateSoundObjectBehavior'
       | 'replaceNoteProcessorChain'
@@ -872,6 +880,7 @@ export type ScoreObjectLeafPatch = Extract<
 
 export function isScoreObjectLeafPatch(patch: ScorePatch): patch is ScoreObjectLeafPatch {
   return (
+    patch.type === 'editAudioClipTiming' ||
     patch.type === 'updateSharedProperties' ||
     patch.type === 'updateSoundObjectBehavior' ||
     patch.type === 'replaceNoteProcessorChain' ||
@@ -1150,6 +1159,65 @@ export function applyScoreObjectLeafPatch(
   options?: { colorAccepted?: boolean; projectData?: BlueData; liveTarget?: Machine },
 ): boolean {
   switch (patch.type) {
+    case 'editAudioClipTiming': {
+      if (
+        !(sObj instanceof AudioClip) ||
+        (patch.target.ownerKind !== 'clips' && patch.target.ownerKind !== 'timeline')
+      )
+        throw new Error('Audio timing requires an AudioClip on the timeline or in a bin.');
+      const edit = patch.edit;
+      const numbers = {
+        fitBeats: ['startSeconds', 'endSeconds', 'beats'],
+        fitBpm: ['startSeconds', 'endSeconds', 'bpm'],
+        excerpt: ['startSeconds', 'endSeconds'],
+        mode: [],
+        slip: ['startSeconds'],
+        leftEdge: ['beat'],
+        rightEdge: ['beat'],
+      } as const;
+      const validKeys = edit && Object.hasOwn(numbers, edit.kind) ? numbers[edit.kind] : undefined;
+      const values = edit as unknown as Record<string, unknown>;
+      const validOptionalSyncMode =
+        (edit.kind === 'fitBeats' || edit.kind === 'fitBpm') &&
+        (edit.mode === undefined || edit.mode === 'sync' || edit.mode === 'repitch');
+      if (
+        validKeys === undefined ||
+        (edit.kind === 'mode' &&
+          edit.mode !== 'original' &&
+          edit.mode !== 'sync' &&
+          edit.mode !== 'repitch') ||
+        ((edit.kind === 'fitBeats' || edit.kind === 'fitBpm') && !validOptionalSyncMode) ||
+        Object.keys(values).some(
+          (key) =>
+            key !== 'kind' &&
+            (edit.kind === 'mode'
+              ? key !== 'mode'
+              : (edit.kind === 'fitBeats' || edit.kind === 'fitBpm') && key === 'mode'
+                ? false
+                : !validKeys.some((field) => field === key)),
+        ) ||
+        validKeys.some((key) => !Number.isFinite(values[key])) ||
+        (patch.target.ownerKind === 'clips' && edit.kind === 'leftEdge')
+      )
+        throw new Error('Invalid AudioClip timing edit.');
+      const oldStart = sObj.getStartTime();
+      const oldSource = sObj.getFileStartTime();
+      const oldExcerpt = sObj.getExcerpt();
+      const oldDuration = sObj.getSubjectiveDuration();
+      const playbackContext = options?.projectData
+        ? resolveAudioClipTimeContext(options.projectData, patch.target.ownerKind)
+        : context;
+      sObj.editTiming(context, edit, playbackContext.getTempoMap());
+      const excerpt = sObj.getExcerpt();
+      return (
+        !oldStart.equals(sObj.getStartTime()) ||
+        !oldDuration.equals(sObj.getSubjectiveDuration()) ||
+        oldSource !== sObj.getFileStartTime() ||
+        oldExcerpt?.mode !== excerpt?.mode ||
+        oldExcerpt?.endSeconds !== excerpt?.endSeconds ||
+        oldExcerpt?.sourceBpm !== excerpt?.sourceBpm
+      );
+    }
     case 'updateSharedProperties': {
       const p = patch.patch;
       if (p.backgroundColor !== undefined && !(options?.colorAccepted ?? true)) {
@@ -1180,10 +1248,21 @@ export function applyScoreObjectLeafPatch(
       }
       if (p.subjectiveDuration !== undefined) {
         const tb = p.subjectiveDuration.timeBase as TimeBase;
-        const td = beatsToDuration(p.subjectiveDuration.value, tb, context);
-        if (!sObj.getSubjectiveDuration().equals(td)) {
-          sObj.setSubjectiveDuration(td);
+        if (
+          sObj instanceof AudioClip &&
+          p.subjectiveDuration.value !== sObj.getTimelineDurationBeats(context)
+        ) {
+          sObj.resizeRight(
+            context,
+            sObj.getStartTime().toBeats(context) + p.subjectiveDuration.value,
+          );
           changed = true;
+        } else if (!(sObj instanceof AudioClip && sObj.getExcerpt())) {
+          const td = beatsToDuration(p.subjectiveDuration.value, tb, context);
+          if (!sObj.getSubjectiveDuration().equals(td)) {
+            sObj.setSubjectiveDuration(td);
+            changed = true;
+          }
         }
       }
       return changed;
@@ -1692,15 +1771,76 @@ export function applyScoreObjectLeafPatch(
       if (sObj instanceof AudioClip) {
         const clip = sObj as AudioClip;
         const p = patch.patch;
+        const playbackContext = options?.projectData
+          ? resolveAudioClipTimeContext(options.projectData, patch.target.ownerKind)
+          : context;
+        const clock = playbackContext.getTempoMap();
+        if (p.numChannels !== undefined) {
+          if (!Number.isSafeInteger(p.numChannels) || (p.numChannels as number) < 0) {
+            throw new Error('Invalid AudioClip channel count.');
+          }
+          clip.setNumChannels(p.numChannels as number);
+        }
+        if (p.audioDuration !== undefined) {
+          if (
+            typeof p.audioDuration !== 'number' ||
+            !Number.isFinite(p.audioDuration) ||
+            p.audioDuration < 0
+          ) {
+            throw new Error('Invalid AudioClip duration.');
+          }
+          const newDuration = p.audioDuration;
+          const currentExcerpt = clip.getExcerpt();
+          if (
+            (currentExcerpt && currentExcerpt.endSeconds > newDuration) ||
+            (newDuration > 0 && clip.getFileStartTime() >= newDuration)
+          ) {
+            throw new Error('The replacement audio file cannot supply the selected passage.');
+          }
+          clip.setAudioDuration(newDuration);
+        }
         if (p.audioFile !== undefined) clip.setAudioFile(p.audioFile as string);
-        if (p.fileStartTime !== undefined) clip.setFileStartTime(p.fileStartTime as number);
-        if (p.fadeIn !== undefined) clip.setFadeIn(p.fadeIn as number);
+        if (p.fileStartTime !== undefined) {
+          if (clip.getExcerpt())
+            clip.editTiming(
+              context,
+              { kind: 'slip', startSeconds: p.fileStartTime as number },
+              clock,
+            );
+          else clip.setFileStartTime(p.fileStartTime as number);
+        }
+        if (p.fadeIn !== undefined || p.fadeOut !== undefined) {
+          clip.editFades(
+            context,
+            (p.fadeIn ?? clip.getFadeIn()) as number,
+            (p.fadeOut ?? clip.getFadeOut()) as number,
+            clock,
+          );
+        }
         if (p.fadeInType !== undefined)
           clip.setFadeInType(toBlueDataFadeType(p.fadeInType as string));
-        if (p.fadeOut !== undefined) clip.setFadeOut(p.fadeOut as number);
         if (p.fadeOutType !== undefined)
           clip.setFadeOutType(toBlueDataFadeType(p.fadeOutType as string));
         if (p.looping !== undefined) clip.setLooping(context, p.looping as boolean);
+        if (p.gainDb !== undefined) clip.setGainDb(p.gainDb as number);
+        if (p.transposeSemitones !== undefined)
+          clip.setTransposeSemitones(p.transposeSemitones as number);
+        if (p.detuneCents !== undefined) clip.setDetuneCents(p.detuneCents as number);
+        if (p.reverse !== undefined) {
+          if (typeof p.reverse !== 'boolean') throw new Error('Invalid AudioClip reverse flag.');
+          clip.setReverse(p.reverse);
+        }
+        if (p.invertPolarity !== undefined) {
+          if (typeof p.invertPolarity !== 'boolean')
+            throw new Error('Invalid AudioClip polarity flag.');
+          clip.setInvertPolarity(p.invertPolarity);
+        }
+        if (p.channelMode !== undefined) {
+          if (typeof p.channelMode !== 'string' || !isAudioClipChannelMode(p.channelMode)) {
+            throw new Error('Invalid AudioClip channel mode.');
+          }
+          clip.setChannelMode(p.channelMode);
+        }
         return true;
       }
       if (sObj instanceof AudioFile) {

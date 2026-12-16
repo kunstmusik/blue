@@ -280,6 +280,25 @@ describe('validateOutputTarget', () => {
   });
 });
 
+it('disallows an output cycle through a disabled Send, including zero gain', () => {
+  const mixer = makeMixerSnapshot({
+    subChannels: [
+      makeChannel({ id: 'room', name: 'Room', channelKind: 'subChannel' }),
+      makeChannel({
+        id: 'echo',
+        name: 'Echo',
+        channelKind: 'subChannel',
+        postChain: [makeSendEntry('Room', { enabled: false })],
+      }),
+    ],
+  });
+  expect(validateOutputTarget(mixer, 'room', 'Echo')).toMatchObject({
+    code: 'feedback-risk',
+    severity: 'error',
+  });
+  expect(getValidOutputTargets(mixer, 'room').map((target) => target.name)).toEqual(['Master']);
+});
+
 describe('getValidOutputTargets', () => {
   it('excludes the channel itself and instrument channels', () => {
     const mixer = makeMixerSnapshot({

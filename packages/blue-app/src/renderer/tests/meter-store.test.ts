@@ -19,6 +19,18 @@ describe('MeterStore', () => {
     store.setBindingMap(sampleBindingMap);
   });
 
+  it('refreshes observed peaks when a binding is reset or removed', () => {
+    let resets = 0;
+    const release = store.subscribeStrip('track-1', () => resets++);
+    store.setBindingMap({ ...sampleBindingMap, retainExisting: true });
+    expect(resets).toBe(0);
+    store.setBindingMap(sampleBindingMap);
+    expect(resets).toBe(1);
+    store.setBindingMap({ nchnls: 2, entries: [] });
+    expect(resets).toBe(2);
+    release();
+  });
+
   it('initializes strips to silence floor based on binding map', () => {
     const state = store.getStripState('track-1');
     expect(state).toBeDefined();
@@ -47,6 +59,29 @@ describe('MeterStore', () => {
     // Should NOT have changed to 0
     const stateAfterOld = store.getStripState('track-1');
     expect(stateAfterOld!.barLevels[0]).toBe(stateAfter1!.barLevels[0]);
+  });
+
+  it('retains unaffected peaks and ignores delayed frames for a recycled return slot', () => {
+    const rebind = (key: string) =>
+      store.setBindingMap({
+        ...sampleBindingMap,
+        retainExisting: true,
+        entries: [
+          ...sampleBindingMap.entries,
+          { kind: 'sub', csdKey: key, stripId: 'room', displayName: 'Room' },
+        ],
+      });
+    const loud = (csdKey: string) => ({ csdKey, rms: [0.7, 0.7], peak: [1.2, 1.2] });
+    rebind('route_3_1');
+    store.processMeterFrame({ sequence: 8, channels: [loud('0'), loud('route_3_1')] }, 100);
+    expect(store.getStripState('room')!.clipFlags[0]).toBe(true);
+    rebind('route_3_2');
+    store.processMeterFrame({ sequence: 7, channels: [loud('route_3_2')] }, 110);
+    store.processMeterFrame({ sequence: 9, channels: [loud('route_3_1')] }, 120);
+    expect(store.getStripState('track-1')!.clipFlags[0]).toBe(true);
+    expect(store.getStripState('room')!.barLevels).toEqual([-Infinity, -Infinity]);
+    store.processMeterFrame({ sequence: 10, channels: [loud('route_3_2')] }, 130);
+    expect(store.getStripState('room')!.clipFlags[0]).toBe(true);
   });
 
   it('performs instantaneous attack when signal rises', () => {

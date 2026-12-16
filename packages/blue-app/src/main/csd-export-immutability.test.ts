@@ -33,7 +33,7 @@ interface RuntimeHarness {
 }
 
 interface ProjectRuntimeOutcomeSnapshot {
-  readonly performanceKind: 'timeline' | 'blueLive';
+  readonly performanceKind: 'timeline' | 'blueLive' | 'mixer';
   readonly generation: number;
   readonly desiredRevision: number;
   readonly appliedRevision?: number;

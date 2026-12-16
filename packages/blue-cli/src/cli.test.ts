@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 
 const fsMock = vi.hoisted(() => ({
+  statSync: vi.fn(),
   readFile: vi.fn(),
   mkdir: vi.fn(),
   writeFile: vi.fn(),
@@ -11,6 +12,11 @@ const fsMock = vi.hoisted(() => ({
 const dataMock = vi.hoisted(() => ({
   readProjectXml: vi.fn(),
   initializeJavaScriptRuntime: vi.fn(),
+}));
+
+vi.mock('node:fs', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:fs')>()),
+  statSync: fsMock.statSync,
 }));
 
 vi.mock('node:fs/promises', () => ({
@@ -47,11 +53,27 @@ describe('resolveCompileMode', () => {
 describe('compileProject', () => {
   beforeEach(() => {
     vi.restoreAllMocks();
+    fsMock.statSync.mockReset().mockImplementation(() => {
+      throw Object.assign(new Error('Missing output'), { code: 'ENOENT' });
+    });
     fsMock.readFile.mockReset();
     fsMock.mkdir.mockReset();
     fsMock.writeFile.mockReset();
     dataMock.readProjectXml.mockReset();
     dataMock.initializeJavaScriptRuntime.mockReset();
+  });
+
+  it('distinguishes adjacent file IDs that round to the same number', async () => {
+    const projectPath = join(tmpdir(), 'project.blue');
+    const outputPath = join(tmpdir(), 'project.csd');
+    fsMock.statSync.mockImplementation((file: string, options?: { bigint?: boolean }) => {
+      const ino = file === projectPath ? 2n ** 53n : 2n ** 53n + 1n;
+      return options?.bigint ? { dev: 1n, ino } : { dev: 1, ino: Number(ino) };
+    });
+    fsMock.readFile.mockRejectedValue(new Error('reached project reader'));
+    await expect(compileProject({ projectPath, outputPath, mode: 'disk' })).rejects.toThrow(
+      'reached project reader',
+    );
   });
 
   it('reports an injected project read permission error before creating output', async () => {

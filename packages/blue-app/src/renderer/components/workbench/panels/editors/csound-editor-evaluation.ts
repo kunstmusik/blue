@@ -183,10 +183,13 @@ export function createEvaluateCodeKeyBindings(
   mode: CsoundDocumentMode,
   getOnEvaluateCode: () => ((text: string) => void) | undefined,
   isEnabled: () => boolean,
+  onUnavailable?: () => void,
 ): KeyBinding[] {
   const run = (view: EditorView) => {
-    if (!isEnabled()) {
-      return false;
+    if (view.composing || view.compositionStarted) {
+      // Consume the shortcut so CodeMirror's default Mod-Enter binding
+      // cannot insert a blank line while the IME confirms text.
+      return true;
     }
 
     const onEvaluateCode = getOnEvaluateCode();
@@ -194,7 +197,14 @@ export function createEvaluateCodeKeyBindings(
       return false;
     }
 
-    return evaluateCodeFromEditor(view, mode, onEvaluateCode);
+    if (!isEnabled()) {
+      onUnavailable?.();
+      return !!onUnavailable;
+    }
+    // Keep an empty context as a no-op. CodeMirror's default Mod-Enter
+    // binding would otherwise insert a line when evaluation skips it.
+    evaluateCodeFromEditor(view, mode, onEvaluateCode);
+    return true;
   };
 
   return [
@@ -207,6 +217,9 @@ export function createEvaluateCodeKeymapExtension(
   mode: CsoundDocumentMode,
   getOnEvaluateCode: () => ((text: string) => void) | undefined,
   isEnabled: () => boolean,
+  onUnavailable?: () => void,
 ): Extension {
-  return Prec.highest(keymap.of(createEvaluateCodeKeyBindings(mode, getOnEvaluateCode, isEnabled)));
+  return Prec.highest(
+    keymap.of(createEvaluateCodeKeyBindings(mode, getOnEvaluateCode, isEnabled, onUnavailable)),
+  );
 }

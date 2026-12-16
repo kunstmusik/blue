@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -94,6 +94,9 @@ async function writeFixture(root, catalog, options = {}) {
       `<!doctype html><html><head><meta name="blue-source-sha" content="${entry.sourceSha}"><link rel="stylesheet" href="/blue/site.css"></head><body><h1 id="edition">${entry.editionKey}</h1><p>Source revision: <code>${entry.sourceSha}</code></p><a href="#edition">Top</a><img src="/blue/assets/pixel.svg" alt="fixture"></body></html>`,
       'utf8',
     );
+    if (entry.section === 'manual') {
+      await copyFile(editionFile, path.join(path.dirname(editionFile), 'installation.html'));
+    }
   }
 
   await mkdir(path.join(siteRoot, 'assets'), { recursive: true });
@@ -178,6 +181,35 @@ test('requires all three stable section pages and links to every fixed edition',
     await assert.rejects(
       verifyDocsSite({ siteRoot: fixture.siteRoot, catalogPath: fixture.catalogPath }),
       /manual.*fixed edition/i,
+    );
+  });
+});
+
+test('requires the installation chapter at the exact release URL with the matching source', async () => {
+  await withTempDir(async (root) => {
+    const catalog = createCatalog();
+    const tag = 'v3.0.0-beta.8';
+    catalog.desktop.push({
+      key: tag,
+      tag,
+      channel: 'prerelease',
+      label: 'Blue 3.0.0-beta.8 (prerelease)',
+      sourceSha: DESKTOP_SHA_2,
+    });
+    const { siteRoot, catalogPath } = await writeFixture(root, catalog);
+    const guide = path.join(siteRoot, 'manual', tag, 'installation.html');
+    await rm(guide);
+    await assert.rejects(
+      verifyDocsSite({ siteRoot, catalogPath }),
+      /v3\.0\.0-beta\.8\/installation\.html/,
+    );
+    await copyFile(
+      path.join(siteRoot, 'manual', catalog.desktop[0].tag, 'installation.html'),
+      guide,
+    );
+    await assert.rejects(
+      verifyDocsSite({ siteRoot, catalogPath }),
+      /installation\.html.*blue-source-sha/,
     );
   });
 });

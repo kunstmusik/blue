@@ -20,6 +20,19 @@ class FtableInstrument extends GenericInstrument {
 }
 
 describe('Arrangement', () => {
+  it('keeps display names on one orchestra comment line and rejects multiline target labels', () => {
+    const arrangement = new Arrangement();
+    const instrument = new GenericInstrument();
+    instrument.setName('Sine\r\nLead');
+    instrument.setText('aTone oscili 0.2, 440');
+    arrangement.addInstrument(instrument, '1');
+    const compileData = new CompileData(arrangement, new Tables());
+    expect(arrangement.generateOrchestra(compileData)).toContain('instr 1\t;Sine Lead\n');
+    expect(instrument.getName()).toBe('Sine\r\nLead');
+
+    arrangement.getArrangement()[0]!.arrangementId = 'Lead\nOne';
+    expect(() => arrangement.generateOrchestra(compileData)).toThrow(/must occupy one line/);
+  });
   it('round-trips Java-style instrument assignments with embedded instruments', () => {
     const xml = `<arrangement>
       <instrumentAssignment arrangementId="1" isEnabled="true">
@@ -145,8 +158,28 @@ describe('blueMixerOut conversion', () => {
     const instrument = new GenericInstrument();
     instrument.setText(call);
     arrangement.addInstrument(instrument, '1');
-    return arrangement.generateOrchestra(new CompileData(arrangement, new Tables()), mixer);
+    const compileData = new CompileData(arrangement, new Tables());
+    for (const [index, channel] of mixer.getAllSourceChannels().entries()) {
+      compileData.getChannelIdAssignments().set(channel, index);
+    }
+    return arrangement.generateOrchestra(compileData, mixer);
   }
+
+  it('uses the associated Orchestra strip after its user-facing name changes', () => {
+    const mixer = new Mixer();
+    const strip = new Channel();
+    strip.setName('Sustaining lead');
+    strip.setAssociation('1');
+    const legacy = new Channel();
+    legacy.setName('1');
+    mixer.getChannels().push(legacy, strip);
+
+    const result = orchestra('blueMixerOut aL, aR', mixer);
+    expect(result).toMatch(/ga_bluemix_1_0\s*\+=\s*aL/);
+    expect(result).not.toContain('ga_bluesub_Master');
+    mixer.getChannels().pop();
+    expect(orchestra('blueMixerOut aL, aR', mixer)).toMatch(/ga_bluemix_0_0\s*\+=\s*aL/);
+  });
 
   it.each([
     'blueMixerOut asig, asig',
@@ -168,6 +201,28 @@ describe('blueMixerOut conversion', () => {
     const assignments = result.split('\n').map((line) => line.replace(/\s*\+=\s*/, ' += '));
     expect(assignments).toContain(`ga_bluesub_Master_0 += ${first}`);
     expect(assignments).toContain(`ga_bluesub_Master_1 += ${second}`);
+  });
+
+  it('ignores block comment punctuation inside a mixer call and preserves similarly named opcodes', () => {
+    const result = orchestra(
+      'blueMixerOutSuffix aL, aR\nblueMixerOut(aL /* [, ; */ , aR)',
+      new Mixer(),
+    );
+    expect(result).toContain('blueMixerOutSuffix aL, aR');
+    expect(result).toMatch(/ga_bluesub_Master_0\s*\+=\s*aL/);
+    expect(result).toMatch(/ga_bluesub_Master_1\s*\+=\s*aR/);
+    expect(result).not.toContain('/*');
+  });
+
+  it('preserves continued block comments and reads subscripted mixer outputs', () => {
+    const result = orchestra(
+      '/* header\nblueMixerOut ignoredLeft, ignoredRight\n*/ aBus[0], aBus[1] blueMixerIn\nblueMixerOut aBus[0], aBus[1]',
+      new Mixer(),
+    );
+    expect(result).toContain('blueMixerOut ignoredLeft, ignoredRight');
+    expect(result).toContain('aBus[0] = ga_bluesub_Master_0');
+    expect(result).toContain('aBus[1] = ga_bluesub_Master_1');
+    expect(result).toMatch(/ga_bluesub_Master_1\s*=\s*aBus\[1\]/);
   });
 
   it.each(['blueMixerOut "Reverb", aL, aR', 'blueMixerOut("Reverb", aL, aR)'])(

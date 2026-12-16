@@ -13,6 +13,7 @@ import GeneratedScoreModal from './GeneratedScoreModal';
 import { useScoreObjectTest } from './useScoreObjectTest';
 import {
   PopoutDropdownMenuPortal,
+  navigatePopoutMenu,
   portalEventIsolationProps,
 } from '../../../../../hooks/host-portals';
 
@@ -24,25 +25,6 @@ function focusPopoutVisibilityMenu(event: React.FocusEvent<HTMLDivElement>): voi
   if (event.target !== menu || menu.ownerDocument === globalThis.document) return;
   event.preventDefault();
   menu.querySelector<HTMLElement>(VISIBILITY_ITEM)?.focus({ preventScroll: true });
-}
-
-function navigatePopoutVisibilityMenu(event: React.KeyboardEvent<HTMLDivElement>): void {
-  const menu = event.currentTarget;
-  if (menu.ownerDocument === globalThis.document) return;
-  const { key } = event;
-  if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'Home' && key !== 'End') return;
-
-  const items = [...menu.querySelectorAll<HTMLElement>(VISIBILITY_ITEM)];
-  const index = items.findIndex((item) => item === menu.ownerDocument.activeElement);
-  let next: number;
-  if (key === 'Home') next = 0;
-  else if (key === 'End') next = items.length - 1;
-  else if (key === 'ArrowDown') next = index + 1;
-  else next = index < 0 ? items.length - 1 : index - 1;
-
-  event.preventDefault();
-  event.stopPropagation();
-  items[next]?.focus();
 }
 
 export default function JMaskEditor({
@@ -149,7 +131,7 @@ export default function JMaskEditor({
               {...portalEventIsolationProps}
               className="editor-context-menu"
               onFocus={focusPopoutVisibilityMenu}
-              onKeyDownCapture={navigatePopoutVisibilityMenu}
+              onKeyDownCapture={navigatePopoutMenu}
               align="start"
               sideOffset={4}
             >

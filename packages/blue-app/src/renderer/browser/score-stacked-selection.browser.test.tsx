@@ -3,6 +3,16 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vite-plus/test';
 import LayerPanel from '../components/workbench/panels/score/LayerPanel';
+import TrackLayerGroupCanvas from '../components/workbench/panels/score/layer-groups/TrackLayerGroupCanvas';
+import {
+  createScoreViewportScrollStore,
+  ScoreViewportScrollProvider,
+} from '../components/workbench/panels/score/score-viewport-scroll';
+import {
+  buildWaveformCacheKey,
+  clearWaveformCache,
+  setWaveformCacheEntry,
+} from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import type {
   PolyObjectLayerGroupSnapshot,
   ScoreRowObjectSnapshot,
@@ -105,6 +115,134 @@ describe('stacked Score timeline selection', () => {
     container.remove();
     useProjectStore.setState({ score: originalScore });
     useScoreSelectionStore.getState().clearSelection();
+  });
+
+  it('draws wrapped Track waveforms at their timeline position when the Score is scrolled', async () => {
+    const filePath = 'wave.wav';
+    const waveformKey = 'scrolling-waveform';
+    const item = createItem('audio-file', 0);
+    const group: TrackLayerGroupSnapshot = {
+      groupId: 'track',
+      groupType: 'track',
+      name: 'Track',
+      layerCount: 1,
+      defaultHeightIndex: 0,
+      isOpenableContainer: false,
+      layers: [
+        {
+          layerId: 'track-layer',
+          layerKind: 'track',
+          name: 'Track',
+          height: 44,
+          muted: false,
+          solo: false,
+          instrument: null,
+          items: [
+            {
+              ...item,
+              objectType: 'AudioFile',
+              startBeats: 100,
+              durationBeats: 300,
+              barRenderer: {
+                kind: 'audioFile',
+                audioFilePath: filePath,
+                waveformKey,
+                labelLines: [],
+              },
+            },
+            {
+              ...item,
+              objectId: 'audio-clip',
+              objectType: 'AudioClip',
+              startBeats: 100,
+              durationBeats: 300,
+              barRenderer: {
+                kind: 'audioClip',
+                audioFilePath: filePath,
+                waveformKey,
+                labelLines: [],
+                fileStartTimeBeats: 0,
+                audioDurationBeats: 300,
+                looping: false,
+                fadeInBeats: 0,
+                fadeInType: 'LINEAR',
+                fadeOutBeats: 0,
+                fadeOutType: 'LINEAR',
+              },
+            },
+            {
+              ...item,
+              objectId: 'frozen',
+              objectType: 'FrozenSoundObject',
+              startBeats: 100,
+              durationBeats: 300,
+              barRenderer: {
+                kind: 'frozenSoundObject',
+                frozenWaveFileName: filePath,
+                waveformKey,
+                labelLines: [],
+                originalDurationBeats: 300,
+                currentDurationBeats: 300,
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const viewport = createScoreViewportScrollStore(0, 0);
+    viewport.setContainerWidth(100);
+    viewport.setScrollLeft(500);
+    const original = window.blueAPI;
+    const { sessionId, filePath: projectPath } = useProjectStore.getState();
+    const ownerKey = JSON.stringify([sessionId, projectPath, 'score', waveformKey, filePath]);
+    window.blueAPI = { ...original, getAudioFileMetadata: async () => null };
+    for (const key of [waveformKey, JSON.stringify([ownerKey, undefined])]) {
+      setWaveformCacheEntry({
+        key: buildWaveformCacheKey(key, 4),
+        filePath,
+        pixelSecond: 4,
+        loading: false,
+        channels: [{ min: Array(1200).fill(-1), max: Array(1200).fill(1) }],
+      });
+    }
+    try {
+      await act(async () =>
+        root.render(
+          <ScoreViewportScrollProvider store={viewport}>
+            <TrackLayerGroupCanvas
+              group={group}
+              projectSessionId={1}
+              projectRevision={1}
+              scoreRootGroupId={group.groupId}
+              scoreContainerPath={[]}
+              pixelsPerBeat={4}
+              totalBeats={500}
+              snapEnabled={false}
+              snapValue="BEAT"
+              tempo={60}
+              tempoMap={{ enabled: false, visible: false, points: [] }}
+              smpteFrameRate={24}
+              meterMap={{ entries: [] }}
+            />
+          </ScoreViewportScrollProvider>,
+        ),
+      );
+      const canvases = [
+        ...container.querySelectorAll<HTMLCanvasElement>('canvas[data-waveform-key]'),
+      ];
+      expect(canvases).toHaveLength(3);
+      for (const canvas of canvases) {
+        expect(canvas.style.left).toBe('100px');
+        expect(canvas.style.width).toBe('100px');
+        expect(canvas.getContext('2d')!.getImageData(0, 20, 1, 1).data[3]).toBeGreaterThan(0);
+      }
+      act(() => viewport.setScrollLeft(850));
+      expect(canvases.map((canvas) => canvas.style.left)).toEqual(['450px', '450px', '450px']);
+    } finally {
+      await act(async () => root.render(null));
+      window.blueAPI = original;
+      clearWaveformCache();
+    }
   });
 
   it('culls horizontal Track bars without changing model hit testing in the browser', () => {

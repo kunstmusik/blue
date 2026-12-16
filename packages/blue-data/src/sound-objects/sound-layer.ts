@@ -20,6 +20,7 @@ import { SoundObject } from '../sound-objects/sound-object';
 import { TimeContext } from '../time/time-context';
 import { CompileData } from '../compile-data';
 import { NoteList } from './note-list';
+import { PolyObject } from './poly-object';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { applyNoteProcessorChain, applyNoteProcessorChainAsync } from '../utilities/score';
 import { DEFAULT_LAYER_COLOR, normalizeLayerColor } from '../score/layers/layer-color';
@@ -308,7 +309,8 @@ export class SoundLayer extends Array<SoundObject> implements Layer, Automatable
 
       for (const { sObj, sObjStart } of sorted) {
         const sObjDur = sObj.getSubjectiveDuration().toBeats(context);
-        const sObjEnd = sObjStart + sObjDur;
+        const auditionEnd = sObj instanceof PolyObject ? sObj.getAuditionRenderEnd() : undefined;
+        const sObjEnd = auditionEnd ?? sObjStart + sObjDur;
 
         // Skip objects that end before the render start
         if (sObjEnd <= startTime && !mayGenerateAfterClipEnd(sObj)) continue;
@@ -355,7 +357,8 @@ export class SoundLayer extends Array<SoundObject> implements Layer, Automatable
 
       for (const { sObj, sObjStart } of sorted) {
         const sObjDur = sObj.getSubjectiveDuration().toBeats(context);
-        const sObjEnd = sObjStart + sObjDur;
+        const auditionEnd = sObj instanceof PolyObject ? sObj.getAuditionRenderEnd() : undefined;
+        const sObjEnd = auditionEnd ?? sObjStart + sObjDur;
 
         if (sObjEnd <= startTime && !mayGenerateAfterClipEnd(sObj)) continue;
 

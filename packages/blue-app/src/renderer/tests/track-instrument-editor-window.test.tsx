@@ -4,6 +4,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { toast } from 'sonner';
+import type { LiveOrchestraStatusSnapshot } from '../../shared/live-orchestra';
 import type {
   TrackInstrumentEditorPatchResult,
   TrackInstrumentEditorSnapshot,
@@ -24,17 +25,23 @@ vi.mock('../components/workbench/panels/orchestra/InstrumentEditorPanel', () => 
     instrument,
     onOrchestraPatch,
     onEditorUsable,
+    liveOrchestra,
     blueX7Runtime,
   }: {
     instrument: { name: string };
     onOrchestraPatch: (patch: { type: 'updateInstrument'; patch: { name: string } }) => void;
     onEditorUsable: () => void;
+    liveOrchestra?: {
+      observation?: { status: { owner: { key: string } } };
+      flushPatches(): Promise<void>;
+    };
     blueX7Runtime?: { enabled: boolean };
   }) => (
     <div>
       <button
         type="button"
         data-testid="instrument-editor"
+        data-orchestra-owner={liveOrchestra?.observation?.status.owner.key}
         onClick={() => onOrchestraPatch({ type: 'updateInstrument', patch: { name: 'Updated' } })}
       >
         {instrument.name}
@@ -149,10 +156,18 @@ describe('Track instrument editor window page', () => {
       },
     });
     const onProjectDocumentUpdated = vi.fn(() => () => undefined);
+    const detach = vi.fn();
     window.blueAPI = {
       getTrackInstrumentEditorDocument: vi.fn().mockResolvedValue(makeSnapshot()),
       updateTrackInstrumentEditorDocument: update,
       onProjectDocumentUpdated,
+      onLiveOrchestraStatus: vi.fn(() => detach),
+      getLiveOrchestraStatus: vi.fn().mockResolvedValue({
+        documentId: 'd',
+        generation: '1',
+        sequence: '2',
+        owners: [{ owner: { kind: 'track', key: '7:9' } }],
+      }),
       sendBsbRealtimeControlUpdate: vi.fn().mockResolvedValue(undefined),
     } as never;
 
@@ -168,6 +183,9 @@ describe('Track instrument editor window page', () => {
       'Initial Instrument',
     );
     expect(onProjectDocumentUpdated).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-orchestra-owner]')?.getAttribute('data-orchestra-owner'),
+    ).toBe('7:9');
 
     await act(async () => {
       (container.querySelector('[data-testid="instrument-editor"]') as HTMLButtonElement).click();
@@ -180,6 +198,61 @@ describe('Track instrument editor window page', () => {
       }),
     );
 
+    act(() => root.unmount());
+    expect(detach).toHaveBeenCalledOnce();
+  });
+
+  it('retries the first orchestra read after a reset and keeps later resets authoritative', async () => {
+    window.history.replaceState(
+      {},
+      '',
+      '/track-instrument-editor.html?rootGroupId=editor-group&trackId=editor-track&projectSessionId=2&projectRevision=3',
+    );
+    type OrchestraUpdate = LiveOrchestraStatusSnapshot | null;
+    const first = deferred<OrchestraUpdate>();
+    const afterReset = deferred<OrchestraUpdate>();
+    const read = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(afterReset.promise);
+    let publish!: (next: OrchestraUpdate) => void;
+    window.blueAPI = {
+      getTrackInstrumentEditorDocument: vi.fn().mockResolvedValue(makeSnapshot()),
+      onProjectDocumentUpdated: vi.fn(() => () => undefined),
+      onLiveOrchestraStatus: vi.fn((callback: typeof publish) => {
+        publish = callback;
+        return () => undefined;
+      }),
+      getLiveOrchestraStatus: read,
+    } as never;
+
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    await act(async () => root.render(<TrackInstrumentEditorPage />));
+    const owner = () => container.querySelector('[data-orchestra-owner]');
+    const status = {
+      documentId: 'd',
+      generation: '2',
+      sequence: '3',
+      owners: [{ owner: { kind: 'track', key: '7:9' } }],
+    } as LiveOrchestraStatusSnapshot;
+    await act(async () => {
+      publish(null);
+      first.resolve({ ...status, generation: '1' });
+    });
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(owner()).toBeNull();
+
+    await act(async () => {
+      publish({ ...status, sequence: '2', owners: [] });
+      afterReset.resolve(status);
+    });
+    expect(owner()?.getAttribute('data-orchestra-owner')).toBe('7:9');
+
+    await act(async () => {
+      publish(null);
+      publish(status);
+    });
+    expect(owner()).toBeNull();
+    expect(read).toHaveBeenCalledTimes(2);
     act(() => root.unmount());
   });
 

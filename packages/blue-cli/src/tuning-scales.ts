@@ -4,7 +4,7 @@ import path from 'node:path';
 import { collectReferencedTuningProcessors, parseScalaScale, type BlueData } from '@blue/data';
 
 export function resolveCliTuningScales(project: BlueData): void {
-  for (const processor of collectReferencedTuningProcessors(project)) {
+  for (const processor of collectReferencedTuningProcessors(project, 'performance')) {
     const { filename } = processor.getScaleReference()!;
     const source = path.isAbsolute(filename)
       ? filename

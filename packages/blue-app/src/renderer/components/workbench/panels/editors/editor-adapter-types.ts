@@ -1,3 +1,4 @@
+import type { Ref } from 'react';
 import type { Completion } from '@codemirror/autocomplete';
 import type { CodeRepositoryNode } from '@blue/data';
 import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
@@ -112,7 +113,13 @@ export interface JavaBlueCsoundCompletionOptions {
   projectUdos?: readonly JavaBlueUdoCompletionDefinition[];
 }
 
+export interface SelectedCodeEditorInput {
+  readText: () => string | null;
+  canUseShortcut: () => boolean;
+}
+
 export interface SelectedCodeEditorProps {
+  inputRef?: Ref<SelectedCodeEditorInput>;
   value: string;
   placeholder?: string;
   ariaLabel: string;

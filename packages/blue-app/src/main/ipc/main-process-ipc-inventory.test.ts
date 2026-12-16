@@ -22,6 +22,9 @@ import { BlueShareService } from '../blueshare/service';
 import {
   disposeWorkbenchWindowHost,
   initWorkbenchWindowHost,
+  registerFloatingWindow,
+  registerMainWindow,
+  someLiveWorkbenchWebContents,
   WORKBENCH_WINDOW_IPC_CHANNELS,
 } from '../workbench-window-host';
 
@@ -207,6 +210,7 @@ function collectedDomainHandlers(): {
       channel === 'sync-audition-score-object-availability' ||
       channel === 'sync-follow-playback-state' ||
       channel === 'settings:close-response' ||
+      channel === 'clips:native-file-drop' ||
       channel === 'project-history:availability'
     ) {
       listeners.set(channel, () => undefined);
@@ -217,8 +221,42 @@ function collectedDomainHandlers(): {
   return { handlers, listeners };
 }
 
+it('visits live main and floating workbench contents and excludes closed windows', () => {
+  function window(id: number) {
+    return {
+      id,
+      on: vi.fn(),
+      isDestroyed: vi.fn(() => false),
+      webContents: { once: vi.fn(), isDestroyed: vi.fn(() => false) },
+    };
+  }
+  const main = window(1);
+  const floating = window(2);
+  const closedWindow = window(3);
+  const closedContents = window(4);
+  const unregistered = window(5);
+
+  try {
+    registerMainWindow(main as never);
+    registerFloatingWindow(floating as never);
+    registerFloatingWindow(closedWindow as never);
+    registerFloatingWindow(closedContents as never);
+    closedWindow.isDestroyed.mockReturnValue(true);
+    closedContents.webContents.isDestroyed.mockReturnValue(true);
+
+    const findFloating = vi.fn((contents: unknown) => contents === floating.webContents);
+    expect(someLiveWorkbenchWebContents(findFloating)).toBe(true);
+    expect(findFloating.mock.calls).toEqual([[main.webContents], [floating.webContents]]);
+    const findUnregistered = vi.fn((contents: unknown) => contents === unregistered.webContents);
+    expect(someLiveWorkbenchWebContents(findUnregistered)).toBe(false);
+    expect(findUnregistered.mock.calls).toEqual([[main.webContents], [floating.webContents]]);
+  } finally {
+    disposeWorkbenchWindowHost();
+  }
+});
+
 describe('main-process IPC inventory oracle', () => {
-  it('executes the full 217-endpoint composition in startup order with exact teardown', async () => {
+  it('executes the full 230-endpoint composition in startup order with exact teardown', async () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const expected = expectedProcessWideRegistrations(collected);
@@ -226,10 +264,24 @@ describe('main-process IPC inventory oracle', () => {
 
     try {
       expect(ipcMain.registrations).toEqual(expected);
-      expect(ipcMain.registrations).toHaveLength(217);
-      expect(new Set(ipcMain.registrations).size).toBe(217);
-      expect(ipcMain.handlers.size).toBe(210);
-      expect(ipcMain.listeners.size).toBe(7);
+      expect(ipcMain.registrations).toHaveLength(230);
+      expect(new Set(ipcMain.registrations).size).toBe(230);
+      expect(ipcMain.handlers.size).toBe(222);
+      expect(ipcMain.handlers.has('clips:playback')).toBe(true);
+      expect(ipcMain.handlers.has('clips:import-audio-file')).toBe(true);
+      expect(ipcMain.handlers.has('edit-audio-clip-media')).toBe(true);
+      expect(ipcMain.handlers.has('clips:read-playback')).toBe(true);
+      expect(ipcMain.handlers.has('project-audio:read')).toBe(true);
+      expect(ipcMain.handlers.has('blue-live:get-status')).toBe(false);
+      expect(ipcMain.handlers.has('project-audio:intent')).toBe(true);
+      expect(ipcMain.handlers.has('live-orchestra:read')).toBe(true);
+      expect(ipcMain.handlers.has('live-orchestra:apply')).toBe(true);
+      expect(ipcMain.handlers.has('show-track-instrument-csound-output')).toBe(true);
+      expect(ipcMain.handlers.has('send-mixer-realtime-send-update')).toBe(true);
+      expect(ipcMain.handlers.has('clips:read-eligibility')).toBe(true);
+      expect(ipcMain.handlers.has('clips:cancel-eligibility')).toBe(true);
+      expect(ipcMain.listeners.has('clips:native-file-drop')).toBe(true);
+      expect(ipcMain.listeners.size).toBe(8);
 
       expect(ipcMain.handlers.get('open-file')?.({ sender: {} })).toEqual({
         channel: 'open-file',
@@ -269,7 +321,7 @@ describe('main-process IPC inventory oracle', () => {
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('executes all 136 domain registrations in the documented baseline order and tears them down exactly', () => {
+  it('executes all 149 domain registrations in startup order and tears them down exactly', () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
     const dispose = registerMainProcessDomainIpc({ ipcMain, ...collected });
@@ -279,8 +331,8 @@ describe('main-process IPC inventory oracle', () => {
         collected.listeners.has(channel) ? `on:${channel}` : `handle:${channel}`,
       ),
     );
-    expect(ipcMain.handlers.size).toBe(132);
-    expect(ipcMain.listeners.size).toBe(4);
+    expect(ipcMain.handlers.size).toBe(144);
+    expect(ipcMain.listeners.size).toBe(5);
 
     dispose();
     dispose();
@@ -292,17 +344,17 @@ describe('main-process IPC inventory oracle', () => {
   it('rolls the process-wide domain transaction back in reverse order on partial failure', () => {
     const ipcMain = new CapturingIpcMain();
     const collected = collectedDomainHandlers();
-    ipcMain.failOnChannel = 'blue-live:toggle';
+    ipcMain.failOnChannel = 'blue-live:all-notes-off';
 
     expect(() => registerMainProcessDomainIpc({ ipcMain, ...collected })).toThrow(
-      'failed:blue-live:toggle',
+      'failed:blue-live:all-notes-off',
     );
     expect(ipcMain.removals).toEqual(ipcMain.registrations.slice().reverse());
     expect(ipcMain.handlers.size).toBe(0);
     expect(ipcMain.listeners.size).toBe(0);
   });
 
-  it('captures the current 217 inbound endpoint surface and registration modes', async () => {
+  it('captures the current 230 inbound endpoint surface and registration modes', async () => {
     const directMain = await registrations('main.ts', 'ipcMain');
     const collected = await registrations('main.ts', 'ipcRegistration');
     const unified = await registrations('unified-library/ipc.ts', 'scope');
@@ -322,19 +374,19 @@ describe('main-process IPC inventory oracle', () => {
     const domainChannels = DOMAIN_CHANNELS;
 
     expect(directMain).toHaveLength(0);
-    expect(collected).toHaveLength(134);
-    expect(collectedInvoke).toHaveLength(130);
-    expect(collectedListeners).toHaveLength(4);
-    expect(collectedExpandedCount).toBe(136);
-    expect(domainChannels).toHaveLength(136);
-    expect(new Set(domainChannels).size).toBe(136);
+    expect(collected).toHaveLength(147);
+    expect(collectedInvoke).toHaveLength(142);
+    expect(collectedListeners).toHaveLength(5);
+    expect(collectedExpandedCount).toBe(149);
+    expect(domainChannels).toHaveLength(149);
+    expect(new Set(domainChannels).size).toBe(149);
     expect(unified).toHaveLength(44);
     expect(code).toHaveLength(11);
     expect(blueshare).toHaveLength(16);
     expect(workbench).toHaveLength(5);
     expect(midi).toHaveLength(5);
     expect(existing).toHaveLength(81);
-    expect(domainChannels.length + existing.length).toBe(217);
+    expect(domainChannels.length + existing.length).toBe(230);
   });
 
   it('keeps registration expressions unique by mode', async () => {
@@ -353,7 +405,7 @@ describe('main-process IPC inventory oracle', () => {
     // source expression; its three concrete channels are counted explicitly
     // by the first oracle.
     expect(new Set(keys).size).toBe(keys.length);
-    expect(records.filter((entry) => entry.mode === 'on')).toHaveLength(7);
+    expect(records.filter((entry) => entry.mode === 'on')).toHaveLength(8);
   });
 
   it('keeps the direct main-process registrations in the pre-ready source region', async () => {

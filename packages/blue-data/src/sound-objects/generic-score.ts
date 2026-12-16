@@ -17,6 +17,7 @@ import { checkShape, readText } from '../utilities/xml';
 import { ObjRefSaveMap, ObjRefLoadMap } from '../serialization/obj-ref-map';
 import { SoundObject } from './sound-object';
 import { TimeBehavior } from './time-behavior';
+import { recordRuntimeClipScoreNotes } from '../score/runtime-score-provenance';
 import {
   initBasicFromXML,
   getBasicXML,
@@ -97,11 +98,12 @@ export class GenericScore extends AbstractSoundObject implements SoundObject {
   /** Parses note statements, runs the processor chain, applies the object's time behavior, and offsets the notes to its start. */
   override generateForCSD(
     context: TimeContext,
-    _compileData: CompileData,
+    compileData: CompileData,
     _startTime: number,
     _endTime: number,
   ): NoteList {
     const noteList = getNotes(this._scoreText);
+    recordRuntimeClipScoreNotes(compileData, this, noteList);
 
     const processed = applyNoteProcessorChain(noteList, this.getNoteProcessorChain());
     const duration = this.getSubjectiveDuration().toBeats(context);
@@ -123,6 +125,7 @@ export class GenericScore extends AbstractSoundObject implements SoundObject {
     _endTime: number,
   ): Promise<NoteList> {
     const noteList = getNotes(this._scoreText);
+    recordRuntimeClipScoreNotes(compileData, this, noteList);
 
     const processed = await applyNoteProcessorChainAsync(
       noteList,

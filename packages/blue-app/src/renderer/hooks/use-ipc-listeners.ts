@@ -1,6 +1,9 @@
+import { liveStatus } from '../../shared/blue-live-status';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import { isTerminalRuntimeScoreTransport } from '../../shared/runtime-score-playback';
 import { clearWaveformCache } from '../components/workbench/panels/score/bar-renderers/waveform-cache';
 import { clearAudioFileDurationCache } from '../components/workbench/panels/score/layer-groups/audio-file-duration-cache';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { toast } from 'sonner';
 import { reconcileExternalSelectionHints } from '../stores/score-selection-store';
 import {
@@ -20,6 +23,7 @@ import {
   handleProjectHistoryBoundary,
   handleProjectHistoryRelease,
   ownsProjectDocumentOperationIds,
+  publishCanonicalClipsSnapshot,
   useProjectStore,
 } from '../stores/project-store';
 import { usePlaybackStore } from '../stores/playback-store';
@@ -45,16 +49,26 @@ import {
 import type { EngineOutputPayload } from '../../shared/io-provider';
 import { formatAudioLayoutDiagnostic } from '../../shared/audio-layout';
 import type { ProgramSettingsSnapshot } from '../../shared/program-settings';
+import type { ProjectLoadedPayload } from '../../shared/project-editor';
 import type { ProjectRuntimeOutcomeEvent } from '../../shared/project-history';
 import { formatProjectMessages, PROJECT_MESSAGES_TAB } from '../../shared/xml-diagnostics';
 
 export function useIPCListeners(): void {
+  // An IPC receipt can advance the patch queue before its snapshot arrives.
+  // Only the listener knows which publication this workbench actually applied.
+  const lastPublication = useRef<{
+    documentId: string;
+    sessionId: number;
+    revision: number;
+  } | null>(null);
   const setProjectInfo = useProjectStore((s) => s.setProjectInfo);
   const setActivePanel = useUIStore((s) => s.setActivePanel);
   const addRecentFile = useSettingsStore((s) => s.addRecentFile);
   const setStatus = usePlaybackStore((s) => s.setStatus);
   const setError = usePlaybackStore((s) => s.setError);
   const acceptPlaybackClock = usePlaybackStore((s) => s.acceptPlaybackClock);
+  const acceptRuntimeScoreStatus = usePlaybackStore((s) => s.acceptRuntimeScoreStatus);
+  const acceptSharedPlaybackStatus = usePlaybackStore((s) => s.acceptSharedPlaybackStatus);
   const resetPlayback = usePlaybackStore((s) => s.reset);
   const handleNativeMenuCommand = useWorkbenchStore((s) => s.handleNativeMenuCommand);
   const appendToTab = useOutputStore((s) => s.appendToTab);
@@ -190,7 +204,18 @@ export function useIPCListeners(): void {
     const runtimeKey = (documentId: string, revision: number) => `${documentId}:${revision}`;
     const applyRuntimeOutcomeEvent = (event: ProjectRuntimeOutcomeEvent) => {
       if (event.clearPerformanceKind) {
-        pendingRuntimeOutcomes.delete(runtimeKey(event.documentId, event.revision));
+        const key = runtimeKey(event.documentId, event.revision);
+        const pending = pendingRuntimeOutcomes.get(key);
+        if (pending) {
+          const otherOutcomes = pending.flatMap((item) => {
+            const outcomes = item.outcomes.filter(
+              ({ performanceKind }) => performanceKind !== event.clearPerformanceKind,
+            );
+            return outcomes.length ? [{ ...item, outcomes }] : [];
+          });
+          if (otherOutcomes.length) pendingRuntimeOutcomes.set(key, otherOutcomes);
+          else pendingRuntimeOutcomes.delete(key);
+        }
       }
       const store = useProjectStore.getState();
       store.handleRuntimeOutcomes(event.outcomes, {
@@ -199,6 +224,23 @@ export function useIPCListeners(): void {
         clearPerformanceKind: event.clearPerformanceKind,
       });
     };
+
+    let audioRead = 0;
+    function applyProjectAudioStatus(status: SharedPlaybackStatus) {
+      acceptSharedPlaybackStatus(status);
+      if (usePlaybackStore.getState().sharedPlaybackStatus === status)
+        setBlueLiveStatus(liveStatus(status));
+    }
+
+    function refreshProjectAudioStatus() {
+      const read = ++audioRead;
+      void window.blueAPI.getSharedPlaybackStatus?.().then(
+        (status) => {
+          if (audioRead === read) applyProjectAudioStatus(status);
+        },
+        () => {},
+      );
+    }
 
     const unsubProjectLoaded = window.blueAPI.onProjectLoaded((info) => {
       clearWaveformCache();
@@ -215,6 +257,7 @@ export function useIPCListeners(): void {
       setProjectHistoryEntries(null);
       publishFocusedHistoryAvailability(null);
       setProjectInfo(info);
+      refreshProjectAudioStatus();
       // Re-register this context's history participant against the freshly
       // loaded document lifetime.
       void window.blueAPI
@@ -277,6 +320,7 @@ export function useIPCListeners(): void {
       clearWaveformCache();
       clearAudioFileDurationCache();
       resetPlayback();
+      ++audioRead;
       resetBlueLive();
       meterStore.reset();
       pendingRuntimeOutcomes.clear();
@@ -301,6 +345,20 @@ export function useIPCListeners(): void {
         meterStore.reset();
       }
     });
+
+    const unsubRuntimeScoreStatus = window.blueAPI.onRuntimeScoreStatus?.((status) => {
+      acceptRuntimeScoreStatus(status);
+      if (
+        usePlaybackStore.getState().runtimeScoreStatus === status &&
+        status.path === 'runtime' &&
+        isTerminalRuntimeScoreTransport(status.transport)
+      ) {
+        meterStore.reset();
+      }
+    });
+    const unsubSharedPlaybackStatus =
+      window.blueAPI.onSharedPlaybackStatus?.(applyProjectAudioStatus);
+    refreshProjectAudioStatus();
 
     const unsubPlaybackClock = window.blueAPI.onPlaybackClock((clock) => {
       acceptPlaybackClock(clock);
@@ -389,15 +447,6 @@ export function useIPCListeners(): void {
       );
     });
 
-    const unsubBlueLiveStatus = window.blueAPI.onBlueLiveStatus((snapshot) => {
-      setBlueLiveStatus(snapshot);
-      if (snapshot.status === 'error' && snapshot.layoutDiagnostic) {
-        toast.error(formatAudioLayoutDiagnostic(snapshot.layoutDiagnostic), {
-          id: `blue-live-layout-${snapshot.sessionId}`,
-        });
-      }
-    });
-
     // Acknowledge project-document-updated broadcasts from the main process.
     // Dockview popouts share the main renderer's JS context, so mutations are
     // already applied locally. This subscription handles the case where
@@ -412,6 +461,18 @@ export function useIPCListeners(): void {
       const currentRevision = getProjectDocumentRevision();
       const isInitialRegistration = currentRevision === 0 && !useProjectStore.getState().loaded;
       const ownsOperation = ownsProjectDocumentOperationIds(event.acceptedOperationIds);
+      const snapshot = event.snapshot as ProjectLoadedPayload | null | undefined;
+      const previous = lastPublication.current;
+      const alreadyApplied =
+        previous !== null &&
+        previous.documentId === event.documentId &&
+        previous.sessionId === event.sessionId &&
+        previous.revision === event.revision;
+      const pendingSnapshot =
+        !alreadyApplied &&
+        snapshot &&
+        ((snapshot.clips && event.revision > (getProjectHistoryProjection()?.revision ?? -1)) ||
+          (event.acceptedOperationIds?.length && event.history?.revision === event.revision));
 
       // A publication can only update projections after its document/revision
       // fence is accepted. This prevents an out-of-order history projection
@@ -423,10 +484,19 @@ export function useIPCListeners(): void {
       if (
         event.revision === currentRevision &&
         !ownsOperation &&
+        !pendingSnapshot &&
         !isInitialRegistration &&
         event.publicationKind !== 'checkpoint'
       ) {
         return;
+      }
+
+      if (ownsOperation || snapshot) {
+        lastPublication.current = {
+          documentId: event.documentId,
+          sessionId: event.sessionId,
+          revision: event.revision,
+        };
       }
 
       // Acknowledgement of our own submission: the optimistic application in
@@ -434,6 +504,8 @@ export function useIPCListeners(): void {
       // here would clobber fresher local state and never creates a second
       // history entry. Only the revision fence and dirty projection advance.
       if (ownsOperation) {
+        // Clip-owned editor patches keep their grid metadata canonical.
+        if (snapshot?.clips) publishCanonicalClipsSnapshot(snapshot.clips);
         setProjectHistoryProjection(event.history);
         publishFocusedHistoryAvailability(event.history);
         acceptProjectDocumentRevision(event.sessionId, event.revision);
@@ -451,17 +523,15 @@ export function useIPCListeners(): void {
         return;
       }
 
-      // Apply strictly newer revisions from other contexts idempotently — the
-      // snapshot is authoritative state from the canonical main-process
-      // document. Older or equal revisions carry nothing new, except the
-      // initial registration snapshot which is accepted even at revision zero.
-      if (event.snapshot) {
+      // Apply the authoritative document once, including scoped Undo/Redo
+      // snapshots whose command receipts arrived first.
+      if (snapshot) {
         acceptProjectDocumentRevision(event.sessionId, event.revision);
         setProjectHistoryProjection(event.history);
         publishFocusedHistoryAvailability(event.history);
         // Canonical refresh keeps pending local overlays and takes the dirty
         // projection straight from the publication's saved checkpoint.
-        useProjectStore.getState().refreshFromCanonical(event.snapshot as never, event.isDirty);
+        useProjectStore.getState().refreshFromCanonical(snapshot, event.isDirty);
         reconcileSelectionWithCanonicalScore(useProjectStore.getState().score);
         // Restorations from other views reveal the origin selection here;
         // hints whose targets no longer exist reconcile to a clear state.
@@ -517,11 +587,11 @@ export function useIPCListeners(): void {
     // captured prefix, and acknowledge zero outstanding work so main-owned
     // undo/redo/save execute at a settled boundary.
     const unsubPrepareBoundary = window.blueAPI.onPrepareHistoryBoundary?.((event) => {
-      void handleProjectHistoryBoundary(event, () => settleHistoryEditors()).catch(
-        (error: unknown) => {
-          console.error('[use-ipc-listeners] Failed to settle editor history boundary:', error);
-        },
-      );
+      void handleProjectHistoryBoundary(event, () =>
+        settleHistoryEditors(undefined, event.reason),
+      ).catch((error: unknown) => {
+        console.error('[use-ipc-listeners] Failed to settle editor history boundary:', error);
+      });
     });
     const unsubReleaseBoundary = window.blueAPI.onReleaseHistoryBoundary?.((event) => {
       handleProjectHistoryRelease(event);
@@ -547,6 +617,8 @@ export function useIPCListeners(): void {
       unsubProjectLoaded();
       unsubProjectClosed();
       unsubPlaybackStatus();
+      unsubRuntimeScoreStatus?.();
+      unsubSharedPlaybackStatus?.();
       unsubPlaybackClock();
       unsubPlaybackError();
       unsubNativeMenuCommand();
@@ -559,7 +631,7 @@ export function useIPCListeners(): void {
       unsubEngineRecoveryStatus?.();
       unsubCsd();
       unsubCsdErr();
-      unsubBlueLiveStatus();
+      ++audioRead;
       unsubProjectDocumentUpdated?.();
       unsubRuntimeOutcome?.();
       unsubPrepareBoundary?.();
@@ -573,6 +645,8 @@ export function useIPCListeners(): void {
   }, [
     addRecentFile,
     acceptPlaybackClock,
+    acceptRuntimeScoreStatus,
+    acceptSharedPlaybackStatus,
     appendChunksToTab,
     appendToTab,
     getOrCreateTab,

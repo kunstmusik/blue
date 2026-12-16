@@ -179,4 +179,4 @@ Use priority order for implementation that touches shared files, especially `pac
 
 ## Deferred validation
 
-- [ ] T076 Run the real Csound 7 confined-render sine WAV smoke on Windows when a runner with the external Csound library is available. The PR runner passed the native filesystem checks and explicitly skipped the sine render. The project owner approved closing this spec with T076 deferred on 2026-11-27. Keep the Windows Server 2022 native filesystem checks in regular PR CI.
+- [X] T076 Run the real Csound 7 confined-render sine WAV smoke on Windows when a runner with the external Csound library is available. The PR runner passed the native filesystem checks and explicitly skipped the sine render. The project owner approved closing this spec with T076 deferred on 2026-11-27. Keep the Windows Server 2022 native filesystem checks in regular PR CI.

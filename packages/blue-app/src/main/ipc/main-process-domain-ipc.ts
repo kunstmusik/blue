@@ -1,5 +1,7 @@
 import {
   APPLICATION_IPC_CHANNELS,
+  APPLICATION_LISTENERS,
+  isApplicationListener,
   registerApplicationIpc,
   type ApplicationIpcChannel,
   type ApplicationListenerChannel,
@@ -34,16 +36,13 @@ const PLAYBACK_LISTENERS: readonly PlaybackRuntimeListenerChannel[] = [
   'sync-follow-playback-state',
 ];
 
-const APPLICATION_LISTENERS: readonly ApplicationListenerChannel[] = ['settings:close-response'];
-
 const PLAYBACK_HANDLERS = PLAYBACK_RUNTIME_IPC_CHANNELS.filter(
   (c): c is Exclude<PlaybackRuntimeIpcChannel, PlaybackRuntimeListenerChannel> =>
     !PLAYBACK_LISTENERS.includes(c as never),
 );
 
 const APPLICATION_HANDLERS = APPLICATION_IPC_CHANNELS.filter(
-  (c): c is Exclude<ApplicationIpcChannel, ApplicationListenerChannel> =>
-    !APPLICATION_LISTENERS.includes(c as never),
+  (c): c is Exclude<ApplicationIpcChannel, ApplicationListenerChannel> => !isApplicationListener(c),
 );
 
 export interface MainProcessDomainIpcOptions {

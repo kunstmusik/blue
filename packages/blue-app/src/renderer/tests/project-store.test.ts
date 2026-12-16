@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { BlueData, GenericInstrument } from '@blue/data';
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -14,7 +15,12 @@ import {
 } from '../stores/project-store';
 import { useMidiRoutingStore } from '../stores/midi-routing-store';
 import ClojureProjectTab from '../components/workbench/panels/project-properties/ClojureProjectTab';
-import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
+import {
+  applyProjectDocumentPatch,
+  createEmptyProjectEditorSnapshot,
+  createProjectEditorSnapshot,
+  type OrchestraPatch,
+} from '../../shared/project-editor';
 import type { MixerChainClipboardPayload } from '../../shared/project-editor';
 import type { MissingAudioAssetsSession } from '../../shared/missing-audio-assets';
 
@@ -130,6 +136,93 @@ describe('project-store — canonical acknowledgement barrier', () => {
   afterEach(() => {
     __testClearPendingPatches();
     useProjectStore.getState().clearProject();
+  });
+
+  it.each(['addInstrument', 'duplicateAssignment', 'pasteInstrument'] as const)(
+    'hydrates the canonical owner key following an optimistic %s receipt without a snapshot',
+    async (type) => {
+      const project = new BlueData();
+      const lead = new GenericInstrument();
+      lead.setName('Lead');
+      lead.setText('out 0');
+      project.getArrangement().addInstrument(lead, '1');
+      const readCanonical = () => createProjectEditorSnapshot(project, null, 1, 'doc-orchestra');
+      const original = readCanonical();
+      const originalKey = original.orchestra.arrangement.rows[0]!.liveOrchestraOwnerKey;
+      const patch: OrchestraPatch =
+        type === 'addInstrument'
+          ? { type, instrumentType: 'generic' }
+          : type === 'duplicateAssignment'
+            ? { type, sourceAssignmentId: '1' }
+            : { type, instrument: original.orchestra.instruments[0]! };
+      useProjectStore.getState().setProjectInfo(original);
+      getProjectDocument.mockImplementation(async () => readCanonical());
+      commitProjectDocumentPatches.mockImplementation(async (patches) => {
+        patches.forEach((submitted: Parameters<typeof applyProjectDocumentPatch>[1]) =>
+          applyProjectDocumentPatch(project, submitted),
+        );
+        return { sessionId: 1, revision: 1, changed: true };
+      });
+
+      await useProjectStore.getState().updateOrchestra(patch);
+      expect(
+        useProjectStore.getState().orchestra.arrangement.rows[1]!.liveOrchestraOwnerKey,
+      ).toBeUndefined();
+      await useProjectStore.getState().flushPendingPatches();
+
+      const newKey = readCanonical().orchestra.arrangement.rows[1]!.liveOrchestraOwnerKey;
+      expect(newKey).toBeDefined();
+      expect(newKey).not.toBe(originalKey);
+      expect(
+        useProjectStore
+          .getState()
+          .orchestra.arrangement.rows.map((row) => row.liveOrchestraOwnerKey),
+      ).toEqual([originalKey, newKey]);
+      expect(getProjectDocument).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it('preserves a newer body drafted while the Orchestra key is being read', async () => {
+    const project = new BlueData();
+    const readCanonical = () => createProjectEditorSnapshot(project, null, 1, 'doc-orchestra');
+    const startedRead = Promise.withResolvers<void>();
+    const settleRead = Promise.withResolvers<ReturnType<typeof readCanonical>>();
+    let revision = 0;
+    useProjectStore.getState().setProjectInfo(readCanonical());
+    getProjectDocument
+      .mockImplementationOnce(() => {
+        startedRead.resolve();
+        return settleRead.promise;
+      })
+      .mockImplementation(async () => readCanonical());
+    commitProjectDocumentPatches.mockImplementation(async (patches) => {
+      patches.forEach((submitted: Parameters<typeof applyProjectDocumentPatch>[1]) =>
+        applyProjectDocumentPatch(project, submitted),
+      );
+      return { sessionId: 1, revision: ++revision, changed: true };
+    });
+
+    await useProjectStore
+      .getState()
+      .updateOrchestra({ type: 'addInstrument', instrumentType: 'generic' });
+    const flush = useProjectStore.getState().flushPendingPatches();
+    await startedRead.promise;
+    const emptyBody = readCanonical();
+    await useProjectStore.getState().updateOrchestra({
+      type: 'updateInstrument',
+      assignmentId: '1',
+      patch: { text: 'out 0' },
+    });
+    settleRead.resolve(emptyBody);
+    await flush;
+
+    const { orchestra } = useProjectStore.getState();
+    expect(orchestra.arrangement.rows[0]?.liveOrchestraOwnerKey).toBe(
+      emptyBody.orchestra.arrangement.rows[0]?.liveOrchestraOwnerKey,
+    );
+    expect(orchestra.instruments[0]).toMatchObject({ text: 'out 0' });
+    expect(commitProjectDocumentPatches).toHaveBeenCalledTimes(2);
+    expect(getProjectDocument).toHaveBeenCalledTimes(2);
   });
 
   it('publishes a format pair consistently before the canonical acknowledgement', async () => {

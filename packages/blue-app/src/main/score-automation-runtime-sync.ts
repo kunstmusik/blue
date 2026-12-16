@@ -1,10 +1,72 @@
-import { getProjectParameterCatalog, PolyObject, TrackLayerGroup } from '@blue/data';
+import { getProjectParameterCatalog, PolyObject, Send, TrackLayerGroup } from '@blue/data';
 import type { AutomatableLayer, BlueData, Parameter, TempoMap } from '@blue/data';
 import type {
   ProjectDocumentPatch,
   ScoreAutomationLayerRef,
   ScorePatch,
 } from '../shared/project-editor';
+
+import {
+  getMixerChannelSnapshotId,
+  getMixerEntrySnapshotId,
+} from '../shared/project-editor/identity';
+
+export interface MixerRouteAutomationControl {
+  readonly key: string;
+  readonly runtimeId: string;
+  readonly ownerId: string;
+  readonly kind: 'strip' | 'send';
+  readonly label: string;
+  readonly automated: boolean;
+  readonly parameter?: Parameter;
+  readonly value: number;
+}
+
+/** Collect current automation ownership without compiling a new Mixer CSD. */
+export function collectMixerRouteAutomationControls(data: BlueData): MixerRouteAutomationControl[] {
+  const mixer = data.getMixer();
+  if (!mixer.isEnabled()) return [];
+  const controls: MixerRouteAutomationControl[] = [];
+  for (const channel of [
+    ...mixer.getAllSourceChannels(),
+    ...mixer.getSubChannels(),
+    mixer.getMaster(),
+  ]) {
+    const ownerId = getMixerChannelSnapshotId(channel);
+    const runtimeId = channel.getRuntimeIdentity();
+    const label = channel.getName();
+    for (const [field, parameter, value] of [
+      ['level', channel.getLevelParameter(), channel.getLevel()],
+      ['pan', channel.getPanParameter(), channel.getPan()],
+    ] as const) {
+      controls.push({
+        key: `${ownerId}::${field}`,
+        ownerId,
+        runtimeId,
+        label,
+        value,
+        kind: 'strip',
+        parameter,
+        automated: parameter.isAutomationEnabled(),
+      });
+    }
+    for (const entry of [...channel.getPreEffects(), ...channel.getPostEffects()]) {
+      if (!(entry instanceof Send)) continue;
+      const entryId = getMixerEntrySnapshotId(entry);
+      controls.push({
+        key: `${ownerId}:${entryId}::sendLevel`,
+        ownerId: entryId,
+        runtimeId: entry.getRuntimeIdentity(),
+        kind: 'send',
+        parameter: entry.getLevelParameter(),
+        label: `${label} → ${entry.getSendChannel()}`,
+        automated: entry.getLevelParameter().isAutomationEnabled(),
+        value: entry.getLevel(),
+      });
+    }
+  }
+  return controls;
+}
 
 export interface AutomationRuntimeTimingContext {
   renderStartTime: number;

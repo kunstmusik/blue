@@ -1,6 +1,6 @@
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import {
   BlueData,
   Channel,
@@ -19,6 +19,7 @@ import {
 } from '@blue/data';
 import { ProjectSession } from './project-session';
 import { ProjectHistory } from './project-history';
+import { RuntimeScorePublisher } from './runtime-score-publication';
 import { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
 import { assignLayerGroupId, getMixerChannelSnapshotId } from '../shared/project-editor/identity';
 import { createProjectEditorSnapshot } from '../shared/project-editor';
@@ -308,6 +309,101 @@ describe('project history: mixer mute/solo, mode, and enable (Spec 111)', () => 
     });
     expect(session.read().data!.getMixer().isEnabled()).toBe(true);
     expect(session.read().data!.getMixer().getMaster().isMuted()).toBe(true);
+  });
+
+  it('applies Track Audio mute, undo and redo while a Score edit is pending and then failed', async () => {
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    data.getScore().push(group);
+    const channel = new Channel();
+    channel.setAssociation(track.getUniqueId());
+    channel.setName('Track output');
+    data.getMixer().getChannels().push(channel);
+    const channelId = getMixerChannelSnapshotId(channel);
+    const session = new ProjectSession();
+    session.replace(data, path.join(tmpdir(), 'runtime-track-mute.blue'));
+    const documentId = session.read().documentId!;
+    const context = new MockHistoryContext('track-header');
+    const intent = () => resolveMixerGateIntent(session.read().data!.getMixer())!;
+    const startup = intent();
+    const gateWrites: number[][] = [];
+    const publisher = new RuntimeScorePublisher();
+    let rejectEdit!: () => void;
+    const prepare = vi.fn(
+      () =>
+        new Promise<{ ok: false; reason: string }>((resolve) => {
+          rejectEdit = () => resolve({ ok: false, reason: 'Stop and play to apply.' });
+        }),
+    );
+    const report = vi.fn();
+    publisher.start({ documentId, revision: 1n, prepare, submit: vi.fn(), report });
+    const reconciliation = new ProjectRuntimeReconciliation({
+      onRuntimeScoreCommit: (edit, gateChange) =>
+        publisher.onCommit(edit.documentId, edit.revision, edit.label, gateChange),
+      resolveMixerGates: intent,
+    });
+    reconciliation.registerPerformance(
+      'timeline',
+      1,
+      {
+        async applyOperation(operation) {
+          expect(operation.kind).toBe('mixer-gates');
+          if (operation.kind === 'mixer-gates') gateWrites.push([...operation.values]);
+          return { status: 'applied' };
+        },
+      },
+      new Map([['mixer-gates::gates', { kind: 'mixer-gates', signature: startup.signature }]]),
+      { runtimeScoreOwned: true },
+    );
+    const history = new ProjectHistory({ session, reconciliation });
+
+    await history.commit(
+      context.nextCommitRequest(documentId, 0, 'Edit Score end', [
+        { transport: { renderEndTime: 12 } },
+      ]),
+    );
+    await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1));
+    history.checkpointSave();
+    const expectMute = (muted: boolean) => {
+      const current = session.read().data!;
+      const currentChannel = current.getMixer().getChannels()[0]!;
+      expect(getMixerChannelSnapshotId(currentChannel)).toBe(channelId);
+      expect(currentChannel.getAssociation()).toBe(track.getUniqueId());
+      expect(currentChannel.isMuted()).toBe(muted);
+      expect(history.isDirty()).toBe(muted);
+      expect(gateWrites.at(-1)).toEqual(intent().values);
+      expect(prepare).toHaveBeenCalledTimes(1);
+    };
+
+    const mute = await history.commit(
+      context.nextCommitRequest(documentId, 1, 'Mute Track', [
+        { mixer: { type: 'updateChannel', channelId, patch: { muted: true } } },
+      ]),
+    );
+    expect(mute.status).toBe('committed');
+    expectMute(true);
+    expect(report).toHaveBeenLastCalledWith(2n, {
+      kind: 'pending',
+      reason: 'Preparing Edit Score end',
+    });
+    const mutedGates = [...intent().values];
+    expect(mutedGates).not.toEqual(startup.values);
+
+    rejectEdit();
+    await vi.waitFor(() =>
+      expect(report).toHaveBeenLastCalledWith(2n, {
+        kind: 'failed',
+        reason: 'Edit Score end: Stop and play to apply.',
+      }),
+    );
+    expect((await history.undo(context.nextUndoRequest(documentId, 2))).status).toBe('committed');
+    expectMute(false);
+    expect((await history.redo(context.nextRedoRequest(documentId, 3))).status).toBe('committed');
+    expectMute(true);
+    expect(gateWrites).toEqual([mutedGates, startup.values, mutedGates]);
+    expect(report).toHaveBeenCalledTimes(2);
+    publisher.stop();
   });
 
   it('reconciles mode and mixer-enable history across active and stopped performances (T093)', async () => {

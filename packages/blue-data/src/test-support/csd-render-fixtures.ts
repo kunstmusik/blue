@@ -132,9 +132,8 @@ export interface DecodedWav {
 }
 
 /**
- * Decodes a RIFF WAVE file (16-bit PCM or 32-bit float). The real-engine
- * render comparison requires matching 32-bit float output so quantization
- * never masks or fakes a residual.
+ * Decodes interleaved RIFF WAVE samples as 16-bit PCM values or IEEE 32-bit or
+ * 64-bit float values. Double-float renders retain the stock Csound precision.
  */
 export function decodeWavBuffer(buffer: Uint8Array): DecodedWav {
   const view = NodeBuffer.from(buffer.buffer, buffer.byteOffset, buffer.byteLength);
@@ -142,16 +141,20 @@ export function decodeWavBuffer(buffer: Uint8Array): DecodedWav {
     throw new Error('Not a RIFF WAVE file');
   }
   let offset = 12;
-  let channels = 1;
-  let sampleRate = 44100;
-  let bitsPerSample = 16;
-  let audioFormat = 1;
+  let channels = 0;
+  let sampleRate = 0;
+  let bitsPerSample = 0;
+  let audioFormat = 0;
   let dataStart = -1;
   let dataLength = 0;
   while (offset + 8 <= view.length) {
     const chunkId = view.toString('ascii', offset, offset + 4);
     const chunkSize = view.readUInt32LE(offset + 4);
+    if (offset + 8 + chunkSize > view.length) {
+      throw new Error(`Truncated WAV ${chunkId} chunk`);
+    }
     if (chunkId === 'fmt ') {
+      if (chunkSize < 16) throw new Error('Truncated WAV fmt chunk');
       audioFormat = view.readUInt16LE(offset + 8);
       channels = view.readUInt16LE(offset + 10);
       sampleRate = view.readUInt32LE(offset + 12);
@@ -165,23 +168,32 @@ export function decodeWavBuffer(buffer: Uint8Array): DecodedWav {
   if (dataStart < 0) {
     throw new Error('WAV file has no data chunk');
   }
+  const isFloat = audioFormat === 3;
+  const isPcm16 = audioFormat === 1 && bitsPerSample === 16;
+  if (!isPcm16 && !(isFloat && (bitsPerSample === 32 || bitsPerSample === 64))) {
+    throw new Error(`Unsupported WAV sample format: ${bitsPerSample}-bit fmt=${audioFormat}`);
+  }
   const bytesPerSample = bitsPerSample / 8;
-  const count = Math.floor(dataLength / bytesPerSample);
+  if (!sampleRate || !channels || dataLength % (bytesPerSample * channels) !== 0) {
+    throw new Error('Invalid WAV sample rate, channels or frame count');
+  }
+  const count = dataLength / bytesPerSample;
   const samples = new Float64Array(count);
   for (let i = 0; i < count; i++) {
-    if (bitsPerSample === 32 && audioFormat === 3) {
-      samples[i] = view.readFloatLE(dataStart + i * 4);
-    } else if (bitsPerSample === 16) {
-      samples[i] = view.readInt16LE(dataStart + i * 2);
+    const sampleOffset = dataStart + i * bytesPerSample;
+    if (isPcm16) {
+      samples[i] = view.readInt16LE(sampleOffset);
+    } else if (bitsPerSample === 32) {
+      samples[i] = view.readFloatLE(sampleOffset);
     } else {
-      throw new Error(`Unsupported WAV sample format: ${bitsPerSample}-bit fmt=${audioFormat}`);
+      samples[i] = view.readDoubleLE(sampleOffset);
     }
   }
   return {
     sampleRate,
     channels,
     bitsPerSample,
-    isFloat: audioFormat === 3,
+    isFloat,
     samples,
   };
 }
@@ -189,6 +201,45 @@ export function decodeWavBuffer(buffer: Uint8Array): DecodedWav {
 export function decodeWavFile(filePath: string): DecodedWav {
   // Node-only test support: this module already hosts fs usage.
   return decodeWavBuffer(fs.readFileSync(filePath));
+}
+
+type ExactRenderAudio = Pick<DecodedWav, 'sampleRate' | 'channels' | 'samples'>;
+
+/** Requires equal layout and finite, exactly equal samples. Reports the first difference by zero-based frame and channel. */
+export function assertExactRenderAudio(expected: ExactRenderAudio, actual: ExactRenderAudio): void {
+  if (expected.sampleRate !== actual.sampleRate) {
+    throw new Error(
+      `Render sample rates differ: expected ${expected.sampleRate}, actual ${actual.sampleRate}`,
+    );
+  }
+  const channels = expected.channels;
+  if (channels !== actual.channels) {
+    throw new Error(
+      `Render channel counts differ: expected ${channels}, actual ${actual.channels}`,
+    );
+  }
+  if (
+    !Number.isSafeInteger(channels) ||
+    channels < 1 ||
+    expected.samples.length % channels !== 0 ||
+    actual.samples.length % channels !== 0
+  ) {
+    throw new Error('Render samples must form a whole number of frames');
+  }
+  if (expected.samples.length !== actual.samples.length) {
+    throw new Error(
+      `Render frame counts differ: expected ${expected.samples.length / channels}, actual ${actual.samples.length / channels}`,
+    );
+  }
+  for (let i = 0; i < expected.samples.length; i++) {
+    const a = expected.samples[i];
+    const b = actual.samples[i];
+    if (Number.isFinite(a) && Number.isFinite(b) && a === b) continue;
+    const location = `frame ${Math.floor(i / channels)}, channel ${i % channels}`;
+    if (!Number.isFinite(a)) throw new Error(`Non-finite expected sample at ${location}: ${a}`);
+    if (!Number.isFinite(b)) throw new Error(`Non-finite actual sample at ${location}: ${b}`);
+    throw new Error(`Render samples differ at ${location}: expected ${a}, actual ${b}`);
+  }
 }
 
 /** Peak residual in dBFS between two interleaved buffers; -Infinity when identical. */

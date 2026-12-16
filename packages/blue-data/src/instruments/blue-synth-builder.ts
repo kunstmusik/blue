@@ -10,7 +10,7 @@ import { checkShape, parseXmlBoolean, readText } from '../utilities/xml';
 import { Element } from '../serialization/xml-reader';
 import { ObjRefSaveMap, ObjRefLoadMap } from '../serialization/obj-ref-map';
 import { Instrument } from './instrument';
-import { BSBCompilationUnit } from './blue-synth-builder/bsb-compilation-unit';
+import { collectBSBWidgetReplacements } from './blue-synth-builder/bsb-compilation-unit';
 import { BSBGraphicInterface, GridSettingsData } from './blue-synth-builder/bsb-graphic-interface';
 import { BSBGroup } from './blue-synth-builder/bsb-group';
 import { BSBWidget } from './blue-synth-builder/bsb-widget';
@@ -32,6 +32,7 @@ import { OpcodeDefinition } from '../opcodes/opcode-definition';
 import { UDOStyle } from '../opcodes/udo-style';
 import {
   appendUserDefinedOpcodes,
+  compiledInstrumentOpcodeRenames,
   convertToClassic,
   convertToModern,
 } from '../opcodes/udo-utilities';
@@ -39,7 +40,7 @@ import { ParameterList } from '../automation/parameter-list';
 import { BSBHSliderBank } from './blue-synth-builder/bsb-hslider-bank';
 import { BSBVSliderBank } from './blue-synth-builder/bsb-vslider-bank';
 import { BSBLineObject, normalizeBsbLinePatch } from './blue-synth-builder/bsb-line-object';
-import { replaceOpcodeNames } from '../utilities/text';
+import { replaceGlobalOrcOpcodeNames, replaceOpcodeNames } from '../utilities/text';
 import { generatePrefixedUuid } from '../utilities/uuid';
 import { collectBsbWidgets } from './blue-synth-builder/bsb-identity';
 import type { CopyMode } from '../deep-copyable';
@@ -272,7 +273,6 @@ export class BlueSynthBuilder extends Instrument {
   private _parameters = new ParameterList();
   private _opcodeList = new OpcodeList();
   private _presetGroup: PresetGroup | null = null;
-  private _udoReplacementValues: Map<string, string> | null = null;
 
   /** Creates a default blue synth builder or copies a supplied instance. The copy mode controls identity preservation. */
   constructor(other?: BlueSynthBuilder, mode: CopyMode = 'duplication') {
@@ -387,12 +387,16 @@ export class BlueSynthBuilder extends Instrument {
       return null;
     }
 
-    return this.renderTextWithReplacements(this._alwaysOnInstrumentText, this._parameters, true);
+    return this.renderTextWithReplacements(this._alwaysOnInstrumentText, this._parameters);
   }
 
   generateGlobalOrc(): string | null {
     if (!this._globalOrc) return null;
-    return this.renderTextWithReplacements(this._globalOrc, this._parameters);
+    return this.renderTextWithReplacements(
+      this._globalOrc,
+      this._parameters,
+      replaceGlobalOrcOpcodeNames,
+    );
   }
 
   generateGlobalSco(): string | null {
@@ -645,7 +649,10 @@ export class BlueSynthBuilder extends Instrument {
       return;
     }
 
-    this._udoReplacementValues = appendUserDefinedOpcodes(this._opcodeList, udoList);
+    compiledInstrumentOpcodeRenames.set(
+      this,
+      appendUserDefinedOpcodes(new OpcodeList(this._opcodeList), udoList),
+    );
   }
 
   /** Formats the current user-defined opcode definitions as Csound source. */
@@ -1377,21 +1384,15 @@ export class BlueSynthBuilder extends Instrument {
   private renderTextWithReplacements(
     text: string,
     parameters?: Parameter[],
-    consumeUdoReplacementValues = false,
+    replaceNames = replaceOpcodeNames,
   ): string {
-    const unit = new BSBCompilationUnit();
-    const replacementParameters = parameters ?? this.getParameters();
-    this._graphicInterface.collectReplacements(unit, replacementParameters);
-
-    let rendered = unit.replaceBSBValues(text);
-    if (this._udoReplacementValues && this._udoReplacementValues.size > 0) {
-      rendered = replaceOpcodeNames(this._udoReplacementValues, rendered);
-      if (consumeUdoReplacementValues) {
-        this._udoReplacementValues = null;
-      }
-    }
-
-    return rendered;
+    const unit = collectBSBWidgetReplacements(
+      this._graphicInterface,
+      parameters ?? this.getParameters(),
+    );
+    const rendered = unit.replaceBSBValues(text);
+    const renames = compiledInstrumentOpcodeRenames.get(this);
+    return renames?.size ? replaceNames(renames, rendered) : rendered;
   }
 
   override deepCopy(mode: CopyMode = 'duplication'): BlueSynthBuilder {

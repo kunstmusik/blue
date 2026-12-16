@@ -189,9 +189,16 @@ describe('Project SoundObject Library panel', () => {
       await Promise.resolve();
     });
     const row = container.querySelector('#library-node-project-sound-shared-1') as HTMLElement;
-    act(() =>
-      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),
-    );
+    const tree = container.querySelector<HTMLElement>('[role="tree"]')!;
+    const press = (element: HTMLElement, key: string, shiftKey = false) =>
+      element.dispatchEvent(
+        new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, shiftKey }),
+      );
+    act(() => {
+      tree.focus();
+      press(tree, 'ArrowDown');
+    });
+    act(() => press(tree, 'F10', true));
     await act(async () => {
       await Promise.resolve();
     });
@@ -199,11 +206,15 @@ describe('Project SoundObject Library panel', () => {
     const copy = [...document.body.querySelectorAll('[role="menuitem"]')].find(
       (candidate) => candidate.textContent === 'Copy',
     ) as HTMLElement;
-    act(() => copy.click());
+    act(() => {
+      copy.focus();
+      press(copy, 'Enter');
+    });
     expect(useLibraryStore.getState().clipboard).toMatchObject({
       operation: 'copy',
       source: { kind: 'library', key: sharedNode.key },
     });
+    expect(openLibraryItemEditor).not.toHaveBeenCalled();
 
     act(() =>
       row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true })),

@@ -48,10 +48,12 @@ test('assembles a pinned desktop edition and retains a verified output after a f
     const renderDesktop = async ({ checkout, output: editionOutput }) => {
       const chapter = await readFile(join(checkout, 'chapter.txt'), 'utf8');
       await mkdir(editionOutput);
-      await writeFile(
-        join(editionOutput, 'index.html'),
-        `<meta name="blue-source-sha" content="${sourceSha}"><p>${sourceSha} ${chapter}</p>`,
-      );
+      for (const page of ['index.html', 'installation.html']) {
+        await writeFile(
+          join(editionOutput, page),
+          `<meta name="blue-source-sha" content="${sourceSha}"><p>${sourceSha} ${chapter}</p>`,
+        );
+      }
     };
     await assembleDocsSite({ repositoryRoot, output, renderDesktop });
     assert.match(await readFile(actualIndex, 'utf8'), /Pinned chapter/);

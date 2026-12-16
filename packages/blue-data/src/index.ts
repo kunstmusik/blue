@@ -19,6 +19,42 @@ export type {
   XmlLoadResult,
 } from './serialization/xml-load';
 export type { RenderCsdResult } from './blue-data';
+export { prepareLiveOrchestraCandidate } from './blue-data/live-orchestra-plan';
+export type {
+  LiveOrchestraCompileOptions,
+  LiveOrchestraDefinition,
+  LiveOrchestraOwner,
+  LiveOrchestraPlan,
+  LiveOrchestraRoute,
+} from './blue-data/live-orchestra-plan';
+export {
+  compileLiveMixerEffect,
+  describeLiveMixerEffect,
+  readLiveMixerEffectStringValue,
+} from './mixer/live-mixer-plan';
+export type {
+  LiveMixerBinding,
+  LiveMixerCompileOptions,
+  LiveMixerEffectCompileOptions,
+  LiveMixerEffectDefinition,
+  LiveMixerEntry,
+  LiveMixerManifest,
+  LiveMixerRouteSend,
+  LiveMixerRouteStrip,
+  LiveMixerRoutingManifest,
+  LiveMixerSite,
+} from './mixer/live-mixer-plan';
+export {
+  buildLiveRoutingPlan,
+  projectLiveRoutingMixer,
+  validateLiveRouting,
+} from './mixer/live-routing-plan';
+export type {
+  LiveRoutingIssue,
+  LiveRoutingPlan,
+  LiveRoutingSend,
+  LiveRoutingStrip,
+} from './mixer/live-routing-plan';
 export type { BlueDataObject, BlueDataObjectStatic } from './blue-data-object';
 export type { CopyMode, DeepCopyable, HistoryCopyable } from './deep-copyable';
 export { BLUE_VERSION } from './blue-constants';
@@ -53,7 +89,47 @@ export type {
   MixerRouteGraph,
   MixerRouteNode,
 } from './mixer/mute-solo-policy';
+export { isStartupFunctionTable } from './score/startup-function-table';
 export { buildStandardCSD, buildStandardCSDAsync } from './blue-data/csd-policy';
+export {
+  collectSharedScoreAudioReaders,
+  prepareRuntimeScore,
+  prepareSharedScore,
+  prepareSharedScoreAsync,
+  prepareSharedLiveOnly,
+  prepareSharedStockScore,
+} from './score/runtime-score';
+export type { RuntimeTrackTarget } from './score/runtime-score-provenance';
+export {
+  assessClipPlaybackEligibility,
+  getClipPlaybackProfile,
+  getClipPlaybackTempo,
+  needsPreparedClipAudio,
+  prepareClipPlayback,
+  prepareClipPlaybackAsync,
+  type ClipPlaybackEligibilityOptions,
+  type ClipPlaybackEligibilityReason,
+  type ClipPlaybackEligibilityReasonKind,
+  type ClipPlaybackEligibilityResult,
+  type ClipPlaybackEligibilityStatus,
+  type ClipPlaybackEligibilityTarget,
+  type ClipPlaybackOptions,
+} from './clips/clip-playback';
+export type {
+  ClipPlaybackPreparation,
+  ClipPlaybackProfile,
+  ClipPlaybackSelection,
+  PreparedPlaybackClip,
+} from './clips/clip-playback';
+export type {
+  RuntimeScoreEvent,
+  RuntimeScoreOptions,
+  RuntimeScorePreparation,
+  RuntimeScoreTempoPoint,
+  SharedScoreEvent,
+  SharedScoreOptions,
+  SharedScorePreparation,
+} from './score/runtime-score';
 export { getJavaRuntimeClient, setJavaRuntimeClient } from './java-runtime';
 export type {
   ClojureEvalRequest,
@@ -181,7 +257,7 @@ export { InstrumentAssignment } from './instruments/instrument-assignment';
 export { InstrumentLibrary } from './instruments/instrument-library';
 
 // ─── Project ───
-export { ProjectProperties } from './project-properties';
+export { CSOUND_MAX_OUTPUT_CHANNELS, ProjectProperties } from './project-properties';
 export { GlobalOrcSco } from './global-orc-sco';
 export { Tables } from './tables';
 export { LiveData } from './live-data';
@@ -294,12 +370,70 @@ export {
 } from './score/layers/layer-color';
 
 // ─── Audio Score Layers ───
-export { AudioClip } from './score/audio/audio-clip';
+export {
+  Clips,
+  createClipId,
+  CLIP_LAUNCH_MODES,
+  isClipLaunchMode,
+  CLIP_LAUNCH_QUANTIZATIONS,
+  isClipLaunchQuantization,
+} from './clips/clips';
+export type {
+  ClipLaunchMode,
+  ClipLaunchQuantization,
+  ClipMode,
+  ClipScene,
+  SceneCell,
+  ClipTrackAddress,
+} from './clips/clips';
+export type { ClipLibraryReplacement } from './clips/clip-copy';
+export { assertClipItem, copyClipItem } from './clips/clip-copy';
+export {
+  AudioClip,
+  AUDIO_CLIP_CHANNEL_MODES,
+  AUDIO_CLIP_DETUNE_MAX_CENTS,
+  AUDIO_CLIP_DETUNE_MIN_CENTS,
+  AUDIO_CLIP_GAIN_MAX_DB,
+  AUDIO_CLIP_GAIN_MIN_DB,
+  AUDIO_CLIP_TRANSPOSE_MAX,
+  AUDIO_CLIP_TRANSPOSE_MIN,
+  isAudioClipChannelMode,
+} from './score/audio/audio-clip';
+export type { AudioClipChannelMode } from './score/audio/audio-clip';
+export {
+  AUDIO_CLIP_STRETCH_ORC,
+  AUDIO_CLIP_STRETCH_REVISION,
+  audioClipChannelModeToNumber,
+  dbToLinearGain,
+  getAudioClipStretchBounds,
+  type AudioClipStretchBounds,
+  type AudioClipStretchSource,
+} from './score/audio/audio-clip-stretch';
+export {
+  editExcerpt,
+  excerptDuration,
+  isSyncedAudioClipMode,
+} from './score/audio/audio-clip-timing';
+export type {
+  AudioClipExcerpt,
+  AudioClipExcerptEditResult,
+  AudioClipRenderedEntry,
+  AudioClipSpeedMode,
+  AudioClipTimingEdit,
+} from './score/audio/audio-clip-timing';
 // The tracker sound object already owns the public `Track` name. Keep that
 // API stable while exposing the score-layer model under an unambiguous alias.
 export { Track as TrackLayer } from './score/track/track';
 export { Track as ScoreTrack } from './score/track/track';
 export type { TrackItem } from './score/track/track';
+export { prepareClipPlacement, previewClipPlacement } from './clips/scene-placement';
+export type {
+  ClipPlacementInterval,
+  ClipPlacementPreview,
+  ClipPlacementSelection,
+  ClipPlacementTrack,
+  PreparedClipPlacement,
+} from './clips/scene-placement';
 export { TrackLayerGroup } from './score/track/track-layer-group';
 export { createAuditionProjectCopy } from './score/audition-project';
 export {
@@ -512,6 +646,7 @@ export {
 export type {
   TriggerPreparationResult,
   PreparedScoreBatch,
+  PreparedLiveNote,
   TriggerEmptyResult,
   TriggerPreparationFailure,
   TriggerPreparationFailureCode,
@@ -567,7 +702,7 @@ export type {
 } from './opcodes/udo-type-utils';
 
 // ─── Serialization ───
-export { Element, Elements } from './serialization/xml-reader';
+export { describeInvalidXmlCharacter, Element, Elements } from './serialization/xml-reader';
 export { ObjRefSaveMap, ObjRefLoadMap } from './serialization/obj-ref-map';
 export * from './libraries';
 export {
@@ -688,3 +823,12 @@ export { readResourceXml } from './resource-xml-policy';
 export type { XmlResourceKind, XmlResource } from './resource-xml-policy';
 
 export { parseScalaScale } from './utilities/scala-scale';
+
+export {
+  collectAudibleScoreAudioExcerpts,
+  collectAudibleScoreAudioReaderUses,
+  getScoreAudioClipSourceBounds,
+  usesScoreAudioClipTable,
+  type ScoreAudioClipReaderUse,
+} from './blue-data/csd-audio-clip-score';
+export { readAudioClipScoreTempo } from './utilities/csd-render';

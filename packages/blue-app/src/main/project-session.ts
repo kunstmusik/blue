@@ -13,6 +13,8 @@ export function createHistoryStateId(): string {
 export interface ProjectSessionSnapshot {
   readonly data: BlueData | null;
   readonly filePath: string | null;
+  /** Original anchor of relative paths in authored Clips after moving the project file. */
+  readonly clipMediaBasePath?: string | null;
   readonly revision: number;
   readonly sessionId: number;
   readonly documentId: string | null;
@@ -46,6 +48,7 @@ export interface PublishCommittedDocumentOptions {
 export class ProjectSession {
   private data: BlueData | null = null;
   private filePath: string | null = null;
+  private clipMediaBasePath: string | null = null;
   private revision = 0;
   private sessionId = 0;
   private documentId: string | null = null;
@@ -55,6 +58,9 @@ export class ProjectSession {
     return {
       data: this.data,
       filePath: this.filePath,
+      ...(this.clipMediaBasePath !== this.filePath
+        ? { clipMediaBasePath: this.clipMediaBasePath }
+        : {}),
       revision: this.revision,
       sessionId: this.sessionId,
       documentId: this.documentId,
@@ -80,6 +86,7 @@ export class ProjectSession {
       // Keep existing documentId
     } else {
       this.documentId = options?.documentId ?? createDocumentLifetimeId();
+      this.clipMediaBasePath = this.filePath;
     }
     this.revision = options?.initialRevision ?? 0;
     this.stateId = options?.stateId ?? createHistoryStateId();
@@ -110,6 +117,7 @@ export class ProjectSession {
   close(): Readonly<ProjectSessionSnapshot> {
     this.data = null;
     this.filePath = null;
+    this.clipMediaBasePath = null;
     this.documentId = null;
     this.stateId = null;
     this.revision = 0;

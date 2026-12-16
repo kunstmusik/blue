@@ -3,6 +3,7 @@ import path from 'node:path';
 import { dialog, type BrowserWindow } from 'electron';
 import { BlueData } from '@blue/data';
 import type { AudioLayoutManifest, JavaRuntimeClientContract, JavaScriptSession } from '@blue/data';
+import { preflightAudioLayout } from './audio-layout-preflight';
 import { prepareProjectTuningDependencies } from './tuning-scale-dependencies';
 
 export interface SaveGeneratedCsdToDiskRequest {
@@ -48,14 +49,19 @@ export async function saveGeneratedCsdToDisk(
     request.currentData instanceof BlueData
       ? prepareProjectTuningDependencies(request.currentData)
       : request.currentData;
+  let layout = request.layoutManifest;
+  if (layout === undefined && compileData instanceof BlueData) {
+    const preflight = preflightAudioLayout(compileData, {
+      isDiskRender: true,
+      projectDirectory: projectDir,
+    });
+    if (!preflight.success) throw new Error(preflight.diagnostics[0]?.message);
+    layout = preflight.manifest;
+  }
   const csdText =
     request.runtimeClient && compileData.toDiskCSDAsync
-      ? await compileData.toDiskCSDAsync(
-          request.session,
-          request.runtimeClient,
-          request.layoutManifest,
-        )
-      : compileData.toDiskCSD(request.session, request.layoutManifest);
+      ? await compileData.toDiskCSDAsync(request.session, request.runtimeClient, layout)
+      : compileData.toDiskCSD(request.session, layout);
   await writeFile(filePath, csdText, 'utf-8');
 
   return filePath;

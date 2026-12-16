@@ -10,9 +10,11 @@ import type {
 } from '../../../../../shared/project-editor/contract';
 import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
 import InstrumentCommentsPanel from './InstrumentCommentsPanel';
-import type { OrchestraMutationProps } from './types';
+import type { LiveOrchestraEditorTarget, OrchestraMutationProps } from './types';
 import type { UdoLibraryDropTarget } from '../udo/UdoTable';
 import { cn } from '../../../../lib/cn';
+import type { SelectedCodeEditorInput } from '../editors/editor-adapter-types';
+import { useLiveOrchestraApply } from './use-live-orchestra-apply';
 
 const BlueSynthBuilderEditor = React.lazy(() => import('./BlueSynthBuilderEditor'));
 const BlueX7Editor = React.lazy(() => import('../../../instruments/blue-x7-editor'));
@@ -33,6 +35,7 @@ interface InstrumentEditorPanelProps extends OrchestraMutationProps {
     onObservationStart?: () => void;
     onObservationResult?: () => void;
   };
+  liveOrchestra?: LiveOrchestraEditorTarget;
   onEditorUsable?: () => void;
 }
 
@@ -42,12 +45,16 @@ const EditorSurface = React.memo(function EditorSurface({
   onOrchestraPatch,
   embeddedUdoTarget,
   blueX7Runtime,
+  onBodyInput,
+  onApplyShortcut,
   onEditorUsable,
 }: {
   instrument: InstrumentSnapshot;
   projectUdos: readonly UdoDefinitionSnapshot[];
   embeddedUdoTarget?: UdoLibraryDropTarget;
   blueX7Runtime?: InstrumentEditorPanelProps['blueX7Runtime'];
+  onBodyInput?: (input: SelectedCodeEditorInput | null) => void;
+  onApplyShortcut?: (event: React.KeyboardEvent) => void;
   onEditorUsable?: () => void;
 } & OrchestraMutationProps): React.ReactElement {
   useEffect(() => {
@@ -78,6 +85,8 @@ const EditorSurface = React.memo(function EditorSurface({
           onInstrumentPatch={dispatchInstrumentPatch}
           onOrchestraPatch={onOrchestraPatch}
           embeddedUdoTarget={embeddedUdoTarget}
+          onBodyInput={onBodyInput}
+          onApplyShortcut={onApplyShortcut}
         />
       );
     case 'javascript':
@@ -117,6 +126,8 @@ const EditorSurface = React.memo(function EditorSurface({
           onInstrumentPatch={dispatchInstrumentPatch}
           onOrchestraPatch={onOrchestraPatch}
           embeddedUdoTarget={embeddedUdoTarget}
+          onBodyInput={onBodyInput}
+          onApplyShortcut={onApplyShortcut}
         />
       );
     case 'unknown':
@@ -140,9 +151,12 @@ function InstrumentEditorPanel({
   projectUdos,
   embeddedUdoTarget,
   blueX7Runtime,
+  liveOrchestra,
   onEditorUsable,
 }: InstrumentEditorPanelProps): React.ReactElement {
   const [activeTab, setActiveTab] = useState<'editor' | 'comments'>('editor');
+  const { control, handleShortcut, onBodyInput } = useLiveOrchestraApply(liveOrchestra);
+  const onApplyShortcut = liveOrchestra ? handleShortcut : undefined;
   const assignmentId = instrument?.assignmentId;
   const handleCommentChange = useCallback(
     (comment: string, metadata?: ProjectDocumentCommitMetadata) => {
@@ -177,7 +191,10 @@ function InstrumentEditorPanel({
 
   return (
     <section className="flex h-full min-h-0 flex-col bg-blue-bg" aria-label="Instrument editor">
-      <div className="flex items-center gap-1 border-b border-blue-border bg-app-surface-strong px-2">
+      <div
+        className="flex items-center gap-1 border-b border-blue-border bg-app-surface-strong px-2"
+        onKeyDownCapture={onApplyShortcut}
+      >
         <button
           type="button"
           className={cn(
@@ -202,6 +219,7 @@ function InstrumentEditorPanel({
         >
           Comments
         </button>
+        {control}
       </div>
 
       <div className="relative min-h-0 flex-1">
@@ -227,6 +245,8 @@ function InstrumentEditorPanel({
               onOrchestraPatch={onOrchestraPatch}
               embeddedUdoTarget={embeddedUdoTarget}
               blueX7Runtime={blueX7Runtime}
+              onBodyInput={liveOrchestra ? onBodyInput : undefined}
+              onApplyShortcut={onApplyShortcut}
               onEditorUsable={onEditorUsable}
             />
           </Suspense>
@@ -237,6 +257,7 @@ function InstrumentEditorPanel({
           }
           aria-hidden={activeTab !== 'comments'}
           style={{ visibility: activeTab === 'comments' ? 'visible' : 'hidden' }}
+          onKeyDownCapture={onApplyShortcut}
         >
           <InstrumentCommentsPanel
             comment={instrument.comment}

@@ -1,3 +1,4 @@
+import { authoredClipsFixture } from './clips/clips-test-fixtures';
 import { describe, expect, it } from 'vite-plus/test';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -798,4 +799,34 @@ describe('BlueData.deepCopy forbidden static boundary', () => {
       expect(beforeEffect.getParameters()[0].getFixedValue()).toBe(0.3);
     });
   });
+});
+
+it('preserves authored Clips identities and rebinds independent copies into the copied library', () => {
+  const { data, audio, definition } = authoredClipsFixture();
+  data.getClips().setCell('empty', {
+    kind: 'clip',
+    groupId: 'g1',
+    trackId: 't-g1',
+    id: 'sound',
+    mode: 'oneShot',
+    item: audio,
+  });
+  const copy = data.deepCopy();
+  const old = data.getClips().getCell('verse', 'g1', 't-g1');
+  const cell = copy.getClips().getCell('verse', 'g1', 't-g1');
+  const copiedAudio = copy.getClips().getCell('empty', 'g1', 't-g1');
+  if (old?.kind !== 'clip' || cell?.kind !== 'clip' || copiedAudio?.kind !== 'clip')
+    throw Error('missing copies');
+  expect(cell.id).toBe(old.id);
+  expect(cell.item).not.toBe(old.item);
+  expect((cell.item as Instance).getSoundObject()).toBe(
+    copy.getSoundObjectLibrary().getAllObjects()[0],
+  );
+  expect((cell.item as Instance).getSoundObject()).not.toBe(definition);
+  expect(copiedAudio.item.saveAsXML().toXml()).toBe(audio.saveAsXML().toXml());
+  copiedAudio.item.setName('independent');
+  expect(audio.getName()).not.toBe('independent');
+  expect((copy.getSoundObjectLibrary().getAllObjects()[0] as GenericScore).getScoreText()).toBe(
+    definition.getScoreText(),
+  );
 });

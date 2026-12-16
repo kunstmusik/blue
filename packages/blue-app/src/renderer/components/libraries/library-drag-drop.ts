@@ -1,7 +1,8 @@
-import type {
-  LibraryBrowseNode,
-  LibraryDragDescriptor,
-  LibraryTransferSourceReference,
+import {
+  isLibraryDragDescriptor,
+  type LibraryBrowseNode,
+  type LibraryDragDescriptor,
+  type LibraryTransferSourceReference,
 } from '../../../shared/unified-library';
 
 export const BLUE_LIBRARY_DRAG_MIME = 'application/x-blue-library-drag';
@@ -43,12 +44,8 @@ export function readLibraryDragDescriptor(
   dataTransfer: DataTransfer,
 ): LibraryDragDescriptor | null {
   try {
-    const parsed = JSON.parse(
-      dataTransfer.getData(BLUE_LIBRARY_DRAG_MIME),
-    ) as Partial<LibraryDragDescriptor>;
-    return typeof parsed.dragSessionId === 'string' && typeof parsed.libraryType === 'string'
-      ? (parsed as LibraryDragDescriptor)
-      : null;
+    const parsed: unknown = JSON.parse(dataTransfer.getData(BLUE_LIBRARY_DRAG_MIME));
+    return isLibraryDragDescriptor(parsed) ? parsed : null;
   } catch {
     return null;
   }

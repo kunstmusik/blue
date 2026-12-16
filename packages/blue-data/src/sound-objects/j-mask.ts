@@ -8,6 +8,7 @@ import { canonicalSeed, readSeed } from '../note-processors/xml-policy';
  * The nested field/generator model is implemented in jmask-support.ts.
  */
 import { AbstractSoundObject } from './abstract-sound-object';
+import { generatePlacementNotes } from '../score/runtime-score-provenance';
 import { NoteList } from './note-list';
 import { TimeContext } from '../time/time-context';
 import { CompileData } from '../compile-data';
@@ -82,10 +83,16 @@ export class JMask extends AbstractSoundObject {
     this._field = field;
   }
 
-  private generateRawNotes(context: TimeContext): { notes: NoteList; duration: number } {
-    const rnd = this._seedUsed ? new JavaRandom(BigInt(this._seed)) : new JavaRandom();
+  private generateRawNotes(
+    context: TimeContext,
+    compileData?: CompileData,
+  ): { notes: NoteList; duration: number } {
     const duration = this.getSubjectiveDuration().toBeats(context);
-    const notes = this._field.generateNotesFromCopy(duration, rnd, this._generationMode);
+    const generate = (reserve?: (fields: number) => void) => {
+      const rnd = this._seedUsed ? new JavaRandom(BigInt(this._seed)) : new JavaRandom();
+      return this._field.generateNotesFromCopy(duration, rnd, this._generationMode, reserve);
+    };
+    const notes = compileData ? generatePlacementNotes(compileData, this, generate) : generate();
     return { notes, duration };
   }
 
@@ -107,7 +114,11 @@ export class JMask extends AbstractSoundObject {
 
   /** Generates notes from the configured JMask fields and timing rules. */
   generateNotes(context: TimeContext, _renderStart = 0, _renderEnd = -1): NoteList {
-    const { notes, duration } = this.generateRawNotes(context);
+    return this.generateProcessedNotes(context);
+  }
+
+  private generateProcessedNotes(context: TimeContext, compileData?: CompileData): NoteList {
+    const { notes, duration } = this.generateRawNotes(context, compileData);
     return this.finalizeGeneratedNotes(
       applyNoteProcessorChain(notes, this.getNoteProcessorChain()),
       duration,
@@ -117,11 +128,11 @@ export class JMask extends AbstractSoundObject {
 
   override generateForCSD(
     context: TimeContext,
-    _compileData: CompileData,
-    startTime: number,
-    endTime: number,
+    compileData: CompileData,
+    _startTime: number,
+    _endTime: number,
   ): NoteList {
-    return this.generateNotes(context, startTime, endTime);
+    return this.generateProcessedNotes(context, compileData);
   }
 
   /** Generates the JMask sound object’s Csound notes, awaiting asynchronous generators or processors through the compile context. */
@@ -131,7 +142,7 @@ export class JMask extends AbstractSoundObject {
     _startTime: number,
     _endTime: number,
   ): Promise<NoteList> {
-    const { notes, duration } = this.generateRawNotes(context);
+    const { notes, duration } = this.generateRawNotes(context, compileData);
     return this.finalizeGeneratedNotes(
       await applyNoteProcessorChainAsync(notes, this.getNoteProcessorChain(), compileData),
       duration,

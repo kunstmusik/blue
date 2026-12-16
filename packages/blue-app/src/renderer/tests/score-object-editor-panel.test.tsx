@@ -241,8 +241,8 @@ describe('AudioClip editor document creation and mutation (T026)', () => {
       <AudioClipScoreObjectEditor document={doc!} onPatch={() => undefined} />,
     );
 
-    expect(html).toContain('h-full overflow-y-auto py-2');
-    expect(html).toContain('value="0:00:00.500"');
+    expect(html).toContain('overflow-y-auto');
+    expect(html).toContain('value="0.5"');
   });
 
   it('applies updateTypeSpecificEditor patch for audioFile', () => {

@@ -312,6 +312,30 @@ describe('parseForBase', () => {
     expect(parseForBase('1.2', 'BBT', SIMPLE_4_4, false)).toBeCloseTo(1, EPSILON);
   });
 
+  it.each([
+    ['BEATS', '2oops'],
+    ['SECONDS', '2oops'],
+    ['TIME', '00:00:01.5oops'],
+    ['TIME', '00:00:01.5.1'],
+    ['TIME', '00:60:01'],
+    ['SMPTE', '00:00:00:01oops'],
+    ['FRAME', '3.5'],
+    ['BBT', '0.2.1oops'],
+    ['BBST', '0.2.1.1oops'],
+    ['BBF', '0.2oops.34'],
+  ])('rejects malformed %s input %s', (base, value) => {
+    expect(parseForBase(value, base, SIMPLE_4_4, true)).toBeNull();
+  });
+
+  it.each([
+    ['00:00:01.5', 1.5],
+    ['0:01.05', 1.05],
+    ['0:01.005', 1.005],
+    ['0:01.0005', 1.0005],
+  ])('interprets the fraction in %s as decimal seconds', (value, seconds) => {
+    expect(parseForBase(value, 'TIME', SIMPLE_4_4, true)).toBeCloseTo(seconds, EPSILON);
+  });
+
   it('parses BBST position mode', () => {
     expect(parseForBase('1.1.2.0', 'BBST', SIMPLE_4_4, false)).toBeCloseTo(0.25, EPSILON);
   });

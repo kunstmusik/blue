@@ -1,5 +1,6 @@
 import { McpServer, type CallToolResult, type ServerContext } from '@modelcontextprotocol/server';
 import * as z from 'zod';
+import { CSOUND_MAX_OUTPUT_CHANNELS } from '@blue/data';
 import type { McpBridge, McpResult } from './mcp-bridge';
 import { validateMcpWavFilename } from './mcp-render';
 import {
@@ -159,9 +160,9 @@ const setProjectPropertiesInputSchema = z
         title: z.string().max(1000).optional(),
         author: z.string().max(1000).optional(),
         notes: z.string().max(200000).optional(),
-        sampleRate: z.number().int().min(1).max(1920000).optional(),
-        ksmps: z.number().int().min(1).max(65536).optional(),
-        nchnls: z.number().int().min(1).max(256).optional(),
+        sampleRate: z.number().int().min(1).optional(),
+        ksmps: z.number().int().min(1).max(0x7fffffff).optional(),
+        nchnls: z.number().int().min(1).max(CSOUND_MAX_OUTPUT_CHANNELS).optional(),
       })
       .strict()
       .refine(

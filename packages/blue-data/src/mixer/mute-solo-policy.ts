@@ -525,8 +525,12 @@ function selectReverse(
  * signature are stale and must not be staged. Including identity prevents a
  * reordered source list from making an ordinal appear to belong to its old
  * channel; including names makes route renames require a fresh compile.
+ * @param ignoreEffectPositions - Keep send ownership fixed when positions change only because of effects.
  */
-export function getMixerRouteSignature(graph: MixerRouteGraph): string {
+export function getMixerRouteSignature(
+  graph: MixerRouteGraph,
+  ignoreEffectPositions = false,
+): string {
   return JSON.stringify({
     nodes: graph.nodes.map((node) => ({
       ordinal: node.ordinal,
@@ -540,7 +544,7 @@ export function getMixerRouteSignature(graph: MixerRouteGraph): string {
       sourceIdentity: graph.nodes[edge.sourceOrdinal]?.identity ?? '',
       kind: edge.kind,
       chainKind: edge.chainKind,
-      chainIndex: edge.chainIndex,
+      chainIndex: ignoreEffectPositions ? undefined : edge.chainIndex,
       entryIdentity: edge.entryIdentity,
       targetOrdinal: edge.targetOrdinal,
       targetIdentity:
@@ -572,8 +576,12 @@ export function computeMixerGateStateForMixer(mixer: Mixer): MixerGateState {
  * Canonical live-edit intent for the runtime: the topology signature and
  * complete gate vector derived from current channel flags, or null when the
  * mixer is disabled (no gate publication applies).
+ * @param ignoreEffectPositions - Use fixed send ownership across interactive effect movement.
  */
-export function resolveMixerGateIntent(mixer: Mixer): {
+export function resolveMixerGateIntent(
+  mixer: Mixer,
+  ignoreEffectPositions = false,
+): {
   /** Signature identifying the graph topology for this gate vector. */
   signature: string;
   /** Resolved gate targets in compiled gate order. */
@@ -582,5 +590,5 @@ export function resolveMixerGateIntent(mixer: Mixer): {
   if (!mixer.isEnabled()) return null;
   const graph = buildMixerRouteGraph(mixer);
   const state = computeMixerGateState(graph);
-  return { signature: getMixerRouteSignature(graph), values: state.gates };
+  return { signature: getMixerRouteSignature(graph, ignoreEffectPositions), values: state.gates };
 }

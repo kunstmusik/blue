@@ -1,7 +1,6 @@
 import React from 'react';
 import { useProjectStore } from '../../../../stores/project-store';
-import { useBlueLiveStore } from '../../../../stores/blue-live-store';
-import { usePlaybackStore } from '../../../../stores/playback-store';
+import { useCodeEvaluation } from '../editors/use-code-evaluation';
 import SelectedCodeEditor from '../editors/SelectedCodeEditor';
 import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
 
@@ -9,9 +8,7 @@ export default function LiveCodeTab(): React.ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
   const blueLive = useProjectStore((state) => state.blueLive);
   const applyBlueLivePatch = useProjectStore((state) => state.applyBlueLivePatch);
-  const blueLiveRunning = useBlueLiveStore((state) => state.running);
-  const playbackStatus = usePlaybackStore((state) => state.status);
-  const evaluateEnabled = blueLiveRunning || playbackStatus === 'playing';
+  const evaluation = useCodeEvaluation('orc', 'BlueLiveLiveCodeTab');
 
   if (!loaded || !blueLive) {
     return (
@@ -30,7 +27,8 @@ export default function LiveCodeTab(): React.ReactElement {
           color: 'var(--color-app-text-muted)',
         }}
       >
-        Live Code — Csound orchestra text evaluated into Blue Live first, then realtime playback
+        Turn on Project Audio to evaluate Live Code. Your code can change or stop music while Score
+        and Clips play.
       </div>
       <div style={{ flex: 1, minHeight: '240px' }}>
         <SelectedCodeEditor
@@ -48,14 +46,7 @@ export default function LiveCodeTab(): React.ReactElement {
           onChange={(text, metadata?: ProjectDocumentCommitMetadata) =>
             applyBlueLivePatch({ type: 'updateLiveCodeText', text }, metadata)
           }
-          evaluateCodeEnabled={evaluateEnabled}
-          onEvaluateCode={(text) => {
-            window.blueAPI?.evaluateCode({
-              editorKind: 'orc',
-              text,
-              sourcePanelId: 'BlueLiveLiveCodeTab',
-            });
-          }}
+          {...evaluation}
         />
       </div>
       <div
@@ -65,7 +56,7 @@ export default function LiveCodeTab(): React.ReactElement {
           color: 'var(--color-app-text-subtle)',
         }}
       >
-        Shortcut: Cmd/Ctrl-Enter evaluates the current line or enclosing block.
+        Press Cmd/Ctrl+Enter to evaluate the selection, current line or enclosing block.
       </div>
     </div>
   );

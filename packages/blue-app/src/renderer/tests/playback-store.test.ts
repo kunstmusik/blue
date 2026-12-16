@@ -15,10 +15,17 @@ import {
   __testResetPlaybackSessionWatermark,
   type PlaybackLifecycle,
 } from '../stores/playback-store';
-import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
+import {
+  createEmptyProjectEditorSnapshot,
+  type ProjectDocumentCommitReceipt,
+} from '../../shared/project-editor';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import { useProjectStore } from '../stores/project-store';
+import type { RuntimeScorePlaybackStatus } from '../../shared/runtime-score-playback';
 
-vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
+vi.mock('sonner', () => ({
+  toast: { error: vi.fn(), getToasts: () => [], dismiss: vi.fn() },
+}));
 
 it('reports playback errors from the engine status and IPC with one toast ID', () => {
   const playback = usePlaybackStore.getState();
@@ -66,10 +73,14 @@ it('preserves an active audition through a partial internal restart (T052)', () 
   });
 });
 
-function seedProject(renderStartTime = 8): void {
+function seedProject(
+  renderStartTime = 8,
+  identity?: { documentId: string; sessionId: number },
+): void {
   const snapshot = createEmptyProjectEditorSnapshot();
 
   useProjectStore.getState().setProjectInfo({
+    ...identity,
     title: 'Playback Test',
     author: 'Test Author',
     sampleRate: '44100',
@@ -105,8 +116,8 @@ beforeEach(() => {
   vi.mocked(toast.error).mockClear();
   vi.useFakeTimers();
   vi.setSystemTime(new Date('2026-01-01T00:00:00.000Z'));
-  __testResetPlaybackSessionWatermark();
   usePlaybackStore.getState().reset();
+  __testResetPlaybackSessionWatermark();
   usePlaybackStore.setState({
     followPlayback: true,
     savedFollowPlayback: true,
@@ -389,6 +400,7 @@ describe('playback store authoritative clock', () => {
     const pending = usePlaybackStore.getState().auditionScoreObjects(['sobj-1'], owner);
     await vi.waitFor(() => expect(api.auditionScoreObjects).toHaveBeenCalledOnce());
     await usePlaybackStore.getState().stopAuditioning(owner);
+    usePlaybackStore.getState().setStatus({ status: 'stopping', auditioning: false });
     rejectStart(new Error('Cancelled compilation'));
     await pending;
     expect(usePlaybackStore.getState()).toMatchObject({
@@ -396,7 +408,35 @@ describe('playback store authoritative clock', () => {
       isAuditioning: false,
       auditionOwner: null,
     });
+    expect(toast.error).not.toHaveBeenCalled();
   });
+
+  it.each(['transport Stop', 'host stopping status'])(
+    'reports the current audition start rejection after %s',
+    async (stopSource) => {
+      seedProject(4);
+      const invoke = vi.mocked(window.blueAPI.auditionScoreObjects);
+      const reply = Promise.withResolvers<boolean>();
+      invoke.mockReturnValueOnce(reply.promise);
+      const pending = usePlaybackStore.getState().auditionScoreObjects(['sobj-1']);
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+
+      if (stopSource === 'transport Stop') {
+        await usePlaybackStore.getState().stop();
+      } else {
+        usePlaybackStore.getState().setStatus({ status: 'stopping' });
+      }
+      expect(usePlaybackStore.getState().status).toBe('stopping');
+
+      reply.reject(new Error('The audition start could not finish.'));
+      await pending;
+      expect(usePlaybackStore.getState()).toMatchObject({ status: 'error', isAuditioning: false });
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        'Playback failed',
+        expect.objectContaining({ description: 'The audition start could not finish.' }),
+      );
+    },
+  );
 
   it('keeps library audition ownership through lifecycle reports and clears it on ordinary playback', async () => {
     seedProject(4);
@@ -938,6 +978,29 @@ describe('playback lifecycle transitions and atomic compatibility projection (US
     expect(usePlaybackStore.getState().status).toBe('playing');
     expect(usePlaybackStore.getState().clock?.sampleFrames).toBe(1000);
     expect(playbackApi().syncFollowPlaybackState).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['togglePlay', 'togglePlay'],
+    ['startFresh', 'restartPlayback'],
+  ] as const)('reports a %s rejection after an early playing status', async (action, apiMethod) => {
+    seedProject(0);
+    const invoke = vi.mocked(window.blueAPI[apiMethod]);
+    const reply = Promise.withResolvers<boolean>();
+    invoke.mockReturnValueOnce(reply.promise);
+
+    const pending = usePlaybackStore.getState()[action]();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    usePlaybackStore.getState().setStatus({ status: 'playing' });
+
+    reply.reject(new Error('The playback start could not finish.'));
+    await pending;
+
+    expect(usePlaybackStore.getState().status).toBe('error');
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      'Playback failed',
+      expect.objectContaining({ description: 'The playback start could not finish.' }),
+    );
   });
 
   it('fences local start replies and errors by attempt identity', async () => {
@@ -1668,5 +1731,420 @@ describe('playback lifecycle transitions and atomic compatibility projection (US
       expect(projStoppingCleared.isAuditioning).toBe(false);
       expect(projStoppingCleared.isPlaying).toBe(false);
     });
+  });
+});
+
+describe('Runtime Score status projection', () => {
+  it('keeps the last applied revision audible through failure and clears a recovered diagnostic', () => {
+    const playback = usePlaybackStore.getState();
+    const applied = {
+      path: 'runtime',
+      sessionId: 7,
+      sequence: 11,
+      transport: 'playing',
+      positionBeat: 15.5,
+      positionSeconds: 7.75,
+      requestedRevision: 4,
+      acceptedRevision: 4,
+      appliedRevision: 4,
+    } as const satisfies RuntimeScorePlaybackStatus;
+    playback.acceptRuntimeScoreStatus(applied);
+    const failed = {
+      ...applied,
+      sequence: 13,
+      requestedRevision: 5,
+      diagnostic: { kind: 'failed', reason: 'Correct the PianoRoll template or restart.' },
+    } as const satisfies RuntimeScorePlaybackStatus;
+    playback.acceptRuntimeScoreStatus(failed);
+    playback.acceptRuntimeScoreStatus({
+      ...applied,
+      sequence: 12,
+      requestedRevision: 5,
+      diagnostic: { kind: 'pending', reason: 'Preparing revision 5.' },
+    });
+    expect(usePlaybackStore.getState()).toMatchObject({
+      status: 'playing',
+      runtimeScoreStatus: failed,
+    });
+
+    const recovered = {
+      ...applied,
+      sequence: 14,
+      requestedRevision: 6,
+      acceptedRevision: 6,
+      appliedRevision: 6,
+      positionBeat: 16,
+      positionSeconds: 8,
+    };
+    playback.acceptRuntimeScoreStatus(recovered);
+    expect(usePlaybackStore.getState().runtimeScoreStatus).toEqual(recovered);
+
+    playback.reset();
+    playback.acceptRuntimeScoreStatus({ ...applied, sequence: 15 });
+    expect(usePlaybackStore.getState().runtimeScoreStatus).toBeNull();
+    expect(usePlaybackStore.getState().status).toBe('idle');
+  });
+
+  it('keeps the staged session alive until its ordered Play applies', () => {
+    const playback = usePlaybackStore.getState();
+    const staged = {
+      path: 'runtime',
+      sessionId: 3,
+      sequence: 1,
+      transport: 'starting',
+      positionBeat: 0,
+      positionSeconds: 0,
+      requestedRevision: 1,
+      appliedRevision: null,
+      acceptedRevision: 1,
+    } as const;
+    playback.acceptRuntimeScoreStatus(staged);
+    expect(usePlaybackStore.getState().status).toBe('starting');
+    playback.acceptRuntimeScoreStatus({
+      ...staged,
+      sequence: 2,
+      appliedRevision: 1,
+      transport: 'playing',
+    });
+    expect(usePlaybackStore.getState()).toMatchObject({
+      status: 'playing',
+      runtimeScoreStatus: { sessionId: 3, appliedRevision: 1 },
+    });
+  });
+
+  it('keeps a rejected pause actionable and clears a stale control response after a replacement', async () => {
+    const playback = usePlaybackStore.getState();
+    const initial = {
+      path: 'runtime',
+      sessionId: 7,
+      sequence: 15,
+      transport: 'playing',
+      positionBeat: 0,
+      positionSeconds: 0,
+      requestedRevision: 1,
+      acceptedRevision: 1,
+      appliedRevision: 1,
+    } as const satisfies RuntimeScorePlaybackStatus;
+    playback.acceptRuntimeScoreStatus(initial);
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce({ status: 'rejected', reason: 'Pause is unavailable.' });
+    window.blueAPI.controlRuntimeScore = invoke;
+    await playback.controlRuntimeScore('pause');
+    expect(usePlaybackStore.getState()).toMatchObject({
+      runtimeScoreStatus: initial,
+      runtimeControlPending: null,
+      runtimeControlError: 'Pause is unavailable.',
+    });
+
+    let rejectPauseLater: ((value: unknown) => void) | undefined;
+    invoke.mockReturnValueOnce(
+      new Promise((resolve) => {
+        rejectPauseLater = resolve;
+      }),
+    );
+    const pending = playback.controlRuntimeScore('pause');
+    playback.acceptRuntimeScoreStatus({ path: 'static', sessionId: 8, sequence: 16 });
+    rejectPauseLater?.({ status: 'unavailable', reason: 'Old session is closed.' });
+    await pending;
+    expect(usePlaybackStore.getState()).toMatchObject({
+      runtimeScoreStatus: { path: 'static', sessionId: 8 },
+      runtimeControlPending: null,
+      runtimeControlError: null,
+    });
+  });
+
+  it('retires active Runtime Score state on external terminal setStatus transitions (T047)', async () => {
+    const playback = usePlaybackStore.getState();
+    const active = {
+      path: 'runtime',
+      sessionId: 21,
+      sequence: 10,
+      transport: 'playing',
+      positionBeat: 4,
+      positionSeconds: 2,
+      requestedRevision: 2,
+      acceptedRevision: 2,
+      appliedRevision: 2,
+    } as const satisfies RuntimeScorePlaybackStatus;
+
+    for (const terminalStatus of ['stopped', 'idle', 'error'] as const) {
+      playback.reset();
+      __testResetPlaybackSessionWatermark();
+      const sessionStatus = { ...active, sessionId: 21, sequence: 10 };
+      playback.acceptRuntimeScoreStatus(sessionStatus);
+
+      let resolvePause!: (value: unknown) => void;
+      window.blueAPI.controlRuntimeScore = vi.fn().mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolvePause = resolve;
+        }),
+      );
+      const pendingPause = playback.controlRuntimeScore('pause');
+      expect(usePlaybackStore.getState().runtimeControlPending).toEqual({
+        type: 'pause',
+        sessionId: 21,
+      });
+
+      playback.setStatus({
+        status: terminalStatus,
+        message: terminalStatus === 'error' ? 'Engine exited unexpectedly' : 'Stopped',
+      });
+
+      expect(usePlaybackStore.getState()).toMatchObject({
+        status: terminalStatus,
+        isPlaying: false,
+        runtimeScoreStatus: null,
+        runtimeControlPending: null,
+        runtimeControlError: null,
+      });
+
+      // Late updates or late control responses from the retired session are ignored.
+      playback.acceptRuntimeScoreStatus({ ...sessionStatus, sequence: 11, positionBeat: 9 });
+      expect(usePlaybackStore.getState().runtimeScoreStatus).toBeNull();
+
+      resolvePause({ status: 'unavailable', reason: 'Session already closed' });
+      await pendingPause;
+      expect(usePlaybackStore.getState().runtimeControlError).toBeNull();
+    }
+  });
+
+  it('falls back to stopPlayback when controlRuntimeScore stop fails, throws, or is unavailable (T047)', async () => {
+    const playback = usePlaybackStore.getState();
+    const active = {
+      path: 'runtime',
+      sessionId: 30,
+      sequence: 20,
+      transport: 'playing',
+      positionBeat: 2,
+      positionSeconds: 1,
+      requestedRevision: 1,
+      acceptedRevision: 1,
+      appliedRevision: 1,
+    } as const satisfies RuntimeScorePlaybackStatus;
+
+    // 1. Admitted stop does not invoke whole-engine stopPlayback fallback immediately.
+    playback.acceptRuntimeScoreStatus(active);
+    const control = vi.fn().mockResolvedValueOnce({ status: 'applied' });
+    const stopPlayback = vi.fn().mockResolvedValue(undefined);
+    window.blueAPI.controlRuntimeScore = control;
+    window.blueAPI.stopPlayback = stopPlayback;
+
+    await playback.stop();
+    expect(control).toHaveBeenCalledWith({ type: 'stop', sessionId: 30 });
+    expect(stopPlayback).not.toHaveBeenCalled();
+
+    // 2. Unavailable response falls back to stopPlayback.
+    playback.reset();
+    __testResetPlaybackSessionWatermark();
+    playback.acceptRuntimeScoreStatus({ ...active, sessionId: 31, sequence: 21 });
+    control.mockResolvedValueOnce({ status: 'unavailable', reason: 'Session lost' });
+
+    await playback.stop();
+    expect(stopPlayback).toHaveBeenCalledTimes(1);
+
+    // 3. Thrown error falls back to stopPlayback.
+    playback.reset();
+    __testResetPlaybackSessionWatermark();
+    playback.acceptRuntimeScoreStatus({ ...active, sessionId: 32, sequence: 22 });
+    control.mockRejectedValueOnce(new Error('IPC disconnected'));
+
+    await playback.stop();
+    expect(stopPlayback).toHaveBeenCalledTimes(2);
+  });
+
+  it('issues explicit Runtime Score seek for Rewind to Start and cursor seek gestures without a Score revision change (T051)', async () => {
+    seedProject(0);
+    const playback = usePlaybackStore.getState();
+    const control = vi.fn().mockResolvedValue({ status: 'applied' });
+    window.blueAPI.controlRuntimeScore = control;
+
+    const active = {
+      path: 'runtime',
+      sessionId: 40,
+      sequence: 30,
+      transport: 'playing',
+      positionBeat: 12,
+      positionSeconds: 6,
+      requestedRevision: 1,
+      acceptedRevision: 1,
+      appliedRevision: 1,
+    } as const satisfies RuntimeScorePlaybackStatus;
+    playback.acceptRuntimeScoreStatus(active);
+
+    // Rewind to Start when renderStartTime is already 0 still emits seek(0).
+    playbackApi().commitProjectDocumentPatches.mockResolvedValueOnce({
+      sessionId: useProjectStore.getState().sessionId,
+      revision: 1,
+      changed: false,
+      patchAccepted: [true],
+    });
+    useProjectStore.getState().rewindToStart();
+    await useProjectStore.getState().flushPendingPatches();
+    expect(control).toHaveBeenCalledWith({
+      type: 'seek',
+      sessionId: 40,
+      positionBeat: 0,
+    });
+    expect(usePlaybackStore.getState().runtimeControlPending).toBeNull();
+
+    // Changed cursor positions belong to the canonical history commit.
+    control.mockClear();
+    await useProjectStore
+      .getState()
+      .applyProjectDocumentPatch(
+        { transport: { renderStartTime: 8.5, renderEndTime: -1 } },
+        { label: 'Set Render Start Time', phase: 'single' },
+      );
+    expect(control).not.toHaveBeenCalled();
+    const rejected = { sessionId: 0, revision: 1, changed: false, patchAccepted: [false] };
+    playbackApi().commitProjectDocumentPatches.mockResolvedValueOnce(rejected);
+    await useProjectStore.getState().flushPendingPatches();
+    expect(control).not.toHaveBeenCalled();
+
+    // Direct seek helper reports rejection without blocking subsequent transport controls.
+    control.mockResolvedValueOnce({ status: 'rejected', reason: 'Seek out of range.' });
+    await playback.controlRuntimeScore('seek', 999);
+    expect(usePlaybackStore.getState().runtimeControlError).toBe('Seek out of range.');
+    expect(usePlaybackStore.getState().runtimeControlPending).toBeNull();
+
+    // Terminal Runtime Score status ignores seeks.
+    control.mockClear();
+    playback.acceptRuntimeScoreStatus({ ...active, sequence: 31, transport: 'completed' });
+    useProjectStore.getState().rewindToStart();
+    await playback.seekRuntimeScore(4);
+    expect(control).not.toHaveBeenCalled();
+  });
+});
+
+describe('shared playback render-start seeks', () => {
+  function fixture(transport: SharedPlaybackStatus['transport'] = 'playing') {
+    const identity = { documentId: 'shared-ruler', sessionId: 20 };
+    seedProject(8, identity);
+    const fence = {
+      ...identity,
+      documentRevision: 4,
+      generation: '2',
+      runToken: '3',
+      appliedRevision: '1',
+    };
+    const status: SharedPlaybackStatus = {
+      sequence: '1',
+      available: true,
+      fence,
+      desired: 'alwaysOn',
+      effective: 'alwaysOn',
+      readiness: 'ready',
+      transport,
+      scoreParticipating: true,
+      positionBeat: 12,
+      tracks: [],
+    };
+    const { acceptSharedPlaybackStatus: publish } = usePlaybackStore.getState();
+    publish(status);
+    const seek = vi.fn().mockResolvedValue({ ok: true });
+    window.blueAPI.requestSharedPlayback = seek;
+    const commit = playbackApi().commitProjectDocumentPatches;
+    const receipt = (
+      revision: number,
+      { changed = true, accepted = true } = {},
+    ): ProjectDocumentCommitReceipt => ({
+      ...identity,
+      revision,
+      changed,
+      patchAccepted: [accepted],
+    });
+    const click = (positionBeat: number) =>
+      useProjectStore
+        .getState()
+        .applyProjectDocumentPatch(
+          { transport: { renderStartTime: positionBeat, renderEndTime: -1 } },
+          { label: 'Set Render Start Time', phase: 'single' },
+        );
+    const flush = () => useProjectStore.getState().flushPendingPatches();
+    const expectedSeek = (positionBeat: number, revision: number) => ({
+      ...fence,
+      documentRevision: revision,
+      type: 'seek',
+      positionBeat,
+      fromRenderStart: true,
+    });
+    return { status, fence, publish, commit, receipt, click, flush, seek, expectedSeek };
+  }
+
+  it.each(['playing', 'paused'] as const)(
+    'seeks after an accepted changed click and an accepted repeated click while %s',
+    async (transport) => {
+      const { status, fence, publish, commit, receipt, click, flush, seek, expectedSeek } =
+        fixture(transport);
+      const pending = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+      commit.mockReturnValueOnce(pending.promise);
+      await click(14);
+      expect(useProjectStore.getState().transport.renderStartTime).toBe(14);
+      const settled = flush();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(seek).not.toHaveBeenCalled();
+      pending.resolve(receipt(5));
+      await settled;
+      expect(seek).toHaveBeenCalledExactlyOnceWith(expectedSeek(14, 5));
+
+      publish({
+        ...status,
+        sequence: '2',
+        fence: { ...fence, documentRevision: 5 },
+        positionBeat: 19,
+      });
+      commit.mockResolvedValueOnce(receipt(5, { changed: false }));
+      await click(14);
+      await flush();
+      expect(seek.mock.calls).toEqual([[expectedSeek(14, 5)], [expectedSeek(14, 5)]]);
+    },
+  );
+
+  it.each([8, 14])(
+    'does not seek when the canonical click at beat %s is rejected',
+    async (beat) => {
+      const { commit, receipt, click, flush, seek } = fixture();
+      commit.mockResolvedValueOnce(receipt(4, { changed: false, accepted: false }));
+      await click(beat);
+      await flush();
+      expect(commit).toHaveBeenCalledTimes(1);
+      expect(seek).not.toHaveBeenCalled();
+    },
+  );
+
+  it('does not seek in a replacement musical run when an old click settles', async () => {
+    const { status, fence, publish, commit, receipt, click, flush, seek } = fixture();
+    const pending = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+    commit.mockReturnValueOnce(pending.promise);
+    await click(8);
+    const settled = flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commit).toHaveBeenCalledTimes(1);
+    publish({ ...status, sequence: '2', transport: 'stopped' });
+    publish({ ...status, sequence: '3', fence: { ...fence, runToken: '4' }, positionBeat: 1 });
+    pending.resolve(receipt(4, { changed: false }));
+    await settled;
+    expect(seek).not.toHaveBeenCalled();
+  });
+
+  it('seeks only the latest click if it replaces a click with an outstanding commit', async () => {
+    const { commit, receipt, click, flush, seek, expectedSeek } = fixture();
+    const first = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+    const second = Promise.withResolvers<ProjectDocumentCommitReceipt>();
+    commit.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    await click(14);
+    const settled = flush();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commit).toHaveBeenCalledTimes(1);
+    await click(16);
+    first.resolve(receipt(5));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commit).toHaveBeenCalledTimes(2);
+    expect(seek).not.toHaveBeenCalled();
+    second.resolve(receipt(6));
+    await settled;
+    expect(seek).toHaveBeenCalledExactlyOnceWith(expectedSeek(16, 6));
   });
 });

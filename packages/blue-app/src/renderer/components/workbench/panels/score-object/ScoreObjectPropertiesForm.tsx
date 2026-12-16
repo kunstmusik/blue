@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { ProjectDocumentCommitMetadata } from '../../../../../shared/project-history';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type {
   NoteProcessorChainSnapshot,
   ScoreObjectEditorDocumentSnapshot,
@@ -10,15 +11,22 @@ import {
   BLUE_INSPECTOR_ROW_CLASS,
   BLUE_INSPECTOR_VALUE_TEXT_CLASS,
 } from '../shared/compactFieldStyles';
+import { useProjectInputSettlement } from '../../../../hooks/use-project-input-settlement';
 import TimeUnitEditor from './TimeUnitEditor';
 import NoteProcessorChainEditor from './note-processors/NoteProcessorChainEditor';
 import ColorPickerButton from '../../../ColorPicker';
 import { AppSelect } from '../../../AppSelect';
-import { formatForBase } from '../../../../time/time-unit-logic';
+import {
+  buildValidatedBoundedAudioClipDurationBeatsEdit,
+  buildValidatedBoundedAudioClipDurationSecondsEdit,
+  formatForBase,
+  getAllowedAudioClipDurationTimeBases,
+  secondsToBeats,
+} from '../../../../time/time-unit-logic';
 
 interface ScoreObjectPropertiesFormProps {
   document: ScoreObjectEditorDocumentSnapshot;
-  onPatch: (patch: ScorePatch) => void;
+  onPatch: (patch: ScorePatch, metadata?: ProjectDocumentCommitMetadata) => void;
 }
 
 function FieldRow({
@@ -41,34 +49,63 @@ const INPUT_CLASS = BLUE_INSPECTOR_INPUT_CLASS;
 function CommitTextInput({
   value,
   onCommit,
+  settleProjectEdit = false,
 }: {
   value: string;
   onCommit: (v: string) => void;
+  settleProjectEdit?: boolean;
 }): React.ReactElement {
-  const [draft, setDraft] = useState(value);
+  const inputRef = useRef<HTMLInputElement>(null);
   const lastCommitted = useRef(value);
+  const latestDraft = useRef(value);
+  const [draft, setDraft] = useState(value);
+  const composing = useRef(false);
+  const updateDraft = useCallback((text: string) => {
+    latestDraft.current = text;
+    setDraft(text);
+  }, []);
 
-  useEffect(() => {
-    setDraft(value);
+  useLayoutEffect(() => {
+    updateDraft(value);
     lastCommitted.current = value;
-  }, [value]);
+  }, [updateDraft, value]);
 
   const commit = useCallback(() => {
-    if (draft !== lastCommitted.current) {
-      lastCommitted.current = draft;
-      onCommit(draft);
-    }
-  }, [draft, onCommit]);
+    const text = latestDraft.current;
+    if (text === lastCommitted.current || (settleProjectEdit && composing.current)) return;
+    lastCommitted.current = text;
+    onCommit(text);
+  }, [onCommit, settleProjectEdit]);
+  useProjectInputSettlement(inputRef, commit, settleProjectEdit);
 
   return (
     <input
+      ref={inputRef}
       type="text"
+      aria-label="Name"
       className={INPUT_CLASS}
       value={draft}
-      onChange={(e) => setDraft(e.target.value)}
+      data-history-scope={settleProjectEdit ? 'project' : undefined}
+      onChange={(e) => updateDraft(e.target.value)}
+      onCompositionStart={() => {
+        composing.current = true;
+      }}
+      onCompositionEnd={(e) => {
+        composing.current = false;
+        if (settleProjectEdit) updateDraft(e.currentTarget.value);
+      }}
       onBlur={commit}
       onKeyDown={(e) => {
-        if (e.key === 'Enter' && !e.nativeEvent.isComposing) commit();
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Enter') {
+          if (settleProjectEdit) e.preventDefault();
+          commit();
+        }
+        if (settleProjectEdit && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateDraft(lastCommitted.current);
+        }
       }}
     />
   );
@@ -76,9 +113,11 @@ function CommitTextInput({
 
 function ColorSwatch({
   color,
+  projectEdit,
   onChange,
 }: {
   color: number;
+  projectEdit: boolean;
   onChange: (v: number) => void;
 }): React.ReactElement {
   const hex = `#${(color >>> 0).toString(16).padStart(8, '0').slice(2)}`;
@@ -86,6 +125,7 @@ function ColorSwatch({
     <div className="flex items-center gap-2">
       <ColorPickerButton
         value={hex}
+        projectEdit={projectEdit}
         ariaLabel="Score object color"
         title="Score object color"
         className="h-6 w-6 rounded border border-blue-border"
@@ -165,48 +205,108 @@ export default function ScoreObjectPropertiesForm({
     };
   }, []);
 
+  const audioClipEditor = document.editor.kind === 'audioClip' ? document.editor : null;
   const handleNameCommit = useCallback(
     (name: string) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { name },
-      });
+      onPatch(
+        { type: 'updateSharedProperties', target, patch: { name } },
+        audioClipEditor ? { label: 'Rename Audio Clip', phase: 'single' } : undefined,
+      );
     },
-    [target, onPatch],
+    [audioClipEditor, target, onPatch],
   );
 
   const handleStartTimeCommit = useCallback(
     (value: number, timeBase: string) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { startTime: { value, timeBase } },
-      });
+      onPatch(
+        {
+          type: 'updateSharedProperties',
+          target,
+          patch: { startTime: { value, timeBase } },
+        },
+        audioClipEditor ? { label: 'Edit Audio Clip Start Time' } : undefined,
+      );
     },
-    [target, onPatch],
+    [audioClipEditor, target, onPatch],
+  );
+
+  const audioExcerpt = audioClipEditor?.excerpt;
+  const audioPlaybackClock = useMemo(
+    () =>
+      audioClipEditor?.playbackTempoPoints
+        ? { ...timeCtx, tempoEnabled: true, tempoPoints: audioClipEditor.playbackTempoPoints }
+        : timeCtx,
+    [audioClipEditor?.playbackTempoPoints, timeCtx],
   );
 
   const handleDurationCommit = useCallback(
-    (value: number, timeBase: string) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { subjectiveDuration: { value, timeBase } },
-      });
+    (value: number, timeBase: string): string | void => {
+      if (audioClipEditor && audioExcerpt) {
+        const result = buildValidatedBoundedAudioClipDurationBeatsEdit({
+          beats: value,
+          startBeat: shared.startTime.value,
+          fileStartTime: audioClipEditor.fileStartTime,
+          sourceEndSeconds: audioExcerpt.endSeconds,
+          audioDuration: audioClipEditor.audioDuration,
+          reverse: audioClipEditor.reverse,
+          sourceBpm: audioExcerpt.sourceBpm,
+          fadeIn: audioClipEditor.fadeIn,
+          fadeOut: audioClipEditor.fadeOut,
+          playbackClock: audioPlaybackClock,
+        });
+        if (result.error) return result.error;
+        if (result.edit) {
+          onPatch(
+            {
+              type: 'editAudioClipTiming',
+              target,
+              edit: result.edit,
+            },
+            { label: 'Trim Audio Clip' },
+          );
+        }
+        return;
+      }
+      let nextValue = value;
+      if (audioClipEditor && !audioClipEditor.looping && audioClipEditor.audioDuration > 0) {
+        const availableDurationBeats = secondsToBeats(
+          Math.max(0, audioClipEditor.audioDuration - audioClipEditor.fileStartTime),
+          timeCtx,
+        );
+        nextValue = Math.max(0.0001, Math.min(value, availableDurationBeats));
+      }
+      onPatch(
+        {
+          type: 'updateSharedProperties',
+          target,
+          patch: { subjectiveDuration: { value: nextValue, timeBase } },
+        },
+        audioClipEditor ? { label: 'Edit Audio Clip Duration' } : undefined,
+      );
     },
-    [target, onPatch],
+    [
+      audioClipEditor,
+      audioExcerpt,
+      audioPlaybackClock,
+      target,
+      shared.startTime.value,
+      timeCtx,
+      onPatch,
+    ],
   );
 
   const handleColorChange = useCallback(
     (backgroundColor: number) => {
-      onPatch({
-        type: 'updateSharedProperties',
-        target,
-        patch: { backgroundColor },
-      });
+      onPatch(
+        {
+          type: 'updateSharedProperties',
+          target,
+          patch: { backgroundColor },
+        },
+        audioClipEditor ? { label: 'Change Audio Clip Color', phase: 'single' } : undefined,
+      );
     },
-    [target, onPatch],
+    [audioClipEditor, target, onPatch],
   );
 
   const handleTimeBehaviorChange = useCallback(
@@ -290,28 +390,81 @@ export default function ScoreObjectPropertiesForm({
     tb !== undefined &&
     (machineLocalControls ?? target.supportsTimeBehavior);
 
+  const audioAllowedTimeBases = audioClipEditor
+    ? getAllowedAudioClipDurationTimeBases(audioExcerpt?.mode)
+    : undefined;
+  const audioExactSeconds =
+    audioClipEditor && audioExcerpt?.mode === 'original'
+      ? Math.max(0, audioExcerpt.endSeconds - audioClipEditor.fileStartTime)
+      : undefined;
+
+  const handleDurationSecondsCommit = useCallback(
+    (seconds: number): string | void => {
+      if (!audioClipEditor || !audioExcerpt) return;
+      const result = buildValidatedBoundedAudioClipDurationSecondsEdit({
+        seconds,
+        fileStartTime: audioClipEditor.fileStartTime,
+        sourceEndSeconds: audioExcerpt.endSeconds,
+        audioDuration: audioClipEditor.audioDuration,
+        reverse: audioClipEditor.reverse,
+        fadeIn: audioClipEditor.fadeIn,
+        fadeOut: audioClipEditor.fadeOut,
+      });
+      if (result.error) return result.error;
+      if (result.edit) {
+        onPatch(
+          {
+            type: 'editAudioClipTiming',
+            target,
+            edit: result.edit,
+          },
+          { label: 'Trim Audio Clip' },
+        );
+      }
+    },
+    [audioClipEditor, audioExcerpt, onPatch, target],
+  );
+
   return (
     <div className="py-2">
       <FieldRow label="Name:">
-        <CommitTextInput value={shared.name} onCommit={handleNameCommit} />
-      </FieldRow>
-
-      <FieldRow label="Start Time:">
-        <TimeUnitEditor
-          valueBeats={shared.startTime.value}
-          timeBase={shared.startTime.timeBase}
-          timeContext={timeCtx}
-          durationMode={false}
-          onCommit={handleStartTimeCommit}
+        <CommitTextInput
+          key={audioClipEditor ? JSON.stringify(target) : undefined}
+          value={shared.name}
+          onCommit={handleNameCommit}
+          settleProjectEdit={Boolean(audioClipEditor)}
         />
       </FieldRow>
 
+      {!target.clips && (
+        <FieldRow label="Start Time:">
+          <TimeUnitEditor
+            settleProjectEdit={Boolean(audioClipEditor)}
+            ariaLabel="Start Time"
+            valueBeats={shared.startTime.value}
+            timeBase={shared.startTime.timeBase}
+            timeContext={timeCtx}
+            durationMode={false}
+            onCommit={handleStartTimeCommit}
+          />
+        </FieldRow>
+      )}
+
       <FieldRow label="Subjective Duration:">
         <TimeUnitEditor
+          settleProjectEdit={Boolean(audioClipEditor)}
+          ariaLabel="Duration"
           valueBeats={shared.subjectiveDuration.value}
           timeBase={shared.subjectiveDuration.timeBase}
           timeContext={timeCtx}
           durationMode={true}
+          allowedTimeBases={audioAllowedTimeBases}
+          localBaseOnly={Boolean(audioExcerpt)}
+          referenceStartBeats={audioClipEditor ? shared.startTime.value : undefined}
+          exactDurationSeconds={audioExactSeconds}
+          onCommitSeconds={
+            audioExcerpt?.mode === 'original' ? handleDurationSecondsCommit : undefined
+          }
           onCommit={handleDurationCommit}
         />
       </FieldRow>
@@ -328,7 +481,11 @@ export default function ScoreObjectPropertiesForm({
       </FieldRow>
 
       <FieldRow label="Color:">
-        <ColorSwatch color={shared.backgroundColor} onChange={handleColorChange} />
+        <ColorSwatch
+          color={shared.backgroundColor}
+          projectEdit={audioClipEditor !== null}
+          onChange={handleColorChange}
+        />
       </FieldRow>
 
       {showSoundObjectFields && (
@@ -355,6 +512,7 @@ export default function ScoreObjectPropertiesForm({
 
               <FieldRow label="Repeat Point:">
                 <TimeUnitEditor
+                  settleProjectEdit={Boolean(audioClipEditor)}
                   valueBeats={shared.repeatPoint?.value ?? 0}
                   timeBase={shared.repeatPoint?.timeBase ?? 'beats'}
                   timeContext={timeCtx}

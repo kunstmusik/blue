@@ -11,7 +11,7 @@
  *   5. Await the pure preparation service.
  *   6. Re-check both fences (document revision + session generation) before and
  *      immediately before submission.
- *   7. Submit through the isolated Blue Live engine session.
+ *   7. Submit through the captured Project Audio generation.
  *
  * The controller accepts injected accessors so it can be unit-tested without
  * importing main.ts internals or spawning processes.
@@ -28,7 +28,9 @@ import type {
   LegacyBlueLiveTriggerResult,
 } from '../shared/project-editor';
 import { validateLegacyBlueLiveTriggerRequest } from '../shared/project-editor';
-import type { BlueLiveEngineSession, BlueLiveStatusSnapshot } from './blue-live-engine';
+import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
+import type { ProjectPerformance } from './project-performance';
+import { resolveTuningDependencies } from './tuning-scale-dependencies';
 
 export interface BlueLiveJavaRuntimeSession {
   ensureReady(
@@ -41,10 +43,9 @@ export interface BlueLiveJavaRuntimeSession {
 export interface BlueLiveTriggerEngineSession {
   isRunning(): boolean;
   getStatus(): BlueLiveStatusSnapshot;
-  submitPreparedScore(
-    scoreText: string,
-    expectedSessionId: number,
-  ): Promise<{ ok: boolean; message?: string }>;
+  readonly cancellationEpoch?: bigint;
+  retainInput?: ProjectPerformance['retainInput'];
+  submitPreparedBatch: ProjectPerformance['submitPreparedBatch'];
 }
 
 /**
@@ -67,12 +68,29 @@ export interface BlueLiveTriggerControllerAccessors {
   getJavaRuntimeSessionManager(): BlueLiveJavaRuntimeSession | null;
   /** Returns the current project file path, or null for an unsaved project. */
   getCurrentFilePath(): string | null;
+  onRepeatStateChanged?(): void;
 }
 
-interface BlueLiveRepeatConfiguration {
-  signature: string;
-  intervalMs: number;
-  periodStart: number;
+function validRepeatSettings(tempo: number, beats: number): boolean {
+  return (
+    Number.isInteger(tempo) &&
+    tempo >= 1 &&
+    tempo <= 300 &&
+    Number.isInteger(beats) &&
+    beats >= 1 &&
+    beats <= 256
+  );
+}
+
+const invalidRepeat = { ok: false, message: 'Repeat requires Tempo 1–300 and Repeat 1–256 beats' };
+
+interface ArmedRepeat {
+  session: BlueLiveTriggerEngineSession;
+  sessionId: number;
+  epoch: bigint | undefined;
+  release: (() => void) | undefined;
+  timer?: ReturnType<typeof setTimeout>;
+  settings?: { tempo: number; beats: number };
 }
 
 /**
@@ -81,13 +99,10 @@ interface BlueLiveRepeatConfiguration {
  * `busy`.
  */
 export class BlueLiveTriggerController {
-  private inFlight = false;
+  private inFlight?: () => boolean;
+  private gateEpoch = 0;
   private acceptingTriggers = true;
-  private repeatTimer: ReturnType<typeof setTimeout> | null = null;
-  private repeatGeneration = 0;
-  private repeatConfiguration: BlueLiveRepeatConfiguration | null = null;
-  private repeatQueuedTriggers = 0;
-  private drainingRepeatQueue = false;
+  private repeat?: ArmedRepeat;
 
   constructor(private readonly accessors: BlueLiveTriggerControllerAccessors) {}
 
@@ -95,181 +110,159 @@ export class BlueLiveTriggerController {
    * Returns true when a preparation job is currently in flight.
    */
   isBusy(): boolean {
-    return this.inFlight;
+    return this.inFlight?.() ?? false;
   }
 
   closeGate(): void {
+    this.gateEpoch++;
     this.acceptingTriggers = false;
     this.stopRepeatSchedule();
   }
 
   openGate(): void {
     this.acceptingTriggers = true;
-    this.syncRepeatSchedule();
   }
 
-  /**
-   * Starts, refreshes, or cancels automatic enabled-cell triggering from the
-   * canonical LiveData. Repeat is measured in quarter-note beats, matching
-   * Java Blue's BlueLiveBinding.
-   */
-  syncRepeatSchedule(): { ok: boolean; message?: string } {
-    const project = this.accessors.getCanonicalProject();
+  get repeatArmed(): boolean {
+    return this.repeat !== undefined && this.repeatIsCurrent(this.repeat);
+  }
+
+  /** A powered toggle saves only after the current session can accept it. */
+  async changeRepeat(
+    armed: boolean,
+    commit: (current: () => boolean) => Promise<boolean>,
+  ): Promise<{ ok: boolean; message?: string }> {
     const session = this.accessors.getBlueLiveSession();
-    if (!this.acceptingTriggers || !project || !session?.isRunning()) {
+    const live = this.accessors.getCanonicalProject()?.getLiveData();
+    const stale = { ok: false, message: 'Project Audio or the project changed. Try Repeat again.' };
+    if (!session?.isRunning() || !live || !this.acceptingTriggers) return stale;
+    if (live.isRepeatEnabled() === armed) return this.setRepeatArmed(armed);
+    if (armed && !validRepeatSettings(live.getTempo(), live.getRepeat())) return invalidRepeat;
+
+    const gate = this.gateEpoch;
+    const sessionId = session.getStatus().sessionId;
+    const epoch = session.cancellationEpoch;
+    const current = () =>
+      this.acceptingTriggers &&
+      gate === this.gateEpoch &&
+      session === this.accessors.getBlueLiveSession() &&
+      session.isRunning() &&
+      session.getStatus().sessionId === sessionId &&
+      session.cancellationEpoch === epoch;
+    // Keep an automatic session alive across the history boundary. A denied
+    // edit or a superseding panic must never leave a timer or a retained input.
+    let release = armed ? session.retainInput?.() : undefined;
+    if (release === null) return { ok: false, message: 'Project Audio is unavailable.' };
+    try {
+      if (!(await commit(current))) return stale;
+      if (!current()) return { ok: true }; // Cancelled after the edit was accepted.
+      if (!armed) return this.setRepeatArmed(false);
+      const repeat = { session, sessionId, epoch, release };
+      release = undefined;
+      return this.startRepeat(repeat);
+    } finally {
+      release?.();
+    }
+  }
+
+  /** An explicit gesture arms the session. Authoring, load and Redo never do. */
+  setRepeatArmed(armed: boolean): { ok: boolean; message?: string } {
+    if (!armed) {
+      this.stopRepeatSchedule();
+      return { ok: true };
+    }
+    const session = this.accessors.getBlueLiveSession();
+    const live = this.accessors.getCanonicalProject()?.getLiveData();
+    if (!this.acceptingTriggers || !session?.isRunning() || !live?.isRepeatEnabled())
+      return { ok: false, message: 'Enable Project Audio and Repeat to start repeating.' };
+    if (this.repeatArmed) return { ok: true };
+    const release = session.retainInput?.();
+    if (release === null) return { ok: false, message: 'Project Audio is unavailable.' };
+    return this.startRepeat({
+      session,
+      sessionId: session.getStatus().sessionId,
+      epoch: session.cancellationEpoch,
+      release,
+    });
+  }
+
+  private startRepeat(repeat: ArmedRepeat) {
+    this.stopRepeatSchedule();
+    this.repeat = repeat;
+    const result = this.syncRepeatSchedule();
+    if (result.ok) this.accessors.onRepeatStateChanged?.();
+    return result;
+  }
+
+  syncRepeatSchedule(): { ok: boolean; message?: string } {
+    const repeat = this.repeat;
+    if (!repeat) return { ok: true };
+    const live = this.accessors.getCanonicalProject()?.getLiveData();
+    if (!live?.isRepeatEnabled() || !this.repeatIsCurrent(repeat)) {
       this.stopRepeatSchedule();
       return { ok: true };
     }
 
-    const liveData = project.getLiveData();
-    if (!liveData.isRepeatEnabled()) {
+    const tempo = live.getTempo();
+    const beats = live.getRepeat();
+    if (!validRepeatSettings(tempo, beats)) {
       this.stopRepeatSchedule();
-      return { ok: true };
+      return invalidRepeat;
     }
-
-    const tempo = liveData.getTempo();
-    const repeat = liveData.getRepeat();
-    if (
-      !Number.isInteger(tempo) ||
-      tempo < 1 ||
-      tempo > 300 ||
-      !Number.isInteger(repeat) ||
-      repeat < 1 ||
-      repeat > 256
-    ) {
-      this.stopRepeatSchedule();
-      return { ok: false, message: 'Repeat requires Tempo 1–300 and Repeat 1–256 beats' };
+    const intervalMs = (60_000 * beats) / tempo;
+    if (repeat.settings?.tempo !== tempo || repeat.settings.beats !== beats) {
+      clearTimeout(repeat.timer);
+      repeat.settings = { tempo, beats };
+      this.scheduleRepeat(repeat, intervalMs, performance.now() + intervalMs);
     }
-
-    const intervalMs = (60_000 * repeat) / tempo;
-    const signature = `${tempo}:${repeat}`;
-    if (this.repeatConfiguration?.signature === signature && this.repeatTimer !== null) {
-      return { ok: true };
-    }
-
-    const previousConfiguration = this.repeatConfiguration;
-    if (this.repeatTimer !== null) clearTimeout(this.repeatTimer);
-    this.repeatTimer = null;
-    this.repeatGeneration += 1;
-    const generation = this.repeatGeneration;
-    const now = performance.now();
-    const configuration = {
-      signature,
-      intervalMs,
-      periodStart: previousConfiguration?.periodStart ?? now,
-    };
-    this.repeatConfiguration = configuration;
-    this.scheduleRepeat(
-      generation,
-      configuration,
-      Math.max(now, configuration.periodStart + intervalMs),
-    );
     return { ok: true };
   }
 
   stopRepeatSchedule(): void {
-    if (this.repeatTimer !== null) {
-      clearTimeout(this.repeatTimer);
-      this.repeatTimer = null;
-    }
-    this.repeatConfiguration = null;
-    this.repeatQueuedTriggers = 0;
-    this.repeatGeneration += 1;
+    const repeat = this.repeat;
+    if (!repeat) return;
+    this.repeat = undefined;
+    clearTimeout(repeat.timer);
+    repeat.release?.();
+    this.accessors.onRepeatStateChanged?.();
   }
 
-  private scheduleRepeat(
-    generation: number,
-    configuration: BlueLiveRepeatConfiguration,
-    deadline: number,
-  ): void {
-    const delay = Math.max(0, deadline - performance.now());
-    this.repeatTimer = setTimeout(() => {
-      this.repeatTimer = null;
-      if (generation !== this.repeatGeneration) return;
+  private repeatIsCurrent(repeat: ArmedRepeat): boolean {
+    const session = this.accessors.getBlueLiveSession();
+    return (
+      this.repeat === repeat &&
+      this.acceptingTriggers &&
+      session === repeat.session &&
+      session.isRunning() &&
+      session.getStatus().sessionId === repeat.sessionId &&
+      session.cancellationEpoch === repeat.epoch
+    );
+  }
 
-      const session = this.accessors.getBlueLiveSession();
-      const liveData = this.accessors.getCanonicalProject()?.getLiveData();
-      if (!this.acceptingTriggers || !session?.isRunning() || !liveData) {
-        this.stopRepeatSchedule();
+  private scheduleRepeat(repeat: ArmedRepeat, intervalMs: number, deadline: number): void {
+    const delay = Math.max(0, Math.ceil(deadline - performance.now()));
+    repeat.timer = setTimeout(() => {
+      if (!this.repeatIsCurrent(repeat)) {
+        if (this.repeat === repeat) this.stopRepeatSchedule();
         return;
       }
+      const settings = repeat.settings;
+      const result = this.syncRepeatSchedule();
+      if (!result.ok) console.warn(`[Blue Live Repeat] ${result.message}`);
+      if (this.repeat !== repeat || repeat.settings !== settings) return;
+      const elapsed = Math.max(0, Math.floor((performance.now() - deadline) / intervalMs));
+      this.scheduleRepeat(repeat, intervalMs, deadline + (elapsed + 1) * intervalMs);
+      if (elapsed > 0 || this.isBusy()) return;
 
-      const currentSignature = liveData.isRepeatEnabled()
-        ? `${liveData.getTempo()}:${liveData.getRepeat()}`
-        : null;
-      if (currentSignature !== configuration.signature) {
-        const result = this.syncRepeatSchedule();
-        if (!result.ok) console.warn(`[Blue Live] ${result.message}`);
-        return;
-      }
-
-      const now = performance.now();
-      const elapsedIntervals = Math.max(
-        1,
-        Math.floor((now - configuration.periodStart) / configuration.intervalMs),
-      );
-      const nextConfiguration = {
-        ...configuration,
-        periodStart: configuration.periodStart + elapsedIntervals * configuration.intervalMs,
-      };
-      this.repeatConfiguration = nextConfiguration;
-      this.scheduleRepeat(
-        generation,
-        nextConfiguration,
-        nextConfiguration.periodStart + nextConfiguration.intervalMs,
-      );
-      this.repeatQueuedTriggers += elapsedIntervals;
-      void this.drainRepeatQueue(generation);
+      void this.trigger({ mode: 'enabled' }, 1n, () => this.repeatIsCurrent(repeat))
+        .then((outcome) => {
+          if (!outcome.ok && outcome.status !== 'stale')
+            console.warn(`[Blue Live Repeat] ${outcome.message ?? outcome.status}`);
+        })
+        .catch((error: unknown) => {
+          console.warn(`[Blue Live Repeat] ${String(error)}`);
+        });
     }, delay);
-  }
-
-  private async drainRepeatQueue(generation: number): Promise<void> {
-    if (this.drainingRepeatQueue || generation !== this.repeatGeneration) return;
-    this.drainingRepeatQueue = true;
-    try {
-      while (this.repeatQueuedTriggers > 0 && generation === this.repeatGeneration) {
-        const session = this.accessors.getBlueLiveSession();
-        const liveData = this.accessors.getCanonicalProject()?.getLiveData();
-        if (!this.acceptingTriggers || !session?.isRunning() || !liveData?.isRepeatEnabled()) {
-          this.stopRepeatSchedule();
-          return;
-        }
-
-        this.repeatQueuedTriggers -= 1;
-        let result: LegacyBlueLiveTriggerResult;
-        try {
-          result = await this.trigger({ mode: 'enabled' });
-        } catch (error: unknown) {
-          console.warn(
-            `[Blue Live Repeat] ${error instanceof Error ? error.message : String(error)}`,
-          );
-          continue;
-        }
-
-        if (result.status === 'busy') {
-          this.repeatQueuedTriggers += 1;
-          return;
-        }
-        if (
-          !result.ok &&
-          result.status !== 'stale' &&
-          result.code !== 'not-running' &&
-          result.code !== 'stale-document' &&
-          result.code !== 'stale-session'
-        ) {
-          console.warn(`[Blue Live Repeat] ${result.message ?? result.status}`);
-        }
-        if (result.code === 'not-running') {
-          this.stopRepeatSchedule();
-          return;
-        }
-      }
-    } finally {
-      this.drainingRepeatQueue = false;
-      if (this.repeatQueuedTriggers > 0 && !this.inFlight && this.repeatConfiguration) {
-        void this.drainRepeatQueue(this.repeatGeneration);
-      }
-    }
   }
 
   /**
@@ -277,7 +270,11 @@ export class BlueLiveTriggerController {
    * canonical origin, prepares on an isolated copy, re-checks fences, and
    * submits through the engine session.
    */
-  async trigger(request: LegacyBlueLiveTriggerRequest): Promise<LegacyBlueLiveTriggerResult> {
+  async trigger(
+    request: LegacyBlueLiveTriggerRequest,
+    owner = 1n,
+    senderCurrent: () => boolean = () => true,
+  ): Promise<LegacyBlueLiveTriggerResult> {
     if (!this.acceptingTriggers) {
       return rejectedResult('not-running', 'Blue Live is unavailable during project replacement');
     }
@@ -287,7 +284,7 @@ export class BlueLiveTriggerController {
       return rejectedResult(validationCode, 'Invalid trigger request');
     }
 
-    if (this.inFlight) {
+    if (this.isBusy()) {
       return busyResult();
     }
 
@@ -305,8 +302,25 @@ export class BlueLiveTriggerController {
     const documentRevision = this.accessors.getDocumentRevision();
     const blueLiveSessionId = session.getStatus().sessionId;
 
-    // Acquire the single-flight slot.
-    this.inFlight = true;
+    const release = session.retainInput?.();
+    if (release === null) return rejectedResult('not-running', 'Project Audio is unavailable.');
+    const epoch = session.cancellationEpoch;
+    const gate = this.gateEpoch;
+    // A cancelled preparation can still be waiting for an external generator.
+    // Only the current owner may block admission or clear the slot on completion.
+    const current = () => {
+      const active = this.accessors.getBlueLiveSession();
+      return (
+        this.acceptingTriggers &&
+        this.gateEpoch === gate &&
+        this.accessors.getProjectSessionId() === projectSessionId &&
+        !!active?.isRunning() &&
+        active.getStatus().sessionId === blueLiveSessionId &&
+        active.cancellationEpoch === epoch &&
+        senderCurrent()
+      );
+    };
+    this.inFlight = current;
     try {
       return await this.runPreparation(
         request,
@@ -314,11 +328,13 @@ export class BlueLiveTriggerController {
         projectSessionId,
         documentRevision,
         blueLiveSessionId,
+        owner,
+        current,
       );
     } finally {
-      this.inFlight = false;
-      if (this.repeatQueuedTriggers > 0 && this.repeatConfiguration) {
-        void this.drainRepeatQueue(this.repeatGeneration);
+      release?.();
+      if (this.inFlight === current) {
+        this.inFlight = undefined;
       }
     }
   }
@@ -329,6 +345,8 @@ export class BlueLiveTriggerController {
     projectSessionId: number,
     documentRevision: number,
     blueLiveSessionId: number,
+    owner: bigint,
+    current: () => boolean,
   ): Promise<LegacyBlueLiveTriggerResult> {
     // Deep-copy the canonical project for isolated preparation.
     const isolatedCopy = project.deepCopy() as BlueData;
@@ -348,11 +366,11 @@ export class BlueLiveTriggerController {
     const currentBlueLiveSessionId =
       this.accessors.getBlueLiveSession()?.getStatus().sessionId ?? 0;
 
-    if (!this.acceptingTriggers) {
-      return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
-    }
     if (currentSessionId !== projectSessionId || currentRevision !== documentRevision) {
       return staleResult('stale-document', currentRevision, currentBlueLiveSessionId);
+    }
+    if (!current()) {
+      return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
     }
     if (currentBlueLiveSessionId !== blueLiveSessionId) {
       return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
@@ -393,7 +411,7 @@ export class BlueLiveTriggerController {
     }
 
     // Final fence immediately before submission.
-    if (!this.acceptingTriggers) {
+    if (!current()) {
       return staleResult('stale-session', currentRevision, currentBlueLiveSessionId);
     }
     const finalSession = this.accessors.getBlueLiveSession();
@@ -410,10 +428,20 @@ export class BlueLiveTriggerController {
       return staleResult('stale-session', finalRevision, finalBlueLiveSessionId);
     }
 
-    const submission = await finalSession.submitPreparedScore(
-      result.batch.scoreText,
+    const submission = await finalSession.submitPreparedBatch(
+      result.batch,
       blueLiveSessionId,
+      owner,
+      () =>
+        current() &&
+        this.accessors.getDocumentRevision() === documentRevision &&
+        this.accessors.getProjectSessionId() === projectSessionId,
     );
+    if (
+      !current() ||
+      this.accessors.getBlueLiveSession()?.getStatus().sessionId !== blueLiveSessionId
+    )
+      return staleResult('stale-session', finalRevision, blueLiveSessionId);
 
     if (!submission.ok) {
       return failedResult(
@@ -445,7 +473,10 @@ export class BlueLiveTriggerController {
     project: BlueData,
     projectSessionId: number,
   ): Promise<TriggerRuntimeContext> {
-    const context: TriggerRuntimeContext = {};
+    const context: TriggerRuntimeContext = {
+      resolveTuningDependencies: (soundObject) =>
+        resolveTuningDependencies(soundObject, { scope: 'performance' }),
+    };
 
     const jsSession = this.accessors.getJavaScriptSession();
     if (jsSession) {
@@ -477,7 +508,7 @@ export class BlueLiveTriggerController {
  */
 export async function stopBlueLiveForProjectReplacement(
   controller: BlueLiveTriggerController,
-  session: Pick<BlueLiveEngineSession, 'stop'> | null,
+  session: { stop(): Promise<unknown> } | null,
 ): Promise<void> {
   controller.closeGate();
   if (session) {

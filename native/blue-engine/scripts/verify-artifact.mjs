@@ -92,7 +92,7 @@ export function inspectDependencyReport(platform, report) {
   }
   if (platform === 'win32') {
     const allowed =
-      /^(api-ms-win-[a-z0-9-]+|ext-ms-win-[a-z0-9-]+|kernel32|user32|advapi32|ws2_32|iphlpapi|shell32|ole32|oleaut32|bcrypt|ntdll|msvcp1\d\d|vcruntime1\d\d(?:_\d+)?|ucrtbase)\.dll$/i;
+      /^(api-ms-win-[a-z0-9-]+|ext-ms-win-[a-z0-9-]+|kernel32|user32|advapi32|avrt|ws2_32|iphlpapi|shell32|ole32|oleaut32|bcrypt|ntdll|msvcp1\d\d|vcruntime1\d\d(?:_\d+)?|ucrtbase)\.dll$/i;
     const invalid = report
       .split(/\r?\n/)
       .map((line) => line.trim())

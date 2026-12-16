@@ -1,5 +1,6 @@
 import { AbstractSoundObject } from './abstract-sound-object';
 import { SoundObjectException } from './sound-object-exception';
+import { generatePlacementNotes } from '../score/runtime-score-provenance';
 import { NoteList } from './note-list';
 import { TimeContext } from '../time/time-context';
 import { CompileData } from '../compile-data';
@@ -90,6 +91,13 @@ export class JavaScriptObject extends AbstractSoundObject {
     }
   }
 
+  private generateRawNotes(compileData: CompileData, duration: number): NoteList {
+    return generatePlacementNotes(compileData, this, (reserve) => {
+      const text = executeJavaScriptCode(this._javaScriptCode, duration, compileData);
+      return getNotes(text, reserve ? (note) => reserve(note.getPCount()) : undefined);
+    });
+  }
+
   override generateForCSD(
     context: TimeContext,
     compileData: CompileData,
@@ -97,8 +105,7 @@ export class JavaScriptObject extends AbstractSoundObject {
     _endTime: number,
   ): NoteList {
     const duration = this._subjectiveDuration.toBeats(context);
-    const scoreText = executeJavaScriptCode(this._javaScriptCode, duration, compileData);
-    const noteList = getNotes(scoreText);
+    const noteList = this.generateRawNotes(compileData, duration);
     const processed = applyNoteProcessorChain(noteList, this.getNoteProcessorChain());
     const startTime = this.getStartTime().toBeats(context);
     const repeatPoint = this.getRepeatPoint();
@@ -118,8 +125,7 @@ export class JavaScriptObject extends AbstractSoundObject {
     _endTime: number,
   ): Promise<NoteList> {
     const duration = this._subjectiveDuration.toBeats(context);
-    const scoreText = executeJavaScriptCode(this._javaScriptCode, duration, compileData);
-    const noteList = getNotes(scoreText);
+    const noteList = this.generateRawNotes(compileData, duration);
     const processed = await applyNoteProcessorChainAsync(
       noteList,
       this.getNoteProcessorChain(),

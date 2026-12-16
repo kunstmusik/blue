@@ -1,12 +1,28 @@
 import type { BlueData } from '../blue-data';
+import { CSOUND_MAX_OUTPUT_CHANNELS } from '../project-properties';
 import { BLUE_VERSION } from '../blue-constants';
-import { Arrangement, parseBlueMixerOut } from '../arrangement';
+import { Arrangement } from '../arrangement';
+import {
+  blueMixerInLine,
+  maskMixerComments,
+  parseBlueMixerOut,
+  parseOutputArguments,
+} from './blue-mixer-out';
+import {
+  reserveLiveOrchestraSources,
+  type LiveOrchestraCompileOptions,
+} from './live-orchestra-plan';
 import { Tables } from '../tables';
 import { Note } from '../sound-objects/note';
 import { NoteList } from '../sound-objects/note-list';
 import { Mixer } from '../mixer/mixer';
 import { Channel } from '../mixer/channel';
 import { Send } from '../mixer/send';
+import { Effect } from '../mixer/effect';
+import {
+  copyLiveMixerWidgetIdentities,
+  type LiveMixerCompileOptions,
+} from '../mixer/live-mixer-plan';
 import { Parameter } from '../automation/parameter';
 import { Instrument } from '../instruments/instrument';
 import { GenericInstrument } from '../instruments/generic-instrument';
@@ -15,6 +31,7 @@ import { BSBCompilationUnit } from '../instruments/blue-synth-builder/bsb-compil
 import { setJavaScriptSession, type JavaScriptSession } from '../javascript-runtime';
 import { setJavaRuntimeClient, type JavaRuntimeClientContract } from '../java-runtime';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
+import { TrackLayerGroup } from '../score/track/track-layer-group';
 import {
   appendParameterScoreJava,
   getParameterInstrumentTextJava,
@@ -22,8 +39,8 @@ import {
 import { getNotes } from '../utilities/score';
 import { formatBlueNumber } from '../utilities/number-format';
 
-/** Selects the realtime or disk settings used by standard CSD generation. */
-export type CsdRenderProfile = 'realtime' | 'disk';
+/** Selects archival realtime export, ordinary realtime playback, or disk rendering. */
+export type CsdRenderProfile = 'realtime' | 'realtime-playback' | 'disk';
 
 export function buildOrchestraHeader(
   blueData: BlueData,
@@ -62,6 +79,21 @@ export function getNchnls(blueData: BlueData, profile: CsdRenderProfile = 'realt
     if (!isNaN(n)) return n;
   }
   return 2; // Default stereo
+}
+
+// Do not let parseInt's tolerance for malformed project text produce a
+// different channel count in the startup CSD and the runtime contract.
+export function readPlaybackLayout(data: BlueData) {
+  const props = data.getProjectProperties();
+  const channels = getNchnls(data);
+  const requested = props.channels.trim() ? Number(props.channels) : channels;
+  const ksmps = Number(props.ksmps);
+  const validChannels =
+    channels === requested && channels >= 1 && channels <= CSOUND_MAX_OUTPUT_CHANNELS;
+  // Csound stores nspout (the number of interleaved samples per block) in int32_t.
+  const validBlock =
+    Number.isInteger(ksmps) && ksmps > 0 && ksmps * (validChannels ? channels : 1) <= 0x7fffffff;
+  return { channels, ksmps, validChannels, validBlock };
 }
 
 export function getRenderWindow(
@@ -192,22 +224,46 @@ export function collectAlwaysOnInstruments(
         : undefined) ?? sourceChannels.find((channel) => channel.getName() === ia.arrangementId);
     const channelId = sourceChannel ? channelIdAssignments.get(sourceChannel) : undefined;
 
-    if (channelId !== undefined) {
-      compiled = compiled.replace(
-        /(\w+),\s*(\w+)\s+blueMixerIn/g,
-        `$1 = ga_bluemix_${channelId}_0\n $2 = ga_bluemix_${channelId}_1`,
-      );
+    if (
+      mixer.isEnabled() &&
+      channelId !== undefined &&
+      (compiled.includes('blueMixerOut') || compiled.includes('blueMixerIn'))
+    ) {
+      const code = maskMixerComments(compiled).split('\n');
       compiled = compiled
         .split('\n')
-        .map((line: string) => {
-          if (!line.trim().startsWith('blueMixerOut')) return line;
-          const call = parseBlueMixerOut(line);
-          if (/^".*"$/.test(call.args[0]?.trim() ?? '')) return line;
-          const outputs = call.args
-            .slice(0, nchnls)
-            .map((arg, index) => `ga_bluemix_${channelId}_${index} = ${arg}`);
-          if (call.comment) outputs.push(call.comment);
-          return outputs.join('\n');
+        .map((line: string, index) => {
+          const activeLine = code[index]!;
+          const read = blueMixerInLine.exec(activeLine);
+          const write = /^\s*blueMixerOut\b/.test(activeLine);
+          if (!read && !write) return line;
+
+          const start = activeLine.search(/\S/);
+          const prefix = line.slice(0, start);
+          const output = prefix.trim() ? [prefix] : [];
+          if (read) {
+            const { args } = parseOutputArguments(read[1]!);
+            output.push(
+              ...args
+                .slice(0, nchnls)
+                .map(
+                  (variable, lane) =>
+                    variable.trim() + ' = ' + Mixer.getChannelVar(channelId, lane),
+                ),
+            );
+            const suffix = line.slice(read[0].length);
+            if (suffix.trim()) output.push(suffix);
+          } else {
+            const call = parseBlueMixerOut(line.slice(start));
+            if (/^".*"$/.test(call.args[0]?.trim() ?? '')) return line;
+            output.push(
+              ...call.args
+                .slice(0, nchnls)
+                .map((arg, lane) => Mixer.getChannelVar(channelId, lane) + ' = ' + arg),
+            );
+            if (call.comment) output.push(call.comment);
+          }
+          return output.join('\n');
         })
         .join('\n');
     }
@@ -281,6 +337,26 @@ export function addScoreNote(blueData: BlueData, notes: NoteList, noteText: stri
   }
 }
 
+/** Pins the single generated mixer definition and indefinite startup note on the shared path. */
+export function pinLiveOrchestraMixer(
+  instruments: string,
+  score: string,
+  address: number,
+): { instruments: string; score: string } {
+  const declaration = /^(\s*instr[ \t]+)BlueMixer(?=[ \t]*;)/gm;
+  const note = /^i[ \t]*"BlueMixer"[ \t]+0(?:\.0+)?[ \t]+-1(?:\.0+)?[ \t]*$/gm;
+  if (
+    [...instruments.matchAll(declaration)].length !== 1 ||
+    [...score.matchAll(note)].length !== 1
+  ) {
+    throw new Error('Live Orchestra requires a single generated mixer and its startup note.');
+  }
+  return {
+    instruments: instruments.replace(declaration, (_, prefix: string) => `${prefix}${address}`),
+    score: score.replace(note, `i ${address} 0 -1`),
+  };
+}
+
 /**
  * Build project info comments for the top of the CSD.
  * Mirrors Java's appendProjectInfo().
@@ -305,18 +381,37 @@ export function createRenderSnapshot(
   session?: JavaScriptSession,
   runtimeClient?: JavaRuntimeClientContract | null,
   layoutManifest?: AudioLayoutManifest | null,
+  liveMixer?: LiveMixerCompileOptions,
+  liveOrchestra?: LiveOrchestraCompileOptions,
 ): {
   arrangement: Arrangement;
   tables: Tables;
   mixer: Mixer;
   compileData: CompileData;
 } {
-  const arrangement = new Arrangement(blueData.getArrangement());
-  arrangement.clearUnusedInstrAssignments();
+  // The live mixer binds controls by parameter ID. Keep the same IDs on
+  // instrument copies too, even when several synths share widget names.
+  const mode = liveMixer ? 'history' : 'duplication';
+  const arrangement = new Arrangement(blueData.getArrangement(), mode);
   const tables = new Tables(blueData.getTableSet());
   const sourceMixer = blueData.getMixer();
-  const mixer = sourceMixer.deepCopy() as Mixer;
-  copyMixerRuntimeIdentities(sourceMixer, mixer);
+  const mixer = sourceMixer.deepCopy(mode) as Mixer;
+  copyMixerRuntimeIdentities(sourceMixer, mixer, liveMixer);
+  for (const channel of [
+    ...mixer.getAllSourceChannels(),
+    ...mixer.getSubChannels(),
+    mixer.getMaster(),
+  ]) {
+    // Work with the same Post chain as XML round-trips, including Sends on
+    // the in-memory compatibility chain.
+    const legacy = channel.getEffectsChain();
+    const post = channel.getPostEffects();
+    if (legacy !== post && legacy.length) post.push(...legacy.splice(0));
+    const level = channel.getLevelParameter();
+    // Native route metadata uses exact -Infinity, while Csound and numeric
+    // channel IPC require a finite literal. ampdb(-10000) is exactly zero.
+    if (level.getFixedValue() === -Infinity) level.setFixedValue(-10000);
+  }
   const compileData = new CompileData(arrangement, tables, false);
   const score = blueData.getScore();
   compileData.setPanningEnabled(mixer.isPanningEnabled());
@@ -325,7 +420,34 @@ export function createRenderSnapshot(
   if (layoutManifest) {
     compileData.setAudioLayoutManifest(layoutManifest);
   }
-  score.prepareTrackInstruments(compileData);
+  // A disabled authored instrument still owns its public ID. Allocate Track
+  // IDs before pruning inactive assignments so shared and disk schedules agree.
+  score.prepareTrackInstruments(compileData, mode);
+  arrangement.clearUnusedInstrAssignments();
+  if (liveOrchestra?.coldSources || liveOrchestra?.coldTrackSources) {
+    const tracks = Array.from(score).flatMap((group) =>
+      group instanceof TrackLayerGroup ? Array.from(group) : [],
+    );
+    const emptyTrackIds = tracks
+      .filter((track) => track.getInstrument() === null)
+      .map((track) => track.getUniqueId());
+    // Removing a Track must not renumber the running orchestra. Replay only
+    // existing reservations for absent startup Tracks, never allocate new ones.
+    if (liveOrchestra.coldTrackSources && liveOrchestra.coldTrackSources !== true) {
+      const current = new Set(tracks.map((track) => track.getUniqueId()));
+      for (const id of liveOrchestra.startupTrackIds ?? []) {
+        if (!current.has(id) && liveOrchestra.coldTrackSources.has(id)) emptyTrackIds.push(id);
+      }
+    }
+    reserveLiveOrchestraSources(
+      compileData,
+      blueData.getArrangement().getArrangement(),
+      liveOrchestra.coldSources,
+      liveOrchestra.coldTrackSources,
+      emptyTrackIds,
+      mixer.isEnabled(),
+    );
+  }
   compileData.setHandleParametersAndChannels(true);
 
   if (session) {
@@ -345,12 +467,14 @@ export function createRenderSnapshot(
 }
 
 /**
- * Render snapshots are ordinary duplication copies so model identity remains
- * isolated from compilation. Route-gate catalogs nevertheless need to bind
- * back to the canonical channel/send objects, so transfer only the disposable
- * runtime identities captured before cloning.
+ * Route-gate catalogs need to bind back to canonical channels and sends
+ * even when the render snapshot uses ordinary duplication copies.
  */
-export function copyMixerRuntimeIdentities(source: Mixer, target: Mixer): void {
+export function copyMixerRuntimeIdentities(
+  source: Mixer,
+  target: Mixer,
+  liveMixer?: LiveMixerCompileOptions,
+): void {
   const sourceChannels = [
     ...source.getAllSourceChannels(),
     ...source.getSubChannels(),
@@ -387,6 +511,11 @@ export function copyMixerRuntimeIdentities(source: Mixer, target: Mixer): void {
         const targetItem = targetChain[itemIndex];
         if (sourceItem instanceof Send && targetItem instanceof Send) {
           targetItem.setRuntimeIdentity(sourceItem.getRuntimeIdentity());
+        } else if (liveMixer && sourceItem instanceof Effect && targetItem instanceof Effect) {
+          targetItem.setRuntimeIdentity(
+            liveMixer.effectIdentity?.(sourceItem) ?? sourceItem.getRuntimeIdentity(),
+          );
+          copyLiveMixerWidgetIdentities(sourceItem, targetItem, liveMixer.widgetIdentity);
         }
       }
     }

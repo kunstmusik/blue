@@ -29,6 +29,19 @@ export function canonicalProjectPathIdentity(
   return platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+/** Returns an identity only for a fully qualified saved path. */
+export function canonicalSavedProjectPathIdentity(
+  filePath: string | null,
+  platform: string = process.platform,
+): string | null {
+  if (typeof filePath !== 'string' || filePath.includes('\0')) return null;
+  const platformPath = getPlatformImplementation(platform);
+  if (!platformPath.isAbsolute(filePath)) return null;
+  // A Windows path rooted on the current drive changes identity with the working directory.
+  if (platform === 'win32' && platformPath.parse(filePath).root.length === 1) return null;
+  return canonicalProjectPathIdentity(filePath, platform);
+}
+
 /**
  * Compare two host paths for same-file identity using canonical rules.
  */

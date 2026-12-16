@@ -64,6 +64,32 @@ afterEach(() => {
 });
 
 describe('settings renderer (044)', () => {
+  it('marks only an explicit Project Audio Mode edit for persistence', async () => {
+    await act(async () => root.render(<SettingsApp />));
+    const panel = Array.from(container.querySelectorAll('nav button')).find(
+      (button) => button.textContent === 'Realtime Render',
+    )!;
+    act(() => panel.click());
+    const label = Array.from(container.querySelectorAll('label')).find(
+      (label) => label.textContent === 'Project Audio Mode',
+    )!;
+    const field = document.getElementById(label.htmlFor)!;
+    const apply = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'Apply',
+    )!;
+    expect(apply.disabled).toBe(true);
+    await chooseAppSelectOption(field, 'Always On');
+    expect(apply.disabled).toBe(false);
+    await act(async () => apply.click());
+    expect(mockBlueAPI.saveProgramSettings).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        realtimeRender: expect.objectContaining({ projectAudioLifetime: 'alwaysOn' }),
+      }),
+      true,
+    );
+    expect(apply.disabled).toBe(true);
+  });
+
   it('saves a combined SMPTE format as an atomic default pair', async () => {
     await act(async () => root.render(<SettingsApp />));
     act(() =>
@@ -88,6 +114,7 @@ describe('settings renderer (044)', () => {
           defaultSmpteDropFrame: true,
         }),
       }),
+      false,
     );
   });
 
@@ -369,6 +396,7 @@ describe('settings renderer (044)', () => {
       expect.objectContaining({
         osc: { preferredPort: 9100 },
       }),
+      false,
     );
 
     const reset = Array.from(container.querySelectorAll('button')).find(
@@ -439,6 +467,7 @@ describe('settings renderer (044)', () => {
 
     expect(mockBlueAPI.saveProgramSettings).toHaveBeenCalledWith(
       expect.objectContaining({ utility: expect.objectContaining({ freezeMaxJobs: 7 }) }),
+      false,
     );
     expect(container.textContent).toContain('Must be an integer between 1 and 32');
 
@@ -512,6 +541,7 @@ describe('settings renderer (044)', () => {
 
       expect(mockBlueAPI.saveProgramSettings).toHaveBeenLastCalledWith(
         expect.objectContaining({ utility: expect.objectContaining({ freezeMaxJobs: value }) }),
+        false,
       );
     }
 
@@ -586,6 +616,7 @@ describe('settings renderer (044)', () => {
             csoundManualUrl: newUrl,
           }),
         }),
+        false,
       );
     });
 
@@ -625,6 +656,7 @@ describe('settings renderer (044)', () => {
             csoundManualUrl: 'https://csound.com/manual',
           }),
         }),
+        false,
       );
     });
 

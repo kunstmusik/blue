@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useCallback, useState } from 'react';
+import React, { useEffect, useRef, useCallback, useImperativeHandle, useState } from 'react';
 import {
   EditorView,
   lineNumbers,
@@ -24,16 +24,23 @@ import {
 } from '@codemirror/language';
 import { history, historyKeymap, defaultKeymap } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
-import { closeBrackets, closeBracketsKeymap, completionKeymap } from '@codemirror/autocomplete';
+import {
+  closeBrackets,
+  closeBracketsKeymap,
+  completionKeymap,
+  completionStatus,
+} from '@codemirror/autocomplete';
 import { lintKeymap } from '@codemirror/lint';
 import { Compartment, EditorState, Transaction, type Extension } from '@codemirror/state';
 import type { ViewUpdate } from '@codemirror/view';
 import { tags as t } from '@lezer/highlight';
 
+import { SHARED_EVALUATION_GUIDANCE } from '../../../../../shared/clip-playback';
+import { usePanelErrorToast } from '../../PanelToasts';
 import { usePortalContainer } from '../../../../hooks/use-host-document';
 import CsoundEditorContextMenu from './CsoundEditorContextMenu';
 import {
-  createCsoundCompletionExtension,
+  createCsoundContextExtension,
   createCsoundEditorExtensions,
   getSelectedEditorMetadata,
 } from './csound-editor-language';
@@ -264,6 +271,7 @@ export function createEditorSetupExtensions(
 
 export default function SelectedCodeEditor({
   value,
+  inputRef,
   placeholder,
   ariaLabel,
   active = true,
@@ -290,10 +298,11 @@ export default function SelectedCodeEditor({
   const repositorySnapshot = useCodeRepositoryStore((state) => state.snapshot);
   const effectiveRepositoryRoot = codeRepositoryRoot ?? repositorySnapshot?.root ?? null;
   const portalContainer = usePortalContainer();
+  const reportError = usePanelErrorToast();
   // Holds the autocompletion extension so it can be reconfigured (updated in
   // place) when completion options change, without destroying the EditorView.
   // Destroying the view on every options change resets the cursor/selection.
-  const completionCompartment = useRef(new Compartment()).current;
+  const contextCompartment = useRef(new Compartment()).current;
   // Holds the tooltip configuration extension so its mounting parent can be
   // reconfigured when the hosting window/document changes (e.g. popout panels).
   const tooltipCompartment = useRef(new Compartment()).current;
@@ -412,6 +421,20 @@ export default function SelectedCodeEditor({
     }
     flushPendingChange();
   }, [flushPendingChange]);
+
+  useImperativeHandle(
+    inputRef,
+    () => ({
+      readText: () => viewRef.current?.state.doc.toString() ?? null,
+      canUseShortcut: () => {
+        const view = viewRef.current;
+        return (
+          !!view?.hasFocus && !isComposingRef.current && completionStatus(view.state) !== 'active'
+        );
+      },
+    }),
+    [],
+  );
 
   const publishHistoryAvailability = useCallback(() => {
     const ownerDocument = containerRef.current?.ownerDocument;
@@ -583,6 +606,7 @@ export default function SelectedCodeEditor({
               mode,
               () => onEvaluateCodeRef.current,
               () => evaluateCodeEnabledRef.current,
+              () => reportError(SHARED_EVALUATION_GUIDANCE),
             ),
           ]
         : []),
@@ -688,10 +712,10 @@ export default function SelectedCodeEditor({
         }
         publishHistoryAvailability();
       }),
-      // Autocompletion is held in a Compartment so its options can be updated
+      // Editor context is held in a Compartment so its options can be updated
       // via reconfigure() (see the effect below) without rebuilding the view.
-      completionCompartment.of(
-        createCsoundCompletionExtension(
+      contextCompartment.of(
+        createCsoundContextExtension(
           dynamicCompletionProviders,
           {
             ...javaBlueCompletionOptions,
@@ -734,12 +758,13 @@ export default function SelectedCodeEditor({
       }
     };
     // Completion options/providers are intentionally excluded: they are applied
-    // via completionCompartment.reconfigure() in the effect below so changing
+    // via contextCompartment.reconfigure() in the effect below so changing
     // them never destroys the EditorView (which would reset the cursor).
   }, [
-    completionCompartment,
+    contextCompartment,
     flushPendingChange,
     hasEvaluateCodeHandler,
+    reportError,
     historyScope,
     historyDraftKey,
     mode,
@@ -759,6 +784,9 @@ export default function SelectedCodeEditor({
     if (!view || !targetParent) {
       return;
     }
+    // Dockview adopts the mounted editor into a new document. CodeMirror
+    // needs its new root for focus, keyboard selection and composition.
+    if (view.root !== view.dom.ownerDocument) view.setRoot(view.dom.ownerDocument);
     view.dispatch({
       effects: tooltipCompartment.reconfigure(
         tooltips({
@@ -768,7 +796,7 @@ export default function SelectedCodeEditor({
     });
   }, [portalContainer, tooltipCompartment]);
 
-  // Reconfigure only the autocompletion extension when completion inputs change.
+  // Refresh completions and highlighting together when editor context changes.
   // Non-destructive: the EditorView, document, selection, and undo history are
   // preserved across options updates.
   useEffect(() => {
@@ -777,8 +805,8 @@ export default function SelectedCodeEditor({
       return;
     }
     view.dispatch({
-      effects: completionCompartment.reconfigure(
-        createCsoundCompletionExtension(
+      effects: contextCompartment.reconfigure(
+        createCsoundContextExtension(
           dynamicCompletionProviders,
           {
             ...javaBlueCompletionOptions,
@@ -788,7 +816,7 @@ export default function SelectedCodeEditor({
         ),
       ),
     });
-  }, [completionCompartment, dynamicCompletionProviders, javaBlueCompletionOptions, mode]);
+  }, [contextCompartment, dynamicCompletionProviders, javaBlueCompletionOptions, mode]);
 
   useEffect(() => {
     const view = viewRef.current;

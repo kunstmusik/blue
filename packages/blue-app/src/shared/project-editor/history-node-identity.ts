@@ -1,4 +1,7 @@
-// App-only identities for model graph nodes; never serialized in project XML or IPC.
+import { InstrumentAssignment, ScoreTrack, TrackLayerGroup } from '@blue/data';
+
+// App-only identities for model graph nodes, including PianoRoll placements and notes.
+// History and runtime Score share this identity across detached copies.
 const NODE_IDS = new WeakMap<object, number>();
 let nextNodeId = 1;
 
@@ -29,6 +32,15 @@ export function isHistoryImmutableAtom(value: object): boolean {
   );
 }
 
+/** Owners survive faithful copies and history replay, but a newly created object starts a new lifetime. */
+export function isLiveOrchestraOwnerNode(value: object): boolean {
+  return (
+    value instanceof InstrumentAssignment ||
+    value instanceof TrackLayerGroup ||
+    value instanceof ScoreTrack
+  );
+}
+
 export function getHistoryNodeId(value: object): number {
   let id = NODE_IDS.get(value);
   if (id === undefined) {
@@ -42,6 +54,7 @@ export function assignHistoryNodeId(value: object, id: number): void {
   NODE_IDS.set(value, id);
 }
 
+/** Transfer node IDs between corresponding copies of the same project state. */
 export function transferHistoryNodeIds(
   source: object,
   target: object,
@@ -75,6 +88,7 @@ export function transferHistoryNodeIds(
   collect(source);
   const identity = (value: unknown): unknown => {
     if (!value || typeof value !== 'object') return undefined;
+    if (value instanceof InstrumentAssignment) return value.arrangementId;
     for (const key of ['_uniqueId', 'uniqueId', 'id']) {
       const member = Reflect.get(value, key);
       if (typeof member === 'string' && member) return member;

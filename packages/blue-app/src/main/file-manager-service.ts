@@ -9,25 +9,38 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { AudioClip, TimeDuration } from '@blue/data';
+import { AudioClip, createClipId, TimeDuration, TimePosition } from '@blue/data';
 import { readAudioFileMetadataHeader } from './audio-file-metadata';
 import type {
   AudioDropRejectionCode,
-  CommitAudioFileDropRequest,
+  AudioClipImportRequest,
+  AudioClipImportResult,
   CommitAudioFileDropResult,
   FileManagerDirectoryResult,
   FileManagerNodeSnapshot,
   FileManagerRootSnapshot,
   FileManagerValidateDirectoryResult,
 } from '../shared/file-manager';
-import { isCsoundAudioSourcePath } from '../shared/file-manager';
+import {
+  isAudioClipImportRequest,
+  isCommitAudioFileDropRequest,
+  isCsoundAudioSourcePath,
+} from '../shared/file-manager';
 import type {
   ProjectDocumentCommitReceipt,
   ProjectDocumentPatch,
   TrackItemTransfer,
 } from '../shared/project-editor';
 import { normalizeReplacementPath } from './missing-audio-assets';
-import { copySourceToProjectMediaFolder } from './score-object-file-operations';
+import {
+  copySourceToProjectMediaFolder,
+  discardUnadoptedMedia,
+  withProjectMediaAdoption,
+} from './score-object-file-operations';
+import { matchesExpectedClipCell } from '../shared/project-editor/patch-clips';
+import { resolveTrackRef } from '../shared/project-editor/patch-score-objects';
+import { clipMediaBasePath } from './clip-media-paths';
+import type { ProjectSessionSnapshot } from './project-session';
 
 export interface FileManagerRootsDeps {
   /** Reads the persisted favorite paths from the program settings store. */
@@ -300,6 +313,9 @@ export interface AudioFileDropProjectContext {
 }
 
 export interface AudioFileDropCommitContext {
+  isOwnerCurrent(): boolean;
+  consumeNativeDrop(file: string): boolean;
+  authorizeListedFile(file: string): boolean;
   getCurrentProject: () => AudioFileDropProjectContext | null;
   commitProjectDocumentPatch: (
     patch: ProjectDocumentPatch,
@@ -310,15 +326,6 @@ function rejectedDrop(code: AudioDropRejectionCode, message: string): CommitAudi
   return { status: 'rejected', code, message };
 }
 
-function cleanupCreatedMediaFile(createdMediaPath: string | null): void {
-  if (!createdMediaPath) return;
-  try {
-    fs.unlinkSync(createdMediaPath);
-  } catch {
-    // Best-effort cleanup only.
-  }
-}
-
 /**
  * Commits one audio-file drop onto a Track audio layer. Every renderer-supplied
  * path is revalidated here: regular file, shared Csound-source suffix, project
@@ -327,13 +334,13 @@ function cleanupCreatedMediaFile(createdMediaPath: string | null): void {
  * after a media copy was created, only the newly-created copy is removed.
  */
 export async function commitAudioFileDrop(
-  request: CommitAudioFileDropRequest,
+  request: unknown,
   context: AudioFileDropCommitContext,
 ): Promise<CommitAudioFileDropResult> {
-  const sourcePath = typeof request?.sourcePath === 'string' ? request.sourcePath.trim() : '';
-  if (sourcePath.length === 0 || !path.isAbsolute(sourcePath)) {
+  if (!isCommitAudioFileDropRequest(request) || !path.isAbsolute(request.sourcePath)) {
     return rejectedDrop('not-a-file', 'A non-empty absolute source path is required.');
   }
+  const { sourcePath } = request;
   if (!Number.isFinite(request.startBeats) || request.startBeats < 0) {
     return rejectedDrop('invalid-location', 'Drop position must be a finite non-negative beat.');
   }
@@ -347,6 +354,14 @@ export async function commitAudioFileDrop(
     request.track.projectRevision !== current.revision
   ) {
     return rejectedDrop('stale-project', 'The score changed while dragging. Drop again to retry.');
+  }
+  if (
+    !context.isOwnerCurrent() ||
+    !(request.sourceKind === 'external-os'
+      ? context.consumeNativeDrop(sourcePath)
+      : context.authorizeListedFile(sourcePath))
+  ) {
+    return rejectedDrop('untrusted-source', 'Drop an audio file again in this window.');
   }
 
   try {
@@ -378,78 +393,309 @@ export async function commitAudioFileDrop(
       )
     : null;
 
-  let finalPath = sourcePath;
-  let copiedToMedia = false;
-  let createdMediaPath: string | null = null;
-  if (current.copyToMediaFileOnImport && projectDirectory) {
-    const copyResult = copySourceToProjectMediaFolder({
-      sourcePath,
-      projectDirectory,
-      mediaFolder: current.mediaFolder,
-    });
-    if (copyResult.status === 'error') {
-      return rejectedDrop('copy-failed', copyResult.message);
-    }
-    finalPath = copyResult.finalPath;
-    copiedToMedia = copyResult.copiedToMedia;
-    createdMediaPath = copyResult.createdMediaPath;
-  }
-
-  const storedPath = normalizeReplacementPath(finalPath, projectDirectory);
-  const objectName = path.basename(finalPath);
-
-  // Metadata is best effort: an allowlisted Csound source is never rejected
-  // because the header parser cannot decode it; the clip then uses the
-  // existing Track insertion default duration.
-  let channels = 0;
-  let durationSeconds = 0;
-  try {
-    const metadata = await readAudioFileMetadataHeader(finalPath);
-    if (metadata) {
-      channels = metadata.channels;
-      durationSeconds = metadata.durationSeconds;
-    }
-  } catch {
-    // Fall back to defaults below.
-  }
-
-  const clip = new AudioClip();
-  clip.setName(objectName);
-  clip.setAudioFile(storedPath);
-  if (durationSeconds > 0) {
-    clip.setNumChannels(channels);
-    clip.setAudioDuration(durationSeconds);
-    clip.setSubjectiveDuration(TimeDuration.fromSeconds(durationSeconds));
-  } else {
-    clip.setSubjectiveDuration(TimeDuration.beats(4));
-  }
-  const item: TrackItemTransfer = {
-    objectType: 'AudioClip',
-    name: objectName,
-    serializedXml: clip.saveAsXML().toXml(),
+  const isCurrent = () => {
+    const latest = context.getCurrentProject();
+    return (
+      context.isOwnerCurrent() &&
+      latest?.sessionId === current.sessionId &&
+      latest.revision === current.revision &&
+      latest.projectDirectory === current.projectDirectory
+    );
   };
+  const stale = () =>
+    rejectedDrop('stale-project', 'The score changed while dragging. Drop again to retry.');
 
-  let receipt: ProjectDocumentCommitReceipt;
-  try {
-    receipt = await context.commitProjectDocumentPatch({
-      score: {
-        type: 'addTrackItem',
-        track: request.track,
-        item,
-        startBeats: request.startBeats,
-      },
-    });
-  } catch (err) {
-    cleanupCreatedMediaFile(createdMediaPath);
-    return rejectedDrop(
-      'invalid-location',
-      err instanceof Error ? err.message : 'The project rejected the drop.',
+  return withProjectMediaAdoption(async () => {
+    if (!isCurrent()) return stale();
+    let finalPath = sourcePath;
+    let copiedToMedia = false;
+    let createdMediaPath: string | null = null;
+    if (current.copyToMediaFileOnImport && projectDirectory) {
+      const copyResult = copySourceToProjectMediaFolder({
+        sourcePath,
+        projectDirectory,
+        mediaFolder: current.mediaFolder,
+      });
+      if (copyResult.status === 'error') {
+        return rejectedDrop('copy-failed', copyResult.message);
+      }
+      finalPath = copyResult.finalPath;
+      copiedToMedia = copyResult.copiedToMedia;
+      createdMediaPath = copyResult.createdMediaPath;
+    }
+
+    const storedPath = normalizeReplacementPath(finalPath, projectDirectory);
+    const objectName = path.basename(finalPath);
+
+    // Metadata is best effort: an allowlisted Csound source is never rejected
+    // because the header parser cannot decode it; the clip then uses the
+    // existing Track insertion default duration.
+    let channels = 0;
+    let durationSeconds = 0;
+    try {
+      const metadata = await readAudioFileMetadataHeader(finalPath);
+      if (metadata) {
+        channels = metadata.channels;
+        durationSeconds = metadata.durationSeconds;
+      }
+    } catch {
+      // Fall back to defaults below.
+    }
+    if (!isCurrent()) {
+      discardUnadoptedMedia(createdMediaPath);
+      return stale();
+    }
+
+    const clip = new AudioClip();
+    clip.setName(objectName);
+    clip.setAudioFile(storedPath);
+    if (durationSeconds > 0) {
+      clip.setNumChannels(channels);
+      clip.setAudioDuration(durationSeconds);
+      clip.setSubjectiveDuration(TimeDuration.fromSeconds(durationSeconds));
+    } else {
+      clip.setSubjectiveDuration(TimeDuration.beats(4));
+    }
+    const item: TrackItemTransfer = {
+      objectType: 'AudioClip',
+      name: objectName,
+      serializedXml: clip.saveAsXML().toXml(),
+    };
+
+    let receipt: ProjectDocumentCommitReceipt;
+    try {
+      receipt = await context.commitProjectDocumentPatch({
+        score: {
+          type: 'addTrackItem',
+          track: request.track,
+          item,
+          startBeats: request.startBeats,
+        },
+      });
+    } catch (err) {
+      discardUnadoptedMedia(createdMediaPath);
+      return rejectedDrop(
+        'invalid-location',
+        err instanceof Error ? err.message : 'The project rejected the drop.',
+      );
+    }
+    if (!receipt.changed) {
+      discardUnadoptedMedia(createdMediaPath);
+      return rejectedDrop('invalid-location', 'The drop target layer no longer accepts the clip.');
+    }
+
+    return { status: 'created', objectName, storedPath, copiedToMedia, receipt };
+  });
+}
+
+// Only the isolated preload observes trusted OS drops. One outstanding file
+// per frame, invalidated on replacement, consumption, session change or expiry.
+export class AudioClipDropGrants {
+  private readonly grants = new WeakMap<
+    object,
+    { path: string; sessionId: number; expires: number }
+  >();
+  record(frame: object, sessionId: number, file: unknown) {
+    this.grants.delete(frame);
+    if (typeof file === 'string' && path.isAbsolute(file) && !file.includes('\0')) {
+      this.grants.set(frame, { path: file, sessionId, expires: performance.now() + 30_000 });
+    }
+  }
+  consume(frame: object, sessionId: number, file: string): boolean {
+    const grant = this.grants.get(frame);
+    this.grants.delete(frame);
+    return (
+      !!grant &&
+      grant.sessionId === sessionId &&
+      grant.path === file &&
+      grant.expires >= performance.now()
     );
   }
-  if (!receipt.changed) {
-    cleanupCreatedMediaFile(createdMediaPath);
-    return rejectedDrop('invalid-location', 'The drop target layer no longer accepts the clip.');
-  }
+}
 
-  return { status: 'created', objectName, storedPath, copiedToMedia, receipt };
+export interface AudioClipImportContext {
+  consumeNativeDrop(file: string): boolean;
+  readProject(): Readonly<ProjectSessionSnapshot>;
+  isOwnerCurrent(): boolean;
+  pickAudioFile(defaultPath?: string): Promise<string | null>;
+  authorizeListedFile(filePath: string): boolean;
+  commit(
+    patch: ProjectDocumentPatch,
+    label: string,
+    isCurrent: () => boolean,
+  ): Promise<ProjectDocumentCommitReceipt | null>;
+}
+
+function binImportStale(): AudioClipImportResult {
+  return {
+    status: 'stale',
+    message: 'The project, window or destination changed. Import audio again.',
+  };
+}
+
+const currentBinImports = new Map<string, symbol>();
+
+/** Acquires and adopts one verified recording as an independent bin item. */
+export async function importAudioClip(
+  input: unknown,
+  context: AudioClipImportContext,
+): Promise<AudioClipImportResult> {
+  if (!isAudioClipImportRequest(input)) {
+    return { status: 'rejected', message: 'Choose one audio file and a valid Clips bin.' };
+  }
+  const request: AudioClipImportRequest = input;
+  const baseline = context.readProject();
+  const { rootGroupId, trackId, projectRevision, projectSessionId } = request.track;
+  const isDestinationCurrent = () => {
+    const current = context.readProject();
+    return (
+      context.isOwnerCurrent() &&
+      current.documentId === request.documentId &&
+      current.sessionId === projectSessionId &&
+      current.revision === projectRevision &&
+      current.filePath === baseline.filePath &&
+      clipMediaBasePath(current) === clipMediaBasePath(baseline) &&
+      current.data !== null &&
+      resolveTrackRef(current.data.getScore(), request.track, {
+        projectSessionId: current.sessionId,
+        projectRevision: current.revision,
+      }) !== null &&
+      current.data.getClips().getScene(request.sceneId) !== undefined &&
+      matchesExpectedClipCell(
+        current.data.getClips().getCell(request.sceneId, rootGroupId, trackId),
+        request.expected,
+      )
+    );
+  };
+  if (!isDestinationCurrent() || !baseline.data) return binImportStale();
+  const key = JSON.stringify([
+    request.documentId,
+    projectSessionId,
+    request.sceneId,
+    rootGroupId,
+    trackId,
+  ]);
+  const attempt = Symbol();
+  currentBinImports.set(key, attempt);
+  const isCurrent = () => currentBinImports.get(key) === attempt && isDestinationCurrent();
+  const data = baseline.data;
+  const projectDirectory = baseline.filePath ? path.dirname(baseline.filePath) : null;
+  const props = data.getProjectProperties();
+  let cleanupError: string | undefined;
+
+  try {
+    const picked =
+      request.source.kind === 'picker'
+        ? await context.pickAudioFile(projectDirectory ?? undefined)
+        : request.source.path;
+    if (!isCurrent()) return binImportStale();
+    if (!picked) return { status: 'cancelled' };
+    if (!path.isAbsolute(picked) || picked.includes('\0')) {
+      return { status: 'rejected', message: 'Choose an absolute path to one audio file.' };
+    }
+    if (request.source.kind === 'external-os' && !context.consumeNativeDrop(picked)) {
+      return { status: 'rejected', message: 'Drop the audio file again in this window.' };
+    }
+    if (request.source.kind === 'file-manager' && !context.authorizeListedFile(picked)) {
+      return { status: 'rejected', message: 'Choose an audio file listed in File Manager.' };
+    }
+    if (!isCurrent()) return binImportStale();
+    const stats = await fs.promises.stat(picked);
+    if (!isCurrent()) return binImportStale();
+    if (!stats.isFile()) return { status: 'rejected', message: 'Choose a regular audio file.' };
+    const audio = await readAudioFileMetadataHeader(picked, true);
+    if (!isCurrent()) return binImportStale();
+    if (
+      !audio ||
+      ![1, 2].includes(audio.channels) ||
+      !Number.isFinite(audio.durationSeconds) ||
+      audio.durationSeconds <= 0
+    ) {
+      return {
+        status: 'rejected',
+        message: 'Choose a readable mono or stereo WAV or AIFF recording with audio samples.',
+      };
+    }
+
+    const result = await withProjectMediaAdoption<AudioClipImportResult>(async () => {
+      if (!isCurrent()) return binImportStale();
+      let finalPath = picked;
+      let createdMediaPath: string | null = null;
+      let adopted = false;
+      const clipId = createClipId();
+      try {
+        if (props.copyToMediaFileOnImport && projectDirectory) {
+          const copy = copySourceToProjectMediaFolder({
+            sourcePath: picked,
+            projectDirectory,
+            mediaFolder: props.mediaFolder,
+          });
+          if (copy.status === 'error') return { status: 'rejected', message: copy.message };
+          finalPath = copy.finalPath;
+          createdMediaPath = copy.createdMediaPath;
+          const verified = await readAudioFileMetadataHeader(finalPath, true);
+          if (!isCurrent()) return binImportStale();
+          if (
+            !verified ||
+            verified.channels !== audio.channels ||
+            verified.frameCount !== audio.frameCount ||
+            verified.sampleRate !== audio.sampleRate
+          ) {
+            return {
+              status: 'rejected',
+              message: 'The recording changed while copying. Import it again.',
+            };
+          }
+        }
+        const clip = new AudioClip();
+        clip.setName(path.basename(picked));
+        // The existing clipboard replacement rebases this Score-relative path to the Clips anchor.
+        clip.setAudioFile(normalizeReplacementPath(finalPath, projectDirectory));
+        clip.setStartTime(TimePosition.beats(0));
+        clip.setNumChannels(audio.channels);
+        clip.setAudioDuration(audio.durationSeconds);
+        clip.setLooping(null, false);
+        clip.editTiming(data.getScore().getTimeContext(), {
+          kind: 'excerpt',
+          startSeconds: 0,
+          endSeconds: audio.durationSeconds,
+        });
+        const receipt = await context.commit(
+          {
+            clips: {
+              type: 'pasteClip',
+              sceneId: request.sceneId,
+              track: request.track,
+              expected: request.expected,
+              clipId,
+              mode: 'oneShot',
+              serializedXml: clip.saveAsXML().toXml(),
+            },
+          },
+          request.expected.kind === 'clip' ? 'Replace Audio Clip' : 'Import Audio Clip',
+          isCurrent,
+        );
+        if (receipt === null) return binImportStale();
+        if (!receipt.changed)
+          return { status: 'rejected', message: 'The audio clip could not be added to the bin.' };
+        adopted = true;
+        return { status: 'created', clipId, receipt };
+      } finally {
+        const current = context.readProject();
+        const installed =
+          current.documentId === request.documentId &&
+          current.data?.getClips().getCell(request.sceneId, rootGroupId, trackId);
+        if (!adopted && !(installed && installed.kind === 'clip' && installed.id === clipId)) {
+          cleanupError = discardUnadoptedMedia(createdMediaPath);
+        }
+      }
+    });
+    return cleanupError ? { status: 'rejected', message: cleanupError } : result;
+  } catch (cause) {
+    if (cleanupError) return { status: 'rejected', message: cleanupError };
+    if (!isCurrent()) return binImportStale();
+    return { status: 'rejected', message: cause instanceof Error ? cause.message : String(cause) };
+  } finally {
+    if (currentBinImports.get(key) === attempt) currentBinImports.delete(key);
+  }
 }

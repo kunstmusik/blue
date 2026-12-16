@@ -10,6 +10,7 @@ import {
   getHistoryNodeId,
   assignHistoryNodeId,
   isHistoryImmutableAtom,
+  isLiveOrchestraOwnerNode,
 } from '../shared/project-editor/history-node-identity';
 
 type Atom =
@@ -40,6 +41,7 @@ interface Node {
   content?: Value[];
   metadata: GraphEditorMetadata;
   frozen: boolean;
+  isLiveOrchestraOwner: boolean;
 }
 export interface TextSpan {
   start: number;
@@ -321,6 +323,7 @@ function snapshot(
       content,
       metadata,
       frozen: Object.isFrozen(value),
+      isLiveOrchestraOwner: isLiveOrchestraOwnerNode(value),
     });
     return { ref: id };
   };
@@ -402,6 +405,7 @@ function alignReplacementNodes(
   const remapped = new Map<number, number>();
   const plain = (node: Node): boolean =>
     !node.frozen &&
+    !node.isLiveOrchestraOwner &&
     node.metadata.ids.every((id) => id === undefined) &&
     !node.metadata.markers &&
     !node.metadata.clojureEntries &&
@@ -498,6 +502,7 @@ export type ProjectMutationRoot =
   | 'mixer'
   | 'score'
   | 'sObjLib'
+  | 'clips'
   | 'liveData'
   | 'opcodeList'
   | 'projectProperties'

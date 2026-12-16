@@ -1,6 +1,7 @@
 import type { BlueData } from '@blue/data';
 import { type ProjectDocumentCommitReceipt } from '../shared/project-editor';
 import { type ProjectSession, type ProjectSessionSnapshot } from './project-session';
+import { clipMediaBasePath, prepareProjectForSave } from './clip-media-paths';
 
 export interface ProjectLifecycleHistoryCoordinator {
   checkpointSave(savedStateId?: string): void;
@@ -83,7 +84,10 @@ export function createProjectLifecycle(
       dependencies.history?.closeGroup();
       const stateIdToSave = dependencies.session.read().stateId;
       const documentIdToSave = dependencies.session.read().documentId;
-      await write(snapshot.data, snapshot.filePath);
+      await write(
+        prepareProjectForSave(snapshot.data, clipMediaBasePath(snapshot), snapshot.filePath),
+        snapshot.filePath,
+      );
       if (dependencies.session.read().documentId === documentIdToSave && stateIdToSave) {
         dependencies.history?.checkpointSave(stateIdToSave);
         await dependencies.publishProjectChanged?.(dependencies.session.read());
@@ -97,7 +101,10 @@ export function createProjectLifecycle(
       dependencies.history?.closeGroup();
       const stateIdToSave = dependencies.session.read().stateId;
       const documentIdToSave = dependencies.session.read().documentId;
-      await write(snapshot.data, filePath);
+      await write(
+        prepareProjectForSave(snapshot.data, clipMediaBasePath(snapshot), filePath),
+        filePath,
+      );
       if (dependencies.session.read().documentId === documentIdToSave) {
         const next = dependencies.session.publishPath(filePath);
         if (stateIdToSave) {

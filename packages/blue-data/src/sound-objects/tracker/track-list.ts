@@ -61,11 +61,13 @@ export class TrackList {
     }
   }
 
-  /** Generates note events for the configured tracker tracks. */
-  generateNotes(stepsPerBeat: number): NoteList {
+  /** Generates note events for the configured tracker tracks.
+   * @param reserve - Optional capacity check receiving the field count before each note is added.
+   */
+  generateNotes(stepsPerBeat: number, reserve?: (fields: number) => void): NoteList {
     const retVal = new NoteList();
     for (const track of this._tracks) {
-      retVal.merge(track.generateNotes(stepsPerBeat));
+      retVal.merge(track.generateNotes(stepsPerBeat, reserve));
     }
     return retVal;
   }

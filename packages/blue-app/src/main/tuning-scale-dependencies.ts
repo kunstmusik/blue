@@ -11,6 +11,7 @@ import {
 export interface TuningDependencyOptions {
   readonly scaleDirectory?: string;
   readonly readFile?: (nativePath: string) => string;
+  readonly scope?: 'inventory' | 'performance';
 }
 
 export { parseScalaScale } from '@blue/data';
@@ -20,9 +21,22 @@ export function resolveTuningDependencies(
   candidate: BlueData | SoundObject,
   options: TuningDependencyOptions = {},
 ): void {
+  for (const { processor, scale } of readTuningDependencies(candidate, options))
+    processor.resolveScale(scale);
+}
+
+/** Check that every referenced scale can be read without changing any processor. */
+export function assertTuningDependencies(candidate: SoundObject): void {
+  readTuningDependencies(candidate, {});
+}
+
+function readTuningDependencies(
+  candidate: BlueData | SoundObject,
+  options: TuningDependencyOptions,
+) {
   const directory = options.scaleDirectory ?? path.join(os.homedir(), '.blue', 'scl');
   const readFile = options.readFile ?? ((nativePath) => fs.readFileSync(nativePath, 'utf8'));
-  const resolved = collectReferencedTuningProcessors(candidate).map((processor) => {
+  return collectReferencedTuningProcessors(candidate, options.scope).map((processor) => {
     const reference = processor.getScaleReference()!;
     const nativePath = path.isAbsolute(reference.filename)
       ? reference.filename
@@ -35,16 +49,15 @@ export function resolveTuningDependencies(
       );
     }
   });
-  for (const { processor, scale } of resolved) processor.resolveScale(scale);
 }
 
-/** Canonical XML stays untouched; resolved dependencies belong to disposable compilation. */
+/** Resolve Score dependencies on a disposable copy, preserving the canonical project. */
 export function prepareProjectTuningDependencies(
   project: BlueData,
   options?: TuningDependencyOptions,
 ): BlueData {
-  if (collectReferencedTuningProcessors(project).length === 0) return project;
+  if (collectReferencedTuningProcessors(project, 'performance').length === 0) return project;
   const candidate = project.historyCopy();
-  resolveTuningDependencies(candidate, options);
+  resolveTuningDependencies(candidate, { ...options, scope: 'performance' });
   return candidate;
 }

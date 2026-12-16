@@ -302,6 +302,10 @@ export function useHostSurface(
 
     const handleKeyDown = (event: Event) => {
       if ((event as KeyboardEvent).key === 'Escape') {
+        if (optionsRef.current.consumeEscape) {
+          if (event.defaultPrevented) return;
+          event.preventDefault();
+        }
         dismiss('escape');
       }
     };

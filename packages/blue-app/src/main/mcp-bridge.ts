@@ -4,6 +4,7 @@ import {
   BlueData,
   BlueSynthBuilder,
   BlueX7,
+  CSOUND_MAX_OUTPUT_CHANNELS,
   GenericInstrument,
   GenericScore,
   Instance,
@@ -16,6 +17,7 @@ import {
   TrackLayerGroup,
   type Instrument,
 } from '@blue/data';
+import { isSharedPlaybackActive, type SharedPlaybackStatus } from '../shared/clip-playback';
 import type { McpAccessMode } from '../shared/mcp-server';
 import type {
   InstrumentPatch,
@@ -165,6 +167,7 @@ export interface McpEngineStatusSource {
   readonly hasBridge: boolean;
   readonly hasRuntimeService: boolean;
   readonly isPlaying: boolean;
+  readonly sharedPlayback?: SharedPlaybackStatus;
   readonly activeSessionAcceptingCommands: boolean;
   readonly activePlaybackDocumentId: string | null;
   readonly consoleTail: readonly McpConsoleTailEntry[];
@@ -177,18 +180,25 @@ export interface McpEngineStatusSource {
 export function buildMcpEngineStatusSnapshot(
   source: McpEngineStatusSource,
 ): McpEngineStatusSnapshot {
+  const shared = isSharedPlaybackActive(source.sharedPlayback ?? null)
+    ? source.sharedPlayback
+    : undefined;
   const connected =
     !source.isQuitting &&
     source.hasBridge &&
-    (source.activeSessionAcceptingCommands || source.isPlaying);
+    (source.activeSessionAcceptingCommands || source.isPlaying || Boolean(shared));
   const available =
     !source.isQuitting && source.hasBridge && (source.hasRuntimeService || connected);
-  const playing = !source.isQuitting && source.hasBridge && source.isPlaying;
+  const playing = !source.isQuitting && source.hasBridge && (source.isPlaying || Boolean(shared));
   return {
     connected,
     available,
-    playbackState: playing ? 'playing' : 'stopped',
-    activeDocumentId: playing ? source.activePlaybackDocumentId : null,
+    playbackState: playing ? (shared?.transport ?? 'playing') : 'stopped',
+    activeDocumentId: playing
+      ? shared
+        ? (shared.fence?.documentId ?? null)
+        : source.activePlaybackDocumentId
+      : null,
     consoleTail: source.consoleTail.map((entry) => ({ ...entry })),
   };
 }
@@ -1627,6 +1637,16 @@ export class McpBridge {
     const { data, receipt, history } = contextResult.value;
 
     const props = data.getProjectProperties();
+    if (ksmps !== undefined || nchnls !== undefined) {
+      const width = nchnls ?? Number(props.channels || 2);
+      const frames = ksmps ?? Number(props.ksmps);
+      if (!Number.isSafeInteger(width) || width < 1 || width > CSOUND_MAX_OUTPUT_CHANNELS) {
+        return err('INVALID_INPUT', `nchnls must be between 1 and ${CSOUND_MAX_OUTPUT_CHANNELS}.`);
+      }
+      if (!Number.isSafeInteger(frames) || frames < 1 || width * frames > 0x7fffffff) {
+        return err('INVALID_INPUT', 'ksmps × nchnls must fit the Csound output buffer.');
+      }
+    }
     const patch: NonNullable<ProjectDocumentPatch['projectProperties']> = {};
     if (title !== undefined && title !== props.title) {
       patch.title = title;

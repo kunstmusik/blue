@@ -1,4 +1,42 @@
+import type { ProjectInputFence, PianoRollAuditionRequest } from '../shared/project-performance';
+import {
+  LIVE_ORCHESTRA_APPLY,
+  LIVE_ORCHESTRA_READ,
+  LIVE_ORCHESTRA_STATUS,
+  isLiveOrchestraApplyResult,
+  isLiveOrchestraStatusSnapshot,
+  type LiveOrchestraApplyRequest,
+  type LiveOrchestraApplyResult,
+  type LiveOrchestraStatusSnapshot,
+} from '../shared/live-orchestra';
+import {
+  RUNTIME_SCORE_CONTROL_CHANNEL,
+  RUNTIME_SCORE_STATUS_CHANNEL,
+  type RuntimeScoreControlRequest,
+  type RuntimeScoreControlResult,
+  type RuntimeScorePlaybackStatus,
+} from '../shared/runtime-score-playback';
+import {
+  CLIP_ELIGIBILITY_CANCEL,
+  CLIP_ELIGIBILITY_READ,
+  CLIP_PLAYBACK_READ,
+  CLIP_PLAYBACK_REQUEST,
+  CLIP_PLAYBACK_STATUS,
+  SHARED_PLAYBACK_READ,
+  SHARED_PLAYBACK_INTENT,
+  SHARED_PLAYBACK_STATUS,
+  isClipEligibilityResult,
+  isClipPlaybackStatus,
+  type ClipEligibilityRequest,
+  type ClipEligibilityResult,
+  type ClipPlaybackRequest,
+  type ClipPlaybackResult,
+  type ClipPlaybackStatus,
+  type SharedPlaybackIntent,
+  type SharedPlaybackStatus,
+} from '../shared/clip-playback';
 import type { AudioFileMetadata } from '@blue/data';
+import type { ProjectAudioOwner } from '../shared/audio-player-formats';
 /**
  * Preload script — exposes safe IPC bridges to the renderer process.
  */
@@ -21,6 +59,8 @@ import type {
   ProjectDocumentCommitReceipt,
   ProjectDocumentPatch,
   ProjectEditorSnapshot,
+  ClipPlacementPreviewRequest,
+  ClipPlacementPreviewResponse,
   ProjectLoadedPayload,
   PlaybackClockSnapshot,
   NoteProcessorChainSnapshot,
@@ -96,11 +136,17 @@ import {
 } from '../shared/blueshare';
 import {
   COMMIT_AUDIO_FILE_DROP_CHANNEL,
+  AUDIO_CLIP_DROP_CHANNEL,
+  IMPORT_AUDIO_CLIP_CHANNEL,
   FILE_MANAGER_GET_ROOTS_CHANNEL,
   FILE_MANAGER_LIST_DIRECTORY_CHANNEL,
   FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
-  type CommitAudioFileDropRequest,
+  isCommitAudioFileDropRequest,
+  type CommitAudioFileDropIntent,
   type CommitAudioFileDropResult,
+  type AudioClipImportIntent,
+  type AudioClipImportResult,
+  isAudioClipImportRequest,
   type FileManagerDirectoryResult,
   type FileManagerRootSnapshot,
   type FileManagerValidateDirectoryResult,
@@ -118,14 +164,6 @@ import {
 import type { MeterBindingMapPayload, MeterFramePayload } from '../shared/meter-types';
 import type { EngineOutputPayload } from '../shared/io-provider';
 import { isAudioLayoutErrorPayload, type AudioLayoutDiagnostic } from '../shared/audio-layout';
-import { isBlueLiveStatusSnapshot, type BlueLiveStatusSnapshot } from '../shared/blue-live-status';
-
-function decodeBlueLiveStatusSnapshot(value: unknown): BlueLiveStatusSnapshot {
-  if (!isBlueLiveStatusSnapshot(value)) {
-    throw new Error('Invalid Blue Live status payload');
-  }
-  return value;
-}
 import {
   REPL_CONSOLE_CLOSE_CHANNEL,
   REPL_CONSOLE_EVALUATE_CHANNEL,
@@ -352,6 +390,7 @@ import {
   type CutLibraryToClipboardRequest,
   type CutLibraryToClipboardResult,
   type LibraryInteractionClipboard,
+  type SharedLibraryClipboard,
   type BsbCanvasClipboard,
   type ScoreTimelineSoundObjectRequest,
   type TrackInstrumentClipboardRequest,
@@ -453,6 +492,23 @@ function invokeCodeRepositoryStatus(): Promise<CodeRepositoryStatus> {
   );
 }
 
+// Observe native drops before React settles pending edits. Never expose this
+// registration path on blueAPI or trust a synthetic drop dispatched by a page.
+if (typeof window !== 'undefined') {
+  window.addEventListener(
+    'drop',
+    (event) => {
+      if (!event.isTrusted) return;
+      const files = event.dataTransfer?.files;
+      ipcRenderer.send(
+        AUDIO_CLIP_DROP_CHANNEL,
+        files?.length === 1 ? webUtils.getPathForFile(files[0]!) : '',
+      );
+    },
+    true,
+  );
+}
+
 contextBridge.exposeInMainWorld('blueAPI', {
   // Unified Libraries
   getLibraryServiceSnapshot: () =>
@@ -509,7 +565,7 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.invoke(UNIFIED_LIBRARY_CUT_TO_CLIPBOARD_CHANNEL, request) as Promise<
       LibraryResult<CutLibraryToClipboardResult>
     >,
-  setLibraryClipboard: (clipboard: LibraryInteractionClipboard | null) =>
+  setLibraryClipboard: (clipboard: SharedLibraryClipboard | null) =>
     ipcRenderer.invoke(UNIFIED_LIBRARY_SET_CLIPBOARD_CHANNEL, clipboard) as Promise<boolean>,
   setBsbClipboard: (clipboard: BsbCanvasClipboard | null) =>
     ipcRenderer.invoke(UNIFIED_LIBRARY_SET_BSB_CLIPBOARD_CHANNEL, clipboard) as Promise<boolean>,
@@ -744,6 +800,8 @@ contextBridge.exposeInMainWorld('blueAPI', {
   // Project document
   getProjectDocument: () =>
     ipcRenderer.invoke('get-project-document') as Promise<ProjectEditorSnapshot | null>,
+  previewClipPlacement: (request: ClipPlacementPreviewRequest) =>
+    ipcRenderer.invoke('preview-clip-placement', request) as Promise<ClipPlacementPreviewResponse>,
   updateProjectDocument: (patch: ProjectDocumentPatch) =>
     ipcRenderer.invoke('update-project-document', patch) as Promise<ProjectEditorSnapshot | null>,
   focusEffectEditor: (request: EffectEditorRequest) =>
@@ -756,6 +814,8 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.invoke('open-track-instrument-editor', request) as Promise<void>,
   focusTrackInstrumentEditor: (request: TrackInstrumentEditorRequest) =>
     ipcRenderer.invoke('focus-track-instrument-editor', request) as Promise<boolean>,
+  showTrackInstrumentCsoundOutput: (request: TrackInstrumentEditorRequest) =>
+    ipcRenderer.invoke('show-track-instrument-csound-output', request) as Promise<boolean>,
   getTrackInstrumentEditorDocument: (request: TrackInstrumentEditorRequest) =>
     ipcRenderer.invoke(
       'get-track-instrument-editor-document',
@@ -891,10 +951,22 @@ contextBridge.exposeInMainWorld('blueAPI', {
     request: BlueX7EffectiveValuesRequest,
   ): Promise<BlueX7EffectiveValuesResult> =>
     ipcRenderer.invoke('blue-x7-effective-values', request) as Promise<BlueX7EffectiveValuesResult>,
-  getAudioFileMetadata: (filePath: string) =>
-    ipcRenderer.invoke('get-audio-file-metadata', filePath) as Promise<AudioFileMetadata | null>,
-  readAudioFileBytes: (filePath: string) =>
-    ipcRenderer.invoke('read-audio-file-bytes', filePath) as Promise<ArrayBuffer | null>,
+  getAudioFileMetadata: (filePath: string, owner?: ProjectAudioOwner) =>
+    ipcRenderer.invoke(
+      'get-audio-file-metadata',
+      filePath,
+      ...(owner === undefined ? [] : [owner]),
+    ) as Promise<(AudioFileMetadata & { mediaIdentity?: string }) | null>,
+  readAudioFileBytes: (filePath: string, owner?: ProjectAudioOwner, expectedIdentity?: string) =>
+    ipcRenderer.invoke(
+      'read-audio-file-bytes',
+      filePath,
+      ...(expectedIdentity !== undefined
+        ? [owner, expectedIdentity]
+        : owner === undefined
+          ? []
+          : [owner]),
+    ) as Promise<ArrayBuffer | null>,
   readAuthorizedAudioFileBytes: (filePath: string) =>
     ipcRenderer.invoke('read-authorized-audio-file-bytes', filePath) as Promise<ArrayBuffer | null>,
   getScoreObjectEditorDocument: (request: ScoreObjectEditorRequest) =>
@@ -907,6 +979,12 @@ contextBridge.exposeInMainWorld('blueAPI', {
       'select-score-object-audio-file',
       request,
     ) as Promise<AudioFileSelectionResult>,
+  editAudioClipMedia: (
+    request: import('../shared/audio-clip-media-edit').AudioClipMediaEditRequest,
+  ) =>
+    ipcRenderer.invoke('edit-audio-clip-media', request) as Promise<
+      import('../shared/audio-clip-media-edit').AudioClipMediaEditResult
+    >,
   saveFrozenSoundObjectCopy: (request: { frozenWaveFileName: string }) =>
     ipcRenderer.invoke(
       'save-frozen-sound-object-copy',
@@ -969,6 +1047,12 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.invoke('send-mixer-realtime-pan-update', update) as Promise<
       import('../shared/project-editor').MixerRealtimePanResult
     >,
+  sendMixerRealtimeSendUpdate: (
+    update: import('../shared/project-editor').MixerRealtimeSendUpdate,
+  ) =>
+    ipcRenderer.invoke('send-mixer-realtime-send-update', update) as Promise<
+      import('../shared/project-editor').MixerRealtimeLevelResult
+    >,
   sendEffectRealtimeUpdate: (update: import('../shared/project-editor').EffectRealtimeUpdate) =>
     ipcRenderer.invoke('send-effect-realtime-update', update) as Promise<void>,
 
@@ -981,6 +1065,11 @@ contextBridge.exposeInMainWorld('blueAPI', {
   togglePlay: () => ipcRenderer.invoke('toggle-play'),
   restartPlayback: () => ipcRenderer.invoke('restart-playback') as Promise<boolean>,
   stopPlayback: () => ipcRenderer.invoke('stop-playback'),
+  controlRuntimeScore: (request: RuntimeScoreControlRequest) =>
+    ipcRenderer.invoke(
+      RUNTIME_SCORE_CONTROL_CHANNEL,
+      request,
+    ) as Promise<RuntimeScoreControlResult>,
   syncFollowPlaybackState: (enabled: boolean) =>
     ipcRenderer.send('sync-follow-playback-state', enabled),
   syncAuditionScoreObjectAvailability: (canAudition: boolean) =>
@@ -1011,11 +1100,61 @@ contextBridge.exposeInMainWorld('blueAPI', {
       FILE_MANAGER_VALIDATE_DIRECTORY_CHANNEL,
       request,
     ) as Promise<FileManagerValidateDirectoryResult>,
-  commitAudioFileDrop: (request: CommitAudioFileDropRequest) =>
-    ipcRenderer.invoke(
-      COMMIT_AUDIO_FILE_DROP_CHANNEL,
-      request,
-    ) as Promise<CommitAudioFileDropResult>,
+  commitAudioFileDrop: async (
+    intent: CommitAudioFileDropIntent,
+  ): Promise<CommitAudioFileDropResult> => {
+    const rejected: CommitAudioFileDropResult = {
+      status: 'rejected',
+      code: 'untrusted-source',
+      message: 'Choose one audio file to drop on Score.',
+    };
+    try {
+      const { source, ...target } = intent;
+      if (Object.keys(source).length !== 2) return rejected;
+      const sourcePath =
+        source.kind === 'external-os' && Object.hasOwn(source, 'file')
+          ? webUtils.getPathForFile(source.file)
+          : source.kind === 'file-manager' && Object.hasOwn(source, 'path')
+            ? source.path
+            : undefined;
+      const request = { ...target, sourceKind: source.kind, sourcePath };
+      if (isCommitAudioFileDropRequest(request)) {
+        return ipcRenderer.invoke(
+          COMMIT_AUDIO_FILE_DROP_CHANNEL,
+          request,
+        ) as Promise<CommitAudioFileDropResult>;
+      }
+    } catch {
+      // Electron throws when the external source is not a File.
+    }
+    return rejected;
+  },
+  importAudioClip: async (intent: AudioClipImportIntent): Promise<AudioClipImportResult> => {
+    const rejected: AudioClipImportResult = {
+      status: 'rejected',
+      message: 'Choose one audio file and a valid Clips bin.',
+    };
+    try {
+      const source = intent?.source;
+      let request: unknown = intent;
+      if (source?.kind === 'external-os') {
+        if (Object.keys(source).length !== 2 || !Object.hasOwn(source, 'file')) return rejected;
+        request = {
+          ...intent,
+          source: { kind: source.kind, path: webUtils.getPathForFile(source.file) },
+        };
+      }
+      if (isAudioClipImportRequest(request)) {
+        return ipcRenderer.invoke(
+          IMPORT_AUDIO_CLIP_CHANNEL,
+          request,
+        ) as Promise<AudioClipImportResult>;
+      }
+    } catch {
+      // Electron throws when the external source is not a File.
+    }
+    return rejected;
+  },
 
   // About
   getAppMetadata: () => ipcRenderer.invoke(APP_METADATA_GET_CHANNEL) as Promise<AppMetadata>,
@@ -1077,6 +1216,74 @@ contextBridge.exposeInMainWorld('blueAPI', {
     ipcRenderer.on('playback-status', handler);
     return () => {
       ipcRenderer.removeListener('playback-status', handler);
+    };
+  },
+  requestClipPlayback: (request: ClipPlaybackRequest): Promise<ClipPlaybackResult> =>
+    ipcRenderer.invoke(CLIP_PLAYBACK_REQUEST, request),
+  requestSharedPlayback: (request: SharedPlaybackIntent): Promise<ClipPlaybackResult> =>
+    ipcRenderer.invoke(SHARED_PLAYBACK_INTENT, request),
+  getSharedPlaybackStatus: (): Promise<SharedPlaybackStatus> =>
+    ipcRenderer.invoke(SHARED_PLAYBACK_READ),
+  getLiveOrchestraStatus: async (): Promise<LiveOrchestraStatusSnapshot | null> => {
+    const value: unknown = await ipcRenderer.invoke(LIVE_ORCHESTRA_READ);
+    return isLiveOrchestraStatusSnapshot(value) ? value : null;
+  },
+  onLiveOrchestraStatus: (callback: (snapshot: LiveOrchestraStatusSnapshot | null) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, value: unknown) => {
+      if (value === null || isLiveOrchestraStatusSnapshot(value)) callback(value);
+    };
+    ipcRenderer.on(LIVE_ORCHESTRA_STATUS, handler);
+    return () => {
+      ipcRenderer.removeListener(LIVE_ORCHESTRA_STATUS, handler);
+    };
+  },
+  applyLiveOrchestra: async (
+    request: LiveOrchestraApplyRequest,
+  ): Promise<LiveOrchestraApplyResult> => {
+    const value: unknown = await ipcRenderer.invoke(LIVE_ORCHESTRA_APPLY, request);
+    if (isLiveOrchestraApplyResult(value)) return value;
+    throw new Error('Apply to Audio returned an invalid response.');
+  },
+  onSharedPlaybackStatus: (callback: (status: SharedPlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: SharedPlaybackStatus) =>
+      callback(status);
+    ipcRenderer.on(SHARED_PLAYBACK_STATUS, handler);
+    return () => ipcRenderer.removeListener(SHARED_PLAYBACK_STATUS, handler);
+  },
+  getClipPlaybackStatus: async (): Promise<ClipPlaybackStatus> => {
+    const status: unknown = await ipcRenderer.invoke(CLIP_PLAYBACK_READ);
+    if (!isClipPlaybackStatus(status)) {
+      throw new Error('Invalid clip playback status payload');
+    }
+    return status;
+  },
+  readClipEligibility: async (
+    request: ClipEligibilityRequest,
+    requestId: string,
+  ): Promise<ClipEligibilityResult> => {
+    const result: unknown = await ipcRenderer.invoke(CLIP_ELIGIBILITY_READ, request, requestId);
+    if (!isClipEligibilityResult(result, request)) {
+      throw new Error('Invalid clip eligibility result payload');
+    }
+    return result;
+  },
+  cancelClipEligibility: (requestId: string): Promise<void> =>
+    ipcRenderer.invoke(CLIP_ELIGIBILITY_CANCEL, requestId),
+  onClipPlaybackStatus: (callback: (status: ClipPlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: unknown) => {
+      if (isClipPlaybackStatus(status)) callback(status);
+    };
+    ipcRenderer.on(CLIP_PLAYBACK_STATUS, handler);
+    return () => {
+      ipcRenderer.removeListener(CLIP_PLAYBACK_STATUS, handler);
+    };
+  },
+  onRuntimeScoreStatus: (callback: (status: RuntimeScorePlaybackStatus) => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: RuntimeScorePlaybackStatus) =>
+      callback(status);
+    ipcRenderer.on(RUNTIME_SCORE_STATUS_CHANNEL, handler);
+    return () => {
+      ipcRenderer.removeListener(RUNTIME_SCORE_STATUS_CHANNEL, handler);
     };
   },
   onPlaybackClock: (callback: (clock: PlaybackClockSnapshot) => void) => {
@@ -1214,31 +1421,23 @@ contextBridge.exposeInMainWorld('blueAPI', {
   },
 
   // Blue Live
-  toggleBlueLive: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:toggle')),
-  stopBlueLive: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:stop')),
-  recompileBlueLive: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:recompile')),
-  sendBlueLiveAllNotesOff: () => ipcRenderer.invoke('blue-live:all-notes-off'),
+  sendBlueLiveAllNotesOff: (sessionId: number) =>
+    ipcRenderer.invoke('blue-live:all-notes-off', sessionId),
+  auditionPianoRoll: (request: PianoRollAuditionRequest) =>
+    ipcRenderer.invoke('project:audition-piano-roll', request),
   triggerBlueLiveNote: (request: BlueLiveNoteTriggerRequest) =>
     ipcRenderer.invoke('blue-live:trigger-note', request) as Promise<BlueLiveNoteTriggerResult>,
-  triggerBlueLiveObjects: (request: LegacyBlueLiveTriggerRequest) =>
+  setBlueLiveRepeat: (armed: boolean, fence: ProjectInputFence) =>
+    ipcRenderer.invoke('blue-live:set-repeat', armed, fence) as Promise<{
+      ok: boolean;
+      message?: string;
+    }>,
+  triggerBlueLiveObjects: (request: LegacyBlueLiveTriggerRequest, fence?: ProjectInputFence) =>
     ipcRenderer.invoke(
       'blue-live:trigger-objects',
       request,
+      fence,
     ) as Promise<LegacyBlueLiveTriggerResult>,
-  getBlueLiveStatus: async () =>
-    decodeBlueLiveStatusSnapshot(await ipcRenderer.invoke('blue-live:get-status')),
-  onBlueLiveStatus: (callback: (snapshot: BlueLiveStatusSnapshot) => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, snapshot: unknown) => {
-      if (isBlueLiveStatusSnapshot(snapshot)) callback(snapshot);
-    };
-    ipcRenderer.on('blue-live-status', handler);
-    return () => {
-      ipcRenderer.removeListener('blue-live-status', handler);
-    };
-  },
 
   // Settings
   openSettingsWindow: () => ipcRenderer.invoke('settings:open'),
@@ -1256,8 +1455,12 @@ contextBridge.exposeInMainWorld('blueAPI', {
   },
   getProgramSettings: () =>
     ipcRenderer.invoke('program-settings:get') as Promise<ProgramSettingsSnapshot>,
-  saveProgramSettings: (snapshot: ProgramSettingsSnapshot) =>
-    ipcRenderer.invoke('program-settings:save', snapshot) as Promise<ProgramSettingsSaveResult>,
+  saveProgramSettings: (snapshot: ProgramSettingsSnapshot, saveProjectAudioLifetime?: boolean) =>
+    ipcRenderer.invoke(
+      'program-settings:save',
+      snapshot,
+      saveProjectAudioLifetime,
+    ) as Promise<ProgramSettingsSaveResult>,
   resetProgramSettingsPanel: (panel: ProgramSettingsPanelId) =>
     ipcRenderer.invoke('program-settings:reset-panel', panel) as Promise<ProgramSettingsSnapshot>,
   getProgramSettingsUsageMatrix: () =>
@@ -1420,7 +1623,7 @@ contextBridge.exposeInMainWorld('blueAPI', {
     };
   },
   // Evaluate Code
-  evaluateCode: (request: { editorKind: string; text: string; sourcePanelId: string }) =>
+  evaluateCode: (request: import('../shared/project-performance').EvaluateCodeRequest) =>
     ipcRenderer.invoke('engine:evaluate-code', request),
 
   // Missing Audio Assets

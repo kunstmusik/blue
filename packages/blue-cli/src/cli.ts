@@ -51,8 +51,9 @@ export function resolveCompileMode(
 
 function isSameFile(source: string, destination: string): boolean {
   try {
-    const input = statSync(source);
-    const output = statSync(destination);
+    // Adjacent Windows file IDs can round to the same JavaScript number.
+    const input = statSync(source, { bigint: true });
+    const output = statSync(destination, { bigint: true });
     return input.dev === output.dev && input.ino === output.ino;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
@@ -94,8 +95,7 @@ async function compileProjectNow(
   }
   if (!report.ok) throw new XmlLoadError(report.diagnostics);
   const project = report.value;
-  resolveCliTuningScales(project);
-  const layout = prepareCliAudioLayout(project, path.dirname(projectPath));
+  if (request.mode !== 'bluelive') resolveCliTuningScales(project);
   await initializeJavaScriptRuntime();
   const commands = new CliExternalCommands(path.dirname(projectPath));
   const previousExecutor = getExternalCommandExecutor();
@@ -106,6 +106,12 @@ async function compileProjectNow(
   try {
     java = await startCliJavaRuntime(project, path.dirname(projectPath));
     await project.processOnLoadAsync(session, java?.client);
+    const layout = prepareCliAudioLayout(
+      project,
+      path.dirname(projectPath),
+      request.mode,
+      outputPath,
+    );
     csd =
       request.mode === 'bluelive'
         ? (await project.toBlueLiveCSDAsync(session, java?.client, false, layout)).csdText

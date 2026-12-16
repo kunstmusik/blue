@@ -227,6 +227,18 @@ export function hasFloatingWorkbenchWindows(): boolean {
   return getManager().hasFloatingWindows();
 }
 
+export function someLiveWorkbenchWebContents(
+  predicate: (contents: WebContents) => boolean,
+): boolean {
+  const m = getManager();
+  m.pruneDestroyed();
+  return m.getAll().some(({ browserWindowId, windowId }) => {
+    if (browserWindowId === undefined) return false;
+    const contents = webContentsByWindowId.get(windowId);
+    return !!contents && !contents.isDestroyed() && predicate(contents);
+  });
+}
+
 /**
  * Sends a message to every live registered workbench renderer (main + floating).
  * Used to broadcast project, playback, and layout-reset events so floating

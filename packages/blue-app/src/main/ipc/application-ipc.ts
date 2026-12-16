@@ -1,3 +1,4 @@
+import { AUDIO_CLIP_DROP_CHANNEL, IMPORT_AUDIO_CLIP_CHANNEL } from '../../shared/file-manager';
 import {
   MCP_SERVER_COPY_CLIENT_CONFIG_CHANNEL,
   MCP_SERVER_COPY_CREDENTIAL_CHANNEL,
@@ -37,6 +38,8 @@ export const APPLICATION_IPC_CHANNELS = [
   'file-manager:list-directory',
   'file-manager:validate-directory',
   'commit-audio-file-drop',
+  AUDIO_CLIP_DROP_CHANNEL,
+  IMPORT_AUDIO_CLIP_CHANNEL,
   'window-layout:get',
   'window-layout:get-display-work-areas',
   'window-layout:update',
@@ -45,7 +48,14 @@ export const APPLICATION_IPC_CHANNELS = [
 ] as const;
 
 export type ApplicationIpcChannel = (typeof APPLICATION_IPC_CHANNELS)[number];
-export type ApplicationListenerChannel = 'settings:close-response';
+export const APPLICATION_LISTENERS = ['settings:close-response', AUDIO_CLIP_DROP_CHANNEL] as const;
+export type ApplicationListenerChannel = (typeof APPLICATION_LISTENERS)[number];
+
+export function isApplicationListener(
+  channel: ApplicationIpcChannel,
+): channel is ApplicationListenerChannel {
+  return APPLICATION_LISTENERS.some((listener) => listener === channel);
+}
 
 export interface ApplicationIpcOptions {
   readonly ipcMain: IpcMainLike;
@@ -58,7 +68,7 @@ export interface ApplicationIpcOptions {
 export function registerApplicationIpc(options: ApplicationIpcOptions): () => void {
   return registerIpcTransaction(options.ipcMain, 'application', (scope) => {
     for (const channel of APPLICATION_IPC_CHANNELS) {
-      if (channel === 'settings:close-response') {
+      if (isApplicationListener(channel)) {
         scope.on(channel, options.listeners[channel]);
       } else {
         scope.handle(channel, options.handlers[channel]);

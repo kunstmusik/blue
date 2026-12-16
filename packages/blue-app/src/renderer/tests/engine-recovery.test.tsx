@@ -63,7 +63,6 @@ describe('Engine recovery renderer toast notifications', () => {
       onRenderOperationStatus: () => () => {},
       onGeneratedCsd: () => () => {},
       onGeneratedCsdError: () => () => {},
-      onBlueLiveStatus: () => () => {},
       onProjectDocumentUpdated: () => () => {},
       onEngineRecoveryStatus: (cb: (status: EngineRecoveryStatus) => void) => {
         recoveryCallback = cb;
@@ -131,7 +130,6 @@ describe('Engine recovery renderer toast notifications', () => {
       onRenderOperationStatus: () => () => {},
       onGeneratedCsd: () => () => {},
       onGeneratedCsdError: () => () => {},
-      onBlueLiveStatus: () => () => {},
       onProjectDocumentUpdated: () => () => {},
       onEngineRecoveryStatus: (cb: (status: EngineRecoveryStatus) => void) => {
         recoveryCallback = cb;

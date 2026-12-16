@@ -727,10 +727,10 @@ export function applyOrchestraPatchSnapshot(
         duplicatedInstrument.assignmentId = assignmentId;
         const nextRows = cloneArrangementRowsForMutation(next);
         const nextInstruments = cloneInstrumentsForMutation(next);
-        nextRows.push({
-          ...sourceRow,
-          assignmentId,
-        });
+        const duplicatedRow = { ...sourceRow, assignmentId };
+        // The new row cannot target audio until main acknowledges its own identity.
+        delete duplicatedRow.liveOrchestraOwnerKey;
+        nextRows.push(duplicatedRow);
         nextInstruments.push(duplicatedInstrument);
       }
       break;
@@ -758,6 +758,15 @@ export function applyOrchestraPatchSnapshot(
       break;
     }
     case 'updateAssignment': {
+      if (patch.nextAssignmentId !== undefined) {
+        const id = patch.nextAssignmentId.trim();
+        if (
+          !id ||
+          (id !== patch.assignmentId &&
+            next.arrangement.rows.some((row) => row.assignmentId === id))
+        )
+          break;
+      }
       const rowIndex = next.arrangement.rows.findIndex(
         (candidate) => candidate.assignmentId === patch.assignmentId,
       );
@@ -790,10 +799,7 @@ export function applyOrchestraPatchSnapshot(
 
         if (patch.nextAssignmentId && patch.nextAssignmentId.trim()) {
           const nextAssignmentId = patch.nextAssignmentId.trim();
-          const duplicate = next.arrangement.rows.some(
-            (candidate) => candidate !== row && candidate.assignmentId === nextAssignmentId,
-          );
-          if (!duplicate && row.assignmentId !== nextAssignmentId) {
+          if (row.assignmentId !== nextAssignmentId) {
             row.assignmentId = nextAssignmentId;
             if (instrument) {
               instrument.assignmentId = nextAssignmentId;

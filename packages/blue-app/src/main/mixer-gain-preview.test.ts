@@ -4,6 +4,7 @@ import {
   type MixerGainPreviewDeps,
   type MixerGainPreviewChannel,
 } from './mixer-gain-preview';
+import { createDeferred } from './project-history-test-support';
 
 describe('MixerGainPreviewAdapter', () => {
   let deps: MixerGainPreviewDeps;
@@ -52,6 +53,96 @@ describe('MixerGainPreviewAdapter', () => {
     };
 
     adapter = new MixerGainPreviewAdapter(deps);
+  });
+
+  describe('Send amount gestures', () => {
+    const base = {
+      documentId: 'doc-123',
+      sessionId: 8,
+      channelId: 'ch-1',
+      entryId: 'room-send',
+      gestureId: 'g-send',
+      gestureSequence: 1,
+      baseRevision: 5,
+    };
+    let amount: number | undefined;
+
+    beforeEach(() => {
+      amount = 0.25;
+      deps.getCurrentSessionId = () => 8;
+      deps.getSendAmount = (channel, entryId) =>
+        channel === 'ch-1' && entryId === 'room-send' && amount !== undefined
+          ? { amount, automated: false }
+          : undefined;
+    });
+
+    it('validates session, Send identity and normalized amount', async () => {
+      const preview = { ...base, phase: 'preview', amount: 0.7 };
+      for (const input of [
+        { ...preview, sessionId: 7 },
+        { ...preview, entryId: 'another-send' },
+        { ...preview, amount: -0.1 },
+        { ...preview, amount: Infinity },
+      ]) {
+        expect((await adapter.handleSendUpdate(1, input)).status).toBe('rejected');
+      }
+      expect(previewCalls).toHaveLength(0);
+      expect((await adapter.handleSendUpdate(1, preview)).status).toBe('applied');
+      expect(previewCalls).toEqual([
+        { ownerKey: 'ch-1:room-send', parameterId: 'sendLevel', value: 0.7, gestureId: 'g-send' },
+      ]);
+    });
+
+    it('gives automation control of a Send and cancels a preview on sender closure', async () => {
+      deps.getSendAmount = () => ({ amount: 0.25, automated: true });
+      await expect(
+        adapter.handleSendUpdate(1, { ...base, phase: 'preview', amount: 0.7 }),
+      ).resolves.toMatchObject({ status: 'applied' });
+      await adapter.handleSendUpdate(1, { ...base, phase: 'finish' });
+      expect(previewCalls).toEqual([]);
+      deps.getSendAmount = () => ({ amount: 0.25, automated: false });
+      const second = { ...base, gestureId: 'second', gestureSequence: 2 };
+      await adapter.handleSendUpdate(1, { ...second, phase: 'preview', amount: 0.5 });
+      adapter.onSenderDestroyed(1);
+      await vi.waitFor(() => expect(previewCalls.at(-1)?.value).toBe(0.25));
+      expect(drainCalls).toContain('second');
+    });
+
+    it('does not let a delayed preview acquire an already cancelled gesture', async () => {
+      expect((await adapter.handleSendUpdate(1, { ...base, phase: 'cancel' })).status).toBe(
+        'applied',
+      );
+      expect(
+        (await adapter.handleSendUpdate(1, { ...base, phase: 'preview', amount: 0.9 })).status,
+      ).toBe('rejected');
+      expect(previewCalls).toHaveLength(0);
+    });
+
+    it('restores the latest amount after cancellation and checks the generation before writing', async () => {
+      await adapter.handleSendUpdate(1, { ...base, phase: 'preview', amount: 0.7 });
+      currentRevision += 1;
+      expect(
+        (await adapter.handleSendUpdate(1, { ...base, phase: 'preview', amount: 0.9 })).status,
+      ).toBe('rejected');
+      amount = 0.4;
+      expect((await adapter.handleSendUpdate(1, { ...base, phase: 'cancel' })).status).toBe(
+        'applied',
+      );
+      expect(previewCalls.at(-1)).toMatchObject({ ownerKey: 'ch-1:room-send', value: 0.4 });
+
+      const next = {
+        ...base,
+        baseRevision: currentRevision,
+        gestureSequence: 2,
+        gestureId: 'g-next',
+      };
+      await adapter.handleSendUpdate(1, { ...next, phase: 'preview', amount: 0.55 });
+      deps.drainPreviews = vi.fn(async () => {
+        currentGenerations = [2];
+      });
+      await adapter.handleSendUpdate(1, { ...next, phase: 'cancel' });
+      expect(previewCalls.at(-1)).toMatchObject({ ownerKey: 'ch-1:room-send', value: 0.55 });
+    });
   });
 
   it('rejects invalid payload shapes or out-of-range gain levels', async () => {
@@ -497,6 +588,7 @@ describe('MixerGainPreviewAdapter', () => {
     });
 
     adapter.onSenderDestroyed(1);
+    await vi.waitFor(() => expect(previewCalls.at(-1)?.value).toBe(-6));
 
     // Another sender can now acquire ch-1
     const newSenderRes = await adapter.handleUpdate(2, {
@@ -525,6 +617,27 @@ describe('MixerGainPreviewAdapter', () => {
     expect(postDocRes.status).toBe('applied');
   });
 
+  it('holds gain ownership during cancellation and skips restoration after audio replacement', async () => {
+    const base = {
+      documentId: 'doc-123',
+      channelId: 'ch-1',
+      gestureId: 'original',
+      gestureSequence: 1,
+      baseRevision: 5,
+    };
+    await adapter.handleUpdate(1, { ...base, phase: 'preview', level: -12 });
+    const release = createDeferred<void>();
+    deps.drainPreviews = () => release.promise;
+    const cancellation = adapter.handleUpdate(1, { ...base, phase: 'cancel' });
+    const replacement = { ...base, gestureId: 'replacement', phase: 'preview', level: -18 };
+    expect((await adapter.handleUpdate(2, replacement)).status).toBe('rejected');
+    currentGenerations = [2];
+    release.resolve();
+    await cancellation;
+    expect(previewCalls.map(({ value }) => value)).toEqual([-12]);
+    expect((await adapter.handleUpdate(2, replacement)).status).toBe('applied');
+  });
+
   it('rejects previews when performance generation changes', async () => {
     await adapter.handleUpdate(1, {
       documentId: 'doc-123',
@@ -550,6 +663,32 @@ describe('MixerGainPreviewAdapter', () => {
     });
     expect(res.status).toBe('rejected');
     expect(res.reason).toContain('generation');
+  });
+
+  it('releases a fader gesture when its performance is replaced without waiting for pointer-up', async () => {
+    const previous = {
+      documentId: 'doc-123',
+      channelId: 'ch-1',
+      gestureId: 'g-old',
+      gestureSequence: 1,
+      baseRevision: 5,
+      phase: 'preview',
+      level: -3,
+    };
+    await expect(adapter.handleUpdate(1, previous)).resolves.toMatchObject({ status: 'applied' });
+    currentGenerations = [2];
+    await expect(
+      adapter.handleUpdate(1, {
+        ...previous,
+        gestureId: 'g-new',
+        gestureSequence: 2,
+        level: -24,
+      }),
+    ).resolves.toMatchObject({ status: 'applied' });
+    await expect(adapter.handleUpdate(1, { ...previous, phase: 'cancel' })).resolves.toMatchObject({
+      status: 'applied',
+    });
+    expect(previewCalls.map(({ value }) => value)).toEqual([-3, -24]);
   });
 
   it('allows multiple sequential drag gestures on the same channel without rejection', async () => {

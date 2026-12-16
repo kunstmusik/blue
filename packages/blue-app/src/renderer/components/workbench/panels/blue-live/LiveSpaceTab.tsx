@@ -30,11 +30,20 @@ import {
 import type { LegacyBlueLiveTriggerResult } from '../../../../../shared/project-editor';
 import type { ScoreObjectClipboardEntry } from '../../../../stores/score-selection-store';
 import { getLibraryTransferSourceType } from '../../../../../shared/unified-library';
-import { PopoutContextMenuPortal } from '../../../../hooks/host-portals';
+import {
+  navigatePopoutMenu,
+  PopoutContextMenuPortal,
+  portalEventIsolationProps,
+} from '../../../../hooks/host-portals';
+import { cn } from '../../../../lib/cn';
 import { readScoreEntryXml } from '../score/layer-groups/score-clipboard-utils';
 import { isNodeLike } from '../../../../utils/cross-realm-dom';
+import { isContextMenuKey, openKeyboardContextMenu } from '../../../../utils/keyboard-context-menu';
 import { useHostDocument } from '../../../../hooks/use-host-document';
+import { useSharedPlaybackStatus } from '../../../../hooks/use-shared-playback';
 import CommitNumberInput from '../../../CommitNumberInput';
+import ClipDestinationDialog, { type ClipDestinationSource } from '../clips/ClipDestinationDialog';
+import { ClipsMenuItem } from '../clips/ClipsMenuItem';
 
 export default function LiveSpaceTab(): React.ReactElement {
   const loaded = useProjectStore((state) => state.loaded);
@@ -44,16 +53,28 @@ export default function LiveSpaceTab(): React.ReactElement {
   const projectSessionId = useProjectStore((state) => state.sessionId);
 
   const blueLiveRunning = useBlueLiveStore((s) => s.running);
+  const repeatArmed = useBlueLiveStore((s) => s.repeatArmed);
+  const [repeatPending, setRepeatPending] = useState(false);
+  const blueLiveMessage = useBlueLiveStore((s) => s.message);
+  const audio = useSharedPlaybackStatus();
   const triggerFeedback = useBlueLiveStore((s) => s.trigger);
   const setTriggerBusy = useBlueLiveStore((s) => s.setTriggerBusy);
   const setTriggerResult = useBlueLiveStore((s) => s.setTriggerResult);
   const clearTrigger = useBlueLiveStore((s) => s.clearTrigger);
 
   const [selectedCol, setSelectedCol] = useState(-1);
+  const [clipDestination, setClipDestination] = useState<ClipDestinationSource | null>(null);
   const [selectedRow, setSelectedRow] = useState(-1);
   const [selectedSetIndex, setSelectedSetIndex] = useState(-1);
   const [hoveredSetIndex, setHoveredSetIndex] = useState(-1);
   const rootRef = useRef<HTMLDivElement>(null);
+  const copySourceFocus = useRef<HTMLDivElement>(null);
+  const getCopyFocusFallback = useCallback(
+    () =>
+      rootRef.current?.querySelector<HTMLElement>('[data-blue-live-cell][tabindex="0"]') ??
+      rootRef.current,
+    [],
+  );
   const scoreObjectClipboard = useScoreSelectionStore((state) => state.clipboard);
   const copyScoreObjects = useScoreSelectionStore((state) => state.copySelected);
   const libraryClipboard = useLibraryStore((state) => state.clipboard);
@@ -133,6 +154,7 @@ export default function LiveSpaceTab(): React.ReactElement {
     async (cell: LiveObjectCellSnapshot | null): Promise<boolean> => {
       if (!cell || !cell.hasSoundObject) return false;
       const copySessionId = useProjectStore.getState().sessionId;
+      const generation = useScoreSelectionStore.getState().beginClipboardAction();
       let serializedXml = cell.serializedXml;
       if (serializedXml === undefined && window.blueAPI?.readScoreObjectXml) {
         serializedXml =
@@ -163,7 +185,7 @@ export default function LiveSpaceTab(): React.ReactElement {
         liveObjectId: cell.uniqueId,
       });
       if (!captured || useProjectStore.getState().sessionId !== copySessionId) return false;
-      copyScoreObjects([entry]);
+      copyScoreObjects([entry], generation);
       return true;
     },
     [captureBlueLiveSoundObject, copyScoreObjects, projectSessionId],
@@ -304,6 +326,17 @@ export default function LiveSpaceTab(): React.ReactElement {
   const isTriggerBusy = triggerFeedback.status === 'busy';
   const triggerAvailable = loaded && blueLiveRunning;
   const canTrigger = triggerAvailable && !isTriggerBusy;
+  const unavailableReason = triggerAvailable
+    ? ''
+    : audio?.inputReason ||
+      (audio?.readiness === 'preparing'
+        ? 'Wait for Project Audio to finish preparing.'
+        : blueLiveMessage || 'Turn on Project Audio to trigger Live cells.');
+  const triggerMessage =
+    triggerFeedback.status === 'error' || triggerFeedback.status === 'empty'
+      ? triggerFeedback.message
+      : unavailableReason ||
+        (audio?.liveOnly ? 'Live-only audio. Turn off Project Audio to play Score or Clips.' : '');
 
   const [flashingCellPhases, setFlashingCellPhases] = useState<ReadonlyMap<string, 0 | 1>>(
     () => new Map(),
@@ -376,14 +409,25 @@ export default function LiveSpaceTab(): React.ReactElement {
 
   const runTrigger = useCallback(
     async (mode: 'selected' | 'enabled') => {
-      if (!canTrigger) return;
+      const live = useBlueLiveStore.getState();
+      if (!loaded || live.trigger.status === 'busy') return;
+      if (!live.running) {
+        setTriggerResult({ status: 'error', message: unavailableReason });
+        return;
+      }
       const targetCellIds: string[] = [];
       if (mode === 'selected') {
         const cell =
           selectedCol >= 0 && selectedRow >= 0
             ? (blueLive?.bins.cells[selectedCol]?.[selectedRow] ?? null)
             : null;
-        if (!cell || !cell.hasSoundObject) return;
+        if (!cell || !cell.hasSoundObject) {
+          setTriggerResult({
+            status: 'error',
+            message: 'Select a populated Live cell to trigger.',
+          });
+          return;
+        }
         targetCellIds.push(cell.uniqueId);
       } else {
         for (const col of blueLive?.bins.cells ?? []) {
@@ -395,20 +439,31 @@ export default function LiveSpaceTab(): React.ReactElement {
         }
       }
 
-      // Flush pending project patches so the trigger uses the latest
-      // acknowledged canonical state. A failed flush rejects and the trigger
-      // is not attempted.
+      const token = setTriggerBusy();
+      const isCurrent = () => {
+        const current = useBlueLiveStore.getState();
+        return (
+          useProjectStore.getState().sessionId === projectSessionId &&
+          current.running &&
+          current.sessionId === live.sessionId &&
+          current.inputEpoch === live.inputEpoch &&
+          current.trigger.token === token
+        );
+      };
+      // Flush the canonical edits before capturing the document revision.
       try {
         await flushPendingPatches();
       } catch {
-        setTriggerResult({
-          status: 'error',
-          message: 'Could not apply pending edits before trigger',
-        });
+        if (isCurrent()) {
+          setTriggerResult({
+            status: 'error',
+            message: 'Could not apply pending edits before trigger',
+          });
+        }
         return;
       }
+      if (!isCurrent()) return;
 
-      setTriggerBusy();
       try {
         const request =
           mode === 'selected'
@@ -417,22 +472,34 @@ export default function LiveSpaceTab(): React.ReactElement {
                 liveObjectId: targetCellIds[0] ?? '',
               }
             : { mode: 'enabled' as const };
+        const trigger = window.blueAPI.triggerBlueLiveObjects;
         const result: LegacyBlueLiveTriggerResult =
-          await window.blueAPI.triggerBlueLiveObjects(request);
+          live.sessionId > 0
+            ? await trigger(request, {
+                sessionId: live.sessionId,
+                documentRevision: getProjectDocumentRevision(),
+                inputEpoch: live.inputEpoch,
+              })
+            : await trigger(request);
+        if (!isCurrent()) return;
         mapTriggerResultToFeedback(result, setTriggerResult);
-        if (result.status === 'submitted') {
+        if (result.status === 'submitted' && rootRef.current) {
           flashCells(targetCellIds);
           flashTriggerButton(mode);
         }
       } catch (err) {
-        setTriggerResult({
-          status: 'error',
-          message: err instanceof Error ? err.message : String(err),
-        });
+        if (isCurrent()) {
+          setTriggerResult({
+            status: 'error',
+            message: err instanceof Error ? err.message : String(err),
+          });
+        }
       }
     },
     [
-      canTrigger,
+      loaded,
+      projectSessionId,
+      unavailableReason,
       selectedCol,
       selectedRow,
       blueLive,
@@ -451,7 +518,13 @@ export default function LiveSpaceTab(): React.ReactElement {
       const root = rootRef.current;
       const activeElement = shortcutHostDocument?.activeElement ?? null;
       if (!root || !activeElement || !root.contains(activeElement)) return;
-      if (isEditableShortcutTarget(e.target)) return;
+      if (
+        e.isComposing ||
+        e.repeat ||
+        isEditableShortcutTarget(e.target) ||
+        isEditableShortcutTarget(activeElement)
+      )
+        return;
       const mod = e.metaKey || e.ctrlKey;
       if (!mod || e.altKey) return;
       if (e.key !== 't' && e.key !== 'T') return;
@@ -492,6 +565,44 @@ export default function LiveSpaceTab(): React.ReactElement {
   }
 
   const { bins, sets, tempo, repeat, repeatEnabled } = blueLive;
+  const repeatPressed = blueLiveRunning ? repeatArmed : repeatEnabled;
+  const toggleRepeat = async () => {
+    if (repeatPending) return;
+    setRepeatPending(true);
+    const live = useBlueLiveStore.getState();
+    const armed = !repeatPressed;
+    const isCurrent = () =>
+      useProjectStore.getState().sessionId === projectSessionId &&
+      useBlueLiveStore.getState().sessionId === live.sessionId &&
+      useBlueLiveStore.getState().inputEpoch === live.inputEpoch;
+    try {
+      if (!live.running) {
+        await applyBlueLivePatch(
+          { type: 'updateTempoRepeat', patch: { repeatEnabled: armed } },
+          { label: armed ? 'Enable Live Repeat' : 'Disable Live Repeat' },
+        );
+        return;
+      }
+      // While powered, main validates the session and reserves audio before
+      // committing the saved setting through ProjectHistory.
+      await flushPendingPatches();
+      if (!isCurrent()) return;
+      const result = await window.blueAPI.setBlueLiveRepeat(armed, {
+        sessionId: live.sessionId,
+        documentRevision: getProjectDocumentRevision(),
+        inputEpoch: live.inputEpoch,
+      });
+      if (!result.ok && isCurrent())
+        setTriggerResult({
+          status: 'error',
+          message: result.message ?? 'Could not change Repeat.',
+        });
+    } catch (error) {
+      if (isCurrent()) setTriggerResult({ status: 'error', message: String(error) });
+    } finally {
+      setRepeatPending(false);
+    }
+  };
 
   return (
     <div
@@ -559,21 +670,21 @@ export default function LiveSpaceTab(): React.ReactElement {
         <button
           type="button"
           aria-label="Repeat"
-          aria-pressed={repeatEnabled}
-          onClick={() =>
-            applyBlueLivePatch({
-              type: 'updateTempoRepeat',
-              patch: { repeatEnabled: !repeatEnabled },
-            })
-          }
+          aria-pressed={repeatPressed}
+          disabled={repeatPending}
+          onClick={() => void toggleRepeat()}
           style={{
             ...toolbarBtnStyle,
-            background: repeatEnabled
+            background: repeatPressed
               ? 'var(--color-app-accent)'
               : 'var(--color-app-surface-strong)',
-            color: repeatEnabled ? 'var(--color-app-text-strong)' : 'var(--color-app-text-muted)',
+            color: repeatPressed ? 'var(--color-app-text-strong)' : 'var(--color-app-text-muted)',
           }}
-          title={`Automatically trigger all enabled cells every ${repeat} quarter-note beats`}
+          title={
+            blueLiveRunning
+              ? `Trigger enabled cells every ${repeat} quarter-note beats`
+              : 'Save the Repeat setting. Power on Project Audio to arm Repeat.'
+          }
         >
           Repeat
         </button>
@@ -599,7 +710,7 @@ export default function LiveSpaceTab(): React.ReactElement {
                 : 0.5,
             cursor: canTrigger ? 'pointer' : 'not-allowed',
           }}
-          title="Trigger selected cell (⌘/Ctrl+T)"
+          title={unavailableReason || 'Trigger selected cell (⌘/Ctrl+T)'}
         >
           <span
             className={
@@ -620,7 +731,7 @@ export default function LiveSpaceTab(): React.ReactElement {
             opacity: triggerAvailable ? 1 : 0.5,
             cursor: canTrigger ? 'pointer' : 'not-allowed',
           }}
-          title="Trigger all enabled cells (⌘/Ctrl+Shift+T)"
+          title={unavailableReason || 'Trigger all enabled cells (⌘/Ctrl+Shift+T)'}
         >
           <span
             className={
@@ -632,24 +743,27 @@ export default function LiveSpaceTab(): React.ReactElement {
             Trigger
           </span>
         </button>
-        {(triggerFeedback.status === 'error' || triggerFeedback.status === 'empty') && (
-          <span
-            role="status"
-            aria-live="polite"
-            className="inline-flex items-center gap-1.5"
-            style={{
-              fontSize: 'var(--text-role-callout)',
-              lineHeight: 'var(--text-role-callout--line-height)',
-              color:
-                triggerFeedback.status === 'error'
-                  ? 'var(--color-app-danger)'
-                  : 'var(--color-app-text-muted)',
-            }}
-          >
-            <span aria-hidden="true">{triggerFeedback.status === 'error' ? '⚠' : '○'}</span>
-            <span>{triggerFeedback.message}</span>
-          </span>
-        )}
+        <span role="status" aria-live="polite">
+          {triggerFeedback.status === 'submitted' && (
+            <span className="sr-only">{triggerFeedback.message}</span>
+          )}
+          {triggerMessage && (
+            <span
+              className="inline-flex items-center gap-1.5"
+              style={{
+                fontSize: 'var(--text-role-callout)',
+                lineHeight: 'var(--text-role-callout--line-height)',
+                color:
+                  triggerFeedback.status === 'error'
+                    ? 'var(--color-app-danger)'
+                    : 'var(--color-app-text-muted)',
+              }}
+            >
+              <span aria-hidden="true">{triggerFeedback.status === 'error' ? '⚠' : '○'}</span>
+              <span>{triggerMessage}</span>
+            </span>
+          )}
+        </span>
       </div>
 
       {/* Split: Saved Sets | Grid */}
@@ -861,16 +975,34 @@ export default function LiveSpaceTab(): React.ReactElement {
                         <ContextMenu.Trigger asChild>
                           <div
                             data-blue-live-cell
+                            role="button"
+                            tabIndex={cell?.hasSoundObject ? 0 : -1}
+                            aria-label={cell?.displayName || `Live cell ${ci + 1}, ${ri + 1}`}
+                            aria-current={isSelected || undefined}
+                            aria-haspopup="menu"
                             data-column={ci}
                             data-row={ri}
                             data-flashing={flashingCellPhase === undefined ? undefined : 'true'}
-                            className={
+                            className={cn(
+                              'focus-visible:outline-2 focus-visible:outline-app-focus focus-visible:-outline-offset-2',
                               flashingCellPhase === undefined
                                 ? undefined
-                                : `blue-live-cell--flashing blue-live-cell--flashing-${flashingCellPhase}`
-                            }
+                                : `blue-live-cell--flashing blue-live-cell--flashing-${flashingCellPhase}`,
+                            )}
                             onClick={() => selectCellForEditing(ci, ri, cell)}
-                            onContextMenu={() => setTargetCell(ci, ri)}
+                            onContextMenu={(event) => {
+                              copySourceFocus.current = event.currentTarget;
+                              event.currentTarget.focus();
+                            }}
+                            onKeyDown={(event) => {
+                              if (isContextMenuKey(event)) {
+                                openKeyboardContextMenu(event);
+                              } else if (event.key === 'Enter' || event.key === ' ') {
+                                event.preventDefault();
+                                selectCellForEditing(ci, ri, cell);
+                                event.currentTarget.focus();
+                              }
+                            }}
                             onDoubleClick={() => handleToggleEnabled(ci, ri, cell)}
                             style={{
                               height: '24px',
@@ -912,6 +1044,8 @@ export default function LiveSpaceTab(): React.ReactElement {
                           <ContextMenu.Content
                             className="editor-context-menu"
                             data-blue-live-cell-menu
+                            onKeyDownCapture={navigatePopoutMenu}
+                            {...portalEventIsolationProps}
                           >
                             <ContextMenu.Sub>
                               <ContextMenu.SubTrigger className="editor-context-menu__item editor-context-menu__subtrigger">
@@ -919,7 +1053,11 @@ export default function LiveSpaceTab(): React.ReactElement {
                                 <ChevronRight className="w-3.5 h-3.5 opacity-60" />
                               </ContextMenu.SubTrigger>
                               <PopoutContextMenuPortal>
-                                <ContextMenu.SubContent className="editor-context-menu">
+                                <ContextMenu.SubContent
+                                  className="editor-context-menu"
+                                  onKeyDownCapture={navigatePopoutMenu}
+                                  {...portalEventIsolationProps}
+                                >
                                   {BLUE_LIVE_SOUND_OBJECT_TYPES.map((objectType) => (
                                     <ContextMenu.Item
                                       key={objectType}
@@ -966,6 +1104,22 @@ export default function LiveSpaceTab(): React.ReactElement {
                             >
                               Copy
                             </ContextMenu.Item>
+                            <ClipsMenuItem
+                              as={ContextMenu.Item}
+                              label="Copy to Clips…"
+                              disabledReason={
+                                cell?.hasSoundObject
+                                  ? undefined
+                                  : 'This Live cell has no SoundObject to copy.'
+                              }
+                              onSelect={() => {
+                                if (cell?.hasSoundObject)
+                                  setClipDestination({
+                                    kind: 'blueLive',
+                                    liveObjectId: cell.uniqueId,
+                                  });
+                              }}
+                            />
                             <ContextMenu.Item
                               className="editor-context-menu__item"
                               disabled={!canPasteCell}
@@ -1032,6 +1186,14 @@ export default function LiveSpaceTab(): React.ReactElement {
           </div>
         </div>
       </div>
+      {clipDestination && (
+        <ClipDestinationDialog
+          source={clipDestination}
+          onClose={() => setClipDestination(null)}
+          returnFocus={copySourceFocus.current}
+          getFallbackFocus={getCopyFocusFallback}
+        />
+      )}
     </div>
   );
 }
@@ -1104,7 +1266,10 @@ function mapTriggerResultToFeedback(
   if (result.status === 'submitted') {
     setTriggerResult({
       status: 'submitted',
-      message: '',
+      message:
+        result.targetCount === 1
+          ? 'Triggered one Live cell.'
+          : `Triggered ${result.targetCount} Live cells.`,
     });
     return;
   }

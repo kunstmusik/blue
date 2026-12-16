@@ -27,6 +27,17 @@ import {
   type PanLawDb,
 } from './channel-pan';
 
+// Preserve existing identifiers for ordinary bus names. Encode punctuation
+// and reserve an escape prefix so literal names cannot collide with escapes.
+export function mixerSubChannelAlias(name: string): string {
+  const normalized = name.replace(/\s+/g, '_');
+  const escapePrefix = '_bluebus_';
+  if (/^\w+$/.test(normalized) && !normalized.startsWith(escapePrefix)) return normalized;
+  return (
+    escapePrefix + Array.from(normalized, (char) => char.codePointAt(0)!.toString(16)).join('_')
+  );
+}
+
 /** Identifier for a supported mixer meter scale and display profile. */
 export type MeterProfileKey =
   | 'peak-rms-mixing-plus-6'
@@ -185,7 +196,7 @@ export class Mixer implements BlueDataObject {
    * Get Csound variable name for a subchannel output.
    */
   static getSubChannelVar(name: string, outputIndex: number): string {
-    const safeName = name.replace(/\s+/g, '_');
+    const safeName = mixerSubChannelAlias(name);
     return `ga_bluesub_${safeName}_${outputIndex}`;
   }
 
@@ -194,6 +205,11 @@ export class Mixer implements BlueDataObject {
     if (_name) {
       this._subChannelDependencies.add(_name);
     }
+  }
+
+  /** Returns the names captured from expanded, named audio writes in the current compile snapshot. */
+  getSubChannelDependencies(): readonly string[] {
+    return [...this._subChannelDependencies];
   }
 
   /** Returns a new array of live source channels, with grouped channels followed by orchestra channels. */
@@ -238,7 +254,7 @@ export class Mixer implements BlueDataObject {
     for (const subChannel of this._subChannels) {
       const id = channelIdAssignments.get(subChannel);
       if (id === undefined) continue;
-      const name = subChannel.getName().replace(/\s+/g, '_');
+      const name = mixerSubChannelAlias(subChannel.getName());
       for (let ch = 0; ch < nchnls; ch++) {
         lines.push(`ga_bluesub_${name}_${ch}\tinit\t0`);
       }
@@ -264,7 +280,7 @@ export class Mixer implements BlueDataObject {
         const id = channelIdAssignments.get(subChannel);
         if (id === undefined) continue;
         const key =
-          subMeterKeys.get(subChannel) ?? `sub_${subChannel.getName().replace(/\s+/g, '_')}`;
+          subMeterKeys.get(subChannel) ?? `sub_${mixerSubChannelAlias(subChannel.getName())}`;
         for (let ch = 0; ch < nchnls; ch++) {
           lines.push(`chn_k\t"bm_meter_rms_${key}_${ch}", 2`);
           lines.push(`chn_k\t"bm_meter_peak_${key}_${ch}", 2`);
@@ -498,7 +514,7 @@ export function buildSubChannelMeterKeys(subChannels: Channel[]): Map<Channel, s
   const usedKeys = new Set<string>();
 
   for (const subChannel of subChannels) {
-    const rawBase = `sub_${subChannel.getName().replace(/\s+/g, '_')}`;
+    const rawBase = `sub_${mixerSubChannelAlias(subChannel.getName())}`;
     let counter = 1;
     let key = '';
 

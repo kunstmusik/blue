@@ -26,8 +26,14 @@ import {
   setProjectHistoryProjection,
 } from '../hooks/use-project-history';
 import UndoHistoryPanel from '../components/workbench/panels/UndoHistoryPanel';
-import { getProjectDocumentRevision, useProjectStore } from '../stores/project-store';
+import {
+  acceptProjectDocumentRevision,
+  getProjectDocumentRevision,
+  useProjectStore,
+} from '../stores/project-store';
 import { usePlaybackStore } from '../stores/playback-store';
+import { useBlueLiveStore } from '../stores/blue-live-store';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 import { meterStore } from '../stores/meter-store';
 import { useUIStore } from '../stores/ui-store';
 import { useOutputStore } from '../stores/output-store';
@@ -143,8 +149,8 @@ describe('useIPCListeners', () => {
     onGeneratedCsdError: vi.fn((cb: (...args: unknown[]) => void) =>
       addListener(listeners, 'generated-csd-error', cb),
     ),
-    onBlueLiveStatus: vi.fn((cb: (...args: unknown[]) => void) =>
-      addListener(listeners, 'blue-live-status', cb),
+    onSharedPlaybackStatus: vi.fn((cb: (...args: unknown[]) => void) =>
+      addListener(listeners, 'shared-playback-status', cb),
     ),
     onRenderOperationStatus: vi.fn((cb: (...args: unknown[]) => void) =>
       addListener(listeners, 'render-operation-status', cb),
@@ -175,8 +181,11 @@ describe('useIPCListeners', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     useProjectStore.getState().clearProject();
+    setProjectHistoryProjection(null);
     useScoreSelectionStore.getState().clearSelection();
     usePlaybackStore.getState().reset();
+    useBlueLiveStore.setState({ sequence: undefined });
+    useBlueLiveStore.getState().reset();
     useUIStore.getState().setActivePanel('welcome');
     useSettingsStore.setState({
       enginePath: 'blue-engine',
@@ -265,6 +274,49 @@ describe('useIPCListeners', () => {
     expect(getListenerCount(listeners, 'project-closed')).toBe(0);
     expect(getListenerCount(listeners, 'playback-status')).toBe(0);
     expect(getListenerCount(listeners, 'save-complete')).toBe(0);
+  });
+
+  it('projects Project Audio into Blue Live only for the loaded document and newest sequence', async () => {
+    await act(async () => root.render(<Harness />));
+
+    const loaded = listeners.get('project-loaded')!.values().next().value!;
+    const publish = listeners.get('shared-playback-status')!.values().next().value!;
+    blueAPI.readProjectHistory.mockRejectedValueOnce(new Error('No history'));
+    blueAPI.readProjectHistoryEntries.mockRejectedValueOnce(new Error('No history'));
+    act(() => loaded({ sessionId: 7, documentId: 'current', title: 'Current' }));
+    const ready: SharedPlaybackStatus = {
+      sequence: '10',
+      available: true,
+      fence: {
+        documentId: 'current',
+        sessionId: 7,
+        documentRevision: 5,
+        generation: '3',
+        runToken: '0',
+        appliedRevision: '0',
+      },
+      desired: 'alwaysOn',
+      effective: 'alwaysOn',
+      readiness: 'ready',
+      transport: 'stopped',
+      inputReady: true,
+      repeatArmed: true,
+      inputEpoch: '2',
+      scoreParticipating: false,
+      tracks: [],
+    };
+    act(() => publish(ready));
+    expect(useBlueLiveStore.getState()).toMatchObject({
+      running: true,
+      sessionId: 3,
+      inputEpoch: '2',
+      repeatArmed: true,
+    });
+
+    act(() => publish({ ...ready, sequence: '11', inputReady: false, readiness: 'off' }));
+    act(() => publish(ready));
+    act(() => publish({ ...ready, sequence: '12', fence: { ...ready.fence!, sessionId: 6 } }));
+    expect(useBlueLiveStore.getState()).toMatchObject({ running: false, sequence: '11' });
   });
 
   it('stores a missing-audio session from project-loaded and clears loading state', () => {
@@ -846,7 +898,7 @@ describe('useIPCListeners', () => {
     expect(useScoreSelectionStore.getState().selectedObjectIds.size).toBe(0);
   });
 
-  it('suppresses replay of acknowledged own operations', async () => {
+  it('preserves optimistic edits while applying authoritative Clips from an own acknowledgment', async () => {
     vi.useFakeTimers();
     try {
       const blueApiWithCommit = window.blueAPI as typeof window.blueAPI & {
@@ -877,6 +929,9 @@ describe('useIPCListeners', () => {
       const commitCall = blueApiWithCommit.commitProjectDocumentPatches.mock.calls[0];
       const metadata = commitCall?.[1] as { operationId?: string } | undefined;
       const operationId = metadata?.operationId;
+      const clips = {
+        scenes: [{ id: 'canonical-scene', name: 'Verse', color: '#123456', cells: [] }],
+      };
       expect(operationId).toMatch(/^op-/);
 
       const projectUpdatedHandler = listeners.get('project-document-updated')!.values().next()
@@ -890,15 +945,82 @@ describe('useIPCListeners', () => {
           sessionId: 7,
           revision: 1,
           acceptedOperationIds: [operationId],
-          snapshot: { sessionId: 7, title: 'Stale canonical echo' },
+          snapshot: { sessionId: 7, title: 'Stale canonical echo', clips },
         });
       });
 
       expect(useProjectStore.getState().title).toBe('Local edit');
+      expect(useProjectStore.getState().clips).toEqual(clips);
       expect(getProjectDocumentRevision()).toBe(1);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it.each(['receipt first', 'snapshot first'])(
+    'applies scoped Undo and Redo publications exactly once with %s',
+    (order) => {
+      useProjectStore.setState({ sessionId: 7, documentId: 'doc-1', loaded: true });
+      act(() => root.render(<Harness />));
+      const publish = listeners.get('project-document-updated')!.values().next().value as (
+        ...args: unknown[]
+      ) => void;
+      const refresh = vi.spyOn(useProjectStore.getState(), 'refreshFromCanonical');
+      try {
+        for (const [revision, enabled] of [
+          [4, true],
+          [5, false],
+        ] as const) {
+          const event = {
+            documentId: 'doc-1',
+            sessionId: 7,
+            revision,
+            acceptedOperationIds: [enabled ? 'undo-1' : 'redo-1'],
+            history: { documentId: 'doc-1', revision, canUndo: true, canRedo: enabled },
+            isDirty: !enabled,
+            snapshot: {
+              sessionId: 7,
+              orchestra: {
+                ...useProjectStore.getState().orchestra,
+                arrangement: { rows: [{ assignmentId: '1', enabled }] },
+              },
+            },
+          };
+          act(() => {
+            if (order === 'receipt first') acceptProjectDocumentRevision(7, revision);
+            publish(event);
+            if (order === 'snapshot first') acceptProjectDocumentRevision(7, revision);
+            publish(event);
+          });
+          expect(useProjectStore.getState().orchestra.arrangement.rows[0]?.enabled).toBe(enabled);
+          expect(useProjectStore.getState().isDirty).toBe(!enabled);
+          expect(refresh).toHaveBeenCalledTimes(revision - 3);
+        }
+      } finally {
+        refresh.mockRestore();
+      }
+    },
+  );
+
+  it('applies the Clips publication after its history receipt has advanced the revision', () => {
+    useProjectStore.setState({ sessionId: 7, documentId: 'doc-1', loaded: true });
+    acceptProjectDocumentRevision(7, 3);
+    act(() => root.render(<Harness />));
+
+    const projectUpdatedHandler = listeners.get('project-document-updated')!.values().next()
+      .value as (...args: unknown[]) => void;
+    const clips = { scenes: [{ id: 'saved-scene', name: 'Verse', color: '#123456', cells: [] }] };
+    act(() => {
+      projectUpdatedHandler({
+        documentId: 'doc-1',
+        sessionId: 7,
+        revision: 3,
+        acceptedOperationIds: [],
+        isDirty: true,
+        snapshot: { sessionId: 7, clips },
+      });
+    });
+    expect(useProjectStore.getState().clips).toEqual(clips);
   });
 
   it('ignores canonical project updates from a stale session', () => {

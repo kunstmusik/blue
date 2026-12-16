@@ -1,292 +1,160 @@
 // @vitest-environment jsdom
 
-import React from 'react';
-import { act } from 'react';
+import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-import ToolbarBlueLive from '../components/menu-bar/ToolbarBlueLive';
+import MainToolbar from '../components/menu-bar/MainToolbar';
 import { useBlueLiveStore } from '../stores/blue-live-store';
 import { useProjectStore } from '../stores/project-store';
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
+import type { SharedPlaybackStatus } from '../../shared/clip-playback';
 
-// The workbench-store is no longer imported by ToolbarBlueLive (SPEC 058 removed
-// the MIDI Input toolbar button). This mock remains so any unrelated consumer
-// in this test file continues to provide a stub.
-vi.mock('../stores/workbench-store', () => ({
-  useWorkbenchStore: (selector: (state: { openPanel: () => void }) => unknown) =>
-    selector({ openPanel: vi.fn() }),
+vi.mock('../components/menu-bar/ToolbarDisplays', () => ({ default: () => null }));
+vi.mock('../components/menu-bar/PlaybackControls', () => ({
+  default: ({ children }: { children: React.ReactNode }) => children,
 }));
 
-function seedLoadedProject(): void {
-  const snapshot = createEmptyProjectEditorSnapshot();
-  useProjectStore.getState().setProjectInfo({
-    title: 'Blue Live Test',
-    author: 'Test',
-    sampleRate: '44100',
-    version: '2.10.0',
-    filePath: '/test.blue',
-    loaded: true,
-    globalOrc: snapshot.globalOrc,
-    globalSco: snapshot.globalSco,
-    orchestra: { ...snapshot.orchestra, loaded: true },
-    projectProperties: snapshot.projectProperties,
-    transport: snapshot.transport,
-  });
-}
-
-function renderToolbar(): { container: HTMLDivElement; root: Root } {
-  const container = document.createElement('div');
-  document.body.appendChild(container);
-  const root = createRoot(container);
-
-  act(() => {
-    root.render(<ToolbarBlueLive />);
-  });
-
-  return { container, root };
-}
+const fence = {
+  documentId: 'blue-live-toolbar',
+  sessionId: 12,
+  documentRevision: 0,
+  generation: '1',
+  runToken: '0',
+  appliedRevision: '0',
+};
+const cold: SharedPlaybackStatus = {
+  sequence: '1',
+  available: true,
+  fence,
+  desired: 'renderOnPlay',
+  effective: 'renderOnPlay',
+  readiness: 'off',
+  transport: 'stopped',
+  scoreParticipating: false,
+  tracks: [],
+};
+let container: HTMLDivElement;
+let root: Root;
+let publish: (status: SharedPlaybackStatus) => void;
+const request = vi.fn();
+const allNotesOff = vi.fn();
+const flush = vi.fn();
+const originalFlush = useProjectStore.getState().flushPendingPatches;
 
 beforeEach(() => {
   useBlueLiveStore.getState().reset();
-  useProjectStore.getState().clearProject();
+  useBlueLiveStore.setState({ sequence: undefined });
+  useProjectStore.getState().setProjectInfo({
+    ...createEmptyProjectEditorSnapshot(),
+    documentId: fence.documentId,
+    sessionId: fence.sessionId,
+    loaded: true,
+  });
+  useProjectStore.setState({ flushPendingPatches: flush });
+  flush.mockReset().mockResolvedValue(undefined);
+  request.mockReset().mockResolvedValue({ ok: true });
+  allNotesOff.mockReset().mockResolvedValue({ ok: true });
   Object.assign(window, {
     blueAPI: {
-      toggleBlueLive: vi.fn(),
-      recompileBlueLive: vi.fn(),
-      sendBlueLiveAllNotesOff: vi.fn(),
-      triggerBlueLiveNote: vi.fn(),
+      getSharedPlaybackStatus: vi.fn().mockResolvedValue(cold),
+      onSharedPlaybackStatus: vi.fn((listener) => {
+        publish = listener;
+        return () => {};
+      }),
+      requestSharedPlayback: request,
+      sendBlueLiveAllNotesOff: allNotesOff,
     },
   });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
 });
 
 afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  useProjectStore.setState({ flushPendingPatches: originalFlush });
   delete (window as unknown as { blueAPI?: unknown }).blueAPI;
 });
 
-describe('Blue Live toolbar behavior', () => {
-  it('keeps Blue Live toggle disabled when no project is loaded', () => {
-    const { container, root } = renderToolbar();
+async function renderToolbar() {
+  await act(async () => root.render(<MainToolbar />));
+  return container.querySelector<HTMLButtonElement>('button[aria-label="Project Audio"]')!;
+}
 
-    const buttons = Array.from(container.querySelectorAll('button'));
-    const blueLiveButton = buttons.find((button) => button.textContent === 'Blue Live');
-    const recompileButton = buttons.find((button) => button.textContent === 'Recompile');
-    const allNotesOffButton = buttons.find((button) => button.textContent === 'All Notes Off');
-    const midiInputButton = buttons.find((button) => button.textContent === 'MIDI Input');
-
-    expect(blueLiveButton).toBeTruthy();
-    expect((blueLiveButton as HTMLButtonElement).disabled).toBe(true);
-    expect((recompileButton as HTMLButtonElement).disabled).toBe(true);
-    expect((allNotesOffButton as HTMLButtonElement).disabled).toBe(true);
-
-    // SPEC 058 US2: the obsolete `MIDI Input` toolbar button must be removed.
-    expect(midiInputButton).toBeUndefined();
+describe('Project Audio and Blue Live toolbar', () => {
+  it('uses a single Power control with All Notes Off available for the projected Live session', async () => {
+    const power = await renderToolbar();
+    expect(container.querySelectorAll('button[aria-label="Project Audio"]')).toHaveLength(1);
+    expect(container.querySelectorAll('button')).toHaveLength(2);
+    expect(container.textContent).not.toContain('Recompile');
+    expect(power.getAttribute('aria-pressed')).toBe('false');
+    const panic = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'All Notes Off',
+    )!;
+    expect(panic.disabled).toBe(true);
 
     act(() => {
-      root.unmount();
+      publish({
+        ...cold,
+        sequence: '3',
+        readiness: 'ready',
+        powerHeld: true,
+        liveOnly: true,
+        inputReady: true,
+      });
+      publish({ ...cold, sequence: '2', inputReady: false });
     });
-    container.remove();
+    expect(power.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[role="status"]')?.textContent).toMatch(/ready for Live only/i);
+    expect(panic.disabled).toBe(false);
+    act(() => panic.click());
+    expect(allNotesOff).toHaveBeenCalledExactlyOnceWith(Number(fence.generation));
   });
 
-  it('toggles Blue Live without focusing an editor surface', async () => {
-    seedLoadedProject();
-    // Toolbar Start/Recompile now await the pending-patch acknowledgement barrier.
-    useProjectStore.setState({
-      flushPendingPatches: vi.fn().mockResolvedValue(undefined),
-    } as unknown as Partial<ReturnType<typeof useProjectStore.getState>>);
-    const { container, root } = renderToolbar();
-    const toggle = vi.fn();
-    Object.assign(window.blueAPI, {
-      toggleBlueLive: toggle,
+  it('uses the observed audio generation when attaching to an already ready project', async () => {
+    vi.mocked(window.blueAPI.getSharedPlaybackStatus).mockResolvedValueOnce({
+      ...cold,
+      readiness: 'ready',
+      inputReady: true,
+      sequence: '50',
+      fence: { ...fence, generation: '27' },
     });
-
-    const blueLiveButton = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Blue Live',
-    );
-    expect(blueLiveButton).toBeTruthy();
-    expect((blueLiveButton as HTMLButtonElement).disabled).toBe(false);
-
-    await act(async () => {
-      blueLiveButton?.click();
-    });
-
-    expect(toggle).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    await renderToolbar();
+    const panic = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'All Notes Off',
+    )!;
+    expect(panic.disabled).toBe(false);
+    act(() => panic.click());
+    expect(allNotesOff).toHaveBeenCalledExactlyOnceWith(27);
   });
 
-  it('waits for pending edits before Start and aborts when acknowledgement fails', async () => {
-    seedLoadedProject();
-    let acknowledge = (): void => {};
-    const flushPendingPatches = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          acknowledge = resolve;
-        }),
-    );
-    useProjectStore.setState({
-      flushPendingPatches,
-    } as unknown as Partial<ReturnType<typeof useProjectStore.getState>>);
-    const { container, root } = renderToolbar();
-    const toggle = vi.fn();
-    Object.assign(window.blueAPI, {
-      toggleBlueLive: toggle,
-    });
-    const blueLiveButton = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Blue Live',
-    );
+  it('cancels preparing audio and ignores a late startup failure', async () => {
+    const power = await renderToolbar();
+    const starting = Promise.withResolvers<{ ok: false; reason: string }>();
+    request.mockReturnValueOnce(starting.promise);
+    act(() => power.focus());
+    await act(async () => power.click());
+    expect(flush).toHaveBeenCalledOnce();
+    expect(request).toHaveBeenCalledWith({ ...fence, type: 'audio-on' });
+    act(() => publish({ ...cold, sequence: '2', readiness: 'preparing' }));
+    expect(power.getAttribute('aria-pressed')).toBe('true');
+    expect(container.querySelector('[role="status"]')?.textContent).toBe('Preparing project audio');
 
-    act(() => {
-      blueLiveButton?.click();
-    });
-    expect(flushPendingPatches).toHaveBeenCalledOnce();
-    expect(toggle).not.toHaveBeenCalled();
-
-    acknowledge();
-    await vi.waitFor(() => {
-      expect(toggle).toHaveBeenCalledOnce();
-    });
-
-    flushPendingPatches.mockRejectedValueOnce(new Error('commit failed'));
-    toggle.mockClear();
-    await act(async () => {
-      blueLiveButton?.click();
-      await Promise.resolve();
-    });
-    expect(toggle).not.toHaveBeenCalled();
-
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+    await act(async () => power.click());
+    expect(request).toHaveBeenLastCalledWith({ ...fence, type: 'audio-off' });
+    await act(async () => starting.resolve({ ok: false, reason: 'obsolete start' }));
+    act(() => publish({ ...cold, sequence: '3' }));
+    expect(power.getAttribute('aria-pressed')).toBe('false');
+    expect(document.activeElement).toBe(power);
+    expect(container.textContent).not.toContain('obsolete start');
   });
 
-  it('keeps Stop available without waiting for the project edit barrier', async () => {
-    seedLoadedProject();
-    const flushPendingPatches = vi.fn().mockRejectedValue(new Error('commit failed'));
-    useProjectStore.setState({
-      flushPendingPatches,
-    } as unknown as Partial<ReturnType<typeof useProjectStore.getState>>);
-    useBlueLiveStore.getState().setStatusFromSnapshot({
-      status: 'running',
-      running: true,
-      sessionId: 1,
-    });
-    const { container, root } = renderToolbar();
-    const toggle = vi.fn();
-    Object.assign(window.blueAPI, {
-      toggleBlueLive: toggle,
-    });
-    const blueLiveButton = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Blue Live',
-    );
-
-    await act(async () => {
-      blueLiveButton?.click();
-    });
-
-    expect(flushPendingPatches).not.toHaveBeenCalled();
-    expect(toggle).toHaveBeenCalledOnce();
-
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-  });
-
-  it('waits for pending edits before Recompile and aborts when acknowledgement fails', async () => {
-    seedLoadedProject();
-    useBlueLiveStore.getState().setStatusFromSnapshot({
-      status: 'running',
-      running: true,
-      sessionId: 1,
-    });
-    let acknowledge = (): void => {};
-    const flushPendingPatches = vi.fn(
-      () =>
-        new Promise<void>((resolve) => {
-          acknowledge = resolve;
-        }),
-    );
-    useProjectStore.setState({
-      flushPendingPatches,
-    } as unknown as Partial<ReturnType<typeof useProjectStore.getState>>);
-    const { container, root } = renderToolbar();
-    const recompile = vi.fn();
-    Object.assign(window.blueAPI, {
-      recompileBlueLive: recompile,
-    });
-    const recompileButton = Array.from(container.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Recompile',
-    );
-
-    act(() => {
-      recompileButton?.click();
-    });
-    expect(flushPendingPatches).toHaveBeenCalledOnce();
-    expect(recompile).not.toHaveBeenCalled();
-
-    acknowledge();
-    await vi.waitFor(() => {
-      expect(recompile).toHaveBeenCalledOnce();
-    });
-
-    flushPendingPatches.mockRejectedValueOnce(new Error('commit failed'));
-    recompile.mockClear();
-    await act(async () => {
-      recompileButton?.click();
-      await Promise.resolve();
-    });
-    expect(recompile).not.toHaveBeenCalled();
-
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-  });
-
-  it('enables Recompile and All Notes Off according to engine status', async () => {
-    seedLoadedProject();
-    // Toolbar Start/Recompile now await the pending-patch acknowledgement barrier.
-    useProjectStore.setState({
-      flushPendingPatches: vi.fn().mockResolvedValue(undefined),
-    } as unknown as Partial<ReturnType<typeof useProjectStore.getState>>);
-    useBlueLiveStore.getState().setStatusFromSnapshot({
-      status: 'running',
-      running: true,
-      sessionId: 1,
-    });
-
-    const { container, root } = renderToolbar();
-    const recompile = vi.fn();
-    const allNotesOff = vi.fn();
-    Object.assign(window.blueAPI, {
-      recompileBlueLive: recompile,
-      sendBlueLiveAllNotesOff: allNotesOff,
-    });
-
-    const buttons = Array.from(container.querySelectorAll('button'));
-    const blueLiveButton = buttons.find((button) => button.textContent === 'Blue Live');
-    const recompileButton = buttons.find((button) => button.textContent === 'Recompile');
-    const allNotesOffButton = buttons.find((button) => button.textContent === 'All Notes Off');
-
-    expect(blueLiveButton?.getAttribute('aria-pressed')).toBe('true');
-    expect((recompileButton as HTMLButtonElement).disabled).toBe(false);
-    expect((allNotesOffButton as HTMLButtonElement).disabled).toBe(false);
-
-    await act(async () => {
-      recompileButton?.click();
-      allNotesOffButton?.click();
-    });
-
-    expect(recompile).toHaveBeenCalledTimes(1);
-    expect(allNotesOff).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
+  it('blocks Power on when pending edits fail to commit', async () => {
+    const power = await renderToolbar();
+    flush.mockRejectedValueOnce(new Error('edit rejected'));
+    await act(async () => power.click());
+    expect(request).not.toHaveBeenCalled();
+    expect(power.getAttribute('aria-disabled')).toBeNull();
   });
 });

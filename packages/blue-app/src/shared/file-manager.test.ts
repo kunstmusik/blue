@@ -2,17 +2,57 @@ import { describe, expect, it } from 'vite-plus/test';
 import {
   BLUE_FILE_MANAGER_DRAG_MIME,
   CSOUND_AUDIO_SOURCE_EXTENSIONS,
-  decodeFileUri,
   getFileManagerActionState,
   isCsoundAudioSourcePath,
+  isCommitAudioFileDropRequest,
+  isAudioClipImportRequest,
   normalizeFileManagerFavorites,
   normalizeFileManagerRootLabels,
-  parseExternalOsFileDrop,
   parseFileManagerDragPayload,
   serializeFileManagerDragPayload,
 } from './file-manager';
 
 describe('file-manager shared contract', () => {
+  it('checks the bin identity, expected occupant and one serializable file source', () => {
+    const target = {
+      documentId: 'project-doc',
+      sceneId: 'verse',
+      track: {
+        rootGroupId: 'band',
+        trackId: 'lead',
+        projectSessionId: 1,
+        projectRevision: 4,
+      },
+      expected: { kind: 'clip', clipId: 'previous' },
+    };
+    expect(isAudioClipImportRequest({ ...target, source: { kind: 'picker' } })).toBe(true);
+    for (const kind of ['file-manager', 'external-os']) {
+      expect(isAudioClipImportRequest({ ...target, source: { kind, path: '/audio.wav' } })).toBe(
+        true,
+      );
+    }
+    for (const source of [
+      { kind: 'picker', path: '/forged.wav' },
+      { kind: 'file-manager', path: ['/one.wav', '/two.wav'] },
+      { kind: 'external-os', path: '/malformed\0.wav' },
+      { kind: 'external-os', files: [] },
+    ]) {
+      expect(isAudioClipImportRequest({ ...target, source })).toBe(false);
+    }
+    const source = { kind: 'picker' };
+    expect(
+      isAudioClipImportRequest({
+        ...target,
+        track: { ...target.track, projectRevision: -1 },
+        source,
+      }),
+    ).toBe(false);
+    expect(isAudioClipImportRequest({ ...target, expected: { kind: 'clip' }, source })).toBe(false);
+    expect(
+      isAudioClipImportRequest({ ...target, expected: { kind: 'stop', clipId: 'forged' }, source }),
+    ).toBe(false);
+  });
+
   describe('context action eligibility matrix', () => {
     it('regular files expose no File Manager actions', () => {
       expect(getFileManagerActionState({ nodeKind: 'file', rootKind: null })).toEqual({
@@ -159,72 +199,30 @@ describe('file-manager shared contract', () => {
     });
   });
 
-  describe('external OS drop parsing', () => {
-    it('accepts a single resolved file path', () => {
-      expect(parseExternalOsFileDrop({ fileCount: 1, firstFilePath: '/Users/a/one.wav' })).toEqual({
-        status: 'ok',
-        path: '/Users/a/one.wav',
-      });
-    });
-
-    it('rejects multiple files even when one is supported', () => {
-      expect(parseExternalOsFileDrop({ fileCount: 2, firstFilePath: '/Users/a/one.wav' })).toEqual({
-        status: 'rejected',
-        reason: 'multiple-files',
-      });
-    });
-
-    it('accepts one file:// URI from uri-list, ignoring comments', () => {
-      const uriList = '#comment\r\nfile:///Users/a/one%20track.wav';
-      expect(parseExternalOsFileDrop({ fileCount: 0, uriList })).toEqual({
-        status: 'ok',
-        path: '/Users/a/one track.wav',
-      });
-    });
-
-    it('falls back to a file:// value in text/plain', () => {
-      expect(
-        parseExternalOsFileDrop({ fileCount: 0, textPlain: 'file:///Users/a/one.wav' }),
-      ).toEqual({ status: 'ok', path: '/Users/a/one.wav' });
-    });
-
-    it('rejects more than one URI line', () => {
-      expect(
-        parseExternalOsFileDrop({ fileCount: 0, uriList: 'file:///a.wav\r\nfile:///b.wav' }),
-      ).toEqual({ status: 'rejected', reason: 'multiple-uris' });
-    });
-
-    it('rejects non-file schemes without fetching them', () => {
-      expect(
-        parseExternalOsFileDrop({ fileCount: 0, uriList: 'https://example.com/a.wav' }),
-      ).toEqual({ status: 'rejected', reason: 'unsupported-scheme' });
-    });
-
-    it('reports no-source when nothing usable is present', () => {
-      expect(parseExternalOsFileDrop({ fileCount: 0 })).toEqual({
-        status: 'rejected',
-        reason: 'no-source',
-      });
-    });
-  });
-
-  describe('file URI decoding', () => {
-    it('decodes POSIX paths once', () => {
-      expect(decodeFileUri('file:///Users/name/audio.wav')).toBe('/Users/name/audio.wav');
-      expect(decodeFileUri('file:///Users/name/caf%C3%A9.wav')).toBe('/Users/name/café.wav');
-    });
-
-    it('loses only the leading slash for Windows drive paths', () => {
-      expect(decodeFileUri('file:///C:/Users/name/audio.wav')).toBe('C:/Users/name/audio.wav');
-    });
-
-    it('retains UNC host/share form', () => {
-      expect(decodeFileUri('file://server/share/audio.wav')).toBe('//server/share/audio.wav');
-    });
-
-    it('returns null for non-file URIs and empty targets', () => {
-      expect(decodeFileUri('https://example.com/a.wav')).toBeNull();
-      expect(decodeFileUri('file://')).toBeNull();
-    });
+  it('validates one serializable Score audio drop and its Track target', () => {
+    const request = {
+      sourceKind: 'external-os',
+      sourcePath: '/audio.wav',
+      startBeats: 4,
+      track: {
+        rootGroupId: 'band',
+        trackId: 'lead',
+        projectSessionId: 1,
+        projectRevision: 4,
+      },
+    };
+    expect(isCommitAudioFileDropRequest(request)).toBe(true);
+    expect(isCommitAudioFileDropRequest({ ...request, sourceKind: 'file-manager' })).toBe(true);
+    for (const invalid of [
+      { ...request, sourceKind: 'unknown' },
+      { ...request, sourcePath: '/audio\0.wav' },
+      { ...request, sourcePath: ['/first.wav', '/second.wav'] },
+      { ...request, track: null },
+      { ...request, track: { ...request.track, projectSessionId: -1 } },
+      { ...request, startBeats: '4' },
+      { ...request, source: { kind: 'external-os', path: '/other.wav' } },
+    ]) {
+      expect(isCommitAudioFileDropRequest(invalid)).toBe(false);
+    }
   });
 });

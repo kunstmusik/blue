@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import LiveSpaceTab from '../components/workbench/panels/blue-live/LiveSpaceTab';
 import LiveCodeTab from '../components/workbench/panels/blue-live/LiveCodeTab';
-import OptionsTab from '../components/workbench/panels/blue-live/OptionsTab';
+import BlueLivePanel from '../components/workbench/panels/BlueLivePanel';
 import {
   __testAwaitPendingPatches,
   __testClearPendingPatches,
@@ -19,10 +19,18 @@ import {
 import { createEmptyProjectEditorSnapshot } from '../../shared/project-editor';
 import type { BlueLiveProjectSnapshot } from '../../shared/project-editor';
 import { GenericScore, Machine, PolyObject } from '@blue/data';
+import { useBlueLiveStore } from '../stores/blue-live-store';
 import { useScoreSelectionStore } from '../stores/score-selection-store';
 import { useWorkbenchStore } from '../stores/workbench-store';
 import { useLibraryStore } from '../stores/library-store';
 import { HostDocumentContext } from '../hooks/use-host-document';
+
+const showClipDestination = vi.hoisted(() =>
+  vi.fn<(props: { onClose: () => void }) => null>(() => null),
+);
+vi.mock('../components/workbench/panels/clips/ClipDestinationDialog', () => ({
+  default: showClipDestination,
+}));
 
 function makeBlueLiveSnapshot(): BlueLiveProjectSnapshot {
   const scoreXml = new GenericScore().saveAsXML().toXml();
@@ -177,12 +185,13 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  useWorkbenchStore.setState({ openPanel: originalOpenPanel });
-  useLibraryStore.setState({ ...originalLibraryActions, clipboard: null });
   act(() => {
     root.unmount();
   });
   container.remove();
+  useWorkbenchStore.setState({ openPanel: originalOpenPanel });
+  useLibraryStore.setState({ ...originalLibraryActions, clipboard: null });
+  useBlueLiveStore.getState().reset();
 });
 
 describe('Blue Live panel tab render tests (T045)', () => {
@@ -224,25 +233,27 @@ describe('Blue Live panel tab render tests (T045)', () => {
       root.render(<LiveCodeTab />);
     });
     expect(container.textContent).toContain('Live Code');
+    expect(container.textContent).toContain('Project Audio');
+    expect(container.textContent).not.toMatch(/stop any Score|start Blue Live/i);
   });
 
-  it('OptionsTab renders no-project message without project', () => {
-    act(() => {
-      root.render(<OptionsTab />);
-    });
-    expect(container.textContent).toContain('No project loaded');
-  });
-
-  it('OptionsTab renders form with project loaded', () => {
+  it.each([
+    ['options', 'Live Space'],
+    ['liveCode', 'Live Code'],
+  ])('restores the %s tab to %s without exposing legacy options', (savedTab, activeLabel) => {
     seedProject(makeBlueLiveSnapshot());
     act(() => {
-      root.render(<OptionsTab />);
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <BlueLivePanel restoredTab={savedTab} />
+        </HostDocumentContext.Provider>,
+      );
     });
-    expect(container.textContent).toContain('Command Line');
-    expect(container.textContent).toContain('Command Line Enabled');
+    expect(container.querySelector('button[aria-pressed="true"]')?.textContent).toBe(activeLabel);
+    expect(container.textContent).not.toMatch(/Options|Command Line|Recompile/);
   });
 
-  it('LiveSpaceTab exposes global Repeat count and enable controls', () => {
+  it('LiveSpaceTab exposes global Repeat count and enable controls', async () => {
     seedProject(makeBlueLiveSnapshot());
     act(() => {
       root.render(
@@ -263,11 +274,39 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(repeatButton).toBeDefined();
     expect(repeatButton?.getAttribute('aria-pressed')).toBe('false');
 
-    act(() => repeatButton?.click());
+    await act(async () => repeatButton?.click());
 
+    expect(repeatButton?.hasAttribute('disabled')).toBe(false);
     expect(useProjectStore.getState().blueLive?.repeatEnabled).toBe(true);
     expect(repeatButton?.getAttribute('aria-pressed')).toBe('true');
     expect(texts).toContain('Trigger');
+  });
+
+  it('keeps a clean project clean when Project Audio refuses to arm Repeat', async () => {
+    seedProject(makeBlueLiveSnapshot());
+    useBlueLiveStore.setState({ running: true, sessionId: 2, repeatArmed: false });
+    const setBlueLiveRepeat = vi.fn().mockResolvedValue({ ok: false, message: 'Audio changed' });
+    vi.stubGlobal('blueAPI', { ...window.blueAPI, setBlueLiveRepeat });
+    try {
+      act(() =>
+        root.render(
+          <HostDocumentContext.Provider value={document}>
+            <LiveSpaceTab />
+          </HostDocumentContext.Provider>,
+        ),
+      );
+      const repeat = container.querySelector<HTMLButtonElement>('button[aria-label="Repeat"]')!;
+      expect(useProjectStore.getState().isDirty).toBe(false);
+      await act(async () => repeat.click());
+      expect(setBlueLiveRepeat).toHaveBeenCalledOnce();
+      expect(useProjectStore.getState().blueLive?.repeatEnabled).toBe(false);
+      expect(useProjectStore.getState().isDirty).toBe(false);
+      expect(repeat.getAttribute('aria-pressed')).toBe('false');
+      expect(container.textContent).toContain('Audio changed');
+    } finally {
+      act(() => useBlueLiveStore.getState().reset());
+      vi.unstubAllGlobals();
+    }
   });
 
   it('LiveSpaceTab renders saved sets', () => {
@@ -404,7 +443,7 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(container.textContent).not.toContain('−Col');
   });
 
-  it('opens the Java-ordered cell context menu on the right-clicked cell', async () => {
+  it('opens the cell context menu on the right-clicked cell', async () => {
     seedProject(makeBlueLiveSnapshot());
     act(() => {
       root.render(
@@ -415,14 +454,15 @@ describe('Blue Live panel tab render tests (T045)', () => {
     });
     const menu = await openCellMenu(1, 0);
     expect(menu).not.toBeNull();
-    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map((item) =>
-      item.textContent?.trim(),
+    const labels = Array.from(menu.querySelectorAll('[role="menuitem"]')).map(
+      (item) => item.getAttribute('aria-label') ?? item.textContent?.trim(),
     );
     expect(labels).toEqual([
       'Add SoundObject',
       'Remove',
       'Cut',
       'Copy',
+      'Copy to Clips…',
       'Paste',
       'Insert Row Before',
       'Insert Row After',
@@ -440,9 +480,68 @@ describe('Blue Live panel tab render tests (T045)', () => {
     expect(byLabel('Remove')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Cut')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Copy')?.hasAttribute('data-disabled')).toBe(true);
+    expect(menu.querySelector('[aria-label="Copy to Clips…"]')?.getAttribute('aria-disabled')).toBe(
+      'true',
+    );
     expect(byLabel('Paste')?.hasAttribute('data-disabled')).toBe(true);
     expect(byLabel('Remove Row')?.hasAttribute('data-disabled')).toBe(false);
     expect(byLabel('Remove Column')?.hasAttribute('data-disabled')).toBe(false);
+  });
+
+  it('copies another Live Space cell without changing Trigger Selected, Sets or the clipboard', async () => {
+    const trigger = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 'submitted',
+      targetCount: 1,
+      noteCount: 1,
+      documentRevision: 0,
+      blueLiveSessionId: 1,
+    });
+    vi.stubGlobal('blueAPI', { triggerBlueLiveObjects: trigger });
+    const { useBlueLiveStore } = await import('../stores/blue-live-store');
+    useBlueLiveStore.setState({ running: true, status: 'running' });
+    const live = makeBlueLiveSnapshot();
+    seedProject(live);
+    const flushPendingPatches = useProjectStore.getState().flushPendingPatches;
+    useProjectStore.setState({ flushPendingPatches: vi.fn().mockResolvedValue(undefined) });
+    try {
+      act(() =>
+        root.render(
+          <HostDocumentContext.Provider value={document}>
+            <LiveSpaceTab />
+          </HostDocumentContext.Provider>,
+        ),
+      );
+      const selected = container.querySelector<HTMLElement>(
+        '[data-blue-live-cell][data-column="0"][data-row="0"]',
+      )!;
+      act(() => selected.click());
+      const clipboard = useScoreSelectionStore.getState().clipboard;
+      await openCellMenu(2, 0);
+      await selectMenuItem('Copy to Clips…');
+      expect(showClipDestination).toHaveBeenCalledWith(
+        expect.objectContaining({
+          source: { kind: 'blueLive', liveObjectId: 'obj4' },
+        }),
+        undefined,
+      );
+      const props = showClipDestination.mock.lastCall![0];
+      act(() => props.onClose());
+      expect(useProjectStore.getState().blueLive).toBe(live);
+      expect(useScoreSelectionStore.getState().clipboard).toBe(clipboard);
+      expect(useScoreSelectionStore.getState().selectedObjectIds).toEqual(new Set(['obj1']));
+      const triggerSelected = [...container.querySelectorAll('button')].find(
+        (button) => button.textContent === 'Trigger Selected',
+      )!;
+      await act(async () => triggerSelected.click());
+      expect(trigger).toHaveBeenCalledWith({ mode: 'selected', liveObjectId: 'obj1' });
+    } finally {
+      act(() => {
+        useProjectStore.setState({ flushPendingPatches });
+        useBlueLiveStore.getState().reset();
+      });
+      vi.unstubAllGlobals();
+    }
   });
 
   it('disables removal of the final row and column', async () => {
@@ -638,16 +737,11 @@ describe('Blue Live panel tab render tests (T045)', () => {
     );
     expect(paste?.hasAttribute('data-disabled')).toBe(true);
 
-    useScoreSelectionStore.getState().copySelected([
-      {
-        ...compatible,
-        objectId: 'unsupported',
-        objectType: 'Sound',
-      },
-    ]);
     await act(async () => {
+      useScoreSelectionStore
+        .getState()
+        .copySelected([{ ...compatible, objectId: 'unsupported', objectType: 'Sound' }]);
       document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await Promise.resolve();
     });
     menu = await openCellMenu(1, 0);
     paste = Array.from(menu.querySelectorAll('[role="menuitem"]')).find(
@@ -970,10 +1064,8 @@ describe('Blue Live trigger routing tests (T049)', () => {
     expect(flushPendingPatches).toHaveBeenCalledOnce();
     expect(triggerSpy).not.toHaveBeenCalled();
 
-    acknowledge();
-    await vi.waitFor(() => {
-      expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
-    });
+    await act(async () => acknowledge());
+    expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
 
     flushPendingPatches.mockRejectedValueOnce(new Error('commit failed'));
     triggerSpy.mockClear();
@@ -1180,6 +1272,84 @@ describe('Blue Live trigger routing tests (T049)', () => {
     expect(triggerSpy).not.toHaveBeenCalled();
   });
 
+  it('fences trigger work to the current Live session and the post-flush document revision', async () => {
+    const { useBlueLiveStore } = await import('../stores/blue-live-store');
+    seedProject(makeBlueLiveSnapshot());
+    const projectSession = useProjectStore.getState().sessionId;
+    const revision = getProjectDocumentRevision() + 1;
+    useProjectStore.setState({
+      flushPendingPatches: vi.fn(async () => {
+        acceptProjectDocumentRevision(projectSession, revision);
+      }),
+    });
+    useBlueLiveStore.getState().setStatusFromSnapshot({
+      running: true,
+      status: 'running',
+      sessionId: 44,
+    });
+    const trigger = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 'submitted',
+      targetCount: 2,
+      noteCount: 2,
+      documentRevision: revision,
+      blueLiveSessionId: 44,
+    });
+    Object.assign(window, { blueAPI: { triggerBlueLiveObjects: trigger } });
+    act(() =>
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <LiveSpaceTab />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent === 'Trigger',
+    )!;
+    await act(async () => button.click());
+    expect(trigger).toHaveBeenCalledWith(
+      { mode: 'enabled' },
+      { sessionId: 44, documentRevision: revision, inputEpoch: '1' },
+    );
+  });
+
+  it('discards a pending Trigger when Power off retires its session during an edit flush', async () => {
+    const { useBlueLiveStore } = await import('../stores/blue-live-store');
+    seedProject(makeBlueLiveSnapshot());
+    const flush = Promise.withResolvers<void>();
+    useProjectStore.setState({ flushPendingPatches: vi.fn(() => flush.promise) });
+    useBlueLiveStore.getState().setStatusFromSnapshot({
+      running: true,
+      status: 'running',
+      sessionId: 41,
+    });
+    const trigger = vi.fn();
+    Object.assign(window, { blueAPI: { triggerBlueLiveObjects: trigger } });
+    act(() =>
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <LiveSpaceTab />
+        </HostDocumentContext.Provider>,
+      ),
+    );
+    const button = Array.from(container.querySelectorAll('button')).find(
+      (candidate) => candidate.textContent === 'Trigger',
+    )!;
+    act(() => button.click());
+    expect(button.disabled).toBe(true);
+    act(() =>
+      useBlueLiveStore.getState().setStatusFromSnapshot({
+        running: false,
+        status: 'stopped',
+        sessionId: 41,
+      }),
+    );
+    await act(async () => flush.resolve());
+    expect(trigger).not.toHaveBeenCalled();
+    expect(container.textContent).toContain('Turn on Project Audio');
+    expect(useBlueLiveStore.getState().trigger.status).toBe('idle');
+  });
+
   it('surfaces transient error feedback when the trigger fails', async () => {
     const triggerSpy = vi.fn().mockResolvedValue({
       ok: false,
@@ -1220,7 +1390,11 @@ describe('Blue Live trigger routing tests (T049)', () => {
     });
   });
 
-  it('flashes triggered cells and the enabled trigger button', async () => {
+  it('flashes triggered cells and the enabled trigger button', async ({ onTestFinished }) => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
     const triggerSpy = vi.fn().mockResolvedValue({
       ok: true,
       status: 'submitted',
@@ -1263,9 +1437,7 @@ describe('Blue Live trigger routing tests (T049)', () => {
       triggerBtn!.click();
     });
 
-    await vi.waitFor(() => {
-      expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
-    });
+    expect(triggerSpy).toHaveBeenCalledWith({ mode: 'enabled' });
 
     // Cell should be flashing
     expect(enabledCell.getAttribute('data-flashing')).toBe('true');
@@ -1285,14 +1457,11 @@ describe('Blue Live trigger routing tests (T049)', () => {
     expect(triggerSpy).toHaveBeenCalledTimes(2);
     expect(triggerLabel?.className).not.toBe(firstFlashClass);
 
-    // After animation duration, cell flashing attribute should clear
-    await vi.waitFor(
-      () => {
-        expect(enabledCell.getAttribute('data-flashing')).toBeNull();
-        expect(triggerLabel?.classList.contains('blue-live-trigger-label--flashing')).toBe(false);
-      },
-      { timeout: 1000 },
-    );
+    await act(async () => {
+      await vi.runOnlyPendingTimersAsync();
+    });
+    expect(enabledCell.getAttribute('data-flashing')).toBeNull();
+    expect(triggerLabel?.classList.contains('blue-live-trigger-label--flashing')).toBe(false);
   });
 
   it('shows benign feedback when the enabled trigger has no targets', async () => {

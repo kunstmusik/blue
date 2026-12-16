@@ -114,6 +114,33 @@ function fourCCStringBE(data: Uint8Array, offset: number): string {
   return String.fromCharCode(data[offset], data[offset + 1], data[offset + 2], data[offset + 3]);
 }
 
+// Bytes following the 16-bit tag in a registered WAVEFORMATEX SubFormat GUID.
+const WAVEFORMATEX_GUID_SUFFIX = [
+  0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71,
+];
+
+function readExtensibleWavFormatTag(
+  data: Uint8Array,
+  offset: number,
+  size: number,
+  bitsPerSample: number,
+): number {
+  // The extension has 22 fixed bytes after the 18-byte WAVEFORMATEX prefix.
+  if (size < 40 || offset + 40 > data.length || bitsPerSample % 8 !== 0) return 0;
+  const extensionSize = readUint16LE(data, offset + 16);
+  if (
+    extensionSize < 22 ||
+    18 + extensionSize > size ||
+    offset + 18 + extensionSize > data.length ||
+    !WAVEFORMATEX_GUID_SUFFIX.every((byte, index) => data[offset + 26 + index] === byte)
+  )
+    return 0;
+
+  const tag = readUint16LE(data, offset + 24);
+  if ((tag === 1 || tag === 3) && readUint16LE(data, offset + 18) > bitsPerSample) return 0;
+  return tag;
+}
+
 /**
  * Parse WAV (RIFF/WAVE) metadata.
  * Finds the `fmt ` chunk for channels/sampleRate/bitsPerSample/formatTag,
@@ -153,6 +180,8 @@ function parseWav(data: Uint8Array): AudioFileMetadata {
       channels = readUint16LE(data, chunkStart + 2);
       sampleRate = readUint32LE(data, chunkStart + 4);
       bitsPerSample = readUint16LE(data, chunkStart + 14);
+      if (formatTag === 0xfffe)
+        formatTag = readExtensibleWavFormatTag(data, chunkStart, chunkSize, bitsPerSample);
     } else if (chunkId === 0x64617461) {
       // "data"
       dataByteLength = chunkSize;
@@ -295,7 +324,9 @@ function parseAiff(data: Uint8Array): AudioFileMetadata {
  * Parse audio file metadata from raw bytes.
  *
  * Detects WAV vs AIFF/AIFC by the form/magic bytes and dispatches to the
- * appropriate parser. Throws AudioFileMetadataError on malformed data.
+ * appropriate parser. Recognizes registered WAVE_FORMAT_EXTENSIBLE subformats.
+ * Throws AudioFileMetadataError on invalid container headers and reports
+ * unrecognized encodings as UNKNOWN.
  */
 export function parseAudioFileMetadata(data: Uint8Array): AudioFileMetadata {
   if (data.length < 12) {

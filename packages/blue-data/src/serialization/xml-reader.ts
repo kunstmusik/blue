@@ -21,6 +21,18 @@
 import { parseXml, XmlNode, XmlElement } from '@rgrove/parse-xml';
 
 /**
+ * Checks an unescaped string intended for XML 1.0 element text or an attribute value.
+ * @returns A diagnostic for the first forbidden character, or undefined when all characters are allowed.
+ */
+export function describeInvalidXmlCharacter(value: string): string | undefined {
+  // XML 1.0 Char production. Unicode matching accepts paired surrogates as one code point.
+  const invalid = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.exec(value);
+  if (!invalid) return undefined;
+  const code = invalid[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
+  return 'U+' + code + ' is invalid in XML 1.0.';
+}
+
+/**
  * Iterable collection of Element children, mirroring Java's Elements.
  */
 export class Elements implements Iterable<Element> {
@@ -412,6 +424,7 @@ export class Element {
   /**
    * Convert this Element tree back to an XML string.
    * Produces output compatible with Java Blue's electric.xml format.
+   * Uses character references to preserve carriage returns in text and whitespace in attributes.
    * @throws If text or an attribute contains a character forbidden by XML 1.0.
    */
   toXml(): string {
@@ -464,25 +477,32 @@ export class Element {
   }
 
   private _validateCharacters(value: string, attribute?: string): void {
-    // XML 1.0 Char production. Unicode matching accepts paired surrogates as one code point.
-    const invalid = /[^\t\n\r\u0020-\uD7FF\uE000-\uFFFD\u{10000}-\u{10FFFF}]/u.exec(value);
-    if (invalid) {
+    const reason = describeInvalidXmlCharacter(value);
+    if (reason) {
       const member = attribute === undefined ? this._name : `${this._name}/@${attribute}`;
-      const code = invalid[0].codePointAt(0)!.toString(16).toUpperCase().padStart(4, '0');
-      throw new Error(`Cannot serialize ${member}: U+${code} is invalid in XML 1.0.`);
+      throw new Error(`Cannot serialize ${member}: ${reason}`);
     }
   }
 
   private _escapeText(text: string): string {
-    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    // XML normalizes literal carriage returns to line feeds before parsing.
+    return text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/\r/g, '&#13;');
   }
 
   private _escapeAttr(value: string): string {
+    // XML normalizes literal attribute whitespace, but preserves character references.
     return value
       .replace(/&/g, '&amp;')
       .replace(/"/g, '&quot;')
       .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+      .replace(/>/g, '&gt;')
+      .replace(/\t/g, '&#9;')
+      .replace(/\n/g, '&#10;')
+      .replace(/\r/g, '&#13;');
   }
 
   /**

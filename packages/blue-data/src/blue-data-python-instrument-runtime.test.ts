@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { prepareClipPlaybackAsync } from './clips/clip-playback';
+import { clipFixture } from './clips/clips-test-fixtures';
 import { BlueData } from './blue-data';
 import { PythonInstrument } from './instruments/python-instrument';
 import type { JavaRuntimeClientContract } from './java-runtime';
@@ -51,5 +53,33 @@ describe('BlueData PythonInstrument runtime integration', () => {
     expect(csd).toContain('instr 7');
     expect(csd).toContain('aout oscili 32000, 440, 1');
     expect(csd).toContain('out aout');
+  });
+
+  it('runs the Track instrument generator once and routes later launches to its compiled definition', async () => {
+    const { data, group, roll } = clipFixture();
+    const instrument = new PythonInstrument();
+    instrument.setText('instrument = build_voice()');
+    const track = group[0]!;
+    track.setInstrument(instrument);
+    const scene = data.getClips().addScene();
+    const clip = { sceneId: scene.id, clipId: 'py' };
+    roll.getNotes()[0]!.initFields(roll.getFieldDefinitions());
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: clip.clipId,
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      item: roll,
+      mode: 'loop',
+    });
+    const client = createRuntimeClient();
+    const first = await prepareClipPlaybackAsync(data, [], {}, undefined, client);
+    if (!first.eligible) throw new Error(first.reason);
+    expect(first.startup.csdText).toContain('aout oscili 32000, 440, 1');
+    const second = await prepareClipPlaybackAsync(data, [clip], {}, undefined, client, first);
+    if (!second.eligible) throw new Error(second.reason);
+    expect(second.clips[0]!.events[0]!.pfields[0]).toBe(1);
+    expect(second.startup).toBe(first.startup);
+    expect(client.evaluateJythonInstrument).toHaveBeenCalledTimes(1);
   });
 });

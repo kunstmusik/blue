@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useHostDocument } from '../../../../hooks/use-host-document';
 import { meterStore, type MeterCanvasState } from '../../../../stores/meter-store';
 import { cn } from '../../../../lib/cn';
@@ -179,17 +179,17 @@ export const MeterCanvas = React.memo(function MeterCanvas({
 
         ctx.clearRect(0, 0, width, height);
 
-        // Compute bar width and gap based on channel count and available width
-        // Support subpixel bars so every channel fits strictly inside [PADDING, width - PADDING] without clipping
+        // Let bars use fractions of a pixel so every lane fits within the padding.
+        const contentWidth = Math.max(0, width - 2 * PADDING);
         let barGap = nchnls > 1 ? BAR_GAP : 0;
-        let availableW = width - 2 * PADDING - (nchnls - 1) * barGap;
+        let availableW = contentWidth - (nchnls - 1) * barGap;
 
-        if (availableW < nchnls * 1 && nchnls > 1) {
-          barGap = Math.max(0, ((width - 2 * PADDING) * 0.1) / (nchnls - 1));
-          availableW = width - 2 * PADDING - (nchnls - 1) * barGap;
+        if (availableW < nchnls && nchnls > 1) {
+          barGap = (contentWidth * 0.1) / (nchnls - 1);
+          availableW = contentWidth - (nchnls - 1) * barGap;
         }
 
-        const barW = Math.max(0.5, availableW / nchnls);
+        const barW = availableW / nchnls;
 
         // Create linear gradient from profile color stops
         if (!cachedGradient) {
@@ -211,7 +211,7 @@ export const MeterCanvas = React.memo(function MeterCanvas({
           // Non-color overload indicator: white notch inside clip box
           if (isClipped) {
             ctx.fillStyle = '#ffffff';
-            const notchW = Math.max(1, Math.min(2, barW - 2));
+            const notchW = Math.min(barW, Math.max(1, Math.min(2, barW - 2)));
             const notchX = x + Math.floor((barW - notchW) / 2);
             ctx.fillRect(notchX, CLIP_BOX_Y + 1, notchW, CLIP_BOX_HEIGHT - 2);
           }
@@ -296,7 +296,12 @@ export const MeterCanvas = React.memo(function MeterCanvas({
     };
   }, [hostWindow, stripId, width, height, storeNchnls, profileKey]);
 
-  const isClipped = meterStore.getIsClipped(stripId);
+  const subscribeToClipState = useCallback(
+    (listener: () => void) => meterStore.subscribeStrip(stripId, listener),
+    [stripId],
+  );
+  const getClipState = useCallback(() => meterStore.getIsClipped(stripId), [stripId]);
+  const isClipped = useSyncExternalStore(subscribeToClipState, getClipState);
 
   return (
     <canvas

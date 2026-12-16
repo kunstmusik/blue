@@ -8,16 +8,35 @@
  */
 import { InstrumentAssignment } from './instruments/instrument-assignment';
 import { Instrument } from './instruments/instrument';
+import { JavaScriptInstrument } from './instruments/javascript-instrument';
 import { CompileData } from './compile-data';
 import { Parameter } from './automation/parameter';
-import { replaceAll, stripSingleLineComments } from './utilities/text';
+import { replaceAll } from './utilities/text';
 import { Element } from './serialization/xml-reader';
 import { XmlLoadContext } from './serialization/xml-load';
 import { checkRoot, checkShape } from './utilities/xml';
 import { Mixer } from './mixer/mixer';
 import { Channel } from './mixer/channel';
 import { Tables } from './tables';
+import {
+  compiledClipTargets,
+  generateJavaScriptInstrument,
+  compiledNamedPerformanceTargets,
+  isRuntimeScoreGeneration,
+  sharedPlaybackCompilations,
+} from './score/runtime-score-provenance';
 import type { CopyMode } from './deep-copyable';
+import {
+  blueMixerInLine,
+  maskMixerComments,
+  parseBlueMixerOut,
+  parseOutputArguments,
+} from './blue-data/blue-mixer-out';
+import { capturedLiveOrchestraBodies } from './blue-data/live-orchestra-plan';
+import {
+  captureLiveOrchestraSourceBindings,
+  type LiveOrchestraSourceBindings,
+} from './blue-data/live-orchestra-source-bindings';
 
 /** Ordered assignments mapping Csound instrument IDs to project instruments. */
 export class Arrangement {
@@ -143,28 +162,29 @@ export class Arrangement {
     return true;
   }
 
-  /** Changes the enabled flag and/or ID. A blank or duplicate new ID is ignored. Returns whether any change was applied. */
+  /**
+   * Atomically changes the enabled flag and/or ID, trimming the proposed ID.
+   * Returns false without mutation for a missing assignment, a blank or duplicate ID, or an unchanged assignment.
+   */
   updateAssignment(
     arrangementId: string,
     patch: { enabled?: boolean; nextArrangementId?: string },
   ): boolean {
     const assignment = this.arrangement.find((ia) => ia.arrangementId === arrangementId);
     if (!assignment) return false;
-    let changed = false;
-    if (patch.enabled !== undefined && assignment.enabled !== patch.enabled) {
-      assignment.enabled = patch.enabled;
-      changed = true;
+
+    const nextId = patch.nextArrangementId?.trim();
+    const renumber = nextId !== undefined && nextId !== assignment.arrangementId;
+    if (nextId === '' || (renumber && this.arrangement.some((ia) => ia.arrangementId === nextId))) {
+      return false;
     }
-    if (patch.nextArrangementId !== undefined && patch.nextArrangementId.trim()) {
-      const nextArrangementId = patch.nextArrangementId.trim();
-      const duplicate = this.arrangement.some(
-        (ia) => ia !== assignment && ia.arrangementId === nextArrangementId,
-      );
-      if (!duplicate && assignment.arrangementId !== nextArrangementId) {
-        assignment.arrangementId = nextArrangementId;
-        this.sort();
-        changed = true;
-      }
+
+    const enabled = patch.enabled ?? assignment.enabled;
+    const changed = assignment.enabled !== enabled || renumber;
+    assignment.enabled = enabled;
+    if (renumber) {
+      assignment.arrangementId = nextId;
+      this.sort();
     }
     return changed;
   }
@@ -186,6 +206,70 @@ export class Arrangement {
   }
 
   // ─── CSD Generation ───
+
+  private emitInstrument(
+    compileData: CompileData,
+    ia: InstrumentAssignment,
+    transformed: string,
+    mixer?: Mixer,
+    bindings?: LiveOrchestraSourceBindings,
+    generatedMixerWrites?: ReadonlySet<number>,
+  ): string {
+    if (/[\r\n]/.test(ia.arrangementId)) {
+      throw new Error('Arrangement instrument IDs must occupy one line.');
+    }
+    const name = ia.instr!.getName().replace(/\r\n?|\n/g, ' ');
+    // Keep Java's intervening blank line before endin.
+    if (!transformed.endsWith('\n')) transformed += '\n';
+    if (!transformed.endsWith('\n\n')) transformed += '\n';
+    let entry = '',
+      exit = '';
+    const targets = compiledClipTargets.get(compileData);
+    if (targets) {
+      const namedTargets = compiledNamedPerformanceTargets.get(compileData);
+      let dispatchable = false;
+      for (const label of ia.arrangementId.split(',')) {
+        const id = label.trim();
+        if (/^[1-9]\d*$/.test(id)) {
+          targets.add(Number(id));
+          dispatchable = true;
+        } else if (namedTargets?.has(id.replace(/^\+/, ''))) {
+          namedTargets.set(id.replace(/^\+/, ''), true);
+          dispatchable = true;
+        }
+      }
+      if (dispatchable && sharedPlaybackCompilations.has(compileData)) {
+        entry =
+          'iBlueSharedClock = p2\niBlueSharedDuration = p3\np2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n';
+        exit = 'p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\n';
+      } else if (dispatchable) {
+        entry = 'blueClipVoice p1\n';
+      }
+    } else if (isRuntimeScoreGeneration(compileData)) {
+      entry = `;@blue-score-voice ${ia.arrangementId}\n`;
+      exit = ';@blue-score-end\n';
+    }
+    const text = `\tinstr ${ia.arrangementId}\t;${name}\n${entry}${transformed}${exit}\tendin\n\n`;
+    const bodies = capturedLiveOrchestraBodies.get(compileData);
+    if (bodies) {
+      const channel = mixer?.isEnabled()
+        ? this.getChannelForArrangementId(mixer, ia.arrangementId, compileData)
+        : undefined;
+      bodies.push({
+        assignment: ia,
+        expanded: transformed,
+        bindings,
+        generatedMixerWrites,
+        route: mixer?.isEnabled()
+          ? Array.from({ length: compileData.getNchnls() }, (_, index) =>
+              this.getMixerVariable(compileData, mixer, channel, index),
+            )
+          : null,
+        text,
+      });
+    }
+    return text;
+  }
 
   /**
    * Generate the orchestra section from all enabled instruments.
@@ -209,10 +293,18 @@ export class Arrangement {
 
       // Get parameters for this instrument if available
       const instrParams = parameterMap?.get(ia.instr);
+      const generatedMixerWrites = capturedLiveOrchestraBodies.has(compileData)
+        ? new Set<number>()
+        : undefined;
+      const bindings = generatedMixerWrites
+        ? captureLiveOrchestraSourceBindings(ia.instr, instrParams)
+        : undefined;
 
       // Use parameter-aware generateInstrument if parameters are available
       let instrumentText: string;
-      if (instrParams && typeof (ia.instr as any).generateInstrument === 'function') {
+      if (ia.instr instanceof JavaScriptInstrument) {
+        instrumentText = generateJavaScriptInstrument(compileData, ia.instr, ia.arrangementId);
+      } else if (instrParams && typeof (ia.instr as any).generateInstrument === 'function') {
         instrumentText = (ia.instr as any).generateInstrument(instrParams);
       } else {
         instrumentText = ia.instr.generateInstrument();
@@ -229,21 +321,12 @@ export class Arrangement {
         ia.arrangementId,
         transformed,
         nchnls,
+        generatedMixerWrites,
       );
 
-      // Java CSDRender appends "\n" after transformed text:
-      // buffer.append(transformed).append("\n");
-      // This ensures endin is on its own line
-      if (!transformed.endsWith('\n')) {
-        transformed += '\n';
-      }
-      if (!transformed.endsWith('\n\n')) {
-        transformed += '\n';
-      }
-
-      buffer.push(`\tinstr ${ia.arrangementId}\t;${ia.instr.getName()}\n`);
-      buffer.push(transformed);
-      buffer.push('\tendin\n\n');
+      buffer.push(
+        this.emitInstrument(compileData, ia, transformed, mixer, bindings, generatedMixerWrites),
+      );
     }
 
     return buffer.join('');
@@ -263,6 +346,12 @@ export class Arrangement {
       if (!ia.instr) continue;
 
       const instrParams = parameterMap?.get(ia.instr);
+      const generatedMixerWrites = capturedLiveOrchestraBodies.has(compileData)
+        ? new Set<number>()
+        : undefined;
+      const bindings = generatedMixerWrites
+        ? captureLiveOrchestraSourceBindings(ia.instr, instrParams)
+        : undefined;
       let instrumentText = await ia.instr.generateInstrumentAsync(compileData, instrParams);
       if (!instrumentText) continue;
 
@@ -274,18 +363,12 @@ export class Arrangement {
         ia.arrangementId,
         transformed,
         nchnls,
+        generatedMixerWrites,
       );
 
-      if (!transformed.endsWith('\n')) {
-        transformed += '\n';
-      }
-      if (!transformed.endsWith('\n\n')) {
-        transformed += '\n';
-      }
-
-      buffer.push(`\tinstr ${ia.arrangementId}\t;${ia.instr.getName()}\n`);
-      buffer.push(transformed);
-      buffer.push('\tendin\n\n');
+      buffer.push(
+        this.emitInstrument(compileData, ia, transformed, mixer, bindings, generatedMixerWrites),
+      );
     }
 
     return buffer.join('');
@@ -370,6 +453,7 @@ export class Arrangement {
     arrangementId: string,
     input: string,
     nchnls: number,
+    generatedMixerWrites?: Set<number>,
   ): string {
     if (!input.includes('blueMixerOut') && !input.includes('blueMixerIn')) {
       return input;
@@ -377,25 +461,27 @@ export class Arrangement {
 
     const buffer: string[] = [];
     const lines = input.split(/\r?\n/);
+    const code = maskMixerComments(input).split(/\r?\n/);
     let blueMixerInFound = false;
 
-    for (const line of lines) {
-      const mixerInIndex = line.indexOf('blueMixerIn');
-
-      if (mixerInIndex > 0) {
-        const noCommentLine = stripSingleLineComments(line);
-        if (!noCommentLine.includes('blueMixerIn')) {
-          buffer.push(line);
-          continue;
-        }
-
+    for (const [index, line] of lines.entries()) {
+      const activeLine = code[index]!;
+      const mixerIn = blueMixerInLine.exec(activeLine);
+      const mixerOut = /^[ \t]*blueMixerOut\b/.test(activeLine);
+      if (!mixerIn && !mixerOut) {
+        buffer.push(line);
+        continue;
+      }
+      const start = activeLine.search(/\S/);
+      const prefix = line.slice(0, start);
+      if (prefix.trim()) buffer.push(prefix);
+      if (mixerIn) {
         if (!mixer?.isEnabled()) {
           throw new Error('Error: Instrument uses blueMixerIn but mixer is not enabled');
         }
 
         blueMixerInFound = true;
-        const argText = noCommentLine.substring(0, mixerInIndex).trim();
-        const args = argText.split(',');
+        const { args } = parseOutputArguments(mixerIn[1]!);
         const channel = this.getChannelForArrangementId(mixer, arrangementId, compileData);
 
         for (let i = 0; i < nchnls && i < args.length; i++) {
@@ -403,12 +489,14 @@ export class Arrangement {
           const variable = this.getMixerVariable(compileData, mixer, channel, i);
           buffer.push(`${arg} = ${variable}`);
         }
+        const suffix = line.slice(mixerIn[0].length);
+        if (suffix.trim()) buffer.push(suffix);
 
         continue;
       }
 
-      if (line.trim().startsWith('blueMixerOut')) {
-        const call = parseBlueMixerOut(line);
+      if (mixerOut) {
+        const call = parseBlueMixerOut(line.slice(start));
         const args = call.args;
         const firstArg = args[0]?.trim() ?? '';
 
@@ -433,6 +521,7 @@ export class Arrangement {
             const arg = args[i] ?? '';
             const variable = Mixer.getSubChannelVar(subChannelName, i - 1);
             const operator = blueMixerInFound ? '=' : '+=';
+            generatedMixerWrites?.add(buffer.length);
             buffer.push(`${variable} ${operator} ${arg}`);
           }
 
@@ -451,6 +540,7 @@ export class Arrangement {
           const arg = args[i] ?? '';
           const variable = this.getMixerVariable(compileData, mixer, channel, i);
           const operator = blueMixerInFound ? '=' : '+=';
+          generatedMixerWrites?.add(buffer.length);
           buffer.push(`${variable} ${operator} ${arg}`);
         }
 
@@ -458,8 +548,6 @@ export class Arrangement {
 
         continue;
       }
-
-      buffer.push(line);
     }
 
     return buffer.join('\n');
@@ -471,14 +559,15 @@ export class Arrangement {
     compileData?: CompileData,
   ): Channel | undefined {
     const assignedInstrument = this.getInstrumentById(arrangementId);
-    const sourceId = assignedInstrument && compileData?.getInstrSourceId(assignedInstrument);
-    if (sourceId) {
-      const associated = mixer
-        .getAllSourceChannels()
-        .find((channel) => channel.getAssociation() === sourceId);
-      if (associated) return associated;
-    }
-    return mixer.getAllSourceChannels().find((channel) => channel.getName() === arrangementId);
+    const sourceId =
+      (assignedInstrument && compileData?.getInstrSourceId(assignedInstrument)) ?? arrangementId;
+    const channels = mixer.getAllSourceChannels();
+    // Track and arrangement associations survive display-name edits. Java's
+    // mixer also accepts the historic numeric channel name without an association.
+    return (
+      channels.find((channel) => channel.getAssociation() === sourceId) ??
+      channels.find((channel) => channel.getName() === arrangementId)
+    );
   }
 
   private getMixerVariable(
@@ -529,64 +618,6 @@ export class Arrangement {
   static loadFromXMLWithLibrary(data: Element, _iLibrary: unknown): Arrangement {
     return Arrangement.loadFromXML(data);
   }
-}
-
-// Split only at the call's top level; arguments can contain Csound expressions
-// and quoted bus names with commas or comment characters.
-export function parseBlueMixerOut(line: string): {
-  args: string[];
-  comment: string;
-} {
-  const text = line.trim().substring(12);
-  let quoted = false;
-  let escaped = false;
-  let depth = 0;
-  let outerEnd = -1;
-  let commentStart = text.length;
-  for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') quoted = true;
-    else if (char === ';' || (char === '/' && text[i + 1] === '/')) {
-      commentStart = i;
-      break;
-    } else if (char === '(') depth++;
-    else if (char === ')') {
-      depth--;
-      if (depth === 0 && outerEnd < 0) outerEnd = i;
-    }
-  }
-
-  let argsText = text.slice(0, commentStart);
-  const trimmed = argsText.trim();
-  const leading = argsText.indexOf('(');
-  const parenthesized = trimmed.startsWith('(') && outerEnd === leading + trimmed.length - 1;
-  if (parenthesized) argsText = trimmed.slice(1, -1);
-
-  const args: string[] = [];
-  quoted = false;
-  escaped = false;
-  depth = 0;
-  let start = 0;
-  for (let i = 0; i < argsText.length; i++) {
-    const char = argsText[i];
-    if (quoted) {
-      if (escaped) escaped = false;
-      else if (char === '\\') escaped = true;
-      else if (char === '"') quoted = false;
-    } else if (char === '"') quoted = true;
-    else if (char === '(' || char === '[' || char === '{') depth++;
-    else if (char === ')' || char === ']' || char === '}') depth--;
-    else if (char === ',' && depth === 0) {
-      args.push(argsText.slice(start, i));
-      start = i + 1;
-    }
-  }
-  args.push(argsText.slice(start));
-  return { args, comment: text.slice(commentStart) };
 }
 
 function parseNumericArrangementId(arrangementId: string): number | null {

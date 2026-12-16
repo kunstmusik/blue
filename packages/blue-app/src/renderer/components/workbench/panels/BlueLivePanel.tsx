@@ -1,18 +1,22 @@
 import React, { useState } from 'react';
 import LiveSpaceTab from './blue-live/LiveSpaceTab';
 import LiveCodeTab from './blue-live/LiveCodeTab';
-import OptionsTab from './blue-live/OptionsTab';
 
-type BlueLiveTab = 'liveSpace' | 'liveCode' | 'options';
+type BlueLiveTab = 'liveSpace' | 'liveCode';
 
 const tabs: { id: BlueLiveTab; label: string }[] = [
   { id: 'liveSpace', label: 'Live Space' },
   { id: 'liveCode', label: 'Live Code' },
-  { id: 'options', label: 'Options' },
 ];
 
-export default function BlueLivePanel(): React.ReactElement {
-  const [activeTab, setActiveTab] = useState<BlueLiveTab>('liveSpace');
+export default function BlueLivePanel({
+  restoredTab,
+}: {
+  restoredTab?: unknown;
+}): React.ReactElement {
+  const [activeTab, setActiveTab] = useState<BlueLiveTab>(
+    restoredTab === 'liveCode' ? 'liveCode' : 'liveSpace',
+  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', height: '100%' }}>
@@ -27,6 +31,7 @@ export default function BlueLivePanel(): React.ReactElement {
           <button
             key={tab.id}
             type="button"
+            aria-pressed={activeTab === tab.id}
             onClick={() => setActiveTab(tab.id)}
             style={{
               padding: '6px 14px',
@@ -53,7 +58,6 @@ export default function BlueLivePanel(): React.ReactElement {
       <div style={{ flex: 1, overflow: 'auto', padding: '8px' }}>
         {activeTab === 'liveSpace' && <LiveSpaceTab />}
         {activeTab === 'liveCode' && <LiveCodeTab />}
-        {activeTab === 'options' && <OptionsTab />}
       </div>
     </div>
   );

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { clamp } from '@blue/data';
 
 export type VirtualKeyboardPressSource = 'mouse' | 'computer';
@@ -21,8 +21,8 @@ export interface VirtualKeyboardState {
   setVelocityOverride: (enabled: boolean) => void;
   setFocused: (focused: boolean) => void;
   hasPressedNote: (midiNote: number, source?: VirtualKeyboardPressSource) => boolean;
-  pressNote: (midiNote: number, source: VirtualKeyboardPressSource) => boolean;
-  releaseNote: (midiNote: number, source: VirtualKeyboardPressSource) => boolean;
+  pressNote: (midiNote: number, source: VirtualKeyboardPressSource) => symbol | undefined;
+  releaseNote: (midiNote: number, source: VirtualKeyboardPressSource, token?: symbol) => boolean;
   clearPressedNotes: () => void;
 }
 
@@ -41,12 +41,14 @@ export function useVirtualKeyboardState(): VirtualKeyboardState {
   const [velocityOverride, setVelocityOverrideState] = useState(false);
   const [isFocused, setFocusedState] = useState(false);
   const [pressedNotes, setPressedNotes] = useState<VirtualKeyboardPressedNote[]>([]);
-  const pressedNotesMapRef = useRef<Map<number, Set<VirtualKeyboardPressSource>>>(new Map());
+  const pressedNotesMapRef = useRef<Map<number, Map<VirtualKeyboardPressSource, symbol>>>(
+    new Map(),
+  );
 
   const syncPressedNotes = () => {
     const nextNotes: VirtualKeyboardPressedNote[] = [];
     for (const [midiNote, sources] of pressedNotesMapRef.current.entries()) {
-      for (const source of sources) {
+      for (const source of sources.keys()) {
         nextNotes.push({ midiNote, source });
       }
     }
@@ -69,21 +71,20 @@ export function useVirtualKeyboardState(): VirtualKeyboardState {
   const pressNote = (midiNote: number, source: VirtualKeyboardPressSource) => {
     const note = clampMidiValue(midiNote, 0, 127);
     const existing = pressedNotesMapRef.current.get(note);
-    if (existing?.has(source)) {
-      return false;
-    }
+    if (existing?.has(source)) return undefined;
 
-    const nextSources = existing ?? new Set<VirtualKeyboardPressSource>();
-    nextSources.add(source);
+    const nextSources = existing ?? new Map<VirtualKeyboardPressSource, symbol>();
+    const token = Symbol();
+    nextSources.set(source, token);
     pressedNotesMapRef.current.set(note, nextSources);
     syncPressedNotes();
-    return true;
+    return token;
   };
 
-  const releaseNote = (midiNote: number, source: VirtualKeyboardPressSource) => {
+  const releaseNote = (midiNote: number, source: VirtualKeyboardPressSource, token?: symbol) => {
     const note = clampMidiValue(midiNote, 0, 127);
     const existing = pressedNotesMapRef.current.get(note);
-    if (!existing?.has(source)) {
+    if (!existing?.has(source) || (token !== undefined && existing.get(source) !== token)) {
       return false;
     }
 
@@ -95,10 +96,10 @@ export function useVirtualKeyboardState(): VirtualKeyboardState {
     return true;
   };
 
-  const clearPressedNotes = () => {
+  const clearPressedNotes = useCallback(() => {
     pressedNotesMapRef.current.clear();
     setPressedNotes([]);
-  };
+  }, []);
 
   const hasPressedNote = (midiNote: number, source?: VirtualKeyboardPressSource) => {
     const note = clampMidiValue(midiNote, 0, 127);

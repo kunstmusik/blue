@@ -1,4 +1,5 @@
 import type { CompiledMixerGateBindings } from '@blue/data';
+import type { BatchChannelWriteResult } from '@blue/engine-client';
 import type { PerformanceKind } from './project-runtime-reconciliation';
 
 /**
@@ -6,13 +7,31 @@ import type { PerformanceKind } from './project-runtime-reconciliation';
  * EngineBridge/BlueLiveEngine batch channel APIs and by test doubles.
  */
 export interface MixerGateEngineIO {
-  setChannels(entries: readonly { name: string; value: number }[]): Promise<{
-    ok: boolean;
-    message: string;
-  }>;
+  setChannels(
+    entries: readonly { name: string; value: number }[],
+  ): Promise<BatchChannelWriteResult>;
   getChannels(
     names: readonly string[],
   ): Promise<{ ok: true; values: number[] } | { ok: false; message: string }>;
+}
+
+type MixerGateScoreAdoption = (
+  entries: readonly { name: string; value: number }[],
+) => Promise<{ ok: true } | { ok: false; message: string; ambiguous?: true }>;
+
+type GateValues = readonly number[] | (() => readonly number[]);
+export type MixerGateScoreOutcome = 'applied' | 'not-applied' | 'unknown';
+type RecoverScore = () => Promise<MixerGateScoreOutcome>;
+
+interface GateCommitOptions {
+  readonly adoptWithScore?: MixerGateScoreAdoption;
+  readonly onApplied?: () => void;
+  readonly recoverScore?: RecoverScore;
+}
+
+interface PendingGateCommit extends Pick<GateCommitOptions, 'onApplied' | 'recoverScore'> {
+  readonly token: number;
+  recoverWrite?: BatchChannelWriteResult['resolve'];
 }
 
 export interface MixerGatePublicationResult {
@@ -36,6 +55,7 @@ interface MixerGatePerformanceState {
   io: MixerGateEngineIO;
   generation?: number;
   valid: boolean;
+  queue: Promise<void>;
   /**
    * Last commit token known to be selected by the engine (initial 0 matches
    * the CSD-initialized banks). The audible bank is `commitToken % 2`.
@@ -45,7 +65,9 @@ interface MixerGatePerformanceState {
    * A token that was published but whose applied echo has not been observed.
    * The inactive bank must not be reused until it settles.
    */
-  pendingToken: number | null;
+  pending: PendingGateCommit | null;
+  // A staged write whose request may still arrive must settle before reusing the bank.
+  pendingStage?: BatchChannelWriteResult;
 }
 
 export interface MixerGatePublisherOptions {
@@ -111,8 +133,9 @@ export class MixerGatePublisher {
       io: options.io ?? this.io,
       generation: options.generation,
       valid: true,
+      queue: Promise.resolve(),
       commitToken: 0,
-      pendingToken: null,
+      pending: null,
     });
   }
 
@@ -132,13 +155,50 @@ export class MixerGatePublisher {
    * are ordered by catalog gate ordinal; the signature must match the
    * compiled topology or the request is rejected as stale.
    */
-  async publish(
+  publish(
     kind: PerformanceKind,
     signature: string,
-    values: readonly number[],
+    vector: GateValues,
+    expectedGeneration?: number,
+    options: GateCommitOptions = {},
+  ): Promise<MixerGatePublicationResult> {
+    const state = this.states.get(kind);
+    if (!state) return Promise.resolve({ ok: false, message: 'gate-bindings-unavailable' });
+    return this.enqueue(state, () =>
+      this.publishVector(kind, state, signature, vector, expectedGeneration, options),
+    );
+  }
+
+  /** Settle the original mixed revision before a later Score-only cover can supersede it. */
+  settleScoreCommit(
+    kind: PerformanceKind,
     expectedGeneration?: number,
   ): Promise<MixerGatePublicationResult> {
     const state = this.states.get(kind);
+    if (!state?.pending?.recoverScore) return Promise.resolve({ ok: true });
+    return this.enqueue(state, () => this.settlePending(kind, state, expectedGeneration));
+  }
+
+  private enqueue(
+    state: MixerGatePerformanceState,
+    run: () => Promise<MixerGatePublicationResult>,
+  ): Promise<MixerGatePublicationResult> {
+    const result = state.queue.then(run);
+    state.queue = result.then(
+      () => undefined,
+      () => undefined,
+    );
+    return result;
+  }
+
+  private async publishVector(
+    kind: PerformanceKind,
+    state: MixerGatePerformanceState,
+    signature: string,
+    vector: GateValues,
+    expectedGeneration?: number,
+    { adoptWithScore, onApplied, recoverScore }: GateCommitOptions = {},
+  ): Promise<MixerGatePublicationResult> {
     if (!state?.catalog || !this.isCurrent(kind, state, expectedGeneration)) {
       if (state && expectedGeneration !== undefined && state.generation !== expectedGeneration) {
         return this.staleResult();
@@ -148,6 +208,19 @@ export class MixerGatePublisher {
     if (state.catalog.signature !== signature) {
       return { ok: false, message: 'gate-topology-changed' };
     }
+    if (state.pendingStage) {
+      const outcome = await state.pendingStage.resolve?.().catch(() => 'unknown');
+      if (!this.isCurrent(kind, state, expectedGeneration)) return this.staleResult();
+      if (outcome !== 'accepted' && outcome !== 'not-applied') {
+        return { ok: false, message: 'gate-stage-unconfirmed' };
+      }
+      state.pendingStage = undefined;
+    }
+    if (state.pending) {
+      const settled = await this.settlePending(kind, state, expectedGeneration);
+      if (!settled.ok) return settled;
+    }
+    const values = typeof vector === 'function' ? vector() : vector;
     if (values.length !== state.catalog.gates.length) {
       return {
         ok: false,
@@ -155,59 +228,43 @@ export class MixerGatePublisher {
       };
     }
 
-    // Settle a previous unconfirmed commit before reusing any bank.
-    if (state.pendingToken !== null) {
-      const pendingToken = state.pendingToken;
-      const settled = await this.observeApplied(kind, state, pendingToken, expectedGeneration);
-      if (settled.stale) return this.staleResult();
-      if (!settled.observed) {
-        return {
-          ok: false,
-          message: 'gate-commit-unconfirmed',
-          commitToken: pendingToken,
-          unconfirmed: true,
-        };
-      }
-      if (!this.isCurrent(kind, state, expectedGeneration)) return this.staleResult();
-      state.commitToken = pendingToken;
-      state.pendingToken = null;
-    }
-
-    const targetBank = (state.commitToken + 1) % 2;
-    const staged = await this.stageVector(kind, state, targetBank, values, expectedGeneration);
-    if (!staged.ok) {
-      // The inactive bank may be partially staged; the active bank still
-      // carries the previous complete vector, so audio is unchanged.
-      return staged.stale ? this.staleResult() : { ok: false, message: staged.message };
-    }
-
     const commitToken = state.commitToken + 1;
+    const targetBank = commitToken % 2;
+    const bank = state.catalog.gates.map((gate, index) => ({
+      name: gate.bankSymbols[targetBank],
+      value: values[index]!,
+    }));
+    const commit = { name: state.catalog.commitChannel, value: commitToken };
+    if (!adoptWithScore) {
+      const staged = await this.stageVector(kind, state, bank, expectedGeneration);
+      if (!staged.ok)
+        return staged.stale ? this.staleResult() : { ok: false, message: staged.message };
+    }
     if (!this.isCurrent(kind, state, expectedGeneration)) return this.staleResult();
 
-    // Keep the attempted token before awaiting transport. A rejected request
-    // is definite and clears this marker; a thrown/uncertain request keeps it
-    // so the next publication can recover by readback before reusing a bank.
-    state.pendingToken = commitToken;
-    const commitWrite = await this.writeWithRetry(
-      kind,
-      state,
-      [{ name: state.catalog.commitChannel, value: commitToken }],
-      expectedGeneration,
-      true,
-    );
-    if (commitWrite.stale) return this.staleResult();
+    // An uncertain result reserves this bank until the mixer echoes its token.
+    const pending: PendingGateCommit = { token: commitToken, onApplied, recoverScore };
+    state.pending = pending;
+    let commitWrite;
+    if (adoptWithScore) {
+      try {
+        const applied = await adoptWithScore([...bank, commit]);
+        commitWrite = applied.ok
+          ? { ok: true }
+          : { ok: false, message: applied.message, ambiguous: applied.ambiguous };
+      } catch {
+        commitWrite = { ok: false, ambiguous: true };
+      }
+    } else {
+      commitWrite = await this.writeWithRetry(kind, state, [commit], expectedGeneration);
+      pending.recoverWrite = commitWrite.resolve;
+    }
+    if (!this.isCurrent(kind, state, expectedGeneration)) return this.staleResult();
     if (!commitWrite.ok) {
-      if (!commitWrite.uncertain && this.isCurrent(kind, state, expectedGeneration)) {
-        state.pendingToken = null;
+      if (commitWrite.ambiguous) {
+        return { ok: false, message: 'gate-commit-unconfirmed', commitToken, unconfirmed: true };
       }
-      if (commitWrite.uncertain) {
-        return {
-          ok: false,
-          message: 'gate-commit-unconfirmed',
-          commitToken,
-          unconfirmed: true,
-        };
-      }
+      state.pending = null;
       return { ok: false, message: commitWrite.message };
     }
 
@@ -217,28 +274,61 @@ export class MixerGatePublisher {
       return { ok: false, message: 'gate-commit-unconfirmed', commitToken, unconfirmed: true };
     }
     if (!this.isCurrent(kind, state, expectedGeneration)) return this.staleResult();
-    state.commitToken = commitToken;
-    state.pendingToken = null;
+    this.confirmCommit(state, pending);
     return { ok: true, commitToken };
+  }
+
+  private async settlePending(
+    kind: PerformanceKind,
+    state: MixerGatePerformanceState,
+    expectedGeneration?: number,
+  ): Promise<MixerGatePublicationResult> {
+    if (!this.isCurrent(kind, state, expectedGeneration)) return this.staleResult();
+    if (state.pending) {
+      const pending = state.pending;
+      const settled = await this.observeApplied(kind, state, pending.token, expectedGeneration);
+      if (settled.stale || !this.isCurrent(kind, state, expectedGeneration))
+        return this.staleResult();
+      if (settled.observed) {
+        this.confirmCommit(state, pending);
+      } else {
+        const recover = pending.recoverScore ?? pending.recoverWrite;
+        const outcome = await recover?.().catch(() => 'unknown');
+        if (!this.isCurrent(kind, state, expectedGeneration)) return this.staleResult();
+        if (outcome !== 'not-applied') {
+          return {
+            ok: false,
+            message: 'gate-commit-unconfirmed',
+            commitToken: pending.token,
+            unconfirmed: true,
+          };
+        }
+        state.pending = null;
+      }
+    }
+    return { ok: true };
+  }
+
+  private confirmCommit(state: MixerGatePerformanceState, pending: PendingGateCommit): void {
+    state.commitToken = pending.token;
+    state.pending = null;
+    pending.onApplied?.();
   }
 
   private async stageVector(
     kind: PerformanceKind,
     state: MixerGatePerformanceState,
-    bank: number,
-    values: readonly number[],
+    entries: readonly { name: string; value: number }[],
     expectedGeneration?: number,
   ): Promise<{ ok: true } | { ok: false; message: string; stale?: boolean }> {
-    const catalog = state.catalog!;
-    const entries = catalog.gates.map((gate, index) => ({
-      name: gate.bankSymbols[bank],
-      value: values[index],
-    }));
-
     for (let offset = 0; offset < entries.length; offset += this.maxBatchEntries) {
       const batch = entries.slice(offset, offset + this.maxBatchEntries);
       const result = await this.writeWithRetry(kind, state, batch, expectedGeneration);
       if (!result.ok) {
+        if (result.ambiguous) {
+          state.pendingStage = result;
+          return { ok: false, message: 'gate-stage-unconfirmed' };
+        }
         return { ok: false, message: result.message, stale: result.stale };
       }
     }
@@ -250,8 +340,7 @@ export class MixerGatePublisher {
     state: MixerGatePerformanceState,
     entries: readonly { name: string; value: number }[],
     expectedGeneration?: number,
-    uncertainOnError = false,
-  ): Promise<{ ok: boolean; message: string; uncertain?: boolean; stale?: boolean }> {
+  ): Promise<BatchChannelWriteResult & { stale?: boolean }> {
     let message = 'engine-write-failed';
     for (let attempt = 0; attempt <= this.stageRetryLimit; attempt++) {
       if (attempt > 0) {
@@ -263,7 +352,7 @@ export class MixerGatePublisher {
       if (!this.isCurrent(kind, state, expectedGeneration)) {
         return { ok: false, message: 'gate-publication-stale', stale: true };
       }
-      let result: { ok: boolean; message: string };
+      let result: BatchChannelWriteResult;
       try {
         result = await state.io.setChannels(entries);
       } catch (error: unknown) {
@@ -273,7 +362,7 @@ export class MixerGatePublisher {
         return {
           ok: false,
           message: error instanceof Error ? error.message : String(error),
-          uncertain: uncertainOnError,
+          ambiguous: true,
         };
       }
       if (!this.isCurrent(kind, state, expectedGeneration)) {
@@ -283,7 +372,7 @@ export class MixerGatePublisher {
         return result;
       }
       message = result.message;
-      if (!RETRYABLE_MESSAGES.has(message)) {
+      if (result.ambiguous || !RETRYABLE_MESSAGES.has(message)) {
         return result;
       }
     }

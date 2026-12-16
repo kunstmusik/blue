@@ -1,5 +1,16 @@
 import { getProjectPatchRootFields } from './project-history-bsb';
-import { compactHistoryRuntimePatches } from './project-history-runtime-patches';
+import { clipMediaBasePath, relocateClipMediaPath, visitClipItemMedia } from './clip-media-paths';
+import {
+  isMixerTopologyRuntimePatch,
+  mixerTopologyHistoryHint,
+} from './project-runtime-reconciliation';
+import type { MixerHistoryTransition } from './live-mixer-reconciliation';
+import {
+  bsbPresetRestartHint,
+  compactHistoryRuntimePatches,
+  dormantClipsHint,
+  structuralRuntimeInverse,
+} from './project-history-runtime-patches';
 import {
   captureProjectGraphDeltaWithSnapshots,
   applyProjectGraphDelta,
@@ -11,7 +22,7 @@ import {
 } from './project-history-graph';
 
 import { randomUUID } from 'node:crypto';
-import { getProjectParameterCatalog, type BlueData } from '@blue/data';
+import { getProjectParameterCatalog, TrackLayerGroup, type BlueData } from '@blue/data';
 import type {
   ProjectHistoryCommitRequest,
   ProjectHistoryUndoRequest,
@@ -47,6 +58,8 @@ import type {
 } from '../shared/project-editor/contract';
 import {
   copyAssignedScoreObjectIds,
+  getLiveOrchestraAssignmentKey,
+  getLiveOrchestraTrackKey,
   getMarkerSnapshotIds,
   getTempoPointSnapshotId,
 } from '../shared/project-editor/identity';
@@ -65,6 +78,9 @@ export const GESTURE_GROUPING_TIMEOUT_MS = 500;
 export const RECEIPT_CACHE_LIMIT = 500;
 
 export interface HistoryEntry {
+  /** Body-only history is compacted to a generic structural hint during replay. */
+  readonly orchestraSourceKeys?: readonly string[];
+  readonly orchestraStructureOnly?: boolean;
   readonly entryId: string;
   readonly documentId: string;
   readonly beforeStateId: string;
@@ -115,6 +131,7 @@ type ProjectMutationGetters = {
   mixer: 'getMixer';
   score: 'getScore';
   sObjLib: 'getSoundObjectLibrary';
+  clips: 'getClips';
   liveData: 'getLiveData';
   opcodeList: 'getOpcodeList';
   projectProperties: 'getProjectProperties';
@@ -509,6 +526,7 @@ export class ProjectHistory {
   private getRetainedBytesWithCheckpoint(
     candidateExtraBytes = 0,
     includeCheckpoint = true,
+    includeOrchestra = true,
   ): number {
     const retained = new Set(this.entries);
     if (includeCheckpoint && this.activeCheckpoint) {
@@ -517,7 +535,15 @@ export class ProjectHistory {
     }
     let bytes = 0;
     for (const entry of retained) bytes += entry.retainedBytes;
+    if (includeOrchestra) bytes += this.getOrchestraHistoryBytes(Array.from(retained));
     return bytes + candidateExtraBytes;
+  }
+
+  private getOrchestraHistoryBytes(entries: readonly HistoryEntry[]): number {
+    return (
+      this.reconciliation?.getLiveOrchestraHistoryBytes?.(entries.map((entry) => entry.entryId)) ??
+      0
+    );
   }
 
   private async finalizeNetZero(
@@ -592,9 +618,11 @@ export class ProjectHistory {
         ? scalarRecordsToInversePatches(entry.record.records)
         : [{ orchestra: { type: 'structuralChange' } as never }]);
     const reconciliationPromise = this.reconciliation?.reconcileCommit({
+      orchestraHistory: this.orchestraHistoryTransition('rollback', entry, inversePatches),
       documentId: updatedSnap.documentId!,
       revision: updatedSnap.revision,
       patches: inversePatches,
+      gestureId: gestureIdToDrain,
     });
 
     const updatedEvent: ProjectDocumentUpdatedEvent = {
@@ -724,6 +752,113 @@ export class ProjectHistory {
     };
   }
 
+  private orchestraHistoryTransition(
+    direction: 'commit' | 'undo' | 'redo' | 'rollback',
+    entry: HistoryEntry | undefined,
+    patches: readonly ProjectDocumentPatch[],
+  ) {
+    if (!this.reconciliation?.onLiveOrchestraCommit) return undefined;
+    // A cancelled gesture can resurrect both an evicted entry and the redo stack.
+    const retained = [
+      ...this.entries,
+      ...(this.activeCheckpoint?.redoEntries ?? []),
+      ...(this.activeCheckpoint?.evictedEntries ?? []),
+    ];
+    return {
+      direction,
+      sourceOnly: Boolean(entry?.orchestraSourceKeys?.length),
+      structureOnly: Boolean(
+        entry?.orchestraStructureOnly || this.isOrchestraStructureOnly(patches),
+      ),
+      entryId: entry?.entryId ?? '',
+      beforeStateId: entry?.beforeStateId ?? '',
+      afterStateId: entry?.afterStateId ?? '',
+      ownerKeys: entry?.orchestraSourceKeys ?? [],
+      retained: retained.map((e) => e.entryId),
+      applied: this.entries.slice(0, this.cursor).map((e) => e.entryId),
+      byteBudget: Math.max(
+        0,
+        this.retainedBytesLimit - this.getRetainedBytesWithCheckpoint(0, true, false),
+      ),
+    };
+  }
+
+  private isOrchestraStructureOnly(patches: readonly ProjectDocumentPatch[]): boolean {
+    if (patches.length !== 1 || Object.keys(patches[0]!).length !== 1) return false;
+    const { orchestra, score } = patches[0]!;
+    switch (orchestra?.type) {
+      case 'addInstrument':
+      case 'removeAssignment':
+      case 'duplicateAssignment':
+      case 'pasteInstrument':
+      case 'updateAssignment':
+      case 'replaceInstrument':
+      case 'convertGenericToBsb':
+        return true;
+    }
+    return (
+      score?.type === 'createTrackInstrument' ||
+      score?.type === 'replaceTrackInstrument' ||
+      score?.type === 'clearTrackInstrument'
+    );
+  }
+
+  private orchestraSourceKeys(
+    data: BlueData | null,
+    patches: readonly ProjectDocumentPatch[] | undefined,
+  ): string[] | undefined {
+    if (!data || !this.reconciliation?.onLiveOrchestraCommit || !patches?.length) return;
+    const keys: string[] = [];
+    for (const patch of patches) {
+      if (Object.keys(patch).length !== 1) return;
+      const edit =
+        patch.orchestra?.type === 'updateInstrument'
+          ? patch.orchestra
+          : patch.score?.type === 'updateTrackInstrument'
+            ? patch.score
+            : undefined;
+      if (
+        !edit ||
+        Object.keys(edit.patch).length !== 1 ||
+        (edit.patch.text === undefined && edit.patch.instrumentText === undefined)
+      )
+        return;
+      if (edit.type === 'updateInstrument') {
+        const assignment = data
+          .getArrangement()
+          .getArrangement()
+          .find((a) => a.arrangementId === edit.assignmentId);
+        if (!assignment) return;
+        keys.push(getLiveOrchestraAssignmentKey(assignment));
+      } else {
+        const group = Array.from(data.getScore()).find(
+          (g) => g instanceof TrackLayerGroup && g.getUniqueId() === edit.track.rootGroupId,
+        );
+        if (!(group instanceof TrackLayerGroup)) return;
+        const track = group.find((t) => t.getUniqueId() === edit.track.trackId);
+        if (!track) return;
+        keys.push(getLiveOrchestraTrackKey(group, track));
+      }
+    }
+    return keys;
+  }
+
+  private mixerHistoryTransition(
+    patches: readonly ProjectDocumentPatch[],
+    beforeStateId: string | null,
+    afterStateId: string | null,
+    replay = false,
+  ): MixerHistoryTransition | undefined {
+    if (!beforeStateId || !afterStateId || !patches.some(isMixerTopologyRuntimePatch))
+      return undefined;
+    return {
+      beforeStateId,
+      afterStateId,
+      retainedStateIds: this.entries.flatMap((entry) => [entry.beforeStateId, entry.afterStateId]),
+      replay,
+    };
+  }
+
   private runIdempotentOperation(
     kind: 'commit' | 'undo' | 'redo',
     operationId: string,
@@ -791,7 +926,8 @@ export class ProjectHistory {
 
     while (
       this.entries.length > 0 &&
-      (this.entries.length > this.retainedEntryLimit || totalBytes > this.retainedBytesLimit)
+      (this.entries.length > this.retainedEntryLimit ||
+        totalBytes + this.getOrchestraHistoryBytes(this.entries) > this.retainedBytesLimit)
     ) {
       const evicted = this.entries.shift()!;
       totalBytes -= evicted.retainedBytes;
@@ -1276,6 +1412,7 @@ export class ProjectHistory {
     // Revision mismatch with bounded stale retry
     if (request.expectedRevision !== current.revision) {
       const canRetry =
+        !request.patches?.some((patch) => patch.clips !== undefined) &&
         request.preconditions &&
         request.preconditions.length > 0 &&
         validatePreconditions(current.data, request.preconditions).valid;
@@ -1360,9 +1497,11 @@ export class ProjectHistory {
 
         const reconciliationPromise = this.reconciliation
           ? this.reconciliation.reconcileCommit({
+              orchestraHistory: this.orchestraHistoryTransition('rollback', entry, inversePatches),
               documentId: updatedSnap.documentId!,
               revision: updatedSnap.revision,
               patches: inversePatches,
+              gestureId: gestureIdToDrain,
             })
           : undefined;
 
@@ -1457,11 +1596,21 @@ export class ProjectHistory {
     }
 
     // Prepare transaction
+    const placementIds: string[] = [];
     const prep = prepareTransaction(current.data, request.patches ?? [], {
       preconditions: request.preconditions,
       context: {
         projectSessionId: current.sessionId,
         projectRevision: current.revision,
+        recordPlacementId: (id) => placementIds.push(id),
+        relocateClipMedia: (copy, destination) => {
+          const base = clipMediaBasePath(current);
+          const from = destination === 'clips' ? current.filePath : base;
+          const to = destination === 'clips' ? base : current.filePath;
+          visitClipItemMedia(copy, (file, setPath) =>
+            setPath(relocateClipMediaPath(file, from, to)),
+          );
+        },
       },
     });
 
@@ -1584,12 +1733,14 @@ export class ProjectHistory {
     const shouldCompactScalarRuntimePatches =
       transaction.kind === 'scalar' && transaction.records.some(isLargeScalarTextRecord);
     const forwardPatches = request.patches ? [...request.patches] : [];
+    const presetRestart = bsbPresetRestartHint(current.data, forwardPatches);
+    if (presetRestart) forwardPatches.push(presetRestart);
     const rawComputedInverses =
       transaction.kind === 'scalar'
         ? scalarRecordsToInversePatches(transaction.records)
-        : (computeStructuralInversePatches(current.data, request.patches) ?? [
-            { orchestra: { type: 'structuralChange' } as never },
-          ]);
+        : (computeStructuralInversePatches(current.data, request.patches) ??
+          structuralRuntimeInverse(forwardPatches));
+    if (presetRestart) rawComputedInverses.push(presetRestart);
 
     const computedInverses =
       historyRecord.kind !== 'values' || shouldCompactScalarRuntimePatches
@@ -1689,17 +1840,15 @@ export class ProjectHistory {
         mergedRecord.kind === 'values'
           ? mergedHasLargeScalarText
             ? compactHistoryRuntimePatches(
-                accumulateConcreteInversePatches(top.inversePatches, computedInverses) ?? [
-                  { orchestra: { type: 'structuralChange' } as never },
-                ],
+                accumulateConcreteInversePatches(top.inversePatches, computedInverses) ??
+                  structuralRuntimeInverse(candidateForwardPatches),
                 'first',
               )
             : scalarRecordsToInversePatches(mergedRecord.records)
           : compactHistoryRuntimePatches(
               [
-                ...(accumulateConcreteInversePatches(top.inversePatches, computedInverses) ?? [
-                  { orchestra: { type: 'structuralChange' } as never },
-                ]),
+                ...(accumulateConcreteInversePatches(top.inversePatches, computedInverses) ??
+                  structuralRuntimeInverse(candidateForwardPatches)),
               ],
               'first',
             );
@@ -1825,12 +1974,19 @@ export class ProjectHistory {
       this.entries = this.entries.slice(0, this.cursor);
     }
 
+    const orchestraSourceKeys = this.orchestraSourceKeys(current.data, request.patches);
+    const orchestraStructureOnly = this.isOrchestraStructureOnly(request.patches ?? []);
     if (canGroup) {
       // Merge with top entry: keep original before-state, update after-state
       const top = this.entries[this.cursor - 1]!;
       const mergedRecord = candidateMergedRecord!;
 
       const mergedEntry: HistoryEntry = {
+        orchestraSourceKeys:
+          top.orchestraSourceKeys && orchestraSourceKeys
+            ? [...new Set([...top.orchestraSourceKeys, ...orchestraSourceKeys])]
+            : undefined,
+        orchestraStructureOnly: top.orchestraStructureOnly && orchestraStructureOnly,
         entryId: top.entryId,
         documentId: current.documentId,
         beforeStateId: top.beforeStateId,
@@ -1864,6 +2020,8 @@ export class ProjectHistory {
     } else {
       // New history entry
       const newEntry: HistoryEntry = {
+        orchestraSourceKeys,
+        orchestraStructureOnly,
         entryId: `entry-${randomUUID()}`,
         documentId: current.documentId,
         beforeStateId,
@@ -1943,9 +2101,22 @@ export class ProjectHistory {
 
     const reconciliationPromise = this.reconciliation
       ? this.reconciliation.reconcileCommit({
+          orchestraHistory: this.orchestraHistoryTransition(
+            'commit',
+            this.entries[this.cursor - 1],
+            request.patches ?? [],
+          ),
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
-          patches: request.patches ?? [],
+          patches: forwardPatches,
+          mixerHistory: this.mixerHistoryTransition(
+            request.patches ?? [],
+            current.stateId,
+            updatedSnap.stateId,
+          ),
+          ...(request.gestureId &&
+            (isLiveGesture || request.phase === 'end') && { gestureId: request.gestureId }),
+          label: request.label,
         })
       : undefined;
 
@@ -1980,6 +2151,7 @@ export class ProjectHistory {
         revision: updatedSnap.revision,
         sessionId: updatedSnap.sessionId,
         changed: true,
+        ...(placementIds.length ? { placementIds } : {}),
         patchChanged: transaction.patchChanged
           ? [...transaction.patchChanged]
           : (request.patches?.map(() => true) ?? []),
@@ -2008,6 +2180,8 @@ export class ProjectHistory {
     expectedRevision: number;
     proposalToken?: string;
     origin?: ProjectHistoryOrigin;
+    /** The graph may include reference owners that this mutation leaves untouched. */
+    clipsOnly?: boolean;
     validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
     onCommitted?: () => void;
   }): Promise<ProjectDocumentCommitReceipt> {
@@ -2185,9 +2359,11 @@ export class ProjectHistory {
 
     const reconciliationPromise = this.reconciliation
       ? this.reconciliation.reconcileCommit({
+          orchestraHistory: this.orchestraHistoryTransition('commit', entry, []),
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: [{ orchestra: { type: 'structuralChange' } as never }],
+          label: options.label,
         })
       : undefined;
 
@@ -2235,6 +2411,7 @@ export class ProjectHistory {
     expectedRevision?: number;
     proposalToken?: string;
     origin?: ProjectHistoryOrigin;
+    validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
   }): Promise<ProjectDocumentCommitReceipt> {
     return this.enqueueOrderedMutation(() => this.commitScopedMutationInternal(options));
   }
@@ -2248,10 +2425,11 @@ export class ProjectHistory {
       expectedRevision?: number;
       proposalToken?: string;
       origin?: ProjectHistoryOrigin;
+      clipsOnly?: boolean;
+      validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
     } & (
       | {
           candidate: BlueData;
-          validateBeforeCommit?: (current: ProjectSessionSnapshot) => string | undefined;
           onCommitted?: () => void;
         }
       | { mutator: (candidate: BlueData) => boolean }
@@ -2273,10 +2451,8 @@ export class ProjectHistory {
     if (!current.data || !current.documentId) {
       throw new Error('No active project session');
     }
-    if ('candidate' in options) {
-      const error = options.validateBeforeCommit?.(current);
-      if (error) return this.createDirectReceipt(current, false, current.stateId ?? '', { error });
-    }
+    const error = options.validateBeforeCommit?.(current);
+    if (error) return this.createDirectReceipt(current, false, current.stateId ?? '', { error });
 
     const beforeStateId = current.stateId ?? `state-${randomUUID()}`;
     const nextStateId = `state-${randomUUID()}`;
@@ -2351,6 +2527,15 @@ export class ProjectHistory {
       this.entries.splice(this.cursor);
     }
 
+    const clipsOnly = options.clipsOnly || (scope.size === 1 && scope.has('clips'));
+    const mixerOnly = scope.size === 1 && scope.has('mixer');
+    const changedTargets = clipsOnly ? ['clips'] : mixerOnly ? ['mixer'] : undefined;
+    const runtimePatches: ProjectDocumentPatch[] = clipsOnly
+      ? [dormantClipsHint]
+      : mixerOnly
+        ? [mixerTopologyHistoryHint]
+        : [{ orchestra: { type: 'structuralChange' } as never }];
+
     const entry: HistoryEntry = {
       entryId: `entry-${randomUUID()}`,
       documentId: current.documentId,
@@ -2363,8 +2548,9 @@ export class ProjectHistory {
       timestamp: Date.now(),
       retainedBytes: estimatedBytes,
       record: historyRecord,
-      forwardPatches: [{ orchestra: { type: 'structuralChange' } as never }],
-      inversePatches: [{ orchestra: { type: 'structuralChange' } as never }],
+      changedTargets,
+      forwardPatches: runtimePatches,
+      inversePatches: runtimePatches,
     };
 
     this.entries.push(entry);
@@ -2385,13 +2571,21 @@ export class ProjectHistory {
     const publishedSnapshot = this.capturePublishedSnapshot({
       reason: 'direct-structure',
       originContextId: options.origin?.contextId,
+      changedTargets,
     });
 
     const reconciliationPromise = this.reconciliation
       ? this.reconciliation.reconcileCommit({
+          orchestraHistory: this.orchestraHistoryTransition('commit', entry, runtimePatches),
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
-          patches: [{ orchestra: { type: 'structuralChange' } as never }],
+          patches: runtimePatches,
+          mixerHistory: this.mixerHistoryTransition(
+            runtimePatches,
+            current.stateId,
+            updatedSnap.stateId,
+          ),
+          label: options.label,
         })
       : undefined;
 
@@ -2564,9 +2758,17 @@ export class ProjectHistory {
 
     const reconciliationPromise = this.reconciliation
       ? this.reconciliation.reconcileCommit({
+          orchestraHistory: this.orchestraHistoryTransition('undo', entry, inversePatches),
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: inversePatches,
+          label: `Undo ${entry.label}`,
+          mixerHistory: this.mixerHistoryTransition(
+            inversePatches,
+            entry.afterStateId,
+            entry.beforeStateId,
+            true,
+          ),
         })
       : undefined;
 
@@ -2754,9 +2956,17 @@ export class ProjectHistory {
 
     const reconciliationPromise = this.reconciliation
       ? this.reconciliation.reconcileCommit({
+          orchestraHistory: this.orchestraHistoryTransition('redo', entry, forwardPatches),
           documentId: updatedSnap.documentId!,
           revision: updatedSnap.revision,
           patches: forwardPatches,
+          label: `Redo ${entry.label}`,
+          mixerHistory: this.mixerHistoryTransition(
+            forwardPatches,
+            entry.beforeStateId,
+            entry.afterStateId,
+            true,
+          ),
         })
       : undefined;
 

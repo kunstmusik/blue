@@ -365,6 +365,19 @@ i1 0 2 3 4 5
       expect(sObj2.getScoreText()).toContain('i2 0 4 200');
     });
 
+    test('imports notes with leading and inline block comments without changing their p-fields', () => {
+      const data = new BlueData();
+      parseCsScore(
+        data,
+        '/* lead */ i1 0 2 440\ni2 0 /* mid */ 3 550',
+        CSDImportMode.IMPORT_SOUNDOBJECT_PER_INSTRUMENT,
+      );
+      const score = data.getScore()[0] as PolyObject;
+      expect(score).toHaveLength(2);
+      expect((score[0]![0] as GenericScore).getScoreText()).toMatch(/i1\s+0(?:\.0)?\s+2\s+440/);
+      expect((score[1]![0] as GenericScore).getScoreText()).toMatch(/i2\s+0(?:\.0)?\s+3\s+550/);
+    });
+
     test('importMode: IMPORT_SOUNDOBJECT_PER_INSTRUMENT', () => {
       const data = new BlueData();
       const sco = 'i1 0 2 100\ni2 0 4 200\ni1 2 2 105';

@@ -108,6 +108,7 @@ import {
 import {
   assignClojureLibraryEntrySnapshotId,
   getArrangementInstrumentOwnerIdentity,
+  getLiveOrchestraAssignmentKey,
   getMixerChannelSnapshotId,
   getMixerEntrySnapshotId,
   getTempoPointSnapshotId,
@@ -284,6 +285,7 @@ function createMixerSendEntrySnapshot(send: Send, entryId: string): MixerSendEnt
     sendChannel: send.getSendChannel(),
     level: send.getLevel(),
     enabled: send.isEnabled(),
+    sendXml: send.saveAsXML().toXml(),
   };
 }
 
@@ -952,6 +954,7 @@ export function createOrchestraSnapshot(data: BlueData): OrchestraSnapshot {
     const instrumentType = getInstrumentSnapshotType(assignment.instr);
     rows.push({
       assignmentId: assignment.arrangementId,
+      liveOrchestraOwnerKey: getLiveOrchestraAssignmentKey(assignment),
       enabled: assignment.enabled,
       instrumentName: assignment.instr?.getName() ?? '',
       instrumentType,
@@ -1824,11 +1827,12 @@ export function orchestraPatchActionLabel(patch: OrchestraPatch): string {
     case 'pasteInstrument':
       return 'Paste Instrument';
     case 'updateAssignment':
-      return patch.enabled === undefined
-        ? 'Reorder Instrument'
-        : patch.enabled
-          ? 'Enable Instrument'
-          : 'Disable Instrument';
+      if (
+        patch.nextAssignmentId !== undefined &&
+        patch.nextAssignmentId.trim() !== patch.assignmentId
+      )
+        return 'Renumber Instrument';
+      return patch.enabled ? 'Enable Instrument' : 'Disable Instrument';
     case 'replaceInstrument':
       return 'Replace Instrument';
     case 'convertGenericToBsb':

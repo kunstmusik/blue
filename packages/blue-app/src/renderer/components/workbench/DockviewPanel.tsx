@@ -1,6 +1,7 @@
 import { forwardRef, useCallback, useRef } from 'react';
 import type { IDockviewPanelProps } from 'dockview';
 import { PANEL_MAP } from './panel-registry';
+import { PanelToasts } from './PanelToasts';
 import WorkbenchPanelContent from './WorkbenchPanelContent';
 import { HostDocumentContext, useShellHostDocument } from '../../hooks/use-host-document';
 import { libraryEditorSessionIdFromPanel } from '../../stores/library-editor-store';
@@ -39,7 +40,13 @@ const DockviewPanel = forwardRef<HTMLDivElement, IDockviewPanelProps>(
       <div ref={setShell} className="workbench-panel-shell">
         <div className="workbench-panel-shell__content">
           <HostDocumentContext.Provider value={hostDocument}>
-            <WorkbenchPanelContent panelId={props.api.id} descriptor={descriptor} />
+            <PanelToasts>
+              <WorkbenchPanelContent
+                panelId={props.api.id}
+                descriptor={descriptor}
+                restoredTab={props.params?.activeTab}
+              />
+            </PanelToasts>
           </HostDocumentContext.Provider>
         </div>
       </div>

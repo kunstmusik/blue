@@ -11,6 +11,7 @@ Use this index when changing Blue. Start with the repository's [agent guidance](
 | Confirmation decisions or workbench popups                                     | [Confirmation dialogs](confirmation-dialogs.md) and [popout popup conventions](popout-popup-conventions.md)      |
 | Workbench trees or drag and drop                                               | [Tree drag and drop](tree-drag-and-drop.md)                                                                      |
 | Audio previews or BlueX7 generation                                            | [Waveform handling](waveform-data-handling.md) and [BlueX7 rendering](blue-x7-modern-renderer.md)                |
+| Csound, Score and Clips playback, instrument edits, or live mixer effects      | [Blue Engine playback and live edits](blue-engine.md)                                                            |
 | Performance tests or acceptance evidence                                       | [Performance testing](performance-testing.md)                                                                    |
 | Changelog entries and release notes                                            | [Maintaining the changelog](changelog.md)                                                                        |
 | Hosted documentation, editions, or Pages deployment                            | [Documentation site](site/README.md)                                                                             |

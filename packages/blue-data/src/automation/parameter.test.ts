@@ -48,7 +48,12 @@ describe('Parameter compatibility', () => {
     parameter.addPoint(0, 0.25);
     parameter.addPoint(4, 0.75);
 
+    parameter.setCompilationVarName('gk_blue_auto0');
     const duplicate = parameter.deepCopy() as Parameter;
+    const history = parameter.deepCopy('history') as Parameter;
+    expect(history.getUniqueId()).toBe('p1');
+    expect(history.getCompilationVarName()).toBe('gk_blue_auto0');
+    expect(duplicate.getCompilationVarName()).toBeNull();
 
     expect(duplicate.getUniqueId()).not.toBe('p1');
     expect(duplicate.getName()).toBe('gain');

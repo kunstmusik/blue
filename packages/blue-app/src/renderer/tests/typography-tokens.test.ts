@@ -148,10 +148,6 @@ describe('Typography Tokens and System Contracts', () => {
       resolve(RENDERER_DIR, 'components/workbench/panels/blue-live/LiveCodeTab.tsx'),
       'utf8',
     );
-    const optionsSource = readFileSync(
-      resolve(RENDERER_DIR, 'components/workbench/panels/blue-live/OptionsTab.tsx'),
-      'utf8',
-    );
     const checkboxSource = readFileSync(
       resolve(
         RENDERER_DIR,
@@ -174,7 +170,6 @@ describe('Typography Tokens and System Contracts', () => {
 
     expect(blueLivePanelSource).toContain("lineHeight: 'var(--text-role-body--line-height)'");
     expect(liveCodeSource).toContain("lineHeight: 'var(--text-role-callout--line-height)'");
-    expect(optionsSource).toContain("lineHeight: 'var(--text-role-body--line-height)'");
     expect(checkboxSource).toContain("lineHeight: 'var(--text-role-callout--line-height)'");
     expect(knobSource).toContain("fontSize: 'var(--text-role-callout)'");
     expect(knobSource).toContain("lineHeight: 'var(--text-role-callout--line-height)'");

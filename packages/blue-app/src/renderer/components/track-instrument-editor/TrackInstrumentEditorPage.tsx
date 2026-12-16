@@ -1,5 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
+import {
+  isNewerLiveOrchestraStatus,
+  type LiveOrchestraStatusSnapshot,
+} from '../../../shared/live-orchestra';
 
 import {
   createBsbRealtimeControlUpdate,
@@ -21,6 +25,7 @@ import {
   type DedicatedProjectHistoryClient,
   type DedicatedHistoryDrainResult,
 } from '../../hooks/use-dedicated-project-history';
+import { HostDocumentContext } from '../../hooks/use-host-document';
 
 function closeWindow(): void {
   window.close();
@@ -95,6 +100,17 @@ function projectSnapshotToTrackInstrument(
 export default function TrackInstrumentEditorPage(): React.ReactElement {
   const parsedRequest = useMemo(parseRequestFromLocation, []);
   const [snapshot, setSnapshot] = useState<TrackInstrumentEditorSnapshot | null>(null);
+  const outputDialog = useRef<HTMLDialogElement>(null);
+  const [diagnostic, setDiagnostic] = useState<{
+    message: string;
+    compileFailed: boolean;
+    outputUnavailable?: boolean;
+  }>();
+  const showDiagnostic = useCallback((message: string, compileFailed: boolean) => {
+    setDiagnostic({ message, compileFailed });
+    const dialog = outputDialog.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
   const [editorUsable, setEditorUsable] = useState(false);
   const [runtimeStatus, setRuntimeStatus] =
     useState<TrackInstrumentRuntimeStatus>(INACTIVE_RUNTIME_STATUS);
@@ -110,6 +126,54 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
   const mountedRef = useRef(true);
   const editorIdentityRef = useRef<string | null>(null);
   const historyRef = useRef<DedicatedProjectHistoryClient | null>(null);
+
+  // Main filters both reads and notifications to this window’s original Track.
+  const [audio, setAudio] = useState<LiveOrchestraStatusSnapshot | null>(null);
+  useEffect(() => {
+    if (
+      !parsedRequest ||
+      !window.blueAPI.onLiveOrchestraStatus ||
+      !window.blueAPI.getLiveOrchestraStatus
+    )
+      return;
+    let closed = false;
+    let reset = 0;
+    let readStarted = false;
+    let last: LiveOrchestraStatusSnapshot | null = null;
+    const accept = (next: LiveOrchestraStatusSnapshot) => {
+      if (closed) return;
+      if (!isNewerLiveOrchestraStatus(last, next, last?.documentId ?? next.documentId)) return;
+      last = next;
+      setAudio(next);
+    };
+    const read = () => {
+      readStarted = true;
+      const expectedReset = reset;
+      void window.blueAPI
+        .getLiveOrchestraStatus()
+        .then((next) => {
+          if (expectedReset === reset && next) accept(next);
+        })
+        .catch(() => {});
+    };
+    const detach = window.blueAPI.onLiveOrchestraStatus((next) => {
+      if (closed) return;
+      if (next) {
+        accept(next);
+      } else {
+        reset++;
+        setAudio(null);
+        // A reset can arrive before the editor's first valid snapshot. Read again
+        // after that delivery so an older result cannot revive a retired owner.
+        if (!last && readStarted) read();
+      }
+    });
+    read();
+    return () => {
+      closed = true;
+      detach();
+    };
+  }, [parsedRequest]);
 
   const handleEditorUsable = useCallback(() => {
     setEditorUsable(true);
@@ -499,6 +563,22 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
     drain: drainPatchQueue,
   });
   historyRef.current = history;
+  const trackStatus =
+    audio?.owners.length === 1 && audio.owners[0]?.owner.kind === 'track'
+      ? audio.owners[0]
+      : undefined;
+  const flushForApply = useCallback(async () => {
+    if (historyRef.current?.isPaused())
+      throw new Error('Finish the current project operation first.');
+    await drainPatchQueue();
+    if (
+      !mountedRef.current ||
+      pendingPatchesRef.current.length ||
+      drainingPatchesRef.current ||
+      historyRef.current?.isPaused()
+    )
+      throw new Error('The Track instrument still has unsaved changes.');
+  }, [drainPatchQueue]);
 
   if (error) {
     return (
@@ -523,37 +603,85 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
 
   return (
     <div className="flex h-screen min-h-0 flex-col overflow-hidden bg-app-bg text-app-text-strong">
-      <InstrumentEditorPanel
-        instrument={snapshot.instrument}
-        projectUdos={snapshot.projectUdos}
-        onOrchestraPatch={applyPatch}
-        blueX7Runtime={
-          snapshot.instrument.type === 'blueX7'
-            ? {
-                target: {
-                  track: {
-                    projectSessionId: snapshot.track.projectSessionId,
-                    rootGroupId: snapshot.track.rootGroupId,
-                    trackId: snapshot.track.trackId,
+      <HostDocumentContext.Provider value={document}>
+        <dialog
+          ref={outputDialog}
+          aria-label="Instrument output"
+          className="m-auto max-h-[80vh] max-w-[80vw] rounded border border-app-border bg-app-overlay p-4 text-role-body text-app-text backdrop:bg-black/50"
+        >
+          <pre className="mb-4 whitespace-pre-wrap">{diagnostic?.message}</pre>
+          {diagnostic?.outputUnavailable && (
+            <p className="mb-4" role="status">
+              Could not open Csound Output. Open the Output panel in the workbench.
+            </p>
+          )}
+          <form method="dialog" className="flex gap-2">
+            {diagnostic?.compileFailed && (
+              <button
+                type="button"
+                className="toolbar-text-button"
+                onClick={async () => {
+                  const shown = await window.blueAPI
+                    .showTrackInstrumentCsoundOutput({ track: snapshot.track })
+                    .catch(() => false);
+                  if (shown) outputDialog.current?.close();
+                  else {
+                    setDiagnostic((current) =>
+                      current === diagnostic ? { ...current, outputUnavailable: true } : current,
+                    );
+                  }
+                }}
+              >
+                Open Csound Output
+              </button>
+            )}
+            <button type="submit" className="toolbar-text-button">
+              Close
+            </button>
+          </form>
+        </dialog>
+        <InstrumentEditorPanel
+          instrument={snapshot.instrument}
+          projectUdos={snapshot.projectUdos}
+          onOrchestraPatch={applyPatch}
+          liveOrchestra={{
+            documentId: audio?.documentId ?? null,
+            observation:
+              audio && trackStatus
+                ? { generation: audio.generation, sequence: audio.sequence, status: trackStatus }
+                : undefined,
+            flushPatches: flushForApply,
+            showDiagnostic,
+          }}
+          blueX7Runtime={
+            snapshot.instrument.type === 'blueX7'
+              ? {
+                  target: {
+                    track: {
+                      projectSessionId: snapshot.track.projectSessionId,
+                      rootGroupId: snapshot.track.rootGroupId,
+                      trackId: snapshot.track.trackId,
+                    },
                   },
-                },
-                projectSessionId: snapshot.track.projectSessionId,
-                enabled:
-                  editorUsable && (runtimeStatus.playbackRunning || runtimeStatus.blueLiveRunning),
-                performanceKind: runtimeStatus.playbackRunning ? 'timeline' : 'blueLive',
-              }
-            : undefined
-        }
-        onEditorUsable={handleEditorUsable}
-        embeddedUdoTarget={{
-          projectSessionId: snapshot.track.projectSessionId,
-          projectRevision: snapshot.track.projectRevision,
-          track: {
-            rootGroupId: snapshot.track.rootGroupId,
-            trackId: snapshot.track.trackId,
-          },
-        }}
-      />
+                  projectSessionId: snapshot.track.projectSessionId,
+                  enabled:
+                    editorUsable &&
+                    (runtimeStatus.playbackRunning || runtimeStatus.blueLiveRunning),
+                  performanceKind: runtimeStatus.playbackRunning ? 'timeline' : 'blueLive',
+                }
+              : undefined
+          }
+          onEditorUsable={handleEditorUsable}
+          embeddedUdoTarget={{
+            projectSessionId: snapshot.track.projectSessionId,
+            projectRevision: snapshot.track.projectRevision,
+            track: {
+              rootGroupId: snapshot.track.rootGroupId,
+              trackId: snapshot.track.trackId,
+            },
+          }}
+        />
+      </HostDocumentContext.Provider>
     </div>
   );
 }

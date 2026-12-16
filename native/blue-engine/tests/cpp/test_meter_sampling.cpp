@@ -21,6 +21,7 @@
 #include "ipc/ZmqHandler.h"
 #include "protocol/Protocol.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -129,16 +130,16 @@ struct MeterFrame {
 const char *kMeteredOrchestra = R"(
 sr = 44100
 ksmps = 32
-nchnls = 2
+nchnls = 128
 0dbfs = 1
 chn_k "bm_meter_rms_src1_0", 2
 chn_k "bm_meter_rms_src1_1", 2
 chn_k "bm_meter_peak_src1_0", 2
 chn_k "bm_meter_peak_src1_1", 2
 chn_k "bm_meter_rms_src2_0", 2
-chn_k "bm_meter_rms_src2_1", 2
+chn_k "bm_meter_rms_src2_127", 2
 chn_k "bm_meter_peak_src2_0", 2
-chn_k "bm_meter_peak_src2_1", 2
+chn_k "bm_meter_peak_src2_127", 2
 instr 1
   kVal oscili 0.5, 2
   chnset kVal, "bm_meter_rms_src1_0"
@@ -146,10 +147,10 @@ instr 1
   chnset kVal, "bm_meter_peak_src1_0"
   chnset kVal, "bm_meter_peak_src1_1"
   chnset kVal, "bm_meter_rms_src2_0"
-  chnset kVal, "bm_meter_rms_src2_1"
+  chnset kVal, "bm_meter_rms_src2_127"
   chnset kVal, "bm_meter_peak_src2_0"
-  chnset kVal, "bm_meter_peak_src2_1"
-  outch 1, kVal, 2, kVal
+  chnset kVal, "bm_meter_peak_src2_127"
+  outch 1, kVal, 128, kVal
 endin
 )";
 
@@ -449,7 +450,7 @@ int main(int argc, char **argv) {
     require(first.channelCount == 2,
             "Expected two metered channel groups, got " +
                 std::to_string(first.channelCount));
-    require(first.nchnls == 2, "Expected nchnls=2 meter frame");
+    require(first.nchnls == 128, "Expected nchnls=128 meter frame");
     bool sawSrc1 = false;
     bool sawSrc2 = false;
     for (const auto &key : first.keys) {
@@ -463,6 +464,12 @@ int main(int argc, char **argv) {
     for (double v : first.peak) {
       require(v >= 0.0 && v <= 1.0, "Wire peak value out of range");
     }
+    require(std::any_of(frames.begin(), frames.end(), [](const MeterFrame &frame) {
+      const auto source = std::find(frame.keys.begin(), frame.keys.end(), "src2");
+      if (source == frame.keys.end() || frame.nchnls != 128) return false;
+      const auto lane = static_cast<size_t>(source - frame.keys.begin()) * frame.nchnls + 127;
+      return frame.rms[lane] > 0 && frame.peak[lane] > 0;
+    }), "Expected RMS and peak values from output lane 128");
   }
 
   commands.close();

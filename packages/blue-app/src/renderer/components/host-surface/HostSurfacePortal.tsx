@@ -5,6 +5,8 @@ import type { HostSurfaceSession } from './use-host-surface';
 
 interface HostSurfacePortalProps {
   session: HostSurfaceSession;
+  /** An open native dialog keeps its embedded popup in the modal top layer. */
+  container?: HTMLElement | null;
   className?: string;
   style?: CSSProperties;
   /** Accessibility role; `menu`/`tooltip` values also exempt the surface's
@@ -21,13 +23,14 @@ interface HostSurfacePortalProps {
 }
 
 /**
- * Renders a host-surface session's content into the hosting document's body
- * at the session's computed placement. Mounts hidden while the first
+ * Renders a host-surface session into its host document at the computed
+ * placement. A supplied modal container keeps the popup inside its dialog. Mounts hidden while the first
  * placement is being measured, keeps oversized content internally scrollable
  * (FR-003), and isolates its events from React ancestors behind it (FR-007).
  */
 export function HostSurfacePortal({
   session,
+  container: explicitContainer,
   className,
   style,
   role,
@@ -36,7 +39,10 @@ export function HostSurfacePortal({
   onKeyDown,
   children,
 }: HostSurfacePortalProps): React.ReactElement | null {
-  const container = session.hostDocument?.body ?? null;
+  const container =
+    explicitContainer && explicitContainer.ownerDocument === session.hostDocument
+      ? explicitContainer
+      : (session.hostDocument?.body ?? null);
   if (!container || session.phase === 'closed') {
     return null;
   }

@@ -7,5 +7,13 @@
     "moduleResolution": "node"
   },
   "include": ["src/main"],
-  "exclude": ["**/*.test.ts", "**/*.test.tsx", "src/main/ipc/ipc-registrar-test-utils.ts"]
+  "exclude": [
+    "**/*.test.ts",
+    "**/*.test.tsx",
+    "src/main/ipc/ipc-registrar-test-utils.ts",
+    "**/*-test-support.ts",
+    "**/*.test-support.ts",
+    "src/main/**/test-helpers.ts",
+    "src/main/mixer-optimization-render-support.ts"
+  ]
 }

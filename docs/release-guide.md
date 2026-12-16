@@ -69,6 +69,8 @@ pnpm --filter @blue/app verify:packaged-app
 
 Every `package:*` script is the authoritative packaging boundary. It stages the selected Blue Engine, generates `release-metadata.json`, verifies the complete package inputs, and only then invokes `electron-builder`. Do not place a standalone input check before the package command: the generated metadata it validates does not exist yet in a clean checkout.
 
+The distribution jobs install the pinned stock Csound 7 runtime and plugin SDK before building the workspace. App staging probes the copied executable and requires the Csound voice host, shared playback and live mixer capabilities. To run the same check locally, build the engine with the stock plugin SDK, set `LIBCSOUND_PATH` to the stock library and run `pnpm --filter @blue/app engine:stage`. Csound remains a separate runtime installation.
+
 For focused input diagnostics after the build prerequisites are present, generate metadata before running the root verifier:
 
 ```bash
@@ -144,6 +146,32 @@ The PR and develop workflows must not reference the `release` Environment. Pull 
 
 Develop artifacts are retained by GitHub Actions for 30 days. They are not release assets and are never promoted in place; every prerelease or stable tag always triggers a fresh build.
 
+## Blue 3.0.0 desktop acceptance
+
+Before creating the immutable stable tag, run the same local preflight used
+by the tagged workflow. To check the outstanding sign-offs before the version bump, run
+`node packages/blue-app/scripts/verify-release-version.mjs --tag v3.0.0 --app-version 3.0.0 --allow-no-gh-token`.
+Record the results of the physical audio, native desktop, and candidate
+verification in the [desktop audio qualification checklist](desktop-audio-qualification.md).
+Each named row needs one checked sign-off with an evidence link. Maintainers
+must review the linked traces and measurements before checking a row. Prerelease
+builds stay available for collecting evidence. Runtime eligibility depends on
+the negotiated engine capabilities and the active session.
+
+Also run the existing manual acceptance checks on the same candidate revision
+on macOS arm64, Windows x64, and Linux x64. Record the package hash and results.
+
+- [ ] Launch the extracted package offline. Follow the installed manual and
+      opcode links, open a legacy project, run a Python generator and a Java-backed
+      example, test physical MIDI input and output, save a copy and reopen it.
+      Exercise native paths and missing-runtime diagnostics. See the
+      [manual acceptance steps](../specs/114-integrate-blue-manual/quickstart.md).
+- [ ] Check [mixer latency](../specs/111-mixer-mute-solo/quickstart.md) with
+      physical loopback, 100 warmed transitions on timeline and Blue Live, the
+      32-source/64-Send and over-256-route projects, and settling within 100 ms.
+      Run the [native mixer checks](../specs/118-mixer-optimization/quickstart.md)
+      on Windows and Linux and preserve results for the representative projects.
+
 ## Tagged Release Procedure
 
 This procedure covers both prereleases and stable releases. Beta and release-candidate builds use the same verified packaging pipeline; the prerelease identifier communicates the maturity:
@@ -175,7 +203,8 @@ Every hyphenated version is published as a GitHub prerelease. Release tags use a
 7. No approval prompt is expected for the current single-maintainer policy; after all package jobs succeed, confirm that the `publish-release` job starts automatically in the `release` Environment.
 8. The final publisher downloads and validates exactly `blue-macos-arm64-X.Y.Z[-prerelease].dmg`, `blue-windows-x64-X.Y.Z[-prerelease].exe`, `blue-linux-x64-X.Y.Z[-prerelease].AppImage`, and `blue-linux-x64-X.Y.Z[-prerelease].deb`.
 9. The publisher requires verified checksums, matching version/source metadata, and no missing, duplicate, or unexpected package. It then creates a draft GitHub Release with the native-package filenames, `checksums-sha256.txt`, and `release-manifest.json`. A hyphenated version is marked as a prerelease; a plain `X.Y.Z` version is published as stable.
-10. Add the matching [changelog entry](changelog.md#publishing-on-github) to the GitHub release body. Inspect the published release from a clean machine for each supported platform before announcing it. Because local and CI builds do not carry `com.apple.quarantine`, verify the downloaded (quarantined) macOS DMG flow matches the documented macOS first-launch instructions. If testing finds a defect, fix it and publish a new tag such as `v3.0.0-beta.2` or `v3.0.0-rc.2`; do not overwrite `v3.0.0-beta.1`. After the final candidate is accepted, publish a fresh stable tag `v3.0.0`.
+10. Once the release is public, [register the desktop manual](site/README.md#add-a-desktop-edition) on `develop` with the published tag and its full commit SHA. The release notes link directly to `https://kunstmusik.github.io/blue/manual/<tag>/installation.html`. This page becomes available after Documentation Pages deploys the catalog update. Verify the link and source revision before updating the product site. Deploy the product site with the same release version and check its Installation Guide link too.
+11. Add the matching [changelog entry](changelog.md#publishing-on-github) to the GitHub release body. Inspect the published release from a clean machine for each supported platform before announcing it. Because local and CI builds do not carry `com.apple.quarantine`, verify the downloaded (quarantined) macOS DMG flow matches the documented macOS first-launch instructions. If testing finds a defect, fix it and publish a new tag such as `v3.0.0-beta.2` or `v3.0.0-rc.2`; do not overwrite `v3.0.0-beta.1`. After the final candidate is accepted, publish a fresh stable tag `v3.0.0`.
 
 The final publisher is the only workflow job allowed to create or publish a tagged GitHub Release. It validates the exact expected artifact manifest, stages the release as a draft with all native packages, checksums, and manifest metadata attached, then publishes it. No individual platform job may publish a release asset by itself.
 

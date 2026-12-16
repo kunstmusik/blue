@@ -105,6 +105,22 @@ describe('EngineRuntimeService', () => {
     expect(selection.executablePath).not.toContain('/usr/local/bin');
   });
 
+  it('probes the configured Csound library for managed playback', async () => {
+    const probe = vi.fn(runner);
+    const runtime = service({
+      getCsoundLibraryPath: () => ` ${libraryPath} `,
+      runProbeProcess: probe,
+    });
+    const result = await runtime.probe(undefined, { useConfiguredLibrary: true });
+    expect(result.ok).toBe(true);
+    expect(result.report?.csound.loadedPath).toBe(libraryPath);
+    expect(probe).toHaveBeenCalledWith(
+      enginePath,
+      ['--probe-csound', '--json', '--csound-library', libraryPath],
+      expect.any(Number),
+    );
+  });
+
   it.each([
     ['darwin', 'arm64', 'blue-engine'],
     ['darwin', 'x64', 'blue-engine'],
@@ -180,6 +196,17 @@ describe('EngineRuntimeService', () => {
   it('rejects timeout, invalid JSON, and protocol mismatches', async () => {
     runner = async () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true });
     expect((await service().probe()).errorCode).toBe('ENGINE_PROBE_TIMEOUT');
+
+    runner = async () => ({
+      exitCode: null,
+      signal: 'SIGKILL',
+      stdout: '',
+      stderr: '',
+      timedOut: false,
+    });
+    const killedProbe = await service().probe();
+    expect(killedProbe.errorCode).toBe('ENGINE_PROBE_FAILED');
+    expect(killedProbe.message).toContain('SIGKILL');
 
     runner = async () => ({ exitCode: 0, stdout: '{', stderr: '', timedOut: false });
     expect((await service().probe()).errorCode).toBe('ENGINE_PROBE_INVALID_JSON');

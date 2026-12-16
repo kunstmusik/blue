@@ -23,9 +23,13 @@ unavailable until a project or suitable selection is active.
 | Navigate to previous/next marker | `[` / `]`                                                     |
 
 With focus in [Blue Live](blue-live.qmd) Live Space, **Cmd/Ctrl+T** triggers
-the selected cell and **Cmd/Ctrl+Shift+T** triggers enabled cells. In
-Live Code, **Cmd/Ctrl+Enter** evaluates the current line or block while
-a realtime engine is running. The [Tracker](soundobject-types.qmd#trackerobject)
+the selected cell and **Cmd/Ctrl+Shift+T** triggers enabled cells.
+**Cmd/Ctrl+Enter** evaluates the selection, line or block from Live Code,
+Global Orchestra or Global Score while project audio is ready.
+
+In [PianoRoll](piano-roll.qmd), tab to the pitch keys and use **Up** or
+**Down** to change pitch. Hold **Space** or **Enter** to hear that pitch
+while project audio is ready. The [Tracker](soundobject-types.qmd#trackerobject)
 editor has its own **Keyboard Shortcuts** help button.
 
 The older Java Blue shortcut table included fixed `Ctrl+1` through

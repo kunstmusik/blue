@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import { BlueData } from '../blue-data';
 import { NoteList } from '../sound-objects/note-list';
 import { Note } from '../sound-objects/note';
+import { AddProcessor } from '../note-processors/add-processor';
 import { GenericScore } from '../sound-objects/generic-score';
 import { LiveObject } from './live-object';
 import { LiveObjectBins } from './live-object-bins';
@@ -212,6 +213,68 @@ describe('blue-live-trigger prepareTriggerBatch', () => {
     }
   });
 
+  it('keeps Java cell order and the exact timing and fields of each processed score row', async () => {
+    const data = createModernProject();
+    const live = data.getLiveData();
+    live.setTempo(120);
+    const grid = live.getLiveObjectBins();
+    const score = new GenericScore();
+    score.setScoreText('i1.25 2 4 440 "file name"\ni"Bell" 2 -6 880 "two words"');
+    const processor = new AddProcessor();
+    processor.setPfield('4');
+    processor.setVal('10');
+    score.getNoteProcessorChain().addProcessor(processor);
+    grid.getLiveObjectByUniqueId('lo-01')!.setSoundObject(score);
+
+    const result = await prepareTriggerBatch(data.deepCopy('history'), 'enabled');
+    expect(result.kind).toBe('prepared');
+    if (result.kind !== 'prepared') return;
+    expect(result.batch.managedError).toBeUndefined();
+    expect(result.batch.rows.map(({ liveObjectId }) => liveObjectId)).toEqual([
+      'lo-01',
+      'lo-01',
+      ...MODERN_ENABLED_TARGET_ORDER.slice(1).map(({ uniqueId }) => uniqueId),
+    ]);
+    expect(result.batch.rows.slice(0, 2)).toEqual([
+      {
+        liveObjectId: 'lo-01',
+        instrument: 1.25,
+        startSeconds: 1,
+        durationSeconds: 2,
+        pfields: [450, 'file name'],
+      },
+      {
+        liveObjectId: 'lo-01',
+        instrument: 'Bell',
+        startSeconds: 1,
+        durationSeconds: -3,
+        pfields: [890, 'two words'],
+      },
+    ]);
+    expect(result.batch.scoreText.split('\n').slice(0, 2)).toEqual([
+      'i1.25\t1.0\t2\t450\t"file name"',
+      'i"Bell"\t1.0\t-3\t890\t"two words"',
+    ]);
+    expect(score.getScoreText()).toContain('440');
+  });
+
+  it('does not expose partial managed rows for a legacy score-text-only p-field', async () => {
+    const data = createModernProject();
+    const score = new GenericScore();
+    score.setScoreText('i1 0 1 2\ni1 1 1 z');
+    data.getLiveData().getLiveObjectBins().getLiveObjectByUniqueId('lo-01')!.setSoundObject(score);
+    const result = await prepareTriggerBatch(data, 'selected', 'lo-01');
+    expect(result).toMatchObject({
+      kind: 'prepared',
+      batch: {
+        noteCount: 2,
+        scoreText: 'i1\t0.0\t1\t2\ni1\t1.0\t1\tz',
+        rows: [],
+        managedError: expect.stringMatching(/lo-01.*p4/),
+      },
+    });
+  });
+
   it('returns empty for no enabled targets', async () => {
     const original = new BlueData();
     const copy = original.deepCopy() as BlueData;
@@ -380,6 +443,32 @@ describe('blue-live-trigger runtime-backed generation', () => {
       expect(result.failure.code).toBe('runtime-unavailable');
       expect(result.failure.targetId).toBe('rt-clj');
     }
+  });
+
+  it('returns only the failing target when a later async generator rejects', async () => {
+    const fixture = createRuntimeBackedLiveData();
+    const client = createRuntimeClient();
+    client.evaluateJythonScoreObject = async () => {
+      throw new Error('generation rejected');
+    };
+    const before = fixture.data.saveToString();
+    const result = await prepareTriggerBatch(
+      fixture.data.deepCopy('history'),
+      'enabled',
+      undefined,
+      {
+        javaRuntimeClient: client,
+      },
+    );
+    expect(result).toEqual({
+      kind: 'failure',
+      failure: {
+        code: 'generation-failed',
+        targetId: 'rt-py',
+        message: expect.stringContaining('generation rejected'),
+      },
+    });
+    expect(fixture.data.saveToString()).toBe(before);
   });
 
   it('prepares exact Clojure and Jython batches through the injected runtime', async () => {

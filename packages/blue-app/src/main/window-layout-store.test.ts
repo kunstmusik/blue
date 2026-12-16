@@ -206,7 +206,7 @@ describe('window-layout-store reset preserves unrelated settings', () => {
     settings.appSpecific.enginePath = '/engine';
     settings.appSpecific.recentFiles = ['/a.blue', '/b.blue'];
     settings.realtimeRender.audioDriver = 'CoreAudio';
-    saveProgramSettings(settings, 'darwin');
+    saveProgramSettings(settings);
 
     resetWindowLayout();
 

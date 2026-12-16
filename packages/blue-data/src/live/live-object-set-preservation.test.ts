@@ -8,6 +8,11 @@ import { LiveObjectBins } from './live-object-bins';
 import { LiveObjectSet } from './live-object-set';
 import { LiveObjectSetList } from './live-object-set-list';
 import { GenericScore } from '../sound-objects/generic-score';
+import { Instance } from '../sound-objects/instance';
+import { PianoRoll } from '../sound-objects/piano-roll';
+import { PianoNote } from '../sound-objects/piano-roll/piano-note';
+import { Scale } from '../sound-objects/piano-roll/scale';
+import { loadSoundObjectFromXML } from '../sound-objects/sound-object-registry';
 import { Element } from '../serialization/xml-reader';
 import { prepareTriggerBatch } from './blue-live-trigger';
 
@@ -173,6 +178,93 @@ describe('LiveData legacy XML round-trip', () => {
     expect(reloadedObj!.getMidiTrigger()).toBe(1);
   });
 
+  it('preserves two sparse Live references to one tuned PianoRoll through safe save and copying', () => {
+    const data = new BlueData();
+    const roll = new PianoRoll();
+    const scale = new Scale();
+    scale.scaleName = 'Unequal';
+    scale.baseFrequency = 220;
+    scale.ratios = [1, 1.125, 1.5];
+    roll.setScale(scale);
+    roll.setTransposition(-2);
+    roll.setInstrumentId('Bell');
+    roll.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> <amp>');
+    const note = new PianoNote();
+    const definition = roll.getFieldDefinitions()[0]!;
+    note.initFields([definition]);
+    note.setNoteTemplate('i <INSTR_ID> <START> <DUR> <FREQ> <amp> 7');
+    note.getFields()[0]!.setValue(0.125);
+    roll.addNote(note);
+    data.getSoundObjectLibrary().addObject(roll);
+
+    const live = data.getLiveData();
+    live.setCommandLine('csound -o unsupported-legacy-device');
+    live.setCommandLineEnabled(true);
+    live.setCommandLineOverride(true);
+    const bins = new LiveObjectBins(2, 4);
+    for (const [column, row, id] of [
+      [0, 3, 'first'],
+      [1, 0, 'second'],
+    ] as const) {
+      const reference = new Instance();
+      reference.setSoundObject(roll);
+      const cell = new LiveObject();
+      cell.setUniqueId(id);
+      cell.setSoundObject(reference);
+      bins.setLiveObject(column, row, cell);
+    }
+    live.setLiveObjectBins(bins);
+    const set = new LiveObjectSet();
+    set.setName('Sparse');
+    set.setLiveObjectIds(['second', 'future-cell', 'first']);
+    live.getLiveObjectSets().add(set);
+
+    const before = data.saveToString();
+    const diagnostics: string[] = [];
+    const reloaded = BlueData.loadFromString(before, (report) =>
+      diagnostics.push(...report.map((entry) => entry.code)),
+    );
+    expect(diagnostics).toEqual(['P-LIVE-UNRESOLVED-REF']);
+    expect(reloaded.saveToString()).toBe(before);
+    for (const graph of [reloaded, reloaded.deepCopy('history')]) {
+      const loadedRoll = graph.getSoundObjectLibrary().getObject(0) as PianoRoll;
+      const loadedLive = graph.getLiveData();
+      expect(loadedLive.isCommandLineEnabled()).toBe(true);
+      expect(loadedLive.isCommandLineOverride()).toBe(true);
+      expect(loadedLive.getLiveObjectBins().getLiveObject(0, 0)).toBeNull();
+      expect(loadedLive.getLiveObjectSets().getSets()[0]!.getLiveObjectIds()).toEqual([
+        'second',
+        'future-cell',
+        'first',
+      ]);
+      const cells = loadedLive
+        .getLiveObjectSets()
+        .getSets()[0]!
+        .resolveLiveObjects(loadedLive.getLiveObjectBins());
+      expect(cells.map((cell) => cell.getUniqueId())).toEqual(['second', 'first']);
+      for (const cell of cells) {
+        expect((cell.getSoundObject() as Instance).getSoundObject()).toBe(loadedRoll);
+      }
+      expect(loadedRoll).not.toBe(roll);
+      expect(loadedRoll.saveAsXML().toXml()).toBe(roll.saveAsXML().toXml());
+    }
+
+    const standalone = loadSoundObjectFromXML(Element.parse(roll.saveAsXML().toXml())) as PianoRoll;
+    const pasted = standalone.deepCopy() as PianoRoll;
+    expect(pasted.saveAsXML().toXml()).toBe(roll.saveAsXML().toXml());
+    expect(pasted.getNotes()[0]!.getFields()[0]!.getFieldDef()).toBe(
+      pasted.getFieldDefinitions()[0],
+    );
+    pasted.getScale().ratios[1] = 1.33;
+    pasted.getNotes()[0]!.getFields()[0]!.setValue(0.875);
+    expect(standalone.getScale().ratios[1]).toBe(1.125);
+    expect(standalone.getNotes()[0]!.getFields()[0]!.getValue()).toBe(0.125);
+    expect(() =>
+      loadSoundObjectFromXML(
+        Element.parse(roll.saveAsXML().toXml().replace('val="0.125"', 'val="unknown"')),
+      ),
+    ).toThrow(/field|numeric/i);
+  });
   it('preserves trigger-only serialization invariance', () => {
     const data = new BlueData();
     const ld = data.getLiveData();

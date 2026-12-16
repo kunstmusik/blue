@@ -21,6 +21,8 @@ char moduleMidiName[] = "fake-midi-module";
 char moduleMidiType[] = "midi";
 char utilityName[] = "sndinfo";
 char *utilities[] = {utilityName, nullptr};
+char *unloadedUtilities[] = {nullptr};
+bool utilityModulesLoaded = false;
 std::string message;
 std::deque<std::string> messageQueue;
 int performCalls = 0;
@@ -90,12 +92,21 @@ int32_t getMidiDevices(blue::csound::CSOUND *,
   return 1;
 }
 
-char **listUtilities(blue::csound::CSOUND *) { return utilities; }
+char **listUtilities(blue::csound::CSOUND *) {
+  return utilityModulesLoaded ? utilities : unloadedUtilities;
+}
 void deleteUtilityList(blue::csound::CSOUND *, char **) {}
 
-int32_t runUtility(blue::csound::CSOUND *, const char *, int32_t argc,
-                   char **) {
+int32_t runUtility(blue::csound::CSOUND *, const char *name, int32_t argc,
+                   char **argv) {
+  utilityModulesLoaded = true;
+  assert(argc >= 1 && std::strcmp(name, argv[0]) == 0);
+  if (std::strcmp(name, utilityName) != 0) {
+    message = "utility not found\n";
+    return -1;
+  }
   assert(argc == 2);
+  assert(std::strcmp(argv[1], "fixture with spaces.aif") == 0);
   message = "utility message\n";
   return utilityResultOverride;
 }
@@ -188,15 +199,18 @@ int main() {
   assert(error.find("unavailable") != std::string::npos);
 
   std::string output;
-  assert(blue::CsoundRuntimeServices::runUtility(
-             csound, "sndinfo", {"fixture.aif"},
-             [&output](const std::string &value) { output += value; }) == 0);
-  assert(output == "utility message\n");
+  const auto firstUtility = blue::CsoundRuntimeServices::runUtility(
+      csound, "sndinfo", {"fixture with spaces.aif"},
+      [&output](const std::string &value) { output += value; });
+  if (firstUtility != 0 || !utilityModulesLoaded || output != "utility message\n") {
+    std::cerr << "First utility request must be able to load its default modules\n";
+    return 1;
+  }
 
   output.clear();
   utilityResultOverride = 1;
   assert(blue::CsoundRuntimeServices::runUtility(
-             csound, "sndinfo", {"fixture.aif"},
+             csound, "sndinfo", {"fixture with spaces.aif"},
              [&output](const std::string &value) { output += value; }) == 1);
   utilityResultOverride = 0;
 

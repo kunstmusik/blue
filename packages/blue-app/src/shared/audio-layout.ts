@@ -7,7 +7,9 @@ export type AudioLayoutDiagnosticCode =
   | 'MISSING_AUDIO_LAYOUT'
   | 'UNREADABLE_AUDIO_FILE'
   | 'UNSUPPORTED_SOURCE_CHANNELS'
-  | 'UNSUPPORTED_OUTPUT_CHANNELS';
+  | 'UNSUPPORTED_OUTPUT_CHANNELS'
+  | 'UNSUPPORTED_AUDIO_CLIP_TEMPO'
+  | 'INVALID_AUDIO_CLIP_EXCERPT';
 
 export interface AudioLayoutDiagnostic {
   readonly code: AudioLayoutDiagnosticCode;
@@ -28,6 +30,8 @@ const DIAGNOSTIC_CODES: readonly AudioLayoutDiagnosticCode[] = [
   'UNREADABLE_AUDIO_FILE',
   'UNSUPPORTED_SOURCE_CHANNELS',
   'UNSUPPORTED_OUTPUT_CHANNELS',
+  'UNSUPPORTED_AUDIO_CLIP_TEMPO',
+  'INVALID_AUDIO_CLIP_EXCERPT',
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {

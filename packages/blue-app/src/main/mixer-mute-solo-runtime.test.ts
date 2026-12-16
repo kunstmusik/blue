@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { MixerGatePublisher } from './mixer-mute-solo-runtime';
 import {
   createTestGateCatalog,
@@ -39,6 +39,93 @@ describe('MixerGatePublisher', () => {
     expect(engine.appliedToken).toBe(1);
     // Bank 0 was never touched.
     expect(engine.getBankValue('gk_blue_mixgate_0_0')).toBeUndefined();
+  });
+
+  it('reserves the inactive bank and token for Score adoption before the next gate-only edit', async () => {
+    const { engine, publisher } = createPublisher();
+    publisher.setBindings('timeline', createTestGateCatalog(2));
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let entered!: () => void;
+    const started = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const mixed = publisher.publish('timeline', TEST_GATE_SIGNATURE, [0, 1], undefined, {
+      adoptWithScore: async (entries) => {
+        expect(entries).toEqual([
+          { name: 'gk_blue_mixgate_0_1', value: 0 },
+          { name: 'gk_blue_mixgate_1_1', value: 1 },
+          { name: 'gk_blue_mixgate_commit', value: 1 },
+        ]);
+        entered();
+        await pending;
+        return { ok: false, message: 'Score revision rejected' };
+      },
+    });
+    await started;
+    const gateOnly = publisher.publish('timeline', TEST_GATE_SIGNATURE, [1, 0]);
+    expect(engine.writes).toHaveLength(0);
+    release();
+    expect(await mixed).toMatchObject({ ok: false });
+    expect(await gateOnly).toMatchObject({ ok: true, commitToken: 1 });
+    expect(engine.getBankValue('gk_blue_mixgate_0_1')).toBe(1);
+  });
+
+  it.each(['not-applied', 'applied', 'unknown'] as const)(
+    'reconciles the original mixed revision as %s before allowing a gate-only write',
+    async (outcome) => {
+      const { engine, publisher } = createPublisher({ observeAttempts: 1 });
+      publisher.setBindings('timeline', createTestGateCatalog(2));
+      const applied = vi.fn();
+      const recover = vi.fn(async () => outcome);
+      const lost = await publisher.publish('timeline', TEST_GATE_SIGNATURE, [0, 1], undefined, {
+        adoptWithScore: async () => ({ ok: false, ambiguous: true, message: 'lost after send' }),
+        onApplied: applied,
+        recoverScore: recover,
+      });
+      expect(lost).toMatchObject({ ok: false, unconfirmed: true });
+      if (outcome === 'applied') engine.appliedToken = 1;
+      const vector = vi.fn(() => [applied.mock.calls.length ? 0 : 1, 0]);
+      const next = await publisher.publish('timeline', TEST_GATE_SIGNATURE, vector);
+      if (outcome === 'unknown') {
+        expect(next).toMatchObject({ ok: false, unconfirmed: true });
+        expect(vector).not.toHaveBeenCalled();
+        expect(engine.writes).toHaveLength(0);
+        expect(recover).toHaveBeenCalledOnce();
+      } else {
+        const token = outcome === 'applied' ? 2 : 1;
+        expect(next).toMatchObject({ ok: true, commitToken: token });
+        expect(engine.getBankValue(`gk_blue_mixgate_0_${token % 2}`)).toBe(
+          outcome === 'applied' ? 0 : 1,
+        );
+        await publisher.publish('timeline', TEST_GATE_SIGNATURE, [1, 1]);
+        expect(applied).toHaveBeenCalledTimes(outcome === 'applied' ? 1 : 0);
+        if (outcome === 'not-applied') expect(recover).toHaveBeenCalledOnce();
+      }
+    },
+  );
+
+  it('keeps a later Score-only cover behind an uncertain bank switch until its identity settles', async () => {
+    const { engine, publisher } = createPublisher({ observeAttempts: 1 });
+    publisher.setBindings('timeline', createTestGateCatalog(2));
+    const recover = vi
+      .fn<() => Promise<'unknown' | 'not-applied'>>()
+      .mockResolvedValueOnce('unknown')
+      .mockResolvedValueOnce('not-applied');
+    await publisher.publish('timeline', TEST_GATE_SIGNATURE, [0, 1], undefined, {
+      adoptWithScore: async () => ({ ok: false, ambiguous: true, message: 'lost' }),
+      recoverScore: recover,
+    });
+    expect(await publisher.settleScoreCommit('timeline')).toMatchObject({
+      ok: false,
+      unconfirmed: true,
+    });
+    expect(await publisher.settleScoreCommit('timeline')).toMatchObject({ ok: true });
+    expect(engine.writes).toHaveLength(0);
+    expect((await publisher.publish('timeline', TEST_GATE_SIGNATURE, [1, 0])).commitToken).toBe(1);
+    expect(recover).toHaveBeenCalledTimes(2);
   });
 
   it('alternates banks and monotonically increases commit tokens', async () => {
@@ -222,6 +309,154 @@ describe('MixerGatePublisher', () => {
     expect(newEngine.writes).toHaveLength(0);
     expect((await publisher.publish('timeline', TEST_GATE_SIGNATURE, [1], 2)).ok).toBe(true);
     expect(newEngine.writes.length).toBeGreaterThan(0);
+  });
+
+  it.each(['applied', 'unseen'] as const)(
+    'preserves the complete audible vector after an %s token loses its reply and the next commit is rejected',
+    async (outcome) => {
+      const engine = new FakeMixerGateEngine();
+      const catalog = createTestGateCatalog(2);
+      const audible = () =>
+        catalog.gates.map(
+          (gate) => engine.getBankValue(gate.bankSymbols[engine.appliedToken % 2]!) ?? gate.initial,
+        );
+      let first = true;
+      let reject = true;
+      let fenced = false;
+      const applied = vi.fn();
+      const observed: number[][] = [];
+      const publisher = new MixerGatePublisher(
+        {
+          getChannels: (names) => engine.getChannels(names),
+          async setChannels(entries) {
+            const commit = entries[0]?.name === catalog.commitChannel;
+            if (commit && first) {
+              first = false;
+              if (outcome === 'applied') await engine.setChannels(entries);
+              return {
+                ok: false,
+                message: 'lost reply',
+                ambiguous: true,
+                resolve: async () => {
+                  fenced = true;
+                  return outcome === 'applied' ? 'accepted' : 'not-applied';
+                },
+              };
+            }
+            if (commit && reject) {
+              reject = false;
+              observed.push(audible());
+              return { ok: false, message: 'engine-batch-rejected' };
+            }
+            const result = await engine.setChannels(entries);
+            observed.push(audible());
+            return result;
+          },
+        },
+        { observeAttempts: 1 },
+      );
+      publisher.setBindings('timeline', catalog);
+      expect(
+        await publisher.publish('timeline', TEST_GATE_SIGNATURE, [0, 1], undefined, {
+          onApplied: applied,
+        }),
+      ).toMatchObject({ ok: false, unconfirmed: true });
+      const previous = outcome === 'applied' ? [0, 1] : [1, 1];
+      expect(audible()).toEqual(previous);
+      observed.length = 0;
+      expect(await publisher.publish('timeline', TEST_GATE_SIGNATURE, [0, 0])).toMatchObject({
+        ok: false,
+        message: 'engine-batch-rejected',
+      });
+      expect(observed).toEqual([previous, previous]);
+      expect(applied).toHaveBeenCalledTimes(outcome === 'applied' ? 1 : 0);
+      expect(fenced).toBe(outcome === 'unseen');
+      expect(await publisher.publish('timeline', TEST_GATE_SIGNATURE, [0, 0])).toMatchObject({
+        ok: true,
+        commitToken: outcome === 'applied' ? 2 : 1,
+      });
+      expect(audible()).toEqual([0, 0]);
+    },
+  );
+
+  it.each(['accepted', 'not-applied'] as const)(
+    'settles an uncertain stage as %s before any bank is reused',
+    async (outcome) => {
+      const engine = new FakeMixerGateEngine();
+      const catalog = createTestGateCatalog(2);
+      let first = true;
+      const resolve = vi
+        .fn<() => Promise<'accepted' | 'not-applied' | 'unknown'>>()
+        .mockResolvedValueOnce('unknown')
+        .mockResolvedValueOnce(outcome);
+      const publisher = new MixerGatePublisher(
+        {
+          getChannels: (names) => engine.getChannels(names),
+          async setChannels(entries) {
+            if (first) {
+              first = false;
+              if (outcome === 'accepted') await engine.setChannels(entries);
+              return { ok: false, message: 'lost staging reply', ambiguous: true, resolve };
+            }
+            return engine.setChannels(entries);
+          },
+        },
+        { observeAttempts: 1 },
+      );
+      publisher.setBindings('timeline', catalog);
+      await expect(
+        publisher.publish('timeline', TEST_GATE_SIGNATURE, [0, 1]),
+      ).resolves.toMatchObject({ ok: false, message: 'gate-stage-unconfirmed' });
+      const writes = engine.writes.length;
+      const mixed = vi.fn(async (entries: readonly { name: string; value: number }[]) => {
+        await engine.setChannels(entries);
+        return { ok: true as const };
+      });
+      await expect(
+        publisher.publish('timeline', TEST_GATE_SIGNATURE, [1, 0], undefined, {
+          adoptWithScore: mixed,
+        }),
+      ).resolves.toMatchObject({ ok: false, message: 'gate-stage-unconfirmed' });
+      expect(engine.writes).toHaveLength(writes);
+      expect(mixed).not.toHaveBeenCalled();
+      await expect(
+        publisher.publish('timeline', TEST_GATE_SIGNATURE, [1, 0], undefined, {
+          adoptWithScore: mixed,
+        }),
+      ).resolves.toMatchObject({ ok: true, commitToken: 1 });
+      expect(catalog.gates.map((gate) => engine.getBankValue(gate.bankSymbols[1]))).toEqual([1, 0]);
+    },
+  );
+
+  it('keeps an unobserved switch on a legacy transport reserved until replacement', async () => {
+    const engine = new FakeMixerGateEngine();
+    let writes = 0;
+    const publisher = new MixerGatePublisher(
+      {
+        getChannels: (names) => engine.getChannels(names),
+        async setChannels(entries) {
+          ++writes;
+          if (writes === 2) return { ok: false, ambiguous: true, message: 'legacy reply lost' };
+          return engine.setChannels(entries);
+        },
+      },
+      { observeAttempts: 1 },
+    );
+    const catalog = createTestGateCatalog(2);
+    publisher.setBindings('blueLive', catalog);
+    await expect(publisher.publish('blueLive', TEST_GATE_SIGNATURE, [0, 1])).resolves.toMatchObject(
+      { unconfirmed: true, commitToken: 1 },
+    );
+    await expect(publisher.publish('blueLive', TEST_GATE_SIGNATURE, [0, 0])).resolves.toMatchObject(
+      { unconfirmed: true, commitToken: 1 },
+    );
+    expect(writes).toBe(2);
+    expect(engine.appliedToken).toBe(0);
+    publisher.reset('blueLive');
+    publisher.setBindings('blueLive', catalog, { io: new FakeMixerGateEngine() });
+    await expect(publisher.publish('blueLive', TEST_GATE_SIGNATURE, [0, 0])).resolves.toMatchObject(
+      { ok: true, commitToken: 1 },
+    );
   });
 
   it('retains an uncertain commit token and recovers by applied-token readback', async () => {

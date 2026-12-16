@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
   broadcastProjectDocumentUpdateToTrackInstrumentWindows,
+  broadcastTrackOrchestraStatus,
+  trackOrchestraBinding,
   closeTrackInstrumentEditorWindows,
   closeTrackInstrumentEditorWindowsForGroup,
   closeTrackInstrumentEditorWindowsForTrack,
+  focusTrackInstrumentEditorWindow,
   getOpenTrackInstrumentTargets,
   hasOpenTrackInstrumentWindows,
   isTrackInstrumentEditorWebContents,
+  lowerTrackInstrumentEditorWindow,
   openTrackInstrumentEditorWindow,
 } from './track-instrument-editor-window-manager';
 import { PROJECT_DOCUMENT_UPDATED_CHANNEL } from '../shared/workbench-window-contract';
@@ -29,8 +33,16 @@ const electronMock = vi.hoisted(() => {
       }),
     };
     destroyed = false;
-    focus = vi.fn();
+    parent: unknown;
+    focus = vi.fn(() => this.emit('focus'));
     show = vi.fn();
+    hide = vi.fn();
+    restore = vi.fn();
+    setAlwaysOnTop = vi.fn();
+    getParentWindow = vi.fn(() => this.parent);
+    setParentWindow = vi.fn((parent: unknown) => {
+      this.parent = parent;
+    });
     loadURL = vi.fn();
     isDestroyed = vi.fn(() => this.destroyed);
     isMaximized = vi.fn(() => false);
@@ -63,6 +75,7 @@ const electronMock = vi.hoisted(() => {
 
     constructor(options: Record<string, unknown>) {
       this.options = options;
+      this.parent = options.parent ?? null;
       instances.push(this);
     }
   }
@@ -93,6 +106,45 @@ describe('Track instrument editor window manager', () => {
     closeTrackInstrumentEditorWindows();
     delete process.env.VITE_DEV_SERVER_URL;
     vi.clearAllMocks();
+  });
+
+  it('scopes Orchestra status and commands to the original Track incarnation', () => {
+    const mainWindow = { isDestroyed: vi.fn(() => false) } as never;
+    const request = {
+      track: {
+        rootGroupId: 'group-1',
+        trackId: 'track-1',
+        projectSessionId: 3,
+        projectRevision: 4,
+      },
+    };
+    const editor = openTrackInstrumentEditorWindow(mainWindow, request, { orchestraKey: '1:2' })!;
+    const owner = { kind: 'track', key: '1:2' } as const;
+    expect(trackOrchestraBinding(editor.webContents, () => '1:2')).toEqual(owner);
+    expect(trackOrchestraBinding(editor.webContents, () => '1:3')).toBeNull();
+    const status = {
+      documentId: 'doc',
+      sequence: '3',
+      generation: '1',
+      owners: [owner, { kind: 'arrangement' as const, key: '4' }].map((owner) => ({
+        owner,
+        publicId: '1',
+        state: 'current' as const,
+        activity: false,
+        authored: { version: '1', label: 'v1' },
+        accepted: null,
+        pendingCorrelation: null,
+      })),
+    } as const;
+    broadcastTrackOrchestraStatus(status, () => '1:2');
+    expect(editor.webContents.send).toHaveBeenLastCalledWith('live-orchestra:status', {
+      ...status,
+      owners: [status.owners[0]],
+    });
+    broadcastTrackOrchestraStatus(status, () => '1:3');
+    expect(editor.webContents.send).toHaveBeenLastCalledWith('live-orchestra:status', null);
+    closeTrackInstrumentEditorWindows();
+    expect(trackOrchestraBinding(editor.webContents, () => '1:2')).toBeNull();
   });
 
   it('reuses one floating native window per stable Track target and broadcasts updates', () => {
@@ -128,6 +180,68 @@ describe('Track instrument editor window manager', () => {
       PROJECT_DOCUMENT_UPDATED_CHANNEL,
       event,
     );
+  });
+
+  it('keeps the editor visible while Output has focus and restores its child window on return', () => {
+    const mainWindow = { isDestroyed: vi.fn(() => false) } as never;
+    const request = {
+      track: {
+        rootGroupId: 'group-1',
+        trackId: 'track-1',
+        projectSessionId: 3,
+        projectRevision: 4,
+      },
+    };
+    const { webContents } = openTrackInstrumentEditorWindow(mainWindow, request)!;
+    const editor = electronMock.instances[0]!;
+    expect(lowerTrackInstrumentEditorWindow({} as never, request)).toBe(false);
+    expect(editor.setParentWindow).not.toHaveBeenCalled();
+
+    expect(lowerTrackInstrumentEditorWindow(webContents, request)).toBe(true);
+    expect(editor.setAlwaysOnTop).toHaveBeenLastCalledWith(false);
+    expect(editor.getParentWindow()).toBeNull();
+    expect(editor.hide).not.toHaveBeenCalled();
+    expect(editor.close).not.toHaveBeenCalled();
+    expect(lowerTrackInstrumentEditorWindow(webContents, request)).toBe(true);
+    expect(editor.setParentWindow).toHaveBeenCalledExactlyOnceWith(null);
+
+    editor.emit('focus');
+    expect(editor.getParentWindow()).toBe(mainWindow);
+    expect(editor.setAlwaysOnTop).toHaveBeenLastCalledWith(true);
+    editor.emit('focus');
+    expect(editor.setParentWindow).toHaveBeenCalledTimes(2);
+
+    lowerTrackInstrumentEditorWindow(webContents, request);
+    editor.isMinimized.mockReturnValue(true);
+    expect(focusTrackInstrumentEditorWindow(request)).toBe(true);
+    expect(editor.restore).toHaveBeenCalledOnce();
+    expect(editor.focus).toHaveBeenCalledOnce();
+    expect(editor.getParentWindow()).toBe(mainWindow);
+  });
+
+  it('does not restore a demoted editor to a closed parent or after editor cleanup', () => {
+    const mainWindow = { isDestroyed: vi.fn(() => false) };
+    const request = {
+      track: {
+        rootGroupId: 'group-1',
+        trackId: 'track-1',
+        projectSessionId: 3,
+        projectRevision: 4,
+      },
+    };
+    const { webContents } = openTrackInstrumentEditorWindow(mainWindow as never, request)!;
+    const editor = electronMock.instances[0]!;
+    lowerTrackInstrumentEditorWindow(webContents, request);
+    mainWindow.isDestroyed.mockReturnValue(true);
+    editor.emit('focus');
+    expect(editor.setParentWindow).toHaveBeenCalledExactlyOnceWith(null);
+
+    closeTrackInstrumentEditorWindows();
+    expect(editor.close).toHaveBeenCalledOnce();
+    editor.emit('focus');
+    expect(editor.setParentWindow).toHaveBeenCalledExactlyOnceWith(null);
+    expect(focusTrackInstrumentEditorWindow(request)).toBe(false);
+    expect(lowerTrackInstrumentEditorWindow(webContents, request)).toBe(false);
   });
 
   it('remembers bounds for the same track and forgets them on instrument replacement', () => {

@@ -667,7 +667,6 @@ function createProductionHistoryHarness(): ProductionHistoryHarness {
     'engine-output-reset',
     'generated-csd',
     'generated-csd-error',
-    'blue-live-status',
     'render-operation-status',
     'engine-recovery-status',
     'project-document-updated',

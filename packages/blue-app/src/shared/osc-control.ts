@@ -46,7 +46,6 @@ export type OscCommandId =
   | 'score.markerNext'
   | 'score.markerPrevious'
   | 'blueLive.onOff'
-  | 'blueLive.recompile'
   | 'blueLive.allNotesOff';
 
 export const OSC_COMMAND_CATEGORIES = ['Score', 'Blue Live'] as const;
@@ -70,8 +69,7 @@ export interface OscCommandExecutionContext {
   };
   blueLive: {
     running: boolean;
-    toggle(): Promise<unknown>;
-    recompile(): Promise<unknown>;
+    toggleProjectAudio(): Promise<unknown>;
     allNotesOff(): Promise<unknown>;
   };
 }
@@ -148,20 +146,10 @@ export const OSC_COMMAND_REGISTRY: readonly OscCommandDefinition[] = [
     id: 'blueLive.onOff',
     addressPrefix: '/blueLive/onOff',
     category: 'Blue Live',
-    description: 'Start or stop the active Blue Live session.',
-    async execute({ project, blueLive }) {
-      if (!project.loaded && !blueLive.running) return;
-      await blueLive.toggle();
-    },
-  },
-  {
-    id: 'blueLive.recompile',
-    addressPrefix: '/blueLive/recompile',
-    category: 'Blue Live',
-    description: 'Recompile the active Blue Live session.',
+    description: 'Turn Project Audio on or off.',
     async execute({ project, blueLive }) {
       if (!project.loaded) return;
-      await blueLive.recompile();
+      await blueLive.toggleProjectAudio();
     },
   },
   {

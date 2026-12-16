@@ -174,19 +174,22 @@ describe('Instrument ID change preserves mixer channel', () => {
     expect(ch?.pan).toBe(0.75);
   });
 
-  it('does not change channel if new ID is a duplicate', () => {
+  it('rejects a duplicate instrument ID and preserves the original mixer channel', () => {
     const data = createArrangementProject();
+    const channel = data.getMixer().getChannels()[0];
 
-    applyProjectDocumentPatch(data, {
-      orchestra: {
-        type: 'updateAssignment',
-        assignmentId: '1',
-        nextAssignmentId: '2',
-      },
-    });
+    expect(() =>
+      applyProjectDocumentPatch(data, {
+        orchestra: {
+          type: 'updateAssignment',
+          assignmentId: '1',
+          nextAssignmentId: '2',
+        },
+      }),
+    ).toThrow("Instrument ID '2' is already assigned.");
 
-    const snapshot = createMixerSnapshot(data.getMixer());
-    const ch1 = snapshot.channels.find((c) => c.association === '1');
-    expect(ch1).toBeDefined();
+    expect(data.getMixer().getChannels()[0]).toBe(channel);
+    expect(channel?.getAssociation()).toBe('1');
+    expect(channel?.getName()).toBe('Lead Channel');
   });
 });
