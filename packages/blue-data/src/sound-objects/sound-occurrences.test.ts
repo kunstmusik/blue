@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { BlueData } from '../blue-data';
+import { GenericInstrument } from '../instruments/generic-instrument';
+import { prepareSharedScoreAsync } from '../score/runtime-score';
 import { CompileData } from '../compile-data';
 import { BSBKnob } from '../instruments/blue-synth-builder/bsb-knob';
 import { AddProcessor } from '../note-processors/add-processor';
@@ -529,6 +531,45 @@ describe('Sound occurrence ranges in mixed source graphs', () => {
     const points = instrument.getParameters()[0].getPoints();
     expect(points[0]).toEqual({ time: 1.5, value: 0.375 });
     expect(points.at(-1)).toEqual({ time: 3.5, value: 0.875 });
+
+    const project = new BlueData();
+    project.getScore().length = 0;
+    project.getScore().push(group);
+    project.getMixer().setEnabled(false);
+    const ordinary = new GenericInstrument();
+    ordinary.setText('outc 0, 0');
+    project.getArrangement().addInstrument(ordinary, '1');
+    project.getArrangement().addInstrument(ordinary.deepCopy(), '7');
+    const prepared = await prepareSharedScoreAsync(project, {
+      javaRuntimeClient: { processJythonNoteList: process } as unknown as JavaRuntimeClientContract,
+    });
+    if (!prepared.eligible) throw new Error(prepared.reason);
+    expect(prepared.events).toHaveLength(5);
+    expect(new Set(prepared.events.map(({ key }) => key)).size).toBe(5);
+    const occurrence = prepared.privateMachinePlan?.occurrences[0];
+    expect(prepared.privateMachinePlan?.occurrences).toHaveLength(1);
+    expect(occurrence).toMatchObject({
+      trackId: 'python-track',
+      originBeat: 0,
+      spanBeats: 4,
+      controls: [
+        {
+          points: [
+            { phase: 0, value: 0 },
+            { phase: 0.5, value: 0.5 },
+            { phase: 1, value: 1 },
+          ],
+        },
+      ],
+    });
+    expect(
+      prepared.events.filter(({ target }) => target.kind === 'self').map(({ target }) => target),
+    ).toEqual(Array.from({ length: 3 }, () => ({ kind: 'self', occurrenceId: occurrence?.id })));
+    expect(
+      prepared.events
+        .filter(({ target }) => target.kind === 'ordinary')
+        .map(({ pfields }) => pfields[0]),
+    ).toEqual([1, 7]);
   });
 
   it('forks one private group per repetition without compressing the partial envelope', () => {

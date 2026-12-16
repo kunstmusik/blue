@@ -10,6 +10,11 @@ import { MultiplyProcessor } from '../note-processors/multiply-processor';
 import { AudioFile } from '../sound-objects/audio-file';
 import { JavaScriptSession } from '../javascript-runtime';
 import { JavaScriptObject } from '../sound-objects/javascript-object';
+import {
+  createSharedMachineFixture,
+  numericFixtureScore,
+} from './shared-machine-fixtures.test-support';
+import type { JavaRuntimeClientContract } from '../java-runtime';
 import { Comment } from '../sound-objects/comment';
 import { GenericScore } from '../sound-objects/generic-score';
 import { PianoRoll } from '../sound-objects/piano-roll';
@@ -221,6 +226,162 @@ describe('pre-generated shared Score', () => {
       expect((await prepareSharedScoreAsync(data)).eligible).toBe(true);
     },
   );
+});
+
+describe('shared Score Machines', () => {
+  it('keeps linked Score placements distinct and uses the Track target like ordinary CSD', async () => {
+    const { data, group, selectedTrack, machine, linked } = createSharedMachineFixture();
+    machine.setOutputMode('SCORE');
+    machine.setNoteText('i2 0 1 220');
+    machine.getBlueSynthBuilder().setInstrumentText('inactive code');
+    group[0]!.push(linked(1));
+    selectedTrack.push(linked(3));
+    const result = prepareSharedScore(data);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.events.map((event) => event.pfields)).toEqual(
+      numericFixtureScore(await data.toCSDAsync()).filter((row) => row[3] === 220),
+    );
+    expect(result.events[0]!.trackId).toBeNull();
+    expect(result.events[1]!.trackId).toBe(selectedTrack.getUniqueId());
+    expect(result.events[0]!.pfields[0]).not.toBe(result.events[1]!.pfields[0]);
+    expect(result.events[0]!.key).not.toBe(result.events[1]!.key);
+    expect(result.startup.csdText).not.toContain('inactive code');
+  });
+
+  it('plans independent private phases for two linked Both placements and keeps ordinary Track events', async () => {
+    const { data, selectedTrack, otherTrack, machine, linked } = createSharedMachineFixture();
+    selectedTrack.push(linked(1));
+    otherTrack.push(linked(2));
+    const result = prepareSharedScore(data, { liveOrchestra: {} });
+    if (!result.eligible) throw new Error(result.reason);
+    const plan = result.privateMachinePlan;
+    expect(
+      plan?.occurrences.map(({ originBeat, spanBeats, trackId }) => ({
+        originBeat,
+        spanBeats,
+        trackId,
+      })),
+    ).toEqual([
+      { originBeat: 1, spanBeats: 3, trackId: selectedTrack.getUniqueId() },
+      { originBeat: 2, spanBeats: 3, trackId: otherTrack.getUniqueId() },
+    ]);
+    const self = result.events.filter((event) => event.target.kind === 'self');
+    expect(self).toHaveLength(4);
+    for (const event of self) expect(event).not.toHaveProperty('trackTarget');
+    expect(result.events.filter((event) => event.target.kind === 'ordinary')).toHaveLength(2);
+    expect(self.map((event) => event.target)).toEqual([
+      { kind: 'self', occurrenceId: plan!.occurrences[0]!.id },
+      { kind: 'self', occurrenceId: plan!.occurrences[1]!.id },
+      { kind: 'self', occurrenceId: plan!.occurrences[0]!.id },
+      { kind: 'self', occurrenceId: plan!.occurrences[1]!.id },
+    ]);
+    expect(result.events.map((event) => event.pfields.slice(1))).toEqual(
+      numericFixtureScore(await data.toCSDAsync())
+        .filter((row) => [220, 330, 440].includes(row[3]!))
+        .sort((left, right) => left[1]! - right[1]!)
+        .map((row) => row.slice(1)),
+    );
+
+    machine.setOutputMode('AUDIO');
+    machine.setScoreMode('SCRIPT');
+    machine.setLanguageType('PYTHON');
+    machine.setCode('raise Exception("inactive")');
+    const audio = prepareSharedScore(data, { liveOrchestra: {} });
+    if (!audio.eligible) throw new Error(audio.reason);
+    expect(audio.events).toHaveLength(2);
+    expect(audio.events.every((event) => event.target.kind === 'self')).toBe(true);
+    expect(audio.startupDependencySignature).toBe(result.startupDependencySignature);
+  });
+
+  it('ignores private dependencies when no self note survives and preserves intentional retargeting', () => {
+    const { data, group, machine } = createSharedMachineFixture();
+    group[0]!.push(machine);
+    machine.getBlueSynthBuilder().setAlwaysOnInstrumentText('restart required');
+    machine.setNoteText('i1 0 1 220');
+    const ordinary = prepareSharedScore(data);
+    expect(ordinary).toMatchObject({ eligible: true, events: [{ target: { kind: 'ordinary' } }] });
+    machine.setNoteText('i<MACHINE_ID> 0 1 220');
+    expect(prepareSharedScore(data)).toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('always-on'),
+    });
+    machine.getBlueSynthBuilder().setAlwaysOnInstrumentText('');
+    const retarget = new MultiplyProcessor();
+    retarget.setPfield('1');
+    retarget.setVal('0');
+    const offset = new AddProcessor();
+    offset.setPfield('1');
+    offset.setVal('2');
+    machine.getNoteProcessorChain().addProcessor(retarget);
+    machine.getNoteProcessorChain().addProcessor(offset);
+    expect(prepareSharedScore(data)).toMatchObject({
+      eligible: true,
+      events: [{ target: { kind: 'ordinary' }, pfields: [2, 0, 1, 220] }],
+    });
+  });
+
+  it('uses the request-local external Machine host exactly once and rejects a missing adapter', async () => {
+    const { data, group, machine, linked } = createSharedMachineFixture();
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('SCRIPT');
+    machine.setLanguageType('EXTERNAL');
+    machine.setCode('café かな');
+    machine.setCommandLine('isolated-generator $infile');
+    group[0]!.push(linked(2));
+    const missing = await prepareSharedScoreAsync(data);
+    expect(missing).toMatchObject({
+      eligible: false,
+      reason: expect.stringMatching(/EXTERNAL.*host adapter/),
+    });
+    const executeExternalMachine = vi.fn().mockResolvedValue('i1 0 1 330');
+    const prepared = await prepareSharedScoreAsync(data, { executeExternalMachine });
+    if (!prepared.eligible) throw new Error(prepared.reason);
+    expect(executeExternalMachine).toHaveBeenCalledExactlyOnceWith({
+      commandLine: 'isolated-generator $infile',
+      text: 'café かな',
+    });
+    const replay = await prepareSharedScoreAsync(data, {
+      executeExternalMachine,
+      readerExtensionOf: prepared.startup,
+    });
+    if (!replay.eligible) throw new Error(replay.reason);
+    expect(replay.events).toEqual(prepared.events);
+    expect(executeExternalMachine).toHaveBeenCalledTimes(1);
+  });
+
+  it('runs a Java-backed source once for an unchanged Score revision and validates final events', async () => {
+    const { data, group, machine, linked } = createSharedMachineFixture();
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('SCRIPT');
+    machine.setLanguageType('PYTHON');
+    machine.setCode('text emitted by the fixture runtime');
+    group[0]!.push(linked(2));
+    const evaluateJythonObjectBuilder = vi.fn().mockResolvedValue({
+      ok: true,
+      result: { scoreText: 'i1 0 1 330' },
+    });
+    const javaRuntimeClient = {
+      evaluateJythonObjectBuilder,
+    } as unknown as JavaRuntimeClientContract;
+    const first = await prepareSharedScoreAsync(data, { javaRuntimeClient });
+    if (!first.eligible) throw new Error(first.reason);
+    expect(first.events).toMatchObject([{ startBeat: 2, endBeat: 3 }]);
+    const replay = await prepareSharedScoreAsync(data, {
+      readerExtensionOf: first.startup,
+      javaRuntimeClient,
+    });
+    if (!replay.eligible) throw new Error(replay.reason);
+    expect(replay.events).toEqual(first.events);
+    expect(evaluateJythonObjectBuilder).toHaveBeenCalledTimes(1);
+    evaluateJythonObjectBuilder.mockResolvedValue({
+      ok: true,
+      result: { scoreText: 'i99 0 1 330' },
+    });
+    await expect(prepareSharedScoreAsync(data, { javaRuntimeClient })).resolves.toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('enabled instrument'),
+    });
+  });
 });
 
 describe('shared Score preparation', () => {

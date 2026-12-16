@@ -88,6 +88,16 @@ export function mayGenerateAfterClipEnd(
   );
 }
 
+/** Returns the final private target only if the processed p1 still explicitly addresses it. */
+export function resolveSoundOccurrence(note: Note): SoundOccurrence | undefined {
+  const occurrence = note.getSoundOccurrence();
+  if (!occurrence) return undefined;
+  const integral = /^-?(\d+)(?:\.\d+)?$/.exec(note.getPField(1)?.trim() ?? '')?.[1];
+  return integral !== undefined && Number(integral) === occurrence.instrumentNumber
+    ? occurrence
+    : undefined;
+}
+
 /** Bind only surviving final occurrences, after every parent and score processor. */
 export function finalizeSoundInstruments(
   notes: NoteList,
@@ -122,12 +132,8 @@ export function finalizeSoundInstruments(
       note.setSubjectiveDuration(end - start);
       note.setDeferredFileSeek(undefined);
     }
-    const occurrence = note.getSoundOccurrence();
-    if (!occurrence) continue;
-    const p1 = note.getPField(1);
-    const match = /^-?(\d+)(?:\.\d+)?$/.exec(p1 ?? '');
-    // A processor can deliberately retarget the event to another instrument.
-    if (!match || Number(match[1]) !== occurrence.instrumentNumber) {
+    const occurrence = resolveSoundOccurrence(note);
+    if (!occurrence) {
       note.setSoundOccurrence(undefined);
       continue;
     }

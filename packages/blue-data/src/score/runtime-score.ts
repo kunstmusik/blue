@@ -1,3 +1,7 @@
+import {
+  setExternalMachineExecutor,
+  type ExternalMachineExecutor,
+} from '../sound-objects/external';
 import { isStartupFunctionTable } from './startup-function-table';
 import type { BlueData } from '../blue-data';
 import { parseJavaDecimal } from '../automation/java-decimal';
@@ -9,9 +13,11 @@ import type { LiveMixerCompileOptions } from '../mixer/live-mixer-plan';
 import { resolveMixerGateIntent } from '../mixer/mute-solo-policy';
 import {
   buildRuntimeScoreCSD,
+  buildSharedRuntimeScoreCSDAsync,
   buildSharedLiveOnlyCSD,
   type RenderCsdResult,
 } from '../blue-data/csd-policy';
+import { PythonInstrument } from '../instruments/python-instrument';
 import { JavaScriptInstrument } from '../instruments/javascript-instrument';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import type { Instrument } from '../instruments/instrument';
@@ -20,6 +26,16 @@ import {
   JavaScriptSession,
   setJavaScriptSession,
 } from '../javascript-runtime';
+import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
+import {
+  createSharedMachinePlanBuilder,
+  type SharedMachinePlan,
+} from '../blue-data/shared-machine-plan';
+import type { CompileData } from '../compile-data';
+import { resolveSoundOccurrence } from '../sound-objects/sound-occurrences';
+import { Instance } from '../sound-objects/instance';
+import { Machine } from '../sound-objects/machine';
+import { PythonProcessor } from '../note-processors/python-processor';
 import { Comment } from '../sound-objects/comment';
 import type { NoteList } from '../sound-objects/note-list';
 import { JMask } from '../sound-objects/j-mask';
@@ -36,7 +52,8 @@ import { PianoRoll } from '../sound-objects/piano-roll';
 import { PolyObject } from '../sound-objects/poly-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { CurveType } from '../time/curve-type';
-import { createConstantPlaybackContext, type TimeContext } from '../time/time-context';
+import { TempoPoint } from '../time/tempo-point';
+import { createConstantPlaybackContext, TimeContext } from '../time/time-context';
 import {
   getTempoMapFromScoreText,
   getTempoScore,
@@ -46,6 +63,7 @@ import {
 import { AudioClip } from './audio/audio-clip';
 import {
   getAudioClipPlaybackDurationBeats,
+  getAudioClipScoreInterval,
   getAudioClipRenderedEntry,
   type AudioClipRenderedEntry,
 } from './audio/audio-clip-timing';
@@ -54,6 +72,7 @@ import {
   getOriginalTrackTarget,
   getRuntimeScoreEventKey,
   getSharedScoreEventOwner,
+  getSharedMachineOccurrenceId,
   MAX_RUNTIME_SCORE_EVENTS,
   MAX_RUNTIME_SCORE_PFIELDS,
   MAX_RUNTIME_SCORE_TOTAL_PFIELDS,
@@ -61,6 +80,7 @@ import {
   type RuntimePianoRollSource,
   type RuntimeTrackTarget,
   type SharedScoreSource,
+  type SharedScoreScope,
   setRuntimeScoreSources,
   setSharedScoreSources,
 } from './runtime-score-provenance';
@@ -141,6 +161,8 @@ export interface RuntimeScoreOptions {
 
 /** Score event with its original source, independent of the assigned orchestra target. */
 export interface SharedScoreEvent extends RuntimeScoreEvent {
+  /** Final explicit destination. Private events carry a compile-local p1 token and require occurrence binding. */
+  readonly target: SharedScoreEventTarget;
   /** Durable Track ID, or `null` for material outside all Tracks. */
   readonly trackId: string | null;
   /** Zero-based position in the generated Score before sorting by onset. */
@@ -150,6 +172,19 @@ export interface SharedScoreEvent extends RuntimeScoreEvent {
   /** Half-open numeric reader entry in project-rate frames, when this event has a reader. */
   readonly readerEntry?: AudioClipRenderedEntry;
 }
+
+/** Instrument destination selected after all Score transforms and processors. */
+export type SharedScoreEventTarget =
+  | {
+      /** Uses an installed Arrangement, Track or reader target. */
+      readonly kind: 'ordinary';
+    }
+  | {
+      /** Uses a private voice that must bind an adopted occurrence. */
+      readonly kind: 'self';
+      /** ID of the matching occurrence in the detached private Machine plan. */
+      readonly occurrenceId: string;
+    };
 
 /** Full-orchestra startup and the detached Score revision, or an eligibility diagnostic. */
 export type SharedScorePreparation =
@@ -178,6 +213,8 @@ export type SharedScorePreparation =
       readonly events: readonly SharedScoreEvent[];
       /** Durable Track IDs in project order, including empty and muted Tracks. */
       readonly trackIds: readonly string[];
+      /** Resources needed by surviving private Machine events, absent for an ordinary Score. */
+      readonly privateMachinePlan?: SharedMachinePlan;
       /** Original numeric definitions emitted in the compiled orchestra. */
       readonly instrumentNumbers: ReadonlySet<number>;
       /** Indicates that the Score has an authored upper playback bound. */
@@ -202,6 +239,18 @@ export interface SharedScoreOptions extends RuntimeScoreOptions {
   readonly audioWindowStartBeat?: number;
   /** Override the reader window end in project beats. Use -1 for a Clips-first Score join. */
   readonly audioWindowEndBeat?: number;
+  /** Host-owned isolated JavaScript session. When omitted, preparation opens and closes its own session as needed. */
+  readonly javaScriptSession?: JavaScriptSession;
+  /** Called before preparing active Machines. A host must not implicitly rerun their scripts on failure. */
+  readonly onMachinePreparation?: () => void;
+  /** Host-owned Java score evaluator for asynchronous Machine sources. */
+  readonly javaRuntimeClient?: JavaRuntimeClientContract | null;
+  /** Acquires the project Java adapter only when active Score work requires it. */
+  readonly ensureJavaRuntime?: () => Promise<JavaRuntimeClientContract | undefined>;
+  /** Request-local execution of active EXTERNAL Machine sources. Omit to reject external execution. */
+  readonly executeExternalMachine?: ExternalMachineExecutor;
+  /** Accepted private instrument source overlays keyed by canonical Machine identity. */
+  readonly acceptedPrivateMachineInstruments?: ReadonlyMap<string, BlueSynthBuilder>;
 }
 
 // Keep raw output private and only as long as the installed revision needs it.
@@ -214,7 +263,7 @@ const generatedByStartup = new WeakMap<
 const PORTABLE_SOURCE_IDS = new WeakMap<object, string>();
 let nextPortableSourceId = 1;
 
-function getPortableSourceId(node: object): string {
+export function getPortableSourceId(node: object): string {
   let id = PORTABLE_SOURCE_IDS.get(node);
   if (id === undefined) {
     id = String(nextPortableSourceId++);
@@ -257,9 +306,10 @@ function readGlobalTempo(globalScore: string): RuntimeScoreTempoPoint[] {
 
 export function readRuntimeScoreTempo(
   data: BlueData,
-  mode: 'shared' | 'clips' | 'score' = 'shared',
+  mode: 'shared' | 'clips' | 'score' | 'audition' = 'shared',
 ): RuntimeScoreTempoPoint[] {
   const clips = mode === 'clips';
+  const restrictRange = !clips && mode !== 'audition';
   const authoredScore = data.getGlobalOrcSco().getGlobalSco();
   let inBlockComment = false;
   const global = readGlobalTempo(
@@ -288,7 +338,7 @@ export function readRuntimeScoreTempo(
   if (global.length) {
     // Whole-CSD playback rebases note times, but emits the global statement verbatim.
     if (
-      !clips &&
+      restrictRange &&
       data.getRenderStartTime() !== 0 &&
       global.some((point) => point.bpm !== global[0]!.bpm)
     ) {
@@ -330,7 +380,7 @@ export function readRuntimeScoreTempo(
       'Runtime Score requires finite positive tempo and unique ordered beats starting at zero.',
     );
   }
-  if (!clips && project && global.length === 0) {
+  if (restrictRange && project && global.length === 0) {
     const start = data.getRenderStartTime();
     const end = data.getRenderEndTime();
     // getTempoScore emits only the initial BPM for the legacy open range [0, 0].
@@ -487,7 +537,11 @@ export function qualifyRuntimeScoreProcessors(chain: NoteProcessorChain): void {
   }
 }
 
-function qualifyPlacement(object: SharedNotePlacement | PolyObject, context: TimeContext): void {
+function qualifyPlacement(
+  object: SharedNotePlacement | PolyObject | Instance,
+  context: TimeContext,
+  qualifyProcessors = qualifyRuntimeScoreProcessors,
+): void {
   const start = object.getStartTime().toBeats(context);
   const duration = object.getSubjectiveDuration().toBeats(context);
   const repeat = object.getRepeatPoint()?.toBeats(context) ?? 0;
@@ -502,7 +556,7 @@ function qualifyPlacement(object: SharedNotePlacement | PolyObject, context: Tim
       'Runtime Score requires finite nonnegative placements and finite repeat points.',
     );
   }
-  qualifyRuntimeScoreProcessors(object.getNoteProcessorChain());
+  qualifyProcessors(object.getNoteProcessorChain());
 }
 
 function qualifyScore(score: Score): PianoRoll[] {
@@ -860,6 +914,7 @@ export function prepareRuntimeScore(
 }
 
 type SharedNotePlacement =
+  | Machine
   | PianoRoll
   | GenericScore
   | JavaScriptObject
@@ -867,31 +922,98 @@ type SharedNotePlacement =
   | PatternObject
   | TrackerObject;
 
-function collectSharedPlacements(score: Score, context: TimeContext) {
-  const placements: { item: SharedNotePlacement | AudioClip; trackId: string | null }[] = [];
+function collectSharedPlacements(data: BlueData, context: TimeContext) {
+  const score = data.getScore();
+  const placements: {
+    item: SharedNotePlacement | AudioClip;
+    trackId: string | null;
+    instances: readonly Instance[];
+  }[] = [];
   const trackIds = new Set<string>();
+  const activePath = new Set<object>();
+  let java = data
+    .getArrangement()
+    .getArrangement()
+    .some(({ enabled, instr }) => enabled && instr instanceof PythonInstrument);
+  let javaScript = false;
+  let external = false;
+  function qualifyProcessors(chain: NoteProcessorChain): void {
+    for (const processor of chain.getProcessors()) {
+      if (processor instanceof PythonProcessor) {
+        java = true;
+      } else if (
+        !(processor instanceof AddProcessor || processor instanceof MultiplyProcessor) ||
+        !/^[1-9]\d*$/.test(processor.getPfield()) ||
+        !Number.isFinite(Number(processor.getVal()))
+      ) {
+        throw new Error('Shared Score requires supported arithmetic or Python note processors.');
+      }
+    }
+  }
+  const audioMode =
+    getEffectiveTrackLayerMuteSoloMode(data, data.getMixer().isEnabled()) === 'audio';
+  const solo = score.some(
+    (group) => !(audioMode && group instanceof TrackLayerGroup) && group.hasSoloLayers(),
+  );
   const scoreProcessors = score.getNoteProcessorChain();
-  qualifyRuntimeScoreProcessors(scoreProcessors);
+  qualifyProcessors(scoreProcessors);
 
-  function add(item: unknown, trackId: string | null): void {
+  function add(
+    item: unknown,
+    trackId: string | null,
+    instances: readonly Instance[],
+    soloOverride?: boolean,
+  ): void {
+    if (activePath.has(item as object))
+      throw new Error('Shared Score contains a cyclic placement path.');
     if (item instanceof AudioClip && trackId !== null) {
-      placements.push({ item, trackId });
+      placements.push({ item, trackId, instances });
     } else if (item instanceof Comment) {
       return;
+    } else if (item instanceof PolyObject) {
+      qualifyPlacement(item, context, qualifyProcessors);
+      activePath.add(item);
+      const layerSolo = soloOverride ?? item.hasSoloLayers();
+      for (const layer of item) {
+        if (layer.isMuted() || (layerSolo && !layer.isSolo())) continue;
+        qualifyProcessors(layer.getNoteProcessorChain());
+        for (const child of layer) add(child, trackId, instances);
+      }
+      activePath.delete(item);
+    } else if (item instanceof Instance) {
+      qualifyPlacement(item, context, qualifyProcessors);
+      const source = item.getSoundObject();
+      if (!source) return;
+      activePath.add(item);
+      add(source, trackId, [...instances, item], soloOverride);
+      activePath.delete(item);
     } else if (
       item instanceof PianoRoll ||
       item instanceof GenericScore ||
       item instanceof JavaScriptObject ||
       item instanceof JMask ||
       item instanceof PatternObject ||
-      item instanceof TrackerObject
+      item instanceof TrackerObject ||
+      item instanceof Machine
     ) {
-      qualifyPlacement(item, context);
-      placements.push({ item, trackId });
+      const activeProcessors =
+        item instanceof Machine && item.getOutputMode() === 'AUDIO' ? () => {} : qualifyProcessors;
+      qualifyPlacement(item, context, activeProcessors);
+      java ||= item instanceof Machine && item.usesJavaRuntime();
+      javaScript ||=
+        item instanceof JavaScriptObject ||
+        (item instanceof Machine &&
+          item.hasCustomScore() &&
+          item.getScoreMode() === 'SCRIPT' &&
+          item.getLanguageType() === 'JAVASCRIPT');
+      external ||=
+        item instanceof Machine &&
+        item.hasCustomScore() &&
+        item.getScoreMode() === 'SCRIPT' &&
+        item.getLanguageType() === 'EXTERNAL';
+      placements.push({ item, trackId, instances });
     } else {
-      throw new Error(
-        'Shared playback supports PianoRoll, GenericScore, JavaScript, JMask, Pattern, Tracker, Comment and Track AudioClip placements.',
-      );
+      throw new Error('Unsupported Score placement for shared playback.');
     }
   }
 
@@ -901,8 +1023,11 @@ function collectSharedPlacements(score: Score, context: TimeContext) {
         const trackId = track.getUniqueId();
         if (trackIds.has(trackId)) throw new Error('Shared playback requires unique Track IDs.');
         trackIds.add(trackId);
+        const instrument = track.getInstrument();
+        java ||= instrument instanceof PythonInstrument && instrument.isEnabled();
+        if (!audioMode && (track.isMuted() || (solo && !track.isSolo()))) continue;
         const trackProcessors = track.getNoteProcessorChain();
-        qualifyRuntimeScoreProcessors(trackProcessors);
+        qualifyProcessors(trackProcessors);
         for (const item of track) {
           if (
             item instanceof AudioClip &&
@@ -912,22 +1037,30 @@ function collectSharedPlacements(score: Score, context: TimeContext) {
               'Remove the Track and Score note processors before using shared AudioClip playback.',
             );
           }
-          add(item, trackId);
+          add(item, trackId, []);
         }
       }
-    } else if (group instanceof PolyObject && group.getTimeBehavior() === TimeBehavior.NONE) {
-      qualifyPlacement(group, context);
-      for (const layer of group) {
-        qualifyRuntimeScoreProcessors(layer.getNoteProcessorChain());
-        for (const item of layer) add(item, null);
-      }
+    } else if (group instanceof PolyObject) {
+      add(group, null, [], solo);
     } else {
-      throw new Error(
-        'Shared playback requires Track groups or untransformed Sound Object groups.',
-      );
+      throw new Error('Shared playback requires Track or Sound Object groups.');
     }
   }
-  return { placements, trackIds };
+  return { placements, trackIds, java, javaScript, external };
+}
+
+export function createSharedAuditionContext(data: BlueData): TimeContext {
+  const context = new TimeContext(data.getScore().getTimeContext());
+  const tempo = context.getTempoMap();
+  const points = readRuntimeScoreTempo(data, 'audition');
+  tempo.reset();
+  for (const { beat, bpm, linear } of points) {
+    const curve = linear ? CurveType.LINEAR : CurveType.CONSTANT;
+    if (beat === 0) tempo.setTempoPoint(0, 0, bpm, curve);
+    else tempo.addTempoPoint(new TempoPoint(beat, bpm, curve));
+  }
+  tempo.setEnabled(true);
+  return context;
 }
 
 function sharedPlaybackContext(data: BlueData, tempo: readonly RuntimeScoreTempoPoint[]) {
@@ -944,6 +1077,7 @@ function selectSharedScoreAudioReaders(
   secondsPerBeat: number,
   startBeat: number,
   endBeat: number,
+  audition = false,
 ): AudioClip[] {
   const score = data.getScore();
   const bounded = endBeat >= 0 && (data.getRenderStartTime() !== 0 || endBeat !== 0);
@@ -960,8 +1094,10 @@ function selectSharedScoreAudioReaders(
         if (!(clip instanceof AudioClip)) continue;
         const start = clip.getStartTime().toBeats(context);
         if (bounded && start >= endBeat) continue;
-        const duration = getAudioClipPlaybackDurationBeats(clip, context, secondsPerBeat);
-        if (start + duration <= startBeat) continue;
+        const end = audition
+          ? (getAudioClipScoreInterval(clip, context, startBeat, endBeat)?.end ?? startBeat)
+          : start + getAudioClipPlaybackDurationBeats(clip, context, secondsPerBeat);
+        if (end <= startBeat) continue;
         clips.push(clip);
       }
     }
@@ -994,6 +1130,15 @@ export function collectSharedScoreAudioReaders(
 }
 
 function requiresSharedJavaScript(data: BlueData): boolean {
+  const seen = new Set<object>();
+  function containsJavaScript(item: unknown): boolean {
+    if (typeof item !== 'object' || item === null || seen.has(item)) return false;
+    seen.add(item);
+    if (item instanceof JavaScriptObject) return true;
+    if (item instanceof Instance) return containsJavaScript(item.getSoundObject());
+    return item instanceof PolyObject && item.some((layer) => layer.some(containsJavaScript));
+  }
+
   return (
     data
       .getArrangement()
@@ -1010,7 +1155,7 @@ function requiresSharedJavaScript(data: BlueData): boolean {
         return true;
       return (
         (group instanceof PolyObject || group instanceof TrackLayerGroup) &&
-        group.some((layer) => layer.some((item) => item instanceof JavaScriptObject))
+        group.some((layer) => layer.some(containsJavaScript))
       );
     })
   );
@@ -1030,16 +1175,52 @@ export async function prepareSharedScoreAsync(
   options: SharedScoreOptions = {},
   isCurrent: () => boolean = () => true,
 ): Promise<SharedScorePreparation> {
-  if (options.readerExtensionOf || !requiresSharedJavaScript(data))
-    return compileSharedScore(data, options);
+  return prepareSharedScoreWithClock(data, options, isCurrent, false);
+}
+
+export async function prepareSharedScoreWithClock(
+  data: BlueData,
+  options: SharedScoreOptions,
+  isCurrent: () => boolean,
+  audition: boolean,
+): Promise<SharedScorePreparation> {
   try {
-    await initializeJavaScriptRuntime();
     if (!isCurrent()) return { eligible: false, reason: 'Score preparation was cancelled.' };
-    const session = new JavaScriptSession();
+    const tempo = readRuntimeScoreTempo(data, audition ? 'audition' : 'shared');
+    const context = audition
+      ? createSharedAuditionContext(data)
+      : sharedPlaybackContext(data, tempo);
+    const inventory = collectSharedPlacements(data, context);
+    if (inventory.placements.some(({ item }) => item instanceof Machine))
+      options.onMachinePreparation?.();
+    const javaRuntimeClient =
+      options.javaRuntimeClient ??
+      (inventory.java ? await options.ensureJavaRuntime?.() : undefined);
+    if (!isCurrent()) return { eligible: false, reason: 'Score preparation was cancelled.' };
+    const asynchronous =
+      inventory.external || (inventory.java && (!options.readerExtensionOf || !!javaRuntimeClient));
+    const needsJavaScript = inventory.javaScript || requiresSharedJavaScript(data);
+    let session = options.javaScriptSession;
+    const ownsSession = !session && needsJavaScript && !options.readerExtensionOf;
+    if (ownsSession) {
+      await initializeJavaScriptRuntime();
+      if (!isCurrent()) return { eligible: false, reason: 'Score preparation was cancelled.' };
+      session = new JavaScriptSession();
+    }
     try {
-      return compileSharedScore(data, options, session);
+      const prepared = await compileSharedScore(
+        data,
+        { ...options, javaRuntimeClient },
+        session,
+        audition,
+        asynchronous,
+        isCurrent,
+      );
+      return isCurrent()
+        ? prepared
+        : { eligible: false, reason: 'Score preparation was cancelled.' };
     } finally {
-      session.dispose();
+      if (ownsSession) session?.dispose();
     }
   } catch (error) {
     return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
@@ -1059,25 +1240,41 @@ export function prepareSharedScore(
   data: BlueData,
   options: SharedScoreOptions = {},
 ): SharedScorePreparation {
-  if (!options.readerExtensionOf && requiresSharedJavaScript(data)) {
-    return {
-      eligible: false,
-      reason: 'Use prepareSharedScoreAsync for JavaScript SoundObjects and instruments.',
-    };
+  try {
+    const tempo = readRuntimeScoreTempo(data);
+    const inventory = collectSharedPlacements(data, sharedPlaybackContext(data, tempo));
+    if (
+      !options.readerExtensionOf &&
+      (inventory.java ||
+        inventory.javaScript ||
+        inventory.external ||
+        requiresSharedJavaScript(data))
+    ) {
+      return {
+        eligible: false,
+        reason: 'Use prepareSharedScoreAsync for script-backed Score objects and instruments.',
+      };
+    }
+    return compileSharedScore(data, options) as SharedScorePreparation;
+  } catch (error) {
+    return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
   }
-  return compileSharedScore(data, options);
 }
 
 function compileSharedScore(
   data: BlueData,
   options: SharedScoreOptions,
   session?: JavaScriptSession,
-): SharedScorePreparation {
+  audition = false,
+  asynchronous = false,
+  isCurrent: () => boolean = () => true,
+): SharedScorePreparation | Promise<SharedScorePreparation> {
   try {
-    const score = data.getScore();
-    const tempo = readRuntimeScoreTempo(data);
+    const tempo = readRuntimeScoreTempo(data, audition ? 'audition' : 'shared');
     const bpm = tempo[0]!.bpm;
-    const context = sharedPlaybackContext(data, tempo);
+    const context = audition
+      ? createSharedAuditionContext(data)
+      : sharedPlaybackContext(data, tempo);
     const audioReaders = new Set(
       selectSharedScoreAudioReaders(
         data,
@@ -1085,9 +1282,10 @@ function compileSharedScore(
         60 / bpm,
         options.audioWindowStartBeat ?? data.getRenderStartTime(),
         options.audioWindowEndBeat ?? data.getRenderEndTime(),
+        audition,
       ),
     );
-    const original = collectSharedPlacements(score, context);
+    const original = collectSharedPlacements(data, context);
     const snapshot = data.deepCopy('history');
     if (options.liveMixer)
       copyMixerRuntimeIdentities(data.getMixer(), snapshot.getMixer(), options.liveMixer);
@@ -1095,7 +1293,7 @@ function compileSharedScore(
       options.startupTrackIds && retainSharedStartupTracks(data, snapshot, options.startupTrackIds);
     const snapshotScore = snapshot.getScore();
     snapshotScore.setTimeContext(context);
-    const { placements } = collectSharedPlacements(snapshotScore, context);
+    const { placements } = collectSharedPlacements(snapshot, context);
     const rolls = original.placements.flatMap(({ item }) =>
       item instanceof PianoRoll ? [item] : [],
     );
@@ -1106,27 +1304,46 @@ function compileSharedScore(
     const placementKeys = new Set<string>();
     const retained = options.readerExtensionOf && generatedByStartup.get(options.readerExtensionOf);
     const instruments = new Map(retained?.instruments);
-    const sharedSources = new Map<object, SharedScoreSource>();
-    const pianoSources = new Map<PianoRoll, RuntimePianoRollSource>();
+    const sharedSources: SharedScoreScope = { sources: new Map(), instances: new Map() };
+    const cachedSources: SharedScoreSource[] = [];
     const preparedAudio = new Map<AudioClip, string>();
-    placements.forEach(({ item, trackId }, index) => {
-      const source = original.placements[index]!.item;
+    placements.forEach(({ item, trackId, instances }, index) => {
+      const canonical = original.placements[index]!;
+      const source = canonical.item;
       if (source instanceof AudioClip && !audioReaders.has(source)) return;
-      const placementKey = getIdentity(source);
-      if (!placementKey || placementKeys.has(placementKey)) {
+      const sourceKey = getIdentity(source);
+      const placementKey = instances.length
+        ? JSON.stringify([...canonical.instances.map(getIdentity), sourceKey])
+        : sourceKey;
+      if (!sourceKey.trim() || placementKeys.has(placementKey)) {
         throw new Error('Shared playback requires a unique identity for each Score placement.');
       }
       placementKeys.add(placementKey);
-      const owner = { trackId, reader: item instanceof AudioClip };
-      sharedSources.set(item, {
+      const owner = {
+        trackId,
+        reader: item instanceof AudioClip,
+        ...(source instanceof Machine && { machineId: sourceKey, placementKey }),
+      };
+      let scope = sharedSources;
+      for (const instance of instances) {
+        let nested = scope.instances.get(instance);
+        if (!nested) {
+          nested = { sources: new Map(), instances: new Map() };
+          scope.instances.set(instance, nested);
+        }
+        scope = nested;
+      }
+      const sourceState: SharedScoreSource = {
         placementKey,
         owner,
         generated: retained?.notes.get(placementKey),
-      });
+      };
+      cachedSources.push(sourceState);
+      scope.sources.set(item, sourceState);
       if (item instanceof PianoRoll && source instanceof PianoRoll) {
         const notes = source.getNotes();
         const noteKeys = new Map(item.getNotes().map((note, i) => [note, getIdentity(notes[i]!)]));
-        pianoSources.set(item, { placementKey, noteKeys, budget, owner });
+        sourceState.piano = { placementKey, noteKeys, budget, owner };
       }
       if (item instanceof AudioClip && usesScoreAudioClipTable(item)) {
         const path = options.preparedAudioBySourceKey?.get(placementKey);
@@ -1138,152 +1355,219 @@ function compileSharedScore(
 
     // Optional Orchestra capacity can cause a second compile of the same snapshot.
     // Reuse script output but give the new event list a fresh field budget.
-    if (session) snapshot.processOnLoad(session);
-    const compiled = buildRuntimeScoreCSD(
-      snapshot,
-      (compileData) => {
-        budget.remainingFields = MAX_RUNTIME_SCORE_TOTAL_PFIELDS;
-        if (session) setJavaScriptSession(compileData, session);
-        setRuntimeScoreSources(compileData, pianoSources);
-        setSharedScoreSources(
-          compileData,
-          sharedSources,
-          budget,
-          instruments,
-          !!options.readerExtensionOf,
-        );
-        prepareClipAudioReaders(
-          compileData,
-          options.startupTrackIds ?? original.trackIds,
-          context,
-          60 / bpm,
-        );
-        for (const [clip, path] of preparedAudio)
-          registerPreparedClipAudio(compileData, clip, path);
-      },
-      options.emitMetering,
-      options.layoutManifest,
-      undefined,
-      true,
-      options.liveMixer,
-      options.liveOrchestra,
-    );
-
-    const startBeat = snapshot.getRenderStartTime();
-    const renderEnd = snapshot.getRenderEndTime();
-    const bounded = renderEnd >= 0 && (startBeat !== 0 || renderEnd !== 0);
-    const mixer = snapshot.getMixer();
-    const tailSeconds = mixer.isEnabled() ? mixer.getExtraRenderTime() * (60 / bpm) : 0;
-    if (
-      !Number.isFinite(startBeat) ||
-      startBeat < 0 ||
-      !Number.isFinite(renderEnd) ||
-      (bounded && renderEnd <= startBeat) ||
-      !Number.isFinite(tailSeconds) ||
-      tailSeconds < 0 ||
-      tailSeconds > 60
-    ) {
-      throw new Error(
-        'Shared playback requires a finite render range and a mixer tail between 0 and 60 seconds.',
+    const configure = (compileData: CompileData) => {
+      budget.remainingFields = MAX_RUNTIME_SCORE_TOTAL_PFIELDS;
+      if (session) setJavaScriptSession(compileData, session);
+      setExternalMachineExecutor(compileData, options.executeExternalMachine);
+      setSharedScoreSources(
+        compileData,
+        sharedSources,
+        budget,
+        instruments,
+        !!options.readerExtensionOf,
       );
-    }
-    validateRuntimeAutomationChannels(compiled.startup.parameters ?? []);
-    if (compiled.events.length > MAX_RUNTIME_SCORE_EVENTS) {
-      throw new Error('Shared Score exceeds the available event capacity.');
-    }
+      prepareClipAudioReaders(
+        compileData,
+        options.startupTrackIds ?? original.trackIds,
+        context,
+        60 / bpm,
+        audition,
+      );
+      for (const [clip, path] of preparedAudio) registerPreparedClipAudio(compileData, clip, path);
+    };
 
-    const keys = new Set<string>();
-    let extent = startBeat;
-    const events = compiled.events.map((note, sourceOrder): SharedScoreEvent => {
-      const key = getRuntimeScoreEventKey(note);
-      const owner = getSharedScoreEventOwner(note);
-      if (key === undefined || owner === undefined || keys.has(key)) {
-        throw new Error(
-          'Shared playback requires unique ownership and provenance for every Score event.',
-        );
-      }
-      keys.add(key);
-      const trackTarget = options.liveOrchestra && getOriginalTrackTarget(note);
-      const overlay =
-        trackTarget?.assignable && owner.trackId !== null
-          ? options.liveOrchestra?.acceptedTrackTargets?.get(owner.trackId)
-          : undefined;
-      const pfields = note
-        .toScoreText()
-        .slice(1)
-        .split('\t')
-        .map((field, index) => {
-          const value =
-            index === 0 &&
-            overlay !== undefined &&
-            !compiled.enabledTargets.has(Math.trunc(Number(field)))
-              ? (replaceTrackInstrumentP1(field, overlay) ?? field)
-              : field;
-          if (!RUNTIME_SCORE_NUMBER.test(value)) {
-            throw new Error('Shared playback requires numeric Score event fields.');
-          }
-          return Number(value);
-        });
-      const [target, onset, duration] = pfields;
-      const end = onset! + duration!;
+    const complete = (
+      compiled: ReturnType<typeof buildRuntimeScoreCSD>,
+    ): SharedScorePreparation => {
+      const startBeat = snapshot.getRenderStartTime();
+      const renderEnd = snapshot.getRenderEndTime();
+      const bounded = renderEnd >= 0 && (startBeat !== 0 || renderEnd !== 0);
+      const mixer = snapshot.getMixer();
+      const tailBeats = mixer.isEnabled() ? mixer.getExtraRenderTime() : 0;
+      const tailSeconds = audition
+        ? context.beatsToSeconds(renderEnd + tailBeats) - context.beatsToSeconds(renderEnd)
+        : tailBeats * (60 / bpm);
       if (
-        note.isTiedNote() ||
-        onset! < 0 ||
-        !(end > onset!) ||
-        !Number.isFinite(end) ||
-        pfields.some((value) => !Number.isFinite(value)) ||
-        pfields.length > MAX_RUNTIME_SCORE_PFIELDS ||
-        !compiled.enabledTargets.has(Math.trunc(target!))
+        !Number.isFinite(startBeat) ||
+        startBeat < 0 ||
+        !Number.isFinite(renderEnd) ||
+        (bounded && renderEnd <= startBeat) ||
+        !Number.isFinite(tailSeconds) ||
+        tailSeconds < 0 ||
+        tailSeconds > 60
       ) {
         throw new Error(
-          'Shared playback requires finite positive Score intervals and enabled instrument targets.',
+          'Shared playback requires a finite render range and a mixer tail between 0 and 60 seconds.',
         );
       }
-      if (!owner.automation) extent = Math.max(extent, end);
-      const readerEntry = owner.reader
-        ? getAudioClipRenderedEntry({
-            outputSampleRate: Number(snapshot.getProjectProperties().sampleRate),
-            durationSeconds: pfields[6]!,
-            enteredSeconds: pfields[5]!,
-          })
-        : undefined;
-      if (owner.reader && !readerEntry)
-        throw new Error('The Score reader has no remaining prepared output frames.');
+      validateRuntimeAutomationChannels(compiled.startup.parameters ?? []);
+      if (compiled.events.length > MAX_RUNTIME_SCORE_EVENTS) {
+        throw new Error('Shared Score exceeds the available event capacity.');
+      }
+
+      const keys = new Set<string>();
+      const privateMachines = createSharedMachinePlanBuilder(
+        context,
+        {
+          csdText: compiled.startup.csdText,
+          dependencySignature: compiled.startupDependencySignature,
+        },
+        options.acceptedPrivateMachineInstruments,
+      );
+      let extent = startBeat;
+      const events = [...compiled.events].flatMap((note, sourceOrder): SharedScoreEvent[] => {
+        const key = getRuntimeScoreEventKey(note);
+        const owner = getSharedScoreEventOwner(note);
+        if (key === undefined || owner === undefined || keys.has(key)) {
+          throw new Error(
+            'Shared playback requires unique ownership and provenance for every Score event.',
+          );
+        }
+        keys.add(key);
+        const occurrence = resolveSoundOccurrence(note);
+        const trackTarget =
+          !occurrence && options.liveOrchestra ? getOriginalTrackTarget(note) : undefined;
+        const overlay =
+          trackTarget?.assignable && owner.trackId !== null
+            ? options.liveOrchestra?.acceptedTrackTargets?.get(owner.trackId)
+            : undefined;
+        const pfields = note
+          .toScoreText()
+          .slice(1)
+          .split('\t')
+          .map((field, index) => {
+            const value =
+              index === 0 &&
+              overlay !== undefined &&
+              !compiled.enabledTargets.has(Math.trunc(Number(field)))
+                ? (replaceTrackInstrumentP1(field, overlay) ?? field)
+                : field;
+            if (!RUNTIME_SCORE_NUMBER.test(value)) {
+              throw new Error('Shared playback requires numeric Score event fields.');
+            }
+            return Number(value);
+          });
+        const [target, onset, duration] = pfields;
+        const authoredEnd = onset! + duration!;
+        const eventStart = audition ? Math.max(startBeat, onset!) : onset!;
+        const eventEnd = audition
+          ? Math.min(owner.automation ? Infinity : renderEnd, authoredEnd)
+          : authoredEnd;
+        if (audition && (authoredEnd <= startBeat || (!owner.automation && onset! >= renderEnd)))
+          return [];
+        const occurrenceId = occurrence && getSharedMachineOccurrenceId(note);
+        if (
+          note.isTiedNote() ||
+          onset! < 0 ||
+          !(eventEnd > eventStart) ||
+          !Number.isFinite(eventEnd) ||
+          pfields.some((value) => !Number.isFinite(value)) ||
+          pfields.length > MAX_RUNTIME_SCORE_PFIELDS ||
+          (!occurrenceId && !compiled.enabledTargets.has(Math.trunc(target!)))
+        ) {
+          throw new Error(
+            'Shared playback requires finite positive Score intervals and enabled instrument targets.',
+          );
+        }
+        const inRange = !bounded || eventStart < renderEnd;
+        if (occurrence && (!occurrenceId || !owner.machineId))
+          throw new Error('Shared private event has no Machine occurrence owner.');
+        if (occurrence && occurrenceId && owner.machineId) {
+          if (!inRange) return [];
+          privateMachines.capture(
+            { id: occurrenceId, ownerId: owner.machineId, trackId: owner.trackId },
+            occurrence,
+            onset!,
+            duration!,
+          );
+        }
+        if (!owner.automation) extent = Math.max(extent, eventEnd);
+        if (audition && owner.reader)
+          pfields[5] =
+            pfields[5]! + context.beatsToSeconds(eventStart) - context.beatsToSeconds(onset!);
+        if (audition) {
+          pfields[1] = eventStart;
+          pfields[2] = eventEnd - eventStart;
+        }
+        const readerEntry = owner.reader
+          ? getAudioClipRenderedEntry({
+              outputSampleRate: Number(snapshot.getProjectProperties().sampleRate),
+              durationSeconds: pfields[6]!,
+              enteredSeconds: pfields[5]!,
+            })
+          : undefined;
+        if (owner.reader && !readerEntry)
+          throw new Error('The Score reader has no remaining prepared output frames.');
+        return [
+          {
+            key,
+            target: occurrenceId ? { kind: 'self', occurrenceId } : { kind: 'ordinary' },
+            trackId: owner.trackId,
+            reader: owner.reader,
+            sourceOrder,
+            startBeat: eventStart,
+            endBeat: eventEnd,
+            pfields,
+            readerEntry: readerEntry ?? undefined,
+            ...(trackTarget ? { trackTarget } : {}),
+          },
+        ];
+      });
+      events.sort((a, b) => a.startBeat - b.startBeat);
+      const generated = new Map<string, NoteList>();
+      for (const source of cachedSources) {
+        if (source.generated) generated.set(source.placementKey, source.generated);
+      }
+      const privateMachinePlan = privateMachines.finish();
+      if (generated.size || instruments.size)
+        generatedByStartup.set(compiled.startup, { notes: generated, instruments });
       return {
-        key,
-        trackId: owner.trackId,
-        reader: owner.reader,
-        sourceOrder,
-        startBeat: onset!,
-        endBeat: end,
-        pfields,
-        readerEntry: readerEntry ?? undefined,
-        ...(trackTarget ? { trackTarget } : {}),
+        eligible: true,
+        startup: compiled.startup,
+        startupDependencySignature: compiled.startupDependencySignature,
+        ...(projectedMixer && {
+          startupGateIntent: resolveMixerGateIntent(mixer, Boolean(compiled.startup.liveMixer)),
+        }),
+        startBeat,
+        endBeat: bounded ? renderEnd : extent,
+        bounded,
+        tailSeconds,
+        tempo,
+        events,
+        ...(privateMachinePlan.occurrences.length && { privateMachinePlan }),
+        trackIds: [...original.trackIds],
+        instrumentNumbers: compiled.enabledTargets,
       };
-    });
-    events.sort((a, b) => a.startBeat - b.startBeat);
-    const generated = new Map<string, NoteList>();
-    for (const source of sharedSources.values()) {
-      if (source.generated) generated.set(source.placementKey, source.generated);
-    }
-    if (generated.size || instruments.size)
-      generatedByStartup.set(compiled.startup, { notes: generated, instruments });
-    return {
-      eligible: true,
-      startup: compiled.startup,
-      startupDependencySignature: compiled.startupDependencySignature,
-      ...(projectedMixer && {
-        startupGateIntent: resolveMixerGateIntent(mixer, Boolean(compiled.startup.liveMixer)),
-      }),
-      startBeat,
-      endBeat: bounded ? renderEnd : extent,
-      bounded,
-      tailSeconds,
-      tempo,
-      events,
-      trackIds: [...original.trackIds],
-      instrumentNumbers: compiled.enabledTargets,
     };
+
+    if (asynchronous) {
+      return (async () => {
+        if (!options.readerExtensionOf) {
+          if (audition) await snapshotScore.processOnLoadAsync(session, options.javaRuntimeClient);
+          else await snapshot.processOnLoadAsync(session, options.javaRuntimeClient);
+        }
+        if (!isCurrent()) throw new Error('Score preparation was cancelled.');
+        return complete(
+          await buildSharedRuntimeScoreCSDAsync(snapshot, configure, { ...options, session }),
+        );
+      })();
+    }
+    if (session && !options.readerExtensionOf) {
+      if (audition) snapshotScore.processOnLoad(session);
+      else snapshot.processOnLoad(session);
+    }
+    return complete(
+      buildRuntimeScoreCSD(
+        snapshot,
+        configure,
+        options.emitMetering,
+        options.layoutManifest,
+        undefined,
+        true,
+        options.liveMixer,
+        options.liveOrchestra,
+      ),
+    );
   } catch (error) {
     return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
   }

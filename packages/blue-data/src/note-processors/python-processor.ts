@@ -1,3 +1,7 @@
+import {
+  getRuntimeScoreEventKey,
+  restoreRuntimeScoreEvent,
+} from '../score/runtime-score-provenance';
 import { XmlLoadContext } from '../serialization/xml-load';
 import { validateProcessorXml } from './xml-policy';
 import { Element } from '../serialization/xml-reader';
@@ -16,6 +20,7 @@ import { NoteProcessorException } from './note-processor-exception';
 const JAVA_TYPE = 'blue.noteProcessor.PythonProcessor';
 
 interface NoteRenderMetadata {
+  note: Note;
   fileSeekProvenance: FileSeekProvenance | undefined;
   trackInstrumentTarget: ReturnType<Note['getTrackInstrumentTarget']>;
   soundOccurrence: ReturnType<Note['getSoundOccurrence']>;
@@ -55,7 +60,10 @@ function serializeNoteList(notes: NoteList): {
     const deferredFileSeek = note.getDeferredFileSeek();
     const renderMetadataId = fileSeekProvenance
       ? `file-seek-${index}`
-      : trackInstrumentTarget || soundOccurrence || deferredFileSeek
+      : trackInstrumentTarget ||
+          soundOccurrence ||
+          deferredFileSeek ||
+          getRuntimeScoreEventKey(note)
         ? `render-note-${index}`
         : undefined;
     if (renderMetadataId) {
@@ -64,6 +72,7 @@ function serializeNoteList(notes: NoteList): {
         trackInstrumentTarget,
         soundOccurrence,
         startTime: note.getStartTime(),
+        note,
         deferredFileSeek,
       });
     }
@@ -84,6 +93,7 @@ function deserializeNoteList(
   renderMetadataById: ReadonlyMap<string, NoteRenderMetadata>,
 ): NoteList {
   const noteList = new NoteList();
+  const copies = new Map<Note, number>();
 
   for (const serialized of notes) {
     const count = Math.max(serialized.pfields.length, 3);
@@ -98,6 +108,9 @@ function deserializeNoteList(
     if (serialized.renderMetadataId) {
       const metadata = renderMetadataById.get(serialized.renderMetadataId);
       if (metadata) {
+        const copyIndex = copies.get(metadata.note) ?? 0;
+        copies.set(metadata.note, copyIndex + 1);
+        restoreRuntimeScoreEvent(metadata.note, note, copyIndex);
         note.setFileSeekProvenance(metadata.fileSeekProvenance);
         note.setTrackInstrumentTarget(metadata.trackInstrumentTarget);
         note.setDeferredFileSeek(metadata.deferredFileSeek);

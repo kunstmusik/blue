@@ -23,6 +23,30 @@ export interface ExternalCommandExecutor {
   execute(commandLine: string, textBody: string, projectDir: string | null): string;
 }
 
+/** Source passed to the host for one request-local external Machine evaluation. */
+export interface ExternalMachineRequest {
+  /** Authored command with the normal Blue input and output file placeholders. */
+  readonly commandLine: string;
+  /** Expanded UTF-8 input source delivered to the command. */
+  readonly text: string;
+}
+
+/** Host-owned asynchronous generation, using the project and cancellation authority captured for the request. */
+export type ExternalMachineExecutor = (request: ExternalMachineRequest) => Promise<string>;
+
+const machineExecutors = new WeakMap<CompileData, { execute?: ExternalMachineExecutor }>();
+
+export function setExternalMachineExecutor(
+  compileData: CompileData,
+  execute?: ExternalMachineExecutor,
+): void {
+  machineExecutors.set(compileData, { execute });
+}
+
+export function getScopedMachineExecutor(compileData: CompileData) {
+  return machineExecutors.get(compileData);
+}
+
 let _executor: ExternalCommandExecutor | null = null;
 
 /** Registers the host adapter used to run external score commands. */

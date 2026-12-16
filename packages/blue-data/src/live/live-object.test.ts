@@ -20,7 +20,7 @@ describe('LiveObject XML round-trip', () => {
   });
 
   it.each(['AUDIO', 'BOTH'] as const)(
-    'rejects a %s Machine loaded through a shared Live reference',
+    'retains a %s Machine loaded through a shared Live reference',
     (mode) => {
       const machine = new Machine();
       machine.setOutputMode(mode);
@@ -31,11 +31,19 @@ describe('LiveObject XML round-trip', () => {
       const references = new ObjRefLoadMap();
       references.register('shared', machine);
 
-      expect(() =>
-        LiveObject.loadFromXML(Element.parse(live.saveAsXML().toXml()), references),
-      ).toThrow(/Live Space/);
+      const loaded = LiveObject.loadFromXML(Element.parse(live.saveAsXML().toXml()), references);
+      expect((loaded.getSoundObject() as Instance).getSoundObject()).toBe(machine);
+      expect(loaded.saveAsXML().toXml()).toContain('soundObjectLibraryID="shared"');
     },
   );
+
+  it('diagnoses malformed nested Machine data before publishing a Live cell', () => {
+    const malformed = new Element('liveObject');
+    const machine = new Machine().saveAsXML();
+    machine.getElement('outputMode')!.setText('UNKNOWN');
+    malformed.addElement(machine);
+    expect(() => LiveObject.loadFromXML(malformed)).toThrow(/outputMode.*AUDIO, SCORE, BOTH/);
+  });
 
   it('saves and loads default LiveObject', () => {
     const original = new LiveObject();

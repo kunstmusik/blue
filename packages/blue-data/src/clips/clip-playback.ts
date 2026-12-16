@@ -1,3 +1,18 @@
+import {
+  setExternalMachineExecutor,
+  type ExternalMachineExecutor,
+} from '../sound-objects/external';
+import {
+  createSharedMachinePlanBuilder,
+  type SharedMachinePlan,
+} from '../blue-data/shared-machine-plan';
+import { Machine } from '../sound-objects/machine';
+import { deferSoundInstruments, resolveSoundOccurrence } from '../sound-objects/sound-occurrences';
+import {
+  initializeJavaScriptRuntime,
+  JavaScriptSession,
+  disposeJavaScriptCompileState,
+} from '../javascript-runtime';
 import { CSOUND_MAX_OUTPUT_CHANNELS } from '../project-properties';
 import type { BlueData } from '../blue-data';
 import {
@@ -7,7 +22,6 @@ import {
   type RenderCsdResult,
 } from '../blue-data/csd-policy';
 import { CompileData } from '../compile-data';
-import type { JavaScriptSession } from '../javascript-runtime';
 import type { JavaRuntimeClientContract } from '../java-runtime';
 import type { ScoreGenerationOptions } from '../score/score-generation-options';
 import { replaceTrackInstrumentP1 } from '../score/score-generation-options';
@@ -25,6 +39,7 @@ import { GenericInstrument } from '../instruments/generic-instrument';
 import type { Instrument } from '../instruments/instrument';
 import { JavaScriptInstrument } from '../instruments/javascript-instrument';
 import { PythonInstrument } from '../instruments/python-instrument';
+import { PythonProcessor } from '../note-processors/python-processor';
 import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { AudioClip } from '../score/audio/audio-clip';
 import { getAudioClipStretchBounds } from '../score/audio/audio-clip-stretch';
@@ -42,6 +57,8 @@ import {
   qualifyRuntimeScoreRollNotes,
   readRuntimeScoreTempo,
   type RuntimeScoreEvent,
+  type SharedScoreEventTarget,
+  getPortableSourceId,
   type RuntimeScoreOptions,
   type RuntimeScoreTempoPoint,
 } from '../score/runtime-score';
@@ -102,7 +119,15 @@ export interface PreparedPlaybackClip {
   /** Prepared pass in project-rate output frames for shared playback. */
   readonly readerEntry?: AudioClipRenderedEntry;
   /** Finite numeric events in clip-local beat coordinates, sorted by onset. */
-  readonly events: readonly RuntimeScoreEvent[];
+  readonly events: readonly PreparedClipEvent[];
+  /** Private resources used by this cycle, with clocks measured from launch. */
+  readonly privateMachinePlan?: SharedMachinePlan;
+}
+
+/** One finite Clip event, with an explicit occurrence destination when it uses a private Machine. */
+export interface PreparedClipEvent extends RuntimeScoreEvent {
+  /** Omitted for installed ordinary targets. */
+  readonly target?: Extract<SharedScoreEventTarget, { kind: 'self' }>;
 }
 
 /** The detached launcher startup and selected cycles, or a recoverable diagnostic. */
@@ -443,6 +468,16 @@ function validateAudioClipFades(item: AudioClip): void {
   }
 }
 
+function machineClipProcessorChain(machine: Machine): NoteProcessorChain {
+  const chain = new NoteProcessorChain();
+  if (machine.hasCustomScore()) {
+    for (const processor of machine.getNoteProcessorChain().getProcessors()) {
+      if (!(processor instanceof PythonProcessor)) chain.addProcessor(processor);
+    }
+  }
+  return chain;
+}
+
 function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | null {
   if (item instanceof AudioClip) {
     validateAudioClipFades(item);
@@ -453,6 +488,10 @@ function qualifyClipSource(item: TrackItem, context: TimeContext): PianoRoll | n
   while (source instanceof Instance && Object.getPrototypeOf(source) === Instance.prototype) {
     qualifyRuntimeScoreProcessors(source.getNoteProcessorChain());
     source = source.getSoundObject()!;
+  }
+  if (source instanceof Machine) {
+    qualifyRuntimeScoreProcessors(machineClipProcessorChain(source));
+    return null;
   }
   qualifyRuntimeScoreProcessors(source.getNoteProcessorChain());
   if (source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype) {
@@ -518,14 +557,16 @@ function prepareLocalEvents(
   allowEmptyCycle: boolean,
   retainTrackTarget: boolean,
   acceptedTrackTarget?: number,
-): RuntimeScoreEvent[] {
+  getPrivateTarget?: (note: Note) => PreparedClipEvent['target'],
+): PreparedClipEvent[] {
   if (!notes.length && !allowEmptyCycle)
     throw new Error('Add at least one playable event to this clip.');
   if (notes.length > MAX_RUNTIME_SCORE_EVENTS)
     throw new Error('Reduce the number of events in this clip.');
-  const events: RuntimeScoreEvent[] = [];
+  const events: PreparedClipEvent[] = [];
   for (const note of notes) {
-    const originalTrackTarget = retainTrackTarget && getOriginalTrackTarget(note);
+    const privateTarget = getPrivateTarget?.(note);
+    const originalTrackTarget = !privateTarget && retainTrackTarget && getOriginalTrackTarget(note);
     const currentP1 = note.getPField(1);
     const currentId = Math.trunc(Number(currentP1));
     const alternate =
@@ -539,7 +580,7 @@ function prepareLocalEvents(
     const checked = validateNoteBoundsAndPFields(note, durationBeats, alternate);
     if (!checked.ok) throw new Error(checked.message);
     const { startBeat, endBeat, pfields } = checked;
-    if (!(cell.item instanceof AudioClip)) {
+    if (!(cell.item instanceof AudioClip) && !privateTarget) {
       const target = pfields[0]!;
       const number = Math.trunc(target);
       if (
@@ -558,6 +599,7 @@ function prepareLocalEvents(
       endBeat,
       pfields,
       ...(originalTrackTarget ? { trackTarget: originalTrackTarget } : {}),
+      ...(privateTarget && { target: privateTarget }),
     });
   }
   return events.sort((a, b) => a.startBeat - b.startBeat);
@@ -626,6 +668,16 @@ export interface ClipPlaybackOptions extends RuntimeScoreOptions {
   readonly preparedAudioByClipId?: ReadonlyMap<string, string>;
   /** Include the project-rate frame range for AudioClip readers in the shared orchestra. */
   readonly sharedOrchestra?: boolean;
+  /** Prepare private resources only after the host has negotiated grouped Machine admission. */
+  readonly privateMachines?: boolean;
+  /** Acquires Java only for selected Java-backed sources or required startup instruments. */
+  readonly ensureJavaRuntime?: () => Promise<JavaRuntimeClientContract | undefined>;
+  /** Checks that the launch or refresh still owns preparation before and after asynchronous work. */
+  readonly isCurrent?: () => boolean;
+  /** Request-local execution of active EXTERNAL Machine sources in asynchronous preparation. */
+  readonly executeExternalMachine?: ExternalMachineExecutor;
+  /** Accepted instrument sources keyed by canonical Machine identity. */
+  readonly acceptedPrivateMachineInstruments?: ReadonlyMap<string, BlueSynthBuilder>;
 }
 
 function classifyInstrumentVerification(
@@ -1047,7 +1099,9 @@ function assessSoundObjectCell(
   }
 
   const source = refResult.source;
-  const sourceProcErr = validateClipProcessorChain(source.getNoteProcessorChain());
+  const sourceProcErr = validateClipProcessorChain(
+    source instanceof Machine ? machineClipProcessorChain(source) : source.getNoteProcessorChain(),
+  );
   const sourceProcessorsValid = sourceProcErr === null;
   if (!sourceProcessorsValid) {
     addReason({
@@ -1067,6 +1121,30 @@ function assessSoundObjectCell(
     source instanceof PianoRoll && Object.getPrototypeOf(source) === PianoRoll.prototype;
   const isGenericScore =
     source instanceof GenericScore && Object.getPrototypeOf(source) === GenericScore.prototype;
+
+  if (source instanceof Machine) {
+    if (
+      !instanceProcessorsValid ||
+      !sourceProcessorsValid ||
+      !trackProcessorsValid ||
+      !scoreProcessorsValid ||
+      !Number.isFinite(durationBeats) ||
+      durationBeats <= 0
+    )
+      return { events: 0, fields: 0 };
+    deferredChecks.add('Machine score generation and private instrument bindings');
+    addReason({
+      kind: 'bin',
+      status: 'outstanding',
+      code: 'machine-launch-preparation',
+      message: 'Machine events and instrument bindings are checked when preparing the launch.',
+      sceneId,
+      groupId: cell.groupId,
+      trackId: cell.trackId,
+      clipId: cell.id,
+    });
+    return { events: 0, fields: 0 };
+  }
 
   if (!isPianoRoll && !isGenericScore) {
     addReason({
@@ -1604,6 +1682,14 @@ function clipPlan(
   }
 
   const prepared: PreparedPlaybackClip[] = [];
+  const privateNotes = new Map<
+    string,
+    {
+      trackId: string;
+      ownerId: string;
+      notes: Map<Note, string>;
+    }
+  >();
   const copiedLibrary = snapshot.getSoundObjectLibrary().getAllObjects();
   const libraryCopies = new Map(
     data
@@ -1622,6 +1708,13 @@ function clipPlan(
   let arrangementTargets: ReadonlySet<number> = new Set();
   let emittedTargets: ReadonlySet<number> | undefined;
   const configure = (compileData: CompileData) => {
+    prepared.length = 0;
+    privateNotes.clear();
+    selected.clear();
+    totalEvents = 0;
+    totalFields = 0;
+    deferSoundInstruments(compileData);
+    setExternalMachineExecutor(compileData, options.executeExternalMachine);
     // The catalog precedes the generated audio readers and always-on instruments.
     arrangementTargets = new Set([
       ...acceptedColdTargets,
@@ -1646,100 +1739,124 @@ function clipPlan(
       secondsPerBeat,
     );
   };
-  const generate = (compileData: CompileData, scoreOptions: ScoreGenerationOptions) => {
-    const prepareEvents = (cell: OccupiedCell, allowEmptyCycle: boolean) => {
-      assertOwnedClip(data, cell);
-      const trackInfo = tracks.get(cell.trackId);
-      if (!trackInfo || trackInfo.groupId !== cell.groupId)
-        throw new Error('Choose an existing Track.');
-      const { track } = trackInfo;
-      qualifyRuntimeScoreProcessors(track.getNoteProcessorChain());
-      const item = cloneTrackItem(cell.item, 'history');
-      if (item instanceof Instance) item.setSoundObject(libraryCopies.get(item.getSoundObject()!)!);
-      if (
-        item instanceof AudioClip &&
-        (track.getNoteProcessorChain().getProcessors().length ||
-          score.getNoteProcessorChain().getProcessors().length)
-      ) {
-        throw new Error(
-          'Remove the Track and Score note processors before launching an AudioClip.',
-        );
-      }
-      const roll = qualifyClipSource(item, context);
-      const durationBeats =
-        item instanceof AudioClip
-          ? getAudioClipPlaybackDurationBeats(item, context, secondsPerBeat)
-          : item.getSubjectiveDuration().toBeats(context);
-      if (item instanceof AudioClip && needsPreparedClipAudio(item)) {
-        const prepared = options.preparedAudioByClipId?.get(cell.id);
-        if (!prepared)
-          throw new Error('Prepare the original recording before launching this clip.');
-        registerPreparedClipAudio(compileData, item, prepared);
-      }
-      if (!Number.isFinite(durationBeats) || durationBeats <= 0)
-        throw new Error('Set a finite positive clip duration.');
-      if (
-        item instanceof AudioClip &&
-        !audioClipFadesFit(item.getFadeIn(), item.getFadeOut(), durationBeats * secondsPerBeat)
-      ) {
-        throw new Error('Shorten the audio fades to fit within the clip duration.');
-      }
-      let sourceId = 0;
-      setRuntimeScoreSources(
-        compileData,
-        roll ? copyRuntimeScoreSourceKeys([roll], [roll], () => String(sourceId++)) : new Map(),
+  const prepareEvents = (
+    compileData: CompileData,
+    cell: OccupiedCell,
+    allowEmptyCycle: boolean,
+  ) => {
+    assertOwnedClip(data, cell);
+    const trackInfo = tracks.get(cell.trackId);
+    if (!trackInfo || trackInfo.groupId !== cell.groupId)
+      throw new Error('Choose an existing Track.');
+    const { track } = trackInfo;
+    qualifyRuntimeScoreProcessors(track.getNoteProcessorChain());
+    const item = cloneTrackItem(cell.item, 'history');
+    if (item instanceof Instance) item.setSoundObject(libraryCopies.get(item.getSoundObject()!)!);
+    if (
+      item instanceof AudioClip &&
+      (track.getNoteProcessorChain().getProcessors().length ||
+        score.getNoteProcessorChain().getProcessors().length)
+    ) {
+      throw new Error('Remove the Track and Score note processors before launching an AudioClip.');
+    }
+    const references =
+      cell.item instanceof AudioClip ? null : inspectSoundObjectReferences(data, cell.item);
+    if (references && !references.ok) throw new Error(references.message);
+    const sourceMachine =
+      references?.ok && references.source instanceof Machine ? references.source : undefined;
+    const roll = qualifyClipSource(item, context);
+    const durationBeats =
+      item instanceof AudioClip
+        ? getAudioClipPlaybackDurationBeats(item, context, secondsPerBeat)
+        : item.getSubjectiveDuration().toBeats(context);
+    if (item instanceof AudioClip && needsPreparedClipAudio(item)) {
+      const prepared = options.preparedAudioByClipId?.get(cell.id);
+      if (!prepared) throw new Error('Prepare the original recording before launching this clip.');
+      registerPreparedClipAudio(compileData, item, prepared);
+    }
+    if (!Number.isFinite(durationBeats) || durationBeats <= 0)
+      throw new Error('Set a finite positive clip duration.');
+    if (
+      item instanceof AudioClip &&
+      !audioClipFadesFit(item.getFadeIn(), item.getFadeOut(), durationBeats * secondsPerBeat)
+    ) {
+      throw new Error('Shorten the audio fades to fit within the clip duration.');
+    }
+    let sourceId = 0;
+    setRuntimeScoreSources(
+      compileData,
+      roll ? copyRuntimeScoreSourceKeys([roll], [roll], () => String(sourceId++)) : new Map(),
+    );
+    beginRuntimeClipScore(compileData);
+    track.push(item);
+    const collect = (notes: NoteList) => {
+      const occurrences = new Map<object, string>();
+      const privateEvents = new Map<Note, string>();
+      const trackTarget = compileData.getTrackInstrumentId(cell.trackId);
+      const events = prepareLocalEvents(
+        cell,
+        notes,
+        durationBeats,
+        trackTarget === undefined ? undefined : Number(trackTarget),
+        arrangementTargets,
+        allowEmptyCycle,
+        options.liveOrchestra !== undefined,
+        options.liveOrchestra?.acceptedTrackTargets?.get(cell.trackId),
+        (note) => {
+          const occurrence = resolveSoundOccurrence(note);
+          if (!occurrence) return undefined;
+          if (!sourceMachine || !options.privateMachines)
+            throw new Error('This Clips host cannot bind a private Machine instrument.');
+          const group = occurrence.groupId ?? note;
+          let id = occurrences.get(group);
+          if (id === undefined) {
+            id = JSON.stringify([cell.id, occurrences.size]);
+            occurrences.set(group, id);
+          }
+          privateEvents.set(note, id);
+          return { kind: 'self', occurrenceId: id };
+        },
       );
-      beginRuntimeClipScore(compileData);
-      track.push(item);
-      try {
-        const notes = score.generateForCSD(compileData, 0, -1, scoreOptions);
-        const trackTarget = compileData.getTrackInstrumentId(cell.trackId);
-        const events = prepareLocalEvents(
-          cell,
-          notes,
-          durationBeats,
-          trackTarget === undefined ? undefined : Number(trackTarget),
-          arrangementTargets,
-          allowEmptyCycle,
-          options.liveOrchestra !== undefined,
-          options.liveOrchestra?.acceptedTrackTargets?.get(cell.trackId),
-        );
-        let readerEntry: AudioClipRenderedEntry | null | undefined;
-        if (options.sharedOrchestra && item instanceof AudioClip) {
-          if (events.length !== 1)
-            throw new Error('Shared playback requires one finite Clip reader.');
-          const reader = events[0]!;
-          readerEntry = getAudioClipRenderedEntry({
-            outputSampleRate: sampleRate,
-            durationSeconds: reader.pfields[6]!,
-            enteredSeconds: reader.pfields[5]!,
-          });
-        }
-        if (readerEntry === null)
-          throw new Error('The Clip reader has no remaining prepared output frames.');
-        totalEvents += events.length;
-        for (const event of events) totalFields += event.pfields.length;
-        if (
-          totalEvents > MAX_RUNTIME_SCORE_EVENTS ||
-          totalFields > MAX_RUNTIME_SCORE_TOTAL_PFIELDS
-        ) {
-          throw new Error('Launch fewer clips or reduce the number of events and p-fields.');
-        }
-        prepared.push({
-          clipId: cell.id,
-          groupId: cell.groupId,
+      if (sourceMachine && privateEvents.size) {
+        privateNotes.set(cell.id, {
           trackId: cell.trackId,
-          durationBeats,
-          loop: cell.mode === 'loop',
-          ...(item instanceof AudioClip && { audioReader: true as const }),
-          ...(readerEntry && { readerEntry }),
-          events,
+          ownerId: (options.getSourceIdentity ?? getPortableSourceId)(sourceMachine),
+          notes: privateEvents,
         });
-      } finally {
-        track.clearScoreObjects();
       }
+      let readerEntry: AudioClipRenderedEntry | null | undefined;
+      if (options.sharedOrchestra && item instanceof AudioClip) {
+        if (events.length !== 1)
+          throw new Error('Shared playback requires one finite Clip reader.');
+        const reader = events[0]!;
+        readerEntry = getAudioClipRenderedEntry({
+          outputSampleRate: sampleRate,
+          durationSeconds: reader.pfields[6]!,
+          enteredSeconds: reader.pfields[5]!,
+        });
+      }
+      if (readerEntry === null)
+        throw new Error('The Clip reader has no remaining prepared output frames.');
+      totalEvents += events.length;
+      for (const event of events) totalFields += event.pfields.length;
+      if (totalEvents > MAX_RUNTIME_SCORE_EVENTS || totalFields > MAX_RUNTIME_SCORE_TOTAL_PFIELDS) {
+        throw new Error('Launch fewer clips or reduce the number of events and p-fields.');
+      }
+      prepared.push({
+        clipId: cell.id,
+        groupId: cell.groupId,
+        trackId: cell.trackId,
+        durationBeats,
+        loop: cell.mode === 'loop',
+        ...(item instanceof AudioClip && { audioReader: true as const }),
+        ...(readerEntry && { readerEntry }),
+        events,
+      });
     };
+    return { collect, cleanup: () => track.clearScoreObjects() };
+  };
 
+  function* launchCells() {
     for (const { sceneId, clipId, allowEmptyCycle = false } of clips) {
       const scene = data.getClips().getScene(sceneId);
       const cell = scene?.cells.find(
@@ -1748,14 +1865,46 @@ function clipPlan(
       if (!cell) throw new Error('The requested clip no longer exists in its scene.');
       if (selected.has(clipId)) throw new Error('Choose each clip once per launch.');
       selected.add(clipId);
+      yield { cell, allowEmptyCycle, sceneName: scene!.name };
+    }
+  }
+
+  function clipError(error: unknown, cell: OccupiedCell, sceneName: string): Error {
+    const message = error instanceof Error ? error.message : String(error);
+    return new Error(
+      `Clips playback could not prepare "${cell.item.getName()}" in "${sceneName}". ${message}`,
+      { cause: error },
+    );
+  }
+
+  const generate = (compileData: CompileData, scoreOptions: ScoreGenerationOptions) => {
+    for (const { cell, allowEmptyCycle, sceneName } of launchCells()) {
       try {
-        prepareEvents(cell, allowEmptyCycle);
+        const { collect, cleanup } = prepareEvents(compileData, cell, allowEmptyCycle);
+        try {
+          collect(score.generateForCSD(compileData, 0, -1, scoreOptions));
+        } finally {
+          cleanup();
+        }
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `Clips playback could not prepare "${cell.item.getName()}" in "${scene!.name}". ${message}`,
-          { cause: error },
-        );
+        throw clipError(error, cell, sceneName);
+      }
+    }
+  };
+  const generateAsync = async (compileData: CompileData, scoreOptions: ScoreGenerationOptions) => {
+    for (const { cell, allowEmptyCycle, sceneName } of launchCells()) {
+      try {
+        const { collect, cleanup } = prepareEvents(compileData, cell, allowEmptyCycle);
+        try {
+          assertClipPreparationCurrent(options);
+          const notes = await score.generateForCSDAsync(compileData, 0, -1, scoreOptions);
+          assertClipPreparationCurrent(options);
+          collect(notes);
+        } finally {
+          cleanup();
+        }
+      } catch (error) {
+        throw clipError(error, cell, sceneName);
       }
     }
   };
@@ -1777,7 +1926,7 @@ function clipPlan(
       : targets;
     for (const clip of prepared) {
       for (const event of clip.events) {
-        if (!instrumentNumbers.has(Math.trunc(event.pfields[0]!))) {
+        if (!event.target && !instrumentNumbers.has(Math.trunc(event.pfields[0]!))) {
           throw new Error(`Instrument ${event.pfields[0]} did not generate a playable definition.`);
         }
       }
@@ -1790,10 +1939,30 @@ function clipPlan(
         : `Clips tempo ${bpm}\n${compiled.startupDependencySignature}`,
       instrumentNumbers,
       tempo: [{ beat: 0, bpm, linear: false }],
-      clips: prepared,
+      clips: prepared.map((clip) => {
+        const plan = privateNotes.get(clip.clipId);
+        if (!plan) return clip;
+        const privateMachines = createSharedMachinePlanBuilder(
+          context,
+          {
+            csdText: compiled.startup.csdText,
+            dependencySignature: compiled.startupDependencySignature,
+          },
+          options.acceptedPrivateMachineInstruments,
+        );
+        for (const [note, id] of plan.notes) {
+          privateMachines.capture(
+            { id, ownerId: plan.ownerId, trackId: plan.trackId },
+            resolveSoundOccurrence(note)!,
+            note.getStartTime(),
+            note.getSubjectiveDuration(),
+          );
+        }
+        return { ...clip, privateMachinePlan: privateMachines.finish() };
+      }),
     };
   };
-  return { snapshot, configure, generate, finish };
+  return { snapshot, configure, generate, generateAsync, finish };
 }
 
 function clipPreparationError(error: unknown): ClipPlaybackPreparation {
@@ -1840,6 +2009,43 @@ export function prepareClipPlayback(
   }
 }
 
+function assertClipPreparationCurrent(options: ClipPlaybackOptions): void {
+  if (options.isCurrent?.() === false) throw new Error('Clip preparation was cancelled.');
+}
+
+function selectedClipMachines(data: BlueData, clips: readonly ClipPlaybackSelection[]): Machine[] {
+  const machines: Machine[] = [];
+  for (const { sceneId, clipId } of clips) {
+    const scene = data.getClips().getScene(sceneId);
+    const cell = scene?.cells.find(
+      (entry): entry is OccupiedCell => entry.kind === 'clip' && entry.id === clipId,
+    );
+    if (!cell) throw new Error('The requested clip no longer exists in its scene.');
+    if (cell.item instanceof AudioClip) continue;
+    const reference = inspectSoundObjectReferences(data, cell.item);
+    if (!reference.ok) throw new Error(reference.message);
+    if (reference.source instanceof Machine) machines.push(reference.source);
+  }
+  return machines;
+}
+
+function clipStartupUsesJava(data: BlueData): boolean {
+  return (
+    data
+      .getArrangement()
+      .getArrangement()
+      .some(({ enabled, instr }) => enabled && instr instanceof PythonInstrument) ||
+    data.getScore().some(
+      (group) =>
+        group instanceof TrackLayerGroup &&
+        group.some((track) => {
+          const instrument = track.getInstrument();
+          return instrument instanceof PythonInstrument && instrument.isEnabled();
+        }),
+    )
+  );
+}
+
 /**
  * Prepares the same clip cycles using the asynchronous realtime orchestra compiler used by Track instruments.
  * @param data - Canonical project containing the clips.
@@ -1858,13 +2064,36 @@ export async function prepareClipPlaybackAsync(
   runtimeClient?: JavaRuntimeClientContract | null,
   compiled?: Extract<ClipPlaybackPreparation, { eligible: true }>,
 ): Promise<ClipPlaybackPreparation> {
+  let ownedSession: JavaScriptSession | undefined;
   try {
+    assertClipPreparationCurrent(options);
+    const machines = selectedClipMachines(data, clips);
+    const needsJava =
+      machines.some((machine) => machine.usesJavaRuntime()) ||
+      (!compiled && clipStartupUsesJava(data));
+    if (needsJava && !runtimeClient) {
+      runtimeClient = await options.ensureJavaRuntime?.();
+      assertClipPreparationCurrent(options);
+    }
+    if (
+      !session &&
+      machines.some(
+        (machine) =>
+          machine.hasCustomScore() &&
+          machine.getScoreMode() === 'SCRIPT' &&
+          machine.getLanguageType() === 'JAVASCRIPT',
+      )
+    ) {
+      await initializeJavaScriptRuntime();
+      assertClipPreparationCurrent(options);
+      session = ownedSession = new JavaScriptSession();
+    }
     const plan = clipPlan(data, clips, options);
     if (compiled) {
       const { compileData, mixer } = createRenderSnapshot(
         plan.snapshot,
-        undefined,
-        undefined,
+        session,
+        runtimeClient,
         options.layoutManifest,
         options.liveMixer,
         // Recreate the startup reservations before allocating audio readers.
@@ -1874,28 +2103,34 @@ export async function prepareClipPlaybackAsync(
       compileData.setMixerEnabled(mixer.isEnabled());
       configureCompileChannels(compileData, getNchnls(plan.snapshot));
       plan.configure(compileData);
-      plan.generate(compileData, {
-        trackLayerMuteSoloMode: getEffectiveTrackLayerMuteSoloMode(
-          plan.snapshot,
-          mixer.isEnabled(),
-        ),
-      });
-      return plan.finish(compiled, compiled.instrumentNumbers);
+      try {
+        await plan.generateAsync(compileData, {
+          trackLayerMuteSoloMode: getEffectiveTrackLayerMuteSoloMode(
+            plan.snapshot,
+            mixer.isEnabled(),
+          ),
+        });
+        return plan.finish(compiled, compiled.instrumentNumbers);
+      } finally {
+        disposeJavaScriptCompileState(compileData);
+      }
     }
-    return plan.finish(
-      await buildRuntimeClipCSDAsync(
-        plan.snapshot,
-        plan.configure,
-        options.emitMetering ?? false,
-        options.layoutManifest,
-        plan.generate,
-        session,
-        runtimeClient,
-        options.liveMixer,
-        options.liveOrchestra,
-      ),
+    const startup = await buildRuntimeClipCSDAsync(
+      plan.snapshot,
+      plan.configure,
+      options.emitMetering ?? false,
+      options.layoutManifest,
+      plan.generateAsync,
+      session,
+      runtimeClient,
+      options.liveMixer,
+      options.liveOrchestra,
     );
+    assertClipPreparationCurrent(options);
+    return plan.finish(startup);
   } catch (error) {
     return clipPreparationError(error);
+  } finally {
+    ownedSession?.dispose();
   }
 }

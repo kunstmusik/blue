@@ -120,6 +120,7 @@ export type {
   ClipPlaybackProfile,
   ClipPlaybackSelection,
   PreparedPlaybackClip,
+  PreparedClipEvent,
 } from './clips/clip-playback';
 export type {
   RuntimeScoreEvent,
@@ -127,6 +128,7 @@ export type {
   RuntimeScorePreparation,
   RuntimeScoreTempoPoint,
   SharedScoreEvent,
+  SharedScoreEventTarget,
   SharedScoreOptions,
   SharedScorePreparation,
 } from './score/runtime-score';
@@ -437,6 +439,21 @@ export type {
 export { TrackLayerGroup } from './score/track/track-layer-group';
 export { createAuditionProjectCopy } from './score/audition-project';
 export {
+  collectSharedAuditionAudioReaders,
+  createSharedAuditionBase,
+  prepareSharedAudition,
+} from './score/shared-audition';
+export type { SharedAuditionEvent, SharedAuditionPreparation } from './score/shared-audition';
+export { prepareSharedMachineInstrument } from './blue-data/shared-machine-plan';
+export type {
+  SharedMachineControl,
+  SharedMachineDefinition,
+  SharedMachineOccurrence,
+  SharedMachineParameter,
+  SharedMachinePlan,
+  SharedMachineStartup,
+} from './blue-data/shared-machine-plan';
+export {
   generateTrackAudioPlaybackNotes,
   ensureTrackAudioPlaybackInstrument,
 } from './score/track/track-audio-playback';
@@ -485,7 +502,11 @@ export {
   setExternalCommandExecutor,
   getExternalCommandExecutor,
 } from './sound-objects/external';
-export type { ExternalCommandExecutor } from './sound-objects/external';
+export type {
+  ExternalCommandExecutor,
+  ExternalMachineExecutor,
+  ExternalMachineRequest,
+} from './sound-objects/external';
 export { Instance } from './sound-objects/instance';
 export { LineObject } from './sound-objects/line-object';
 export type { LineData, LinePoint } from './sound-objects/line-object';
