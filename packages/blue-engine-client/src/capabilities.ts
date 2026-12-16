@@ -113,3 +113,5 @@ export function decodeEngineCapabilitiesJson(json: string): EngineCapabilities {
 }
 export const LIVE_MIXER_ROUTING_FEATURE = 'live-mixer-routing-v1';
 export const LIVE_MIXER_ROUTE_AUTOMATION_FEATURE = 'live-mixer-route-automation-v1';
+export const SHARED_AUDITION_FEATURE = 'runtime-score-shared-audition-v1';
+export const SHARED_PRIVATE_MACHINES_FEATURE = 'runtime-score-shared-private-machines-v1';

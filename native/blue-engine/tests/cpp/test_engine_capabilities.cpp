@@ -48,6 +48,13 @@ int main() {
     std::cerr << "Project evaluation capability did not match the built shared host\n";
     return 1;
   }
+  static_assert(static_cast<uint8_t>(blue::Command::SHARED_TRANSACTION_STAGE) == 0x65);
+  static_assert(static_cast<uint8_t>(blue::Command::SHARED_TRANSACTION_DECIDE) == 0x66);
+  static_assert(static_cast<uint8_t>(blue::Command::SHARED_TRANSACTION_READ) == 0x67);
+  assert((json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_AUDITION_FEATURE) != std::string::npos) ==
+         blue::runtimeScoreHostBuilt());
+  assert((json.find(blue::BLUE_ENGINE_RUNTIME_SCORE_SHARED_PRIVATE_MACHINES_FEATURE) != std::string::npos) ==
+         blue::runtimeScoreHostBuilt());
   static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_STATUS) == 0x47);
   static_assert(static_cast<uint8_t>(blue::Command::MIXER_ROUTING_CONTROL) == 0x4c);
   for (const auto *feature : {blue::BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE,

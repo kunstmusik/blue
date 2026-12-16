@@ -1,0 +1,63 @@
+#pragma once
+
+#include "../protocol/SharedPrivateProtocol.h"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <map>
+#include <memory>
+#include <tuple>
+
+namespace blue {
+
+struct RuntimeScorePrivateDefinition {
+  uint32_t routeTarget, address;
+  uint16_t controlCount;
+  std::string source;
+};
+
+struct RuntimeScorePrivateVoice {
+  std::shared_ptr<const RuntimeScorePrivateDefinition> definition;
+  SharedPrivateOccurrence occurrence;
+
+  RuntimeScorePrivateVoice(std::shared_ptr<const RuntimeScorePrivateDefinition> code, SharedPrivateOccurrence controls)
+      : definition(std::move(code)), occurrence(std::move(controls)) {
+    for (size_t i = 0; i < occurrence.controls.size(); ++i)
+      values_[i].store(occurrence.controls[i].value, std::memory_order_relaxed);
+  }
+
+  void setUnautomatedValue(size_t index, double value) const noexcept {
+    values_[index].store(value, std::memory_order_relaxed);
+  }
+
+  double valueAt(size_t index, double occurrenceSeconds) const noexcept {
+    if (index >= occurrence.controls.size()) return 0;
+    const auto &control = occurrence.controls[index];
+    const auto phase = std::clamp(occurrenceSeconds / occurrence.spanSeconds, 0.0, 1.0);
+    const auto next = std::upper_bound(control.points.begin(), control.points.end(), phase,
+        [](double time, const SharedPrivatePoint &point) { return time < point.phase; });
+    if (next == control.points.begin()) return values_[index].load(std::memory_order_relaxed);
+    const auto &left = *std::prev(next);
+    if (next == control.points.end() || control.curve == SharedPrivateCurve::Step) return left.value;
+    const auto fraction = (phase - left.phase) / (next->phase - left.phase);
+    if (control.curve == SharedPrivateCurve::Exponential && left.value > 0 && next->value > 0)
+      return std::exp(std::log(left.value) * (1 - fraction) + std::log(next->value) * fraction);
+    return left.value * (1 - fraction) + next->value * fraction;
+  }
+
+private:
+  mutable std::array<std::atomic<double>, SharedPrivateMaxControls> values_{};
+};
+
+struct RuntimeScorePrivateControlWrite {
+  std::shared_ptr<const RuntimeScorePrivateVoice> voice;
+  size_t index;
+  double value;
+};
+
+using RuntimeScorePrivateBindings =
+    std::map<std::pair<uint64_t, uint64_t>, std::shared_ptr<const RuntimeScorePrivateVoice>>;
+
+} // namespace blue

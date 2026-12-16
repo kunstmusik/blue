@@ -151,7 +151,10 @@ std::string engineCapabilitiesJson() {
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE) + "\","
          "\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE) + "\"" +
          (runtimeScoreHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_PROJECT_INPUT_FEATURE) +
-              "\",\"" + BLUE_ENGINE_PROJECT_EVALUATE_FEATURE + "\"" : "") +
+              "\",\"" + BLUE_ENGINE_PROJECT_EVALUATE_FEATURE + "\",\"" +
+              BLUE_ENGINE_RUNTIME_SCORE_SHARED_AUDITION_FEATURE + "\"" : "") +
+         (runtimeScoreHostBuilt() ? ",\"" + std::string(BLUE_ENGINE_RUNTIME_SCORE_SHARED_PRIVATE_MACHINES_FEATURE) +
+              "\"" : "") +
          (liveMixerHostBuilt()
               ? ",\"" + std::string(BLUE_ENGINE_LIVE_ORCHESTRA_FEATURE) + "\",\"" +
                     BLUE_ENGINE_LIVE_ORCHESTRA_STRUCTURAL_FEATURE + "\"" : "") +

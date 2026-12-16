@@ -1007,6 +1007,21 @@ RuntimeScoreSharedSnapshot CsoundEngine::runtimeScoreSharedSnapshot(const Runtim
   return result;
 }
 
+SharedTransactionReceipt CsoundEngine::decideSharedPlaybackTransaction(const SharedTransactionDecision &decision) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (auto live = decidePrivateLive(decision)) return *live;
+  if (runtimeScore_ && runtimeScore_->isShared()) return runtimeScore_->decideSharedTransaction(decision);
+  return {SharedTransactionOutcome::Unavailable, SharedTransactionReason::Unsupported,
+          decision.header.command, decision.header.candidate};
+}
+
+SharedTransactionSnapshot CsoundEngine::sharedPlaybackTransactionSnapshot(const SharedTransactionRead &request) {
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  if (runtimeScore_ && runtimeScore_->isShared()) return runtimeScore_->sharedTransactionSnapshot(request);
+  if (csound_ && request.owner.generation != runtimeScoreGeneration_) return {SharedTransactionOutcome::Stale};
+  return {};
+}
+
 namespace {
 ProjectPerformanceReceipt projectInputUnavailable(const ProjectPerformanceIdentity &identity) {
   return {identity, ProjectPerformanceDisposition::Rejected, {}, {},
@@ -1145,7 +1160,7 @@ private:
   std::unique_lock<std::mutex> compiler_;
 };
 
-std::optional<int> CsoundEngine::compileLiveSource(const char *source, bool mixer) {
+std::optional<int> CsoundEngine::compileLiveSource(const char *source, bool mixer, bool abortOnFatal) {
   if (CsoundLoader::csoundGetVersion() != 7000)
     return CsoundLoader::csoundCompileOrc(csound_, source, 0);
 
@@ -1157,12 +1172,122 @@ std::optional<int> CsoundEngine::compileLiveSource(const char *source, bool mixe
   const int result = CsoundLoader::csoundCompileOrc(csound_, source, 0);
   // Private Orchestra bodies only define instruments. Cold effects also
   // initialize authored code immediately on the lifecycle caller.
-  if (mixer && fatalCompilerResult(result)) {
-    projectEvaluationFault_ = "Csound ended mixer initialization with code " + std::to_string(result);
+  if ((mixer || abortOnFatal) && fatalCompilerResult(result)) {
+    projectEvaluationFault_ = std::string(mixer ? "Csound ended mixer initialization with code " :
+        "Csound ended private instrument preparation with code ") + std::to_string(result);
     clearControlChannelCache();
     boundary.endOnCaller();
   }
   return result;
+}
+
+SharedTransactionReceipt CsoundEngine::stageSharedPlaybackTransaction(SharedTransactionStage stage) {
+  if (stage.purpose == SharedTransactionPurpose::Live) return stagePrivateLive(std::move(stage));
+  std::lock_guard<std::mutex> lock(lifecycleMutex_);
+  const auto header = stage.header;
+  using Outcome = SharedTransactionOutcome;
+  using Reason = SharedTransactionReason;
+  const auto receipt = [&](Outcome outcome, Reason reason) {
+    return SharedTransactionReceipt{outcome, reason, header.command, header.candidate};
+  };
+  if (!runtimeScore_ || !runtimeScore_->isShared() || runtimeScore_->isStockScore())
+    return receipt(Outcome::Unavailable, Reason::Unsupported);
+  if (runtimeScore_->owner() != header.owner)
+    return receipt(Outcome::Stale, Reason::Owner);
+  if (header.orchestra != (orchestra_ ? orchestra_->appliedRevision() : 0) ||
+      header.mixer != (liveMixer_ ? liveMixer_->completedRevision() : 0))
+    return receipt(Outcome::Stale, Reason::Dependency);
+  if (!stage.privateBundle && stage.privateValues.empty())
+    return runtimeScore_->stageSharedTransaction(std::move(stage));
+  const auto current = runtimeScore_->sharedTransactionSnapshot({header.owner});
+  if (header.run != current.run || header.project != current.project)
+    return receipt(Outcome::Stale, Reason::Dependency);
+  auto *layout = runtimeScore_->orchestraLayout();
+  if (!layout || !layout->ready() || !running_.load(std::memory_order_acquire))
+    return receipt(Outcome::Unavailable, Reason::Unsupported);
+  ProjectCompiler compiler(*this, true);
+  RuntimeScorePrivateBindings prepared;
+  if (stage.privateBundle) {
+    auto bindings = layout->preparePrivate(csound_, std::move(*stage.privateBundle),
+        [this](const char *source) { return compileLiveSource(source, false, true); });
+    if (!bindings) return receipt(Outcome::Rejected, Reason::Unsupported);
+    prepared = std::move(*bindings);
+    ProjectBoundary boundary(*this, ProjectBoundary::Evaluate);
+    if (!boundary.parked()) return receipt(Outcome::Stale, Reason::Owner);
+    std::string error;
+    if (!rebuildControlChannelCache() || !runtimeScore_->refreshChannelsWhileParked(error))
+      return receipt(Outcome::Rejected, Reason::Dependency);
+  }
+  std::vector<RuntimeScorePrivateControlWrite> writes;
+  if (stage.purpose != SharedTransactionPurpose::Audition) {
+    auto compatible = layout->preparePrivateControlWrites(prepared, stage.privateValues);
+    if (!compatible) return receipt(Outcome::Rejected, Reason::Capacity);
+    writes = std::move(*compatible);
+  }
+  return runtimeScore_->stageSharedTransaction(std::move(stage), std::move(prepared), std::move(writes));
+}
+
+SharedTransactionReceipt CsoundEngine::stagePrivateLive(SharedTransactionStage stage) {
+  std::lock_guard<std::mutex> lifecycle(lifecycleMutex_);
+  const auto &header = stage.header;
+  using Outcome = SharedTransactionOutcome;
+  using Reason = SharedTransactionReason;
+  const auto receipt = [&](Outcome outcome, Reason reason) {
+    return SharedTransactionReceipt{outcome, reason, header.command, header.candidate};
+  };
+  if (!csound_ || !runtimeScore_ || !projectPerformance_ || !runtimeScore_->isShared() ||
+      runtimeScore_->isStockScore() || !running_.load(std::memory_order_acquire))
+    return receipt(Outcome::Unavailable, Reason::Unsupported);
+  if (header.owner != runtimeScore_->owner()) return receipt(Outcome::Stale, Reason::Owner);
+  ProjectInputBatch batch;
+  std::string diagnostic;
+  if (!stage.privateBundle || !decodeProjectInputBatch(stage.inputWire, batch, diagnostic))
+    return receipt(Outcome::Rejected, Reason::Unsupported);
+
+  // Blue Live has no Track output stage. A private Live attack uses the same
+  // unscoped route as its ordinary render.
+  for (const auto &definition : stage.privateBundle->definitions)
+    if (definition.routeTarget) return receipt(Outcome::Rejected, Reason::Dependency);
+  for (const auto &binding : stage.privateBundle->events)
+    if (binding.clipInstance || !binding.event || binding.event > batch.rows.size())
+      return receipt(Outcome::Rejected, Reason::Dependency);
+
+  auto *layout = stockOrchestraRevision(csound_);
+  if (!layout) return receipt(Outcome::Unavailable, Reason::Unsupported);
+  const auto current = [&] {
+    return header.project != 0 && header.project == runtimeScore_->orchestraScoreFence() &&
+        header.orchestra == (orchestra_ ? orchestra_->appliedRevision() : 0) &&
+        header.mixer == (liveMixer_ ? liveMixer_->completedRevision() : 0) &&
+        !header.dependency && projectPerformance_->acceptsPrivateStage(header, batch);
+  };
+  if (!current()) return receipt(Outcome::Stale, Reason::Dependency);
+
+  ProjectCompiler compiler(*this, true);
+  if (!current()) return receipt(Outcome::Stale, Reason::Dependency);
+  auto bindings = layout->preparePrivate(csound_, std::move(*stage.privateBundle),
+      [this](const char *source) { return compileLiveSource(source, false, true); });
+  if (projectEvaluationDestroyOnCaller_) return receipt(Outcome::RuntimeFault, Reason::Dependency);
+  ProjectBoundary boundary(*this, ProjectBoundary::Evaluate);
+  if (!boundary.parked()) return receipt(Outcome::Ended, Reason::None);
+  settlePendingChannelBatches(false);
+  if (!rebuildControlChannelCache() || !runtimeScore_->refreshChannelsWhileParked(diagnostic)) {
+    projectEvaluationFault_ = diagnostic.empty() ? getLastError() : std::move(diagnostic);
+    if (projectEvaluationFault_.empty())
+      projectEvaluationFault_ = "The private Live compiler changed a required channel binding";
+    clearControlChannelCache();
+    return receipt(Outcome::RuntimeFault, Reason::Dependency);
+  }
+  if (!bindings) return receipt(Outcome::Rejected, Reason::Unsupported);
+  if (!current()) return receipt(Outcome::Stale, Reason::Dependency);
+  return projectPerformance_->stagePrivate(header, std::move(batch), std::move(*bindings));
+}
+
+std::optional<SharedTransactionReceipt> CsoundEngine::decidePrivateLive(
+    const SharedTransactionDecision &decision) {
+  if (!runtimeScore_ || !projectPerformance_) return std::nullopt;
+  const auto project = running_.load(std::memory_order_acquire) ? runtimeScore_->orchestraScoreFence() : 0;
+  return projectPerformance_->decidePrivate(decision, project,
+      orchestra_ ? orchestra_->appliedRevision() : 0, liveMixer_ ? liveMixer_->completedRevision() : 0);
 }
 
 ProjectPerformanceReceipt CsoundEngine::evaluateProject(
@@ -1974,7 +2099,8 @@ void CsoundEngine::performThread() {
       liveMixer_->beginBlock(static_cast<uint64_t>(localSample));
     if (runtimeScore_) {
       const OrchestraFences fences{0, liveMixer_ ? liveMixer_->orchestraMixerFence() : 0,
-                                    liveMixer_ && liveMixer_->changingThisBlock()};
+                                    liveMixer_ && liveMixer_->changingThisBlock(),
+                                    liveMixer_ ? liveMixer_->completedRevision() : 0};
       const auto boundary = stockScore ? stockBoundary : runtimeScore_->boundary(
           channelMailbox_->lastConsumed(), fences, static_cast<uint64_t>(localSample));
       if (boundary != RuntimeScoreSession::Boundary::Continue) {

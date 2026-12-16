@@ -11,6 +11,7 @@
 
 namespace blue {
 struct RuntimeScorePreparedReader;
+struct RuntimeScorePrivateVoice;
 struct RuntimeScoreReaderLoad;
 enum class RuntimeScoreReaderIssue : uint8_t {
     INVALID_BINDING, INVALID_ENTRY, UNSUPPORTED, UNREADABLE, NON_FINITE, CAPACITY,
@@ -193,6 +194,8 @@ struct ScoreOwnedStart {
     double audibleStart;
     double audibleDuration;
     const char *scoreLine;
+    const RuntimeScorePrivateVoice *privateVoice = nullptr;
+    double privateSeconds = 0;
 };
 
 struct ScoreVoiceApi {
@@ -223,6 +226,9 @@ struct ScoreVoiceApi {
     int32_t (*startOwned)(CSOUND *, const ScoreOwnedStart &, ScoreActivation *) = nullptr;
     int32_t (*ownedTrigger)(CSOUND *, const ScoreActivation *, uint32_t *) = nullptr;
     int32_t (*acknowledgeOwned)(CSOUND *, const ScoreActivation *) = nullptr;
+    int32_t (*dispatchPrivate)(CSOUND *, uint64_t, const double *, uint32_t, double audibleDuration,
+                              double audibleStart, double scheduledDuration,
+                              const RuntimeScorePrivateVoice *, double occurrenceSeconds) = nullptr;
 };
 
 }  // namespace csound

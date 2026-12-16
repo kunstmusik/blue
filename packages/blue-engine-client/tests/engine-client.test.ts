@@ -364,6 +364,29 @@ describe('EngineClient', () => {
     },
   );
 
+  it('does not send shared transactions to a legacy peer', async () => {
+    const client = new EngineClient();
+    await client.connect();
+    const socket = mockState.requestInstances[0]!;
+    socket.responses.push(
+      encodeOkResponse(
+        capabilities(BLUE_ENGINE_PROTOCOL_VERSION, [
+          AUTOMATION_DECIMAL_FEATURE,
+          'runtime-score-shared-v1',
+        ]),
+      ),
+      encodeOkResponse(),
+    );
+    expect((await client.createEngine()).ok).toBe(true);
+    const count = socket.sent.length;
+    expect(client.supportsSharedAudition()).toBe(false);
+    await expect(client.readSharedTransaction({ sessionId: 1n, generation: 1n })).rejects.toThrow(
+      /unavailable/i,
+    );
+    expect(socket.sent).toHaveLength(count);
+    client.disconnect();
+  });
+
   it('does not send ordinary evaluation for an expired or disconnected owner', async () => {
     const client = new EngineClient();
     await client.connect();

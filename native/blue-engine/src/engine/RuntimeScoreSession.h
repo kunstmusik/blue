@@ -6,6 +6,7 @@
 #include "automation/AutomationManager.h"
 #include "csound/CsoundTypes.h"
 #include "csound/RuntimeScorePreparedReader.h"
+#include "csound/RuntimeScorePrivate.h"
 #include "protocol/RuntimeScoreProtocol.h"
 
 #include <array>
@@ -14,6 +15,7 @@
 #include <memory>
 #include <string>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -49,6 +51,10 @@ public:
   RuntimeScoreSharedResult publishShared(RuntimeScoreSharedCandidate candidate, uint64_t channelReceipt = 0);
   RuntimeScoreSharedResult controlShared(const RuntimeScoreSharedControl &request);
   RuntimeScoreSharedSnapshot sharedSnapshot(const RuntimeScoreSharedRead &query);
+  SharedTransactionReceipt stageSharedTransaction(SharedTransactionStage stage, RuntimeScorePrivateBindings bindings = {},
+                                                    std::vector<RuntimeScorePrivateControlWrite> privateWrites = {});
+  SharedTransactionReceipt decideSharedTransaction(const SharedTransactionDecision &decision);
+  SharedTransactionSnapshot sharedTransactionSnapshot(const SharedTransactionRead &query);
   RuntimeScoreClipsStatus clipsStatus() noexcept;
   RuntimeScoreClipsFeedback clipsFeedback() noexcept;
 
@@ -83,6 +89,7 @@ private:
     uint64_t orchestraOwner = 0;
     double trackOverrideP1 = 0;
     uint64_t trackFallbackOwner = 0;
+    std::shared_ptr<const RuntimeScorePrivateVoice> privateVoice;
   };
 
   struct OrchestraFallbacks {
@@ -172,6 +179,12 @@ private:
     std::map<uint32_t, uint32_t> orchestraTrackTargets;
     std::map<uint32_t, OrchestraFallbacks> orchestraTrackFallbacks;
 
+    // A transaction-owned Score uses the same publication as ordinary edits,
+    // with a late claim after the existing transport and binding checks.
+    mutable std::optional<SharedTransactionHeader> projectTransaction;
+    mutable size_t projectTransactionSlot = 0;
+    mutable const std::vector<RuntimeScorePrivateControlWrite> *privateWrites = nullptr;
+
     long double nextLaunchFrame(uint64_t now) const noexcept;
     size_t clipIndex(uint64_t id) const noexcept;
 
@@ -200,6 +213,8 @@ private:
     uint64_t mediaRevision = 0;
     std::shared_ptr<const RuntimeScorePreparedReader> preparedReader;
     double orchestraP1 = 0, orchestraAddress = 0;
+    uint64_t auditionCandidate = 0;
+    std::shared_ptr<const RuntimeScorePrivateVoice> privateVoice;
   };
 
   struct Replacement {
@@ -252,6 +267,14 @@ private:
   OrchestraRevisionPublication *orchestra_ = nullptr;
   void sharedDidPerformBlock() noexcept;
   void finishShared() noexcept;
+  bool auditionOwnsTransport() const noexcept;
+  bool refreshAuditionChannelsWhileParked(std::string &error);
+  void setSharedReturnLoop(const RuntimeScoreLoop &loop) noexcept;
+  void retireUnusedAuditions() noexcept;
+  void cancelSharedAuditionsAtBoundary() noexcept;
+  bool claimSharedProjectTransaction(const PreparedRevision &next, OrchestraFences observed) noexcept;
+  void finishSharedProjectTransaction(const PreparedRevision &next, SharedTransactionOutcome outcome,
+                                      SharedTransactionReason reason) noexcept;
   void captureShared() noexcept;
   RuntimeScoreRejectionKind sharedPublicationBudget(const PreparedRevision &next) const noexcept;
   void recordSharedPublication(const PreparedRevision &next) noexcept;
@@ -262,7 +285,8 @@ private:
 
   const std::string *bindChannels(const PreparedRevision &revision);
   std::unique_ptr<PreparedRevision> prepare(RuntimeScoreCandidate candidate, RuntimeScoreRejection &failure,
-      RuntimeScoreSharedCandidate *shared, std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic);
+      RuntimeScoreSharedCandidate *shared, std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic,
+      bool audition = false, RuntimeScorePrivateBindings *privateBindings = nullptr);
   void reclaim() noexcept;
   void remember(RuntimeScoreResult result) noexcept;
   RuntimeScoreResult lookup(uint64_t identity) const noexcept;
@@ -277,7 +301,8 @@ private:
   std::optional<RuntimeScoreReaderIssue> prepareSharedReader(PreparedEvent &event);
   bool preparedReaderEntry(const PreparedEvent &event, long double offset) const noexcept;
   bool prepareClips(std::vector<RuntimeScoreClip> clips, long double framesPerBeat, PreparedRevision &revision,
-                    RuntimeScoreRejection &failure, std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic);
+                    RuntimeScoreRejection &failure, std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic,
+                    RuntimeScorePrivateBindings *privateBindings = nullptr);
   RuntimeScoreRejectionKind adoptClips(const PreparedRevision &next,
                                        const PreparedRevision *previous) noexcept;
   void dispatchClips(const PreparedRevision &active) noexcept;
@@ -302,6 +327,10 @@ private:
   const bool clips_;
   const bool shared_;
   const bool stockScore_;
+  // Control owns the final reference. The performer drops its exact voice lease at deinit.
+  std::unordered_map<const RuntimeScorePrivateVoice *,
+                     std::shared_ptr<const RuntimeScorePrivateVoice>> privateVoiceStorage_;
+  uint64_t soundingAudition_ = 0; // Performer; copied onto exact sequenced activation records.
   bool stockScoreStarted_ = false;
   bool stockScoreCompleted_ = false;
   csound::CSOUND *const csound_;

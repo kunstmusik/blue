@@ -2,6 +2,7 @@
 
 #include "CsoundTypes.h"
 #include "LiveSourceCompiler.h"
+#include "RuntimeScorePrivate.h"
 #include "../engine/OrchestraRevisionPublication.h"
 
 #include <memory>
@@ -47,6 +48,10 @@ public:
   bool finishHelperStartup() noexcept;
   OrchestraPreparation prepare(csound::CSOUND *cs, const OrchestraRevisionRequest &intent,
       const LiveSourceCompiler &compile = {});
+  std::optional<RuntimeScorePrivateBindings> preparePrivate(csound::CSOUND *cs, SharedPrivateBundle bundle,
+                                                            const LiveSourceCompiler &compile = {});
+  std::optional<std::vector<RuntimeScorePrivateControlWrite>> preparePrivateControlWrites(
+      const RuntimeScorePrivateBindings &bindings, const std::vector<SharedPrivateValue> &authored = {});
   void releaseReservation(uint32_t address, bool quarantine) noexcept;
   void reportBudget(OrchestraRevisionReceipt &status) const noexcept;
 
@@ -85,6 +90,7 @@ private:
   std::vector<std::string> coldHelpers_;
   std::unordered_set<std::string> declaredOpcodes_;
   std::unique_ptr<StartupDependencies> dependencies_;
+  std::vector<std::weak_ptr<const RuntimeScorePrivateVoice>> privateVoices_; // Compiler lock only.
   std::atomic<uint32_t> programs_{0}, bytes_{0};
   std::atomic<uint32_t> reserved_{0};
   std::atomic<uint64_t> bindingEpoch_{0};

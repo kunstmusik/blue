@@ -1,9 +1,11 @@
 #include "csound/CsoundLoader.h"
 #include "csound/RuntimeScoreHost.h"
+#include "csound/StockOrchestraRevision.h"
 #include "engine/ProjectPerformance.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -50,6 +52,8 @@ struct FakeVoiceHost {
   uint32_t starts = 0;
   uint32_t releases = 0;
   size_t retired = 0;
+  const RuntimeScorePrivateVoice *lastPrivateVoice = nullptr;
+  double lastPrivateSeconds = 0, lastDispatch = 0;
 
   csound::ScoreVoiceApi api() {
     csound::ScoreVoiceApi result;
@@ -67,6 +71,9 @@ struct FakeVoiceHost {
       if (slot == host.voices.size()) return -1;
       host.voices[slot] = {1, start.audibleDuration > 0};
       ++host.starts;
+      host.lastPrivateVoice = start.privateVoice;
+      host.lastPrivateSeconds = start.privateSeconds;
+      host.lastDispatch = start.target.dispatchP1;
       *handle = {generation, host.starts, slot, 0};
       return 0;
     };
@@ -165,6 +172,79 @@ void reservationAndCancellation() {
   require(host.starts == 3, "A stale Score batch must not start any of its notes");
 }
 
+void privateLiveTransactions() {
+  FakeVoiceHost host;
+  ProjectPerformance input(identity(0), sampleRate, quantum,
+      reinterpret_cast<csound::CSOUND *>(&host), host.api());
+  const auto stageHeader = [](uint64_t command, uint64_t candidate, uint64_t epoch = 1) {
+    return SharedTransactionHeader{{session, generation}, command, epoch, candidate, 0, applied, orchestra};
+  };
+  using Outcome = SharedTransactionOutcome;
+  using Action = SharedTransactionAction;
+  std::weak_ptr<const RuntimeScorePrivateVoice> retained;
+  const auto privateBindings = [&](uint64_t ordinal) {
+    auto code = std::make_shared<RuntimeScorePrivateDefinition>(
+        RuntimeScorePrivateDefinition{1, 100, 0, {}});
+    auto voice = std::make_shared<RuntimeScorePrivateVoice>(
+        std::move(code), SharedPrivateOccurrence{0, owner, 0, 0.1, {}});
+    retained = voice;
+    return RuntimeScorePrivateBindings{{{0, ordinal}, std::move(voice)}};
+  };
+  const auto decide = [&](uint64_t command, uint64_t candidate, Action action, uint64_t revision = applied) {
+    return input.decidePrivate({stageHeader(command, candidate), action}, revision, orchestra, 0);
+  };
+
+  auto first = row(10, 2 * quantum, 0.02);
+  require(input.stagePrivate(stageHeader(1, 1), batch(1, {first}), privateBindings(1)).outcome == Outcome::Staged,
+          "Could not stage private Live playback");
+  input.boundary(0, applied, orchestra);
+  require(host.starts == 0 && !retained.expired(), "Staging started audio or lost its bindings");
+  require(input.stagePrivate(stageHeader(2, 2), batch(2, {first}), privateBindings(1)).outcome ==
+              Outcome::Rejected, "An overlapping stage replaced the reserved batch");
+  const auto cancelled = decide(3, 1, Action::Cancel);
+  require(cancelled && cancelled->outcome == Outcome::Cancelled &&
+              decide(3, 1, Action::Cancel)->outcome == Outcome::Cancelled,
+          "Cancelling a staged batch was not conclusive or idempotent");
+
+  require(input.stagePrivate(stageHeader(4, 3), batch(3, {first, row(20)}), privateBindings(1)).outcome ==
+              Outcome::Staged, "Could not prepare a mixed private and public batch");
+  const auto adopted = decide(5, 3, Action::Adopt);
+  require(adopted && adopted->outcome == Outcome::Applied &&
+              decide(5, 3, Action::Adopt)->outcome == Outcome::Applied,
+          "Adoption failed or duplicated the private batch");
+  input.boundary(quantum, applied, orchestra);
+  input.performed(quantum);
+  require(host.starts == 1 && host.lastPrivateVoice == nullptr, "The public row inherited private resources");
+  // A sequenced revision can change after the batch entered the managed clock.
+  input.boundary(3 * quantum, applied + 1, orchestra + 1);
+  input.performed(3 * quantum);
+  require(host.starts == 2 && host.lastPrivateVoice == retained.lock().get() &&
+              host.lastDispatch == 100.125 && host.lastPrivateSeconds == 2 * quantum / sampleRate,
+          "A delayed private row lost its authored phase or immutable activation");
+  require(input.release({identity(4), owner, 10}).disposition == Disposition::Admitted,
+          "Exact release could not target the private row");
+  input.boundary(4 * quantum, applied + 1, orchestra + 1);
+  input.performed(4 * quantum);
+  require(host.releases == 1 && !retained.expired() &&
+              count(input.read(identity(5)), Disposition::Released) == 1,
+          "Release touched a different voice or freed the context before its tail");
+  host.finishReleases();
+  input.performed(5 * quantum);
+  require(count(input.read(identity(6)), Disposition::Finished) == 1 && retained.expired(),
+          "The finished private voice still owns its immutable binding");
+
+  require(input.stagePrivate(stageHeader(6, 4), batch(5, {first}), privateBindings(1)).outcome == Outcome::Staged,
+          "Could not prepare a batch for a dependency race");
+  const auto stale = decide(7, 4, Action::Adopt, applied + 1);
+  require(stale && stale->outcome == Outcome::Stale && retained.expired(),
+          "A stale dependency published the private batch or leaked its binding");
+  require(input.stagePrivate(stageHeader(8, 5), batch(6, {first}), privateBindings(1)).outcome == Outcome::Staged,
+          "Could not prepare a batch for a panic race");
+  require(input.panic(identity(7)).disposition == Disposition::Admitted && retained.expired() &&
+              !decide(9, 5, Action::Adopt),
+          "Panic left a staged private batch eligible for adoption");
+}
+
 void saturationAndPanic() {
   FakeVoiceHost host;
   ProjectPerformance input(identity(0), sampleRate, quantum,
@@ -207,6 +287,86 @@ void selfTurnoffDuringInitialization() {
               receipts.front().token == 101 && receipts.front().frame == quantum &&
               receipts.front().disposition == Disposition::Finished,
           "A successful self-turnoff should finish without reporting a release tail or failure");
+}
+
+int privateLiveActivations() {
+  using Loader = CsoundLoader;
+  if (!Loader::initialize() || !Loader::scoreHostApi()) return 77;
+  const auto destroy = [](csound::CSOUND *cs) {
+    Loader::csoundReset(cs);
+    discardScoreHost(cs);
+    Loader::csoundDestroy(cs);
+  };
+  std::unique_ptr<csound::CSOUND, decltype(destroy)> fixture(Loader::csoundCreate(nullptr, nullptr), destroy);
+  auto *cs = fixture.get();
+  require(cs && Loader::csoundSetOption(cs, "-n -d -m0") == 0,
+          "Could not configure private live input fixture");
+  const auto source = std::string(R"(sr = 48000
+ksmps = 16
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 16 17 31
+instr 16
+)") + std::string(OrchestraVoicePrefix) + "aTone init 0.25\noutc aTone, aTone\n" +
+      std::string(OrchestraVoiceSuffix) + "endin\n";
+  require(compileScoreOrchestra(cs, source) == 0, "Could not compile private live input fixture");
+  auto *layout = stockOrchestraRevision(cs);
+  require(layout && layout->ready() && hasProjectInputHost(cs), "Private managed input host was unavailable");
+  Loader::csoundEventString(cs, "f 0 z", 0);
+  const auto &host = *Loader::scoreHostApi();
+  require(Loader::csoundStart(cs) == 0 && host.prepare(cs, 2) == 0,
+          "Could not prepare separate Score and managed input reservations");
+  const double score[]{1.125, 0, 0.2};
+  require(host.dispatchWithTiming(cs, 1, score, 3, 0.2, 0, 0.2) == 0, "Could not start Score comparison");
+
+  SharedPrivateBundle bundle;
+  bundle.definitions.push_back({0, 1, "aTone = gk_blueMachineControl0\noutc aTone, aTone\n"});
+  const double longest = 0.1;
+  const double ramp = 8 * quantum / sampleRate;
+  bundle.occurrences.push_back({0, owner, 0, longest, {{1, 0.0625, SharedPrivateCurve::Step, {}}}});
+  bundle.occurrences.push_back({0, owner, 0, ramp, {{1, 0, SharedPrivateCurve::Linear, {{0, 0}, {1, 0.25}}}}});
+  bundle.events = {{0, 1, 0}, {0, 2, 1}};
+  auto bindings = layout->preparePrivate(cs, std::move(bundle));
+  require(bindings && bindings->size() == 2, "Could not compile private input context group");
+  ProjectPerformance input(identity(0), sampleRate, quantum, cs, host);
+  const SharedTransactionHeader stage{{session, generation}, 1, 1, 1, 2, applied, orchestra};
+  require(input.stagePrivate(stage, batch(1, {row(10, 0, 0.05), row(11, 4 * quantum, 0.05)}),
+              std::move(*bindings)).outcome == SharedTransactionOutcome::Staged,
+          "Could not stage private input context group");
+  const auto block = [&](uint64_t frame, uint64_t revision) {
+    input.boundary(frame, revision, orchestra);
+    require(Loader::csoundPerformKsmps(cs) == 0, "Csound ended before the managed voices settled");
+    host.performed(cs);
+    input.performed(frame);
+    return Loader::csoundGetSpout(cs)[0];
+  };
+  require(block(0, applied) == 0.25, "Staging emitted a private Live voice");
+  auto decide = stage;
+  decide.command = 2;
+  decide.run = 3;
+  const auto adoption = input.decidePrivate({decide, SharedTransactionAction::Adopt}, applied, orchestra, 0);
+  require(adoption && adoption->outcome == SharedTransactionOutcome::Applied,
+          "An unrelated sequenced run change invalidated the private Live batch");
+  require(block(quantum, applied) == 0.3125, "The first private voice lost its local control");
+  for (uint64_t frame = 2; frame < 5; ++frame)
+    require(block(frame * quantum, applied + 1) == 0.3125, "A delayed input started early or a private voice stopped");
+  require(std::abs(block(5 * quantum, applied + 1) - 0.4375) < 0.04,
+          "Overlapping private voices lost their independent onset and local phase");
+  require(count(input.read(identity(2)), Disposition::Started) == 2, "Managed starts were not confirmed");
+  require(input.release({identity(2), owner, 10}).disposition == Disposition::Admitted,
+          "Could not release just the earlier private voice");
+  for (uint64_t frame = 6; frame < 12; ++frame) block(frame * quantum, applied + 1);
+  require(block(12 * quantum, applied + 1) == 0.5,
+          "Releasing one private voice affected a different occurrence or the Score");
+  const auto events = input.read(identity(3));
+  require(count(events, Disposition::Finished) == 1 && events.back().token == 10,
+          "The earlier occurrence did not retire independently");
+  return 0;
 }
 
 int actualActivations() {
@@ -352,9 +512,11 @@ int main(int argc, char **argv) {
     if (mode == "reservation") {
       reservationAndCancellation();
       selfTurnoffDuringInitialization();
+      privateLiveTransactions();
     }
     else if (mode == "saturation") saturationAndPanic();
     else if (mode == "activations") return actualActivations();
+    else if (mode == "private-live") return privateLiveActivations();
     else throw std::runtime_error("Specify a project input test mode");
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

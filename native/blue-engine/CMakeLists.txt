@@ -125,6 +125,8 @@ endif()
 set(BLUE_RUNTIME_SCORE_SOURCES
     ${CMAKE_SOURCE_DIR}/src/engine/OrchestraRevisionPublication.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/ProjectPerformance.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/ProjectPerformanceProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreTransport.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSession.cpp
     ${CMAKE_SOURCE_DIR}/src/engine/RuntimeScoreSharedSession.cpp
@@ -133,8 +135,6 @@ set(BLUE_RUNTIME_SCORE_SOURCES
 )
 
 set(BLUE_COMMAND_CODEC_SOURCES
-    ${CMAKE_SOURCE_DIR}/src/protocol/ProjectPerformanceProtocol.cpp
-    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/OrchestraRevisionProtocol.cpp
 )
 

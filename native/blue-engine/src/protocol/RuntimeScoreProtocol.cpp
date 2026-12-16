@@ -1,5 +1,6 @@
 #include "RuntimeScoreProtocol.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -727,6 +728,284 @@ bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSh
     candidate.wireBytes = payload;
     output = std::move(candidate);
     return true;
+}
+
+namespace {
+constexpr uint8_t kSharedTransactionVersion = 1;
+constexpr size_t kTransactionHeaderBytes = 82;
+
+bool readTransactionHeader(Reader& reader, SharedTransactionHeader& header) {
+    if (!reader.owner(header.owner)) return false;
+    header.command = reader.u64();
+    header.epoch = reader.u64();
+    header.candidate = reader.u64();
+    header.run = reader.u64();
+    header.project = reader.u64();
+    header.orchestra = reader.u64();
+    header.mixer = reader.u64();
+    header.dependency = reader.u64();
+    return header.command && header.epoch;
+}
+
+bool readPrivateBundle(const std::string& payload, SharedPrivateBundle& bundle) {
+    Reader reader(payload);
+    if (reader.remaining() < 9 || reader.byte() != kSharedTransactionVersion) return false;
+    const auto definitionCount = reader.u16();
+    const auto occurrenceCount = reader.u16();
+    const auto eventCount = reader.u32();
+    if (!definitionCount || definitionCount > SharedPrivateMaxDefinitions ||
+        !occurrenceCount || occurrenceCount > SharedPrivateMaxOccurrences ||
+        !eventCount || eventCount > RUNTIME_SCORE_MAX_EVENTS) return false;
+    bundle.definitions.reserve(definitionCount);
+    for (uint16_t i = 0; i < definitionCount; ++i) {
+        if (reader.remaining() < 10) return false;
+        SharedPrivateDefinition definition;
+        definition.routeTarget = reader.u32();
+        definition.controlCount = reader.u16();
+        const auto length = reader.u32();
+        if (!length || length > reader.remaining() || length > SharedPrivateMaxBodyBytes ||
+            definition.controlCount > SharedPrivateMaxControls) return false;
+        definition.body = payload.substr(reader.offset, length);
+        reader.offset += length;
+        if (definition.body.find('\0') != std::string::npos || !isValidUtf8(definition.body)) return false;
+        bundle.definitions.push_back(std::move(definition));
+    }
+    bundle.occurrences.reserve(occurrenceCount);
+    std::vector<bool> usedDefinitions(definitionCount);
+    for (uint16_t i = 0; i < occurrenceCount; ++i) {
+        if (reader.remaining() < 26) return false;
+        SharedPrivateOccurrence occurrence;
+        occurrence.definition = reader.u16();
+        occurrence.owner = reader.u64();
+        occurrence.originSeconds = reader.f64();
+        occurrence.spanSeconds = reader.f64();
+        if (occurrence.definition >= definitionCount || !occurrence.owner ||
+            !std::isfinite(occurrence.originSeconds) || !std::isfinite(occurrence.spanSeconds) ||
+            occurrence.spanSeconds <= 0) return false;
+        const auto controlCount = bundle.definitions[occurrence.definition].controlCount;
+        usedDefinitions[occurrence.definition] = true;
+        occurrence.controls.reserve(controlCount);
+        std::unordered_set<uint64_t> ids;
+        for (uint16_t slot = 0; slot < controlCount; ++slot) {
+            if (reader.remaining() < 19) return false;
+            SharedPrivateControl control;
+            control.id = reader.u64();
+            control.value = reader.f64();
+            const auto curve = reader.byte();
+            const auto points = reader.u16();
+            if (!control.id || !ids.insert(control.id).second || !std::isfinite(control.value) ||
+                curve > static_cast<uint8_t>(SharedPrivateCurve::Step) ||
+                points > SharedPrivateMaxControlPoints || points * 16u > reader.remaining()) return false;
+            control.curve = static_cast<SharedPrivateCurve>(curve);
+            control.points.reserve(points);
+            double previous = -1;
+            for (uint16_t point = 0; point < points; ++point) {
+                SharedPrivatePoint row{reader.f64(), reader.f64()};
+                if (!isBeat(row.phase) || row.phase > 1 || row.phase < previous || !std::isfinite(row.value))
+                    return false;
+                previous = row.phase;
+                control.points.push_back(row);
+            }
+            occurrence.controls.push_back(std::move(control));
+        }
+        bundle.occurrences.push_back(std::move(occurrence));
+    }
+    if (reader.remaining() != eventCount * 18u ||
+        std::find(usedDefinitions.begin(), usedDefinitions.end(), false) != usedDefinitions.end()) return false;
+    std::vector<bool> usedOccurrences(occurrenceCount);
+    std::unordered_map<uint64_t, std::unordered_set<uint64_t>> events;
+    bundle.events.reserve(eventCount);
+    for (uint32_t i = 0; i < eventCount; ++i) {
+        SharedPrivateEventBinding binding{reader.u64(), reader.u64(), reader.u16()};
+        if (!binding.event || binding.occurrence >= occurrenceCount ||
+            !events[binding.clipInstance].insert(binding.event).second) return false;
+        usedOccurrences[binding.occurrence] = true;
+        bundle.events.push_back(binding);
+    }
+    return std::find(usedOccurrences.begin(), usedOccurrences.end(), false) == usedOccurrences.end();
+}
+
+bool readPrivateValues(const std::string& payload, std::vector<SharedPrivateValue>& output) {
+    Reader reader(payload);
+    if (reader.remaining() < 3 || reader.byte() != kSharedTransactionVersion) return false;
+    const auto count = reader.u16();
+    if (!count || count > SharedPrivateMaxValues || reader.remaining() != count * 24u) return false;
+
+    std::unordered_map<uint64_t, std::unordered_set<uint64_t>> ids;
+    output.reserve(count);
+    for (uint16_t i = 0; i < count; ++i) {
+        SharedPrivateValue row{reader.u64(), reader.u64(), reader.f64()};
+        if (!row.owner || !row.control || !std::isfinite(row.value) ||
+            !ids[row.owner].insert(row.control).second) return false;
+        output.push_back(row);
+    }
+    return true;
+}
+
+bool validatePrivateScoreBindings(const RuntimeScoreSharedCandidate& score, const SharedPrivateBundle& bundle) {
+    std::unordered_map<uint64_t, std::unordered_set<uint64_t>> keys;
+    const auto add = [&](uint64_t instance, const std::vector<RuntimeScoreEvent>& events) {
+        auto& group = keys[instance];
+        for (const auto& event : events) {
+            if (!event.trackTarget) group.insert(event.key);
+        }
+    };
+    add(0, score.score.events);
+    if (score.score.clips) {
+        for (const auto& clip : *score.score.clips) {
+            if (!clip.audioReader) add(clip.instanceId, clip.events);
+        }
+    }
+    for (const auto& reader : score.readerEntries) {
+        const auto group = keys.find(reader.clipInstanceId);
+        if (group != keys.end()) group->second.erase(reader.eventKey);
+    }
+    return std::all_of(bundle.events.begin(), bundle.events.end(), [&](const auto& binding) {
+        const auto group = keys.find(binding.clipInstance);
+        return group != keys.end() && group->second.count(binding.event);
+    });
+}
+} // namespace
+
+bool parseSharedTransactionStage(const std::string& payload, SharedTransactionStage& output) {
+    if (payload.size() < kTransactionHeaderBytes + 1 || payload.size() > RUNTIME_SCORE_MAX_BYTES) return false;
+    Reader reader(payload);
+    SharedTransactionStage stage;
+    if (reader.byte() != kSharedTransactionVersion) return false;
+    const auto purpose = reader.byte();
+    if (purpose > static_cast<uint8_t>(SharedTransactionPurpose::Clip) ||
+        !readTransactionHeader(reader, stage.header) || !stage.header.candidate) return false;
+    stage.purpose = static_cast<SharedTransactionPurpose>(purpose);
+    const auto sections = reader.byte();
+    const bool audition = stage.purpose == SharedTransactionPurpose::Audition;
+    const bool project = stage.purpose == SharedTransactionPurpose::Project ||
+        stage.purpose == SharedTransactionPurpose::Apply;
+    if (audition) {
+        if ((sections != 2 && sections != 3) || reader.remaining() < 34 ||
+            reader.byte() != 1 || reader.u32() != 24) return false;
+        stage.startBeat = reader.f64();
+        stage.endBeat = reader.f64();
+        stage.tailSeconds = reader.f64();
+        if (!isBeat(stage.startBeat) || !isBeat(stage.endBeat) || stage.endBeat <= stage.startBeat ||
+            !isBeat(stage.tailSeconds) || stage.tailSeconds > RUNTIME_SCORE_MAX_TAIL_SECONDS) return false;
+    } else if (project) {
+        if (sections != 2 && sections != 3) return false;
+    } else if (stage.purpose == SharedTransactionPurpose::Live ? sections != 2 : sections != 0) {
+        return false;
+    }
+    if (audition || project) {
+        if (reader.remaining() < 5 || reader.byte() != 2) return false;
+        const auto length = reader.u32();
+        if (length > reader.remaining() ||
+            !parseRuntimeScoreSharedCandidate(payload.substr(reader.offset, length), stage.score)) return false;
+        reader.offset += length;
+        const auto& score = stage.score.score;
+        if (score.owner != stage.header.owner) return false;
+        if (audition && (score.revision != stage.header.candidate || score.expectedAppliedRevision ||
+            score.endBeat < stage.endBeat || score.tailSeconds != stage.tailSeconds ||
+            (score.clips && !score.clips->empty()) || !score.fixedChannels.empty() || score.loop ||
+            score.reanchorBeat)) return false;
+        if (project && score.expectedAppliedRevision != stage.header.project) return false;
+        uint8_t previous = 2;
+        const auto optionalSections = sections - (project ? 1 : 2);
+        for (int section = 0; section < optionalSections; ++section) {
+            if (reader.remaining() < 5) return false;
+            const auto tag = reader.byte();
+            const auto sectionLength = reader.u32();
+            if (tag <= previous || sectionLength > reader.remaining()) return false;
+            previous = tag;
+            auto bytes = payload.substr(reader.offset, sectionLength);
+            reader.offset += sectionLength;
+            if (tag == 3) {
+                stage.privateBundle.emplace();
+                stage.privateWire = std::move(bytes);
+                if (!readPrivateBundle(stage.privateWire, *stage.privateBundle) ||
+                    !validatePrivateScoreBindings(stage.score, *stage.privateBundle)) return false;
+            } else if (project && tag == 5) {
+                stage.valuesWire = std::move(bytes);
+                if (!readPrivateValues(stage.valuesWire, stage.privateValues)) return false;
+            } else {
+                return false;
+            }
+        }
+    } else if (stage.purpose == SharedTransactionPurpose::Live) {
+        if (reader.remaining() < 10 || reader.byte() != 4) return false;
+        const auto length = reader.u32();
+        if (!length || length > reader.remaining() - 5) return false;
+        stage.inputWire = payload.substr(reader.offset, length);
+        reader.offset += length;
+        if (reader.byte() != 3) return false;
+        const auto privateLength = reader.u32();
+        if (privateLength != reader.remaining()) return false;
+        stage.privateBundle.emplace();
+        stage.privateWire = payload.substr(reader.offset, privateLength);
+        if (!readPrivateBundle(stage.privateWire, *stage.privateBundle)) return false;
+        reader.offset += privateLength;
+    }
+    if (reader.remaining()) return false;
+    output = std::move(stage);
+    return true;
+}
+
+bool parseSharedTransactionDecision(const std::string& payload, SharedTransactionDecision& output) {
+    if (payload.size() != kTransactionHeaderBytes + sizeof(double)) return false;
+    Reader reader(payload);
+    SharedTransactionDecision decision;
+    if (reader.byte() != kSharedTransactionVersion) return false;
+    const auto action = reader.byte();
+    if (action > static_cast<uint8_t>(SharedTransactionAction::Return) ||
+        !readTransactionHeader(reader, decision.header)) return false;
+    decision.action = static_cast<SharedTransactionAction>(action);
+    if ((decision.action == SharedTransactionAction::Adopt || decision.action == SharedTransactionAction::Cancel) !=
+        (decision.header.candidate != 0)) return false;
+    decision.anchorBeat = reader.f64();
+    if (!isBeat(decision.anchorBeat) ||
+        (decision.action != SharedTransactionAction::Return && decision.anchorBeat != 0)) return false;
+    output = decision;
+    return true;
+}
+
+bool parseSharedTransactionRead(const std::string& payload, SharedTransactionRead& output) {
+    if (payload.size() != 25) return false;
+    Reader reader(payload);
+    SharedTransactionRead query;
+    if (reader.byte() != kSharedTransactionVersion || !reader.owner(query.owner)) return false;
+    query.afterSequence = reader.u64();
+    output = query;
+    return true;
+}
+
+std::string serializeSharedTransactionReceipt(const SharedTransactionReceipt& receipt) {
+    std::string output;
+    output.reserve(51);
+    output.push_back(kSharedTransactionVersion);
+    output.push_back(static_cast<char>(receipt.outcome));
+    output.push_back(static_cast<char>(receipt.reason));
+    appendU64(output, receipt.command);
+    appendU64(output, receipt.candidate);
+    appendU64(output, receipt.sequence);
+    appendU64(output, receipt.frame);
+    appendU64(output, receipt.run);
+    appendU64(output, receipt.project);
+    return output;
+}
+
+std::string serializeSharedTransactionSnapshot(const SharedTransactionSnapshot& snapshot) {
+    std::string output;
+    output.reserve(53 + 51 * snapshot.receipts.size());
+    output.push_back(kSharedTransactionVersion);
+    output.push_back(static_cast<char>(snapshot.outcome));
+    appendU64(output, snapshot.project);
+    appendU64(output, snapshot.pending);
+    appendU64(output, snapshot.run);
+    appendU64(output, snapshot.frame);
+    output.push_back(static_cast<char>(snapshot.mode));
+    appendF64(output, snapshot.beat);
+    appendU32(output, snapshot.voiceCount);
+    appendU32(output, snapshot.pendingCount);
+    appendU16(output, static_cast<uint16_t>(snapshot.receipts.size()));
+    for (const auto& receipt : snapshot.receipts) output += serializeSharedTransactionReceipt(receipt);
+    return output;
 }
 
 bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreSharedControl& output) {

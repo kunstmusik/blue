@@ -18,6 +18,7 @@ struct OrchestraFences {
   uint64_t score = 0;
   uint64_t mixer = 0;
   bool changing = false;
+  uint64_t appliedMixer = 0;
 };
 
 struct OrchestraPreparation {

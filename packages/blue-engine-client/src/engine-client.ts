@@ -1,3 +1,15 @@
+import { SHARED_TRANSACTION_COMMAND } from './protocol';
+import { SHARED_PRIVATE_MACHINES_FEATURE, SHARED_AUDITION_FEATURE } from './capabilities';
+import {
+  encodeSharedDecision,
+  encodeSharedStage,
+  encodeSharedTransactionRead,
+  decodeSharedReceipt,
+  decodeSharedTransactionSnapshot,
+  type SharedDecision,
+  type SharedStage,
+  type SharedInputStage,
+} from './shared-transaction';
 /**
  * EngineClient — ZMQ REQ/REP client for the C++ blue-engine process.
  *
@@ -1196,6 +1208,55 @@ export class EngineClient {
 
   supportsRuntimeScoreClipsFeedback(): boolean {
     return this.runtimeScoreClipsFeedbackGuard().ok;
+  }
+
+  supportsPrivateMachines(): boolean {
+    return (
+      this.supportsSharedAudition() &&
+      this.featureGuard(SHARED_PRIVATE_MACHINES_FEATURE, 'Private Machines').ok
+    );
+  }
+  supportsSharedAudition(): boolean {
+    return (
+      this.supportsRuntimeScoreShared() &&
+      this.featureGuard(SHARED_AUDITION_FEATURE, 'Shared audition').ok
+    );
+  }
+
+  async readSharedTransaction(owner: RuntimeScoreOwner, after = 0n) {
+    if (!this.supportsSharedAudition()) throw new Error('Shared audition is unavailable.');
+    const { response } = await this.sendRawWithTransport(
+      SHARED_TRANSACTION_COMMAND.read,
+      encodeSharedTransactionRead(owner, after),
+    );
+    if (!response.ok) throw new Error(response.message);
+    return decodeSharedTransactionSnapshot(response.payload);
+  }
+
+  async sendSharedTransaction(
+    request: SharedStage | SharedInputStage | SharedDecision,
+    canSend?: () => boolean,
+  ) {
+    if (!this.supportsSharedAudition()) throw new Error('Shared audition is unavailable.');
+    if ('input' in request && !this.supportsProjectInput())
+      throw new Error('Managed input is unavailable.');
+    if (
+      (('machines' in request && request.machines) || ('values' in request && request.values)) &&
+      !this.supportsPrivateMachines()
+    )
+      throw new Error('This engine does not support private Machines.');
+    const frame = 'action' in request ? encodeSharedDecision(request) : encodeSharedStage(request);
+    const { response } = await this.sendRawWithTransport(
+      frame[0]!,
+      frame,
+      canSend,
+      'Shared operation superseded before delivery',
+    );
+    if (!response.ok) throw new Error(response.message);
+    const result = decodeSharedReceipt(response.payload);
+    if (result.command !== request.command || result.candidate !== request.candidate)
+      throw new Error('Shared receipt belongs to a different request.');
+    return result;
   }
 
   supportsRuntimeScoreShared(): boolean {

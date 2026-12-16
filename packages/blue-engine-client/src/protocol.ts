@@ -640,3 +640,4 @@ export function decodeAutomationList(payload: Buffer): AutomationListEntry[] {
 
   return entries;
 }
+export const SHARED_TRANSACTION_COMMAND = { stage: 0x65, decide: 0x66, read: 0x67 } as const;

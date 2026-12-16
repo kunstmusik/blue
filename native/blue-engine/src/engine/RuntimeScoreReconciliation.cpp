@@ -233,7 +233,12 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
   const auto count = static_cast<uint32_t>(fields.size());
   const double start = audibleStart < 0 ? fields[1] : audibleStart;
   int32_t result;
-  if (shared_ && scheduledDuration && event.preparedReader && host_.dispatchWithReader) {
+  if (event.privateVoice && scheduledDuration && host_.dispatchPrivate) {
+    const auto occurrenceSeconds = static_cast<double>(event.startFrame / sampleRate_) -
+        event.privateVoice->occurrence.originSeconds;
+    result = host_.dispatchPrivate(csound_, id, payload, count, duration, start, *scheduledDuration,
+                                   event.privateVoice.get(), occurrenceSeconds);
+  } else if (shared_ && scheduledDuration && event.preparedReader && host_.dispatchWithReader) {
     result = host_.dispatchWithReader(csound_, id, payload, count, duration, start, *scheduledDuration,
                                       event.preparedReader.get());
   } else if (shared_ && scheduledDuration && host_.dispatchWithTiming) {
@@ -278,7 +283,8 @@ void RuntimeScoreSession::dispatch(const PreparedEvent &event, uint64_t pass,
                     clipId ? deadline : std::numeric_limits<long double>::infinity(), false, clipId, event.trackKey,
                     clipId == 0 && event.trackKey != 0 && event.reader.has_value(),
                     event.reader ? event.reader->mediaRevision : 0, event.preparedReader,
-                    payload[0], orchestraLayout_ ? orchestraLayout_->dispatchP1(payload[0]) : 0});
+                    payload[0], orchestraLayout_ && !event.privateVoice ? orchestraLayout_->dispatchP1(payload[0]) : 0,
+                    soundingAudition_, event.privateVoice});
 }
 
 } // namespace blue

@@ -164,7 +164,8 @@ bool RuntimeScoreSession::preparedReaderEntry(const PreparedEvent &event, long d
 
 bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long double framesPerBeat, PreparedRevision &revision,
                                        RuntimeScoreRejection &failure,
-                                       std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic) {
+                                       std::optional<RuntimeScoreSharedReaderDiagnostic> &readerDiagnostic,
+                                       RuntimeScorePrivateBindings *privateBindings) {
   if (clips.size() > RUNTIME_SCORE_MAX_CLIPS) return false;
   clipStorage_.erase(std::remove_if(clipStorage_.begin(), clipStorage_.end(),
       [](const auto &cycle) { return cycle.use_count() == 1; }), clipStorage_.end());
@@ -205,12 +206,21 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
       for (const auto &event : old->events) priorEvents.try_emplace(event.event.key, &event);
     }
     for (auto &event : clip.events) {
+      std::shared_ptr<const RuntimeScorePrivateVoice> privateVoice;
+      if (privateBindings) {
+        const auto found = privateBindings->find({clip.instanceId, event.key});
+        if (found != privateBindings->end()) {
+          privateVoice = std::move(found->second);
+          privateBindings->erase(found);
+        }
+      }
       const long double start = event.startBeat * framesPerBeat;
       const long double end = event.endBeat * framesPerBeat;
       if (!(start >= 0 && end > start && end <= duration) ||
           (!prepared.events.empty() && prepared.events.back().startFrame > start) ||
           event.pfields.size() < 3 || event.pfields.size() > host_.info.maxPfields ||
-          (host_.supportsTarget && !host_.supportsTarget(csound_, event.pfields[0]))) return false;
+          (privateVoice ? !host_.dispatchPrivate :
+           (host_.supportsTarget && !host_.supportsTarget(csound_, event.pfields[0])))) return false;
       const auto eventKey = event.key;
       const auto rejectReader = [&](RuntimeScoreReaderIssue issue) {
         failure.kind = RuntimeScoreRejectionKind::STALE_BINDINGS;
@@ -231,12 +241,20 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
           reader = entry;
         }
       }
-      rememberOrchestraP1(prepared.orchestraP1, event.pfields[0]);
-      rememberOrchestraP1(revision.orchestraP1, event.pfields[0]);
+      if (!privateVoice) {
+        rememberOrchestraP1(prepared.orchestraP1, event.pfields[0]);
+        rememberOrchestraP1(revision.orchestraP1, event.pfields[0]);
+      }
       const auto prior = priorEvents.find(event.key);
-      const auto owner = bindOrchestraEvent(event, prior != priorEvents.end() ? prior->second : nullptr);
+      const auto owner = privateVoice ? 0 :
+          bindOrchestraEvent(event, prior != priorEvents.end() ? prior->second : nullptr);
       prepared.events.push_back({std::move(event), start, end, clip.trackKey, 0, reader, false, {}, owner});
       auto &row = prepared.events.back();
+      if (privateVoice) {
+        if (clip.audioReader || row.event.trackTarget || !orchestraLayout_) return false;
+        row.privateVoice = std::move(privateVoice);
+        privateVoiceStorage_.try_emplace(row.privateVoice.get(), row.privateVoice);
+      }
       if (row.event.trackTarget) {
         if (clip.audioReader ||
             !bindTrackOrchestraEvent(row, prior != priorEvents.end() ? prior->second : nullptr,
@@ -256,7 +274,9 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
           !host_.isPreparedReaderTarget(csound_, row.event.pfields[0])) {
         return rejectReader(RuntimeScoreReaderIssue::INVALID_BINDING);
       }
-      if (const auto issue = prepareSharedReader(prepared.events.back())) return rejectReader(*issue);
+      if (!row.privateVoice) {
+        if (const auto issue = prepareSharedReader(row)) return rejectReader(*issue);
+      }
     }
 
     std::shared_ptr<const PreparedClip> cycle;
@@ -267,6 +287,7 @@ bool RuntimeScoreSession::prepareClips(std::vector<RuntimeScoreClip> clips, long
             return left.startFrame == right.startFrame && left.endFrame == right.endFrame &&
                    left.event.key == right.event.key && left.event.pfields == right.event.pfields &&
                    left.reader == right.reader && left.orchestraOwner == right.orchestraOwner &&
+                   left.privateVoice == right.privateVoice &&
                    left.event.trackTarget == right.event.trackTarget &&
                    left.trackOverrideP1 == right.trackOverrideP1 &&
                    left.trackFallbackOwner == right.trackFallbackOwner;

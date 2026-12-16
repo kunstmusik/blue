@@ -1,7 +1,9 @@
 #pragma once
 
 #include "../csound/CsoundTypes.h"
+#include "../csound/RuntimeScorePrivate.h"
 #include "../protocol/ProjectPerformanceProtocol.h"
+#include "../protocol/RuntimeScoreProtocol.h"
 
 #include <array>
 #include <atomic>
@@ -20,7 +22,14 @@ public:
                      csound::CSOUND *csound, const csound::ScoreVoiceApi &host);
 
   bool owns(const ProjectPerformanceIdentity &identity) const noexcept;
-  ProjectPerformanceReceipt submit(const ProjectInputBatch &batch, uint64_t revision, uint64_t orchestra);
+  ProjectPerformanceReceipt submit(const ProjectInputBatch &batch, uint64_t revision,
+                                   uint64_t orchestra,
+                                   const RuntimeScorePrivateBindings &bindings = {});
+  bool acceptsPrivateStage(const SharedTransactionHeader &header, const ProjectInputBatch &batch) const noexcept;
+  SharedTransactionReceipt stagePrivate(const SharedTransactionHeader &header, ProjectInputBatch batch,
+                                        RuntimeScorePrivateBindings bindings);
+  std::optional<SharedTransactionReceipt> decidePrivate(
+      const SharedTransactionDecision &decision, uint64_t revision, uint64_t orchestra, uint64_t mixer);
   ProjectPerformanceReceipt release(const ProjectInputRelease &release);
   ProjectPerformanceReceipt panic(const ProjectPerformanceIdentity &identity);
   std::vector<ProjectPerformanceReceipt> read(const ProjectPerformanceIdentity &identity);
@@ -44,6 +53,12 @@ private:
     csound::ScoreOwnedTarget target;
     double audibleStart, audibleDuration;
     std::string scoreLine;
+    std::shared_ptr<const RuntimeScorePrivateVoice> privateVoice;
+  };
+  struct PrivateStage {
+    SharedTransactionHeader header;
+    ProjectInputBatch batch;
+    RuntimeScorePrivateBindings bindings;
   };
   struct Slot {
     Prepared prepared;
@@ -78,6 +93,9 @@ private:
   uint64_t lastRead_ = 0;
   std::vector<ProjectPerformanceReceipt> lastReadReceipts_;
   size_t reservedBytes_ = 0;
+  std::optional<PrivateStage> privateStage_;
+  std::optional<std::pair<SharedTransactionDecision, SharedTransactionReceipt>> privateDecision_;
+  uint64_t privateCandidateHighWater_ = 0;
 };
 
 } // namespace blue
