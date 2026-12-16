@@ -2406,6 +2406,82 @@ void testSharedAuditionCapacityAndReceiptExpiry() {
     require(final.receipts[i - 1].sequence + 1 == final.receipts[i].sequence, "Receipt order is contiguous");
 }
 
+void testNativePrivateMachineTableLifetime() {
+  using Loader = CsoundLoader;
+  if (!Loader::load() || !Loader::initialize() || !Loader::scoreHostApi() ||
+      !Loader::scoreHostApi()->dispatchPrivate) return;
+  const std::string orc = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 64 65 79
+;@blue-live-orchestra-helper 2 80
+giStartup ftgen 23, 0, 16, -7, 0, 16, 1
+instr 80
+iStartup ftexists giStartup
+iPrivate ftexists p4
+aLeft = iStartup
+aRight = iPrivate
+outs aLeft, aRight
+endin
+instr 64
+)" + std::string(OrchestraVoicePrefix) +
+      "aVoice = 0\nouts aVoice, aVoice\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
+  std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), orc) == 0 && Loader::csoundStart(cs.get()) == 0,
+          "Initialize the Machine table lifetime fixture");
+  auto *layout = stockOrchestraRevision(cs.get());
+  require(layout && layout->ready(), "The table fixture needs an ordered stock layout");
+  SharedPrivateBundle bundle;
+  bundle.definitions.push_back({1, 0,
+      "iLocal ftgentmp 0, 0, 16, -24, giStartup, 0, 1\n"
+      "tableiw 0.5, 0, iLocal\n"
+      "kValue table 0, iLocal\n"
+      "aLeft = kValue\naRight = iLocal\nouts aLeft, aRight\n"});
+  bundle.occurrences = {{0, 11, 0, 1, {}}};
+  bundle.events = {{0, 21, 0}};
+  auto bindings = layout->preparePrivate(cs.get(), std::move(bundle));
+  require(bindings && bindings->size() == 1, "Prepare the private table voice");
+
+  const auto &host = *Loader::scoreHostApi();
+  require(host.prepare(cs.get(), 32) == 0, "Prepare exact voice records");
+  const double note[] = {1, 0, 0.25};
+  require(host.dispatchPrivate(cs.get(), 1, note, 3, note[2], 0, note[2],
+                               bindings->begin()->second.get(), 0) == 0,
+          "Attack the private table voice");
+  const auto block = [&] {
+    require(Loader::csoundPerformKsmps(cs.get()) == 0, "Perform the shared Csound instance");
+    host.performed(cs.get());
+  };
+  block();
+  block();
+  const auto *pcm = Loader::csoundGetSpout(cs.get());
+  const double tableNumber = pcm[33];
+  require(pcm[32] == 0.5 && tableNumber > 0 && tableNumber != 23,
+          "The attack writes to a fresh table and reads back its own sample");
+
+  csound::ScoreTriggerResult attack;
+  uint32_t state = 0;
+  require(host.trigger(cs.get(), 1, &attack) == 0 &&
+              host.release(cs.get(), &attack.activation, &state) == 0,
+          "Release the exact private voice through the shared host");
+  for (int i = 0; i < 6; ++i) block();
+  require(host.acknowledge(cs.get(), 1) == 0, "The private voice retired");
+  const double probe[] = {80, 0, 0.25, tableNumber};
+  Loader::csoundEvent(cs.get(), 0, probe, 4, 0);
+  block();
+  block();
+  require(pcm[32] == 1 && pcm[33] == 0,
+          "The stock deinit callback deletes the temporary table and preserves the startup table");
+}
+
 void testNativePrivateMachineGroup(bool routedBank) {
   using Loader = CsoundLoader;
   using Outcome = SharedTransactionOutcome;
@@ -2428,6 +2504,7 @@ nchnls = 2
            "ga_bluesub_Master_0 init 0\n"
            "ga_bluesub_Master_1 init 0\n";
   }
+  orc += "giMachineSource ftgen 0, 0, 16, -7, 0, 16, 1\n";
   orc += "instr 64\n" + std::string(OrchestraVoicePrefix) +
       (routedBank ? "ga_bluesub_Master_0 += 0.01\nga_bluesub_Master_1 += 0.01\n" :
                     "aVoice = 0.01\noutc aVoice, aVoice\n") +
@@ -2447,7 +2524,11 @@ nchnls = 2
   const auto bundle = [routedBank] {
     SharedPrivateBundle group;
     group.definitions.push_back({routedBank ? 0u : 1u, 1,
-        "aVoice = gk_blueMachineControl0\naRight = aVoice + p1 * 0.001\nouts aVoice, aRight\n"});
+        "iPan ftgentmp 0, 0, 16, -24, giMachineSource, 0, 1\n"
+        "tableiw p1, 0, iPan\n"
+        "iReadOnlyAlias = iPan\n"
+        "kNote table 0, iReadOnlyAlias\n"
+        "aVoice = gk_blueMachineControl0\naRight = aVoice + kNote * 0.001\nouts aVoice, aRight\n"});
     group.occurrences = {{0, 11, 0, 1, {{17, 0.125, SharedPrivateCurve::Linear, {}}}},
                          {0, 12, 0, 1, {{17, 0.375, SharedPrivateCurve::Linear, {}}}}};
     group.events = {{0, 21, 0}, {0, 22, 1}};
@@ -2458,6 +2539,23 @@ nchnls = 2
   invalid.occurrences[1].definition = 1;
   require(!layout->preparePrivate(cs.get(), std::move(invalid)) && layout->dispatchP1(1) == 64,
           "A later compiler failure leaves the public Score binding intact");
+  for (const auto &operations : {
+      "iPan ftgentmp 100, 0, 16, -2, 0\n",
+      "iPan ftgentmp 0, 0, 2097152, -2, 0\n",
+      "iPan ftgentmp 0, 0, 16, -12, 0\n",
+      "tableiw 0.25, 0, giMachineSource\n",
+      "iPan ftgentmp 0, 0, 16, -2, 0\niPan = giMachineSource\ntableiw 0.25, 0, iPan\n",
+      "iPan ftgentmp 0, 0, 16, -2, 0\niAlias = iPan\ntableiw 0.25, 0, iAlias\n",
+      "igoto skip\niPan ftgentmp 0, 0, 16, -2, 0\nskip:\ntableiw 0.25, 0, iPan\n",
+      "iPan ftgentmp 0, 0, 16, -2, 0\ntableiw 0.25, 64, iPan\n",
+      "iPan ftgentmp 0, 0, 16, -2, 0\ntableiw 0.25, 0.5, iPan\n",
+      "iPan ftgentmp 0, 0, 16, -2, 0\ntableiw 0.25, 0, iPan, 1\n",
+  }) {
+    auto unowned = bundle();
+    unowned.definitions.front().body = std::string(operations) + "aVoice = 0\nouts aVoice, aVoice\n";
+    require(!layout->preparePrivate(cs.get(), std::move(unowned)),
+            "Reject table creation or writes without a bounded, owned table");
+  }
   auto first = layout->preparePrivate(cs.get(), bundle());
   require(first.has_value(), "Compile the valid group after the failed speculative compile");
   first.reset();
@@ -4124,6 +4222,7 @@ int main() {
     testSharedAuditionTakeoverAndProjectRestore();
     testSharedAuditionCancelStopAndPark();
     testSharedAuditionCapacityAndReceiptExpiry();
+    testNativePrivateMachineTableLifetime();
     testNativePrivateMachineGroup(false);
     testNativePrivateMachineGroup(true);
     testSharedOrchestraOwnersAndTrackOverlay(true);

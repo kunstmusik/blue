@@ -9,6 +9,7 @@
 #include <cmath>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -132,7 +133,8 @@ std::string lowercaseName(std::string_view name) {
   return lowercase;
 }
 
-bool lexicalSource(std::string_view text, bool allowForSeparator = false) {
+bool lexicalSource(std::string_view text, bool allowForSeparator = false,
+                   bool allowPrivateTables = false) {
   constexpr std::string_view symbols = " \t\r_+-*/%<>=&|!~^?:(),[].";
   while (!text.empty()) {
     if (letter(text.front()) || text.front() == '_' || starts(text, "0dbfs")) {
@@ -141,7 +143,8 @@ bool lexicalSource(std::string_view text, bool allowForSeparator = false) {
       const auto lowercase = lowercaseName(name);
       if (reservedHostName(lowercase) ||
           (runtimeGlobalName(lowercase) && !generatedWidgetName(name)) ||
-          knownExternalOperation(lowercase)) return false;
+          (knownExternalOperation(lowercase) &&
+           !(allowPrivateTables && (name == "ftgentmp" || name == "tableiw")))) return false;
       if (name == "in") {
         if (!allowForSeparator) return false;
         allowForSeparator = false;
@@ -270,7 +273,7 @@ size_t outputExpressionCount(std::string_view text) {
 }
 
 bool voiceBody(std::string_view text, const OrchestraTargetBinding &binding,
-               const OpcodeNames &declaredOpcodes) {
+               const OpcodeNames &declaredOpcodes, bool privateMachine = false) {
   if (text.empty()) return false;
   const bool direct = binding.mixerRoute.empty();
   size_t outputs = 0;
@@ -298,7 +301,7 @@ bool voiceBody(std::string_view text, const OrchestraTargetBinding &binding,
           !lexicalSource(args.substr(2))) return false;
       ++outputs;
     } else if ((!direct && outputs) || (!continued && writesProtectedValue(line, text)) ||
-               !lexicalSource(line, name == "for")) {
+               !lexicalSource(line, name == "for", privateMachine)) {
       return false;
     }
   }
@@ -339,8 +342,70 @@ bool mutatesFirstInput(std::string_view name) {
 
 using InstalledUdos = std::unordered_map<const void *, const INSTRTXT *>;
 
+std::optional<double> literalNumber(const ARG *arg) {
+  if (!arg || arg->type != ARG_CONSTANT || !arg->argPtr) return std::nullopt;
+  const auto value = static_cast<const CS_VAR_MEM *>(arg->argPtr)->value;
+  return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
+}
+
+// The compiled operands establish ownership. A matching numeric table number
+// never authorizes a write. Csound's ftgentmp deinit callback releases each
+// table when the owning voice retires, including after an explicit release.
+class PrivateTableWrites {
+public:
+  bool observeInputs(const TEXT &text) {
+    for (auto *arg = text.inArgs; arg; arg = arg->next)
+      if (arg->type == ARG_LABEL) crossedBranch_ = true;
+    // A branch reached after an allocation might jump back to it.
+    return !crossedBranch_ || tables_.empty();
+  }
+
+  bool admitAllocation(const TEXT &text) {
+    constexpr size_t maxTables = 8;
+    constexpr double maxTableSamples = 1 << 20;
+    const auto *number = text.inArgs;
+    const auto *onset = number ? number->next : nullptr;
+    const auto *size = onset ? onset->next : nullptr;
+    const auto *generator = size ? size->next : nullptr;
+    const auto length = literalNumber(size);
+    const auto gen = literalNumber(generator);
+    const auto *handle = text.outArgs;
+    if (crossedBranch_ || tables_.size() >= maxTables || literalNumber(number) != 0 ||
+        literalNumber(onset) != 0 || !length || *length <= 0 || *length > maxTableSamples ||
+        *length != std::floor(*length) || !gen || !handle || handle->next ||
+        handle->type != ARG_LOCAL || !handle->argPtr || handle->structPath) return false;
+    constexpr std::array<double, 7> generators{2, 5, 7, 9, 10, 20, 24};
+    if (std::find(generators.begin(), generators.end(), std::abs(*gen)) == generators.end())
+      return false;
+    return tables_.emplace(handle->argPtr, *length).second;
+  }
+
+  bool admitWrite(const TEXT &text) const {
+    const auto *index = text.inArgs ? text.inArgs->next : nullptr;
+    const auto *handle = index ? index->next : nullptr;
+    if (crossedBranch_ || text.outArgs || !handle || handle->type != ARG_LOCAL ||
+        handle->structPath) return false;
+    const auto found = tables_.find(handle->argPtr);
+    const auto position = literalNumber(index);
+    if (found == tables_.end() || !position || *position != std::floor(*position) ||
+        *position < 0 || *position >= found->second)
+      return false;
+    for (auto *option = handle->next; option; option = option->next)
+      if (literalNumber(option) != 0) return false;
+    return true;
+  }
+
+  bool owns(const ARG &arg) const {
+    return arg.type == ARG_LOCAL && tables_.count(arg.argPtr);
+  }
+
+private:
+  std::unordered_map<const void *, double> tables_;
+  bool crossedBranch_ = false;
+};
+
 bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding &binding,
-                             const InstalledUdos &installed) {
+                             const InstalledUdos &installed, bool privateMachine = false) {
   // Csound's compiled templates expose the selected opcode overload and the
   // actual storage of its operands. UDO inputs can alias their caller, so
   // carry protected operands through the resolved call graph.
@@ -355,11 +420,12 @@ bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding
     pending.pop_back();
     const bool udo = invocation.definition != voice;
     std::unordered_set<const void *> protectedLocals;
+    PrivateTableWrites tables;
     const auto protectedValue = [&](const ARG &arg) {
       using liveOrchestraScope::readOnlyGlobals;
       const auto name = argumentName(arg);
       return arg.type == ARG_GLOBAL || arg.type == ARG_PFIELD ||
-          (arg.type == ARG_LOCAL && protectedLocals.count(arg.argPtr)) ||
+          (arg.type == ARG_LOCAL && protectedLocals.count(arg.argPtr)) || tables.owns(arg) ||
           std::find(std::begin(readOnlyGlobals), std::end(readOnlyGlobals), name) !=
               std::end(readOnlyGlobals);
     };
@@ -368,7 +434,10 @@ bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding
       if (!text.oentry || !text.oentry->opname) return false;
       const auto resolved = std::string_view(text.oentry->opname);
       const auto name = resolved.substr(0, resolved.find('.'));
+      const bool allowTables = privateMachine && !udo;
+      if (allowTables && !tables.observeInputs(text)) return false;
       if (const auto *identity = text.oentry->useropinfo) {
+        if (allowTables && (name == "ftgentmp" || name == "tableiw")) return false;
         const auto dependency = installed.find(identity);
         if (dependency == installed.end()) return false;
         std::string mask;
@@ -389,6 +458,12 @@ bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding
           if (index < invocation.protectedInputs.size() && invocation.protectedInputs[index] == '1')
             protectedLocals.insert(arg->argPtr);
         }
+        continue;
+      } else if (allowTables && resolved == "ftgentmp.i") {
+        if (!tables.admitAllocation(text)) return false;
+        continue;
+      } else if (allowTables && resolved == "tableiw") {
+        if (!tables.admitWrite(text)) return false;
         continue;
       } else if (!(udo && (name == "xout" || name == "setksmps")) &&
                  !(!udo && binding.mixerRoute.empty() && stockOutput(name))) {
@@ -934,7 +1009,7 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
       }
     }
     const auto body = privateVoiceBody(definition.body, route, definition.controlCount);
-    if (!body || !voiceBody(*body, route, declaredOpcodes_)) return std::nullopt;
+    if (!body || !voiceBody(*body, route, declaredOpcodes_, true)) return std::nullopt;
 
     std::string source;
     for (uint16_t index = 0; index < definition.controlCount; ++index)
@@ -1003,7 +1078,7 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
       const auto &[target, address, route] = newSlots[i];
       const auto *compiled = after ? after[address] : nullptr;
       if (!compiled || compiled == original[i] ||
-          !compatibleCompiledVoice(compiled, route, dependencies_->udos)) valid = false;
+          !compatibleCompiledVoice(compiled, route, dependencies_->udos, true)) valid = false;
       if (!after || (*result != 0 && compiled != original[i]))
         target->slots[address - target->binding.address].quarantined.store(true, std::memory_order_release);
     }
