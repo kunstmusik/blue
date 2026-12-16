@@ -76,3 +76,13 @@ Extend the portable private definition builder with an owner-indexed table inven
 At cold audition, main prepares the isolated selection once and supplies its fixed requirements to the empty host. The pending attempt owns its reader leases through adoption or cancellation. Main validates known GEN01 offsets before opening the device, then rechecks the project fence. The engine checks final opcode and operand identities in the private voice compiler. No IPC change or new device owner is needed.
 
 The extension uses original MIT code in data and native, original GPL app code and documentation in its existing scope. The desktop project and sample remain local test inputs. No fixture material, Csound source, Java implementation, new dependencies or bundled media enter the distribution.
+
+### Playback lifecycle at review handoff
+
+| Owner and phase | Competing event | Transition |
+| --- | --- | --- |
+| Project Audio prepares a cold audition host | Cancellation or a newer audition arrives | Recheck the attempt and generation before opening the device. Prepare the latest selection, build the full Score host for a joined project request, or return to idle. Retire any partially opened host before retrying. |
+| Native engine has staged an audition | An audition, Play or Stop supersedes it | Main fences delivery, requests cancellation and waits for the in-flight decision before reading the next run. If adoption already won, only a matching sender and request may stop that preview with its run fence. |
+| A preview owns the transport | Audio Off, output replacement or project switch | The graph fence immediately hides the preview. Retirement receipts or confirmed close release its media. |
+| A Machine definition is awaiting admission | The document advances before a receipt | The confirmed publication updates the audio overlay for the captured source. The current edit remains pending when its source differs. An unadmitted insertion stays editable after a failed publication. |
+| An audition has parked the Score | Play returns to the Score | Publish the Score and any changed loop range together. Surface preparation errors before returning transport ownership. |
