@@ -68,3 +68,11 @@ PASS for I–VI at design level. The [data model](data-model.md) separates saved
 ## Complexity Tracking
 
 No constitution violations. Separate prepared and sounding state is required to leave current music intact on rejection. A second host would violate device ownership.
+
+## Machine table support
+
+Extend the portable private definition builder with an owner-indexed table inventory. Expand fixed widgets on the detached model before binding occurrence controls. Use the existing Java Arrangement convention of matching Global Orchestra and instrument substitutions for one assignment. A shared Machine uses a private namespace because it has no public assignment number. The shared compiler lowers per-attack tables to Csound-owned temporary storage so that even legacy global-looking handles cannot alias between notes. Keep standalone generation unchanged.
+
+At cold audition, main prepares the isolated selection once and supplies its fixed requirements to the empty host. The pending attempt owns its reader leases through adoption or cancellation. Main validates known GEN01 offsets before opening the device, then rechecks the project fence. The engine checks final opcode and operand identities in the private voice compiler. No IPC change or new device owner is needed.
+
+The extension uses original MIT code in data and native, original GPL app code and documentation in its existing scope. The desktop project and sample remain local test inputs. No fixture material, Csound source, Java implementation, new dependencies or bundled media enter the distribution.

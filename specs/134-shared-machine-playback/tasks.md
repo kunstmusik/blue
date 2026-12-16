@@ -204,3 +204,16 @@ Track runtime defects and missing evidence separately. A passing document checkl
 - [X] T073 Rebind future private attacks on accepted schedules, including a sounding preview, at the successful Apply boundary while preserving held definitions, routes and occurrence clocks per FR-014 (partial)
 - [X] T074 Publish compatible static control batches independently of unrelated failed Score generation, without accepting invalid edits, and test held audio per FR-013 (partial)
 - [X] T075 Exercise one-shot and looping Clip launches and Return with all three Machine modes under the stock shared host per SC-006 (partial)
+
+## Phase 10: Machine-owned tables
+
+- [X] T076 Qualify and namespace fixed tables per surviving owner, including linked placements, widget substitutions and GEN01 metadata. Verify reuse and unchanged ordinary rendering.
+- [X] T077 Lower private allocations and prove write ownership in the compiled voice. Test concurrent voices, rejection and reclamation on stock Csound 7.0 and 7.1.
+- [X] T078 Bind Play, Power, cold and warm audition, Apply and linked performance paths to the startup inventory. Verify offset diagnostics and the file-backed granular Machine with captured output.
+- [X] T079 Document the supported operations, recovery and remaining limitations in the contracts, manual and verification record.
+
+## Phase 11: Machine feedback and live automation
+
+- [X] T080 Display one recovery action using the timeline Machine name. Check docked and detached feedback and mixer subchannel selection.
+- [X] T081 Follow the local playback clock in the interface and envelope editor. Record an automated gesture at its captured phase and verify undo and redo.
+- [X] T082 Publish curve replacements and automation disablement to active voices. Verify capability negotiation, phase continuity and rejected changes with captured audio.

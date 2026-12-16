@@ -63,6 +63,29 @@ their instrument version. If Apply reports a problem, follow the recovery
 message and apply again. During playback, compatible interface controls can
 change the sound immediately. Enabled automation governs its assigned controls.
 
+With **Edit Mode** off, the controls of a Machine placed directly on the
+timeline follow its automation during playback. The **Automation** tab shows
+the current position. Adjusting an automated control writes a point where
+you began the gesture. Editing a curve changes sounding notes at their
+current position. Turn automation off to return to the fixed value.
+
+A subchannel selector lists Master and the project's mixer subchannels.
+The instrument code must use the selector's value for it to affect routing.
+
+For a Machine that uses function tables, put fixed `gi` tables in its **Global
+Orchestra**. Use `ftgen` with table number and start time both set to zero.
+Blue loads these tables when the Machine participates in Score startup or
+when you audition it with Project Audio off. Linked instances can share those
+tables. After changing a sample, skip time, or table definition, turn Project
+Audio off and start playback again. If a sample offset exceeds the recording
+length, shorten the skip time or choose a longer file.
+
+For per-note changes, create a separate table in the instrument with
+`ftgen 0, 0, ...` and a fixed positive size. Use `tableiw` with a constant
+index and the variable returned by that allocation. Each note gets its own
+copy, which Blue releases when the note ends. Writes to fixed tables and
+explicit table numbers are unsupported in shared playback.
+
 Blue 3 opens legacy **Sound** objects as Audio Machines and legacy
 **ObjectBuilder** objects as Score Machines, including supported resources
 imported from a library or Blue Share.

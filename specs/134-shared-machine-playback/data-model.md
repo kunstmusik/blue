@@ -38,7 +38,7 @@ A version maps accepted source, expanded body, resource signature and routing to
 
 ## Control and Apply (US4)
 
-The authored control maps to zero or more compatible active bindings. The owner may be a linked library source. A separate occurrence key prevents copying automation phase. Keep authored revision, last accepted source, pending application, diagnostic and per-history-edge audible version references in main. Remove session overlays on confirmed close.
+The authored control maps to zero or more compatible active bindings. The owner may be a linked library source. A separate occurrence key prevents copying automation phase. Compare the entire authored curve with the last confirmed publication, including later points and disable transitions. A widget gesture captures its local phase once and edits the corresponding point through project history. The moving cursor and displayed values are transient. Keep authored revision, last accepted source, pending application, diagnostic and per-history-edge audible version references in main. Remove session overlays on confirmed close.
 
 > Control identity requires the canonical Machine and stable parameter or widget ID. A preset batch is all-or-none.
 
@@ -55,3 +55,7 @@ Live uses managed voice tokens and trigger-relative time. Clip reservations carr
 Main keeps prepared-media leases through admission, cancellation acknowledgement and voice release. Unsubmitted candidates release immediately. Startup rollback and normal close share a retryable handle. Retrying resumes disposal without double-detaching controls or writing duplicate captures.
 
 > Only confirmed retirement or successful host close frees admitted media. A failed close blocks replacement.
+
+## Machine tables
+
+The shared startup owns an ordered inventory of canonical owner IDs, display names, namespaces, expanded declarations and file preflight inputs. Owner IDs and emitted declarations participate in the fixed startup signature. Display names are diagnostic only. Warm preparations preserve this inventory across mute, subset audition, seek and reader extension until teardown. Only a new cold startup can establish a new inventory. No table numbers or temporary paths are persisted. The separate writable table lifetime is one sounding voice, including release, even when several attacks share an occurrence or immutable code.
