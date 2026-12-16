@@ -189,6 +189,40 @@ it('displays the current local Machine phase and inserts an automation point at 
     );
     expect(host.querySelector('[data-testid="automation-playhead"]')).toBeNull();
     expect(slider.getAttribute('aria-valuenow')).toBe('0');
+    // Standalone previews start at zero even for an object copied from beat two.
+    await act(async () => {
+      usePlaybackStore.setState({ sharedPlaybackStatus: { ...status, positionBeat: 6 } });
+      root.render(
+        <HostDocumentContext.Provider value={document}>
+          <MachineInterface
+            document={editorDocument}
+            instrument={tool}
+            onBsbInterfacePatch={onPatch}
+            librarySessionId="preview"
+          />
+        </HostDocumentContext.Provider>,
+      );
+    });
+    expect(host.querySelector('[role="slider"]')!.getAttribute('aria-valuenow')).toBe('0');
+    await act(async () =>
+      usePlaybackStore.setState({
+        sharedPlaybackStatus: {
+          ...status,
+          audition: {
+            available: true,
+            sounding: {
+              runToken: '3',
+              requestId: '3',
+              callerId: 'preview',
+              attemptId: 3,
+              positionBeat: 4,
+              target: { librarySessionId: 'preview' },
+            },
+          },
+        },
+      }),
+    );
+    expect(host.querySelector('[role="slider"]')!.getAttribute('aria-valuenow')).toBe('0.5');
   } finally {
     act(() => root.unmount());
     host.remove();

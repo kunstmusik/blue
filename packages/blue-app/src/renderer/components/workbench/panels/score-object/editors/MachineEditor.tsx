@@ -150,13 +150,15 @@ function MachineAudioApply({
               application.state === 'restart-required',
             )
           : undefined));
-  const statusText = waiting
-    ? 'Applying instrument'
-    : application?.state === 'pending'
-      ? 'Instrument changes pending'
-      : application?.state === 'applied' || currentFeedback
-        ? 'Instrument applied'
-        : undefined;
+  const statusText = problem
+    ? undefined
+    : waiting
+      ? 'Applying instrument'
+      : application?.state === 'pending'
+        ? 'Instrument changes pending'
+        : application?.state === 'applied' || currentFeedback
+          ? 'Instrument applied'
+          : undefined;
   const expanded = !!problem && problem !== dismissed;
   const statusId = useId();
   useEffect(() => {
@@ -398,10 +400,20 @@ function MachineEditorContent({
     }),
     [objectNames, editor.outputMode],
   );
-  const bsbInstrument = {
-    ...editor.bsbInstrument,
-    automationParameters: editor.automationParameters,
-  };
+  const bsbInstrument = useMemo(
+    () => ({
+      ...editor.bsbInstrument,
+      automationParameters: editor.automationParameters,
+    }),
+    [editor.bsbInstrument, editor.automationParameters],
+  );
+  const updateInterface = useCallback<
+    React.ComponentProps<typeof MachineInterface>['onBsbInterfacePatch']
+  >(
+    (value, metadata, automationPhase) =>
+      patch({ type: 'bsbInterface', patch: value, automationPhase }, metadata),
+    [patch],
+  );
 
   const editCodeControl = (
     <label className="flex items-center gap-1 text-role-body">
@@ -519,9 +531,7 @@ function MachineEditorContent({
             document={document}
             librarySessionId={librarySessionId}
             instrument={bsbInstrument}
-            onBsbInterfacePatch={(value, metadata, automationPhase) =>
-              patch({ type: 'bsbInterface', patch: value, automationPhase }, metadata)
-            }
+            onBsbInterfacePatch={updateInterface}
           />
         )}
         {activeTab === 'score' && (

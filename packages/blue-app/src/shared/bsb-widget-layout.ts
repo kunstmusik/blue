@@ -13,7 +13,7 @@ export const BSB_CANVAS_SCROLL_PADDING = 10;
 
 export function measureSubChannelDropdownWidth(channelOutput: string): number {
   // The app's Body role is 13px. Leave space for the trigger padding and chevron.
-  return Math.max(88, estimateTextWidth(channelOutput, 13) + 36);
+  return Math.max(88, estimateTextWidth(stripBsbSwingHtmlText(channelOutput), 13) + 36);
 }
 
 function getTextFontSize(font: string): number {

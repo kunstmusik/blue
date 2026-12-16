@@ -23,6 +23,7 @@ function useMachineAutomationClock({ document, librarySessionId }: MachineAutoma
   const sessionId = useProjectStore((s) => s.sessionId);
   const renderStartBeat = useProjectStore((s) => s.transport.renderStartTime);
   const hasTimelineRange = Boolean(
+    !librarySessionId &&
     target.ownerKind === 'timeline' &&
     !target.location?.containerPath.length &&
     !target.sourceInstanceLocation &&
@@ -56,8 +57,10 @@ function useMachineAutomationClock({ document, librarySessionId }: MachineAutoma
   // A standalone library editor has no project clock until its own audition starts.
   if (!hasTimelineRange && beat === null) return { cursorPhase: null, editPhase: 0 };
   const seconds = (value: number) => (timeContext ? beatsToSeconds(value, timeContext) : value);
-  const start = seconds(shared.startTime.value);
-  const end = seconds(shared.startTime.value + shared.subjectiveDuration.value);
+  // A standalone library preview is rebased to beat zero in its temporary Score.
+  const origin = librarySessionId ? 0 : shared.startTime.value;
+  const start = seconds(origin);
+  const end = seconds(origin + shared.subjectiveDuration.value);
   const duration = end - start;
   if (!(duration > 0)) return { cursorPhase: null, editPhase: 0 };
   const phase = (positionBeat: number) => (seconds(positionBeat) - start) / duration;
@@ -143,7 +146,7 @@ export function MachineAutomationEnvelope({
   return (
     <SoundAutomationPanel
       {...props}
-      startTimeBeats={document.shared.startTime.value}
+      startTimeBeats={librarySessionId ? 0 : document.shared.startTime.value}
       durationBeats={document.shared.subjectiveDuration.value}
       cursorPhase={cursorPhase}
     />
