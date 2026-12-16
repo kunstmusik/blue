@@ -210,6 +210,65 @@ it('leaves the global lifetime unchanged when the toolbar is unavailable', async
   }
 });
 
+it('skips Score preparation for an edit superseded during the engine read', async () => {
+  const data = new BlueData();
+  data.setRenderEndTime(12);
+  const revisionsPrepared: number[] = [];
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const host = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+  const read = host.read.getMockImplementation()!;
+  const publish = vi.fn(async (candidate: RuntimeScoreSharedCandidate) => {
+    const observed = await read();
+    host.patch({ appliedRevision: candidate.revision, acceptedRevision: candidate.revision });
+    return {
+      kind: 'publish' as const,
+      identity: candidate.revision,
+      code: 'applied' as const,
+      runToken: observed.runToken,
+      revision: candidate.revision,
+      targetCommandId: 0n,
+      reason: 'none' as const,
+      members: [],
+    };
+  });
+  vi.spyOn(bridge, 'startSharedPlayback').mockResolvedValue({ ...host, publish });
+  const app = harness(data, bridge, null, () => true, undefined, {
+    sampleDirectory: (snapshot) => {
+      revisionsPrepared.push(snapshot.getRenderStartTime());
+      return null;
+    },
+  });
+  const enteredRead = createDeferred<void>();
+  const finishRead = createDeferred<void>();
+  try {
+    expect(await app.shared.play(), app.shared.status().reason).toBe(true);
+    expect(revisionsPrepared).toEqual([0]);
+    host.read.mockImplementationOnce(async () => {
+      enteredRead.resolve();
+      await finishRead.promise;
+      return read();
+    });
+    const editStart = (beat: number) => {
+      const updated = data.deepCopy('history');
+      updated.setRenderStartTime(beat);
+      app.project.publishCommittedDocument(updated);
+      app.shared.onProjectEdit();
+    };
+    editStart(2);
+    await enteredRead.promise;
+    editStart(4);
+    finishRead.resolve();
+    await app.shared.whenEditsSettled();
+
+    expect(revisionsPrepared).toEqual([0, 4]);
+    expect(publish).toHaveBeenCalledOnce();
+    expect(app.shared.status().reason).toBeUndefined();
+  } finally {
+    finishRead.resolve();
+    await app.dispose();
+  }
+});
+
 it.each(lifetimes)(
   'only requires participating recordings when playing in %s',
   async (lifetime) => {
@@ -287,6 +346,30 @@ it.each(lifetimes)(
       expect(host.control.mock.calls.map(([command]) => command.kind)).toEqual(['play']);
       expect(app.shared.status().transport).toBe('playing');
 
+      const enteredReaderRead = createDeferred<void>();
+      const finishReaderRead = createDeferred<void>();
+      const read = host.read.getMockImplementation()!;
+      // Seek first reads the transport, then reader preparation reads its window.
+      host.read.mockImplementationOnce(read).mockImplementationOnce(async () => {
+        enteredReaderRead.resolve();
+        await finishReaderRead.promise;
+        return read();
+      });
+      const superseded = seek();
+      expect(
+        await Promise.race([
+          enteredReaderRead.promise.then(() => true),
+          superseded.then(() => false),
+        ]),
+      ).toBe(true);
+      try {
+        expect(await seek(5)).toEqual({ ok: true });
+      } finally {
+        finishReaderRead.resolve();
+      }
+      expect(await superseded).toMatchObject({ ok: false, reason: /playback changed/i });
+      expect(publish).not.toHaveBeenCalled();
+
       await writeFile(join(directory, 'earlier.wav'), createSharedPlaybackStemWav());
       const publicationStarted = createDeferred<void>();
       const finishPublication = createDeferred<void>();
@@ -308,7 +391,11 @@ it.each(lifetimes)(
         finishPublication.resolve();
       }
       expect(await earlier).toMatchObject({ ok: false, reason: /playback changed/i });
-      expect(host.control.mock.calls.map(([command]) => command.kind)).toEqual(['play', 'seek']);
+      expect(host.control.mock.calls.map(([command]) => command.kind)).toEqual([
+        'play',
+        'seek',
+        'seek',
+      ]);
 
       // The admitted reader revision remains available after the seek is superseded.
       await app.shared.observe();

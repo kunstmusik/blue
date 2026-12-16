@@ -677,7 +677,7 @@ export class SharedProjectPlayback {
     const fence = this.audioFence();
     if (!graph || !before.data || !fence) return;
     if (!extension && graph.documentRevision === before.revision) return;
-    const { revision } = before;
+    const { documentId, revision } = before;
     const data = projectForGraph(graph, before.data);
     if (
       !extension &&
@@ -701,19 +701,27 @@ export class SharedProjectPlayback {
       this.publishStatus();
       return;
     }
-    const current = () =>
-      this.graph === graph &&
-      this.deps.readProject().revision === revision &&
-      !graph.signal.aborted;
-    const stillRequested = () => !extension || extension.current();
+    const current = () => {
+      const project = this.deps.readProject();
+      return (
+        this.graph === graph &&
+        !graph.signal.aborted &&
+        project.documentId === documentId &&
+        project.revision === revision
+      );
+    };
+    // Keep the originating edit and optional reader request authoritative
+    // across native reads, media preparation, and compilation.
+    const preparingCurrent = () => current() && (!extension || extension.current());
     const update = async () => {
-      if (!current() || !stillRequested()) return;
+      if (!preparingCurrent()) return;
       const leases: Lease[] = [];
       const clipLeases: Lease[] = [];
       const heldReturns: bigint[] = [];
       let scoreIssue: Graph['scoreIssue'];
       try {
         const observed = await graph.handle.read();
+        if (!preparingCurrent()) return;
         if (
           extension &&
           graph.scoreDocumentRevision === revision &&
@@ -758,10 +766,12 @@ export class SharedProjectPlayback {
             throw new Error('The original Return boundary changed while preparing the edit.');
           heldReturns.push(held.identity);
         }
+        if (!preparingCurrent()) return;
         const requested = await this.prepareScore(
           data,
           this.deps.projectDirectory(),
           graph.signal,
+          preparingCurrent,
           leases,
           graph.emitMetering,
           graph.liveMixer,
@@ -773,7 +783,7 @@ export class SharedProjectPlayback {
             ? graph.prepared.startup
             : undefined,
         );
-        if (!current() || !stillRequested()) return;
+        if (!preparingCurrent()) return;
         const panningChanged =
           graph.installedMixer &&
           graph.installedMixer.isPanningEnabled() !== before.data!.getMixer().isPanningEnabled();
@@ -805,7 +815,7 @@ export class SharedProjectPlayback {
             }
           : requested;
         const snapshot = await graph.handle.read();
-        if (!current()) return;
+        if (!preparingCurrent()) return;
         const keptTrackKeys = new Set(prepared.trackIds.map((id) => graph.keys.tracks.get(id)));
         const needed = neededClips(graph, snapshot);
         const retained = needed.filter(
@@ -842,9 +852,9 @@ export class SharedProjectPlayback {
             ? [{ ...binding, wire: { ...binding.wire, instanceId: wire.instanceId } }]
             : [];
         });
-        if (!current()) return;
+        if (!preparingCurrent()) return;
         const latest = await graph.handle.read();
-        if (!current()) return;
+        if (!preparingCurrent()) return;
         const candidate = makeSharedPlaybackCandidate(
           prepared,
           {
@@ -862,14 +872,14 @@ export class SharedProjectPlayback {
         fenceMixerFixedValues(graph, candidate, true);
         let admittedRevision = false;
         const submit = async (next: RuntimeScoreSharedCandidate) => {
-          if (!current() || !stillRequested())
+          if (!preparingCurrent())
             throw new Error('The request was superseded before audio publication.');
           const result = await this.publishScoreCandidate(
             graph,
             prepared,
             next,
             latest.runToken,
-            current,
+            preparingCurrent,
             leases,
           );
           if (!admitted(result))
@@ -1979,6 +1989,7 @@ export class SharedProjectPlayback {
         data,
         dir,
         signal,
+        isCurrent,
         leases,
         emitMetering,
         liveMixer,
@@ -2470,6 +2481,7 @@ export class SharedProjectPlayback {
     data: BlueData,
     dir: string | null,
     signal: AbortSignal,
+    current: () => boolean,
     leases: Lease[],
     emitMetering: boolean,
     liveMixer?: LiveMixerCompileOptions,
@@ -2479,11 +2491,11 @@ export class SharedProjectPlayback {
     startupTrackIds?: readonly string[],
     readerExtensionOf?: Eligible['startup'],
   ): Promise<Eligible> {
-    const { documentId, revision } = this.deps.readProject();
-    const current = () => {
-      const project = this.deps.readProject();
-      return !signal.aborted && project.documentId === documentId && project.revision === revision;
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (!current()) throw new Error('The project changed during Score preparation.');
     };
+    assertCurrent();
     const sfDir = this.deps.sampleDirectory?.(data, dir) ?? process.env.SFDIR ?? null;
     const prepareStockScore = data.getScore().some((group) => group instanceof TrackLayerGroup)
       ? undefined
@@ -2526,7 +2538,7 @@ export class SharedProjectPlayback {
       const key = getRuntimeScoreSourceIdentity(clip);
       bySource.set(key, clip);
       if (!needsPreparedClipAudio(clip)) continue;
-      signal.throwIfAborted();
+      assertCurrent();
       const lease = await this.prepareScoreReader(
         clip,
         getClipPlaybackProfile(data),
@@ -2536,10 +2548,12 @@ export class SharedProjectPlayback {
         signal,
       );
       leases.push(lease);
+      assertCurrent();
       const playablePath = blueEngineReaderFilename(lease.path);
       this.scoreLeasePaths.set(lease, playablePath);
       paths.set(key, playablePath);
     }
+    assertCurrent();
     const prepared = await prepareSharedScoreAsync(
       data,
       {
@@ -2566,8 +2580,7 @@ export class SharedProjectPlayback {
       },
       current,
     );
-    signal.throwIfAborted();
-    if (!current()) throw new Error('The project changed during Score preparation.');
+    assertCurrent();
     if (readerFailure && prepared.eligible) throw readerFailure;
     // A Sound Object layer can use the same transport as a Track. Only fall
     // back at startup. An edit cannot change the host of an active session.
@@ -2583,7 +2596,7 @@ export class SharedProjectPlayback {
     }
     if (!prepared.eligible || unavailable) {
       if (startupTrackIds !== undefined) throw new Error(unavailable);
-      signal.throwIfAborted();
+      assertCurrent();
       if (this.coordinator.snapshot().powerHeld) {
         // Only an incompatible Score can select Live-only preparation. Media,
         // layout, and other startup errors must reach the caller unchanged.
@@ -2592,7 +2605,7 @@ export class SharedProjectPlayback {
           emitMetering,
           liveMixer,
         });
-        signal.throwIfAborted();
+        assertCurrent();
         if (!live.eligible) throw new Error(live.reason);
         return { ...live, scoreMedia: new Map() };
       }
@@ -2602,7 +2615,7 @@ export class SharedProjectPlayback {
         emitMetering,
         liveMixer,
       });
-      signal.throwIfAborted();
+      assertCurrent();
       const fallback = prepareSharedStockScore(data, stock);
       if (!fallback.eligible) throw new Error(fallback.reason);
       // A rejected source can leave fixed helpers without a shared clock.
@@ -2645,6 +2658,7 @@ export class SharedProjectPlayback {
             frames &&
             originalPath &&
             (await fingerprintAudioFileExcerpt(originalPath, 0, frames, signal));
+          assertCurrent();
           if (!verified) throw new Error(`Verify the original Score recording “${name}”.`);
           mediaRevision = BigInt(`0x${verified.digest.slice(0, 16)}`) || 1n;
         }
