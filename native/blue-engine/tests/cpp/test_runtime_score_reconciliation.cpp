@@ -2482,6 +2482,66 @@ instr 64
           "The stock deinit callback deletes the temporary table and preserves the startup table");
 }
 
+void testPrivateMachineBanks() {
+  using Loader = CsoundLoader;
+  if (!Loader::load() || !Loader::initialize() || !Loader::scoreHostApi() ||
+      !Loader::scoreHostApi()->dispatchPrivate) return;
+  std::string orc = R"(sr = 48000
+ksmps = 64
+nchnls = 2
+0dbfs = 1
+;@blue-score-host-v1
+;@blue-score-clips-v2
+;@blue-clip-targets 1 2
+;@blue-score-shared-v1
+;@blue-live-orchestra-v1
+;@blue-live-orchestra-source 1 64 65 79
+;@blue-live-orchestra-source 2 80 81 95
+;@blue-live-orchestra-route 1 ga_bluemix_0_0 ga_bluemix_0_1
+;@blue-live-orchestra-route 2 ga_bluemix_1_0 ga_bluemix_1_1
+;@blue-live-orchestra-mixer 96
+ga_bluemix_0_0 init 0
+ga_bluemix_0_1 init 0
+ga_bluemix_1_0 init 0
+ga_bluemix_1_1 init 0
+instr 96
+outc ga_bluemix_0_0 + ga_bluemix_1_0, ga_bluemix_0_1 + ga_bluemix_1_1
+clear ga_bluemix_0_0, ga_bluemix_0_1, ga_bluemix_1_0, ga_bluemix_1_1
+endin
+)";
+  for (int track = 0; track < 2; ++track) {
+    const auto bus = "ga_bluemix_" + std::to_string(track);
+    orc += "instr " + std::to_string(64 + 16 * track) + "\n" + std::string(OrchestraVoicePrefix) +
+        "aVoice = 0\n" + bus + "_0 += aVoice\n" + bus + "_1 += aVoice\n" +
+        std::string(OrchestraVoiceSuffix) + "endin\n";
+  }
+  std::unique_ptr<csound::CSOUND, decltype(Loader::csoundDestroy)> cs{
+      Loader::csoundCreate(nullptr, nullptr), Loader::csoundDestroy};
+  require(cs && Loader::csoundSetOption(cs.get(), "-n -d -m0") == 0 &&
+              compileScoreOrchestra(cs.get(), orc) == 0 && Loader::csoundStart(cs.get()) == 0,
+          "Initialize two Track banks");
+  auto *layout = stockOrchestraRevision(cs.get());
+  require(layout && layout->ready(), "The bank fixture needs two editable Tracks");
+  SharedPrivateBundle scoped;
+  scoped.definitions.push_back({1, 0, "aVoice = 0\nblueMixerOut \"Master\", aVoice, aVoice\n"});
+  scoped.occurrences = {{0, 11, 0, 1, {}}};
+  scoped.events = {{0, 21, 0}};
+  require(!layout->preparePrivate(cs.get(), std::move(scoped)), "Never route explicit Master to a Track");
+  SharedPrivateBundle unscoped;
+  for (uint16_t i = 0; i < 16; ++i) {
+    unscoped.definitions.push_back({0, 0, "aVoice = 0.001 * " + std::to_string(i) + "\nouts aVoice, aVoice\n"});
+    const uint64_t id = i + 1;
+    unscoped.occurrences.push_back({i, id, 0, 1, {}});
+    unscoped.events.push_back({0, id, i});
+  }
+  const auto bindings = layout->preparePrivate(cs.get(), std::move(unscoped));
+  require(bindings && bindings->size() == 16 &&
+              bindings->rbegin()->second->definition->routeTarget == 2 &&
+              bindings->rbegin()->second->definition->requestedRoute == 0 &&
+              bindings->rbegin()->second->definition->mixerRoute.empty(),
+          "A sixteenth unscoped definition borrows the next bank without inheriting its Track");
+}
+
 void testNativePrivateMachineGroup(bool routedBank) {
   using Loader = CsoundLoader;
   using Outcome = SharedTransactionOutcome;
@@ -2556,6 +2616,24 @@ nchnls = 2
     require(!layout->preparePrivate(cs.get(), std::move(unowned)),
             "Reject table creation or writes without a bounded, owned table");
   }
+  auto conditional = bundle();
+  conditional.definitions.front().body =
+      "iPan ftgentmp 0, 0, 16, -2, 0\ntableiw 0.25, 0, iPan\n"
+      "aVoice = 0\nif p1 > 0 then\naVoice = gk_blueMachineControl0\nendif\nouts aVoice, aVoice\n";
+  require(layout->preparePrivate(cs.get(), std::move(conditional)).has_value(),
+          "Allow conditional synthesis after unconditional private table setup");
+  auto repeated = bundle();
+  repeated.definitions.front().body =
+      "again:\niPan ftgentmp 0, 0, 16, -2, 0\nif p1 < 0 igoto again\naVoice = 0\nouts aVoice, aVoice\n";
+  require(!layout->preparePrivate(cs.get(), std::move(repeated)), "Reject jumps back across table setup");
+  auto expressions = bundle();
+  expressions.definitions.front().body =
+      "aVoice = gk_blueMachineControl0\nblueMixerOut (aVoice * 0.5), (aVoice * 0.5)\n";
+  require(layout->preparePrivate(cs.get(), std::move(expressions)).has_value(),
+          "Preserve independent parentheses on private output arguments");
+  auto alias = bundle();
+  alias.definitions.front().body = "kMachineValue0 = 0\naVoice = gk_blueMachineControl0\nouts aVoice, aVoice\n";
+  require(!layout->preparePrivate(cs.get(), std::move(alias)), "Reject aliases of generated controls");
   auto first = layout->preparePrivate(cs.get(), bundle());
   require(first.has_value(), "Compile the valid group after the failed speculative compile");
   first.reset();
@@ -4274,6 +4352,7 @@ int main() {
     testSharedAuditionCancelStopAndPark();
     testSharedAuditionCapacityAndReceiptExpiry();
     testNativePrivateMachineTableLifetime();
+    testPrivateMachineBanks();
     testNativePrivateMachineGroup(false);
     testNativePrivateMachineGroup(true);
     testSharedOrchestraOwnersAndTrackOverlay(true);

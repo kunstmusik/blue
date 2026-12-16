@@ -237,7 +237,7 @@ bool writesProtectedValue(std::string_view line, std::string_view remaining) {
   return false;
 }
 
-size_t outputExpressionCount(std::string_view text) {
+std::string_view outputArguments(std::string_view text) {
   // A statement can use an argument list in parentheses. Preserve any
   // parentheses belonging to the first expression of an ordinary statement.
   if (starts(text, "(")) {
@@ -250,6 +250,11 @@ size_t outputExpressionCount(std::string_view text) {
       }
     }
   }
+  return trim(text);
+}
+
+size_t outputExpressionCount(std::string_view text) {
+  text = outputArguments(text);
   int depth = 0;
   size_t start = 0, arguments = 1;
   for (size_t i = 0; i < text.size(); ++i) {
@@ -354,10 +359,21 @@ std::optional<double> literalNumber(const ARG *arg) {
 class PrivateTableWrites {
 public:
   bool observeInputs(const TEXT &text) {
-    for (auto *arg = text.inArgs; arg; arg = arg->next)
-      if (arg->type == ARG_LABEL) crossedBranch_ = true;
-    // A branch reached after an allocation might jump back to it.
-    return !crossedBranch_ || tables_.empty();
+    // Csound resolves ARG_LABEL by the first matching $label opcode text.
+    // A forward jump cannot skip table setup (subsequent setup is refused).
+    // A backward jump may only target the same side of every setup operation.
+    if (std::string_view(text.oentry->opname) == "$label") {
+      if (!text.opcod) return false;
+      labels_.emplace(text.opcod, setupCount_);
+    }
+    for (auto *arg = text.inArgs; arg; arg = arg->next) {
+      if (arg->type != ARG_LABEL) continue;
+      if (!arg->argPtr) return false;
+      crossedBranch_ = true;
+      const auto label = labels_.find(static_cast<const char *>(arg->argPtr));
+      if (label != labels_.end() && label->second != setupCount_) return false;
+    }
+    return true;
   }
 
   bool admitAllocation(const TEXT &text) {
@@ -377,10 +393,11 @@ public:
     constexpr std::array<double, 7> generators{2, 5, 7, 9, 10, 20, 24};
     if (std::find(generators.begin(), generators.end(), std::abs(*gen)) == generators.end())
       return false;
+    ++setupCount_;
     return tables_.emplace(handle->argPtr, *length).second;
   }
 
-  bool admitWrite(const TEXT &text) const {
+  bool admitWrite(const TEXT &text) {
     const auto *index = text.inArgs ? text.inArgs->next : nullptr;
     const auto *handle = index ? index->next : nullptr;
     if (crossedBranch_ || text.outArgs || !handle || handle->type != ARG_LOCAL ||
@@ -392,6 +409,7 @@ public:
       return false;
     for (auto *option = handle->next; option; option = option->next)
       if (literalNumber(option) != 0) return false;
+    ++setupCount_;
     return true;
   }
 
@@ -401,6 +419,8 @@ public:
 
 private:
   std::unordered_map<const void *, double> tables_;
+  std::unordered_map<std::string_view, size_t> labels_;
+  size_t setupCount_ = 0;
   bool crossedBranch_ = false;
 };
 
@@ -905,7 +925,10 @@ std::optional<std::string> privateVoiceBody(std::string_view source, const Orche
     auto remaining = line;
     std::string rewritten;
     while (!remaining.empty()) {
-      if (starts(remaining, control)) {
+      const bool boundary = remaining.size() == line.size() || !identifierPart(line[line.size() - remaining.size() - 1]);
+      if (boundary && starts(remaining, "kMachineValue") && remaining.size() > 13 && digit(remaining[13]))
+        return std::nullopt; // Reserved for generated control reads.
+      if (boundary && starts(remaining, control)) {
         auto limit = remaining.begin() + control.size();
         while (limit != remaining.end() && digit(*limit)) ++limit;
         const auto length = static_cast<size_t>(limit - remaining.begin());
@@ -929,13 +952,15 @@ std::optional<std::string> privateVoiceBody(std::string_view source, const Orche
       body += rewritten + "\n";
       continue;
     }
-    if (starts(args, "(") && !args.empty() && args.back() == ')')
-      args = trim(args.substr(1, args.size() - 2));
+    args = outputArguments(args);
     if (opcode == "blueMixerOut" && starts(args, "\"")) {
       const auto quote = args.find('"', 1);
       if (quote == std::string_view::npos) return std::nullopt;
       const auto destination = args.substr(1, quote - 1);
       if (destination != "Master" && destination != "master") return std::nullopt;
+      // A private Track voice cannot bypass its installed mixer strip.
+      if (!binding.mixerRoute.empty() && !starts(binding.mixerRoute.front(), "ga_bluesub_Master_"))
+        return std::nullopt;
       args = trim(args.substr(quote + 1));
       if (!starts(args, ",")) return std::nullopt;
       args = trim(args.substr(1));
@@ -1015,7 +1040,6 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
     for (uint16_t index = 0; index < definition.controlCount; ++index)
       source += "kMachineValue" + std::to_string(index) + " blueMachineControl " + std::to_string(index) + "\n";
     source += *body;
-    const auto [current, predecessor] = target->activeAddresses(std::memory_order_acquire);
     const auto reserved = reserved_.load(std::memory_order_acquire);
     const auto newDefinition = [&](uint32_t address) {
       return std::make_shared<RuntimeScorePrivateDefinition>(
@@ -1024,31 +1048,44 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
     };
     uint32_t freeAddress = 0;
     std::shared_ptr<const RuntimeScorePrivateDefinition> existing;
-    for (auto address = target->binding.address; address <= target->binding.last; ++address) {
-      if (address == current || address == predecessor || address == reserved) continue;
-      auto &slot = target->slots[address - target->binding.address];
-      if (slot.quarantined.load(std::memory_order_acquire) ||
-          slot.leases.load(std::memory_order_acquire)) continue;
-      auto code = slot.privateDefinition.lock();
-      if (code) {
-        if (code->source == source && code->controlCount == definition.controlCount &&
-            code->requestedRoute == definition.routeTarget && code->mixerRoute == route.mixerRoute) {
-          existing = std::move(code);
+    const auto scanBank = [&](Target *bank) {
+      const auto [current, predecessor] = bank->activeAddresses(std::memory_order_acquire);
+      for (auto address = bank->binding.address; address <= bank->binding.last; ++address) {
+        if (address == current || address == predecessor || address == reserved) continue;
+        auto &slot = bank->slots[address - bank->binding.address];
+        if (slot.quarantined.load(std::memory_order_acquire) ||
+            slot.leases.load(std::memory_order_acquire)) continue;
+        auto code = slot.privateDefinition.lock();
+        if (code) {
+          if (code->source == source && code->controlCount == definition.controlCount &&
+              code->requestedRoute == definition.routeTarget && code->mixerRoute == route.mixerRoute) {
+            existing = std::move(code);
+            break;
+          }
+        } else if (slot.compiledMachineSource == source) {
+          target = bank;
+          existing = newDefinition(address);
+          slot.privateDefinition = existing;
           break;
+        } else if (!freeAddress && !slot.privateLeases.load(std::memory_order_acquire)) {
+          target = bank;
+          freeAddress = address;
         }
-      } else if (slot.compiledMachineSource == source) {
-        existing = newDefinition(address);
-        slot.privateDefinition = existing;
-        break;
-      } else if (!freeAddress && !slot.privateLeases.load(std::memory_order_acquire)) {
-        freeAddress = address;
       }
+    };
+    if (definition.routeTarget) {
+      scanBank(target);
+    } else {
+      // Prefer an exact existing definition over a free slot in another bank.
+      for (size_t i = 0; i < count_ && !existing; ++i)
+        if (targets_[i].binding.editable()) scanBank(&targets_[i]);
     }
     if (existing) {
       definitions.push_back(std::move(existing));
       continue;
     }
     if (!freeAddress) return std::nullopt;
+    route.target = target->binding.target;
     auto code = newDefinition(freeAddress);
     target->slots[freeAddress - target->binding.address].privateDefinition = code;
     newSlots.push_back({target, freeAddress, std::move(route)});
