@@ -1873,6 +1873,7 @@ export class ClipPlaybackController {
           ...source,
           ...(nextAudioSource ? { audioSource: nextAudioSource } : { audioSource: undefined }),
           clip: {
+            // Keep the instance's launch mode when refreshing its content.
             ...source.clip,
             audioReader: next.audioReader,
             durationBeats: next.durationBeats,

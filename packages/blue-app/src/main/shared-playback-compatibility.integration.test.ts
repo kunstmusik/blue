@@ -12,6 +12,7 @@ import {
   GenericScore,
   LiveObject,
   TimeBehavior,
+  TimeDuration,
   TimePosition,
   ScoreTrack,
   TrackLayerGroup,
@@ -65,6 +66,7 @@ import {
   reconcileMixerWithArrangement,
   type ScoreObjectEditorTargetSnapshot,
 } from '../shared/project-editor';
+import { transferProjectEditorIdentities } from '../shared/project-editor/identity';
 
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
@@ -900,6 +902,96 @@ it.runIf(Boolean(requireStock || sidecar))(
           expect(phase!.phaseFrames).toBeLessThan(phase!.cycleFrames);
         }
       });
+    } finally {
+      await app.dispose();
+    }
+  },
+  15_000,
+);
+
+it.runIf(Boolean(requireStock || sidecar))(
+  'keeps the launched mode while adopting content edits only for the playing loop',
+  async () => {
+    const engine = installed(sidecar, 'BLUE_ENGINE_PATH');
+    const service = runtime(engine);
+    const bridge = new EngineBridge(window, engine, undefined, undefined, 'realtime', service);
+    const { sceneId, groupId, bassTrackId, drumsTrackId } = createSharedPlaybackProject();
+    const data = roundTripFixture();
+    const candidates: RuntimeScoreSharedCandidate[] = [];
+    const start = bridge.startSharedPlayback.bind(bridge);
+    vi.spyOn(bridge, 'startSharedPlayback').mockImplementation(async (request) => {
+      const handle = await start(request);
+      const publish = handle.publish.bind(handle);
+      return {
+        ...handle,
+        publish: async (candidate) => {
+          candidates.push(candidate);
+          return publish(candidate);
+        },
+      };
+    });
+    const configure = (project: BlueData, changed: boolean) => {
+      const clips = project.getClips();
+      clips.launchQuantization = 'None';
+      for (const [trackId, pitch, initiallyLooping] of [
+        [bassTrackId, 220, true],
+        [drumsTrackId, 330, false],
+      ] as const) {
+        const item = new GenericScore();
+        item.setTimeBehavior(TimeBehavior.NONE);
+        item.setSubjectiveDuration(TimeDuration.beats(32));
+        item.setScoreText(`i1 0 0.25 ${changed ? pitch * 2 : pitch} 0.125`);
+        clips.setCell(sceneId, {
+          kind: 'clip',
+          groupId,
+          trackId,
+          id: trackId + '-clip',
+          mode: initiallyLooping !== changed ? 'loop' : 'oneShot',
+          item,
+        });
+      }
+    };
+    configure(data, false);
+    const app = harness(data, bridge, service, () => true);
+    const launch = () =>
+      app.shared.command({ ...app.shared.status().fence!, type: 'launch', sceneId });
+    try {
+      app.shared.syncProject();
+      expect(await app.shared.command({ ...app.shared.status().fence!, type: 'audio-on' })).toEqual(
+        { ok: true },
+      );
+      expect(await app.shared.play(), app.shared.status().reason).toBe(true);
+      expect(await launch()).toEqual({ ok: true });
+      await vi.waitFor(() =>
+        expect(app.shared.status().tracks.filter(({ source }) => source === 'clip')).toHaveLength(
+          2,
+        ),
+      );
+      const first = candidates.at(-1)!.clips!;
+      const loop = first.find(({ loop }) => loop)!;
+      const oneShot = first.find(({ loop }) => !loop)!;
+
+      const edited = data.deepCopy('history');
+      transferProjectEditorIdentities(data, edited);
+      configure(edited, true);
+      app.project.publishCommittedDocument(edited);
+      app.shared.onProjectEdit();
+      await app.shared.whenEditsSettled();
+      expect(app.shared.status().reason).toBeUndefined();
+      expect(candidates.length, JSON.stringify(app.shared.status())).toBe(2);
+      const updated = candidates.at(-1)!.clips!;
+      const updatedLoop = updated.find(({ instanceId }) => instanceId === loop.instanceId)!;
+      expect(updatedLoop.loop).toBe(true);
+      expect(updatedLoop.events[0]!.pfields[3]).toBe(440);
+      expect(updated.find(({ instanceId }) => instanceId === oneShot.instanceId)).toEqual(oneShot);
+
+      expect(await launch()).toEqual({ ok: true });
+      const fresh = candidates
+        .at(-1)!
+        .clips!.filter(({ instanceId }) => first.every((clip) => clip.instanceId !== instanceId));
+      expect(fresh).toHaveLength(2);
+      expect(fresh.find(({ loop }) => loop)?.events[0]!.pfields[3]).toBe(660);
+      expect(fresh.find(({ loop }) => !loop)?.events[0]!.pfields[3]).toBe(440);
     } finally {
       await app.dispose();
     }

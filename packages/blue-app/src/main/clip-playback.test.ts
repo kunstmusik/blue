@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, normalize } from 'node:path';
 import { buildExtensibleWavBytes, buildWavBytes } from '@blue/data/test-support/audio-fixtures';
+import { encodeRuntimeScorePublish } from '@blue/engine-client';
 import { createProjectEditorSnapshot, getMixerChannelSnapshotId } from '../shared/project-editor';
 import {
   AudioClip,
@@ -369,6 +370,88 @@ describe('Clips launcher ownership', () => {
     expect(revision()).toBe(originalRevision);
     expect(history.isDirty()).toBe(false);
     expect(data.saveToString()).toBe(saved);
+  });
+
+  it.each([
+    [140, 13.3],
+    [150, 1.23],
+  ])('encodes the launch of an Original excerpt at %i BPM (%d seconds)', async (bpm, seconds) => {
+    const directory = await mkdtemp(join(tmpdir(), 'blue-clip-excerpt-'));
+    try {
+      const { data, addr, verse, controller, request, prepare, start, sent } = launcher();
+      const sampleRate = 44100;
+      const frames = Math.ceil((seconds + 1) * sampleRate);
+      await writeFile(join(directory, 'excerpt.wav'), buildWavBytes(1, sampleRate, 16, frames));
+      const context = data.getScore().getTimeContext();
+      context.getTempoMap().setTempo(bpm);
+      context.getTempoMap().setEnabled(true);
+      const clip = new AudioClip();
+      clip.setAudioFile('excerpt.wav');
+      clip.setAudioDuration(frames / sampleRate);
+      clip.editTiming(context, { kind: 'excerpt', startSeconds: 0, endSeconds: seconds });
+      data.getClips().setCell(verse.id, {
+        ...addr(0),
+        kind: 'clip',
+        id: 'excerpt',
+        mode: 'loop',
+        item: clip,
+      });
+      prepare.mockImplementation((project, selection, compiled) =>
+        prepareProjectClips(project, selection, directory, { compiled }),
+      );
+      const accept = start.getMockImplementation()!;
+      start.mockImplementation(async (prepared, revision, ...args) => {
+        encodeRuntimeScorePublish({
+          ...revision,
+          owner: { sessionId: 1n, generation: 1n },
+          expectedAppliedRevision: 0n,
+        });
+        return accept(prepared, revision, ...args);
+      });
+
+      expect(await controller.command(request(verse.id, 'excerpt'))).toEqual({ ok: true });
+      const cycle = sent[0]!.clips![0]!;
+      expect(cycle).toMatchObject({ durationBeats: seconds / (60 / bpm), audioReader: true });
+      expect(cycle.events[0]!.endBeat).toBe(cycle.durationBeats);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('uses an edited Loop or One-shot mode at the next launch', async () => {
+    const { data, addr, verse, controller, request, apply, undo, redo, track, sent, history } =
+      launcher('None', true);
+    const clips = data.getClips();
+    const bass = clips.getCell(verse.id, addr(1).groupId, addr(1).trackId);
+    if (bass?.kind !== 'clip') throw new Error('Missing bass clip');
+    clips.setCell(verse.id, { ...bass, mode: 'oneShot' });
+    history.markClean();
+    const modes = () =>
+      [0, 1].map((i) => {
+        const { groupId, trackId } = addr(i);
+        const cell = clips.getCell(verse.id, groupId, trackId);
+        return cell?.kind === 'clip' ? cell.mode : undefined;
+      });
+
+    expect(await controller.command(request(verse.id))).toEqual({ ok: true });
+    expect(sent[0]!.clips!.map(({ loop }) => loop)).toEqual([true, false]);
+    for (const [i, clipId, mode] of [
+      [0, 'drum', 'oneShot'],
+      [1, 'bass', 'loop'],
+    ] as const) {
+      expect(
+        await apply({ type: 'updateClip', sceneId: verse.id, track: track(i), clipId, mode }),
+      ).toMatchObject({ status: 'committed' });
+    }
+    expect(modes()).toEqual(['oneShot', 'loop']);
+    expect(history.isDirty()).toBe(true);
+    for (const reverse of [undo, undo, redo, redo])
+      expect(await reverse()).toMatchObject({ status: 'committed' });
+    expect(modes()).toEqual(['oneShot', 'loop']);
+
+    expect(await controller.command(request(verse.id))).toEqual({ ok: true });
+    expect(sent).toHaveLength(2);
+    expect(sent[1]!.clips!.map(({ loop }) => loop)).toEqual([false, true]);
   });
 
   it('publishes the edited PianoRoll on the same instance through edit, silence, undo and redo', async () => {

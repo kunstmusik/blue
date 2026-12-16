@@ -30,6 +30,7 @@ import { AudioClip } from '../score/audio/audio-clip';
 import { getAudioClipStretchBounds } from '../score/audio/audio-clip-stretch';
 import {
   audioClipFadesFit,
+  getAudioClipPlaybackDurationBeats,
   getAudioClipRenderedEntry,
   isSyncedAudioClipMode,
   type AudioClipRenderedEntry,
@@ -869,7 +870,10 @@ function assessAudioClipCell(
       clipId: cell.id,
     });
   }
-  const durationBeats = audio.getTimelineDurationBeats(context);
+  const durationBeats =
+    secondsPerBeat === undefined
+      ? audio.getTimelineDurationBeats(context)
+      : getAudioClipPlaybackDurationBeats(audio, context, secondsPerBeat);
   if (!Number.isFinite(durationBeats) || durationBeats <= 0) {
     addReason({
       kind: 'bin',
@@ -1664,7 +1668,7 @@ function clipPlan(
       const roll = qualifyClipSource(item, context);
       const durationBeats =
         item instanceof AudioClip
-          ? item.getTimelineDurationBeats(context)
+          ? getAudioClipPlaybackDurationBeats(item, context, secondsPerBeat)
           : item.getSubjectiveDuration().toBeats(context);
       if (item instanceof AudioClip && needsPreparedClipAudio(item)) {
         const prepared = options.preparedAudioByClipId?.get(cell.id);

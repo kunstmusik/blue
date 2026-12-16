@@ -24,6 +24,7 @@ import {
   prepareSharedStockScore,
   resolveMixerGateIntent,
   type AudioLayoutManifest,
+  type ClipPlaybackSelection,
   type BlueData,
   type LiveMixerCompileOptions,
   type Mixer,
@@ -832,25 +833,35 @@ export class SharedProjectPlayback {
           return;
         }
         if (needsReopen) for (const lease of leases.splice(0)) lease.release();
-        const distinct = new Map(retained.map((clip) => [clip.id, clip]));
-        const refreshed = needsReopen
-          ? retained
-          : distinct.size
+        // The mode belongs to the launch. Only looping instances adopt edits at a wrap.
+        const loops = new Map(
+          retained.filter(({ wire }) => wire.loop).map((clip) => [clip.id, clip]),
+        );
+        const refreshed =
+          !needsReopen && loops.size
             ? await this.prepareClipBindings(
                 data,
                 prepared,
                 graph,
-                [...distinct.values()].map(({ sceneId, id }) => ({ sceneId, clipId: id })),
-                new Map([...distinct.values()].map(({ id, wire }) => [id, wire.instanceId])),
+                [...loops.values()].map(({ sceneId, id }) => ({
+                  sceneId,
+                  clipId: id,
+                  allowEmptyCycle: true,
+                })),
+                new Map([...loops.values()].map(({ id, wire }) => [id, wire.instanceId])),
                 clipLeases,
               )
             : [];
         const bindings = new Map(refreshed.map((clip) => [clip.id, clip]));
-        const clips = retained.flatMap(({ id, wire }) => {
-          const binding = bindings.get(id);
+        const clips = retained.map((clip) => {
+          const { id, wire } = clip;
+          const binding = wire.loop ? bindings.get(id) : undefined;
           return binding
-            ? [{ ...binding, wire: { ...binding.wire, instanceId: wire.instanceId } }]
-            : [];
+            ? {
+                ...binding,
+                wire: { ...binding.wire, instanceId: wire.instanceId, loop: wire.loop },
+              }
+            : clip;
         });
         if (!preparingCurrent()) return;
         const latest = await graph.handle.read();
@@ -3011,7 +3022,7 @@ export class SharedProjectPlayback {
     data: BlueData,
     score: Eligible,
     graph: Graph,
-    selection: readonly { sceneId: string; clipId: string }[],
+    selection: readonly ClipPlaybackSelection[],
     instances: ReadonlyMap<string, bigint>,
     leases: Lease[],
   ): Promise<SharedClip[]> {

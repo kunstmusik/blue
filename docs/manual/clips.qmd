@@ -92,9 +92,9 @@ you request. A queued clip keeps the mode you chose when launching it.
 **One-shot** plays from the entry beat to the end. **Loop** continues from
 the beginning after its first pass. A synced audio Loop repeats after its
 own fitted beat length. Blue prepares audio before a launch enters the
-quantization queue. An accepted One-shot keeps the version it launched
-with. A loop keeps the current version until the updated audio is ready
-for a wrap.
+quantization queue. Changes to Loop or One-shot apply to the next launch.
+An accepted One-shot keeps its captured content. A playing loop adopts
+content edits at a wrap once the update is ready.
 You can drag, add, or delete PianoRoll notes while a loop plays. The current
 pass finishes, then the next pass plays the latest committed edit. Other
 Tracks keep their place. Deleting all the notes leaves a silent loop. Add
