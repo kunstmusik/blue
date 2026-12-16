@@ -1062,7 +1062,9 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       } catch (err: unknown) {
         const current = get().lifecycle;
         if (
-          (current.phase === 'starting' || current.phase === 'stopping') &&
+          (current.phase === 'starting' ||
+            current.phase === 'playing' ||
+            current.phase === 'stopping') &&
           current.attemptId === attemptId
         ) {
           get().setError(err instanceof Error ? err.message : String(err));
@@ -1133,7 +1135,9 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       } catch (err: unknown) {
         const current = get().lifecycle;
         if (
-          (current.phase === 'starting' || current.phase === 'stopping') &&
+          (current.phase === 'starting' ||
+            current.phase === 'playing' ||
+            current.phase === 'stopping') &&
           current.attemptId === attemptId
         ) {
           get().setError(err instanceof Error ? err.message : String(err));

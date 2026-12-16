@@ -951,6 +951,29 @@ describe('playback lifecycle transitions and atomic compatibility projection (US
     expect(playbackApi().syncFollowPlaybackState).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['togglePlay', 'togglePlay'],
+    ['startFresh', 'restartPlayback'],
+  ] as const)('reports a %s rejection after an early playing status', async (action, apiMethod) => {
+    seedProject(0);
+    const invoke = vi.mocked(window.blueAPI[apiMethod]);
+    const reply = Promise.withResolvers<boolean>();
+    invoke.mockReturnValueOnce(reply.promise);
+
+    const pending = usePlaybackStore.getState()[action]();
+    await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    usePlaybackStore.getState().setStatus({ status: 'playing' });
+
+    reply.reject(new Error('The playback start could not finish.'));
+    await pending;
+
+    expect(usePlaybackStore.getState().status).toBe('error');
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+      'Playback failed',
+      expect.objectContaining({ description: 'The playback start could not finish.' }),
+    );
+  });
+
   it('fences local start replies and errors by attempt identity', async () => {
     seedProject(0);
 

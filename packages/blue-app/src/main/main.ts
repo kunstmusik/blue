@@ -233,11 +233,7 @@ import {
 } from './project-replacement-entry-points';
 import { createAppZoomController } from './app-zoom-controller';
 import { sweepStaleBlueEngineProcesses } from './engine-process-registry';
-import {
-  classifyEngineFailure,
-  EngineRecoveryCoordinator,
-  EngineRecoveryError,
-} from './engine-recovery';
+import { EngineRecoveryCoordinator, EngineRecoveryError } from './engine-recovery';
 import { MixerGainPreviewAdapter } from './mixer-gain-preview';
 import { showEngineRecoveryFailureDialog } from './engine-recovery-dialog';
 import type { EngineRecoverySessionKind } from '../shared/engine-recovery';
@@ -307,7 +303,6 @@ import {
   type RuntimeMixerGatesOperation,
   type RuntimeOperationAck,
   type RuntimeWorkOperation,
-  extractPatchRuntimeWork,
 } from './project-runtime-reconciliation';
 import { MixerGatePublisher, type MixerGateEngineIO } from './mixer-mute-solo-runtime';
 import {
@@ -5340,8 +5335,8 @@ ipcRegistration.handle('stop-playback', async () => {
 
 ipcRegistration.handle(
   CLIP_PLAYBACK_REQUEST,
-  async (_event, request: unknown): Promise<ClipPlaybackResult> => {
-    if (!isClipPlaybackRequest(request))
+  async (event, request: unknown): Promise<ClipPlaybackResult> => {
+    if (!isPerformanceWindow(event) || !isClipPlaybackRequest(request))
       return { ok: false, reason: 'The clip playback request is invalid.' };
     return sharedProjectPlayback.commandFromClipControls(request);
   },
