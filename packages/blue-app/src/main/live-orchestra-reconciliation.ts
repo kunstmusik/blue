@@ -351,7 +351,13 @@ export class LiveOrchestraReconciliation {
   }
   private publish() {
     this.sequence++;
-    this.options.notify(this.snapshot());
+    const snapshot = this.snapshot();
+    try {
+      this.options.notify(snapshot);
+    } catch (error) {
+      // Closing an editor must not reject the serial queue for later Apply requests.
+      console.warn('Unable to publish an Orchestra update.', error);
+    }
   }
 
   projectForPlayback(data: BlueData): BlueData {

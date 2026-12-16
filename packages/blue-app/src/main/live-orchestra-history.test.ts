@@ -76,6 +76,7 @@ function setup(
     lost: false,
     waitingForRelease: 0,
     exhaustedSources: false,
+    notify: vi.fn(),
   };
   const runtime = new LiveOrchestraReconciliation({
     documentId: session.read().documentId!,
@@ -190,7 +191,7 @@ function setup(
         };
       },
     },
-    notify: () => {},
+    notify: () => controls.notify(),
   });
   const history = new ProjectHistory({
     session,
@@ -319,6 +320,26 @@ function setup(
   };
 }
 describe('audible Orchestra history', () => {
+  it('continues applying after a status listener throws on completion', async () => {
+    const t = setup();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await t.commit(body(330));
+      expect(t.apply().status).toBe('accepted');
+      t.controls.notify.mockImplementationOnce(() => {
+        throw new Error('Window closed');
+      });
+      await t.runtime.settled();
+      expect(warn).toHaveBeenCalledOnce();
+      await t.commit(body(440));
+      expect(t.apply().status).toBe('accepted');
+      await t.runtime.settled();
+      expect(t.prepared()).toHaveLength(2);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it.each(['globals', 'tables', 'UDO', 'global score', 'instrument globals'])(
     'keeps the accepted sound until changed %s match the startup declarations',
     async (section) => {

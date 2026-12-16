@@ -137,26 +137,38 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
     )
       return;
     let closed = false;
-    let received = false;
+    let reset = 0;
+    let readStarted = false;
     let last: LiveOrchestraStatusSnapshot | null = null;
-    const accept = (next: LiveOrchestraStatusSnapshot | null) => {
+    const accept = (next: LiveOrchestraStatusSnapshot) => {
       if (closed) return;
-      received = true;
-      if (!next) {
-        setAudio(null);
-        return;
-      }
       if (!isNewerLiveOrchestraStatus(last, next, last?.documentId ?? next.documentId)) return;
       last = next;
       setAudio(next);
     };
-    const detach = window.blueAPI.onLiveOrchestraStatus(accept);
-    void window.blueAPI
-      .getLiveOrchestraStatus()
-      .then((next) => {
-        if (!received) accept(next);
-      })
-      .catch(() => {});
+    const read = () => {
+      readStarted = true;
+      const expectedReset = reset;
+      void window.blueAPI
+        .getLiveOrchestraStatus()
+        .then((next) => {
+          if (expectedReset === reset && next) accept(next);
+        })
+        .catch(() => {});
+    };
+    const detach = window.blueAPI.onLiveOrchestraStatus((next) => {
+      if (closed) return;
+      if (next) {
+        accept(next);
+      } else {
+        reset++;
+        setAudio(null);
+        // A reset can arrive before the editor's first valid snapshot. Read again
+        // after that delivery so an older result cannot revive a retired owner.
+        if (!last && readStarted) read();
+      }
+    });
+    read();
     return () => {
       closed = true;
       detach();
