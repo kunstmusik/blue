@@ -204,13 +204,6 @@ export default function ScenePlacementDialog({
     setRequestedDuration(nextDuration);
     setRequestNumber((number) => number + 1);
   };
-  const handleTimingKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    if (!event.repeat && !loading && !committing && !canPlace) {
-      refresh();
-    }
-  };
   const place = async () => {
     if (!result || !canPlace || result.response.preview.blockers.length || accepting.current)
       return;
@@ -241,6 +234,14 @@ export default function ScenePlacementDialog({
         setCommitting(false);
       }
     }
+  };
+
+  const handleTimingKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+    event.preventDefault();
+    if (event.repeat || loading || committing) return;
+    if (canPlace) void place();
+    else refresh();
   };
 
   if (wrongProject) return null;

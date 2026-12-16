@@ -3122,10 +3122,6 @@ it('explains why a changed duration needs a fresh preview before placement', asy
   const prompt = page.getByText(expectedPrompt);
   await expect.element(place).toBeEnabled();
   expect(dialog.element().textContent).toContain('Beats 16 to 20');
-  act(() => duration.element().focus());
-  await userEvent.keyboard('{Enter}');
-  expect(commitProjectHistory).not.toHaveBeenCalled();
-
   for (const invalid of ['0', '-2']) {
     await duration.fill(invalid);
     await refresh.click();
@@ -3163,6 +3159,19 @@ it('explains why a changed duration needs a fresh preview before placement', asy
   );
   expect(commitProjectHistory).not.toHaveBeenCalled();
   expect(tracks[0]).toHaveLength(0);
+
+  await userEvent.keyboard('{Enter}');
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(preview).toHaveBeenCalledTimes(2);
+  expect(commitProjectHistory).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      patches: [
+        {
+          clips: expect.objectContaining({ type: 'place', startBeat: 16, durationBeats: 8 }),
+        },
+      ],
+    }),
+  );
 });
 
 it('holds the stopped playhead through refresh and retries the same mixed-scene proposal with one operation ID', async () => {
