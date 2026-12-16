@@ -176,15 +176,14 @@ export default function PlaybackControls({
   const isLoading = useProjectStore((s) => s.isLoading);
   const loopRendering = useProjectStore((s) => s.transport.loopRendering);
   const setLoopRendering = useProjectStore((s) => s.setLoopRendering);
-  const flushPatches = useProjectStore((s) => s.flushPendingPatches);
+  const playAfterEdits = usePlaybackStore((s) => s.playAfterEdits);
   const isPlaying = usePlaybackStore((s) => s.isPlaying);
   const status = usePlaybackStore((s) => s.status);
   const auditioning = usePlaybackStore((s) => s.isAuditioning && s.isPlaying);
   const preparingAudition = usePlaybackStore(selectPreparingAudition);
+  const waitingForPlayEdits = usePlaybackStore((s) => s.waitingForPlayEdits);
   const followPlayback = usePlaybackStore((s) => s.followPlayback);
   const toggleFollowPlayback = usePlaybackStore((s) => s.toggleFollowPlayback);
-  const togglePlay = usePlaybackStore((s) => s.togglePlay);
-  const startFresh = usePlaybackStore((s) => s.startFresh);
   const stopPlayback = usePlaybackStore((s) => s.stop);
   const runtimeTransport = usePlaybackStore((s) =>
     s.runtimeScoreStatus?.path === 'runtime' ? s.runtimeScoreStatus.transport : null,
@@ -203,6 +202,7 @@ export default function PlaybackControls({
   const isBusy = status === 'starting' || status === 'stopping';
   const canControl = hasProject && !isLoading;
   const canStop =
+    waitingForPlayEdits ||
     preparingAudition ||
     isPlaying ||
     status === 'starting' ||
@@ -227,9 +227,7 @@ export default function PlaybackControls({
       }
       return;
     }
-    await flushPatches();
-    if (auditioning && !shared?.audition?.sounding) await startFresh();
-    else await togglePlay();
+    await playAfterEdits('play');
   };
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform);

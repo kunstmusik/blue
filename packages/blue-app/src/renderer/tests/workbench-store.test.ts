@@ -1075,7 +1075,7 @@ describe('workbench store native menu commands', () => {
 
   it('routes Render/Stop Project through the playback store', () => {
     const togglePlaySpy = vi
-      .spyOn(usePlaybackStore.getState(), 'togglePlay')
+      .spyOn(usePlaybackStore.getState(), 'playAfterEdits')
       .mockResolvedValue(undefined);
 
     try {
@@ -1083,7 +1083,7 @@ describe('workbench store native menu commands', () => {
         type: 'render-stop-project',
       });
 
-      expect(togglePlaySpy).toHaveBeenCalledOnce();
+      expect(togglePlaySpy).toHaveBeenCalledExactlyOnceWith('toggle');
     } finally {
       togglePlaySpy.mockRestore();
     }

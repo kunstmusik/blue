@@ -2,6 +2,8 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vite-plus/test';
 import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import { registerHistoryEditorSettlement } from '../lib/history-scope-router';
+import { useKeyboardShortcuts } from '../hooks/use-keyboard-shortcuts';
 import PlaybackControls from '../components/menu-bar/PlaybackControls';
 import { HostDocumentContext } from '../hooks/use-host-document';
 import { usePlaybackStore } from '../stores/playback-store';
@@ -121,3 +123,161 @@ it('starts the project when Play project is pressed during a separate render', a
   expect(stopPlayback).not.toHaveBeenCalled();
   expect(usePlaybackStore.getState()).toMatchObject({ isPlaying: true, isAuditioning: false });
 });
+
+it('honors Stop while Play project waits for an exclusive audition edit to flush', async () => {
+  const restartPlayback = vi.fn().mockResolvedValue(true);
+  const stopPlayback = vi.fn().mockResolvedValue(undefined);
+  const togglePlay = vi.fn();
+  vi.stubGlobal('blueAPI', { restartPlayback, stopPlayback, togglePlay });
+  const pending = Promise.withResolvers<void>();
+  const flush = vi
+    .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+    .mockReturnValueOnce(pending.promise);
+  try {
+    useProjectStore.setState({ documentId: 'stopping-preview', sessionId: 6, loaded: true });
+    usePlaybackStore.getState().setStatus({ status: 'playing', auditioning: true });
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    const root = createRoot(mount);
+    roots.push(root);
+    await act(async () => root.render(<PlaybackControls />));
+    const play = mount.querySelector<HTMLButtonElement>('[aria-label="Play project"]')!;
+    const stop = mount.querySelector<HTMLButtonElement>('[aria-label="Stop playback"]')!;
+    await act(async () => play.click());
+    expect(flush).toHaveBeenCalledOnce();
+    await act(async () => stop.click());
+    await act(async () => pending.resolve());
+    expect(stopPlayback).toHaveBeenCalledOnce();
+    expect(restartPlayback).not.toHaveBeenCalled();
+    expect(togglePlay).not.toHaveBeenCalled();
+    expect(usePlaybackStore.getState().status).toBe('stopping');
+  } finally {
+    flush.mockRestore();
+  }
+});
+
+it('keeps Stop available when Play supersedes an audition waiting for a local editor', async () => {
+  const stopPlayback = vi.fn().mockResolvedValue(undefined);
+  const togglePlay = vi.fn().mockResolvedValue(true);
+  const requestScoreObjectAudition = vi.fn();
+  vi.stubGlobal('blueAPI', { stopPlayback, togglePlay, requestScoreObjectAudition });
+  useProjectStore.setState({ documentId: 'local-preview', sessionId: 6, loaded: true });
+  const editor = Promise.withResolvers<void>();
+  const patches = Promise.withResolvers<void>();
+  const unregister = registerHistoryEditorSettlement(document, () => editor.promise);
+  const flush = vi
+    .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+    .mockReturnValueOnce(patches.promise);
+  try {
+    mount = document.createElement('div');
+    document.body.appendChild(mount);
+    const root = createRoot(mount);
+    roots.push(root);
+    const audition = usePlaybackStore.getState().auditionScoreObjects(['note']);
+    await act(async () => root.render(<PlaybackControls />));
+    const play = mount.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+    const stop = mount.querySelector<HTMLButtonElement>('[aria-label="Stop playback"]')!;
+    expect(stop.disabled).toBe(false);
+    await act(async () => play.click());
+    expect(flush).toHaveBeenCalledOnce();
+    expect(stop.disabled).toBe(false);
+    await act(async () => stop.click());
+    await act(async () => {
+      editor.resolve();
+      patches.resolve();
+      await audition;
+    });
+    expect(stopPlayback).toHaveBeenCalledOnce();
+    expect(togglePlay).not.toHaveBeenCalled();
+    expect(requestScoreObjectAudition).not.toHaveBeenCalled();
+    expect(stop.disabled).toBe(true);
+  } finally {
+    unregister();
+    editor.resolve();
+    patches.resolve();
+    flush.mockRestore();
+  }
+});
+
+function TransportWithShortcuts() {
+  useKeyboardShortcuts();
+  return <PlaybackControls />;
+}
+
+it.each(['toolbar', 'Space'] as const)(
+  'cancels %s Play when Stop wins during a pending audition from idle',
+  async (action) => {
+    const stopPlayback = vi.fn().mockResolvedValue(undefined);
+    const togglePlay = vi.fn().mockResolvedValue(true);
+    vi.stubGlobal('blueAPI', { stopPlayback, togglePlay });
+    const identity = { documentId: 'pending-preview', sessionId: 6 };
+    useProjectStore.setState({ ...identity, filePath: 'pending.blue', loaded: true });
+    const status: SharedPlaybackStatus = {
+      sequence: '1',
+      available: true,
+      fence: {
+        ...identity,
+        documentRevision: 1,
+        generation: '1',
+        runToken: '0',
+        appliedRevision: '1',
+      },
+      desired: 'alwaysOn',
+      effective: 'alwaysOn',
+      readiness: 'ready',
+      transport: 'stopped',
+      scoreParticipating: false,
+      positionBeat: 0,
+      tracks: [],
+      audition: {
+        available: true,
+        pending: {
+          requestId: '1',
+          attemptId: 1,
+          callerId: 'editor',
+          target: { timelineIds: ['note'] },
+        },
+      },
+    };
+    usePlaybackStore.getState().acceptSharedPlaybackStatus(status);
+    const pending = Promise.withResolvers<void>();
+    const flush = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(pending.promise);
+    try {
+      mount = document.createElement('div');
+      document.body.appendChild(mount);
+      const root = createRoot(mount);
+      roots.push(root);
+      await act(async () => root.render(<TransportWithShortcuts />));
+      const play = mount.querySelector<HTMLButtonElement>('[aria-label="Play"]')!;
+      const stop = mount.querySelector<HTMLButtonElement>('[aria-label="Stop playback"]')!;
+      expect(play.disabled).toBe(false);
+      expect(stop.disabled).toBe(false);
+      await act(async () => {
+        if (action === 'toolbar') play.click();
+        else
+          document.body.dispatchEvent(
+            new KeyboardEvent('keydown', { code: 'Space', bubbles: true }),
+          );
+      });
+      expect(flush).toHaveBeenCalledOnce();
+      await act(async () => stop.click());
+      await act(async () =>
+        usePlaybackStore.getState().acceptSharedPlaybackStatus({
+          ...status,
+          sequence: '2',
+          audition: { available: true },
+        }),
+      );
+      await act(async () => pending.resolve());
+      expect(stopPlayback).toHaveBeenCalledOnce();
+      expect(togglePlay).not.toHaveBeenCalled();
+      expect(usePlaybackStore.getState().isPlaying).toBe(false);
+      await act(async () => play.click());
+      expect(togglePlay).toHaveBeenCalledOnce();
+    } finally {
+      flush.mockRestore();
+    }
+  },
+);

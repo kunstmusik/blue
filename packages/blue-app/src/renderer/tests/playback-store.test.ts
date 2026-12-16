@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { registerHistoryEditorSettlement } from '../lib/history-scope-router';
 import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import {
@@ -20,6 +21,8 @@ import {
   type ProjectDocumentCommitReceipt,
 } from '../../shared/project-editor';
 import type { SharedPlaybackStatus } from '../../shared/clip-playback';
+import { findOscCommandById } from '../../shared/osc-control';
+import { useWorkbenchStore } from '../stores/workbench-store';
 import { useProjectStore } from '../stores/project-store';
 import type { RuntimeScorePlaybackStatus } from '../../shared/runtime-score-playback';
 
@@ -2096,6 +2099,9 @@ describe('shared playback render-start seeks', () => {
 
     reply.resolve({ attemptId, requestId: '6', disposition: 'accepted' });
     await preparing;
+    // A push-only bridge has no status read to settle local preparation.
+    expect(window.blueAPI.getSharedPlaybackStatus).toBeUndefined();
+    expect(usePlaybackStore.getState().localAuditionAttempt).toBeNull();
     expect(usePlaybackStore.getState().isAuditioning).toBe(false);
 
     publish({
@@ -2168,6 +2174,556 @@ describe('shared playback render-start seeks', () => {
       expect(window.blueAPI.stopPlayback).toHaveBeenCalledOnce();
     },
   );
+
+  it('preserves an exclusive preview owner when a second selection arrives during startup', async () => {
+    fixture('stopped');
+    const playback = usePlaybackStore.getState();
+    const owner = {};
+    const handoff = Promise.withResolvers<{ disposition: 'accepted' }>();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce({ disposition: 'unavailable', exclusiveAvailable: true })
+      .mockReturnValueOnce(handoff.promise)
+      .mockResolvedValue({ disposition: 'unavailable' });
+    window.blueAPI.requestScoreObjectAudition = request;
+    await playback.auditionScoreObjects(['sobj-1'], owner);
+    const action = vi.mocked(toast.error).mock.calls[0]?.[1]?.action;
+    if (!action || typeof action !== 'object' || !('onClick' in action))
+      throw new Error('Missing separate render action');
+    action.onClick({} as never);
+    await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+    await playback.auditionScoreObjects(['sobj-2']);
+    expect(usePlaybackStore.getState().localAuditionAttempt?.owner).toBe(owner);
+    expect(request).toHaveBeenCalledTimes(2);
+    handoff.resolve({ disposition: 'accepted' });
+    await vi.waitFor(() => expect(usePlaybackStore.getState().auditionOwner).toBe(owner));
+    await playback.stopAuditioning(owner);
+    expect(window.blueAPI.stopPlayback).toHaveBeenCalledOnce();
+  });
+
+  it('discards an audition still settling editors when Play supersedes it', async () => {
+    fixture('stopped');
+    const playback = usePlaybackStore.getState();
+    const blocked = Promise.withResolvers<void>();
+    const unregister = registerHistoryEditorSettlement(document, () => blocked.promise);
+    const request = vi.fn().mockResolvedValue({ disposition: 'accepted' });
+    window.blueAPI.requestScoreObjectAudition = request;
+    try {
+      const preparing = playback.auditionScoreObjects(['sobj-1']);
+      expect(usePlaybackStore.getState().localAuditionAttempt).toBeTruthy();
+      await playback.playAfterEdits('play');
+      blocked.resolve();
+      await preparing;
+      expect(window.blueAPI.togglePlay).toHaveBeenCalledOnce();
+      expect(request).not.toHaveBeenCalled();
+      expect(usePlaybackStore.getState().localAuditionAttempt).toBeNull();
+    } finally {
+      unregister();
+      blocked.resolve();
+    }
+  });
+
+  it.each(['play', 'toggle', 'fresh'] as const)(
+    'flushes edits only once before dispatch of %s with a pending preview',
+    async (action) => {
+      const { status, publish } = fixture('stopped');
+      const pending = {
+        callerId: 'other',
+        attemptId: 4,
+        requestId: '5',
+        target: { timelineIds: ['note'] },
+      };
+      publish({ ...status, sequence: '2', audition: { available: true, pending } });
+      const flush = vi
+        .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+        .mockResolvedValueOnce(undefined)
+        .mockImplementationOnce(async () => {
+          publish({
+            ...status,
+            sequence: '3',
+            transport: 'playing',
+            audition: {
+              available: true,
+              sounding: { ...pending, runToken: '4', positionBeat: 0 },
+            },
+          });
+        });
+      try {
+        await usePlaybackStore.getState().playAfterEdits(action);
+        const dispatch =
+          action === 'fresh' ? window.blueAPI.restartPlayback : window.blueAPI.togglePlay;
+        expect(dispatch).toHaveBeenCalledOnce();
+        expect(flush).toHaveBeenCalledOnce();
+      } finally {
+        flush.mockRestore();
+      }
+    },
+  );
+
+  it.each(['play', 'toggle', 'menu'] as const)(
+    'completes %s when the same pending audition begins during the edit flush',
+    async (action) => {
+      const { status, publish, seek } = fixture('stopped');
+      const pending = {
+        callerId: 'other',
+        attemptId: 4,
+        requestId: '5',
+        target: { timelineIds: ['note'] },
+      };
+      publish({ ...status, sequence: '2', audition: { available: true, pending } });
+      const flush = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+        .mockReturnValueOnce(flush.promise);
+      try {
+        const play =
+          action === 'menu'
+            ? useWorkbenchStore.getState().handleNativeMenuCommand({ type: 'render-stop-project' })
+            : usePlaybackStore.getState().playAfterEdits(action);
+        publish({
+          ...status,
+          sequence: '3',
+          transport: 'playing',
+          audition: {
+            available: true,
+            sounding: { ...pending, runToken: '4', positionBeat: 0 },
+          },
+        });
+        flush.resolve();
+        await play;
+        await vi.waitFor(() =>
+          expect(seek).toHaveBeenCalledWith(expect.objectContaining({ type: 'join-score' })),
+        );
+        expect(window.blueAPI.stopPlayback).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'honors OSC fresh play across an edit flush with intervening Stop = %s',
+    async (stop) => {
+      fixture('stopped');
+      const playback = usePlaybackStore.getState();
+      playback.setStatus({ status: 'playing', auditioning: true });
+      const flush = Promise.withResolvers<void>();
+      const project = useProjectStore.getState();
+      const spy = vi.spyOn(project, 'flushPendingPatches').mockReturnValueOnce(flush.promise);
+      try {
+        const play = findOscCommandById('score.play')!.execute({
+          project: { ...project, loaded: true },
+          playback,
+          blueLive: { running: false, toggleProjectAudio: vi.fn(), allNotesOff: vi.fn() },
+        });
+        expect(spy).toHaveBeenCalledOnce();
+        if (stop) {
+          await playback.stop();
+          playback.setStatus({ status: 'stopped' });
+        }
+        flush.resolve();
+        await play;
+        expect(window.blueAPI.restartPlayback).toHaveBeenCalledTimes(stop ? 0 : 1);
+        expect(window.blueAPI.togglePlay).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['togglePlay', 'startFresh'] as const)(
+    'settles %s cancelled before musical admission on a parked host',
+    async (action) => {
+      const { status, publish } = fixture('stopped');
+      const reply = Promise.withResolvers<boolean>();
+      const ipc =
+        action === 'togglePlay' ? window.blueAPI.togglePlay : window.blueAPI.restartPlayback;
+      vi.mocked(ipc).mockReturnValueOnce(reply.promise);
+      const playback = usePlaybackStore.getState();
+      const pending = playback[action]();
+      await vi.waitFor(() => expect(ipc).toHaveBeenCalledOnce());
+      const stop = playback.stop();
+      publish({ ...status, sequence: '2' });
+      await stop;
+      reply.resolve(false);
+      await pending;
+      expect(usePlaybackStore.getState().status).toBe('stopped');
+      expect(toast.error).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['play', 'toggle', 'fresh'] as const)(
+    'preserves %s when a shared audition naturally ends during the edit flush',
+    async (action) => {
+      const { status, publish, seek } = fixture('stopped');
+      publish({
+        ...status,
+        sequence: '2',
+        transport: 'playing',
+        audition: {
+          available: true,
+          sounding: {
+            callerId: 'editor',
+            attemptId: 1,
+            requestId: '1',
+            target: { timelineIds: ['note'] },
+            runToken: '4',
+            positionBeat: 0,
+          },
+        },
+      });
+      const flush = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+        .mockReturnValueOnce(flush.promise);
+      try {
+        const playing = usePlaybackStore.getState().playAfterEdits(action);
+        publish({
+          ...status,
+          sequence: '3',
+          transport: 'completed',
+          audition: { available: true },
+        });
+        expect(usePlaybackStore.getState().status).toBe('stopped');
+        flush.resolve();
+        await playing;
+        expect(seek).not.toHaveBeenCalled();
+        const dispatch =
+          action === 'fresh' ? window.blueAPI.restartPlayback : window.blueAPI.togglePlay;
+        expect(dispatch).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['toggle', 'menu'] as const)(
+    'stops a participating Score immediately via %s with an audition pending',
+    async (action) => {
+      const { status, publish, seek } = fixture('playing');
+      const pending = {
+        callerId: 'editor',
+        attemptId: 3,
+        requestId: '4',
+        target: { timelineIds: ['note'] },
+      };
+      publish({ ...status, sequence: '2', audition: { available: true, pending } });
+      const flush = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+        .mockReturnValueOnce(flush.promise);
+      try {
+        const toggle =
+          action === 'menu'
+            ? useWorkbenchStore.getState().handleNativeMenuCommand({ type: 'render-stop-project' })
+            : usePlaybackStore.getState().playAfterEdits('toggle');
+        expect(window.blueAPI.stopPlayback).toHaveBeenCalledOnce();
+        expect(spy).not.toHaveBeenCalled();
+        publish({
+          ...status,
+          sequence: '3',
+          audition: { available: true, sounding: { ...pending, runToken: '4', positionBeat: 0 } },
+        });
+        flush.resolve();
+        await toggle;
+        expect(seek).not.toHaveBeenCalled();
+        expect(window.blueAPI.togglePlay).not.toHaveBeenCalled();
+      } finally {
+        flush.resolve();
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it.each(['playing', 'paused'] as const)(
+    'starts the Score from %s if the pending preview starts and finishes before the flush',
+    async (transport) => {
+      const { status, publish, seek } = fixture(transport);
+      const pending = {
+        callerId: 'editor',
+        attemptId: 3,
+        requestId: '4',
+        target: { timelineIds: ['note'] },
+      };
+      publish({
+        ...status,
+        sequence: '2',
+        scoreParticipating: transport === 'paused',
+        audition: { available: true, pending },
+      });
+      const flush = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+        .mockReturnValueOnce(flush.promise);
+      try {
+        const play = usePlaybackStore.getState().playAfterEdits('toggle');
+        publish({
+          ...status,
+          sequence: '3',
+          transport: 'playing',
+          scoreParticipating: false,
+          audition: { available: true, sounding: { ...pending, runToken: '4', positionBeat: 0 } },
+        });
+        publish({
+          ...status,
+          sequence: '4',
+          transport: 'completed',
+          scoreParticipating: false,
+          audition: { available: true },
+        });
+        flush.resolve();
+        await play;
+        expect(window.blueAPI.togglePlay).toHaveBeenCalledOnce();
+        expect(window.blueAPI.stopPlayback).not.toHaveBeenCalled();
+        expect(seek).not.toHaveBeenCalled();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('keeps a newer toolbar Pause while F9 waits to join a Clips-only performance', async () => {
+    const { status, publish, seek: control } = fixture('playing');
+    publish({ ...status, sequence: '2', scoreParticipating: false });
+    const playback = usePlaybackStore.getState();
+    const flush = Promise.withResolvers<void>();
+    const spy = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(flush.promise);
+    try {
+      const joining = playback.playAfterEdits('toggle');
+      await playback.controlSharedPlayback('pause');
+      publish({ ...status, sequence: '3', transport: 'paused', scoreParticipating: false });
+      flush.resolve();
+      await joining;
+      expect(control).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'pause' }));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps a newer runtime Pause while a fresh OSC Play waits for edits', async () => {
+    seedProject(8);
+    const playback = usePlaybackStore.getState();
+    const runtime = {
+      path: 'runtime',
+      sessionId: 7,
+      sequence: 15,
+      transport: 'playing',
+      positionBeat: 0,
+      positionSeconds: 0,
+      requestedRevision: 1,
+      acceptedRevision: 1,
+      appliedRevision: 1,
+    } as const;
+    playback.acceptRuntimeScoreStatus(runtime);
+    const control = vi.fn().mockResolvedValue({ status: 'applied' });
+    window.blueAPI.controlRuntimeScore = control;
+    const flush = Promise.withResolvers<void>();
+    const spy = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(flush.promise);
+    try {
+      const restarting = playback.playAfterEdits('fresh');
+      await playback.controlRuntimeScore('pause');
+      playback.acceptRuntimeScoreStatus({ ...runtime, sequence: 16, transport: 'paused' });
+      flush.resolve();
+      await restarting;
+      expect(control).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'pause' }));
+      expect(window.blueAPI.restartPlayback).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('leaves the Score stopped if it finishes during a toggle meant to stop it', async () => {
+    const { status, publish } = fixture('playing');
+    const flush = Promise.withResolvers<void>();
+    const spy = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(flush.promise);
+    try {
+      const toggle = usePlaybackStore.getState().playAfterEdits('toggle');
+      publish({ ...status, sequence: '2', transport: 'completed', scoreParticipating: false });
+      flush.resolve();
+      await toggle;
+      expect(window.blueAPI.togglePlay).not.toHaveBeenCalled();
+      expect(window.blueAPI.restartPlayback).not.toHaveBeenCalled();
+      expect(usePlaybackStore.getState().status).toBe('stopped');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('dispatches fresh OSC Play after an earlier start becomes audible during the flush', async () => {
+    fixture('stopped');
+    const playback = usePlaybackStore.getState();
+    const reply = Promise.withResolvers<boolean>();
+    vi.mocked(window.blueAPI.togglePlay).mockReturnValueOnce(reply.promise);
+    const first = playback.playAfterEdits('play');
+    await vi.waitFor(() => expect(window.blueAPI.togglePlay).toHaveBeenCalledOnce());
+    const flush = Promise.withResolvers<void>();
+    const spy = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(flush.promise);
+    try {
+      const fresh = playback.playAfterEdits('fresh');
+      reply.resolve(true);
+      await first;
+      expect(usePlaybackStore.getState().status).toBe('playing');
+      flush.resolve();
+      await fresh;
+      expect(window.blueAPI.restartPlayback).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it.each(['play', 'fresh'] as const)(
+    'honors %s when a pending exclusive audition starts during the flush',
+    async (action) => {
+      fixture('stopped');
+      const playback = usePlaybackStore.getState();
+      const handoff = Promise.withResolvers<{ disposition: 'accepted' }>();
+      const request = vi
+        .fn()
+        .mockResolvedValueOnce({ disposition: 'unavailable', exclusiveAvailable: true })
+        .mockReturnValueOnce(handoff.promise);
+      window.blueAPI.requestScoreObjectAudition = request;
+      await playback.auditionScoreObjects(['sobj-1']);
+      const separate = vi.mocked(toast.error).mock.calls[0]?.[1]?.action;
+      if (!separate || typeof separate !== 'object' || !('onClick' in separate))
+        throw new Error('Missing separate render action');
+      separate.onClick({} as never);
+      await vi.waitFor(() => expect(request).toHaveBeenCalledTimes(2));
+      const flush = Promise.withResolvers<void>();
+      const spy = vi
+        .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+        .mockReturnValueOnce(flush.promise);
+      try {
+        const play = playback.playAfterEdits(action);
+        handoff.resolve({ disposition: 'accepted' });
+        await vi.waitFor(() => expect(usePlaybackStore.getState().isAuditioning).toBe(true));
+        flush.resolve();
+        await play;
+        expect(window.blueAPI.restartPlayback).toHaveBeenCalledOnce();
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it('keeps a fresh restart when a prior audition returns to the Score during the flush', async () => {
+    const { status, publish } = fixture('playing');
+    publish({
+      ...status,
+      sequence: '2',
+      audition: {
+        available: true,
+        sounding: {
+          callerId: 'editor',
+          attemptId: 1,
+          requestId: '1',
+          target: { timelineIds: ['note'] },
+          runToken: '4',
+          positionBeat: 0,
+        },
+      },
+    });
+    const flush = Promise.withResolvers<void>();
+    const spy = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(flush.promise);
+    try {
+      const play = usePlaybackStore.getState().playAfterEdits('fresh');
+      publish({ ...status, sequence: '3', audition: { available: true } });
+      expect(usePlaybackStore.getState().mode).toBe('normal');
+      flush.resolve();
+      await play;
+      expect(window.blueAPI.restartPlayback).toHaveBeenCalledOnce();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('does not let a delayed fresh Play interrupt a different preview', async () => {
+    const { status, publish } = fixture('stopped');
+    const flush = Promise.withResolvers<void>();
+    const spy = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(flush.promise);
+    try {
+      const play = usePlaybackStore.getState().playAfterEdits('fresh');
+      publish({
+        ...status,
+        sequence: '2',
+        transport: 'playing',
+        audition: {
+          available: true,
+          sounding: {
+            callerId: 'other',
+            attemptId: 2,
+            requestId: '2',
+            target: { timelineIds: ['note'] },
+            runToken: '4',
+            positionBeat: 0,
+          },
+        },
+      });
+      flush.resolve();
+      await play;
+      expect(window.blueAPI.restartPlayback).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('waits for an earlier toolbar Stop before honoring a newer OSC Play', async () => {
+    const { status, publish } = fixture('playing');
+    const closed = Promise.withResolvers<void>();
+    vi.mocked(window.blueAPI.stopPlayback).mockReturnValueOnce(closed.promise);
+    const playback = usePlaybackStore.getState();
+    const stopping = playback.stop();
+    const playing = playback.playAfterEdits('fresh');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(window.blueAPI.restartPlayback).not.toHaveBeenCalled();
+    publish({ ...status, sequence: '2', transport: 'stopped', scoreParticipating: false });
+    closed.resolve();
+    await Promise.all([stopping, playing]);
+    expect(window.blueAPI.restartPlayback).toHaveBeenCalledOnce();
+  });
+
+  it('does not rejoin a sounding audition after Stop during the final patch flush', async () => {
+    const { status, publish, seek } = fixture();
+    publish({
+      ...status,
+      sequence: '2',
+      audition: {
+        available: true,
+        sounding: {
+          callerId: 'other',
+          attemptId: 4,
+          requestId: '5',
+          target: { timelineIds: ['note'] },
+          runToken: '4',
+          positionBeat: 0,
+        },
+      },
+    });
+    const flush = Promise.withResolvers<void>();
+    const spy = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockReturnValueOnce(flush.promise);
+    try {
+      const play = usePlaybackStore.getState().togglePlay();
+      await usePlaybackStore.getState().stop();
+      flush.resolve();
+      await play;
+      expect(seek).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
 
   it('targets the accepted request when its owner stops before the status read returns', async () => {
     fixture();

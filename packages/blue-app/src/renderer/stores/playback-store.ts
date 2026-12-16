@@ -601,6 +601,7 @@ export function selectSharedPlayheadBeat(state: PlaybackState): number | null {
 
 export interface PlaybackState {
   lifecycle: PlaybackLifecycle;
+  waitingForPlayEdits: boolean;
   isPlaying: boolean;
   isAuditioning: boolean;
   auditionOwner: object | null;
@@ -626,6 +627,7 @@ export interface PlaybackState {
 }
 
 export interface PlaybackActions {
+  playAfterEdits: (action: 'play' | 'toggle' | 'fresh') => Promise<void>;
   togglePlay: () => Promise<void>;
   startFresh: () => Promise<void>;
   auditionScoreObjects: (
@@ -831,6 +833,14 @@ const initialLifecycle: PlaybackLifecycleIdle = {
 export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, get) => {
   type RuntimeControlOutcome = 'admitted' | 'rejected' | 'unavailable' | 'error' | 'skipped';
   let sharedSeekAttempt = 0;
+  // A pending preview can be stopped without changing the idle lifecycle.
+  // Invalidate delayed Play on intent, before waiting for any IPC response.
+  let transportIntent = 0;
+  function beginTransportIntent(waitingForPlayEdits = false) {
+    const intent = ++transportIntent;
+    if (get().waitingForPlayEdits !== waitingForPlayEdits) set({ waitingForPlayEdits });
+    return intent;
+  }
   // Explicit audition cancellation can outlast a host status update.
   let cancelledAuditionAttemptId: number | undefined;
   const isCurrentSharedRun = (fence: SharedPlaybackFence) => {
@@ -854,7 +864,11 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     const request = window.blueAPI?.requestScoreObjectAudition;
     const { documentId, sessionId } = useProjectStore.getState();
     if (!request || !documentId) return;
+    // An exclusive request retains its editor owner while the device closes.
+    // Main cannot accept another preview during that handoff.
+    if (get().localAuditionAttempt?.exclusive) return;
     const attempt = createProjectAudioAttempt({ documentId, sessionId });
+    beginTransportIntent();
     const local: LocalAuditionAttempt = {
       ...attempt,
       owner,
@@ -908,7 +922,12 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
           } else set({ localAuditionAttempt: null });
           return;
         }
-        void window.blueAPI.getSharedPlaybackStatus?.().then(
+        const statusRead = window.blueAPI.getSharedPlaybackStatus?.();
+        if (!statusRead) {
+          set({ localAuditionAttempt: null });
+          return;
+        }
+        void statusRead.then(
           (status) => {
             if (isCurrentProject()) get().acceptSharedPlaybackStatus(status);
             const pending = get().sharedPlaybackStatus?.audition?.pending;
@@ -977,6 +996,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       return 'unavailable';
     }
 
+    beginTransportIntent();
     const request = { type, sessionId: status.sessionId };
     set({ runtimeControlPending: request, runtimeControlError: null });
     let outcome: Exclude<RuntimeControlOutcome, 'admitted' | 'skipped'> = 'error';
@@ -1096,8 +1116,180 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     };
   };
 
+  function toggleAction(state: PlaybackState) {
+    if (state.status === 'starting' || state.status === 'stopping') return 'busy';
+    const shared = state.sharedPlaybackStatus;
+    if (shared?.audition?.sounding) return 'return-to-score';
+    if (shared?.available && shared.fence) {
+      if (shared.transport === 'paused') return 'resume';
+      if (shared.transport === 'playing' && !shared.scoreParticipating) return 'join-score';
+    }
+    const runtime = state.runtimeScoreStatus;
+    if (runtime?.path === 'runtime' && runtime.transport === 'draining') return 'fresh';
+    if (!state.isPlaying) return 'play';
+    return runtime?.path === 'runtime' && runtime.transport === 'paused'
+      ? 'resume-runtime'
+      : 'stop';
+  }
+
+  // UI commands have already drained the edit queue and checked their owner.
+  // Dispatch synchronously from that check so a preview cannot take over in
+  // a second flush. Direct store calls still perform their own flush.
+  const dispatchPlay = async (fresh: boolean, editsFlushed: boolean): Promise<void> => {
+    const intent = beginTransportIntent();
+    const action = fresh ? 'fresh' : toggleAction(get());
+    switch (action) {
+      case 'busy':
+        return;
+      case 'stop':
+        return get().stop();
+      case 'return-to-score': {
+        const shared = get().sharedPlaybackStatus;
+        const sounding = shared?.audition?.sounding;
+        if (!editsFlushed) await useProjectStore.getState().flushPendingPatches();
+        if (
+          intent === transportIntent &&
+          shared?.fence &&
+          sounding &&
+          isCurrentSharedRun(shared.fence) &&
+          get().sharedPlaybackStatus?.audition?.sounding?.runToken === sounding.runToken
+        )
+          await get().controlSharedPlayback('join-score');
+        return;
+      }
+      case 'resume':
+      case 'join-score':
+        return get().controlSharedPlayback(action);
+      case 'resume-runtime':
+        await get().controlRuntimeScore('resume');
+        return;
+      case 'fresh':
+        retireRuntimeScoreSession(get().runtimeScoreStatus);
+        break;
+      case 'play':
+        break;
+    }
+    const attemptId = ++nextAttemptIdentity;
+    const projectTransport = useProjectStore.getState().transport;
+    const transportAnchor = clonePlaybackTransportAnchor(projectTransport);
+
+    const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
+      type: 'start-requested',
+      attemptId,
+      mode: 'normal',
+      message: 'Preparing playback...',
+      transportAnchor,
+    });
+
+    set({
+      lifecycle: startingLifecycle,
+      ...projectPlaybackLifecycle(startingLifecycle),
+      runtimeScoreStatus: null,
+      runtimeControlPending: null,
+      runtimeControlError: null,
+      clock: null,
+      display: IDLE_PLAYBACK_DISPLAY,
+    });
+
+    try {
+      if (!editsFlushed) await useProjectStore.getState().flushPendingPatches();
+
+      if (!hasStartingAuthority(get().lifecycle, attemptId)) {
+        return;
+      }
+
+      const playing =
+        action === 'fresh'
+          ? await window.blueAPI.restartPlayback()
+          : await window.blueAPI.togglePlay();
+
+      const current = get().lifecycle;
+      const transitioned = transitionPlaybackLifecycle(current, {
+        type: 'start-confirmed',
+        attemptId,
+        playing,
+        defaultAnchor: transportAnchor,
+      });
+
+      if (transitioned !== current) {
+        set({
+          lifecycle: transitioned,
+          ...projectPlaybackLifecycle(transitioned),
+          ...(transitioned.phase === 'stopped'
+            ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
+            : {}),
+        });
+
+        if (
+          transitioned.phase === 'playing' &&
+          ('followApplied' in current ? !current.followApplied : true) &&
+          transitioned.mode === 'normal'
+        ) {
+          applyFollowOnStartRule(get(), set);
+        } else if (transitioned.phase === 'stopped') {
+          restoreFollowFromSaved(get(), set);
+        }
+      }
+    } catch (err: unknown) {
+      if (isAttemptCurrent(get().lifecycle, attemptId)) {
+        get().setError(err instanceof Error ? err.message : String(err));
+      }
+    }
+  };
+
+  let pendingStop: Promise<void> | undefined;
+  const stopPlayback = async () => {
+    beginTransportIntent();
+    const state = get();
+    const cancelAudition =
+      selectPreparingAudition(state) || state.sharedPlaybackStatus?.audition?.sounding;
+    if (state.localAuditionAttempt) set({ localAuditionAttempt: null });
+    const runtime = state.runtimeScoreStatus;
+    if (
+      !cancelAudition &&
+      runtime?.path === 'runtime' &&
+      runtime.transport !== 'starting' &&
+      !isTerminalRuntimeScoreTransport(runtime.transport)
+    ) {
+      const outcome = await dispatchRuntimeTransportControl('stop');
+      const latestRuntime = get().runtimeScoreStatus;
+      const stillActiveRuntime =
+        latestRuntime?.path === 'runtime' &&
+        !isTerminalRuntimeScoreTransport(latestRuntime.transport);
+      if (outcome === 'admitted' || !stillActiveRuntime) {
+        return;
+      }
+    }
+    const current = get().lifecycle;
+    const transitioned = transitionPlaybackLifecycle(current, {
+      type: 'stop-requested',
+    });
+
+    if (transitioned !== current) {
+      set({
+        lifecycle: transitioned,
+        ...projectPlaybackLifecycle(transitioned),
+      });
+    }
+
+    await window.blueAPI.stopPlayback();
+    // A cold or parked host may only publish stopped → stopped. In that
+    // case the completed Stop itself confirms this unstarted attempt.
+    const latest = get();
+    if (
+      transitioned.phase === 'stopping' &&
+      !transitioned.wasPlaying &&
+      transitioned.mode === 'normal' &&
+      latest.lifecycle === transitioned &&
+      latest.sharedPlaybackStatus &&
+      !isSharedPlaybackActive(latest.sharedPlaybackStatus)
+    )
+      latest.setStatus({ status: 'stopped' });
+  };
+
   return {
     lifecycle: initialLifecycle,
+    waitingForPlayEdits: false,
     ...projectPlaybackLifecycle(initialLifecycle),
     followPlayback: true,
     savedFollowPlayback: true,
@@ -1112,176 +1304,77 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     runtimeControlPending: null,
     runtimeControlError: null,
 
-    togglePlay: async () => {
-      if (get().status === 'starting' || get().status === 'stopping') {
-        return;
+    playAfterEdits: async (action) => {
+      // F9 and Space decide Stop at the keypress. A pending preview can
+      // take over while edits flush, changing the meaning of a later toggle.
+      if (action === 'toggle') {
+        const requested = toggleAction(get());
+        if (requested === 'busy') return;
+        if (requested === 'stop') return get().stop();
       }
-
-      const runtime = get().runtimeScoreStatus;
-      const shared = get().sharedPlaybackStatus;
-      if (shared?.audition?.sounding) {
+      const intent = beginTransportIntent(true);
+      const state = get();
+      const before = state.lifecycle;
+      const earlierStop = pendingStop;
+      // Supersede a local preview still settling its editor. Once sent, it
+      // can become audible during the flush and Play must follow that owner.
+      const local = state.localAuditionAttempt;
+      if (local && !local.accepted && local !== dispatchedAudition)
+        set({ localAuditionAttempt: null });
+      const pending = get().localAuditionAttempt ?? state.sharedPlaybackStatus?.audition?.pending;
+      const { documentId, sessionId } = useProjectStore.getState();
+      try {
         await useProjectStore.getState().flushPendingPatches();
-        if (
-          get().sharedPlaybackStatus?.audition?.sounding?.runToken ===
-          shared.audition.sounding.runToken
-        ) {
-          await get().controlSharedPlayback('join-score');
-        }
-        return;
+        if (earlierStop && intent === transportIntent) await earlierStop;
+      } finally {
+        if (intent === transportIntent) set({ waitingForPlayEdits: false });
       }
+      const project = useProjectStore.getState();
+      const playback = get();
+      const current = playback.lifecycle;
+      const sounding = playback.sharedPlaybackStatus?.audition?.sounding;
       if (
-        shared?.available &&
-        shared.fence &&
-        (shared.transport === 'paused' ||
-          (shared.transport === 'playing' && !shared.scoreParticipating))
-      ) {
-        await get().controlSharedPlayback(shared.transport === 'paused' ? 'resume' : 'join-score');
+        intent !== transportIntent ||
+        documentId !== project.documentId ||
+        sessionId !== project.sessionId
+      )
         return;
-      }
-      if (runtime?.path === 'runtime' && runtime.transport === 'draining') {
-        await get().startFresh();
-        return;
-      }
-      if (get().isPlaying) {
-        if (runtime?.path === 'runtime' && runtime.transport === 'paused') {
-          await get().controlRuntimeScore('resume');
-          return;
-        }
-        await get().stop();
-        return;
-      }
 
-      const attemptId = ++nextAttemptIdentity;
-      const projectTransport = useProjectStore.getState().transport;
-      const transportAnchor = clonePlaybackTransportAnchor(projectTransport);
+      // A preview already known to this request may take over during the
+      // flush. Leave a later preview from another editor alone.
+      const knownPreview = [pending, state.sharedPlaybackStatus?.audition?.sounding].some(
+        (preview) =>
+          preview &&
+          sounding &&
+          preview.callerId === sounding.callerId &&
+          preview.attemptId === sounding.attemptId,
+      );
+      if (sounding && !knownPreview) return;
 
-      const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
-        type: 'start-requested',
-        attemptId,
-        mode: 'normal',
-        message: 'Preparing playback...',
-        transportAnchor,
-      });
+      // OSC explicitly requests a fresh Score even when an earlier start or
+      // return to the Score completes while its edits are being committed.
+      if (action === 'fresh') return dispatchPlay(true, true);
+      if (
+        action === 'play' &&
+        playback.isAuditioning &&
+        !sounding &&
+        (local?.exclusive ||
+          (before.phase === 'playing' &&
+            before.mode === 'audition' &&
+            current.phase === 'playing' &&
+            current.attemptId === before.attemptId))
+      )
+        return dispatchPlay(true, true);
 
-      set({
-        lifecycle: startingLifecycle,
-        ...projectPlaybackLifecycle(startingLifecycle),
-        runtimeScoreStatus: null,
-        runtimeControlPending: null,
-        runtimeControlError: null,
-        clock: null,
-        display: IDLE_PLAYBACK_DISPLAY,
-      });
-
-      try {
-        await useProjectStore.getState().flushPendingPatches();
-
-        if (!hasStartingAuthority(get().lifecycle, attemptId)) {
-          return;
-        }
-
-        const playing = await window.blueAPI.togglePlay();
-
-        const current = get().lifecycle;
-        const transitioned = transitionPlaybackLifecycle(current, {
-          type: 'start-confirmed',
-          attemptId,
-          playing,
-          defaultAnchor: transportAnchor,
-        });
-
-        if (transitioned !== current) {
-          set({
-            lifecycle: transitioned,
-            ...projectPlaybackLifecycle(transitioned),
-            ...(transitioned.phase === 'stopped'
-              ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
-              : {}),
-          });
-
-          if (
-            transitioned.phase === 'playing' &&
-            ('followApplied' in current ? !current.followApplied : true) &&
-            transitioned.mode === 'normal'
-          ) {
-            applyFollowOnStartRule(get(), set);
-          } else if (transitioned.phase === 'stopped') {
-            restoreFollowFromSaved(get(), set);
-          }
-        }
-      } catch (err: unknown) {
-        if (isAttemptCurrent(get().lifecycle, attemptId)) {
-          get().setError(err instanceof Error ? err.message : String(err));
-        }
-      }
+      // Every request still here intends to start, join or resume. If the
+      // old run finished, start from stopped. If the Score already started,
+      // a second toggle would stop it.
+      if (toggleAction(playback) === 'stop') return;
+      await dispatchPlay(false, true);
     },
 
-    startFresh: async () => {
-      retireRuntimeScoreSession(get().runtimeScoreStatus);
-      const attemptId = ++nextAttemptIdentity;
-      const projectTransport = useProjectStore.getState().transport;
-      const transportAnchor = clonePlaybackTransportAnchor(projectTransport);
-
-      const startingLifecycle = transitionPlaybackLifecycle(get().lifecycle, {
-        type: 'start-requested',
-        attemptId,
-        mode: 'normal',
-        message: 'Preparing playback...',
-        transportAnchor,
-      });
-
-      set({
-        lifecycle: startingLifecycle,
-        ...projectPlaybackLifecycle(startingLifecycle),
-        runtimeScoreStatus: null,
-        runtimeControlPending: null,
-        runtimeControlError: null,
-        clock: null,
-        display: IDLE_PLAYBACK_DISPLAY,
-      });
-
-      try {
-        await useProjectStore.getState().flushPendingPatches();
-
-        if (!hasStartingAuthority(get().lifecycle, attemptId)) {
-          return;
-        }
-
-        const playing = await window.blueAPI.restartPlayback();
-
-        const current = get().lifecycle;
-        const transitioned = transitionPlaybackLifecycle(current, {
-          type: 'start-confirmed',
-          attemptId,
-          playing,
-          defaultAnchor: transportAnchor,
-        });
-
-        if (transitioned !== current) {
-          set({
-            lifecycle: transitioned,
-            ...projectPlaybackLifecycle(transitioned),
-            ...(transitioned.phase === 'stopped'
-              ? { clock: null, display: IDLE_PLAYBACK_DISPLAY }
-              : {}),
-          });
-
-          if (
-            transitioned.phase === 'playing' &&
-            ('followApplied' in current ? !current.followApplied : true) &&
-            transitioned.mode === 'normal'
-          ) {
-            applyFollowOnStartRule(get(), set);
-          } else if (transitioned.phase === 'stopped') {
-            restoreFollowFromSaved(get(), set);
-          }
-        }
-      } catch (err: unknown) {
-        if (isAttemptCurrent(get().lifecycle, attemptId)) {
-          get().setError(err instanceof Error ? err.message : String(err));
-        }
-      }
-    },
+    togglePlay: () => dispatchPlay(false, false),
+    startFresh: () => dispatchPlay(true, false),
 
     auditionScoreObjects: async (objectIds, owner) => {
       if (window.blueAPI?.requestScoreObjectAudition) {
@@ -1373,6 +1466,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       const local = state.localAuditionAttempt;
       const request = window.blueAPI?.requestScoreObjectAudition;
       if (request && local && (!owner || local.owner === owner)) {
+        beginTransportIntent();
         set({ localAuditionAttempt: null });
         const pending = state.sharedPlaybackStatus?.audition?.pending;
         const authoritativePending =
@@ -1408,39 +1502,13 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     },
 
     stop: async () => {
-      const state = get();
-      const cancelAudition =
-        selectPreparingAudition(state) || state.sharedPlaybackStatus?.audition?.sounding;
-      if (state.localAuditionAttempt) set({ localAuditionAttempt: null });
-      const runtime = state.runtimeScoreStatus;
-      if (
-        !cancelAudition &&
-        runtime?.path === 'runtime' &&
-        runtime.transport !== 'starting' &&
-        !isTerminalRuntimeScoreTransport(runtime.transport)
-      ) {
-        const outcome = await dispatchRuntimeTransportControl('stop');
-        const latestRuntime = get().runtimeScoreStatus;
-        const stillActiveRuntime =
-          latestRuntime?.path === 'runtime' &&
-          !isTerminalRuntimeScoreTransport(latestRuntime.transport);
-        if (outcome === 'admitted' || !stillActiveRuntime) {
-          return;
-        }
+      const stopping = stopPlayback();
+      pendingStop = stopping;
+      try {
+        await stopping;
+      } finally {
+        if (pendingStop === stopping) pendingStop = undefined;
       }
-      const current = get().lifecycle;
-      const transitioned = transitionPlaybackLifecycle(current, {
-        type: 'stop-requested',
-      });
-
-      if (transitioned !== current) {
-        set({
-          lifecycle: transitioned,
-          ...projectPlaybackLifecycle(transitioned),
-        });
-      }
-
-      await window.blueAPI.stopPlayback();
     },
 
     setPlaying: (playing) => {
@@ -1675,6 +1743,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
       if (status.audition?.sounding) {
         if (type !== 'join-score') return;
       } else if (!status.available || status.readiness !== 'ready') return;
+      beginTransportIntent();
       const fence = status.fence;
       try {
         await requestSharedPlayback(fence, { type });
@@ -1927,6 +1996,8 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
     },
 
     reset: () => {
+      beginTransportIntent();
+      pendingStop = undefined;
       const {
         savedFollowPlayback,
         followPlayback,

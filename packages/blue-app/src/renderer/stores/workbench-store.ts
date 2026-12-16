@@ -2006,7 +2006,7 @@ export const useWorkbenchStore = create<WorkbenchState & WorkbenchActions>()((se
         // Routes through the renderer toggle so pending patches are flushed,
         // the transport anchor is captured, and playback status flows back
         // through the existing playback-status broadcast.
-        void usePlaybackStore.getState().togglePlay();
+        void usePlaybackStore.getState().playAfterEdits('toggle');
         return;
       case 'generate-csd-to-screen':
         void useProjectStore.getState().generateCsdToScreen();
