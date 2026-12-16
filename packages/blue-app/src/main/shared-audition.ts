@@ -65,6 +65,9 @@ export class SharedAudition {
   async settle() {
     await Promise.all(this.publishing);
   }
+  // Requests can finish preparing after another purpose has already staged.
+  // Allocate native IDs only at publication, independently of renderer requests.
+  private requestSequence = 0n;
   private sequence = 0n;
   private command = 0n;
   private attempt?: Attempt;
@@ -73,7 +76,12 @@ export class SharedAudition {
   owns(host: Transport) {
     return this.active?.host === host || this.parked?.host === host;
   }
-  private active?: { run: ProjectAudioAuditionRun; host: Transport; sender: number };
+  private active?: {
+    run: ProjectAudioAuditionRun;
+    host: Transport;
+    sender: number;
+    candidate: bigint;
+  };
   private readonly retained = new Map<bigint, RetainedPreview>();
   private readonly timelines = new WeakMap<Transport, Timeline>();
   private readonly closedHosts = new WeakSet<Transport>();
@@ -98,7 +106,7 @@ export class SharedAudition {
     const attempt = {
       ...details,
       sender,
-      requestId: String(++this.sequence),
+      requestId: String(++this.requestSequence),
       controller: new AbortController(),
     };
     this.attempt = attempt;
@@ -144,8 +152,7 @@ export class SharedAudition {
     const use = this.retained.get(id);
     if (use?.host !== host) return;
     this.retained.delete(id);
-    if (this.active?.host === host && this.active.run.requestId === String(id))
-      this.active = undefined;
+    if (this.active?.host === host && this.active.candidate === id) this.active = undefined;
     use.release();
   }
   closed(host: Transport) {
@@ -215,7 +222,9 @@ export class SharedAudition {
       this.polling.delete(host);
     }
   }
-  private trackPublication() {
+  /** Cover the interval from transport submission through the authoritative
+   * run update. A later Stop must see the run the engine actually admitted. */
+  trackPublication() {
     let resolve!: () => void;
     const publication = new Promise<void>((done) => {
       resolve = done;
@@ -275,7 +284,7 @@ export class SharedAudition {
     release: () => void,
     current: () => boolean = () => true,
   ) {
-    const candidate = BigInt(attempt.requestId);
+    let candidate = 0n;
     const valid = () =>
       this.attempt === attempt &&
       !attempt.controller.signal.aborted &&
@@ -288,9 +297,6 @@ export class SharedAudition {
     let beforeRun = 0n;
     try {
       if (!valid()) throw new Error('Audition superseded.');
-      const payload = prepare(candidate);
-      if (payload.machines && !host.privateMachines)
-        throw new Error('This engine cannot audition private Machine instruments.');
       // Any previous adoption or transport decision can still advance the run.
       await this.settle();
       if (!valid()) throw new Error('Audition superseded.');
@@ -298,6 +304,13 @@ export class SharedAudition {
       if (status.outcome !== 'applied' && status.outcome !== 'expired')
         throw new Error('The audition session changed.');
       if (!valid()) throw new Error('Audition superseded.');
+      const revisions = await host.dependencies?.();
+      if (!valid()) throw new Error('Audition superseded.');
+      this.observe(host, status);
+      candidate = ++this.sequence;
+      const payload = prepare(candidate);
+      if (payload.machines && !host.privateMachines)
+        throw new Error('This engine cannot audition private Machine instruments.');
       beforeRun = status.run;
       const fence: SharedTransactionFence = {
         owner,
@@ -309,10 +322,9 @@ export class SharedAudition {
         orchestraRevision: 0n,
         mixerRevision: 0n,
         dependency: 0n,
-        ...(await host.dependencies?.()),
+        ...revisions,
       };
       if (!valid()) throw new Error('Audition superseded.');
-      this.observe(host, status);
       settled = this.trackPublication();
       const use: RetainedPreview = { host, release };
       this.retained.set(candidate, use);
@@ -365,6 +377,7 @@ export class SharedAudition {
             timeline?.run === result.run ? timeline.positionBeat : payload.startBeat;
           this.active = {
             host,
+            candidate,
             sender: attempt.sender,
             run: {
               ...publicAttempt(attempt),
@@ -641,6 +654,8 @@ export class SharedAudition {
     if (snapshot.outcome !== 'applied' && snapshot.outcome !== 'expired') return false;
     this.observe(host, snapshot);
     if (!current()) return false;
+    const revisions = await host.dependencies?.();
+    if (!current()) return false;
     const fence = {
       owner,
       command: ++this.command,
@@ -651,9 +666,8 @@ export class SharedAudition {
       orchestraRevision: 0n,
       mixerRevision: 0n,
       dependency: 0n,
-      ...(await host.dependencies?.()),
+      ...revisions,
     };
-    if (!current()) return false;
     const settled = this.trackPublication();
     try {
       const result = await this.decide(

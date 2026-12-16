@@ -445,6 +445,8 @@ export class SharedProjectPlayback {
   private editQueue = Promise.resolve();
   private readonly scoreLeasePaths = new WeakMap<Lease, string>();
   private readonly playbackStarts = new Set<ProjectAudioFence>();
+  // Stop can arrive after a single-run host detaches and before its successor starts.
+  private stockLoopArmed = false;
   private replacingStockHost: Promise<boolean> | undefined;
   private nextTrackIntent = 0n;
   private latestSeekIntent = 0n;
@@ -1297,7 +1299,7 @@ export class SharedProjectPlayback {
       const cancelled = this.auditions.cancel(sender, callerId, request);
       const disposition = cancelled ? 'cancelled' : 'superseded';
       let intent = this.auditions.currentTransportIntent;
-      if (cancelled) await this.auditions.settle();
+      await this.auditions.settle();
       if (this.auditions.pending || !this.auditions.isTransportCurrent(intent))
         return { ...requestResult, disposition };
 
@@ -1357,7 +1359,8 @@ export class SharedProjectPlayback {
       let coldSelection: Eligible | undefined;
       if (
         !this.graph &&
-        (this.auditionStartup || this.coordinator.snapshot().readiness !== 'preparing')
+        (this.auditionStartup?.fence.generation === fence.generation ||
+          this.coordinator.snapshot().readiness !== 'preparing')
       )
         this.auditionStartup = {
           fence,
@@ -1727,6 +1730,7 @@ export class SharedProjectPlayback {
     }
     this.playbackStarts.add(fence);
     let playing = false;
+    let finishPublication: (() => void) | undefined;
     try {
       const state = await this.coordinator.acquire(fence);
       if (!state || !canStart()) return false;
@@ -1776,16 +1780,16 @@ export class SharedProjectPlayback {
         this.deps.readProject().revision === graph.scoreDocumentRevision;
       if (!current()) return false;
       if (graph.handle.audition && this.auditions.owns(graph.handle.audition)) {
+        finishPublication = this.auditions.trackPublication();
         playing = await this.auditions.leave(
           graph.handle.audition,
           native.owner,
           graph.prepared.startBeat,
           intent,
         );
-        if (!current()) return false;
         if (playing) {
           await this.coordinator.refresh(fence);
-          return true;
+          return canStart();
         }
       }
       if (!current()) return false;
@@ -1808,6 +1812,10 @@ export class SharedProjectPlayback {
         if (!admitted(loop)) return false;
       }
       if (!current()) return false;
+      // Play advances the run on the engine before the coordinator can see
+      // it. Keep Stop behind the receipt and refresh, never behind preparation.
+      finishPublication ??= this.auditions.trackPublication();
+      if (stockScore) this.stockLoopArmed = true;
       const result = await this.musical(
         fence,
         native,
@@ -1828,8 +1836,9 @@ export class SharedProjectPlayback {
           graph.boundedPlayRun = confirmed.runToken;
         await this.coordinator.refresh(fence);
       }
-      return playing;
+      return playing && canStart();
     } finally {
+      finishPublication?.();
       this.playbackStarts.delete(fence);
       if (!playing) await this.releaseFailedColdStart(fence);
       else if (this.coordinator.snapshot().native?.transport === 'completed')
@@ -1838,6 +1847,7 @@ export class SharedProjectPlayback {
   }
 
   async stop(): Promise<boolean> {
+    this.stockLoopArmed = false;
     const intent = this.auditions.invalidate();
     this.graph?.orchestra?.cancel();
     const fence = this.audioFence();
@@ -1846,7 +1856,8 @@ export class SharedProjectPlayback {
       !this.auditions.isTransportCurrent(intent) ||
       fence?.generation !== this.audioFence()?.generation
     )
-      return false;
+      // This Stop lost ownership. Do not fall through to a replacement engine.
+      return true;
     const state = this.coordinator.snapshot();
     if (!fence || (state.readiness !== 'preparing' && state.readiness !== 'ready')) return false;
     const graph = this.graph;
@@ -1924,7 +1935,10 @@ export class SharedProjectPlayback {
     const fence = this.audioFence();
     if (!fence || graph?.prepared.scoreSource !== 'csound') return;
     const loop =
-      completed && !this.exclusive && Boolean(this.deps.readProject().data?.isLoopRendering());
+      completed &&
+      this.stockLoopArmed &&
+      !this.exclusive &&
+      Boolean(this.deps.readProject().data?.isLoopRendering());
     const replace = this.coordinator.replaceCompletedHost(fence, !loop && !this.exclusive);
     this.replacingStockHost = replace;
     void replace.then((replaced) => {
@@ -1936,8 +1950,13 @@ export class SharedProjectPlayback {
         owner?.documentId === fence.documentId &&
         owner.generation === fence.generation + 1n &&
         !this.exclusive
-      )
-        this.deps.restartStockLoop?.();
+      ) {
+        if (this.stockLoopArmed && this.deps.readProject().data?.isLoopRendering())
+          this.deps.restartStockLoop?.();
+        else if (this.coordinator.snapshot().enabled)
+          // Replacement skipped warm preparation in anticipation of another Play.
+          void this.coordinator.audioOn(owner);
+      }
     });
     return replace;
   }

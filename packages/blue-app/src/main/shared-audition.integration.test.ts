@@ -15,7 +15,11 @@ import { createProjectPerformanceFixture } from '../test-support/project-perform
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { performanceHost, skipNative } from './project-performance-test-support';
 import { createDeferred } from './project-history-test-support';
-import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
+import {
+  clearSettingsCache,
+  setSettingsFilePathForTesting,
+  updateProjectAudioLifetime,
+} from './program-settings-store';
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
   BrowserWindow: class {},
@@ -522,6 +526,192 @@ it.skipIf(skipNative)(
       expect(shared.status().audition?.sounding).toBeUndefined();
     } finally {
       finish.resolve();
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
+it.skipIf(skipNative)(
+  'keeps a new Always On generation on the full Score while an old audition unwinds',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-audition-generation-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture();
+    const group = data.getScore().find((row) => row instanceof TrackLayerGroup) as TrackLayerGroup;
+    const machine = new Machine();
+    machine.setOutputMode('AUDIO');
+    machine.setSubjectiveDuration(TimeDuration.beats(8));
+    const instrument = machine.getBlueSynthBuilder();
+    instrument.setGlobalOrc('giWave_<INSTR_ID> ftgen 0,0,1024,10,1');
+    instrument.setInstrumentText('aWave oscili 0.01,330,giWave_<INSTR_ID>\nouts aWave,aWave');
+    group[0]!.push(machine);
+    const id = createScoreDocumentSnapshot(data).layerGroups.flatMap((group) =>
+      group.layers.flatMap((layer) => layer.items),
+    )[0]!.editorTarget!.selectionId;
+    const host = performanceHost(dir, 'renderOnPlay', data);
+    const { shared } = host;
+    const probing = createDeferred<void>();
+    const resume = createDeferred<void>();
+    vi.spyOn(host.bridge, 'probeMixerMeteringSupport').mockImplementationOnce(async () => {
+      probing.resolve();
+      await resume.promise;
+      return false;
+    });
+    const audition = (attemptId: number) =>
+      shared.audition(42, {
+        ...shared.status().fence!,
+        callerId: 'editor',
+        attemptId,
+        operation: 'start',
+        target: { timelineIds: [id] },
+      });
+    try {
+      shared.syncProject();
+      const generation = shared.status().fence!.generation;
+      const old = audition(1);
+      await probing.promise;
+      updateProjectAudioLifetime('alwaysOn');
+      const output = shared.outputChanged();
+      expect(shared.status().fence!.generation).not.toBe(generation);
+      expect(shared.status().readiness).toBe('preparing');
+      const current = audition(2);
+      resume.resolve();
+      await output;
+      await expect(old).resolves.toMatchObject({ disposition: 'superseded' });
+      await expect(current).resolves.toMatchObject({ disposition: 'accepted' });
+      expect(host.start).toHaveBeenCalledOnce();
+      expect(host.start.mock.calls[0]![0].csd).toMatch(/ftgen .*1024.*10/);
+      expect(await shared.play(), shared.status().reason).toBe(true);
+    } finally {
+      resume.resolve();
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
+it.skipIf(skipNative).each(['play', 'stop'] as const)(
+  'settles %s before handling a matching cancellation of the sounding preview',
+  async (action) => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-settle-preview-cancel-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture({ kind: 'tuned-roll' });
+    const id = createScoreDocumentSnapshot(data).layerGroups.flatMap((group) =>
+      group.layers.flatMap((layer) => layer.items),
+    )[0]!.editorTarget!.selectionId;
+    const host = performanceHost(dir, 'alwaysOn', data);
+    const { shared } = host;
+    const delivered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    try {
+      await host.power();
+      const fence = shared.status().fence!;
+      const audition = await shared.audition(42, {
+        ...fence,
+        callerId: 'editor',
+        attemptId: 1,
+        operation: 'start',
+        target: { timelineIds: [id] },
+      });
+      expect(audition, audition.reason).toMatchObject({ disposition: 'accepted' });
+
+      const transport = shared['graph']!.handle.audition!;
+      const send = transport.sendSharedTransaction.bind(transport);
+      const commands = vi
+        .spyOn(transport, 'sendSharedTransaction')
+        .mockImplementationOnce(async (command, canSend) => {
+          expect(command).toMatchObject({
+            action: action === 'play' ? 'return-project' : 'stop-preview',
+          });
+          expect(canSend?.()).toBe(true);
+          delivered.resolve();
+          await resume.promise;
+          return send(command);
+        });
+      const leaving = shared[action]();
+      await delivered.promise;
+      const intent = shared['auditions'].currentTransportIntent;
+      const cancellation = shared.audition(42, {
+        ...fence,
+        callerId: 'editor',
+        attemptId: 2,
+        operation: 'cancel',
+        targetAttemptId: 1,
+      });
+      expect(shared['auditions'].currentTransportIntent).toBe(intent);
+      resume.resolve();
+
+      expect(await leaving).toBe(true);
+      await expect(cancellation).resolves.toMatchObject({ disposition: 'superseded' });
+      expect(commands).toHaveBeenCalledOnce();
+      expect(shared.status().audition?.sounding).toBeUndefined();
+      expect((await shared.observe())?.transport).toBe(action === 'play' ? 'playing' : 'stopped');
+    } finally {
+      resume.resolve();
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
+it.skipIf(skipNative)(
+  'stops the admitted Score run when Play has advanced native time but its reply is delayed',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-stop-delayed-play-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture({ kind: 'tuned-roll' });
+    const host = performanceHost(dir, 'alwaysOn', data);
+    const { shared } = host;
+    const delivered = createDeferred<void>();
+    const resume = createDeferred<void>();
+    try {
+      await host.power();
+      const audio = shared['coordinator']['host']!;
+      const before = await audio.read();
+      const send = audio.control.bind(audio);
+      const control = vi.spyOn(audio, 'control').mockImplementation(async (command) => {
+        const reply = await send(command);
+        if (command.kind === 'play') {
+          delivered.resolve();
+          await resume.promise;
+        }
+        return reply;
+      });
+      const playing = shared.play();
+      await delivered.promise;
+      await vi.waitFor(async () => expect((await audio.read()).transport).toBe('playing'));
+      const admitted = await audio.read();
+      expect(admitted.runToken).not.toBe(before.runToken);
+      expect(shared['coordinator'].snapshot().native?.runToken).toBe(before.runToken);
+      const stopped = shared.stop();
+      // Let Stop reach the blocked coordinator before delivering Play's reply.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      resume.resolve();
+      const [started, didStop] = await Promise.all([playing, stopped]);
+      expect(didStop).toBe(true);
+      expect(control).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'stop', runToken: admitted.runToken }),
+      );
+      expect((await audio.read()).transport).toBe('stopped');
+      expect(started).toBe(false);
+    } finally {
+      resume.resolve();
       await host.dispose();
       vi.unstubAllEnvs();
       clearSettingsCache();

@@ -77,7 +77,7 @@ it('ignores superseded preparation and preserves the previous preview on rejecti
   send.mockResolvedValueOnce({
     outcome: 'rejected',
     reason: 'capacity',
-    candidate: 3n,
+    candidate: 2n,
     run: 4n,
     command: 3n,
     frame: 0n,
@@ -311,6 +311,70 @@ it('waits to read the replacement run until an older adoption settles', async ()
     ([row]) => !('action' in row) && row.candidate === 2n,
   );
   expect(replacementStage?.[0].expectedRun).toBe(4n);
+});
+
+it('orders native IDs by staging when Live overtakes a preparing audition', async () => {
+  const { start, session, host, send, status } = fixture();
+  const reading = deferred<void>();
+  const resume = deferred<void>();
+  const delayedHost = {
+    ...host,
+    dependencies: async () => {
+      reading.resolve();
+      await resume.promise;
+      return { orchestraRevision: 0n, mixerRevision: 0n };
+    },
+  };
+  const request = start(1);
+  const release = vi.fn();
+  const pending = session.publish(
+    request,
+    delayedHost,
+    owner,
+    (id) => ({ score: { revision: id } as SharedStage['score'], startBeat: 0, endBeat: 1 }),
+    release,
+  );
+  await reading.promise;
+  await session.publishLive(
+    host,
+    owner,
+    {
+      identity: { session: 5n, generation: 2n, request: 1n },
+      owner: 1n,
+      epoch: 1n,
+      revision: 4n,
+      rows: [],
+    },
+    { definitions: [], occurrences: [], bindings: [] },
+    () => true,
+  );
+  resume.resolve();
+  await pending;
+  expect(send.mock.calls.map(([row]) => [row.command, row.candidate])).toEqual([
+    [1n, 1n],
+    [2n, 1n],
+    [3n, 2n],
+    [4n, 2n],
+  ]);
+  expect(send.mock.calls[2]?.[0]).toMatchObject({ score: { revision: 2n } });
+  expect(session.sounding?.requestId).toBe(request.requestId);
+  status.mode = 'preview';
+  status.run = 4n;
+  status.receipts = [
+    {
+      sequence: 1n,
+      command: 4n,
+      frame: 0n,
+      run: 4n,
+      candidate: 2n,
+      outcome: 'retired',
+      reason: 'none',
+      projectRevision: 4n,
+    },
+  ];
+  await session.poll(delayedHost, owner);
+  expect(release).toHaveBeenCalledOnce();
+  expect(session.sounding).toBeUndefined();
 });
 
 it('does not fault Live when cancellation loses the staged cleanup reply', async () => {

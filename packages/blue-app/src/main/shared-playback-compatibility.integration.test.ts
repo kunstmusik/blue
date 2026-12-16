@@ -131,7 +131,7 @@ function harness(
   >[0]['registerRuntimePerformance'],
   preparationOptions: Pick<
     ConstructorParameters<typeof SharedProjectPlayback>[0],
-    'sampleDirectory' | 'prepareLiveOnly' | 'prepareStockScore'
+    'sampleDirectory' | 'prepareLiveOnly' | 'prepareStockScore' | 'restartStockLoop'
   > = {},
 ) {
   const filename = join(directory, 'compatibility.blue');
@@ -732,6 +732,63 @@ it.each(lifetimes)('disposes a late startup after Power off in %s', async (lifet
     await app.dispose();
   }
 });
+
+it.each(['natural completion', 'Stop during Play', 'Stop during replacement'])(
+  'restarts a short looping Csound Score only on natural completion (%s)',
+  async (scenario) => {
+    const bridge = new EngineBridge(window, 'unused-sidecar');
+    const host = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+    vi.spyOn(bridge, 'startSharedPlayback').mockResolvedValue({ ...host, publish: vi.fn() });
+    const { data } = createProjectPerformanceFixture({ kind: 'stock-only' });
+    data.getGlobalOrcSco().setGlobalSco('i1 0 1 220 0.03125');
+    data.setRenderEndTime(1);
+    data.setLoopRendering(true);
+    const restartStockLoop = vi.fn();
+    const app = harness(data, bridge, null, () => true, undefined, {
+      prepareStockScore: async (snapshot) => snapshot.toRealtimePlaybackCSD(),
+      restartStockLoop,
+    });
+    const blocked = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const apply = host.control.getMockImplementation()!;
+    host.control.mockImplementationOnce(async (command) => {
+      const result = await apply(command);
+      host.patch({ transport: 'completed', scoreParticipating: false });
+      if (scenario === 'Stop during Play') {
+        blocked.resolve();
+        await resume.promise;
+      }
+      return result;
+    });
+    const coordinator = app.shared['coordinator'];
+    const replace = coordinator.replaceCompletedHost.bind(coordinator);
+    if (scenario === 'Stop during replacement') {
+      vi.spyOn(coordinator, 'replaceCompletedHost').mockImplementationOnce(async (...args) => {
+        const replaced = await replace(...args);
+        blocked.resolve();
+        await resume.promise;
+        return replaced;
+      });
+    }
+    try {
+      const playing = app.shared.play();
+      if (scenario !== 'natural completion') {
+        await blocked.promise;
+        const stopping = app.shared.stop();
+        resume.resolve();
+        await stopping;
+      }
+      await playing;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(host.control).toHaveBeenCalledWith(expect.objectContaining({ kind: 'play' }));
+      expect(host.dispose).toHaveBeenCalledOnce();
+      expect(restartStockLoop).toHaveBeenCalledTimes(scenario === 'natural completion' ? 1 : 0);
+    } finally {
+      resume.resolve();
+      await app.dispose();
+    }
+  },
+);
 
 it('releases cold project audio when the Score Play command loses its revision fence', async () => {
   const bridge = new EngineBridge(window, 'unused-sidecar');
