@@ -31,6 +31,26 @@ it('identifies the Machine and recording when its GEN01 offset is beyond EOF', a
   ).resolves.toBeUndefined();
 });
 
+it('rejects offsets beyond the 32-bit frame range and defers drive-relative names', async () => {
+  await writeFile(join(dir, 'sample.wav'), buildWavBytes(1, 8000, 16, 8000));
+  await expect(
+    validateMachineTableMedia(
+      [{ name: 'Machine', path: 'sample.wav', skipSeconds: 1e9 }],
+      dir,
+      null,
+    ),
+  ).rejects.toThrow(/exceeds/);
+  if (process.platform !== 'win32')
+    await writeFile(join(dir, 'C:sample.wav'), buildWavBytes(1, 8000, 16, 8000));
+  await expect(
+    validateMachineTableMedia(
+      [{ name: 'Machine', path: 'C:sample.wav', skipSeconds: 2 }],
+      dir,
+      null,
+    ),
+  ).resolves.toBeUndefined();
+});
+
 it('prefers the sidecar working directory before the configured sample directory', async () => {
   const project = await mkdtemp(join(dir, 'project-'));
   const samples = await mkdtemp(join(dir, 'samples-'));

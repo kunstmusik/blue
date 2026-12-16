@@ -29,7 +29,7 @@ async function inspectMachineTableMedia(
 ) {
   // GEN01 converts path separators for the host. Leave URL and other container
   // conventions for Csound to resolve.
-  if (/^file:/i.test(file)) return null;
+  if (/^file:/i.test(file) || /^[a-z]:(?![\\/])/i.test(file)) return null;
   const native = file.replaceAll(/[\\/]/g, sep);
   const projectFile = join(directory ?? process.cwd(), 'machine.blue');
   const direct = resolveOwnedAudioPath(native, projectFile);
@@ -69,7 +69,7 @@ export async function validateMachineTableMedia(
     // GEN01 rounds seconds to the nearest source frame. A position beyond the
     // last frame of a deferred-size table produces a negative sample count.
     const skipFrames = Math.round(skipSeconds * metadata.sampleRate);
-    if (skipFrames > metadata.frameCount && skipFrames <= 0x7fffffff) {
+    if (skipFrames > metadata.frameCount) {
       const duration = Number(metadata.durationSeconds.toPrecision(8));
       const filename = basename(path.replaceAll(/[\\/]/g, sep));
       throw new Error(
