@@ -2167,10 +2167,11 @@ struct SharedHarness {
   const uint32_t quantum;
 
   SharedHarness(double rate, uint32_t block, uint32_t capacity = 32, bool stockScore = false,
-                AutomationManager::ChannelResolver channels = {})
+                AutomationManager::ChannelResolver channels = {},
+                AutomationManager::BindingGenerationProvider generation = {})
       : session(owner, rate, block, reinterpret_cast<csound::CSOUND *>(&host),
                 [&]() -> const auto & { api.info.maxRecords = capacity; return api; }(),
-                std::move(channels), {}, false, true, stockScore),
+                std::move(channels), std::move(generation), false, true, stockScore),
         quantum(block) {}
 
   RuntimeScoreSharedSnapshot view() { return session.sharedSnapshot({owner, 0}); }
@@ -2355,14 +2356,15 @@ void testSharedAuditionCancelStopAndPark() {
           "Stop wins over queued preview adoption without an intervening attack");
 }
 
-void testSharedAuditionBeforeProjectAndDeferredChannels() {
+void testSharedAuditionBeforeProjectAndDeferredChannels(bool invalidateBindings) {
   using Outcome = SharedTransactionOutcome;
   using Action = SharedTransactionAction;
   using Mode = SharedTransactionMode;
   double level = 0;
+  uint64_t generation = 1;
   SharedHarness run(32, 2, 32, false, [&](const auto &name) -> double * {
     return name == "level" ? &level : nullptr;
-  });
+  }, [&] { return generation; });
   auto stage = audition(run, 1, 20, 1, {event(1, 2, 3, 20)});
   const SharedTransactionDecision adopt{{owner, 2, 1, 20}};
   require(run.session.stageSharedTransaction(stage).outcome == Outcome::Staged &&
@@ -2404,11 +2406,14 @@ void testSharedAuditionBeforeProjectAndDeferredChannels() {
   run.step();
   require(level == 0 && run.session.sharedTransactionSnapshot({owner}).project == 1,
           "Project fixed controls remain deferred during audition");
+  if (invalidateBindings) ++generation;
   require(run.session.decideSharedTransaction({{owner, 5, 2, 0, preview.run, 1}, Action::Stop}).outcome ==
               Outcome::Queued, "Queue Stop while audition owns the transport");
   run.step();
-  require(level == .75 && run.session.sharedTransactionSnapshot({owner}).mode == Mode::Project,
-          "Stopping the audition restores the latest fixed Project controls");
+  require(run.session.sharedTransactionSnapshot({owner}).mode == Mode::Project,
+          "Stop returns the transport to Project");
+  require(level == (invalidateBindings ? 0 : .75),
+          "Stop restores only the current fixed Project bindings");
 }
 
 void testSharedDecisionRetryAfterReceiptExpiry() {
@@ -4447,7 +4452,8 @@ int main() {
     testSharedAuditionTakeoverAndProjectRestore();
     testSharedAuditionCancelStopAndPark();
     testSharedAuditionCapacityAndReceiptExpiry();
-    testSharedAuditionBeforeProjectAndDeferredChannels();
+    testSharedAuditionBeforeProjectAndDeferredChannels(false);
+    testSharedAuditionBeforeProjectAndDeferredChannels(true);
     testSharedDecisionRetryAfterReceiptExpiry();
     testNativePrivateMachineTableLifetime();
     testPrivateMachineBanks();

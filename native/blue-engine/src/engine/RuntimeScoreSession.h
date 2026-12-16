@@ -53,7 +53,8 @@ public:
   RuntimeScoreSharedSnapshot sharedSnapshot(const RuntimeScoreSharedRead &query);
   std::optional<SharedTransactionReceipt> checkSharedStage(const SharedTransactionStage &stage);
   bool isNewSharedTransactionCommand(uint64_t command) const noexcept;
-  void observePrivateTransactionCommand(uint64_t command) noexcept;
+  bool isNewSharedTransactionCandidate(uint64_t candidate) const noexcept;
+  void observePrivateTransactionCommand(uint64_t command, uint64_t stagedCandidate = 0) noexcept;
   SharedTransactionReceipt stageSharedTransaction(SharedTransactionStage stage, RuntimeScorePrivateBindings bindings = {},
                                                     std::vector<RuntimeScorePrivateControlWrite> privateWrites = {},
                                                     std::vector<RuntimeScorePrivateRebinding> privateRebindings = {});

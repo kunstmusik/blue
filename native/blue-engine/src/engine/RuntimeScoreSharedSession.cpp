@@ -415,7 +415,7 @@ std::optional<SharedTransactionReceipt> RuntimeScoreSession::checkSharedStage(co
     result.reason = TxReason::Owner;
     return result;
   }
-  if (header.command <= state.highTransaction || header.candidate <= state.highCandidate) {
+  if (!isNewSharedTransactionCommand(header.command) || !isNewSharedTransactionCandidate(header.candidate)) {
     const auto old = std::find_if(state.auditions.begin(), state.auditions.end(), [&](const auto &slot) {
       return (slot.phase.load(std::memory_order_acquire) == TxPhase::Staged ||
               slot.phase.load(std::memory_order_acquire) == TxPhase::Queued) &&
@@ -446,8 +446,13 @@ bool RuntimeScoreSession::isNewSharedTransactionCommand(uint64_t command) const 
   return command > sharedState_->highTransaction;
 }
 
-void RuntimeScoreSession::observePrivateTransactionCommand(uint64_t command) noexcept {
+bool RuntimeScoreSession::isNewSharedTransactionCandidate(uint64_t candidate) const noexcept {
+  return candidate > sharedState_->highCandidate;
+}
+
+void RuntimeScoreSession::observePrivateTransactionCommand(uint64_t command, uint64_t stagedCandidate) noexcept {
   sharedState_->highTransaction = std::max(sharedState_->highTransaction, command);
+  sharedState_->highCandidate = std::max(sharedState_->highCandidate, stagedCandidate);
 }
 
 SharedTransactionReceipt RuntimeScoreSession::stageSharedTransaction(
@@ -1453,8 +1458,10 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     transport_ = transport_.freshTimeline();
     if (project) {
       transport_.adopt(project->tempo, project->endBeat, project->tailSeconds, state.projectLoop);
-      if (mode == TxMode::Project) {
-        for (const auto &channel : project->fixedChannels) *channel.binding = channel.value;
+      if (mode == TxMode::Project && project->bindingGeneration == (bindingGeneration_ ? bindingGeneration_() : 0)) {
+        for (const auto &channel : project->fixedChannels) {
+          if (channel.binding) *channel.binding = channel.value;
+        }
       }
     }
     active = project;

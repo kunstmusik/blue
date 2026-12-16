@@ -1266,7 +1266,8 @@ SharedTransactionReceipt CsoundEngine::stagePrivateLive(SharedTransactionStage s
   if (header.owner != runtimeScore_->owner()) return receipt(Outcome::Stale, Reason::Owner);
   if (auto replay = projectPerformance_->replayPrivateStage(header, stage.inputWire, stage.privateWire))
     return *replay;
-  if (!runtimeScore_->isNewSharedTransactionCommand(header.command))
+  if (!runtimeScore_->isNewSharedTransactionCommand(header.command) ||
+      !runtimeScore_->isNewSharedTransactionCandidate(header.candidate))
     return receipt(Outcome::Expired, Reason::None);
   ProjectInputBatch batch;
   std::string diagnostic;
@@ -1300,7 +1301,8 @@ SharedTransactionReceipt CsoundEngine::stagePrivateLive(SharedTransactionStage s
   if (!current()) return receipt(Outcome::Stale, Reason::Dependency);
   auto staged = projectPerformance_->stagePrivate(header, std::move(batch), std::move(*bindings),
                                                   std::move(stage.inputWire), std::move(stage.privateWire));
-  if (staged.outcome == Outcome::Staged) runtimeScore_->observePrivateTransactionCommand(header.command);
+  if (staged.outcome == Outcome::Staged)
+    runtimeScore_->observePrivateTransactionCommand(header.command, header.candidate);
   return staged;
 }
 

@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstring>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -200,6 +201,82 @@ void privateStageChannelRefresh() {
   require(conflicting.outcome == Outcome::Rejected && conflicting.reason == Reason::Conflict &&
               engine.getChannelBindingGeneration() == stagedGeneration,
           "A conflicting Stage retry must skip compilation and channel refresh");
+}
+
+void privateTransactionIdentity() {
+  using Action = SharedTransactionAction;
+  using Outcome = SharedTransactionOutcome;
+  using Reason = SharedTransactionReason;
+  Fixture fixture(false, {}, true);
+  fixture.start();
+
+  const auto shared = [&](uint64_t command, uint64_t candidate) {
+    SharedTransactionStage stage;
+    stage.header = {fixture.owner, command, 1, candidate, 0, 1};
+    stage.endBeat = 4;
+    stage.score.score = {fixture.owner, candidate, 0, 4, 0, {{0, 120, false}}, {}, {}};
+    return stage;
+  };
+  const auto live = [&](uint64_t command, uint64_t candidate) {
+    auto stage = shared(command, candidate);
+    stage.purpose = SharedTransactionPurpose::Live;
+    stage.privateWire = "aTone oscili 0.125, 330\nouts aTone, aTone\n";
+    stage.privateBundle = SharedPrivateBundle{
+        {{0, 0, stage.privateWire}}, {{0, 11, 0, 1, {}}}, {{0, 1, 0}}};
+    const auto append = [&](auto value) {
+      for (size_t i = 0; i < sizeof(value); ++i)
+        stage.inputWire.push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+    };
+    const auto appendNumber = [&](double number) {
+      uint64_t bits;
+      std::memcpy(&bits, &number, sizeof(bits));
+      append(bits);
+    };
+    append(uint8_t{1}); // Batch version.
+    append(fixture.owner.sessionId);
+    append(fixture.owner.generation);
+    append(uint64_t{1}); // Input request.
+    append(uint64_t{11}); // Input owner.
+    append(stage.header.epoch);
+    append(stage.header.project);
+    append(uint16_t{1}); // Row count.
+    append(uint64_t{1}); // Row token.
+    append(uint64_t{0}); // Onset.
+    appendNumber(.25);
+    append(uint32_t{2}); // Target.
+    append(uint8_t{0}); // Numeric instrument.
+    appendNumber(2.0);
+    append(uint16_t{0}); // P-fields.
+    return stage;
+  };
+  auto &engine = fixture.engine;
+  require(engine.stageSharedPlaybackTransaction(shared(1, 1)).outcome == Outcome::Staged &&
+              engine.stageSharedPlaybackTransaction(live(2, 1)).outcome == Outcome::Expired &&
+              engine.decideSharedPlaybackTransaction({shared(3, 1).header, Action::Cancel}).outcome ==
+                  Outcome::Queued,
+          "An audition candidate prevents Live from claiming the same identity");
+
+  const auto liveStage = live(4, 2);
+  require(engine.stageSharedPlaybackTransaction(liveStage).outcome == Outcome::Staged &&
+              engine.stageSharedPlaybackTransaction(shared(5, 2)).outcome == Outcome::Expired,
+          "A Live candidate prevents audition from claiming the same identity");
+  auto decision = SharedTransactionDecision{liveStage.header, Action::Adopt};
+  decision.header.command = 6;
+  ++decision.header.epoch;
+  const auto original = engine.decideSharedPlaybackTransaction(decision);
+  const auto replay = engine.decideSharedPlaybackTransaction(decision);
+  require(original.outcome == Outcome::Stale && original.reason == Reason::Dependency &&
+              replay.outcome == original.outcome && replay.reason == original.reason,
+          "An identical early Live decision retry must replay the stale verdict");
+  auto valid = decision;
+  valid.header.epoch = liveStage.header.epoch;
+  const auto conflict = engine.decideSharedPlaybackTransaction(valid);
+  require(conflict.outcome == Outcome::Rejected && conflict.reason == Reason::Conflict,
+          "Changing a consumed Live decision cannot alter the staged candidate");
+  ++valid.header.command;
+  require(engine.decideSharedPlaybackTransaction(valid).outcome == Outcome::Applied &&
+              engine.decideSharedPlaybackTransaction(decision).outcome == Outcome::Stale,
+          "A fresh Live decision can adopt the candidate and preserve earlier evidence");
 }
 
 std::string mixerFixture() {
@@ -525,6 +602,10 @@ int main(int argc, char **argv) {
     else if (mode == "private-stage") {
       if (!Loader::scoreHostApi()->dispatchPrivate) return 77;
       privateStageChannelRefresh();
+    }
+    else if (mode == "private-identity") {
+      if (!Loader::scoreHostApi()->dispatchPrivate) return 77;
+      privateTransactionIdentity();
     }
     else if (mode == "exit") explicitExit(false);
     else if (mode == "stock-exit") explicitExit(true);

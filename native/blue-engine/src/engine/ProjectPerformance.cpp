@@ -203,7 +203,7 @@ bool ProjectPerformance::acceptsPrivateStage(
     const SharedTransactionHeader &header, const ProjectInputBatch &batch) const noexcept {
   return !privateStage_ && header.owner.sessionId == session_.session &&
       header.owner.generation == session_.generation && owns(batch.identity) &&
-      header.command && header.candidate > privateCandidateHighWater_ &&
+      header.command && header.candidate &&
       header.project == batch.revision && header.epoch == batch.epoch &&
       batch.identity.request > requestHighWater_ &&
       !(discardedThroughEpoch_ && batch.epoch <= *discardedThroughEpoch_) &&
@@ -242,7 +242,6 @@ SharedTransactionReceipt ProjectPerformance::stagePrivate(
     return {SharedTransactionOutcome::Rejected, SharedTransactionReason::Capacity,
             header.command, header.candidate};
 
-  privateCandidateHighWater_ = header.candidate;
   privateStage_.emplace(PrivateStage{header, std::move(batch), std::move(bindings),
                                      std::move(inputWire), std::move(privateWire)});
   return {SharedTransactionOutcome::Staged, SharedTransactionReason::None,
@@ -258,22 +257,22 @@ std::optional<SharedTransactionReceipt> ProjectPerformance::decidePrivate(
     return header.command && entry.first.header.command == header.command;
   });
   if (previous != privateDecisions_.end() && previous->first == decision) return previous->second;
-  if (previous != privateDecisions_.end() ||
-      (!newCommand && privateStage_ && privateStage_->header.candidate == header.candidate))
+  if (previous != privateDecisions_.end())
     return SharedTransactionReceipt{SharedTransactionOutcome::Rejected, SharedTransactionReason::Conflict,
                                     header.command, header.candidate, 0, 0, header.run, revision};
-  if (!privateStage_ || privateStage_->header.candidate != header.candidate) return std::nullopt;
+  if (!newCommand || !privateStage_ || privateStage_->header.candidate != header.candidate) return std::nullopt;
   const auto &staged = privateStage_->header;
   const bool cancel = decision.action == SharedTransactionAction::Cancel;
   const bool adopt = decision.action == SharedTransactionAction::Adopt;
   SharedTransactionReceipt receipt{SharedTransactionOutcome::Stale, SharedTransactionReason::Dependency,
                                     header.command, header.candidate, 0, 0, header.run, revision};
-  if (header.owner != staged.owner) {
-    receipt.reason = SharedTransactionReason::Owner;
+  if ((!adopt && !cancel) || header.command <= staged.command ||
+      (cancel ? header.epoch < staged.epoch : header.epoch != staged.epoch)) {
+    // This command is consumed even though the candidate remains available
+    // for a new decision. Replay its original verdict while retained.
+    privateDecisions_[nextPrivateDecision_++ % privateDecisions_.size()] = {decision, receipt};
     return receipt;
   }
-  if ((!adopt && !cancel) || header.command <= staged.command ||
-      (cancel ? header.epoch < staged.epoch : header.epoch != staged.epoch)) return receipt;
   if (cancel) {
     receipt.outcome = SharedTransactionOutcome::Cancelled;
     receipt.reason = SharedTransactionReason::None;

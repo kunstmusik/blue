@@ -102,7 +102,6 @@ private:
   std::array<std::pair<SharedTransactionDecision, SharedTransactionReceipt>, SharedTransactionReceiptCount>
       privateDecisions_{};
   size_t nextPrivateDecision_ = 0;
-  uint64_t privateCandidateHighWater_ = 0;
 };
 
 } // namespace blue
