@@ -1,4 +1,12 @@
-import { TimePosition, PianoRoll, CurveType, JavaScriptObject, TrackLayerGroup } from '@blue/data';
+import {
+  TimePosition,
+  TimeDuration,
+  PianoRoll,
+  CurveType,
+  JavaScriptObject,
+  Machine,
+  TrackLayerGroup,
+} from '@blue/data';
 import { tmpdir } from 'node:os';
 import { readFile, mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -6,6 +14,7 @@ import { it, expect, vi } from 'vite-plus/test';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { performanceHost, skipNative } from './project-performance-test-support';
+import { createDeferred } from './project-history-test-support';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
@@ -285,4 +294,239 @@ it.skipIf(skipNative)(
     }
   },
   30000,
+);
+
+it.skipIf(skipNative).each(['cancel', 'play'] as const)(
+  'handles %s during cold audition without opening an empty device',
+  async (action) => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-cancel-cold-audition-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture();
+    const group = data.getScore().find((row) => row instanceof TrackLayerGroup) as TrackLayerGroup;
+    const machine = new Machine();
+    machine.setOutputMode('AUDIO');
+    machine.setSubjectiveDuration(TimeDuration.beats(8));
+    const instrument = machine.getBlueSynthBuilder();
+    instrument.setGlobalOrc('giWave_<INSTR_ID> ftgen 0,0,1024,10,1');
+    instrument.setInstrumentText('aWave oscili 0.01,330,giWave_<INSTR_ID>\nouts aWave,aWave');
+    group[0]!.splice(0, 1, machine);
+    const target = createScoreDocumentSnapshot(data).layerGroups.flatMap((row) =>
+      row.layers.flatMap((layer) => layer.items),
+    )[0]!.editorTarget!;
+    const host = performanceHost(dir, 'renderOnPlay', data);
+    const { shared } = host;
+    const probing = createDeferred<void>();
+    const resume = createDeferred<void>();
+    vi.spyOn(host.bridge, 'probeMixerMeteringSupport').mockImplementationOnce(async () => {
+      probing.resolve();
+      await resume.promise;
+      return false;
+    });
+    try {
+      shared.syncProject();
+      const fence = shared.status().fence!;
+      const audition = shared.audition(42, {
+        ...fence,
+        callerId: 'editor',
+        attemptId: 1,
+        operation: 'start',
+        target: { timelineIds: [target.selectionId] },
+      });
+      await probing.promise;
+      if (action === 'cancel') {
+        expect(
+          await shared.audition(42, {
+            ...fence,
+            callerId: 'editor',
+            attemptId: 2,
+            operation: 'cancel',
+            targetAttemptId: 1,
+          }),
+        ).toMatchObject({ disposition: 'cancelled' });
+        resume.resolve();
+        await expect(audition).resolves.toMatchObject({ disposition: 'superseded' });
+        expect(host.start).not.toHaveBeenCalled();
+        expect(shared.status()).toMatchObject({ readiness: 'off', reason: undefined });
+      } else {
+        const playing = shared.play();
+        resume.resolve();
+        await expect(audition).resolves.toMatchObject({ disposition: 'superseded' });
+        expect(await playing, shared.status().reason).toBe(true);
+        expect(host.start).toHaveBeenCalledOnce();
+        expect(host.start.mock.calls[0]![0].csd).toMatch(/ftgen .*1024.*10/);
+      }
+    } finally {
+      resume.resolve();
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
+it.skipIf(skipNative)(
+  'keeps an adopted preview across a concurrent edit and cancels only its matching owner',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-audition-old-revision-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture({ kind: 'tuned-roll' });
+    const id = createScoreDocumentSnapshot(data).layerGroups.flatMap((group) =>
+      group.layers.flatMap((layer) => layer.items),
+    )[0]!.editorTarget!.selectionId;
+    const host = performanceHost(dir, 'alwaysOn', data);
+    const { shared, project } = host;
+    const adoption = createDeferred<void>();
+    const release = createDeferred<void>();
+    try {
+      await host.power();
+      const transport = shared['graph']!.handle.audition!;
+      const send = transport.sendSharedTransaction.bind(transport);
+      vi.spyOn(transport, 'sendSharedTransaction').mockImplementation(async (stage, current) => {
+        const receipt = await send(stage, current);
+        if ('action' in stage && stage.action === 'adopt') {
+          adoption.resolve();
+          await release.promise;
+        }
+        return receipt;
+      });
+      const fence = shared.status().fence!;
+      const pending = shared.audition(42, {
+        ...fence,
+        callerId: 'editor',
+        attemptId: 1,
+        operation: 'start',
+        target: { timelineIds: [id] },
+      });
+      await adoption.promise;
+      project.recordMutation({ changed: true });
+      release.resolve();
+      await expect(pending).resolves.toMatchObject({ disposition: 'accepted' });
+      expect(shared.status().audition?.sounding).toMatchObject({
+        attemptId: 1,
+        callerId: 'editor',
+      });
+      const cancel = (sender: number, targetAttemptId: number) =>
+        shared.audition(sender, {
+          ...shared.status().fence!,
+          callerId: 'editor',
+          attemptId: 2,
+          operation: 'cancel',
+          targetAttemptId,
+        });
+      await expect(cancel(43, 1)).resolves.toMatchObject({ disposition: 'superseded' });
+      await expect(cancel(42, 3)).resolves.toMatchObject({ disposition: 'superseded' });
+      expect(shared.status().audition?.sounding?.attemptId).toBe(1);
+      await expect(cancel(42, 1)).resolves.toMatchObject({ disposition: 'cancelled' });
+      expect(shared.status().audition?.sounding).toBeUndefined();
+    } finally {
+      release.resolve();
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
+it.skipIf(skipNative)(
+  'returns from a cold audition with the project loop already installed',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-audition-loop-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture({ kind: 'tuned-roll' });
+    data.setLoopRendering(true);
+    data.setRenderEndTime(0.5);
+    const id = createScoreDocumentSnapshot(data).layerGroups.flatMap((group) =>
+      group.layers.flatMap((layer) => layer.items),
+    )[0]!.editorTarget!.selectionId;
+    const host = performanceHost(dir, 'renderOnPlay', data);
+    const { shared } = host;
+    try {
+      shared.syncProject();
+      const audition = await shared.audition(42, {
+        ...shared.status().fence!,
+        callerId: 'editor',
+        attemptId: 1,
+        operation: 'start',
+        target: { timelineIds: [id] },
+      });
+      expect(audition, audition.reason).toMatchObject({ disposition: 'accepted' });
+      expect(await shared.play(), shared.status().reason).toBe(true);
+      await vi.waitFor(
+        async () => {
+          const snapshot = await shared.observe();
+          expect(snapshot?.transport).toBe('playing');
+          expect(snapshot?.pass).toBeGreaterThan(0n);
+        },
+        { timeout: 3000 },
+      );
+      expect(host.start).toHaveBeenCalledOnce();
+    } finally {
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
+it.skipIf(skipNative)(
+  'hides a sounding audition as soon as Audio Off fences even a failed close',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-detached-audition-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture({ kind: 'tuned-roll' });
+    const id = createScoreDocumentSnapshot(data).layerGroups.flatMap((group) =>
+      group.layers.flatMap((layer) => layer.items),
+    )[0]!.editorTarget!.selectionId;
+    const host = performanceHost(dir, 'alwaysOn', data);
+    const { shared } = host;
+    const closing = createDeferred<void>();
+    const finish = createDeferred<void>();
+    try {
+      await host.power();
+      const handle = shared['graph']!.handle;
+      vi.spyOn(handle, 'dispose').mockImplementationOnce(async () => {
+        closing.resolve();
+        await finish.promise;
+        throw new Error('Device refused close.');
+      });
+      const audition = await shared.audition(42, {
+        ...shared.status().fence!,
+        callerId: 'editor',
+        attemptId: 1,
+        operation: 'start',
+        target: { timelineIds: [id] },
+      });
+      expect(audition, audition.reason).toMatchObject({ disposition: 'accepted' });
+      expect(shared.status().audition?.sounding?.attemptId).toBe(1);
+      const off = shared.command({ ...shared.status().fence!, type: 'audio-off' });
+      await closing.promise;
+      expect(shared.status().audition?.sounding).toBeUndefined();
+      finish.resolve();
+      await expect(off).resolves.toMatchObject({ ok: false });
+      expect(shared.status().audition?.sounding).toBeUndefined();
+      await host.power();
+      expect(shared.status().audition?.sounding).toBeUndefined();
+    } finally {
+      finish.resolve();
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
 );

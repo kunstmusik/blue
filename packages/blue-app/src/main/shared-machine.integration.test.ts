@@ -16,6 +16,7 @@ import { it, expect, vi } from 'vite-plus/test';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { performanceHost, skipNative } from './project-performance-test-support';
+import { createDeferred } from './project-history-test-support';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
@@ -522,4 +523,94 @@ it.skipIf(skipNative)(
     }
   },
   30000,
+);
+
+it.skipIf(skipNative)(
+  'applies a Machine on its Track without active occurrences and reports a delayed adoption',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-apply-parked-track-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture();
+    data.getMixer().setEnabled(false);
+    const body = (frequency: number) => 'aTone oscili 0.005,' + frequency + '\nouts aTone,aTone';
+    for (const assignment of data.getArrangement().getArrangement())
+      (assignment.instr as GenericInstrument).setText(body(220));
+    const tracks = data
+      .getScore()
+      .find((group) => group instanceof TrackLayerGroup) as TrackLayerGroup;
+    const track = tracks[0]!;
+    const trackInstrument = new GenericInstrument();
+    trackInstrument.setText(body(330));
+    track.setInstrument(trackInstrument);
+    const machine = new Machine();
+    machine.setOutputMode('AUDIO');
+    machine.setStartTime(TimePosition.beats(20));
+    machine.setSubjectiveDuration(TimeDuration.beats(2));
+    machine.getBlueSynthBuilder().setInstrumentText(body(440));
+    track.splice(0, 1, machine);
+    const target = createScoreDocumentSnapshot(data).layerGroups.flatMap((group) =>
+      group.layers.flatMap((layer) => layer.items),
+    )[0]!.editorTarget!;
+    const host = performanceHost(dir, 'alwaysOn', data);
+    const { shared, project } = host;
+    const adopted = createDeferred<void>();
+    const resume = createDeferred<void>();
+    try {
+      await host.power();
+      const graph = shared['graph']!;
+      expect(graph.prepared.privateMachinePlan).toBeUndefined();
+      const targetRoute = graph.keys.trackTargets?.get(track.getUniqueId());
+      expect(targetRoute).toBeGreaterThan(0);
+      const transport = graph.handle.audition!;
+      const send = transport.sendSharedTransaction.bind(transport);
+      const commands = vi
+        .spyOn(transport, 'sendSharedTransaction')
+        .mockImplementation(async (command, current) => {
+          const result = await send(command, current);
+          if ('action' in command && command.action === 'adopt') {
+            adopted.resolve();
+            await resume.promise;
+          }
+          return result;
+        });
+      const edit = (frequency: number) => {
+        machine.getBlueSynthBuilder().setInstrumentText(body(frequency));
+        project.recordMutation({ changed: true });
+        shared.onProjectEdit();
+        return project.read().revision;
+      };
+      const appliedRevision = edit(550);
+      await shared.whenEditsSettled();
+      const result = shared.applyMachine({
+        ...shared.status().fence!,
+        callerId: 'editor',
+        attemptId: 1,
+        target,
+        expectedSourceRevision: appliedRevision,
+      });
+      await adopted.promise;
+      const authoredRevision = edit(660);
+      resume.resolve();
+      expect(await result).toMatchObject({ disposition: 'accepted' });
+      await shared.whenEditsSettled();
+      expect(shared.status().machineApplications?.[target.selectionId]).toMatchObject({
+        state: 'pending',
+        acceptedRevision: appliedRevision,
+        authoredRevision,
+      });
+      expect(commands.mock.calls[0]![0]).toMatchObject({
+        purpose: 'apply',
+        machines: { definitions: [{ routeTarget: targetRoute }] },
+      });
+    } finally {
+      resume.resolve();
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
 );

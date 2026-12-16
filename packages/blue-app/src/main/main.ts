@@ -5429,17 +5429,32 @@ ipcRegistration.handle(
 
 const auditionGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
 const applyGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
+const legacyAuditionGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
 let legacyAttempt = 0;
+let exclusiveConfirmation: { sender: number; callerId: string; attemptId: number } | undefined;
 let auditionIntent = 0;
 async function dispatchAudition(
   event: Electron.IpcMainInvokeEvent,
   request: ProjectAudioAuditionRequest,
+  gate = auditionGate,
 ): Promise<ProjectAudioRequestResult> {
   const result = { attemptId: request.attemptId, requestId: null };
-  if (!auditionGate(event, request)) return { ...result, disposition: 'superseded' };
-  const intent = ++auditionIntent;
-  if (request.operation === 'cancel')
+  if (!gate(event, request)) return { ...result, disposition: 'superseded' };
+  if (request.operation === 'cancel') {
+    if (
+      'targetAttemptId' in request &&
+      exclusiveConfirmation?.sender === event.sender.id &&
+      exclusiveConfirmation.callerId === request.callerId &&
+      exclusiveConfirmation.attemptId === request.targetAttemptId
+    ) {
+      auditionIntent++;
+      exclusiveConfirmation = undefined;
+      return { ...result, disposition: 'cancelled' };
+    }
     return sharedProjectPlayback.audition(event.sender.id, request);
+  }
+  exclusiveConfirmation = undefined;
+  const intent = ++auditionIntent;
   const data = getCurrentData();
   if (
     !data ||
@@ -5463,6 +5478,11 @@ async function dispatchAudition(
           reason: 'Stop playback and release live input first.',
         };
       const revision = projectSession.read().revision;
+      exclusiveConfirmation = {
+        sender: event.sender.id,
+        callerId: request.callerId,
+        attemptId: request.attemptId,
+      };
       const confirm = await showNativeConfirmation(mainWindow, {
         id: 'exclusive-audition',
         type: 'question',
@@ -5496,7 +5516,13 @@ async function dispatchAudition(
           projectSession.read().revision === revision &&
           isPerformanceWindow(event),
       );
-      return { ...result, disposition: played ? 'accepted' : 'rejected' };
+      return played
+        ? { ...result, disposition: 'accepted' }
+        : {
+            ...result,
+            disposition: 'rejected',
+            reason: 'Could not start the separate render. Check the Output panel for details.',
+          };
     }
     const library =
       'librarySessionId' in request.target
@@ -5509,6 +5535,8 @@ async function dispatchAudition(
       disposition: 'rejected',
       reason: error instanceof Error ? error.message : String(error),
     };
+  } finally {
+    if (intent === auditionIntent) exclusiveConfirmation = undefined;
   }
 }
 ipcRegistration.handle(PROJECT_AUDIO_AUDITION, (event, value: unknown) => {
@@ -5516,15 +5544,16 @@ ipcRegistration.handle(PROJECT_AUDIO_AUDITION, (event, value: unknown) => {
   return dispatchAudition(event, value);
 });
 ipcRegistration.handle(PROJECT_AUDIO_MACHINE_APPLY, (event, value: unknown) => {
-  if (!isProjectAudioMachineApplyRequest(value) || !applyGate(event, value))
-    throw new Error('Invalid Machine application.');
+  if (!isProjectAudioMachineApplyRequest(value)) throw new Error('Invalid Machine application.');
   const project = projectSession.read();
   if (
+    !applyGate(event, value) ||
     !project.data ||
     project.revision !== value.expectedSourceRevision ||
     !resolveEditorTarget(project.data, value.target)
   )
     return { disposition: 'superseded', attemptId: value.attemptId, requestId: null };
+  projectHistory.closeGroup();
   return sharedProjectPlayback.applyMachine(value);
 });
 ipcRegistration.handle('audition-score-objects', async (event, objectIds: unknown) => {
@@ -5533,14 +5562,13 @@ ipcRegistration.handle('audition-score-objects', async (event, objectIds: unknow
     documentId,
     sessionId,
     callerId: 'legacy',
-    attemptId: ++legacyAttempt,
+    attemptId: legacyAttempt + 1,
     operation: 'start',
     target: Array.isArray(objectIds) ? { timelineIds: objectIds } : objectIds,
   };
-  return (
-    isProjectAudioAuditionRequest(request) &&
-    (await dispatchAudition(event, request)).disposition === 'accepted'
-  );
+  if (!isProjectAudioAuditionRequest(request)) return false;
+  legacyAttempt = request.attemptId;
+  return (await dispatchAudition(event, request, legacyAuditionGate)).disposition === 'accepted';
 });
 
 ipcRegistration.on('sync-audition-score-object-availability', (event, enabled: unknown) => {

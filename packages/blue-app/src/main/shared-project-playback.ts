@@ -240,6 +240,12 @@ function machineResources(
     keys.trackTargets,
   );
 }
+function scoreLoop(prepared: Eligible, enabled: boolean) {
+  return enabled && prepared.endBeat > prepared.startBeat
+    ? { enabled: true, startBeat: prepared.startBeat, endBeat: prepared.endBeat }
+    : { enabled: false, startBeat: 0, endBeat: 0 };
+}
+
 function projectForGraph(graph: Graph, data: BlueData): BlueData {
   const projected = graph.orchestra?.projectForPlayback(data) ?? data;
   if (!graph.routingPending && !graph.installedMixer) return projected;
@@ -405,6 +411,8 @@ function publicationRejection(
   return describeSharedReaderRejection(result, { score, track });
 }
 
+class ColdAuditionSuperseded extends Error {}
+
 /** Binds accepted document revisions and authored Clip IDs to one native host. */
 export class SharedProjectPlayback {
   private readonly coordinator: ProjectAudioCoordinator;
@@ -420,6 +428,15 @@ export class SharedProjectPlayback {
     ) => Promise<Eligible>;
   };
   private graph: Graph | null = null;
+  private get soundingAudition() {
+    const graph = this.graph;
+    if (
+      graph &&
+      !graph.signal.aborted &&
+      this.coordinator.snapshot().documentId === this.deps.readProject().documentId
+    )
+      return this.auditions.soundingOn(graph.handle.audition);
+  }
   private observation: NodeJS.Timeout | undefined;
   private reason: string | undefined;
   private sequence = 0n;
@@ -790,6 +807,7 @@ export class SharedProjectPlayback {
     const preparingCurrent = () => current() && (!extension || extension.current());
     const update = async () => {
       if (!preparingCurrent()) return;
+      const reconcileMachines = graph.machines.publication();
       const leases: Lease[] = [];
       const clipLeases: Lease[] = [];
       const heldReturns: bigint[] = [];
@@ -961,6 +979,18 @@ export class SharedProjectPlayback {
           clipReaderEntries(clips),
           (entry) => this.deps.bridge()?.isMixerEffectAudible?.(entry) ?? true,
         );
+        const loopEnabled = data.isLoopRendering();
+        if (
+          !needsReopen &&
+          (graph.scoreDocumentRevision === -1 ||
+            graph.loopEnabled !== loopEnabled ||
+            (loopEnabled &&
+              (graph.prepared.startBeat !== prepared.startBeat ||
+                graph.prepared.endBeat !== prepared.endBeat)))
+        ) {
+          // The engine applies this range to the parked Score during audition.
+          candidate.loop = scoreLoop(prepared, loopEnabled);
+        }
         fenceMixerFixedValues(graph, candidate, true);
         const machineControls = graph.handle.audition?.privateMachines
           ? graph.machines.changedControls(!!graph.handle.audition.machineAutomation)
@@ -986,7 +1016,18 @@ export class SharedProjectPlayback {
             );
           admittedRevision = true;
           this.retainClips(graph, clips, next.revision, snapshot.limits.appliedRecords, clipLeases);
-          await this.awaitRevision(graph, next.revision, latest.runToken);
+          await this.awaitRevision(graph, next.revision, needsReopen ? latest.runToken : undefined);
+          if (!needsReopen && this.graph === graph && !graph.signal.aborted) {
+            reconcileMachines(undefined, () => {
+              const owners = new Set<string>();
+              for (const plan of [
+                prepared.privateMachinePlan,
+                ...refreshed.map(({ machine }) => machine?.plan),
+              ])
+                for (const occurrence of plan?.occurrences ?? []) owners.add(occurrence.ownerId);
+              return owners;
+            });
+          }
         };
         const gateIntent = needsReopen
           ? null
@@ -1032,12 +1073,7 @@ export class SharedProjectPlayback {
         } else {
           await submit(candidate);
         }
-        if (!current()) return;
-        const changeLoop =
-          graph.loopEnabled !== data.isLoopRendering() ||
-          (graph.loopEnabled &&
-            (graph.prepared.startBeat !== prepared.startBeat ||
-              graph.prepared.endBeat !== prepared.endBeat));
+        if (this.graph !== graph || graph.signal.aborted) return;
         graph.prepared = prepared;
         graph.documentRevision = revision;
         if (needsReopen) {
@@ -1048,16 +1084,8 @@ export class SharedProjectPlayback {
         graph.scoreReaderStartBeat = readerStart;
         graph.scoreReaderUnbounded = readerUnbounded;
         graph.scoreIssue = undefined;
-        graph.machines.published(revision);
-        graph.loopEnabled = data.isLoopRendering();
-        if (changeLoop && (latest.transport === 'playing' || latest.transport === 'paused')) {
-          await this.musical(fence, await graph.handle.read(), {
-            kind: 'set-loop',
-            loop: data.isLoopRendering()
-              ? { startBeat: prepared.startBeat, endBeat: prepared.endBeat }
-              : null,
-          });
-        }
+        graph.loopEnabled = loopEnabled;
+        if (!current()) return;
         if (heldReturns.length) {
           const updated = await graph.handle.read();
           for (const targetCommandId of heldReturns) {
@@ -1088,10 +1116,7 @@ export class SharedProjectPlayback {
       } finally {
         if (scoreIssue && current()) {
           graph.scoreIssue = scoreIssue;
-          graph.machines.published(
-            revision,
-            scoreIssue.reason ?? 'Reopen Project Audio to update the Machine.',
-          );
+          reconcileMachines(scoreIssue.reason ?? 'Reopen Project Audio to update the Machine.');
           const snapshot = await graph.handle.read().catch(() => null);
           const groups = new Set(
             snapshot?.tracks.flatMap(({ pending }) =>
@@ -1179,18 +1204,21 @@ export class SharedProjectPlayback {
     graph.machines.sync(project.data, project.revision, project.stateId);
     const application = graph.machines.begin(machine);
     if (!application) return { ...result, disposition: 'superseded' };
+    const intent = this.auditions.currentTransportIntent;
+    const current = () =>
+      graph === this.graph &&
+      application.current() &&
+      !graph.signal.aborted &&
+      !this.auditions.pending &&
+      this.auditions.isTransportCurrent(intent) &&
+      this.deps.readProject().revision === application.revision;
     this.publishStatus();
     try {
-      const current = () =>
-        graph === this.graph &&
-        application.current() &&
-        !graph.signal.aborted &&
-        this.deps.readProject().revision === application.revision;
       const publish = async () => {
-        if (!current()) return;
+        if (!current()) return false;
         const plans = [
           graph.prepared.privateMachinePlan,
-          this.auditions.sounding ? graph.auditionPlan : undefined,
+          this.soundingAudition ? graph.auditionPlan : undefined,
           ...Array.from(graph.clips.values(), (c) => c.machine?.plan),
         ];
         const { resources, replacements } = prepareMachineApplication(
@@ -1203,19 +1231,22 @@ export class SharedProjectPlayback {
           },
           plans,
           graph.keys.trackTargets,
-          request.target.clips?.trackId ?? null,
+          request.target.clips?.trackId ??
+            request.target.location?.trackId ??
+            request.target.sourceInstanceLocation?.trackId ??
+            null,
           request.target.ownerKind === 'library',
           machine.getName(),
         );
         const native = await graph.handle.read();
-        if (!current()) return;
+        if (!current()) return false;
         await this.auditions.applyInstrument(
           graph.handle.audition!,
           native.owner,
           resources,
           current,
         );
-        if (graph !== this.graph || graph.signal.aborted) return;
+        if (graph !== this.graph || graph.signal.aborted) return false;
         // Record what the engine adopted before another edit can reuse its cached bindings.
         const replace = (plan?: SharedMachinePlan) => plan && (replacements.get(plan) ?? plan);
         const plan = replace(graph.prepared.privateMachinePlan);
@@ -1224,13 +1255,21 @@ export class SharedProjectPlayback {
         for (const clip of graph.clips.values())
           if (clip.machine?.plan) clip.machine.plan = replace(clip.machine.plan);
         application.finish();
+        return true;
       };
       const applied = this.editQueue.then(publish);
-      this.editQueue = applied.catch(() => {});
-      await applied;
-      if (!current()) return { ...result, disposition: 'superseded' };
-      return { ...result, disposition: 'accepted' };
+      this.editQueue = applied.then(
+        () => {},
+        () => {},
+      );
+      if (await applied) return { ...result, disposition: 'accepted' };
+      application.cancel();
+      return { ...result, disposition: 'superseded' };
     } catch (error) {
+      if (!current()) {
+        application.cancel();
+        return { ...result, disposition: 'superseded' };
+      }
       const reason = error instanceof Error ? error.message : String(error);
       application.finish(reason);
       return { ...result, disposition: 'rejected', reason };
@@ -1256,7 +1295,35 @@ export class SharedProjectPlayback {
       return { ...requestResult, disposition: 'superseded' };
     if (request.operation === 'cancel') {
       const cancelled = this.auditions.cancel(sender, callerId, request);
-      return { ...requestResult, disposition: cancelled ? 'cancelled' : 'superseded' };
+      const disposition = cancelled ? 'cancelled' : 'superseded';
+      let intent = this.auditions.currentTransportIntent;
+      if (cancelled) await this.auditions.settle();
+      if (this.auditions.pending || !this.auditions.isTransportCurrent(intent))
+        return { ...requestResult, disposition };
+
+      const graph = this.graph;
+      const host = graph?.handle.audition;
+      const fence = this.audioFence();
+      if (!graph || graph.signal.aborted || !host || fence?.documentId !== before.documentId)
+        return { ...requestResult, disposition };
+      const run = this.auditions.matchSounding(host, sender, callerId, request);
+      if (!run) return { ...requestResult, disposition };
+      if (!cancelled) intent = this.auditions.invalidate();
+      try {
+        const { owner } = await graph.handle.read();
+        if (graph !== this.graph || graph.signal.aborted) return { ...requestResult, disposition };
+        if (await this.auditions.leave(host, owner, undefined, intent, run.requestId)) {
+          await this.coordinator.refresh(fence);
+          return { ...requestResult, disposition: 'cancelled' };
+        }
+      } catch (error) {
+        return {
+          ...requestResult,
+          disposition: 'rejected',
+          reason: error instanceof Error ? error.message : String(error),
+        };
+      }
+      return { ...requestResult, disposition };
     }
     this.syncProject();
     const fence = this.audioFence();
@@ -1309,7 +1376,7 @@ export class SharedProjectPlayback {
             return coldSelection;
           },
         };
-      const acquired = await this.coordinator.acquire(fence);
+      const acquired = await this.coordinator.acquire(fence, 'audition');
       if (!current()) return { ...result, disposition: 'superseded' };
       const graph = this.graph;
       const host = graph?.handle.audition;
@@ -1376,7 +1443,8 @@ export class SharedProjectPlayback {
         },
         valid,
       );
-      if (!current()) return { ...result, disposition: 'superseded' };
+      if (graph !== this.graph || graph.signal.aborted)
+        return { ...result, disposition: 'superseded' };
       graph.auditionPlan = prepared.privateMachinePlan;
       this.trackIntents.clear();
       this.trackIssues.clear();
@@ -1398,7 +1466,7 @@ export class SharedProjectPlayback {
       this.auditions.finish(attempt);
       for (const lease of leases) lease.release();
       release?.();
-      if (!this.auditions.pending && !this.auditions.sounding)
+      if (!this.auditions.pending && !this.soundingAudition)
         await this.releaseFailedColdStart(fence);
     }
   }
@@ -1409,7 +1477,7 @@ export class SharedProjectPlayback {
       !this.exclusive &&
       !this.playbackStarts.size &&
       !this.auditions.pending &&
-      !this.auditions.sounding &&
+      !this.soundingAudition &&
       !this.deps.repeatArmed?.() &&
       !inputUses &&
       readiness !== 'preparing' &&
@@ -1556,8 +1624,8 @@ export class SharedProjectPlayback {
           this.deps.enabled() &&
           !this.exclusive &&
           (!this.graph || (!!this.graph.handle.audition && !this.graph.prepared.liveOnly)),
-        pending: this.auditions.pending,
-        sounding: this.auditions.sounding,
+        pending: audio.documentId === project.documentId ? this.auditions.pending : undefined,
+        sounding: this.soundingAudition,
       },
       powerHeld: audio.powerHeld,
       liveOnly: !!this.graph?.prepared.liveOnly && !!native,
@@ -1665,7 +1733,35 @@ export class SharedProjectPlayback {
       await this.whenEditsSettled();
       const graph = this.graph;
       if (state.readiness !== 'ready' || !state.native || !graph) return null;
-      if (graph.scoreDocumentRevision === -1) await this.queueScoreUpdate();
+      if (graph.scoreDocumentRevision === -1) {
+        await this.queueScoreUpdate();
+        if (this.graph === graph && graph.scoreDocumentRevision === -1 && graph.scoreIssue) {
+          const host = graph.handle.audition;
+          const audio = this.coordinator.snapshot();
+          // Play may win after the empty audition host has already opened.
+          // A parked device with no preview or other use can be reopened for the full Score.
+          if (
+            canStart() &&
+            graph.scoreIssue.kind === 'restart-required' &&
+            host &&
+            !this.auditions.owns(host) &&
+            audio.native?.transport === 'stopped' &&
+            !audio.native.tracks.some((track) => track.pending) &&
+            !audio.inputUses
+          ) {
+            if (!(await this.coordinator.replaceOutput(fence)) || !canStart()) return false;
+            const replacement = this.audioFence();
+            if (
+              replacement?.documentId !== fence.documentId ||
+              replacement.generation !== fence.generation + 1n
+            )
+              return false;
+            return this.play(requested);
+          }
+          this.reason = graph.scoreIssue.reason ?? 'Reopen Project Audio to play the Score.';
+          this.publishStatus();
+        }
+      }
       if (graph.prepared.liveOnly) {
         this.reason =
           'Live-only audio is active. Turn Project Audio off before starting the Score.';
@@ -2105,7 +2201,7 @@ export class SharedProjectPlayback {
           ? succeeded
           : failed(selected?.diagnostic ?? 'Project audio was replaced.');
       }
-      if (this.auditions.sounding) {
+      if (this.soundingAudition) {
         if (request.type === 'join-score')
           return (await this.play()) ? succeeded : failed('Unable to return to the Score.');
         return failed('Stop the audition or press Play to return to the Score.');
@@ -2385,7 +2481,7 @@ export class SharedProjectPlayback {
 
   private async start(
     activation: ProjectAudioFence & { signal: AbortSignal },
-  ): Promise<SharedPlaybackEngineHandle> {
+  ): Promise<SharedPlaybackEngineHandle | null> {
     // The active project can be edited or undone while probing, preparing media,
     // or opening the parked host. Only the current authored revision can adopt.
     for (;;) {
@@ -2396,6 +2492,7 @@ export class SharedProjectPlayback {
       } catch (error) {
         // Even a newer authored revision must wait for confirmed device release.
         if (error instanceof ProjectAudioRollbackError) throw error;
+        if (error instanceof ColdAuditionSuperseded) continue;
         const current = this.deps.readProject();
         if (
           activation.signal.aborted ||
@@ -2408,18 +2505,26 @@ export class SharedProjectPlayback {
   }
 
   private async startRevision(
-    { documentId, generation, signal }: ProjectAudioFence & { signal: AbortSignal },
+    activation: ProjectAudioFence & { signal: AbortSignal },
     project: Readonly<ProjectSessionSnapshot>,
-  ): Promise<SharedPlaybackEngineHandle> {
+  ): Promise<SharedPlaybackEngineHandle | null> {
+    const { documentId, generation, signal } = activation;
     const { data } = project;
     const bridge = this.deps.bridge();
     if (!data || !bridge || project.documentId !== documentId)
       throw new Error('The project audio owner changed.');
     let startupAdmitted = false;
+    const auditionForGeneration = () => {
+      const audition = this.auditionStartup;
+      return audition?.fence.generation === generation ? audition : undefined;
+    };
+    let coldAudition: typeof this.auditionStartup;
     const isCurrent = () =>
       !signal.aborted &&
       this.deps.readProject().documentId === documentId &&
-      (startupAdmitted || this.deps.readProject().revision === project.revision) &&
+      (startupAdmitted ||
+        (this.deps.readProject().revision === project.revision &&
+          (!coldAudition || coldAudition.current()))) &&
       this.deps.bridge() === bridge;
     const dir = this.deps.projectDirectory();
     const leases: Lease[] = [];
@@ -2437,8 +2542,6 @@ export class SharedProjectPlayback {
           ? bridge.getLiveMixerCompileOptions()
           : undefined;
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
-      let coldAudition =
-        this.auditionStartup?.fence.generation === generation ? this.auditionStartup : undefined;
       const orchestra: LiveOrchestraCompileOptions | undefined = bridge.supportsLiveOrchestra?.()
         ? bridge.supportsLiveOrchestraStructural?.()
           ? { coldSources: true, coldTrackSources: true }
@@ -2447,18 +2550,27 @@ export class SharedProjectPlayback {
       // An audition can be replaced while its generator or media awaits I/O.
       // Keep the one pending device acquisition and use only the latest attempt.
       let selection: Eligible | undefined;
-      while (coldAudition && isCurrent()) {
-        try {
-          selection = await coldAudition.prepare(signal, emitMetering, liveMixer, orchestra);
-        } catch (error) {
-          if (coldAudition.current() || !isCurrent()) throw error;
+      let candidate = auditionForGeneration();
+      const auditionRequested = !!candidate;
+      while (candidate && isCurrent()) {
+        if (candidate.current()) {
+          try {
+            selection = await candidate.prepare(signal, emitMetering, liveMixer, orchestra);
+          } catch (error) {
+            if (candidate.current() || !isCurrent()) throw error;
+          }
+          if (candidate.current()) {
+            coldAudition = candidate;
+            break;
+          }
         }
-        if (coldAudition.current()) break;
         selection = undefined;
-        if (this.auditionStartup === coldAudition) break;
-        coldAudition = this.auditionStartup;
+        const next = auditionForGeneration();
+        candidate = next === candidate ? undefined : next;
       }
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
+      if (auditionRequested && !selection && !this.coordinator.wantsProjectHost(activation))
+        return null;
       const startupData = coldAudition ? createSharedAuditionBase(data) : data;
       if (coldAudition) transferProjectEditorIdentities(data, startupData);
       const prepared = await this.prepareScore(
@@ -2523,7 +2635,7 @@ export class SharedProjectPlayback {
             if (!qualified.eligible) throw new Error(qualified.reason);
             if (!initial.retainedClips || initial.retirementThroughCommandId === undefined)
               throw new Error('Shared playback needs a Blue Engine that reports Clip retirement.');
-            return makeSharedPlaybackCandidate(
+            const candidate = makeSharedPlaybackCandidate(
               prepared.privateMachinePlan ? { ...prepared, events: [] } : prepared,
               { owner, revision, expectedAppliedRevision: 0n },
               keys,
@@ -2531,6 +2643,9 @@ export class SharedProjectPlayback {
               [],
               launchGrid(data),
             );
+            if (!stockScore && !coldAudition && data.isLoopRendering())
+              candidate.loop = scoreLoop(prepared, true);
+            return candidate;
           },
         },
         csd: prepared.startup.csdText,
@@ -2797,6 +2912,8 @@ export class SharedProjectPlayback {
       } else {
         for (const lease of leases) lease.release();
       }
+      if (coldAudition && !coldAudition.current() && !signal.aborted)
+        throw new ColdAuditionSuperseded();
       throw error;
     }
   }
@@ -3710,11 +3827,11 @@ export class SharedProjectPlayback {
     });
   }
 
-  private async awaitRevision(graph: Graph, revision: bigint, runToken: bigint) {
+  private async awaitRevision(graph: Graph, revision: bigint, runToken?: bigint) {
     const deadline = Date.now() + 500;
     do {
       const snapshot = await graph.handle.read();
-      if (snapshot.runToken !== runToken)
+      if (runToken !== undefined && snapshot.runToken !== runToken)
         throw new Error('The musical run changed before the Clip was ready.');
       if (snapshot.appliedRevision >= revision) {
         graph.confirmedRevision = snapshot.appliedRevision;

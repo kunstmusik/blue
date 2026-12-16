@@ -29,6 +29,12 @@ function sourceOf(model: BlueSynthBuilder) {
     model.getGlobalOrc(),
     model.getGlobalSco(),
     model.getOpcodeListText(),
+    parameters.map((parameter) => [
+      parameter.getUniqueId(),
+      parameter.getMinimum(),
+      parameter.getMaximum(),
+      parameter.getResolutionText(),
+    ]),
   ]);
 }
 interface Version {
@@ -39,8 +45,9 @@ interface Version {
 type Application = ProjectAudioMachineApplication;
 interface Owner {
   current: Version;
-  accepted: Version;
+  accepted?: Version;
   restoring?: Version;
+  applying?: Version;
   state: Application['state'];
   reason?: string;
 }
@@ -62,6 +69,7 @@ export class SharedMachineReconciliation {
   }
   sync(data: BlueData, revision: number, stateId?: string | null) {
     if (revision === this.revision) return;
+    const initial = this.revision === -1;
     this.revision = revision;
     this.stateId = stateId;
     const history = stateId ? this.history.get(stateId) : undefined;
@@ -72,28 +80,26 @@ export class SharedMachineReconciliation {
       if (id) this.selections.set(id, owner);
       if (visited.has(owner)) return;
       visited.add(owner);
-      const model = machine.getBlueSynthBuilder().deepCopy('history');
+      const instrument = machine.getBlueSynthBuilder();
+      // Synchronize lazily created widget parameters before taking a history copy.
+      instrument.getParameters();
+      const model = instrument.deepCopy('history');
       const current = { model, source: sourceOf(model), revision };
       const row = this.owners.get(owner);
       const known = history?.get(owner);
       if (!row) {
-        const accepted = known ?? current;
         this.owners.set(owner, {
           current,
-          accepted,
-          state: accepted.source === current.source ? 'applied' : 'pending',
+          accepted: initial ? current : undefined,
+          restoring: known,
+          state: initial ? 'applied' : known ? 'preparing' : 'pending',
         });
         return;
       }
-      if (known || row.current.source !== current.source) {
-        row.restoring = known && known.source !== row.accepted.source ? known : undefined;
-      }
-      if (row.current.source !== current.source || row.state === 'preparing') {
-        row.state = current.source === row.accepted.source ? 'applied' : 'pending';
-        row.reason = undefined;
-      }
-      if (row.restoring) row.state = 'preparing';
+      const sourceChanged = row.current.source !== current.source;
+      if (known || sourceChanged) row.restoring = known;
       row.current = current;
+      if (sourceChanged || known || row.state === 'preparing') this.updateState(row);
     });
     for (const key of this.owners.keys()) {
       if (!visited.has(key)) {
@@ -107,6 +113,7 @@ export class SharedMachineReconciliation {
   changedControls(machineAutomation = true): SharedMachineControlValue[] {
     const rows: SharedMachineControlValue[] = [];
     for (const [id, row] of this.owners) {
+      if (!row.accepted) continue;
       const owner = token(id);
       const audible = this.audibleValues.get(owner);
       const accepted = new Map(
@@ -175,34 +182,63 @@ export class SharedMachineReconciliation {
     }
   }
 
+  private updateState(row: Owner, reason?: string) {
+    row.reason = reason;
+    if (
+      row.applying === row.current ||
+      (row.restoring && row.restoring.source !== row.accepted?.source)
+    )
+      row.state = 'preparing';
+    else if (reason)
+      row.state = /startup|restart|reopen/i.test(reason) ? 'restart-required' : 'failed';
+    else row.state = row.current.source === row.accepted?.source ? 'applied' : 'pending';
+  }
+
   private remember() {
     if (!this.stateId) return;
-    this.history.set(
-      this.stateId,
-      new Map(Array.from(this.owners, ([key, row]) => [key, row.accepted])),
-    );
+    const accepted = new Map<string, Version>();
+    for (const [key, row] of this.owners) {
+      const version = row.restoring ?? row.accepted;
+      if (version) accepted.set(key, version);
+    }
+    this.history.set(this.stateId, accepted);
     while (this.history.size > 201) this.history.delete(this.history.keys().next().value!);
   }
-  published(revision: number, reason?: string) {
-    if (this.revision !== revision) return;
-    for (const row of this.owners.values()) {
-      if (!row.restoring) continue;
-      if (!reason) row.accepted = row.restoring;
-      row.restoring = undefined;
-      row.reason = reason;
-      row.state = reason
-        ? 'failed'
-        : row.current.source === row.accepted.source
-          ? 'applied'
-          : 'pending';
+
+  /** Capture the sources represented by this Score publication. Its receipt can
+   * land after another document revision, which does not undo native adoption. */
+  publication() {
+    const { revision, stateId } = this;
+    const changes = new Map<string, { row: Owner; version: Version }>();
+    for (const [key, row] of this.owners) {
+      const version = row.restoring ?? (!row.accepted ? row.current : undefined);
+      if (version) changes.set(key, { row, version });
     }
-    if (!reason) this.remember();
+    return (reason?: string, owners?: () => ReadonlySet<string>) => {
+      if (!changes.size || (reason && this.revision !== revision)) return;
+      const publishedOwners = owners?.();
+      for (const [key, { row, version }] of changes) {
+        if (publishedOwners && !publishedOwners.has(key)) {
+          // A filtered placement has no definition in this revision. Keep the
+          // restore for a future occurrence and allow an explicit Apply.
+          if (this.owners.get(key) === row && row.restoring === version && !row.applying)
+            row.state = 'pending';
+          continue;
+        }
+        if (!reason && stateId) this.history.get(stateId)?.set(key, version);
+        if (this.owners.get(key) !== row) continue;
+        if (!reason) row.accepted = version;
+        if (row.restoring === version) row.restoring = undefined;
+        this.updateState(row, reason);
+      }
+      if (!reason && this.revision === revision) this.remember();
+    };
   }
   instruments(restoring = false) {
     const result = new Map<string, BlueSynthBuilder>();
     for (const [key, row] of this.owners) {
       const accepted = restoring && row.restoring ? row.restoring : row.accepted;
-      if (row.current.source !== accepted.source) result.set(key, accepted.model);
+      if (accepted && row.current.source !== accepted.source) result.set(key, accepted.model);
     }
     return result;
   }
@@ -212,15 +248,24 @@ export class SharedMachineReconciliation {
     if (!row || row.state === 'preparing') return;
     const version = row.current;
     const appliedState = this.stateId;
-    row.state = 'preparing';
-    row.reason = undefined;
+    row.applying = version;
+    this.updateState(row);
+    const clear = () => {
+      if (row.applying === version) row.applying = undefined;
+    };
     return {
       owner,
       revision: version.revision,
       current: () => this.owners.get(owner) === row && row.current === version,
+      cancel: () => {
+        clear();
+        if (row.current === version) this.updateState(row);
+      },
       finish: (reason?: string) => {
+        clear();
         if (!reason) {
           row.accepted = version;
+          if (row.current === version) row.restoring = undefined;
           if (appliedState) this.history.get(appliedState)?.set(owner, version);
           // Undo can have returned to a previous state before the engine receipt.
           // Reconcile its original sound instead of overwriting its history entry.
@@ -236,20 +281,7 @@ export class SharedMachineReconciliation {
             row.restoring = restored;
           else this.remember();
         }
-        if (row.current !== version) {
-          row.state = row.restoring
-            ? 'preparing'
-            : row.current.source === row.accepted.source
-              ? 'applied'
-              : 'pending';
-          return;
-        }
-        row.reason = reason;
-        row.state = reason
-          ? /startup|restart|reopen/i.test(reason)
-            ? 'restart-required'
-            : 'failed'
-          : 'applied';
+        this.updateState(row, row.current === version ? reason : undefined);
       },
     };
   }
@@ -260,7 +292,7 @@ export class SharedMachineReconciliation {
       result[id] = {
         state: row.state,
         authoredRevision: row.current.revision,
-        acceptedRevision: row.accepted.revision,
+        acceptedRevision: row.accepted?.revision,
         reason: row.reason,
       };
     }

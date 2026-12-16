@@ -1,4 +1,5 @@
 import { it, expect, vi } from 'vite-plus/test';
+import { SharedTransactionTransportError } from '@blue/engine-client';
 import type {
   SharedStage,
   SharedTransactionSnapshot,
@@ -266,4 +267,76 @@ it('settles a cancelled adoption before a competing transport command proceeds',
   expect(settled).toHaveBeenCalledOnce();
   expect(release).toHaveBeenCalledOnce();
   expect(session.sounding).toBeUndefined();
+});
+
+it('reports a definite adoption rejection without polling for a missing receipt', async () => {
+  const { start, publish, send, host } = fixture();
+  send.mockImplementationOnce(send.getMockImplementation()!);
+  send.mockImplementationOnce(async (_command, canSend) => {
+    expect(canSend?.()).toBe(true);
+    throw new SharedTransactionTransportError('Native protocol rejected the command.', false);
+  });
+  await expect(publish(start(1))).rejects.toThrow('Native protocol rejected the command.');
+  expect(host.readSharedTransaction).toHaveBeenCalledOnce();
+});
+
+it('waits to read the replacement run until an older adoption settles', async () => {
+  const { start, publish, send, host, status } = fixture();
+  const sent = deferred<SharedDecision>();
+  const adopted = deferred<SharedReceipt>();
+  send.mockImplementationOnce(send.getMockImplementation()!);
+  send.mockImplementationOnce(async (command, canSend) => {
+    expect(canSend?.()).toBe(true);
+    sent.resolve(command as SharedDecision);
+    return adopted.promise;
+  });
+  const first = publish(start(1));
+  const command = await sent.promise;
+  const second = publish(start(2));
+  await Promise.resolve();
+  expect(host.readSharedTransaction).toHaveBeenCalledOnce();
+  status.run = 4n;
+  adopted.resolve({
+    ...command,
+    outcome: 'applied',
+    reason: 'none',
+    run: 4n,
+    sequence: 1n,
+    frame: 0n,
+  });
+  await first;
+  await second;
+  expect(host.readSharedTransaction).toHaveBeenCalledTimes(2);
+  const replacementStage = send.mock.calls.find(
+    ([row]) => !('action' in row) && row.candidate === 2n,
+  );
+  expect(replacementStage?.[0].expectedRun).toBe(4n);
+});
+
+it('does not fault Live when cancellation loses the staged cleanup reply', async () => {
+  const { session, send, host } = fixture();
+  let current = true;
+  const reply = send.getMockImplementation()!;
+  send.mockImplementationOnce(async (command, canSend) => {
+    const staged = await reply(command, canSend);
+    current = false;
+    return staged;
+  });
+  send.mockRejectedValueOnce(new Error('Cancel reply lost.'));
+  expect(
+    await session.publishLive(
+      host,
+      owner,
+      {
+        identity: { session: 5n, generation: 2n, request: 1n },
+        owner: 1n,
+        epoch: 1n,
+        revision: 4n,
+        rows: [],
+      },
+      { definitions: [], occurrences: [], bindings: [] },
+      () => current,
+    ),
+  ).toEqual({ ok: false, message: 'Live request cancelled.' });
+  expect(send).toHaveBeenCalledTimes(2);
 });

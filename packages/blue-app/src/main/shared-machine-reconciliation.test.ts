@@ -160,10 +160,10 @@ it('restores the audible history edge only after the matching score revision is 
   write('pending', 4, 'draft');
   expect([...runtime.instruments().values()][0]?.getInstrumentText()).toBe('changed');
   expect([...runtime.instruments(true).values()][0]?.getInstrumentText()).toBe('original');
-  runtime.published(4);
+  runtime.publication()();
   expect(runtime.status()[selections[0]!]).toMatchObject({ acceptedRevision: 1, state: 'pending' });
   write('changed', 5, 'edited');
-  runtime.published(5);
+  runtime.publication()();
   expect(runtime.status()[selections[0]!]).toMatchObject({ acceptedRevision: 3, state: 'applied' });
   write('original', 6, 'new-typing');
   expect([...runtime.instruments().values()][0]?.getInstrumentText()).toBe('changed');
@@ -184,10 +184,10 @@ it('reconciles undo during an acknowledged Apply and remembers the applied sourc
     acceptedRevision: 2,
   });
   expect(runtime.instruments(true).size).toBe(0);
-  runtime.published(3);
+  runtime.publication()();
   expect(runtime.status()[selections[0]!]).toMatchObject({ state: 'applied', acceptedRevision: 1 });
   write('applied', 4, 'candidate');
-  runtime.published(4);
+  runtime.publication()();
   expect(runtime.status()[selections[0]!]).toMatchObject({ state: 'applied', acceptedRevision: 2 });
 });
 it('rebinds only the applied owner on all scheduled routes, preserving each cached envelope', () => {
@@ -245,4 +245,97 @@ it('rebinds only the applied owner on all scheduled routes, preserving each cach
   expect(() =>
     prepareMachineApplication('linked', model, startup, [plan], new Map(), null, false),
   ).toThrow(/installed Track route/);
+});
+
+it('marks a changed widget range pending while keeping its accepted control schema', () => {
+  const { data, machine, selections } = fixture();
+  const knob = new BSBKnob();
+  knob.id = 'gain';
+  knob.objectName = 'gain';
+  knob.value = 0.25;
+  machine.getBlueSynthBuilder().getGraphicInterface().getRootGroup().addChild(knob);
+  const runtime = new SharedMachineReconciliation(data, 1);
+  const previous = machine.getBlueSynthBuilder().getParameters()[0]!.getMaximum();
+  knob.maximum = 5;
+  machine.getBlueSynthBuilder().getParameters()[0]!.setMaximum(5, true);
+  runtime.sync(data, 2);
+  expect(runtime.status()[selections[0]!]).toMatchObject({ state: 'pending', acceptedRevision: 1 });
+  expect(runtime.changedControls()).toEqual([]);
+  expect([...runtime.instruments().values()][0]!.getParameters()[0]!.getMaximum()).toBe(previous);
+});
+
+it('allows editing a new Machine after its first publication fails', () => {
+  const { data, runtime } = fixture();
+  const track = data
+    .getScore()
+    .find((group) => group instanceof TrackLayerGroup) as TrackLayerGroup;
+  const machine = new Machine();
+  machine.setOutputMode('AUDIO');
+  machine.getBlueSynthBuilder().setInstrumentText('broken');
+  track[0]!.push(machine);
+  const target = createScoreDocumentSnapshot(data)
+    .layerGroups.flatMap((group) => group.layers.flatMap((layer) => layer.items))
+    .at(-1)!.editorTarget!;
+  const owner = getRuntimeScoreSourceIdentity(machine);
+  runtime.sync(data, 2);
+  runtime.publication()('Could not compile');
+  expect(runtime.status()[target.selectionId]).toMatchObject({
+    state: 'failed',
+    acceptedRevision: undefined,
+  });
+  machine.getBlueSynthBuilder().setInstrumentText('fixed');
+  runtime.sync(data, 3);
+  expect(runtime.instruments(true).has(owner)).toBe(false);
+  runtime.publication()(undefined, () => new Set([owner]));
+  expect(runtime.status()[target.selectionId]).toMatchObject({
+    state: 'applied',
+    acceptedRevision: 3,
+  });
+});
+
+it('keeps the exact undo source admitted before a newer revision arrives', () => {
+  const { data, machine, selections } = fixture();
+  const runtime = new SharedMachineReconciliation(data, 1, 'base');
+  const write = (source: string, revision: number, state: string) => {
+    machine.getBlueSynthBuilder().setInstrumentText(source);
+    runtime.sync(data, revision, state);
+  };
+  write('applied', 2, 'candidate');
+  runtime.begin(machine)!.finish();
+  write('original', 3, 'base');
+  const admitUndo = runtime.publication();
+  write('new draft', 4, 'draft');
+  admitUndo();
+  expect(
+    runtime.instruments().get(getRuntimeScoreSourceIdentity(machine))?.getInstrumentText(),
+  ).toBe('original');
+  expect(runtime.status()[selections[0]!]).toMatchObject({ state: 'pending', acceptedRevision: 1 });
+});
+
+it('allows Apply when a history restore has no participating occurrence', () => {
+  const { data, machine, selections } = fixture();
+  const runtime = new SharedMachineReconciliation(data, 1, 'base');
+  machine.getBlueSynthBuilder().setInstrumentText('changed');
+  runtime.sync(data, 2, 'edited');
+  runtime.begin(machine)!.finish();
+
+  machine.getBlueSynthBuilder().setInstrumentText('original');
+  runtime.sync(data, 3, 'base');
+  runtime.publication()(undefined, () => new Set());
+  expect(runtime.status()[selections[0]!]).toMatchObject({
+    state: 'pending',
+    acceptedRevision: 2,
+  });
+
+  machine.getBlueSynthBuilder().setInstrumentText('changed');
+  runtime.sync(data, 4, 'edited');
+  machine.getBlueSynthBuilder().setInstrumentText('original');
+  runtime.sync(data, 5, 'base');
+  expect(runtime.instruments(true).size).toBe(0);
+  runtime.publication()(undefined, () => new Set());
+  runtime.begin(machine)!.finish();
+  expect(runtime.status()[selections[0]!]).toMatchObject({
+    state: 'applied',
+    acceptedRevision: 5,
+  });
 });

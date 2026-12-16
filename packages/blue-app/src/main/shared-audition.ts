@@ -1,14 +1,16 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import type {
-  RuntimeScoreOwner,
-  SharedStage,
-  SharedDecision,
-  SharedReceipt,
-  SharedTransactionFence,
-  SharedTransactionSnapshot,
-  SharedMachineResources,
-  SharedMachineControlValue,
-  RuntimeScoreSharedCandidate,
+import {
+  SharedTransactionTransportError,
+  type ProjectInputBatch,
+  type RuntimeScoreOwner,
+  type SharedStage,
+  type SharedDecision,
+  type SharedReceipt,
+  type SharedTransactionFence,
+  type SharedTransactionSnapshot,
+  type SharedMachineResources,
+  type SharedMachineControlValue,
+  type RuntimeScoreSharedCandidate,
 } from '@blue/engine-client';
 import type { SharedPlaybackEngineHandle } from './engine-bridge';
 import type {
@@ -28,6 +30,21 @@ interface Attempt extends ProjectAudioAuditionPending {
   controller: AbortController;
   cancelStaged?: () => Promise<void>;
 }
+type AttemptMatch = { requestId: string } | { targetAttemptId: number };
+
+function matchesAttempt(
+  attempt: Pick<Attempt, 'callerId' | 'attemptId' | 'requestId'>,
+  callerId: string,
+  match: AttemptMatch,
+) {
+  return (
+    attempt.callerId === callerId &&
+    ('requestId' in match
+      ? attempt.requestId === match.requestId
+      : attempt.attemptId === match.targetAttemptId)
+  );
+}
+
 function publicAttempt({
   callerId,
   attemptId,
@@ -56,7 +73,7 @@ export class SharedAudition {
   owns(host: Transport) {
     return this.active?.host === host || this.parked?.host === host;
   }
-  private active?: { run: ProjectAudioAuditionRun; host: Transport };
+  private active?: { run: ProjectAudioAuditionRun; host: Transport; sender: number };
   private readonly retained = new Map<bigint, RetainedPreview>();
   private readonly timelines = new WeakMap<Transport, Timeline>();
   private readonly closedHosts = new WeakSet<Transport>();
@@ -69,6 +86,12 @@ export class SharedAudition {
   }
   get sounding() {
     return this.active?.run;
+  }
+  soundingOn(host: Transport | undefined) {
+    return this.active?.host === host ? this.active?.run : undefined;
+  }
+  get currentTransportIntent() {
+    return this.transportIntent;
   }
   begin(sender: number, details: Omit<ProjectAudioAuditionPending, 'requestId'>) {
     this.invalidate();
@@ -102,23 +125,20 @@ export class SharedAudition {
   isTransportCurrent(intent: number) {
     return intent === this.transportIntent;
   }
-  cancel(
-    sender: number,
-    callerId: string,
-    match: { requestId: string } | { targetAttemptId: number },
-  ) {
+  cancel(sender: number, callerId: string, match: AttemptMatch) {
     const a = this.attempt;
-    if (
-      !a ||
-      a.sender !== sender ||
-      a.callerId !== callerId ||
-      ('requestId' in match
-        ? a.requestId !== match.requestId
-        : a.attemptId !== match.targetAttemptId)
-    )
-      return false;
+    if (!a || a.sender !== sender || !matchesAttempt(a, callerId, match)) return false;
     this.invalidate();
     return true;
+  }
+  matchSounding(host: Transport, sender: number, callerId: string, match: AttemptMatch) {
+    const active = this.active;
+    if (
+      active?.host === host &&
+      active.sender === sender &&
+      matchesAttempt(active.run, callerId, match)
+    )
+      return active.run;
   }
   private retire(id: bigint, host: Transport) {
     const use = this.retained.get(id);
@@ -224,7 +244,8 @@ export class SharedAudition {
       });
       if (reply.outcome !== 'queued') return reply;
     } catch (error) {
-      if (!sent) throw error;
+      if (!sent || (error instanceof SharedTransactionTransportError && !error.unreliableReply))
+        throw error;
     }
     const deadline = Date.now() + 2000;
     while (!this.closedHosts.has(host)) {
@@ -270,6 +291,9 @@ export class SharedAudition {
       const payload = prepare(candidate);
       if (payload.machines && !host.privateMachines)
         throw new Error('This engine cannot audition private Machine instruments.');
+      // Any previous adoption or transport decision can still advance the run.
+      await this.settle();
+      if (!valid()) throw new Error('Audition superseded.');
       const status = await host.readSharedTransaction(owner, this.cursor.get(host));
       if (status.outcome !== 'applied' && status.outcome !== 'expired')
         throw new Error('The audition session changed.');
@@ -341,6 +365,7 @@ export class SharedAudition {
             timeline?.run === result.run ? timeline.positionBeat : payload.startBeat;
           this.active = {
             host,
+            sender: attempt.sender,
             run: {
               ...publicAttempt(attempt),
               runToken: String(result.run),
@@ -358,7 +383,11 @@ export class SharedAudition {
       }
     } catch (error) {
       if (transferred) {
-        if (!stageSent) this.retire(candidate, host);
+        if (
+          !stageSent ||
+          (!adoptSent && error instanceof SharedTransactionTransportError && !error.unreliableReply)
+        )
+          this.retire(candidate, host);
         else {
           await attempt.cancelStaged?.().catch(() => {});
           const use = this.retained.get(candidate);
@@ -402,6 +431,8 @@ export class SharedAudition {
     values?: readonly SharedMachineControlValue[],
   ) {
     const status = await host.readSharedTransaction(owner, this.cursor.get(host));
+    if (status.outcome !== 'applied' && status.outcome !== 'expired')
+      throw new Error('The Machine session changed.');
     const events =
       machines?.bindings.map(({ eventKey }) => ({
         key: eventKey,
@@ -409,7 +440,7 @@ export class SharedAudition {
         endBeat: 1,
         pfields: [1, 0, 1],
       })) ?? [];
-    return this.publishProject(
+    return this.publishScore(
       host,
       {
         owner,
@@ -428,16 +459,19 @@ export class SharedAudition {
       current,
       values,
       'apply',
+      status,
     );
   }
   async publishLive(
     host: Transport,
     owner: RuntimeScoreOwner,
-    input: import('@blue/engine-client').ProjectInputBatch,
+    input: ProjectInputBatch,
     machines: SharedMachineResources,
     current: () => boolean,
   ) {
     const status = await host.readSharedTransaction(owner, this.cursor.get(host));
+    if (status.outcome !== 'applied' && status.outcome !== 'expired')
+      return { ok: false as const, message: 'The Live Machine session changed.' };
     const revisions = await host.dependencies?.();
     if (!current() || status.projectRevision !== input.revision)
       return { ok: false as const, message: 'Project Audio changed while preparing Live notes.' };
@@ -454,24 +488,43 @@ export class SharedAudition {
       dependency: 0n,
       ...revisions,
     };
-    const stage = await host.sendSharedTransaction(
-      { ...fence, purpose: 'live', input, machines },
-      current,
-    );
+    const cancel = () =>
+      this.decide(
+        host,
+        { ...fence, command: ++this.command, action: 'cancel' },
+        () => !this.closedHosts.has(host),
+      ).catch(() => undefined);
+    let stage: SharedReceipt;
+    try {
+      stage = await host.sendSharedTransaction(
+        { ...fence, purpose: 'live', input, machines },
+        current,
+      );
+    } catch (error) {
+      if (!current()) {
+        await cancel();
+        return { ok: false as const, message: 'Live request cancelled.' };
+      }
+      throw error;
+    }
     if (stage.outcome !== 'staged')
       return {
         ok: false as const,
         message: 'Live Machine preparation failed (' + stage.reason + ').',
       };
     if (!current()) {
-      await this.decide(host, { ...fence, command: ++this.command, action: 'cancel' }, () => true);
+      await cancel();
       return { ok: false as const, message: 'Live request cancelled.' };
     }
+    let adoptionSent = false;
     try {
       const receipt = await this.decide(
         host,
         { ...fence, command: ++this.command, action: 'adopt' },
         current,
+        () => {
+          adoptionSent = true;
+        },
       );
       if (receipt.outcome !== 'applied')
         return {
@@ -480,32 +533,42 @@ export class SharedAudition {
         };
       return { ok: true as const };
     } catch (error) {
-      const cancellation = await this.decide(
-        host,
-        { ...fence, command: ++this.command, action: 'cancel' },
-        () => true,
-      ).catch(() => undefined);
-      if (cancellation?.outcome === 'cancelled')
+      const cancellation = await cancel();
+      if (cancellation?.outcome === 'cancelled' || (!adoptionSent && !current()))
         return { ok: false as const, message: 'Live request cancelled.' };
       throw error;
     }
   }
   /** Private project publications use the same owner-scoped sequence as previews.
    * A project receipt never updates or releases the sounding preview. */
-  async publishProject(
+  publishProject(
+    host: Transport | undefined,
+    score: RuntimeScoreSharedCandidate,
+    machines: SharedMachineResources | undefined,
+    current: () => boolean,
+    values?: readonly SharedMachineControlValue[],
+  ) {
+    return this.publishScore(host, score, machines, current, values);
+  }
+
+  private async publishScore(
     host: Transport | undefined,
     score: RuntimeScoreSharedCandidate,
     machines: SharedMachineResources | undefined,
     current: () => boolean,
     values?: readonly SharedMachineControlValue[],
     purpose: 'project' | 'apply' = 'project',
+    previousStatus?: SharedTransactionSnapshot,
   ) {
     if (!host?.privateMachines)
       throw new Error(
         'This Blue Engine cannot play private Machine instruments. Use a compatible engine.',
       );
     const { owner } = score;
-    const status = await host.readSharedTransaction(owner, this.cursor.get(host));
+    const status =
+      previousStatus ?? (await host.readSharedTransaction(owner, this.cursor.get(host)));
+    if (status.outcome !== 'applied' && status.outcome !== 'expired')
+      throw new Error('The Machine session changed.');
     const revisions = await host.dependencies?.();
     if (!current() || status.projectRevision !== score.expectedAppliedRevision)
       throw new Error('The project changed while preparing the Machine.');
@@ -564,10 +627,14 @@ export class SharedAudition {
     owner: RuntimeScoreOwner,
     anchorBeat?: number,
     intent = this.invalidate(),
+    requestId?: string,
   ) {
     const parked = this.parked;
     const current = () =>
-      this.parked === parked && this.isTransportCurrent(intent) && !this.closedHosts.has(host);
+      this.parked === parked &&
+      this.isTransportCurrent(intent) &&
+      !this.closedHosts.has(host) &&
+      (requestId === undefined || this.soundingOn(host)?.requestId === requestId);
     if (parked?.host !== host || !current() || (!this.active && anchorBeat === undefined))
       return false;
     const snapshot = await host.readSharedTransaction(owner, this.cursor.get(host));

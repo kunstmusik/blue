@@ -34,7 +34,7 @@ export class ProjectAudioRollbackError extends Error {
 export interface ProjectAudioCoordinatorDeps {
   start(
     activation: ProjectAudioFence & { lifetime: ProjectAudioLifetime; signal: AbortSignal },
-  ): Promise<ProjectAudioHost>;
+  ): Promise<ProjectAudioHost | null>;
 }
 
 export interface ProjectAudioSnapshot {
@@ -59,6 +59,7 @@ interface Preparation {
   finished: Promise<void>;
   ready: Promise<void>;
   explicitUse: boolean;
+  projectUse: boolean;
 }
 
 function inUse(native: RuntimeScoreSharedSnapshot | null): boolean {
@@ -244,11 +245,22 @@ export class ProjectAudioCoordinator {
   }
 
   /** Explicit Play or Launch may rearm audio and share an in-flight preparation. */
-  async acquire(fence: ProjectAudioFence): Promise<ProjectAudioSnapshot | null> {
+  async acquire(
+    fence: ProjectAudioFence,
+    use: 'project' | 'audition' = 'project',
+  ): Promise<ProjectAudioSnapshot | null> {
     if (!this.matches(fence)) return null;
     this.enableAudio();
-    await this.prepare(fence, 'explicit');
+    await this.prepare(fence, use);
     return this.matches(fence) ? this.snapshot() : null;
+  }
+
+  /** A joined request or retained lifetime still needs a host if a cold audition is cancelled. */
+  wantsProjectHost(fence: ProjectAudioFence): boolean {
+    return (
+      this.matches(fence) &&
+      (this.powerHeld || this.desiredLifetime === 'alwaysOn' || !!this.preparation?.projectUse)
+    );
   }
 
   control(
@@ -411,16 +423,20 @@ export class ProjectAudioCoordinator {
     }
   }
 
-  private prepare(fence: ProjectAudioFence, use: 'quiet' | 'explicit' = 'quiet'): Promise<void> {
+  private prepare(
+    fence: ProjectAudioFence,
+    use: 'quiet' | 'project' | 'audition' = 'quiet',
+  ): Promise<void> {
     if (!this.matches(fence)) return Promise.resolve();
     if (this.host) return Promise.resolve();
     if (this.preparation) {
-      this.preparation.explicitUse ||= use === 'explicit';
+      this.preparation.explicitUse ||= use !== 'quiet';
+      this.preparation.projectUse ||= use === 'project';
       return this.preparation.ready;
     }
     const controller = new AbortController();
     const lifetime = this.effectiveLifetime;
-    if (use === 'explicit') this.retryFailedRelease();
+    if (use !== 'quiet') this.retryFailedRelease();
     const finished = this.retirement.then(() => this.start(fence, lifetime, controller.signal));
     const ready = finished.catch((error: unknown) => {
       if (!this.matches(fence)) return;
@@ -428,7 +444,12 @@ export class ProjectAudioCoordinator {
       this.failPreparation(fence, error);
     });
     this.controller = controller;
-    this.preparation = { finished, ready, explicitUse: use === 'explicit' };
+    this.preparation = {
+      finished,
+      ready,
+      explicitUse: use !== 'quiet',
+      projectUse: use === 'project',
+    };
     this.diagnostic = null;
     this.publish();
     return ready;
@@ -444,8 +465,18 @@ export class ProjectAudioCoordinator {
     let adopted = false;
     let failure: { error: unknown } | undefined;
     try {
-      host = await this.deps.start({ ...fence, lifetime, signal });
+      const activation = { ...fence, lifetime, signal };
+      host = (await this.deps.start(activation)) ?? undefined;
+      if (!host && !signal.aborted && this.wantsProjectHost(fence))
+        host = (await this.deps.start(activation)) ?? undefined;
       if (signal.aborted) return;
+      if (!host) {
+        this.preparation = null;
+        this.controller = null;
+        this.effectiveLifetime = this.desiredLifetime;
+        this.publish();
+        return;
+      }
       const native = await host.read();
       if (signal.aborted) return;
       this.validateNative(native);
