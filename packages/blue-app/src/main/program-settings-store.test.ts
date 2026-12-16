@@ -214,6 +214,19 @@ describe('program-settings-store', () => {
       }
     });
 
+    it('changes only the lifetime when another saved setting fails full validation', () => {
+      const file = path.join(tempDir, 'program-settings.json');
+      const settings = createDefaultProgramSettings(platform);
+      settings.general.directoryTempFileLimit = -1;
+      fs.writeFileSync(file, JSON.stringify(settings));
+      expect(updateProjectAudioLifetime('alwaysOn', platform).ok).toBe(true);
+      clearSettingsCache();
+      const saved = loadProgramSettings(platform);
+      expect(saved.realtimeRender.projectAudioLifetime).toBe('alwaysOn');
+      expect(saved.general.directoryTempFileLimit).toBe(-1);
+      expect(saveProgramSettings(saved).ok).toBe(false);
+    });
+
     it('rejects a malformed write without altering the persisted file', () => {
       expect(updateProjectAudioLifetime('alwaysOn', platform).ok).toBe(true);
       const file = path.join(tempDir, 'program-settings.json');

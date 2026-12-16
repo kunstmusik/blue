@@ -102,6 +102,13 @@ export function loadProgramSettings(platform: string = process.platform): Progra
 
 export function saveProgramSettings(snapshot: ProgramSettingsSnapshot): ProgramSettingsSaveResult {
   const issues = validateProgramSettings(snapshot);
+  return persistSettings(snapshot, issues);
+}
+
+function persistSettings(
+  snapshot: ProgramSettingsSnapshot,
+  issues: ReturnType<typeof validateProgramSettings>,
+): ProgramSettingsSaveResult {
   const errors = issues.filter((i) => i.severity === 'error');
   if (errors.length > 0) {
     return { ok: false, validationIssues: issues };
@@ -142,10 +149,13 @@ export function updateProjectAudioLifetime(
   platform: string = process.platform,
 ): ProgramSettingsSaveResult {
   const current = loadProgramSettings(platform);
-  return saveProgramSettings({
+  const next = {
     ...current,
     realtimeRender: { ...current.realtimeRender, projectAudioLifetime: lifetime },
-  });
+  };
+  // A toolbar choice owns only the lifetime. Keep full validation for the Settings editor.
+  if (!isProjectAudioLifetime(lifetime)) return saveProgramSettings(next);
+  return persistSettings(next, []);
 }
 
 export function resetPanel(
