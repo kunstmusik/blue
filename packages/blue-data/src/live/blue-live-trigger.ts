@@ -28,6 +28,7 @@ import {
 import {
   createSharedMachinePlanBuilder,
   type SharedMachinePlan,
+  type SharedMachineStartup,
 } from '../blue-data/shared-machine-plan';
 import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import { getPortableSourceId } from '../score/runtime-score';
@@ -171,12 +172,7 @@ export interface TriggerRuntimeContext {
   /** Optionally resolves external Scala files on each selected target's isolated SoundObject. */
   resolveTuningDependencies?: (soundObject: SoundObject) => void;
   /** Installed private-capable orchestra against which to qualify Machine definitions. */
-  privateMachineStartup?: {
-    /** Installed Csound document used to validate fixed dependencies. */
-    readonly csdText: string;
-    /** Identity of the fixed orchestra and startup resources used by the trigger. */
-    readonly dependencySignature: string;
-  };
+  privateMachineStartup?: SharedMachineStartup;
   /** Canonical model identity used to bind Machine controls across detached graphs. */
   getMachineIdentity?: (machine: SoundObject) => string;
   /** Request-local execution of active EXTERNAL Machine sources. Omit to reject external execution. */

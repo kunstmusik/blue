@@ -1946,6 +1946,7 @@ function clipPlan(
           context,
           {
             csdText: compiled.startup.csdText,
+            machineTables: compiled.startup.machineTables,
             dependencySignature: compiled.startupDependencySignature,
           },
           options.acceptedPrivateMachineInstruments,

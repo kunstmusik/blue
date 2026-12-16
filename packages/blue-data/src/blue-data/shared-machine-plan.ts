@@ -1,3 +1,4 @@
+import { machineTableRegistry, type SharedMachineTableBank } from './shared-machine-table-bank';
 import type { AutomationCurve, Parameter } from '../automation/parameter';
 import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import type { SoundOccurrence } from '../sound-objects/note';
@@ -83,6 +84,8 @@ export interface SharedMachinePlan {
 
 /** Fixed orchestra against which a private Machine candidate is qualified. */
 export interface SharedMachineStartup {
+  /** Complete table inventory already resident in this session. */
+  readonly machineTables?: readonly SharedMachineTableBank[];
   /** Installed Csound document used to validate fixed dependencies. */
   readonly csdText: string;
   /** Structural identity of the fixed orchestra and startup resources. */
@@ -95,31 +98,44 @@ export interface SharedMachineStartup {
  * @param model - Machine instrument template, read through a detached copy.
  * @param trackId - Stable Track destination, or null for an unscoped voice.
  * @param startup - Fixed orchestra providing shared dependencies.
+ * @param ownerId - Canonical Machine identity for binding installed startup tables.
+ * @param machineName - Display name of the owning Machine for diagnostics.
  * @throws If the definition or its controls cannot be safely staged.
  */
 export function prepareSharedMachineInstrument(
   model: BlueSynthBuilder,
   trackId: string | null,
   startup: SharedMachineStartup,
+  ownerId = '',
+  machineName = model.getName(),
 ): {
   /** Qualified immutable body and its fixed startup requirements. */
   definition: SharedMachineDefinition;
   /** Ordered initial values and curves for the instrument's controls. */
   controls: readonly SharedMachineControl[];
 } {
-  return preparePrivateInstrument(model, model, trackId, startup);
+  return preparePrivateInstrument(
+    model,
+    model,
+    trackId,
+    startup,
+    machineTableRegistry(startup.machineTables ?? []),
+    ownerId,
+    machineName,
+  );
 }
 
 export function createSharedMachinePlanBuilder(
   clock: Pick<TimeContext, 'beatsToSeconds'>,
   startup: SharedMachineStartup,
   acceptedInstruments?: ReadonlyMap<string, BlueSynthBuilder>,
+  tables = machineTableRegistry(startup.machineTables ?? []),
 ) {
   const definitions = new Map<string, SharedMachineDefinition>();
   const occurrences = new Map<string, SharedMachineOccurrence>();
   const groupById = new Map<string, object>();
-  const instrumentCache = new WeakMap<
-    BlueSynthBuilder,
+  const instrumentCache = new Map<
+    string,
     Map<
       string | null,
       {
@@ -134,6 +150,7 @@ export function createSharedMachinePlanBuilder(
     occurrence: SoundOccurrence,
     onset: number,
     duration: number,
+    machineName?: string,
   ): void {
     const existing = occurrences.get(info.id);
     if (existing) {
@@ -165,14 +182,22 @@ export function createSharedMachinePlanBuilder(
 
     const authored = occurrence.instrument;
     const accepted = acceptedInstruments?.get(info.ownerId) ?? authored;
-    let byRoute = instrumentCache.get(authored);
+    let byRoute = instrumentCache.get(info.ownerId);
     if (!byRoute) {
       byRoute = new Map();
-      instrumentCache.set(authored, byRoute);
+      instrumentCache.set(info.ownerId, byRoute);
     }
     let prepared = byRoute.get(info.trackId);
     if (!prepared) {
-      prepared = preparePrivateInstrument(accepted, authored, info.trackId, startup);
+      prepared = preparePrivateInstrument(
+        accepted,
+        authored,
+        info.trackId,
+        startup,
+        tables,
+        info.ownerId,
+        machineName ?? occurrence.machine?.getName() ?? accepted.getName(),
+      );
       byRoute.set(info.trackId, prepared);
     }
     const { definition, controls } = prepared;
@@ -203,15 +228,19 @@ function preparePrivateInstrument(
   liveControls: BlueSynthBuilder,
   trackId: string | null,
   startup: SharedMachineStartup,
+  tables: ReturnType<typeof machineTableRegistry>,
+  ownerId: string,
+  name: string,
 ) {
   const instrument = model.deepCopy('history');
   if (instrument.generateAlwaysOnInstrument()?.trim())
     throw new Error('Shared Machine private instruments cannot stage always-on initialization.');
-  const dependencies = [
-    instrument.generateGlobalOrc(),
-    instrument.generateGlobalSco(),
-    instrument.getOpcodeListText(),
-  ];
+  // Expand startup placeholders as fixed widget values, before assigning
+  // the control variables that are only available inside the private voice.
+  for (const parameter of instrument.getParameters()) parameter.setCompilationVarName('');
+  const globals = instrument.generateGlobalOrc()?.trim() ?? '';
+  const needsTableCompilation = /\bftgen\b/i.test(globals) || !startup.csdText.includes(globals);
+  const dependencies = [instrument.generateGlobalSco(), instrument.getOpcodeListText()];
   for (const dependency of dependencies) {
     const source = dependency?.trim();
     if (source && !startup.csdText.includes(source))
@@ -276,9 +305,15 @@ function preparePrivateInstrument(
       throw new Error('Shared Machine controls require finite ordered local automation.');
     return { parameterId: parameter.getUniqueId(), value, curve: parameter.getCurve(), points };
   });
-  const body = instrument.generateInstrument(parameters);
+  const source = instrument.generateInstrument(parameters);
+  const { body, startup: declarations } = tables.bind(
+    ownerId,
+    name,
+    needsTableCompilation ? globals : '',
+    source,
+  );
   qualifyFixedCode(body, 'generic');
   const dependencySignature = startup.dependencySignature;
-  const key = JSON.stringify([trackId, body, dependencySignature, parameterSchema]);
+  const key = JSON.stringify([trackId, body, dependencySignature, parameterSchema, declarations]);
   return { definition: { key, body, trackId, dependencySignature, parameterSchema }, controls };
 }

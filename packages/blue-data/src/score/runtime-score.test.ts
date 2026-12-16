@@ -293,6 +293,62 @@ describe('shared Score Machines', () => {
     expect(audio.startupDependencySignature).toBe(result.startupDependencySignature);
   });
 
+  it('namespaces fixed tables by owner, retains the installed bank and never mutates authored code', async () => {
+    const { data, selectedTrack, otherTrack, machine, linked } = createSharedMachineFixture();
+    const instrument = machine.getBlueSynthBuilder();
+    instrument.setGlobalOrc('giSource_<INSTR_ID> ftgen 0,0,1024,10,1');
+    instrument.setInstrumentText(
+      [
+        'giMask ftgen 0,0,1024,-24,giSource_<INSTR_ID>,0,1',
+        'tableiw 0,0,giMask',
+        'aTone oscili .04, p4, giMask',
+        'outs aTone, aTone',
+      ].join('\n'),
+    );
+    selectedTrack.push(linked(0), linked(3));
+    otherTrack.push(machine.deepCopy());
+    const original = await data.toCSDAsync();
+    const cold = prepareSharedScore(data);
+    if (!cold.eligible) throw new Error(cold.reason);
+    const banks = cold.startup.machineTables!;
+    expect(banks).toHaveLength(2);
+    expect(cold.startup.csdText.match(/giBlueMachineTable_\w+ ftgen/g)).toHaveLength(2);
+    expect(new Set(banks.map((b) => b.ownerId)).size).toBe(2);
+    expect(cold.privateMachinePlan!.occurrences).toHaveLength(3);
+    expect(cold.privateMachinePlan!.definitions.map((d) => d.body)).toEqual(
+      banks.map((b) =>
+        expect.stringContaining(
+          'ftgentmp 0, 0, 1024, -24, giBlueMachineTable_' + b.namespace + '_0',
+        ),
+      ),
+    );
+    expect(cold.startup.csdText).not.toContain('ftgentmp');
+    expect(await data.toCSDAsync()).toBe(original);
+    const extension = prepareSharedScore(data, { readerExtensionOf: cold.startup });
+    if (!extension.eligible) throw new Error(extension.reason);
+    expect(extension.startupDependencySignature).toBe(cold.startupDependencySignature);
+    expect(extension.startup.csdText).toBe(cold.startup.csdText);
+
+    otherTrack.length = 0;
+    const warm = prepareSharedScore(data, { installedMachineTables: banks });
+    if (!warm.eligible) throw new Error(warm.reason);
+    expect(warm.startup.machineTables).toEqual(banks);
+    expect(warm.startupDependencySignature).toBe(cold.startupDependencySignature);
+    instrument.setGlobalOrc('giSource_<INSTR_ID> ftgen 0,0,1024,10,1,0.25');
+    expect(prepareSharedScore(data, { installedMachineTables: banks })).toMatchObject({
+      eligible: false,
+      reason: expect.stringMatching(/reopen project audio/i),
+    });
+    expect(prepareSharedScore(data, { installedMachineTables: [] })).toMatchObject({
+      eligible: false,
+      reason: expect.stringMatching(/reopen project audio/i),
+    });
+    const reopened = prepareSharedScore(data);
+    if (!reopened.eligible) throw new Error(reopened.reason);
+    expect(reopened.startupDependencySignature).not.toBe(cold.startupDependencySignature);
+    expect(reopened.startup.machineTables).toHaveLength(1);
+  });
+
   it('ignores private dependencies when no self note survives and preserves intentional retargeting', () => {
     const { data, group, machine } = createSharedMachineFixture();
     group[0]!.push(machine);

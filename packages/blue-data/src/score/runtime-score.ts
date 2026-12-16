@@ -26,6 +26,10 @@ import {
   JavaScriptSession,
   setJavaScriptSession,
 } from '../javascript-runtime';
+import {
+  machineTableRegistry,
+  type SharedMachineTableBank,
+} from '../blue-data/shared-machine-table-bank';
 import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
 import {
   createSharedMachinePlanBuilder,
@@ -229,6 +233,8 @@ export type SharedScorePreparation =
 
 /** Host observations and optional private readers for shared Score generation. */
 export interface SharedScoreOptions extends RuntimeScoreOptions {
+  /** Complete installed inventory for warm preparation. Omit only for a new session. */
+  readonly installedMachineTables?: readonly SharedMachineTableBank[];
   /** Original Track order when preparing a revision against a running host. New note-only Tracks reuse the existing graph. */
   readonly startupTrackIds?: readonly string[];
   /** Resolved playback paths for processed AudioClips, keyed by the supplied source identity. */
@@ -1407,6 +1413,13 @@ function compileSharedScore(
       }
 
       const keys = new Set<string>();
+      const tables = machineTableRegistry(
+        options.installedMachineTables ??
+          (options.readerExtensionOf ? (options.readerExtensionOf.machineTables ?? []) : undefined),
+      );
+      const machineNames = new Map(
+        cachedSources.map(({ owner, machineName }) => [owner.machineId, machineName]),
+      );
       const privateMachines = createSharedMachinePlanBuilder(
         context,
         {
@@ -1414,6 +1427,7 @@ function compileSharedScore(
           dependencySignature: compiled.startupDependencySignature,
         },
         options.acceptedPrivateMachineInstruments,
+        tables,
       );
       let extent = startBeat;
       const events = [...compiled.events].flatMap((note, sourceOrder): SharedScoreEvent[] => {
@@ -1480,6 +1494,7 @@ function compileSharedScore(
             occurrence,
             onset!,
             duration!,
+            machineNames.get(owner.machineId),
           );
         }
         if (!owner.automation) extent = Math.max(extent, eventEnd);
@@ -1520,12 +1535,12 @@ function compileSharedScore(
         if (source.generated) generated.set(source.placementKey, source.generated);
       }
       const privateMachinePlan = privateMachines.finish();
+      const fixed = tables.finish(compiled.startup, compiled.startupDependencySignature);
       if (generated.size || instruments.size)
-        generatedByStartup.set(compiled.startup, { notes: generated, instruments });
+        generatedByStartup.set(fixed.startup, { notes: generated, instruments });
       return {
         eligible: true,
-        startup: compiled.startup,
-        startupDependencySignature: compiled.startupDependencySignature,
+        ...fixed,
         ...(projectedMixer && {
           startupGateIntent: resolveMixerGateIntent(mixer, Boolean(compiled.startup.liveMixer)),
         }),

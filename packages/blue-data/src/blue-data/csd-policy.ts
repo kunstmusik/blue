@@ -1,3 +1,4 @@
+import type { SharedMachineTableBank } from './shared-machine-table-bank';
 import type { BlueData } from '../blue-data';
 import type { PerformedMixerProgram } from './csd-performed-mixer';
 import { includeCompiledRoutingIngress } from './csd-live-routing';
@@ -118,6 +119,8 @@ import { computeDiskPruningSet, getEffectiveTrackLayerMuteSoloMode } from './csd
 
 /** Generated Csound text and render-local bindings that a host can use to control the compiled snapshot. */
 export type RenderCsdResult = {
+  /** Immutable owner-specific tables in a shared playback startup document. */
+  readonly machineTables?: readonly SharedMachineTableBank[];
   /** Complete generated Csound document. */
   csdText: string;
   /** Interactive graph and generated channels, present when negotiated by the realtime host. */
