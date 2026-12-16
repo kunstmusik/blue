@@ -476,7 +476,7 @@ describe('library editing UI', () => {
     container.remove();
   });
 
-  it('publishes an opaque descriptor on the first drag gesture', () => {
+  it('starts an opaque Library drag with the current revision on the first attempt', () => {
     const beginLibraryDrag = vi.fn(async () => ({
       ok: true as const,
       value: { dragSessionId: 'unused-main-response', libraryType: 'instrument' as const },
@@ -500,7 +500,13 @@ describe('library editing UI', () => {
     const root = createRoot(container);
     act(() => root.render(<LibraryTree label="Drag test" nodes={[node]} onSelect={vi.fn()} />));
     const row = container.querySelector('[role="treeitem"]') as HTMLElement;
+    act(() => row.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
     act(() => row.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })));
+    expect(beginLibraryDrag).not.toHaveBeenCalled();
+    const revisedNode = { ...node, revision: 5 };
+    act(() =>
+      root.render(<LibraryTree label="Drag test" nodes={[revisedNode]} onSelect={vi.fn()} />),
+    );
     const transfer = createTestDataTransfer();
     const dragStart = new Event('dragstart', { bubbles: true, cancelable: true });
     Object.defineProperty(dragStart, 'dataTransfer', { value: transfer });
@@ -517,7 +523,7 @@ describe('library editing UI', () => {
       expect.objectContaining({
         dragSessionId: descriptor.dragSessionId,
         key: node.key,
-        revision: 4,
+        revision: 5,
       }),
     );
     act(() => root.unmount());

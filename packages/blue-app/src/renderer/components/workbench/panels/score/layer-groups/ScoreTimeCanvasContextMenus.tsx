@@ -28,6 +28,7 @@ export function ObjectContextMenu({
   onAlignRight,
   onCopy,
   onCut,
+  onLibraryPaste,
   onAddToProjectSoundObjectLibrary,
   canAddToProjectSoundObjectLibrary,
   onRemove,
@@ -56,6 +57,7 @@ export function ObjectContextMenu({
   onAlignRight: () => void;
   onCopy: () => void;
   onCut: () => void;
+  onLibraryPaste?: () => void;
   onAddToProjectSoundObjectLibrary: () => void;
   canAddToProjectSoundObjectLibrary: boolean;
   onRemove: () => void;
@@ -154,6 +156,11 @@ export function ObjectContextMenu({
       <ContextMenu.Item className={menuItemClass} onSelect={onCopy}>
         Copy<span className="float-right text-blue-muted text-role-callout ml-4">⌘C</span>
       </ContextMenu.Item>
+      {onLibraryPaste && (
+        <ContextMenu.Item className={menuItemClass} onSelect={onLibraryPaste}>
+          Paste<span className="float-right text-blue-muted text-role-callout ml-4">⌘V</span>
+        </ContextMenu.Item>
+      )}
       <ContextMenu.Separator className={sepClass} />
       <ContextMenu.Item className={menuItemClass} onSelect={onRemove}>
         Remove<span className="float-right text-blue-muted text-role-callout ml-4">Del</span>

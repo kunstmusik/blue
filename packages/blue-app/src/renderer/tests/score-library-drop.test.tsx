@@ -4,6 +4,7 @@ import React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import TrackLayerGroupCanvas from '../components/workbench/panels/score/layer-groups/TrackLayerGroupCanvas';
 import ScoreTimeCanvas from '../components/workbench/panels/score/layer-groups/ScoreTimeCanvas';
 import { BLUE_LIBRARY_DRAG_MIME } from '../components/libraries/library-drag-drop';
 import { useLibraryStore } from '../stores/library-store';
@@ -111,7 +112,138 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
+function renderTracks() {
+  act(() => {
+    root.render(
+      <TrackLayerGroupCanvas
+        group={{
+          ...group,
+          groupType: 'track',
+          groupId: 'tracks',
+          isOpenableContainer: false,
+          defaultHeightIndex: 0,
+          layerCount: 2,
+          layers: ['first', 'second'].map((layerId) => ({
+            ...group.layers[0]!,
+            layerId,
+            layerKind: 'track',
+            instrument: null,
+          })),
+        }}
+        projectSessionId={8}
+        projectRevision={21}
+        scoreRootGroupId="tracks"
+        scoreContainerPath={[]}
+        totalBeats={16}
+        pixelsPerBeat={50}
+        snapEnabled
+        snapValue="BEAT"
+        tempo={120}
+        tempoMap={{ enabled: false, visible: false, points: [] }}
+        smpteFrameRate={30}
+        meterMap={{ entries: [{ measure: 0, numBeats: 4, beatLength: 4, startBeat: 0 }] }}
+      />,
+    );
+  });
+  surface = container.querySelector('[data-group-id="tracks"]') as HTMLElement;
+  setElementRect(surface, { left: 55, top: 90, width: 800, height: 88 });
+}
+
 describe('Score Library drop targets', () => {
+  it('previews a protected drag on the correct Track and commits the final snapped position once', async () => {
+    renderTracks();
+    const transfer = createTestDataTransfer();
+    transfer.setData(
+      BLUE_LIBRARY_DRAG_MIME,
+      JSON.stringify({ dragSessionId: 'track-drop', libraryType: 'soundObject' }),
+    );
+    const read = transfer.getData;
+    transfer.getData = () => '';
+    dispatchDragEvent(surface, 'dragover', transfer, { clientX: 189, clientY: 152 });
+    expect(transfer.dropEffect).toBe('copy');
+    const marker = surface.querySelector<HTMLElement>('[class*="bg-app-accent/10"]');
+    expect(marker?.style.top).toBe('44px');
+    expect((marker?.firstElementChild as HTMLElement).style.left).toBe('100px');
+    transfer.getData = read;
+    dispatchDragEvent(surface, 'drop', transfer, { clientX: 272, clientY: 152 });
+    await act(async () => {});
+    expect(previewLibraryTransfer).toHaveBeenCalledExactlyOnceWith({
+      mode: 'independent',
+      source: { kind: 'drag', dragSessionId: 'track-drop' },
+      target: {
+        kind: 'score',
+        projectSessionId: 8,
+        projectRevision: 21,
+        timeContextRevision: '21',
+        location: { rootGroupId: 'tracks', containerPath: [], layerId: 'second', startTime: 4 },
+      },
+    });
+    expect(applyLibraryTransfer).toHaveBeenCalledExactlyOnceWith('score-preview');
+    expect(marker?.isConnected).toBe(false);
+  });
+
+  it('ignores non-SoundObject Library drops and drops outside the Track rows', async () => {
+    renderTracks();
+    const transfer = createTestDataTransfer();
+    for (const [libraryType, clientY] of [
+      ['instrument', 105],
+      ['soundObject', 190],
+    ] as const) {
+      transfer.setData(
+        BLUE_LIBRARY_DRAG_MIME,
+        JSON.stringify({ dragSessionId: 'wrong-target', libraryType }),
+      );
+      dispatchDragEvent(surface, 'dragover', transfer, { clientX: 103, clientY });
+      dispatchDragEvent(surface, 'drop', transfer, { clientX: 103, clientY });
+      await act(async () => {});
+      expect(transfer.dropEffect).toBe('none');
+    }
+    expect(previewLibraryTransfer).not.toHaveBeenCalled();
+  });
+
+  it('resolves Track keyboard Paste from the latest pointer even after opening a menu elsewhere', async () => {
+    renderTracks();
+    act(() => {
+      useLibraryStore.setState({
+        clipboard: {
+          operation: 'copy',
+          capturedAt: 12,
+          source: { kind: 'userNode', nodeId: 'sound-1', libraryType: 'soundObject', revision: 3 },
+        },
+      });
+    });
+    act(() => {
+      surface.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          clientX: 80,
+          clientY: 96,
+        }),
+      );
+    });
+    act(() => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'Escape' }));
+    });
+    await act(async () => {
+      surface.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientX: 228, clientY: 155 }),
+      );
+      surface.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'v', metaKey: true }),
+      );
+    });
+    expect(previewLibraryTransfer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        source: { kind: 'clipboard', source: useLibraryStore.getState().clipboard!.source },
+        target: expect.objectContaining({
+          location: { rootGroupId: 'tracks', containerPath: [], layerId: 'second', startTime: 3 },
+        }),
+      }),
+    );
+  });
+
   it('converts pointer geometry to an exact stable path/layer/snapped time', async () => {
     const transfer = createTestDataTransfer();
     transfer.setData(

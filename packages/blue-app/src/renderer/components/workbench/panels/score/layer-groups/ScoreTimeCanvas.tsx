@@ -73,11 +73,7 @@ import {
   readScoreEntryXml,
   translateClipboardEntriesForPaste,
 } from './score-clipboard-utils';
-import {
-  BLUE_LIBRARY_DRAG_MIME,
-  readLibraryDragDescriptor,
-  readLibraryDragSource,
-} from '../../../../libraries/library-drag-drop';
+import { LibraryDropMarker, useScoreLibraryTransfer } from './use-score-library-transfer';
 import ScoreObjectColorPicker, {
   type ScoreObjectColorPickerHandle,
 } from './ScoreObjectColorPicker';
@@ -185,9 +181,6 @@ export default function ScoreTimeCanvas({
   );
   const addScoreObjects = useProjectStore((s) => s.addScoreObjects);
   const libraryClipboard = useLibraryStore((s) => s.clipboard);
-  const librarySoundObjectAvailable = libraryClipboard
-    ? getLibraryTransferSourceType(libraryClipboard.source) === 'soundObject'
-    : false;
   const libraryBsbAvailable = libraryClipboard
     ? getLibraryTransferSourceType(libraryClipboard.source) === 'instrument' &&
       libraryClipboard.objectType?.split('.').pop() === 'BlueSynthBuilder'
@@ -210,13 +203,6 @@ export default function ScoreTimeCanvas({
   } | null>(null);
   const [contextMenuOnObject, setContextMenuOnObject] = useState(false);
   const [contextMenuObjectType, setContextMenuObjectType] = useState<string | null>(null);
-  const [libraryDropMarker, setLibraryDropMarker] = useState<{
-    x: number;
-    y: number;
-    height: number;
-    target: LibraryExactTransferTarget;
-  } | null>(null);
-  const lastLibraryTargetRef = useRef<LibraryExactTransferTarget | null>(null);
   const [marquee, setMarquee] = useState<{
     startX: number;
     startY: number;
@@ -437,67 +423,20 @@ export default function ScoreTimeCanvas({
     return { x: clientX - rect.left, y: clientY - rect.top };
   }, []);
 
-  const buildLibraryTarget = useCallback(
-    (
-      layerIndex: number,
-      startBeats: number,
-    ): Extract<LibraryExactTransferTarget, { kind: 'score' }> | null => {
-      const layer = group.layers[layerIndex];
-      if (!layer || mode !== 'score') return null;
-      return {
-        kind: 'score',
-        projectSessionId,
-        projectRevision,
-        location: {
-          rootGroupId: scoreRootGroupId,
-          containerPath: scoreContainerPath,
-          layerId: layer.layerId,
-          startTime: snapBeatValueStart(Math.max(0, Math.min(totalBeats, startBeats))),
-        },
-        timeContextRevision: String(projectRevision),
-      };
-    },
-    [
-      group.layers,
-      mode,
-      projectRevision,
-      projectSessionId,
-      scoreContainerPath,
-      scoreRootGroupId,
-      snapBeatValueStart,
-      totalBeats,
-    ],
-  );
-
-  const locateLibraryTarget = useCallback(
-    (clientX: number, clientY: number) => {
-      const { x, y } = toLocalXY(clientX, clientY);
-      const hit = findLayerAtY(group.layers, y);
-      if (!hit) return null;
-      const target = buildLibraryTarget(hit.index, x / pixelsPerBeat);
-      if (!target) return null;
-      return {
-        target,
-        x: target.location.startTime * pixelsPerBeat,
-        y: hit.yOffset,
-        height: hit.layer.height || DEFAULT_ROW_HEIGHT,
-      };
-    },
-    [buildLibraryTarget, group.layers, pixelsPerBeat, toLocalXY],
-  );
-
-  const pasteLibraryAtContext = useCallback(() => {
-    if (!libraryClipboard || !librarySoundObjectAvailable || !contextMenuPos) return;
-    const target = buildLibraryTarget(contextMenuPos.layerIndex, contextMenuPos.xBeats);
-    if (!target) return;
-    void transferLibraryItem({ kind: 'clipboard', source: libraryClipboard.source }, target);
-  }, [
-    buildLibraryTarget,
-    contextMenuPos,
-    libraryClipboard,
-    librarySoundObjectAvailable,
-    transferLibraryItem,
-  ]);
+  const library = useScoreLibraryTransfer({
+    layers: group.layers,
+    projectSessionId,
+    projectRevision,
+    scoreRootGroupId,
+    scoreContainerPath,
+    enabled: mode === 'score',
+    pixelsPerBeat,
+    totalBeats,
+    snap: snapBeatValueStart,
+  });
+  const { canPaste: librarySoundObjectAvailable, paste: pasteLibrary } = library;
+  const { buildTarget: buildLibraryTarget } = library;
+  const pasteLibraryAtContext = () => pasteLibrary(contextMenuPos);
 
   const pasteBsbAtContext = useCallback(() => {
     if (!libraryClipboard || !libraryBsbAvailable || !contextMenuPos) return;
@@ -526,6 +465,11 @@ export default function ScoreTimeCanvas({
       const item = hit ? findItemOnLayer(hit.layer, xBeats) : null;
 
       const isMeta = e.metaKey || e.ctrlKey;
+      if (isMeta && hit && !item && librarySoundObjectAvailable) {
+        e.preventDefault();
+        pasteLibrary({ layerIndex: hit.index, xBeats });
+        return;
+      }
       if (isMeta && hit && !item && clipboard.length > 0) {
         const pasteSessionId = useProjectStore?.getState?.()?.sessionId;
         const applyPaste = (entriesToPaste: typeof clipboard, didHydrate = false) => {
@@ -766,6 +710,8 @@ export default function ScoreTimeCanvas({
       selectedObjectIds,
       selectedObjectTarget,
       clipboard,
+      librarySoundObjectAvailable,
+      pasteLibrary,
       snapBeatValueStart,
       addScoreObjects,
       interactionLayerGroups,
@@ -2043,18 +1989,8 @@ export default function ScoreTimeCanvas({
       if (mod && key === 'v') {
         e.preventDefault();
         e.stopPropagation();
-        if (libraryClipboard && librarySoundObjectAvailable) {
-          const target = contextMenuPos
-            ? buildLibraryTarget(contextMenuPos.layerIndex, contextMenuPos.xBeats)
-            : lastLibraryTargetRef.current;
-          if (target) {
-            void transferLibraryItem(
-              { kind: 'clipboard', source: libraryClipboard.source },
-              target,
-            );
-          } else {
-            toast.error('Point to an exact Score layer and time before pasting a Library item.');
-          }
+        if (librarySoundObjectAvailable) {
+          pasteLibrary();
         } else {
           handleContextMenuPaste();
         }
@@ -2073,16 +2009,13 @@ export default function ScoreTimeCanvas({
       }
     },
     [
-      buildLibraryTarget,
-      contextMenuPos,
       handleCopy,
       handleContextMenuPaste,
       handleCut,
       handleRemove,
-      libraryClipboard,
       librarySoundObjectAvailable,
+      pasteLibrary,
       selectedObjectIds,
-      transferLibraryItem,
     ],
   );
 
@@ -2130,46 +2063,16 @@ export default function ScoreTimeCanvas({
           onMouseDown={handleMouseDown}
           onMouseMove={(event) => {
             handleMouseMove(event);
-            lastLibraryTargetRef.current =
-              locateLibraryTarget(event.clientX, event.clientY)?.target ?? null;
+            library.rememberPointer(event);
           }}
           onMouseUp={handleMouseUp}
           onDoubleClick={handleDoubleClick}
           onDragOver={(event) => {
-            if (!event.dataTransfer.types.includes(BLUE_LIBRARY_DRAG_MIME)) return;
-            const descriptor = readLibraryDragDescriptor(event.dataTransfer);
-            if (descriptor && descriptor.libraryType !== 'soundObject') {
-              event.dataTransfer.dropEffect = 'none';
-              setLibraryDropMarker(null);
-              return;
-            }
-            const located = locateLibraryTarget(event.clientX, event.clientY);
-            if (!located) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'copy';
-            lastLibraryTargetRef.current = located.target;
-            setLibraryDropMarker(located);
-            const scroller = event.currentTarget.closest('[data-library-autoscroll]');
-            if (scroller instanceof HTMLElement) {
-              const rect = scroller.getBoundingClientRect();
-              if (event.clientY < rect.top + 24) scroller.scrollTop -= 16;
-              else if (event.clientY > rect.bottom - 24) scroller.scrollTop += 16;
-            }
+            library.handleDrag(event, false);
           }}
-          onDragLeave={(event) => {
-            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
-              setLibraryDropMarker(null);
-            }
-          }}
+          onDragLeave={library.leave}
           onDrop={(event) => {
-            const descriptor = readLibraryDragDescriptor(event.dataTransfer);
-            const source = readLibraryDragSource(event.dataTransfer);
-            const located = locateLibraryTarget(event.clientX, event.clientY);
-            setLibraryDropMarker(null);
-            if (descriptor?.libraryType !== 'soundObject' || !source || !located) return;
-            event.preventDefault();
-            event.dataTransfer.dropEffect = 'copy';
-            void transferLibraryItem(source, located.target);
+            library.handleDrag(event, true);
           }}
           onContextMenu={(e) => {
             const { x, y } = toLocalXY(e.clientX, e.clientY);
@@ -2181,7 +2084,7 @@ export default function ScoreTimeCanvas({
             setContextMenuObjectType(
               item?.editorTarget?.selectedObjectType ?? item?.objectType ?? null,
             );
-            lastLibraryTargetRef.current = hit ? buildLibraryTarget(hit.index, xBeats) : null;
+            library.rememberPointer(e);
             if (item && hit) {
               const bounds = e.currentTarget.getBoundingClientRect();
               const rowHeight = hit.layer.height || DEFAULT_ROW_HEIGHT;
@@ -2289,23 +2192,7 @@ export default function ScoreTimeCanvas({
             />
           )}
 
-          {libraryDropMarker && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute z-30 border-y border-app-accent bg-app-accent/10"
-              style={{
-                left: 0,
-                right: 0,
-                top: libraryDropMarker.y,
-                height: libraryDropMarker.height,
-              }}
-            >
-              <div
-                className="absolute inset-y-0 w-0.5 bg-app-accent shadow-[0_0_0_1px_var(--color-app-bg)]"
-                style={{ left: libraryDropMarker.x }}
-              />
-            </div>
-          )}
+          <LibraryDropMarker marker={library.marker} />
         </div>
       </ContextMenu.Trigger>
 
@@ -2321,6 +2208,7 @@ export default function ScoreTimeCanvas({
               onAlignRight={handleAlignRight}
               onCopy={handleCopy}
               onCut={handleCut}
+              onLibraryPaste={librarySoundObjectAvailable ? pasteLibraryAtContext : undefined}
               onAddToProjectSoundObjectLibrary={handleAddToProjectSoundObjectLibrary}
               canAddToProjectSoundObjectLibrary={
                 canAddToProjectSoundObjectLibrary && contextMenuObjectType !== 'Instance'
