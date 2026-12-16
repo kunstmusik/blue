@@ -190,3 +190,8 @@ US1 establishes the working input path. US2 and US4 use it independently. US3 ca
 ## Phase 14: Adding a Piano Roll during scripted playback
 
 - [X] T082 [US1] Distinguish fixed BlueSynthBuilder startup helpers from authored events, exclude private targets, and verify real-time roll insertion, Stop and replay in one session with the portable test and `rhythmic/01.blue` (FR-003, FR-014, US1 scenario 6).
+
+## Phase 15: Shared preparation review
+
+- [X] T083 [US1] Initialize QuickJS for enabled Arrangement and Track instruments, share on-load definitions, and reuse instrument bodies on retries and reader extensions. Verify the first Play with a Track Piano Roll on the native engine (FR-014, FR-015).
+- [X] T084 [US1] Preserve the original document revision and reader request across asynchronous Score preparation. Test superseding edits and seeks before media preflight and preserve admitted reader ownership (FR-015).

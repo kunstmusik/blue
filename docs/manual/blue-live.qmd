@@ -23,10 +23,12 @@ to hear the timeline. Press **Stop** to keep playing Live with Power on.
 Replaying the prepared Score uses the same notes. An edit that rebuilds the
 Score or a fresh audio start can produce new random values.
 
-Put JavaScript definitions that your phrases need in the project and mark
-the setup object for on-load processing. Shared playback runs these
-definitions in a fresh context. Variables entered only in the JavaScript
-console are unavailable there.
+JavaScript instruments in the Arrangement or on a Track work even if the
+Score contains no JavaScript phrases. To share definitions between phrases
+and instruments, put them in a JavaScript SoundObject and mark it for
+on-load processing. Shared playback runs these definitions in a fresh
+context. Variables entered only in the JavaScript console are unavailable
+there.
 
 Shared playback requires constant tempo, supported Note Processors and
 finite notes with numeric fields and enabled instrument targets. PatternObject

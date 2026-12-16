@@ -50,7 +50,11 @@ On the tested SDK, Csound's live score reader has 1,014 usable bytes for string 
 
 SoundObjects generate before publication. The existing shared protocol receives ordered, finite numeric notes and the original Track or SoundObject ownership. A placement's generated row index identifies the source within a prepared list. Time behavior adds repeat identity. Validate every final onset, duration, target and p-field against the installed program and existing limits. A pickup at a negative local time is allowed only when the final onset is nonnegative. Keep an onset before the render start at its authored beat so ordinary transport entry rules apply.
 
-Use one raw note list per generated placement during a preparation, including any optional Orchestra retry. Each pass processes a fresh copy and resets its field budget. Dispose of the script context after preparation. Retain private raw notes by placement for the installed revision so that extending an audio reader window can rebuild the candidate without rerunning generators. Reject an extension with a missing placement. A new Score revision prepares its own lists. The engine runs only the resulting events. A compatible preparation does not advance the Score on Power, and restarting transport while powered retains the same session.
+Run on-load definitions, phrases and enabled JavaScript instruments in the same preparation context. Generate each placement's raw notes and each scripted instrument body once, including any optional Orchestra retry. Each pass processes a fresh copy of the notes and resets its field budget. Dispose of the script context after preparation. Retain the installed revision's raw notes by placement and raw instrument bodies by Arrangement ID or Track ID. A reader extension with missing output must fail without rerunning scripts. A new Score revision prepares its own output.
+
+A queued edit belongs to its original document, revision and audio session. A reader extension also belongs to its initiating seek or Score join. Check those owners after asynchronous work and before preparing media, running generators or submitting a revision. Release unused media when superseded. Once the engine admits a revision, its readers remain available until native retirement even if the initiating request changes.
+
+The engine runs only the resulting events. A compatible preparation does not advance the Score on Power, and restarting transport while powered retains the same session.
 
 ### Always-on helpers in shared playback
 
