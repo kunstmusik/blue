@@ -28,6 +28,7 @@ constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE = "runtim
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_FEATURE = "runtime-score-shared-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_AUDITION_FEATURE = "runtime-score-shared-audition-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_PRIVATE_MACHINES_FEATURE = "runtime-score-shared-private-machines-v1";
+constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_MACHINE_AUTOMATION_FEATURE = "runtime-score-shared-machine-automation-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_STOCK_FEATURE = "runtime-score-shared-stock-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLEAR_END_FEATURE = "runtime-score-shared-clear-end-v1";
 constexpr const char* BLUE_ENGINE_RUNTIME_SCORE_SHARED_CLIP_PHASE_FEATURE = "runtime-score-shared-clip-phase-v1";

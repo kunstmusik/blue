@@ -1,5 +1,9 @@
 import { SHARED_TRANSACTION_COMMAND } from './protocol';
-import { SHARED_PRIVATE_MACHINES_FEATURE, SHARED_AUDITION_FEATURE } from './capabilities';
+import {
+  SHARED_MACHINE_AUTOMATION_FEATURE,
+  SHARED_PRIVATE_MACHINES_FEATURE,
+  SHARED_AUDITION_FEATURE,
+} from './capabilities';
 import {
   encodeSharedDecision,
   encodeSharedStage,
@@ -1216,6 +1220,13 @@ export class EngineClient {
       this.featureGuard(SHARED_PRIVATE_MACHINES_FEATURE, 'Private Machines').ok
     );
   }
+  supportsMachineAutomation(): boolean {
+    return (
+      this.supportsPrivateMachines() &&
+      this.featureGuard(SHARED_MACHINE_AUTOMATION_FEATURE, 'Live Machine automation').ok
+    );
+  }
+
   supportsSharedAudition(): boolean {
     return (
       this.supportsRuntimeScoreShared() &&
@@ -1245,6 +1256,12 @@ export class EngineClient {
       !this.supportsPrivateMachines()
     )
       throw new Error('This engine does not support private Machines.');
+    if (
+      'values' in request &&
+      request.values?.some((row) => row.automation) &&
+      !this.supportsMachineAutomation()
+    )
+      throw new Error('This engine does not support live Machine automation.');
     const frame = 'action' in request ? encodeSharedDecision(request) : encodeSharedStage(request);
     const { response } = await this.sendRawWithTransport(
       frame[0]!,

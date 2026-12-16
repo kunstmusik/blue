@@ -41,12 +41,20 @@ struct RuntimeScorePrivateVoice {
   }
 
   void setUnautomatedValue(size_t index, double value) const noexcept {
-    values_[index].store(value, std::memory_order_relaxed);
+    if (controlAt(index).points.empty())
+      values_[index].store(value, std::memory_order_relaxed);
+  }
+
+  // The performer swaps prebuilt data. The transaction owns any displaced
+  // curve until it is reclaimed off the audio thread.
+  void exchangeControl(size_t index, std::shared_ptr<const SharedPrivateControl> &staged) const noexcept {
+    values_[index].store(staged->value, std::memory_order_relaxed);
+    controls_[index].swap(staged);
   }
 
   double valueAt(size_t index, double occurrenceSeconds) const noexcept {
     if (index >= occurrence.controls.size()) return 0;
-    const auto &control = occurrence.controls[index];
+    const auto &control = controlAt(index);
     const auto phase = std::clamp(occurrenceSeconds / occurrence.spanSeconds, 0.0, 1.0);
     const auto next = std::upper_bound(control.points.begin(), control.points.end(), phase,
         [](double time, const SharedPrivatePoint &point) { return time < point.phase; });
@@ -60,7 +68,12 @@ struct RuntimeScorePrivateVoice {
   }
 
 private:
+  const SharedPrivateControl &controlAt(size_t index) const noexcept {
+    return controls_[index] ? *controls_[index] : occurrence.controls[index];
+  }
+
   mutable std::shared_ptr<const RuntimeScorePrivateDefinition> nextDefinition_;
+  mutable std::array<std::shared_ptr<const SharedPrivateControl>, SharedPrivateMaxControls> controls_;
   mutable std::array<std::atomic<double>, SharedPrivateMaxControls> values_{};
 };
 
@@ -68,6 +81,7 @@ struct RuntimeScorePrivateControlWrite {
   std::shared_ptr<const RuntimeScorePrivateVoice> voice;
   size_t index;
   double value;
+  std::shared_ptr<const SharedPrivateControl> replacement;
 };
 
 struct RuntimeScorePrivateRebinding {

@@ -2697,6 +2697,57 @@ nchnls = 2
   require(session.sharedTransactionSnapshot({owner}).voiceCount == 2 &&
               std::abs(Loader::csoundGetSpout(cs.get())[32] - .5) < 1e-9,
           "The second preview attack uses the new code with the same occurrence and old held voice");
+
+  const auto stageControl = [&](uint64_t command, uint64_t epoch, SharedPrivateValue value) {
+    const auto state = session.sharedTransactionSnapshot({owner});
+    SharedTransactionStage controls;
+    controls.purpose = SharedTransactionPurpose::Apply;
+    controls.header = {owner, command, epoch, 100 + command, state.run, state.project};
+    const auto transaction = controls.header;
+    controls.score = SharedHarness::candidate({}, {}, {});
+    controls.score.score.revision = state.project + 1;
+    controls.score.score.expectedAppliedRevision = state.project;
+    controls.privateValues.push_back(std::move(value));
+    auto writes = layout->preparePrivateControlWrites({}, controls.privateValues);
+    require(writes && !writes->empty(), "Prepare explicit writes for the two sounding preview attacks");
+    require(session.stageSharedTransaction(std::move(controls), {}, std::move(*writes)).outcome ==
+                Outcome::Staged, "Stage a private control edit");
+    return transaction;
+  };
+  const auto enact = [&](SharedTransactionHeader transaction, SharedTransactionAction action) {
+    ++transaction.command;
+    const auto changed = session.decideSharedTransaction({transaction, action});
+    require(changed.outcome == Outcome::Queued ||
+                (action == SharedTransactionAction::Cancel && changed.outcome == Outcome::Cancelled),
+            "Decide the private control transaction");
+    block();
+  };
+  const auto replacementCurve = SharedPrivateControl{
+      17, 0.2, SharedPrivateCurve::Linear, {{0, 0.2}, {1, 0.7}}};
+  const auto cancelled = stageControl(9, 5, {11, 17, 0.2, replacementCurve});
+  enact(cancelled, SharedTransactionAction::Cancel);
+  require(std::abs(Loader::csoundGetSpout(cs.get())[32] - .5) < 1e-9,
+          "Cancelling the control edit leaves both sounding values intact");
+
+  auto automation = stageControl(11, 6, {11, 17, 0.2, replacementCurve});
+  enact(automation, SharedTransactionAction::Adopt);
+  const auto beforeManual = Loader::csoundGetSpout(cs.get())[32];
+  require(session.sharedTransactionSnapshot({owner}).run == sounding.run &&
+              session.sharedTransactionSnapshot({owner}).voiceCount == 2 &&
+              beforeManual > .84 && beforeManual < .88,
+          "Both attacks read the accepted curve at their current occurrence phase without restarting");
+  enact(stageControl(13, 7, {11, 17, .45, std::nullopt}), SharedTransactionAction::Adopt);
+  const auto afterManual = Loader::csoundGetSpout(cs.get())[32];
+  require(afterManual > beforeManual && afterManual < .9,
+          "The enabled curve takes precedence over a manual scalar update");
+
+  enact(stageControl(15, 8, {11, 17, .1, SharedPrivateControl{
+      17, .1, SharedPrivateCurve::Linear, {}}}), SharedTransactionAction::Adopt);
+  require(std::abs(Loader::csoundGetSpout(cs.get())[32] - .4) < 1e-9,
+          "Disabling the curve updates both held voices");
+  enact(stageControl(17, 9, {11, 17, .15, std::nullopt}), SharedTransactionAction::Adopt);
+  require(std::abs(Loader::csoundGetSpout(cs.get())[32] - .6) < 1e-9,
+          "A scalar update becomes audible again once automation is disabled");
   session.finish();
 }
 

@@ -420,7 +420,34 @@ void checkSharedTransactionFixtures() {
                     assert(stage.purpose == SharedTransactionPurpose::Project);
                     assert(!stage.privateBundle && stage.privateValues.size() == 1);
                     const auto& entry = stage.privateValues.front();
-                    assert(entry.owner == 7 && entry.control == 9 && entry.value == 0.75);
+                    assert(entry.owner == 7 && entry.control == 9 && entry.value == 0.75 && !entry.replacement);
+                    const auto valuesOffset = request.payload.size() - 27;
+                    // Start from the v1 golden, then exercise both row kinds in
+                    // v2 with checked lengths, curve kind and point ordering.
+                    const auto automationPacket = [&](std::string suffix) {
+                        auto packet = request.payload;
+                        packet[valuesOffset] = 2;
+                        packet[valuesOffset - 4] += static_cast<char>(suffix.size());
+                        packet += suffix;
+                        return packet;
+                    };
+                    SharedTransactionStage automation;
+                    assert(parseSharedTransactionStage(automationPacket(std::string("\0", 1)), automation));
+                    assert(!automation.privateValues.front().replacement);
+                    const std::string pointZero(8, '\0');
+                    const std::string pointOne("\0\0\0\0\0\0\xf0\x3f", 8);
+                    const std::string curvePrefix("\1\2\2\0", 4);
+                    const auto validCurve = curvePrefix + pointZero + pointOne + pointOne + pointZero;
+                    assert(parseSharedTransactionStage(automationPacket(validCurve), automation));
+                    const auto& curve = *automation.privateValues.front().replacement;
+                    assert(curve.id == 9 && curve.value == 0.75 && curve.curve == SharedPrivateCurve::Step &&
+                           curve.points.size() == 2 && curve.points.front().value == 1 &&
+                           curve.points.back().phase == 1 && curve.points.back().value == 0);
+                    assert(parseSharedTransactionStage(automationPacket(std::string("\1\0\0\0", 4)), automation));
+                    assert(automation.privateValues.front().replacement->points.empty());
+                    assert(!parseSharedTransactionStage(automationPacket(std::string("\2", 1)), automation));
+                    assert(!parseSharedTransactionStage(automationPacket(validCurve.substr(0, validCurve.size() - 1)), automation));
+                    assert(!parseSharedTransactionStage(automationPacket(curvePrefix + pointOne + pointOne + pointZero + pointZero), automation));
                     auto apply = request.payload;
                     apply[1] = static_cast<char>(SharedTransactionPurpose::Apply);
                     SharedTransactionStage bindingOnly;

@@ -1,19 +1,51 @@
 import type { RuntimeScoreSharedCandidate } from './runtime-score-protocol';
+interface MachineAutomation {
+  readonly curve: 'LINEAR' | 'EXPONENTIAL' | 'STEP';
+  readonly points: readonly { phase: number; value: number }[];
+}
+
 export interface SharedMachineControlValue {
   readonly owner: bigint;
   readonly control: bigint;
   readonly value: number;
+  /** Omitted for scalar-only edits. An empty curve explicitly disables automation. */
+  readonly automation?: MachineAutomation;
 }
 
-/** Tag 5. Explicit unautomated values indexed by canonical Machine and control IDs. */
+function writeAutomation(buffer: Buffer, offset: number, automation: MachineAutomation): number {
+  const curve = ['LINEAR', 'EXPONENTIAL', 'STEP'].indexOf(automation.curve);
+  if (curve < 0 || automation.points.length > 1024)
+    throw new RangeError('Invalid shared Machine automation');
+  offset = buffer.writeUInt8(curve, offset);
+  offset = buffer.writeUInt16LE(automation.points.length, offset);
+  let last = 0;
+  for (const { phase, value } of automation.points) {
+    if (!(phase >= last && phase <= 1) || !Number.isFinite(value))
+      throw new RangeError('Invalid shared Machine automation point');
+    last = phase;
+    offset = buffer.writeDoubleLE(phase, offset);
+    offset = buffer.writeDoubleLE(value, offset);
+  }
+  return offset;
+}
+
+/** Tag 5. Preserve the v1 wire format for batches containing only static values. */
 export function encodeMachineControlValues(values: readonly SharedMachineControlValue[]) {
   if (!values.length || values.length > 8192)
     throw new RangeError('Invalid shared Machine control count');
-  const b = Buffer.alloc(3 + 24 * values.length);
-  b[0] = 1;
+  const extended = values.some((row) => row.automation !== undefined);
+  let bytes = 3 + (extended ? 25 : 24) * values.length;
+  for (const { automation } of values) {
+    if (!automation) continue;
+    if (automation.points.length > 1024) throw new RangeError('Invalid shared Machine automation');
+    bytes += 3 + 16 * automation.points.length;
+  }
+  if (bytes > 4194304) throw new RangeError('Shared Machine controls exceed the stage budget');
+  const b = Buffer.alloc(bytes);
+  b[0] = extended ? 2 : 1;
   let offset = b.writeUInt16LE(values.length, 1);
   const seen = new Map<bigint, Set<bigint>>();
-  for (const { owner, control, value } of values) {
+  for (const { owner, control, value, automation } of values) {
     const controls = seen.get(owner) ?? new Set<bigint>();
     if (owner <= 0n || control <= 0n || !Number.isFinite(value) || controls.has(control))
       throw new RangeError('Invalid shared Machine control value');
@@ -22,6 +54,10 @@ export function encodeMachineControlValues(values: readonly SharedMachineControl
     offset = b.writeBigUInt64LE(owner, offset);
     offset = b.writeBigUInt64LE(control, offset);
     offset = b.writeDoubleLE(value, offset);
+    if (extended) {
+      offset = b.writeUInt8(automation ? 1 : 0, offset);
+      if (automation) offset = writeAutomation(b, offset, automation);
+    }
   }
   return b;
 }
@@ -33,12 +69,7 @@ export interface SharedMachineResources {
     owner: bigint;
     originSeconds: number;
     durationSeconds: number;
-    controls: readonly {
-      id: bigint;
-      value: number;
-      curve: 'LINEAR' | 'EXPONENTIAL' | 'STEP';
-      points: readonly { phase: number; value: number }[];
-    }[];
+    controls: readonly (MachineAutomation & { id: bigint; value: number })[];
   }[];
   bindings: readonly { clipInstance: bigint; eventKey: bigint; occurrence: number }[];
 }
@@ -109,28 +140,12 @@ export function encodeMachineResources(
     b.writeDoubleLE(o.durationSeconds, 18);
     const ids = new Set<bigint>();
     for (const c of o.controls) {
-      const curve = ['LINEAR', 'EXPONENTIAL', 'STEP'].indexOf(c.curve);
-      check(
-        c.id > 0n &&
-          !ids.has(c.id) &&
-          curve >= 0 &&
-          Number.isFinite(c.value) &&
-          c.points.length <= 1024,
-      );
+      check(c.id > 0n && !ids.has(c.id) && Number.isFinite(c.value) && c.points.length <= 1024);
       ids.add(c.id);
       const row = next(19 + c.points.length * 16);
       row.writeBigUInt64LE(c.id);
       row.writeDoubleLE(c.value, 8);
-      row[16] = curve;
-      row.writeUInt16LE(c.points.length, 17);
-      let last = 0,
-        i = 19;
-      for (const p of c.points) {
-        check(Number.isFinite(p.value) && p.phase >= last && p.phase <= 1);
-        last = p.phase;
-        i = row.writeDoubleLE(p.phase, i);
-        i = row.writeDoubleLE(p.value, i);
-      }
+      writeAutomation(row, 16, c);
     }
   }
   check(used.size === definitions.length);

@@ -220,6 +220,28 @@ it('encodes a project publication with explicit private values and no private ev
   expect(packet.readBigUInt64LE(offset + 8)).toBe(7n);
   expect(packet.readBigUInt64LE(offset + 16)).toBe(9n);
   expect(packet.readDoubleLE(offset + 24)).toBe(0.75);
+  const withCurve = (points: { phase: number; value: number }[]) =>
+    encodeSharedStage({
+      ...request,
+      values: [
+        { owner: 7n, control: 10n, value: 0.5, automation: { curve: 'STEP', points } },
+        ...request.values,
+      ],
+    });
+  const point = { phase: 0.25, value: 0.3 };
+  const mixed = withCurve([point]);
+  expect(mixed[offset + 5]).toBe(2);
+  expect(mixed.readUInt16LE(offset + 6)).toBe(2);
+  expect(mixed[offset + 32]).toBe(1);
+  expect(mixed[offset + 33]).toBe(2);
+  expect(mixed.readUInt16LE(offset + 34)).toBe(1);
+  expect(mixed.readDoubleLE(offset + 36)).toBe(point.phase);
+  expect(mixed.readDoubleLE(offset + 44)).toBe(point.value);
+  expect(mixed[offset + 76]).toBe(0);
+  expect(withCurve([]).readUInt16LE(offset + 34)).toBe(0);
+  expect(() => withCurve([point, { ...point, phase: 0.1 }])).toThrow();
+  expect(() => withCurve([{ ...point, phase: 1.2 }])).toThrow();
+  expect(() => withCurve(Array(1025).fill(point))).toThrow();
   expect(() => encodeSharedStage({ ...stage, values: request.values })).toThrow();
   expect(() =>
     encodeSharedStage({ ...request, values: [...request.values, ...request.values] }),

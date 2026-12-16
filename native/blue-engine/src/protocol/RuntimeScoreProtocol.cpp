@@ -747,6 +747,25 @@ bool readTransactionHeader(Reader& reader, SharedTransactionHeader& header) {
     return header.command && header.epoch;
 }
 
+bool readPrivateCurve(Reader& reader, SharedPrivateControl& control) {
+    if (reader.remaining() < 3) return false;
+    const auto curve = reader.byte();
+    const auto points = reader.u16();
+    if (curve > static_cast<uint8_t>(SharedPrivateCurve::Step) ||
+        points > SharedPrivateMaxControlPoints || points * 16u > reader.remaining()) return false;
+    control.curve = static_cast<SharedPrivateCurve>(curve);
+    control.points.reserve(points);
+    double previous = -1;
+    for (uint16_t point = 0; point < points; ++point) {
+        SharedPrivatePoint row{reader.f64(), reader.f64()};
+        if (!isBeat(row.phase) || row.phase > 1 || row.phase < previous || !std::isfinite(row.value))
+            return false;
+        previous = row.phase;
+        control.points.push_back(row);
+    }
+    return true;
+}
+
 bool readPrivateBundle(const std::string& payload, SharedPrivateBundle& bundle) {
     Reader reader(payload);
     if (reader.remaining() < 9 || reader.byte() != kSharedTransactionVersion) return false;
@@ -791,21 +810,8 @@ bool readPrivateBundle(const std::string& payload, SharedPrivateBundle& bundle) 
             SharedPrivateControl control;
             control.id = reader.u64();
             control.value = reader.f64();
-            const auto curve = reader.byte();
-            const auto points = reader.u16();
             if (!control.id || !ids.insert(control.id).second || !std::isfinite(control.value) ||
-                curve > static_cast<uint8_t>(SharedPrivateCurve::Step) ||
-                points > SharedPrivateMaxControlPoints || points * 16u > reader.remaining()) return false;
-            control.curve = static_cast<SharedPrivateCurve>(curve);
-            control.points.reserve(points);
-            double previous = -1;
-            for (uint16_t point = 0; point < points; ++point) {
-                SharedPrivatePoint row{reader.f64(), reader.f64()};
-                if (!isBeat(row.phase) || row.phase > 1 || row.phase < previous || !std::isfinite(row.value))
-                    return false;
-                previous = row.phase;
-                control.points.push_back(row);
-            }
+                !readPrivateCurve(reader, control)) return false;
             occurrence.controls.push_back(std::move(control));
         }
         bundle.occurrences.push_back(std::move(occurrence));
@@ -827,19 +833,33 @@ bool readPrivateBundle(const std::string& payload, SharedPrivateBundle& bundle) 
 
 bool readPrivateValues(const std::string& payload, std::vector<SharedPrivateValue>& output) {
     Reader reader(payload);
-    if (reader.remaining() < 3 || reader.byte() != kSharedTransactionVersion) return false;
+    if (reader.remaining() < 3) return false;
+    const auto version = reader.byte();
+    if (version != 1 && version != 2) return false;
     const auto count = reader.u16();
-    if (!count || count > SharedPrivateMaxValues || reader.remaining() != count * 24u) return false;
+    const bool supportsAutomation = version == 2;
+    const auto rowBytes = supportsAutomation ? 25u : 24u;
+    if (!count || count > SharedPrivateMaxValues || reader.remaining() < count * rowBytes) return false;
 
     std::unordered_map<uint64_t, std::unordered_set<uint64_t>> ids;
     output.reserve(count);
     for (uint16_t i = 0; i < count; ++i) {
-        SharedPrivateValue row{reader.u64(), reader.u64(), reader.f64()};
+        if (reader.remaining() < rowBytes) return false;
+        SharedPrivateValue row{reader.u64(), reader.u64(), reader.f64(), std::nullopt};
         if (!row.owner || !row.control || !std::isfinite(row.value) ||
             !ids[row.owner].insert(row.control).second) return false;
-        output.push_back(row);
+        if (supportsAutomation) {
+            const auto kind = reader.byte();
+            if (kind > 1) return false;
+            if (kind == 1) {
+                SharedPrivateControl control{row.control, row.value, SharedPrivateCurve::Linear, {}};
+                if (!readPrivateCurve(reader, control)) return false;
+                row.replacement = std::move(control);
+            }
+        }
+        output.push_back(std::move(row));
     }
-    return true;
+    return reader.remaining() == 0;
 }
 
 bool validatePrivateScoreBindings(const RuntimeScoreSharedCandidate& score, const SharedPrivateBundle& bundle) {

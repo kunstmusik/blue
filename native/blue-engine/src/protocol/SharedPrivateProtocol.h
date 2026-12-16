@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -41,6 +42,9 @@ inline constexpr size_t SharedPrivateMaxValues = 8192;
 struct SharedPrivateValue {
     uint64_t owner = 0, control = 0;
     double value = 0;
+    // Present for an explicit automation edit, including an empty replacement
+    // curve to disable automation. Missing for manual scalar updates.
+    std::optional<SharedPrivateControl> replacement;
 };
 
 struct SharedPrivateBundle {

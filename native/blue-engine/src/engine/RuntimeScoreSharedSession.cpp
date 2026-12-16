@@ -163,7 +163,12 @@ struct RuntimeScoreSession::SharedState {
     std::vector<RuntimeScorePrivateControlWrite> privateWrites;
     std::vector<RuntimeScorePrivateRebinding> privateRebindings;
     void applyPrivateEdits() noexcept {
-      for (const auto &write : privateWrites) write.voice->setUnautomatedValue(write.index, write.value);
+      for (auto &write : privateWrites) {
+        if (write.replacement)
+          write.voice->exchangeControl(write.index, write.replacement);
+        else
+          write.voice->setUnautomatedValue(write.index, write.value);
+      }
       for (auto &binding : privateRebindings) binding.voice->exchangeAttackDefinition(binding.definition);
     }
     uint64_t adoptionCommand = 0; // Performer only after publication.

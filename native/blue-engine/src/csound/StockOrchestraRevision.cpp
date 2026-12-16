@@ -1107,8 +1107,8 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
 
 std::optional<std::vector<RuntimeScorePrivateControlWrite>> StockOrchestraRevision::preparePrivateControlWrites(
     const RuntimeScorePrivateBindings &bindings, const std::vector<SharedPrivateValue> &authored) {
-  // Only an unambiguous static authored control is shared across physical
-  // generations. An older local curve remains pinned to the active occurrence.
+  // Schedule candidates may imply a scalar update, but only an explicit
+  // automation edit can replace a retained occurrence's curve.
   std::map<std::pair<uint64_t, uint64_t>, std::optional<double>> values;
   std::unordered_set<const RuntimeScorePrivateVoice *> seen;
   for (const auto &[event, voice] : bindings) {
@@ -1118,26 +1118,28 @@ std::optional<std::vector<RuntimeScorePrivateControlWrite>> StockOrchestraRevisi
       if (!control.points.empty() || (!added && at->second != control.value)) at->second.reset();
     }
   }
-  std::map<std::pair<uint64_t, uint64_t>, double> explicitValues;
-  for (const auto &row : authored) explicitValues.emplace(std::pair{row.owner, row.control}, row.value);
+  using Update = std::pair<double, std::shared_ptr<const SharedPrivateControl>>;
+  std::map<std::pair<uint64_t, uint64_t>, Update> explicitValues;
+  for (const auto &row : authored)
+    explicitValues.try_emplace(std::pair{row.owner, row.control}, row.value,
+        row.replacement ? std::make_shared<SharedPrivateControl>(*row.replacement) : nullptr);
   std::vector<RuntimeScorePrivateControlWrite> writes;
   for (const auto &weak : privateVoices_) {
     auto voice = weak.lock();
     if (!voice) continue;
     for (size_t i = 0; i < voice->occurrence.controls.size(); ++i) {
       const auto &control = voice->occurrence.controls[i];
-      if (!control.points.empty()) continue;
       const auto identity = std::pair{voice->occurrence.owner, control.id};
       const auto explicitValue = explicitValues.find(identity);
       const auto inferred = values.find(identity);
-      std::optional<double> value;
+      std::optional<Update> update;
       if (explicitValue != explicitValues.end())
-        value = explicitValue->second;
-      else if (!seen.count(voice.get()) && inferred != values.end())
-        value = inferred->second;
-      if (!value) continue;
+        update = explicitValue->second;
+      else if (!seen.count(voice.get()) && inferred != values.end() && inferred->second)
+        update = Update{*inferred->second, nullptr};
+      if (!update) continue;
       if (writes.size() == SharedPrivateMaxValues) return std::nullopt;
-      writes.push_back({voice, i, *value});
+      writes.push_back({voice, i, update->first, std::move(update->second)});
     }
   }
   return writes;
