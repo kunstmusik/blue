@@ -19,6 +19,18 @@ export interface ProjectAudioHost {
   dispose(): Promise<void>;
 }
 
+type DeviceRelease = Pick<ProjectAudioHost, 'dispose'>;
+
+/** The device opened, but startup failed before the host could be handed off. */
+export class ProjectAudioRollbackError extends Error {
+  constructor(
+    readonly release: DeviceRelease,
+    cause: unknown,
+  ) {
+    super(errorMessage(cause), { cause });
+  }
+}
+
 export interface ProjectAudioCoordinatorDeps {
   start(
     activation: ProjectAudioFence & { lifetime: ProjectAudioLifetime; signal: AbortSignal },
@@ -93,11 +105,16 @@ export class ProjectAudioCoordinator {
   private controller: AbortController | null = null;
   private preparation: Preparation | null = null;
   private retirement = Promise.resolve();
-  private failedRelease?: ProjectAudioHost;
+  private failedRelease?: DeviceRelease | 'retrying';
   private controls = Promise.resolve();
   private listeners = new Set<(snapshot: ProjectAudioSnapshot) => void>();
 
   constructor(private readonly deps: ProjectAudioCoordinatorDeps) {}
+
+  /** A standalone Clips fallback must not bypass a failed shared device close. */
+  get hasFailedRelease(): boolean {
+    return this.failedRelease !== undefined;
+  }
 
   snapshot(): ProjectAudioSnapshot {
     return {
@@ -440,6 +457,12 @@ export class ProjectAudioCoordinator {
       adopted = true;
       this.publish();
     } catch (error) {
+      if (error instanceof ProjectAudioRollbackError) {
+        // Reject preparation.finished even if Off or a project switch has already
+        // fenced this attempt. Its retirement must wait for the same device.
+        this.failedRelease = error.release;
+        throw error;
+      }
       failure = { error };
     } finally {
       if (!adopted && host) await this.releaseHost(host);
@@ -500,9 +523,10 @@ export class ProjectAudioCoordinator {
     }
   }
 
-  private async releaseHost(host: ProjectAudioHost): Promise<void> {
+  private async releaseHost(host: DeviceRelease): Promise<void> {
     try {
       await host.dispose();
+      this.failedRelease = undefined;
     } catch (error) {
       this.failedRelease = host;
       throw error;
@@ -513,8 +537,8 @@ export class ProjectAudioCoordinator {
   // change can retry that close, but may only open a device after it succeeds.
   private retryFailedRelease(): void {
     const host = this.failedRelease;
-    if (!host || this.preparation) return;
-    this.failedRelease = undefined;
+    if (!host || host === 'retrying' || this.preparation) return;
+    this.failedRelease = 'retrying';
     this.retirement = this.retirement.catch(() => this.releaseHost(host));
   }
 

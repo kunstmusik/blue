@@ -59,7 +59,11 @@ import type {
   EngineBridge,
   SharedPlaybackEngineHandle,
 } from './engine-bridge';
-import { ProjectAudioCoordinator, type ProjectAudioFence } from './project-audio-coordinator';
+import {
+  ProjectAudioCoordinator,
+  ProjectAudioRollbackError,
+  type ProjectAudioFence,
+} from './project-audio-coordinator';
 import type { ProjectSessionSnapshot } from './project-session';
 import { loadProgramSettings, updateProjectAudioLifetime } from './program-settings-store';
 import {
@@ -1030,7 +1034,9 @@ export class SharedProjectPlayback {
   }
 
   standaloneClipsConflict(): string | undefined {
-    const { readiness } = this.coordinator.snapshot();
+    const { readiness, diagnostic } = this.coordinator.snapshot();
+    if (this.coordinator.hasFailedRelease)
+      return diagnostic || 'Project audio could not be closed.';
     if (this.graph || readiness === 'ready' || readiness === 'preparing') {
       return 'Shared project audio is active. Use its Clip launch and stop controls, or turn project audio off first.';
     }
@@ -1507,6 +1513,7 @@ export class SharedProjectPlayback {
         const latest = this.status();
         if (
           !this.deps.requireLiveMixer &&
+          !this.coordinator.hasFailedRelease &&
           targets.length > 0 &&
           intent.current() &&
           !this.exclusive &&
@@ -1958,6 +1965,8 @@ export class SharedProjectPlayback {
       try {
         return await this.startRevision(activation, project);
       } catch (error) {
+        // Even a newer authored revision must wait for confirmed device release.
+        if (error instanceof ProjectAudioRollbackError) throw error;
         const current = this.deps.readProject();
         if (
           activation.signal.aborted ||
@@ -2100,7 +2109,11 @@ export class SharedProjectPlayback {
           prepared.startup.meterBindingMap &&
           buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap),
       });
-      rollback = () => handle.dispose();
+      const close = async () => {
+        await handle.dispose();
+        for (const lease of leases.splice(0)) lease.release();
+      };
+      rollback = close;
       if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
       if (prepared.liveOnly && !handle.input) {
         throw new Error(
@@ -2157,25 +2170,28 @@ export class SharedProjectPlayback {
       const capturePath = process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH;
       let captured: RuntimeScoreSharedSnapshot | undefined;
       let detached = false;
+      let closed = false;
       const dispose = async () => {
-        // A device close can be retried. Detach observers and release media only once.
-        if (detached) return handle.dispose();
-        detached = true;
+        if (closed) return;
         try {
-          await this.detachGraph(
-            graph,
-            releaseRuntimePerformance,
-            Boolean(capturePath && captured),
-          );
-        } finally {
-          try {
-            await handle.dispose();
-            if (capturePath && captured)
-              await this.writeCaptureActions(capturePath, captured, graph, documentId);
-          } finally {
-            for (const lease of graph.scoreLeases.values()) lease.release();
-            for (const lease of graph.clipLeases.keys()) lease.release();
+          if (!detached) {
+            detached = true;
+            await this.detachGraph(
+              graph,
+              releaseRuntimePerformance,
+              Boolean(capturePath && captured),
+            );
           }
+        } finally {
+          // Detach once, but keep the engine's media pinned across close retries.
+          await close();
+          closed = true;
+          for (const lease of graph.scoreLeases.values()) lease.release();
+          graph.scoreLeases.clear();
+          for (const lease of graph.clipLeases.keys()) lease.release();
+          graph.clipLeases.clear();
+          if (capturePath && captured)
+            await this.writeCaptureActions(capturePath, captured, graph, documentId);
         }
       };
       rollback = dispose;
@@ -2283,9 +2299,13 @@ export class SharedProjectPlayback {
         dispose,
       };
     } catch (error) {
-      try {
-        await rollback?.();
-      } finally {
+      if (rollback) {
+        try {
+          await rollback();
+        } catch (cause) {
+          throw new ProjectAudioRollbackError({ dispose: rollback }, cause);
+        }
+      } else {
         for (const lease of leases) lease.release();
       }
       throw error;

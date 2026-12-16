@@ -463,6 +463,98 @@ it('releases an unadopted graph if runtime registration fails and allows a fresh
   expect(second.dispose).toHaveBeenCalledOnce();
 });
 
+it.each(['superseded revision', 'registration failure', 'audio off'] as const)(
+  'pins prepared media and gates replacement after a failed close during %s',
+  async (stage) => {
+    const stemPath = join(directory, 'stem.wav');
+    await writeFile(stemPath, createSharedPlaybackStemWav());
+    const fixture = createSharedPlaybackProject({ stemPath });
+    const data = BlueData.loadFromString(fixture.data.saveToString());
+    const { clip } = fixtureStem(data, fixture.groupId, fixture.stemTrackId!);
+    clip.editTiming(data.getScore().getTimeContext(), {
+      kind: 'fitBpm',
+      startSeconds: 0,
+      endSeconds: 12,
+      mode: 'repitch',
+      bpm: 120,
+    });
+    const capture = join(directory, 'master.wav');
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', capture);
+    const bridge = new EngineBridge(window, 'unused-sidecar');
+    const first = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+    const second = makeProjectAudioHost(parkedProjectAudio({ sessionId: 2n, generation: 2n }, 2n));
+    const unregister = vi.fn();
+    const register = vi.fn(() => unregister);
+    if (stage === 'registration failure') {
+      register.mockImplementationOnce(() => {
+        throw new Error('Cannot register controls');
+      });
+    }
+    const app = harness(data, bridge, null, () => true, register);
+    const release = vi.fn();
+    const material = { path: stemPath, channels: 2 as const, sampleRate: 48000, frames: 576000 };
+    vi.spyOn(app.preparation, 'prepare')
+      .mockResolvedValueOnce({ ...material, release })
+      .mockResolvedValue({ ...material, release: vi.fn() });
+    const start = vi
+      .spyOn(bridge, 'startSharedPlayback')
+      .mockImplementationOnce(async () => {
+        if (stage === 'superseded revision') app.project.recordMutation({ changed: true });
+        return { ...first, publish: vi.fn() };
+      })
+      .mockResolvedValue({ ...second, publish: vi.fn() });
+    first.dispose.mockRejectedValueOnce(new Error('Device busy'));
+    const closed = createDeferred<void>();
+    first.dispose.mockReturnValueOnce(closed.promise);
+    const power = (type: 'audio-on' | 'audio-off') =>
+      app.shared.command({ ...app.shared.status().fence!, type });
+    try {
+      app.shared.syncProject();
+      if (stage === 'audio off') {
+        expect(await power('audio-on')).toEqual({ ok: true });
+        expect(await power('audio-off')).toMatchObject({ ok: false });
+        expect(unregister).toHaveBeenCalledOnce();
+      } else if (stage === 'registration failure') {
+        const launch = await app.shared.command(
+          {
+            ...app.shared.status().fence!,
+            type: 'launch',
+            sceneId: fixture.sceneId,
+            clipId: fixture.bassFillClipId,
+          },
+          true,
+        );
+        expect(launch).toMatchObject({ ok: false, reason: 'Device busy' });
+        expect(launch).not.toHaveProperty('standaloneRetry');
+      } else {
+        expect(await power('audio-on')).toMatchObject({ ok: false, reason: 'Device busy' });
+      }
+      expect(start).toHaveBeenCalledOnce();
+      expect(app.shared.standaloneClipsConflict()).toBe('Device busy');
+      expect(release).not.toHaveBeenCalled();
+      expect(existsSync(capture + '.actions.json')).toBe(false);
+      const retry = power(stage === 'registration failure' ? 'audio-off' : 'audio-on');
+      await vi.waitFor(() => expect(first.dispose).toHaveBeenCalledTimes(2));
+      expect(app.shared.standaloneClipsConflict()).toBeDefined();
+      expect(start).toHaveBeenCalledOnce();
+      expect(release).not.toHaveBeenCalled();
+      closed.resolve();
+      expect(await retry).toEqual({ ok: true });
+      if (stage === 'registration failure') {
+        expect(app.shared.standaloneClipsConflict()).toBeUndefined();
+        expect(await app.shared.play()).toBe(true);
+      }
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(release).toHaveBeenCalledOnce();
+      expect(existsSync(capture + '.actions.json')).toBe(stage === 'audio off');
+      expect(unregister).toHaveBeenCalledTimes(stage === 'audio off' ? 1 : 0);
+    } finally {
+      closed.resolve();
+      await app.dispose();
+    }
+  },
+);
+
 it('keeps runtime controls on the parked Always On graph and retires them with Audio Off', async () => {
   const bridge = new EngineBridge(window, 'unused-sidecar');
   const host = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
