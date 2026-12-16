@@ -80,10 +80,12 @@ export function createSharedAuditionBase(data: BlueData): BlueData {
     globals
       .getGlobalSco()
       .split(/\r?\n/)
-      .filter((line) => {
+      .flatMap((line) => {
         const scanned = scanScoreLineComments(line, inBlockComment);
+        const stripComments = inBlockComment || scanned.hadBlockComment;
         inBlockComment = scanned.inBlockComment;
-        return !/^t(?:\s|[+\-0-9.]|$)/.test(scanned.text.trim());
+        if (/^t(?:\s|[+\-0-9.]|$)/.test(scanned.text.trim())) return [];
+        return [stripComments ? scanned.text : line];
       })
       .join('\n'),
   );

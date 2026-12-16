@@ -1,3 +1,4 @@
+import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { BlueData } from '../blue-data';
 import type { ScoreObject } from './score-object';
 import { AudioClip } from './audio/audio-clip';
@@ -361,9 +362,12 @@ function filterTrackLayerGroup(
     const sourceTrack = source[trackIndex];
     const copyTrack = copy[trackIndex];
     if (!sourceTrack || !copyTrack) continue;
-    if (!filterTrack(sourceTrack, copyTrack, selected, context, overhangs) && !retainEmptyTracks) {
-      copy.removeLayers(trackIndex, trackIndex);
-      continue;
+    if (!filterTrack(sourceTrack, copyTrack, selected, context, overhangs)) {
+      if (!retainEmptyTracks) {
+        copy.removeLayers(trackIndex, trackIndex);
+        continue;
+      }
+      copyTrack.setNoteProcessorChain(new NoteProcessorChain());
     }
     copyTrack.setMuted(false);
     copyTrack.setSolo(false);

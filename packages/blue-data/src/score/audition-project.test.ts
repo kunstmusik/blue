@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { PythonProcessor } from '../note-processors/python-processor';
 import { BlueData } from '../blue-data';
 import { AudioClip } from './audio/audio-clip';
 import { PolyObject } from '../sound-objects/poly-object';
@@ -442,6 +443,26 @@ describe('shared audition', () => {
     expect(result.timedEvents[0]).toMatchObject({ startSeconds: 3.5, endSeconds: 4.875 });
     expect(selectedTrack.isMuted()).toBe(true);
     expect(otherTrack.isSolo()).toBe(true);
+  });
+
+  it('keeps an unselected Track route without evaluating its processors', async () => {
+    const { data, selected, otherTrack } = createNestedSharedAuditionFixture();
+    const processor = new PythonProcessor();
+    otherTrack.getNoteProcessorChain().addProcessor(processor);
+    const result = await prepareSharedAudition(data, [selected]);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.trackIds).toContain(otherTrack.getUniqueId());
+    expect(otherTrack.getNoteProcessorChain().getProcessors()).toEqual([processor]);
+  });
+
+  it('retains startup tables following a multiline comment on a tempo line', () => {
+    const data = new BlueData();
+    const score = 't 0 120 /* hide this text\n*/ f10 0 16 2 1';
+    data.getGlobalOrcSco().setGlobalSco(score);
+    const base = createSharedAuditionBase(data);
+    expect(base.getGlobalOrcSco().getGlobalSco()).toBe('f10 0 16 2 1');
+    expect(base.getScore().getTimeContext().getTempoMap().getTempo()).toBe(120);
+    expect(data.getGlobalOrcSco().getGlobalSco()).toBe(score);
   });
 
   it('prepares a selected reader using the integrated tempo duration', async () => {
