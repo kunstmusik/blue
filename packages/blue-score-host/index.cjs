@@ -194,10 +194,10 @@ function collectExternalOutput(command, env, signal, timeoutMs) {
     };
     collect(child.stdout, stdout);
     collect(child.stderr, stderr);
-    child.once('error', (error) => {
-      failure ??= error;
-    });
-    child.once('close', async (status, terminatedBy) => {
+    let settled = false;
+    const finish = async (status, terminatedBy) => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
       signal?.removeEventListener('abort', cancelled);
       await retirement;
@@ -213,7 +213,14 @@ function collectExternalOutput(command, env, signal, timeoutMs) {
       } else {
         resolve(Buffer.concat(stdout).toString('utf8'));
       }
+    };
+    child.once('error', (error) => {
+      failure ??= error;
+      // No process exists on spawn failure. Running processes still own
+      // their streams and temporary files until the close notification.
+      if (!child.pid) void finish();
     });
+    child.once('close', finish);
     signal?.addEventListener('abort', cancelled, { once: true });
     if (signal?.aborted) cancelled();
   });

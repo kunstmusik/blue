@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import * as external from '../../main/external-executor';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
@@ -182,6 +183,26 @@ describe('BlueLiveTriggerController (US1 selected/enabled submission)', () => {
     expect(result.targetCount).toBe(1);
     expect(result.noteCount).toBe(0);
     expect(harness.engine.submissions).toHaveLength(0);
+  });
+
+  it('cancels the external Machine executor immediately when closing the trigger gate', async () => {
+    setup(createRuntimeBackedLiveData().data);
+    const capture = vi.spyOn(external, 'createExternalMachineExecutor');
+    const deferred = createDeferred();
+    harness.javaRuntime.setOptions({ waitFor: deferred.promise });
+    try {
+      const first = controller.trigger({ mode: 'selected', liveObjectId: 'rt-py' });
+      await waitForJythonScoreCall(harness, 1);
+      const signal = capture.mock.calls[0]?.[1];
+      expect(signal?.aborted).toBe(false);
+      controller.closeGate();
+      expect(signal?.aborted).toBe(true);
+      deferred.resolve();
+      expect((await first).status).toBe('stale');
+    } finally {
+      deferred.resolve();
+      capture.mockRestore();
+    }
   });
 
   it('returns busy when a job is already in flight', async () => {

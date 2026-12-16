@@ -6,11 +6,14 @@ import type {
   PreparedLiveNote,
   PreparedScoreBatch,
 } from '@blue/data';
-import type {
-  EngineClient,
-  ProjectInputRow,
-  ProjectPerformanceReceipt,
-  RuntimeScoreOwner,
+import {
+  SharedTransactionTransportError,
+  type EngineClient,
+  type ProjectInputBatch,
+  type SharedMachineResources,
+  type ProjectInputRow,
+  type ProjectPerformanceReceipt,
+  type RuntimeScoreOwner,
 } from '@blue/engine-client';
 import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
 import type {
@@ -30,8 +33,8 @@ export interface ProjectInputTransport {
 interface PerformanceHost {
   machineContext?: () => TriggerRuntimeContext;
   publishPrivate?: (
-    input: import('@blue/engine-client').ProjectInputBatch,
-    machines: import('@blue/engine-client').SharedMachineResources,
+    input: ProjectInputBatch,
+    machines: SharedMachineResources,
     current: () => boolean,
   ) => Promise<{ ok: true } | { ok: false; message: string }>;
   transport: ProjectInputTransport;
@@ -77,6 +80,10 @@ export class ProjectPerformance {
         }),
     );
   }
+  private preparation = new AbortController();
+  get preparationSignal() {
+    return this.preparation.signal;
+  }
   get cancellationEpoch() {
     return this.epoch;
   }
@@ -112,14 +119,19 @@ export class ProjectPerformance {
     if (!notes.length) return { ok: true };
     if (token !== undefined && (notes.length !== 1 || this.voices.has(token)))
       return { ok: false, message: 'Invalid activation token.' };
-    const machines = bindPrivateMachines([
-      {
-        instance: 0n,
-        events: notes.map((_, index) => ({ key: BigInt(index + 1) })),
-        targets: notes.map((note) => note.target),
-        plan,
-      },
-    ]);
+    let machines: SharedMachineResources | undefined;
+    try {
+      machines = bindPrivateMachines([
+        {
+          instance: 0n,
+          events: notes.map((_, index) => ({ key: BigInt(index + 1) })),
+          targets: notes.map((note) => note.target),
+          plan,
+        },
+      ]);
+    } catch (error) {
+      return { ok: false, message: String(error) };
+    }
     if (machines && !this.host.publishPrivate)
       return { ok: false, message: 'This engine cannot bind private Live Machine notes.' };
     const targets = new Set(this.targets.map((t) => t.runtimeInstrumentId));
@@ -185,7 +197,11 @@ export class ProjectPerformance {
       return { ok: true };
     } catch (error) {
       reject();
-      if (this.isRunning()) this.host.fault(String(error));
+      if (
+        this.isRunning() &&
+        !(error instanceof SharedTransactionTransportError && !error.unreliableReply)
+      )
+        this.host.fault(String(error));
       return { ok: false, message: String(error) };
     }
   }
@@ -209,6 +225,9 @@ export class ProjectPerformance {
 
   panic() {
     this.epoch++;
+    const previous = this.preparation;
+    this.preparation = new AbortController();
+    previous.abort();
     return this.cancel();
   }
   private async cancel(owner?: bigint, token?: bigint): Promise<ProjectInputOutcome> {
@@ -286,6 +305,7 @@ export class ProjectPerformance {
   }
   dispose() {
     this.disposed = true;
+    this.preparation.abort();
     for (const voice of this.voices.values()) voice.finish();
     this.voices.clear();
     this.retiredBatchReleases.clear();

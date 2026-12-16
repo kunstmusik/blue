@@ -47,6 +47,7 @@ export interface BlueLiveTriggerEngineSession {
   isRunning(): boolean;
   getStatus(): BlueLiveStatusSnapshot;
   readonly cancellationEpoch?: bigint;
+  readonly preparationSignal?: AbortSignal;
   retainInput?: ProjectPerformance['retainInput'];
   machineContext?: ProjectPerformance['machineContext'];
   submitPreparedBatch: ProjectPerformance['submitPreparedBatch'];
@@ -104,6 +105,7 @@ interface ArmedRepeat {
  */
 export class BlueLiveTriggerController {
   private inFlight?: () => boolean;
+  private preparing?: AbortController;
   private gateEpoch = 0;
   private acceptingTriggers = true;
   private repeat?: ArmedRepeat;
@@ -120,6 +122,7 @@ export class BlueLiveTriggerController {
   closeGate(): void {
     this.gateEpoch++;
     this.acceptingTriggers = false;
+    this.preparing?.abort();
     this.stopRepeatSchedule();
   }
 
@@ -226,6 +229,7 @@ export class BlueLiveTriggerController {
     const repeat = this.repeat;
     if (!repeat) return;
     this.repeat = undefined;
+    if (this.inFlight && !this.inFlight()) this.preparing?.abort();
     clearTimeout(repeat.timer);
     repeat.release?.();
     this.accessors.onRepeatStateChanged?.();
@@ -324,7 +328,13 @@ export class BlueLiveTriggerController {
         senderCurrent()
       );
     };
+    this.preparing?.abort();
     this.inFlight = current;
+    const preparing = new AbortController();
+    this.preparing = preparing;
+    const signal = session.preparationSignal
+      ? AbortSignal.any([session.preparationSignal, preparing.signal])
+      : preparing.signal;
     try {
       return await this.runPreparation(
         request,
@@ -334,11 +344,13 @@ export class BlueLiveTriggerController {
         blueLiveSessionId,
         owner,
         current,
+        signal,
       );
     } finally {
       release?.();
       if (this.inFlight === current) {
         this.inFlight = undefined;
+        this.preparing = undefined;
       }
     }
   }
@@ -351,6 +363,7 @@ export class BlueLiveTriggerController {
     blueLiveSessionId: number,
     owner: bigint,
     current: () => boolean,
+    signal: AbortSignal,
   ): Promise<LegacyBlueLiveTriggerResult> {
     // Deep-copy the canonical project for isolated preparation.
     const isolatedCopy = project.deepCopy('history') as BlueData;
@@ -370,7 +383,7 @@ export class BlueLiveTriggerController {
         ...machines,
         executeExternalMachine: createExternalMachineExecutor(
           filename ? dirname(filename) : null,
-          undefined,
+          signal,
           preparingCurrent,
         ),
       },
