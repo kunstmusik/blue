@@ -325,13 +325,14 @@ describe('shared Score Machines', () => {
     machine.setOutputMode('SCORE');
     machine.setScoreMode('SCRIPT');
     machine.setLanguageType('EXTERNAL');
+    machine.setName('External Generator');
     machine.setCode('café かな');
     machine.setCommandLine('isolated-generator $infile');
     group[0]!.push(linked(2));
     const missing = await prepareSharedScoreAsync(data);
     expect(missing).toMatchObject({
       eligible: false,
-      reason: expect.stringMatching(/EXTERNAL.*host adapter/),
+      reason: expect.stringMatching(/External Generator.*EXTERNAL.*host adapter/),
     });
     const executeExternalMachine = vi.fn().mockResolvedValue('i1 0 1 330');
     const prepared = await prepareSharedScoreAsync(data, { executeExternalMachine });

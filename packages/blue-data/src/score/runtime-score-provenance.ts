@@ -38,6 +38,7 @@ export interface SharedScoreOwner {
 export interface SharedScoreSource {
   readonly placementKey: string;
   readonly owner: SharedScoreOwner;
+  readonly machineName?: string;
   /** Unprocessed notes for compilation retries and extensions of the same revision. */
   generated?: NoteList;
   piano?: RuntimePianoRollSource;
@@ -206,7 +207,11 @@ export function generatePlacementNotes(
   const source = shared?.scope.sources.get(placement);
   if (!shared || !source) return generate();
 
-  source.generated ??= generate(reservePlacementFields(shared, source));
+  try {
+    source.generated ??= generate(reservePlacementFields(shared, source));
+  } catch (error) {
+    throw generationError(source, error);
+  }
   return clonePlacementNotes(compileData, placement, source.generated);
 }
 
@@ -220,11 +225,22 @@ export async function generatePlacementNotesAsync(
   if (!shared || !source) return generate();
   if (!source.generated) {
     const reserve = reservePlacementFields(shared, source);
-    const generated = await generate();
-    for (const note of generated) reserve(note.getPCount());
-    source.generated = generated;
+    try {
+      const generated = await generate();
+      for (const note of generated) reserve(note.getPCount());
+      source.generated = generated;
+    } catch (error) {
+      throw generationError(source, error);
+    }
   }
   return clonePlacementNotes(compileData, placement, source.generated);
+}
+
+function generationError(source: SharedScoreSource, error: unknown) {
+  if (!source.machineName) return error;
+  const prefix = `Machine "${source.machineName}"`;
+  const message = error instanceof Error ? error.message : String(error);
+  return message.startsWith(prefix) ? error : new Error(`${prefix}: ${message}`, { cause: error });
 }
 
 function reservePlacementFields(

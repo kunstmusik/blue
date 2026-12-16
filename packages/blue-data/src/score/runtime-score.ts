@@ -1336,6 +1336,7 @@ function compileSharedScore(
       const sourceState: SharedScoreSource = {
         placementKey,
         owner,
+        machineName: source instanceof Machine ? source.getName() : undefined,
         generated: retained?.notes.get(placementKey),
       };
       cachedSources.push(sourceState);
