@@ -18,6 +18,29 @@ constexpr uint64_t maxFrame = uint64_t{1} << 52;
 constexpr size_t maxReservedBytes = 16 * 1024 * 1024;
 constexpr size_t privateTargetTextSize = 32;
 
+// Private targets are positive uint32 instrument addresses plus a fraction.
+// Their binary64 fractions are exact multiples of 2^-52. Extract the decimal
+// digits using integer arithmetic so onset needs no locale, allocation, or
+// floating-point to_chars support on older macOS deployment targets.
+void writePrivateTarget(char *first, double p1) noexcept {
+  constexpr uint64_t scale = uint64_t{1} << 52;
+  constexpr int digits = std::numeric_limits<double>::max_digits10;
+  static_assert(privateTargetTextSize >= 10 + 1 + digits);
+  auto *last = first + privateTargetTextSize;
+  const auto address = static_cast<uint32_t>(p1);
+  auto *cursor = std::to_chars(first, last, address).ptr;
+  auto remainder = static_cast<uint64_t>((p1 - address) * scale);
+  if (remainder) {
+    *cursor++ = '.';
+    for (int i = 0; i < digits && remainder; ++i) {
+      remainder *= 10;
+      *cursor++ = static_cast<char>('0' + remainder / scale);
+      remainder %= scale;
+    }
+  }
+  std::fill(cursor, last, ' ');
+}
+
 bool terminal(Disposition disposition) noexcept {
   return disposition == Disposition::Cancelled || disposition == Disposition::Finished ||
       disposition == Disposition::RuntimeFailure;
@@ -109,7 +132,7 @@ ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &ba
       voice = binding->second;
       if (name || !std::isfinite(p1) || p1 <= 0 || !voice->definition->address || row.duration <= 0)
         return refuse("A private Machine row requires a numeric target and finite positive duration");
-      target = {p1, p1, voice->definition->address + (p1 - std::trunc(p1))};
+      target = {p1, p1, voice->definition->dispatchP1(p1)};
     } else if (!host_.resolveOwnedTarget(csound_, row.target, p1, name ? name->c_str() : nullptr, &target)) {
       return refuse("A project input target is unavailable on the installed orchestra");
     }
@@ -187,8 +210,19 @@ bool ProjectPerformance::acceptsPrivateStage(
       !(write_.load(std::memory_order_acquire) & closed);
 }
 
+std::optional<SharedTransactionReceipt> ProjectPerformance::replayPrivateStage(
+    const SharedTransactionHeader &header, const std::string &inputWire, const std::string &privateWire) const {
+  if (!privateStage_ || privateStage_->header.command != header.command) return std::nullopt;
+  const bool same = privateStage_->header == header && privateStage_->inputWire == inputWire &&
+      privateStage_->privateWire == privateWire;
+  return SharedTransactionReceipt{same ? SharedTransactionOutcome::Staged : SharedTransactionOutcome::Rejected,
+      same ? SharedTransactionReason::None : SharedTransactionReason::Conflict,
+      header.command, header.candidate, 0, 0, header.run, header.project};
+}
+
 SharedTransactionReceipt ProjectPerformance::stagePrivate(
-    const SharedTransactionHeader &header, ProjectInputBatch batch, RuntimeScorePrivateBindings bindings) {
+    const SharedTransactionHeader &header, ProjectInputBatch batch, RuntimeScorePrivateBindings bindings,
+    std::string inputWire, std::string privateWire) {
   if (!acceptsPrivateStage(header, batch) || bindings.empty())
     return {SharedTransactionOutcome::Rejected, SharedTransactionReason::Conflict,
             header.command, header.candidate};
@@ -209,15 +243,25 @@ SharedTransactionReceipt ProjectPerformance::stagePrivate(
             header.command, header.candidate};
 
   privateCandidateHighWater_ = header.candidate;
-  privateStage_.emplace(PrivateStage{header, std::move(batch), std::move(bindings)});
+  privateStage_.emplace(PrivateStage{header, std::move(batch), std::move(bindings),
+                                     std::move(inputWire), std::move(privateWire)});
   return {SharedTransactionOutcome::Staged, SharedTransactionReason::None,
           header.command, header.candidate, 0, 0, header.run, header.project};
 }
 
 std::optional<SharedTransactionReceipt> ProjectPerformance::decidePrivate(
-    const SharedTransactionDecision &decision, uint64_t revision, uint64_t orchestra, uint64_t mixer) {
+    const SharedTransactionDecision &decision, uint64_t revision, uint64_t orchestra, uint64_t mixer,
+    bool newCommand) {
   const auto &header = decision.header;
-  if (privateDecision_ && privateDecision_->first == decision) return privateDecision_->second;
+  if (header.owner != RuntimeScoreOwner{session_.session, session_.generation}) return std::nullopt;
+  const auto previous = std::find_if(privateDecisions_.begin(), privateDecisions_.end(), [&](const auto &entry) {
+    return header.command && entry.first.header.command == header.command;
+  });
+  if (previous != privateDecisions_.end() && previous->first == decision) return previous->second;
+  if (previous != privateDecisions_.end() ||
+      (!newCommand && privateStage_ && privateStage_->header.candidate == header.candidate))
+    return SharedTransactionReceipt{SharedTransactionOutcome::Rejected, SharedTransactionReason::Conflict,
+                                    header.command, header.candidate, 0, 0, header.run, revision};
   if (!privateStage_ || privateStage_->header.candidate != header.candidate) return std::nullopt;
   const auto &staged = privateStage_->header;
   const bool cancel = decision.action == SharedTransactionAction::Cancel;
@@ -245,7 +289,7 @@ std::optional<SharedTransactionReceipt> ProjectPerformance::decidePrivate(
         ? SharedTransactionReason::None : SharedTransactionReason::Conflict;
   }
   privateStage_.reset();
-  privateDecision_.emplace(decision, receipt);
+  privateDecisions_[nextPrivateDecision_++ % privateDecisions_.size()] = {decision, receipt};
   return receipt;
 }
 
@@ -377,16 +421,8 @@ bool ProjectPerformance::boundary(uint64_t frame, uint64_t revision, uint64_t or
     auto target = event.target;
     if (voice) {
       const auto &definition = voice->attackDefinition();
-      target.dispatchP1 = definition.address + (target.audibleP1 - std::trunc(target.audibleP1));
-      auto *first = event.scoreLine.data() + 2;
-      auto *last = first + privateTargetTextSize;
-      const auto number = std::to_chars(first, last, target.dispatchP1, std::chars_format::general,
-                                        std::numeric_limits<double>::max_digits10);
-      if (number.ec != std::errc{}) {
-        report(slot, Disposition::RuntimeFailure, frame, "Could not encode the private project input target");
-        continue;
-      }
-      std::fill(number.ptr, last, ' ');
+      target.dispatchP1 = definition.dispatchP1(target.audibleP1);
+      writePrivateTarget(event.scoreLine.data() + 2, target.dispatchP1);
     }
     const auto result = host_.startOwned(csound_,
         {target, event.audibleStart, event.audibleDuration, event.scoreLine.c_str(), voice, localSeconds},

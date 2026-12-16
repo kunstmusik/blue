@@ -75,7 +75,7 @@ struct Record {
   const RuntimeScorePrivateVoice *privateVoice = nullptr;
   double privateSeconds = 0;
   uint64_t privateStartFrame = 0;
-  uint32_t privateBank = 0;
+  uint32_t privateBank = 0, privateAddress = 0;
 };
 
 struct Host {
@@ -319,15 +319,19 @@ struct MachineControl {
   OPDS h;
   double *output, *index;
   Record *record;
+  uint64_t epoch;
+  size_t slot;
 };
 
 int32_t machineControl(Instance *cs, void *data) {
   auto &op = *static_cast<MachineControl *>(data);
-  if (!op.record || !op.record->privateVoice) return -1;
+  const auto *owner = host(cs);
+  if (!owner || owner->epoch != op.epoch || !op.record ||
+      op.record->instance != op.h.insdshead || !op.record->privateVoice) return -1;
   const auto frame = reinterpret_cast<CSOUND *>(cs)->GetCurrentTimeSamples(reinterpret_cast<CSOUND *>(cs));
   const auto elapsed = std::max(0.0, static_cast<double>(frame) - op.record->privateStartFrame) /
       CsoundLoader::csoundGetSr(cs);
-  *op.output = op.record->privateVoice->valueAt(static_cast<size_t>(*op.index), op.record->privateSeconds + elapsed);
+  *op.output = op.record->privateVoice->valueAt(op.slot, op.record->privateSeconds + elapsed);
   return 0;
 }
 
@@ -336,7 +340,12 @@ int32_t bindMachineControl(Instance *cs, void *data) {
   auto *owner = host(cs);
   auto *record = owner ? owner->boundShared : nullptr;
   if (!record || record->instance != op.h.insdshead || !record->privateVoice) return -1;
+  if (!op.index || !std::isfinite(*op.index) || *op.index < 0 ||
+      *op.index >= record->privateVoice->occurrence.controls.size() ||
+      *op.index != std::trunc(*op.index)) return -1;
   op.record = record;
+  op.epoch = owner->epoch;
+  op.slot = static_cast<size_t>(*op.index);
   return machineControl(cs, data);
 }
 
@@ -684,7 +693,8 @@ int32_t startOwned(Instance *cs, const csound::ScoreOwnedStart &start, csound::S
   if (record.privateVoice) {
     const auto &definition = record.privateVoice->attackDefinition();
     record.privateBank = definition.routeTarget;
-    owner.orchestra->holdPrivate(record.privateBank, definition.address);
+    record.privateAddress = definition.address;
+    owner.orchestra->holdPrivate(record.privateBank, record.privateAddress);
   } else if (owner.orchestra) {
     owner.orchestra->hold(record.leaseP1, record.dispatchP1);
   }
@@ -719,7 +729,7 @@ int32_t acknowledgeOwned(Instance *cs, const csound::ScoreActivation *handle) {
   if (!record || !record->owned || record->instance ||
       (record->state != finished && record->state != initFailed)) return -4;
   if (record->privateVoice)
-    owner.orchestra->retirePrivate(record->privateBank, static_cast<uint32_t>(record->dispatchP1));
+    owner.orchestra->retirePrivate(record->privateBank, record->privateAddress);
   else if (owner.orchestra)
     owner.orchestra->retire(record->leaseP1, record->dispatchP1);
   record->privateVoice = nullptr;
@@ -754,7 +764,7 @@ int32_t dispatchPrepared(Instance *cs, uint64_t id, const double *fields, uint32
     return -7;
   const auto *definition = privateVoice ? &privateVoice->attackDefinition() : nullptr;
   const double dispatchP1 = definition
-      ? definition->address + std::abs(fields[0] - std::trunc(fields[0]))
+      ? definition->dispatchP1(fields[0])
       : owner.orchestra ? owner.orchestra->dispatchP1(fields[0]) :
         owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
   if (dispatchP1 == 0) return -1;
@@ -764,7 +774,8 @@ int32_t dispatchPrepared(Instance *cs, uint64_t id, const double *fields, uint32
   record.privateSeconds = privateSeconds;
   if (definition) {
     record.privateBank = definition->routeTarget;
-    owner.orchestra->holdPrivate(record.privateBank, definition->address);
+    record.privateAddress = definition->address;
+    owner.orchestra->holdPrivate(record.privateBank, record.privateAddress);
   } else if (owner.orchestra) {
     owner.orchestra->hold(record.p1, dispatchP1);
   }
@@ -896,7 +907,7 @@ int32_t acknowledge(Instance *cs, uint64_t id) {
       (record->state != finished && record->state != initFailed))
     return -5;
   if (record->privateVoice)
-    owner.orchestra->retirePrivate(record->privateBank, static_cast<uint32_t>(record->dispatchP1));
+    owner.orchestra->retirePrivate(record->privateBank, record->privateAddress);
   else if (owner.orchestra)
     owner.orchestra->retire(record->p1, record->dispatchP1);
   record->privateVoice = nullptr;

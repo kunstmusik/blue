@@ -18,6 +18,12 @@ struct RuntimeScorePrivateDefinition {
   std::string source;
   uint32_t requestedRoute = 0;
   std::vector<std::string> mixerRoute;
+
+  // Moving the fractional identity to a larger slot can round up one instrument.
+  double dispatchP1(double audible) const noexcept {
+    const double fraction = std::abs(audible - std::trunc(audible));
+    return std::min(address + fraction, std::nextafter(address + 1.0, 0.0));
+  }
 };
 
 struct RuntimeScorePrivateVoice {

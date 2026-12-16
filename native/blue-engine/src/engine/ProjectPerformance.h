@@ -4,6 +4,7 @@
 #include "../csound/RuntimeScorePrivate.h"
 #include "../protocol/ProjectPerformanceProtocol.h"
 #include "../protocol/RuntimeScoreProtocol.h"
+#include "SharedPlaybackTransaction.h"
 
 #include <array>
 #include <atomic>
@@ -26,10 +27,13 @@ public:
                                    uint64_t orchestra,
                                    const RuntimeScorePrivateBindings &bindings = {});
   bool acceptsPrivateStage(const SharedTransactionHeader &header, const ProjectInputBatch &batch) const noexcept;
+  std::optional<SharedTransactionReceipt> replayPrivateStage(
+      const SharedTransactionHeader &header, const std::string &inputWire, const std::string &privateWire) const;
   SharedTransactionReceipt stagePrivate(const SharedTransactionHeader &header, ProjectInputBatch batch,
-                                        RuntimeScorePrivateBindings bindings);
+      RuntimeScorePrivateBindings bindings, std::string inputWire = {}, std::string privateWire = {});
   std::optional<SharedTransactionReceipt> decidePrivate(
-      const SharedTransactionDecision &decision, uint64_t revision, uint64_t orchestra, uint64_t mixer);
+      const SharedTransactionDecision &decision, uint64_t revision, uint64_t orchestra, uint64_t mixer,
+      bool newCommand = true);
   ProjectPerformanceReceipt release(const ProjectInputRelease &release);
   ProjectPerformanceReceipt panic(const ProjectPerformanceIdentity &identity);
   std::vector<ProjectPerformanceReceipt> read(const ProjectPerformanceIdentity &identity);
@@ -59,6 +63,7 @@ private:
     SharedTransactionHeader header;
     ProjectInputBatch batch;
     RuntimeScorePrivateBindings bindings;
+    std::string inputWire, privateWire;
   };
   struct Slot {
     Prepared prepared;
@@ -94,7 +99,9 @@ private:
   std::vector<ProjectPerformanceReceipt> lastReadReceipts_;
   size_t reservedBytes_ = 0;
   std::optional<PrivateStage> privateStage_;
-  std::optional<std::pair<SharedTransactionDecision, SharedTransactionReceipt>> privateDecision_;
+  std::array<std::pair<SharedTransactionDecision, SharedTransactionReceipt>, SharedTransactionReceiptCount>
+      privateDecisions_{};
+  size_t nextPrivateDecision_ = 0;
   uint64_t privateCandidateHighWater_ = 0;
 };
 

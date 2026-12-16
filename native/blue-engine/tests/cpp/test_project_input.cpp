@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <iostream>
+#include <sstream>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -74,6 +75,12 @@ struct FakeVoiceHost {
       host.lastPrivateVoice = start.privateVoice;
       host.lastPrivateSeconds = start.privateSeconds;
       host.lastDispatch = start.target.dispatchP1;
+      if (start.privateVoice) {
+        std::istringstream line(start.scoreLine + 2);
+        line.imbue(std::locale::classic());
+        double target = 0;
+        require((line >> target) && target == host.lastDispatch, "The private score target must round trip");
+      }
       *handle = {generation, host.starts, slot, 0};
       return 0;
     };
@@ -195,8 +202,15 @@ void privateLiveTransactions() {
   };
 
   auto first = row(10, 2 * quantum, 0.02);
-  require(input.stagePrivate(stageHeader(1, 1), batch(1, {first}), privateBindings(1)).outcome == Outcome::Staged,
-          "Could not stage private Live playback");
+  first.instrument = std::nextafter(2.0, 1.0);
+  const auto stagedLive = stageHeader(1, 1);
+  require(input.stagePrivate(stagedLive, batch(1, {first}), privateBindings(1), "batch", "voices").outcome ==
+              Outcome::Staged, "Could not stage private Live playback");
+  const auto replayedStage = input.replayPrivateStage(stagedLive, "batch", "voices");
+  const auto conflictingStage = input.replayPrivateStage(stagedLive, "batch", "other voices");
+  require(replayedStage && replayedStage->outcome == Outcome::Staged &&
+              conflictingStage && conflictingStage->reason == SharedTransactionReason::Conflict,
+          "Retrying a Live Stage compares its original wire payload before preparing voices");
   input.boundary(0, applied, orchestra);
   require(host.starts == 0 && !retained.expired(), "Staging started audio or lost its bindings");
   require(input.stagePrivate(stageHeader(2, 2), batch(2, {first}), privateBindings(1)).outcome ==
@@ -212,6 +226,13 @@ void privateLiveTransactions() {
   require(adopted && adopted->outcome == Outcome::Applied &&
               decide(5, 3, Action::Adopt)->outcome == Outcome::Applied,
           "Adoption failed or duplicated the private batch");
+  auto conflictingStop = stageHeader(5, 0);
+  conflictingStop.epoch += 100;
+  const auto conflict = input.decidePrivate({conflictingStop, Action::Stop}, applied, orchestra, 0);
+  require(conflict && conflict->outcome == Outcome::Rejected &&
+              conflict->reason == SharedTransactionReason::Conflict &&
+              decide(3, 1, Action::Cancel)->outcome == Outcome::Cancelled,
+          "A conflicting Decide cannot fall through to shared transport and older evidence survives");
   input.boundary(quantum, applied, orchestra);
   input.performed(quantum);
   require(host.starts == 1 && host.lastPrivateVoice == nullptr, "The public row inherited private resources");
@@ -219,7 +240,7 @@ void privateLiveTransactions() {
   input.boundary(3 * quantum, applied + 1, orchestra + 1);
   input.performed(3 * quantum);
   require(host.starts == 2 && host.lastPrivateVoice == retained.lock().get() &&
-              host.lastDispatch == 100.125 && host.lastPrivateSeconds == 2 * quantum / sampleRate,
+              host.lastDispatch == std::nextafter(101.0, 100.0) && host.lastPrivateSeconds == 2 * quantum / sampleRate,
           "A delayed private row lost its authored phase or immutable activation");
   require(input.release({identity(4), owner, 10}).disposition == Disposition::Admitted,
           "Exact release could not target the private row");

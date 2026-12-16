@@ -51,6 +51,9 @@ public:
   RuntimeScoreSharedResult publishShared(RuntimeScoreSharedCandidate candidate, uint64_t channelReceipt = 0);
   RuntimeScoreSharedResult controlShared(const RuntimeScoreSharedControl &request);
   RuntimeScoreSharedSnapshot sharedSnapshot(const RuntimeScoreSharedRead &query);
+  std::optional<SharedTransactionReceipt> checkSharedStage(const SharedTransactionStage &stage);
+  bool isNewSharedTransactionCommand(uint64_t command) const noexcept;
+  void observePrivateTransactionCommand(uint64_t command) noexcept;
   SharedTransactionReceipt stageSharedTransaction(SharedTransactionStage stage, RuntimeScorePrivateBindings bindings = {},
                                                     std::vector<RuntimeScorePrivateControlWrite> privateWrites = {},
                                                     std::vector<RuntimeScorePrivateRebinding> privateRebindings = {});

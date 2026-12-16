@@ -1,4 +1,5 @@
 #include "engine/RuntimeScoreSession.h"
+#include "engine/SharedPlaybackTransaction.h"
 #include "csound/CsoundLoader.h"
 #include "csound/LiveMixerHost.h"
 #include "csound/RuntimeScoreHost.h"
@@ -2165,9 +2166,11 @@ struct SharedHarness {
   uint64_t now = 0;
   const uint32_t quantum;
 
-  SharedHarness(double rate, uint32_t block, uint32_t capacity = 32, bool stockScore = false)
+  SharedHarness(double rate, uint32_t block, uint32_t capacity = 32, bool stockScore = false,
+                AutomationManager::ChannelResolver channels = {})
       : session(owner, rate, block, reinterpret_cast<csound::CSOUND *>(&host),
-                [&]() -> const auto & { api.info.maxRecords = capacity; return api; }(), {}, {}, false, true, stockScore),
+                [&]() -> const auto & { api.info.maxRecords = capacity; return api; }(),
+                std::move(channels), {}, false, true, stockScore),
         quantum(block) {}
 
   RuntimeScoreSharedSnapshot view() { return session.sharedSnapshot({owner, 0}); }
@@ -2313,19 +2316,19 @@ void testSharedAuditionCancelStopAndPark() {
   require(run.session.stageSharedTransaction(std::move(stage)).outcome == Outcome::Staged, "Stage audition");
   header.command++;
   require(run.session.decideSharedTransaction({header}).outcome == Outcome::Queued, "Queue adoption");
-  header.command++;
-  header.epoch++;
+  auto replacement = audition(run, 3, 21, 2, {event(1, 2, 3, 21)});
+  require(run.session.stageSharedTransaction(replacement).outcome == Outcome::Staged,
+          "A replacement can stage while the first adoption is queued");
+  header.command = 4;
   require(run.session.decideSharedTransaction({header, SharedTransactionAction::Cancel}).outcome ==
-              Outcome::Queued, "Cancel before claim");
+              Outcome::Queued, "Cancel a specific queued candidate before claim and preserve the newer Stage");
   run.step();
   auto snapshot = run.session.sharedTransactionSnapshot({owner});
   require(run.host.actions.empty() && snapshot.run == 0 && snapshot.receipts.back().outcome == Outcome::Retired,
           "Cancelled candidate has no audible or transport effect");
 
-  stage = audition(run, 4, 21, 2, {event(1, 2, 3, 21)});
-  header = stage.header;
-  require(run.session.stageSharedTransaction(std::move(stage)).outcome == Outcome::Staged, "Stage replacement");
-  header.command++;
+  header = replacement.header;
+  header.command = 5;
   require(run.session.decideSharedTransaction({header}).outcome == Outcome::Queued, "Queue replacement");
   run.step();
   run.host.states.back() = 3;
@@ -2350,6 +2353,92 @@ void testSharedAuditionCancelStopAndPark() {
   snapshot = run.session.sharedTransactionSnapshot({owner});
   require(snapshot.mode == Mode::Project && run.host.tags == std::vector<double>{21},
           "Stop wins over queued preview adoption without an intervening attack");
+}
+
+void testSharedAuditionBeforeProjectAndDeferredChannels() {
+  using Outcome = SharedTransactionOutcome;
+  using Action = SharedTransactionAction;
+  using Mode = SharedTransactionMode;
+  double level = 0;
+  SharedHarness run(32, 2, 32, false, [&](const auto &name) -> double * {
+    return name == "level" ? &level : nullptr;
+  });
+  auto stage = audition(run, 1, 20, 1, {event(1, 2, 3, 20)});
+  const SharedTransactionDecision adopt{{owner, 2, 1, 20}};
+  require(run.session.stageSharedTransaction(stage).outcome == Outcome::Staged &&
+              run.session.decideSharedTransaction(adopt).outcome == Outcome::Queued,
+          "Queue the first audition without publishing a Project");
+  require(run.session.checkSharedStage(stage)->outcome == Outcome::Staged,
+          "An identical queued Stage retry must be found before preparation");
+  stage.privateWire = "changed";
+  require(run.session.checkSharedStage(stage)->reason == SharedTransactionReason::Conflict,
+          "A conflicting Stage retry must be rejected before preparation");
+  const SharedTransactionDecision stop{{owner, 3, 1}, Action::Stop};
+  require(run.session.decideSharedTransaction(stop).outcome == Outcome::Queued,
+          "Queue a no-op preview Stop with the first adoption");
+  auto next = audition(run, 4, 21, 2, {event(1, 2, 3, 21)});
+  require(run.session.stageSharedTransaction(std::move(next)).outcome == Outcome::Staged,
+          "A new Stage can prepare while a prior adoption is queued");
+  run.step();
+  const auto preview = run.session.sharedTransactionSnapshot({owner});
+  require(preview.mode == Mode::Audition && preview.project == 0 && preview.run == 1 &&
+              run.host.tags == std::vector<double>{20},
+          "A replacement Stage and a no-op Stop must leave a queued adoption eligible");
+
+  // A reservation's immediate receipt samples the published clock. The
+  // performer later rejects this project-only request while preview owns it.
+  RuntimeScoreSharedControl reserve{owner, 1, 1, preview.run, SharedHarness::Kind::RESERVE};
+  reserve.crossing = RuntimeScoreSharedBeat{3, 0};
+  reserve.changes = {{7, {SharedHarness::Source::STOPPED}}};
+  const auto crossing = run.session.controlShared(reserve);
+  require(crossing.code == SharedHarness::Result::RESERVED && crossing.crossing &&
+              crossing.crossing->position.beat == 3,
+          "The first audition publishes its tempo and clock without a Project");
+
+  auto project = SharedHarness::candidate({}, {}, {});
+  project.score.fixedChannels.emplace_back("level", .75);
+  require(run.session.publishShared(std::move(project)).code == SharedHarness::Result::READY,
+          "Publish a Project while audition owns the transport");
+  std::string diagnostic;
+  require(run.session.bindInitialChannels(diagnostic), "Bind the deferred Project controls");
+  run.step();
+  require(level == 0 && run.session.sharedTransactionSnapshot({owner}).project == 1,
+          "Project fixed controls remain deferred during audition");
+  require(run.session.decideSharedTransaction({{owner, 5, 2, 0, preview.run, 1}, Action::Stop}).outcome ==
+              Outcome::Queued, "Queue Stop while audition owns the transport");
+  run.step();
+  require(level == .75 && run.session.sharedTransactionSnapshot({owner}).mode == Mode::Project,
+          "Stopping the audition restores the latest fixed Project controls");
+}
+
+void testSharedDecisionRetryAfterReceiptExpiry() {
+  using Outcome = SharedTransactionOutcome;
+  using Action = SharedTransactionAction;
+  SharedHarness run(32, 2);
+  SharedTransactionDecision first;
+  uint64_t command = 1;
+  for (uint64_t id = 1; id <= SharedTransactionReceiptCount; ++id) {
+    auto stage = audition(run, command++, id, 1, {event(1, 2, 3, 20)});
+    auto header = stage.header;
+    require(run.session.stageSharedTransaction(std::move(stage)).outcome == Outcome::Staged,
+            "Stage a silent candidate to populate the receipt ring");
+    // Keep the first submitted command's cache slot intact while its boundary
+    // receipt ages out independently.
+    if (id > 1 && command % SharedTransactionReceiptCount == 2) ++command;
+    header.command = command++;
+    const SharedTransactionDecision decision{header, Action::Cancel};
+    require(run.session.decideSharedTransaction(decision).outcome == Outcome::Queued &&
+                run.session.decideSharedTransaction(decision).outcome == Outcome::Queued,
+            "A duplicate remains queued until the performer observes cancellation");
+    run.step();
+    if (id == 1) first = decision;
+    require(run.session.decideSharedTransaction(decision).outcome == Outcome::Cancelled,
+            "A duplicate returns the boundary decision while its receipt is retained");
+  }
+  const auto expired = run.session.sharedTransactionSnapshot({owner});
+  require(expired.run == 0 && expired.outcome == Outcome::Expired &&
+              run.session.decideSharedTransaction(first).outcome == Outcome::Expired,
+          "An evicted decision must expire even if its run did not change");
 }
 
 void testSharedAuditionCapacityAndReceiptExpiry() {
@@ -2407,6 +2496,11 @@ void testSharedAuditionCapacityAndReceiptExpiry() {
 }
 
 void testNativePrivateMachineTableLifetime() {
+  const RuntimeScorePrivateDefinition definition{0, 32766, 0, {}};
+  const double p1 = std::nextafter(2.0, 1.0);
+  require(definition.dispatchP1(p1) < 32767 && definition.dispatchP1(p1) > 32766 &&
+              definition.dispatchP1(-p1) == definition.dispatchP1(p1),
+          "A near-unit fractional p1 stays on the exact private instrument");
   using Loader = CsoundLoader;
   if (!Loader::load() || !Loader::initialize() || !Loader::scoreHostApi() ||
       !Loader::scoreHostApi()->dispatchPrivate) return;
@@ -2676,6 +2770,8 @@ nchnls = 2
           "Stage a private project revision");
   SharedTransactionDecision apply{{owner, 2, 1, 11, 0, 1}, SharedTransactionAction::Adopt};
   require(session.decideSharedTransaction(apply).outcome == Outcome::Queued, "Queue the private project revision");
+  require(session.refreshChannelsWhileParked(diagnostic),
+          "Refresh pending Project channels after publication takes the candidate");
   block();
   const auto state = session.sharedTransactionSnapshot({owner});
   require(state.project == 2 && state.receipts.back().outcome == Outcome::Applied,
@@ -4351,6 +4447,8 @@ int main() {
     testSharedAuditionTakeoverAndProjectRestore();
     testSharedAuditionCancelStopAndPark();
     testSharedAuditionCapacityAndReceiptExpiry();
+    testSharedAuditionBeforeProjectAndDeferredChannels();
+    testSharedDecisionRetryAfterReceiptExpiry();
     testNativePrivateMachineTableLifetime();
     testPrivateMachineBanks();
     testNativePrivateMachineGroup(false);

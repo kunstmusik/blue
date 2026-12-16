@@ -295,7 +295,8 @@ private:
   void wakeStockScore();
   class ProjectBoundary;
   class ProjectCompiler;
-  std::optional<int> compileLiveSource(const char *source, bool mixer, bool abortOnFatal = false);
+  std::optional<int> compileLiveSource(const char *source, bool mixer);
+  std::optional<int> compileSharedPrivateSource(const char *source, SharedTransactionReceipt &failure);
   std::string waitForProjectEvaluation(bool &destroyOnCaller);
   void syncSharedMemoryFromChannels();
   void syncSharedMemoryFromChannels(

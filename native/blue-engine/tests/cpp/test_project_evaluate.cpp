@@ -159,6 +159,49 @@ endin
               fixture.channel("startup-count") == marker, "Score evaluation changed session ownership");
 }
 
+void privateStageChannelRefresh() {
+  using Outcome = SharedTransactionOutcome;
+  using Reason = SharedTransactionReason;
+  Fixture fixture(false, {}, true);
+  fixture.start();
+  const auto audition = [&](uint64_t command, std::string source) {
+    SharedTransactionStage stage;
+    stage.header = {fixture.owner, command, 1, command, 0, 1};
+    stage.startBeat = 0;
+    stage.endBeat = 4;
+    stage.score.score = {fixture.owner, command, 0, 4, 0, {{0, 120, false}},
+                          {{1, 0, 2, {2, 0, 1}}}, {}};
+    stage.score.scoreOrder = {0};
+    stage.score.scoreTrackKeys = {0};
+    stage.privateWire = source;
+    stage.privateBundle = SharedPrivateBundle{
+        {{2, 0, std::move(source)}}, {{0, 11, 0, 1, {}}}, {{0, 1, 0}}};
+    return stage;
+  };
+  auto &engine = fixture.engine;
+  require(engine.setChannel("retained-control", 13), engine.getLastError());
+  const auto initialGeneration = engine.getChannelBindingGeneration();
+  const auto rejected = engine.stageSharedPlaybackTransaction(
+      audition(1, "aTone MissingPrivateStageOpcode 440\nouts aTone, aTone\n"));
+  require(rejected.outcome == Outcome::Rejected && rejected.reason == Reason::Unsupported &&
+              engine.getChannelBindingGeneration() > initialGeneration && engine.isRunning() &&
+              fixture.channel("retained-control") == 13,
+          "A rejected private compile must refresh channels and keep earlier writes");
+
+  auto candidate = audition(2, "aTone oscili 0.125, 330\nouts aTone, aTone\n");
+  require(engine.stageSharedPlaybackTransaction(candidate).outcome == Outcome::Staged,
+          "A subsequent valid private voice must still prepare");
+  const auto stagedGeneration = engine.getChannelBindingGeneration();
+  require(engine.stageSharedPlaybackTransaction(candidate).outcome == Outcome::Staged,
+          "An identical Stage retry must preserve the original candidate");
+  candidate.privateBundle->definitions.front().body = "aTone oscili 0.25, 220\nouts aTone, aTone\n";
+  candidate.privateWire = candidate.privateBundle->definitions.front().body;
+  const auto conflicting = engine.stageSharedPlaybackTransaction(std::move(candidate));
+  require(conflicting.outcome == Outcome::Rejected && conflicting.reason == Reason::Conflict &&
+              engine.getChannelBindingGeneration() == stagedGeneration,
+          "A conflicting Stage retry must skip compilation and channel refresh");
+}
+
 std::string mixerFixture() {
   std::ifstream file(std::string(BLUE_EVALUATION_MIXER_FIXTURES) + "/cold-bank.orc");
   require(file.good(), "Missing the cold mixer orchestra fixture");
@@ -479,6 +522,10 @@ int main(int argc, char **argv) {
     const std::string_view mode = argc == 2 ? argv[1] : "";
     if (mode == "shared") evaluatePerformance(false);
     else if (mode == "stock") evaluatePerformance(true);
+    else if (mode == "private-stage") {
+      if (!Loader::scoreHostApi()->dispatchPrivate) return 77;
+      privateStageChannelRefresh();
+    }
     else if (mode == "exit") explicitExit(false);
     else if (mode == "stock-exit") explicitExit(true);
     else if (mode == "sync-exit") synchronousExit(false);
