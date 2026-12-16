@@ -928,6 +928,15 @@ bool parseSharedTransactionStage(const std::string& payload, SharedTransactionSt
                 return false;
             }
         }
+        // Apply descriptors can only stage private voices and control values.
+        // Never interpret ordinary project edits as a binding-only update.
+        if (stage.purpose == SharedTransactionPurpose::Apply &&
+            (score.revision != stage.header.project + 1 || score.loop || score.reanchorBeat ||
+             (score.clips && !score.clips->empty()) || !score.fixedChannels.empty() ||
+             !score.automations.empty() || !stage.score.trackKeys.empty() ||
+             !stage.score.readerEntries.empty() || !stage.score.trackInstrumentTargets.empty() ||
+             score.events.size() != (stage.privateBundle ? stage.privateBundle->events.size() : 0)))
+            return false;
     } else if (stage.purpose == SharedTransactionPurpose::Live) {
         if (reader.remaining() < 10 || reader.byte() != 4) return false;
         const auto length = reader.u32();

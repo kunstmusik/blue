@@ -75,6 +75,7 @@ struct Record {
   const RuntimeScorePrivateVoice *privateVoice = nullptr;
   double privateSeconds = 0;
   uint64_t privateStartFrame = 0;
+  uint32_t privateBank = 0;
 };
 
 struct Host {
@@ -680,8 +681,13 @@ int32_t startOwned(Instance *cs, const csound::ScoreOwnedStart &start, csound::S
   record.leaseP1 = target.effectiveP1;
   record.privateVoice = start.privateVoice;
   record.privateSeconds = start.privateSeconds;
-  if (owner.orchestra && !record.privateVoice)
+  if (record.privateVoice) {
+    const auto &definition = record.privateVoice->attackDefinition();
+    record.privateBank = definition.routeTarget;
+    owner.orchestra->holdPrivate(record.privateBank, definition.address);
+  } else if (owner.orchestra) {
     owner.orchestra->hold(record.leaseP1, record.dispatchP1);
+  }
   owner.freeOwned.pop_back();
   owner.submittedOwned.push_back(slot);
   *handle = {owner.epoch, record.generation, slot, 0};
@@ -712,7 +718,9 @@ int32_t acknowledgeOwned(Instance *cs, const csound::ScoreActivation *handle) {
   auto *record = owner.lookup(*handle);
   if (!record || !record->owned || record->instance ||
       (record->state != finished && record->state != initFailed)) return -4;
-  if (owner.orchestra && !record->privateVoice)
+  if (record->privateVoice)
+    owner.orchestra->retirePrivate(record->privateBank, static_cast<uint32_t>(record->dispatchP1));
+  else if (owner.orchestra)
     owner.orchestra->retire(record->leaseP1, record->dispatchP1);
   record->privateVoice = nullptr;
   record->trigger = 0;
@@ -744,8 +752,9 @@ int32_t dispatchPrepared(Instance *cs, uint64_t id, const double *fields, uint32
   // Generation also travels through a Csound numeric operand on release.
   if (record.generation >= (uint64_t{1} << 53) - 1)
     return -7;
-  const double dispatchP1 = privateVoice
-      ? privateVoice->definition->address + std::abs(fields[0] - std::trunc(fields[0]))
+  const auto *definition = privateVoice ? &privateVoice->attackDefinition() : nullptr;
+  const double dispatchP1 = definition
+      ? definition->address + std::abs(fields[0] - std::trunc(fields[0]))
       : owner.orchestra ? owner.orchestra->dispatchP1(fields[0]) :
         owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
   if (dispatchP1 == 0) return -1;
@@ -753,7 +762,12 @@ int32_t dispatchPrepared(Instance *cs, uint64_t id, const double *fields, uint32
   record.reader = reader;
   record.privateVoice = privateVoice;
   record.privateSeconds = privateSeconds;
-  if (owner.orchestra && !privateVoice) owner.orchestra->hold(record.p1, dispatchP1);
+  if (definition) {
+    record.privateBank = definition->routeTarget;
+    owner.orchestra->holdPrivate(record.privateBank, definition->address);
+  } else if (owner.orchestra) {
+    owner.orchestra->hold(record.p1, dispatchP1);
+  }
   owner.free.pop_back();
   owner.recent = slot;
   owner.lastId = id;
@@ -881,7 +895,10 @@ int32_t acknowledge(Instance *cs, uint64_t id) {
   if (record->instance ||
       (record->state != finished && record->state != initFailed))
     return -5;
-  if (owner.orchestra && !record->privateVoice) owner.orchestra->retire(record->p1, record->dispatchP1);
+  if (record->privateVoice)
+    owner.orchestra->retirePrivate(record->privateBank, static_cast<uint32_t>(record->dispatchP1));
+  else if (owner.orchestra)
+    owner.orchestra->retire(record->p1, record->dispatchP1);
   record->privateVoice = nullptr;
   record->trigger = 0;
   owner.free.push_back(owner.recent);

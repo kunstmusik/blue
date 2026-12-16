@@ -161,6 +161,11 @@ struct RuntimeScoreSession::SharedState {
     SharedTransactionPurpose purpose = SharedTransactionPurpose::Audition;
     std::unique_ptr<const PreparedRevision> revision;
     std::vector<RuntimeScorePrivateControlWrite> privateWrites;
+    std::vector<RuntimeScorePrivateRebinding> privateRebindings;
+    void applyPrivateEdits() noexcept {
+      for (const auto &write : privateWrites) write.voice->setUnautomatedValue(write.index, write.value);
+      for (auto &binding : privateRebindings) binding.voice->exchangeAttackDefinition(binding.definition);
+    }
     uint64_t adoptionCommand = 0; // Performer only after publication.
   };
 
@@ -382,7 +387,8 @@ void RuntimeScoreSession::setSharedReturnLoop(const RuntimeScoreLoop &loop) noex
 
 SharedTransactionReceipt RuntimeScoreSession::stageSharedTransaction(SharedTransactionStage stage,
                                                                     RuntimeScorePrivateBindings bindings,
-                                                                    std::vector<RuntimeScorePrivateControlWrite> privateWrites) {
+                                                                    std::vector<RuntimeScorePrivateControlWrite> privateWrites,
+                                                                    std::vector<RuntimeScorePrivateRebinding> privateRebindings) {
   const auto &header = stage.header;
   SharedTransactionReceipt result{TxOutcome::Unavailable, TxReason::Unsupported, header.command, header.candidate};
   const bool audition = stage.purpose == SharedTransactionPurpose::Audition;
@@ -434,7 +440,7 @@ SharedTransactionReceipt RuntimeScoreSession::stageSharedTransaction(SharedTrans
     return result;
   }
   reclaim();
-  if (project && stage.score.score.revision <= highestRevision_) {
+  if (stage.purpose == SharedTransactionPurpose::Project && stage.score.score.revision <= highestRevision_) {
     result.outcome = TxOutcome::Stale;
     result.reason = TxReason::Dependency;
     return result;
@@ -464,6 +470,7 @@ SharedTransactionReceipt RuntimeScoreSession::stageSharedTransaction(SharedTrans
   slot->valuesWire = std::move(stage.valuesWire);
   slot->purpose = stage.purpose;
   slot->privateWrites = std::move(privateWrites);
+  slot->privateRebindings = std::move(privateRebindings);
   slot->revision = std::move(prepared);
   slot->adoptionCommand = 0;
   state.highEpoch = header.epoch;
@@ -535,7 +542,7 @@ SharedTransactionReceipt RuntimeScoreSession::decideSharedTransaction(const Shar
       result.reason = TxReason::Dependency;
       return result;
     }
-    const bool publishProject = slot->purpose != SharedTransactionPurpose::Audition;
+    const bool publishProject = slot->purpose == SharedTransactionPurpose::Project;
     if (publishProject && (!slot->revision || slot->revision->revision <= highestRevision_ ||
         slot->revision->predecessor != view.revision)) {
       result.outcome = TxOutcome::Stale;
@@ -554,7 +561,6 @@ SharedTransactionReceipt RuntimeScoreSession::decideSharedTransaction(const Shar
       const auto revision = slot->revision->revision;
       slot->revision->projectTransaction = header;
       slot->revision->projectTransactionSlot = index;
-      slot->revision->privateWrites = &slot->privateWrites;
       if (!publication_.enqueue(slot->revision)) {
         auto queued = TxPhase::Queued;
         slot->phase.compare_exchange_strong(queued, TxPhase::Staged, std::memory_order_acq_rel);
@@ -609,6 +615,7 @@ SharedTransactionSnapshot RuntimeScoreSession::sharedTransactionSnapshot(const S
       slot.wire.clear();
       slot.privateWire.clear();
       slot.privateWrites.clear();
+      slot.privateRebindings.clear();
     } else if (phase == TxPhase::Staged || phase == TxPhase::Queued) {
       snapshot.pending = slot.header.candidate;
       ++snapshot.pendingCount;
@@ -1012,10 +1019,7 @@ void RuntimeScoreSession::finishSharedProjectTransaction(
     outcome = TxOutcome::Cancelled;
     reason = TxReason::None;
   }
-  if (outcome == TxOutcome::Applied && next.privateWrites) {
-    for (const auto &write : *next.privateWrites) write.voice->setUnautomatedValue(write.index, write.value);
-  }
-  next.privateWrites = nullptr;
+  if (outcome == TxOutcome::Applied) slot.applyPrivateEdits();
   const auto project = outcome == TxOutcome::Applied ? next.revision : header.project;
   state.recordTransaction({outcome, reason, header.command, header.candidate, 0,
                            transport_.frame(), state.run, project});
@@ -1424,6 +1428,19 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       receipt.run = ++state.run;
       receipt.outcome = TxOutcome::Applied;
       receipt.reason = TxReason::None;
+    } else if (request.action == TxAction::Adopt && slot && slot->purpose == SharedTransactionPurpose::Apply) {
+      if (stopAtBoundary) {
+        receipt.outcome = TxOutcome::Cancelled;
+        receipt.reason = TxReason::None;
+      } else if (matchesDependencies(header)) {
+        if (claimSharedAudition(slot->phase)) {
+          slot->applyPrivateEdits();
+          receipt.outcome = TxOutcome::Applied;
+        } else {
+          receipt.outcome = TxOutcome::Cancelled;
+        }
+        receipt.reason = TxReason::None;
+      }
     } else if (!stopAtBoundary && matchesDependencies(header) &&
                ((request.action == TxAction::Adopt && slot) ||
                 (request.action == TxAction::Return && project && auditionOwnsTransport()))) {
@@ -1482,7 +1499,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     }
     if (slot) {
       slot->adoptionCommand = header.command;
-      if (receipt.outcome != TxOutcome::Applied) {
+      if (receipt.outcome != TxOutcome::Applied || slot->purpose == SharedTransactionPurpose::Apply) {
         if (slot->phase.load(std::memory_order_acquire) == TxPhase::Cancelled) {
           receipt.outcome = TxOutcome::Cancelled;
           receipt.reason = TxReason::None;

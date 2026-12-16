@@ -71,6 +71,10 @@ public:
   uint64_t recoverInitializationFailure(double authoredP1, double dispatchedP1) noexcept;
   void hold(double authoredP1, double dispatchedP1) noexcept;
   void retire(double authoredP1, double dispatchedP1) noexcept;
+  void holdPrivate(uint32_t bank, uint32_t address) noexcept;
+  void retirePrivate(uint32_t bank, uint32_t address) noexcept;
+  std::vector<RuntimeScorePrivateRebinding> preparePrivateRebindings(
+      const RuntimeScorePrivateBindings &bindings);
   bool canUse(uint32_t target, uint32_t address, double lowestPossibleP1) const noexcept;
   bool canAdopt(uint32_t target, uint32_t address, double lowestPossibleP1) noexcept;
 

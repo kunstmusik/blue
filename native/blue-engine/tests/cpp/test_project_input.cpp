@@ -353,15 +353,44 @@ instr 16
   require(adoption && adoption->outcome == SharedTransactionOutcome::Applied,
           "An unrelated sequenced run change invalidated the private Live batch");
   require(block(quantum, applied) == 0.3125, "The first private voice lost its local control");
+  SharedPrivateBundle update;
+  update.definitions.push_back({0, 1, "aTone = 2 * gk_blueMachineControl0\noutc aTone, aTone\n"});
+  update.occurrences.push_back({0, owner, 0, longest, {{1, 0, SharedPrivateCurve::Linear, {}}}});
+  update.events = {{0, 1, 0}};
+  auto fresh = layout->preparePrivate(cs, std::move(update));
+  require(fresh.has_value(), "Could not stage a replacement before the delayed Live attack");
+  const auto delayedAddress = fresh->begin()->second->definition->address;
+  auto replacements = layout->preparePrivateRebindings(*fresh);
+  require(replacements.size() == 2, "Live rebind needs the original held and waiting occurrences");
+  for (auto &binding : replacements) binding.voice->exchangeAttackDefinition(binding.definition);
+  fresh.reset();
+  replacements.clear();
   for (uint64_t frame = 2; frame < 5; ++frame)
     require(block(frame * quantum, applied + 1) == 0.3125, "A delayed input started early or a private voice stopped");
-  require(std::abs(block(5 * quantum, applied + 1) - 0.4375) < 0.04,
-          "Overlapping private voices lost their independent onset and local phase");
+  // The first rendered k-cycle includes the step after the authored half-ramp.
+  require(block(5 * quantum, applied + 1) == 0.625,
+          "The delayed Live attack lost its accepted body, onset or local phase");
+  const auto stageBody = [&](const std::string &factor) {
+    SharedPrivateBundle edit;
+    edit.definitions.push_back({0, 1, "aTone = " + factor + " * gk_blueMachineControl0\noutc aTone, aTone\n"});
+    edit.occurrences.push_back({0, owner, 0, longest, {{1, 0, SharedPrivateCurve::Linear, {}}}});
+    edit.events = {{0, 1, 0}};
+    return layout->preparePrivate(cs, std::move(edit));
+  };
+  auto later = stageBody("3");
+  require(later.has_value(), "Compile another future Live definition");
+  replacements = layout->preparePrivateRebindings(*later);
+  for (auto &binding : replacements) binding.voice->exchangeAttackDefinition(binding.definition);
+  replacements.clear();
+  later.reset();
+  const auto unrelated = stageBody("4");
+  require(unrelated && unrelated->begin()->second->definition->address != delayedAddress,
+          "A sounding intermediate generation must lease its physical code after its context rebinds again");
   require(count(input.read(identity(2)), Disposition::Started) == 2, "Managed starts were not confirmed");
   require(input.release({identity(2), owner, 10}).disposition == Disposition::Admitted,
           "Could not release just the earlier private voice");
   for (uint64_t frame = 6; frame < 12; ++frame) block(frame * quantum, applied + 1);
-  require(block(12 * quantum, applied + 1) == 0.5,
+  require(block(12 * quantum, applied + 1) == 0.75,
           "Releasing one private voice affected a different occurrence or the Score");
   const auto events = input.read(identity(3));
   require(count(events, Disposition::Finished) == 1 && events.back().token == 10,

@@ -154,6 +154,16 @@ it('binds exact Score events and rejects incomplete or malformed private resourc
     machines,
   });
   expect([project[6], project[87], project[88]]).toEqual([1, 2, 2]);
+  const apply = {
+    ...stage,
+    purpose: 'apply' as const,
+    score: { ...score, expectedAppliedRevision: 1n, revision: 2n },
+    machines,
+  };
+  const bindingOnly = encodeSharedStage(apply);
+  expect([bindingOnly[6], bindingOnly[87], bindingOnly[88]]).toEqual([2, 2, 2]);
+  expect(() => encodeSharedStage({ ...apply, machines: undefined })).toThrow();
+  expect(() => encodeSharedStage({ ...apply, score })).toThrow();
   for (const change of [
     { bindings: [] },
     { bindings: [binding, binding] },
@@ -194,6 +204,13 @@ it('encodes a project publication with explicit private values and no private ev
     .find((row) => row.startsWith('private-values\t'))
     ?.split('\t')[3];
   expect(packet.toString('hex')).toBe(expected);
+  const apply = { ...request, purpose: 'apply' as const };
+  expect(() => encodeSharedStage(apply)).toThrow();
+  const controlsOnly = encodeSharedStage({ ...apply, score: { ...apply.score, revision: 2n } });
+  expect(controlsOnly[6]).toBe(2);
+  expect(() =>
+    encodeSharedStage({ ...apply, score: { ...apply.score, revision: 2n, reanchorBeat: 1 } }),
+  ).toThrow();
   expect(packet[87]).toBe(2);
   const offset = 93 + packet.readUInt32LE(89);
   expect(packet[offset]).toBe(5);

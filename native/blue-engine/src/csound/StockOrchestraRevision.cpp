@@ -449,6 +449,7 @@ struct StockOrchestraRevision::Target {
 
   struct Slot {
     std::atomic<uint32_t> leases{0};
+    std::atomic<uint32_t> privateLeases{0};
     std::atomic<bool> quarantined{false};
     // The stock and Machine compilers both serialize under the engine's live compiler lock.
     std::weak_ptr<const RuntimeScorePrivateDefinition> privateDefinition;
@@ -772,7 +773,7 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
       continue;
     }
     if (candidate == current || candidate == predecessor || !slot.privateDefinition.expired() ||
-        slot.quarantined.load(std::memory_order_relaxed)) continue;
+        slot.privateLeases.load(std::memory_order_acquire) || slot.quarantined.load(std::memory_order_relaxed)) continue;
     if (address <= lastLeased || (address < current && candidate > current)) address = candidate;
   }
   if (!address) {
@@ -941,6 +942,11 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
     source += *body;
     const auto [current, predecessor] = target->activeAddresses(std::memory_order_acquire);
     const auto reserved = reserved_.load(std::memory_order_acquire);
+    const auto newDefinition = [&](uint32_t address) {
+      return std::make_shared<RuntimeScorePrivateDefinition>(
+          RuntimeScorePrivateDefinition{target->binding.target, address, definition.controlCount, source,
+                                        definition.routeTarget, route.mixerRoute});
+    };
     uint32_t freeAddress = 0;
     std::shared_ptr<const RuntimeScorePrivateDefinition> existing;
     for (auto address = target->binding.address; address <= target->binding.last; ++address) {
@@ -950,16 +956,16 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
           slot.leases.load(std::memory_order_acquire)) continue;
       auto code = slot.privateDefinition.lock();
       if (code) {
-        if (code->source == source && code->controlCount == definition.controlCount) {
+        if (code->source == source && code->controlCount == definition.controlCount &&
+            code->requestedRoute == definition.routeTarget && code->mixerRoute == route.mixerRoute) {
           existing = std::move(code);
           break;
         }
       } else if (slot.compiledMachineSource == source) {
-        existing = std::make_shared<RuntimeScorePrivateDefinition>(
-            RuntimeScorePrivateDefinition{target->binding.target, address, definition.controlCount, source});
+        existing = newDefinition(address);
         slot.privateDefinition = existing;
         break;
-      } else if (!freeAddress) {
+      } else if (!freeAddress && !slot.privateLeases.load(std::memory_order_acquire)) {
         freeAddress = address;
       }
     }
@@ -968,8 +974,7 @@ std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivat
       continue;
     }
     if (!freeAddress) return std::nullopt;
-    auto code = std::make_shared<RuntimeScorePrivateDefinition>(
-        RuntimeScorePrivateDefinition{target->binding.target, freeAddress, definition.controlCount, std::move(source)});
+    auto code = newDefinition(freeAddress);
     target->slots[freeAddress - target->binding.address].privateDefinition = code;
     newSlots.push_back({target, freeAddress, std::move(route)});
     staged += "instr " + std::to_string(freeAddress) + "\n" + std::string(OrchestraVoicePrefix) +
@@ -1063,6 +1068,35 @@ std::optional<std::vector<RuntimeScorePrivateControlWrite>> StockOrchestraRevisi
   return writes;
 }
 
+std::vector<RuntimeScorePrivateRebinding> StockOrchestraRevision::preparePrivateRebindings(
+    const RuntimeScorePrivateBindings &bindings) {
+  using Key = std::tuple<uint64_t, uint32_t, std::vector<std::string>, std::vector<uint64_t>>;
+  const auto identity = [](const RuntimeScorePrivateVoice &voice) -> Key {
+    std::vector<uint64_t> ids;
+    ids.reserve(voice.occurrence.controls.size());
+    for (const auto &control : voice.occurrence.controls) ids.push_back(control.id);
+    return {voice.occurrence.owner, voice.definition->requestedRoute, voice.definition->mixerRoute, std::move(ids)};
+  };
+  std::map<Key, std::shared_ptr<const RuntimeScorePrivateDefinition>> definitions;
+  std::unordered_set<const RuntimeScorePrivateVoice *> seen;
+  for (const auto &[event, voice] : bindings) {
+    if (!seen.insert(voice.get()).second) continue;
+    auto [at, inserted] = definitions.try_emplace(identity(*voice), voice->definition);
+    // Conflicting destinations for the same authored source cannot infer a
+    // replacement for an existing occurrence. Its preparer must distinguish them.
+    if (!inserted && at->second != voice->definition) at->second.reset();
+  }
+  std::vector<RuntimeScorePrivateRebinding> rebindings;
+  for (const auto &entry : privateVoices_) {
+    auto voice = entry.lock();
+    if (!voice || seen.count(voice.get())) continue;
+    const auto replacement = definitions.find(identity(*voice));
+    if (replacement != definitions.end() && replacement->second)
+      rebindings.push_back({std::move(voice), replacement->second});
+  }
+  return rebindings;
+}
+
 void StockOrchestraRevision::releaseReservation(uint32_t address, bool quarantine) noexcept {
   if (quarantine) {
     for (size_t n = 0; n < count_; ++n) {
@@ -1088,7 +1122,8 @@ void StockOrchestraRevision::reportBudget(OrchestraRevisionReceipt &status) cons
       const auto leases = slot.leases.load(std::memory_order_acquire);
       if (current == address) status.active += leases;
       else if (leases) status.draining += leases;
-      else if (reserved != address && predecessor != address && !slot.quarantined.load(std::memory_order_relaxed)) ++status.available;
+      else if (reserved != address && predecessor != address &&
+              !slot.privateLeases.load(std::memory_order_relaxed) && !slot.quarantined.load(std::memory_order_relaxed)) ++status.available;
     }
   }
 }
@@ -1149,6 +1184,18 @@ void StockOrchestraRevision::retire(double p1, double dispatched) noexcept {
   if (slot.leases.fetch_sub(1, std::memory_order_release) == 1) slot.greatestP1 = 0;
 }
 
+void StockOrchestraRevision::holdPrivate(uint32_t bank, uint32_t address) noexcept {
+  auto *target = find(bank);
+  if (!target || address < target->binding.address || address > target->binding.last) return;
+  target->slots[address - target->binding.address].privateLeases.fetch_add(1, std::memory_order_release);
+}
+
+void StockOrchestraRevision::retirePrivate(uint32_t bank, uint32_t address) noexcept {
+  auto *target = find(bank);
+  if (!target || address < target->binding.address || address > target->binding.last) return;
+  target->slots[address - target->binding.address].privateLeases.fetch_sub(1, std::memory_order_release);
+}
+
 bool StockOrchestraRevision::canUse(uint32_t key, uint32_t address, double lowestPossibleP1) const noexcept {
   const auto *target = find(key);
   if (!target || !target->binding.editable()) return true;
@@ -1186,8 +1233,8 @@ bool StockOrchestraRevision::adoptOwnerChange(const OrchestraRevisionPublication
         address < target->binding.address || address > target->binding.last) return false;
     if (!canUse(claim.target, address, lowestPossibleP1)) return false;
     const auto &slot = target->slots[address - target->binding.address];
-    if (slot.leases.load(std::memory_order_relaxed) || slot.quarantined.load(std::memory_order_acquire))
-      return false;
+    if (slot.leases.load(std::memory_order_relaxed) || slot.privateLeases.load(std::memory_order_relaxed) ||
+        slot.quarantined.load(std::memory_order_acquire)) return false;
     // Without a matching withdrawal, this owner cannot occupy two sites.
     if (claim.ownerKey != claim.expectedOwnerKey &&
         std::any_of(targets_.get(), targets_.get() + count_, [&](const auto &other) {
@@ -1223,9 +1270,11 @@ uint64_t StockOrchestraRevision::recoverInitializationFailure(double authoredP1,
   if (!predecessor || active != static_cast<uint32_t>(dispatchedP1)) return 0;
   // Earlier versions can remain leased across the bad attack. Only restore
   // if the predecessor fits their processing order at the next onset.
+  const auto &currentSlot = target->slots[active - target->binding.address];
+  const auto &restoredSlot = target->slots[predecessor - target->binding.address];
   if (!canUse(target->binding.target, predecessor, target->binding.target) ||
-      target->slots[active - target->binding.address].leases.load(std::memory_order_relaxed))
-    return 0;
+      currentSlot.leases.load(std::memory_order_relaxed) ||
+      restoredSlot.privateLeases.load(std::memory_order_relaxed)) return 0;
   const auto request = target->replacementRequest;
   target->setAddresses(predecessor);
   target->replacementRequest = 0;

@@ -52,7 +52,8 @@ public:
   RuntimeScoreSharedResult controlShared(const RuntimeScoreSharedControl &request);
   RuntimeScoreSharedSnapshot sharedSnapshot(const RuntimeScoreSharedRead &query);
   SharedTransactionReceipt stageSharedTransaction(SharedTransactionStage stage, RuntimeScorePrivateBindings bindings = {},
-                                                    std::vector<RuntimeScorePrivateControlWrite> privateWrites = {});
+                                                    std::vector<RuntimeScorePrivateControlWrite> privateWrites = {},
+                                                    std::vector<RuntimeScorePrivateRebinding> privateRebindings = {});
   SharedTransactionReceipt decideSharedTransaction(const SharedTransactionDecision &decision);
   SharedTransactionSnapshot sharedTransactionSnapshot(const SharedTransactionRead &query);
   RuntimeScoreClipsStatus clipsStatus() noexcept;
@@ -183,7 +184,6 @@ private:
     // with a late claim after the existing transport and binding checks.
     mutable std::optional<SharedTransactionHeader> projectTransaction;
     mutable size_t projectTransactionSlot = 0;
-    mutable const std::vector<RuntimeScorePrivateControlWrite> *privateWrites = nullptr;
 
     long double nextLaunchFrame(uint64_t now) const noexcept;
     size_t clipIndex(uint64_t id) const noexcept;

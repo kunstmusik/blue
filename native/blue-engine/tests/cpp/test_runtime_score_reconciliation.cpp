@@ -2521,7 +2521,7 @@ nchnls = 2
   auto changedWrites = layout->preparePrivateControlWrites(*changedBindings);
   require(changedWrites && !changedWrites->empty(), "Prepare old physical control fan-out");
   SharedTransactionStage edit;
-  edit.purpose = SharedTransactionPurpose::Apply;
+  edit.purpose = SharedTransactionPurpose::Project;
   edit.header = {owner, 3, 2, 12, 1, 2};
   auto clip = RuntimeScoreClip{7, 4, true, {event(31, 0, 3, 0)}};
   clip.trackKey = 7;
@@ -2549,6 +2549,56 @@ nchnls = 2
   block();
   require(std::abs(Loader::csoundGetSpout(cs.get())[32] - 0.6) < 1e-9,
           "The accepted Clip crossing uses the accepted body and releases the outgoing exact Score voices");
+
+  auto phrase = bundle();
+  phrase.occurrences.resize(1);
+  phrase.events[1].occurrence = 0;
+  auto phraseBindings = layout->preparePrivate(cs.get(), std::move(phrase));
+  require(phraseBindings.has_value(), "Prepare two preview attacks on the same occurrence");
+  const auto project = session.sharedTransactionSnapshot({owner});
+  SharedTransactionStage preview;
+  preview.header = {owner, 5, 3, 13, project.run, project.project};
+  preview.startBeat = 0;
+  preview.endBeat = .5;
+  preview.score = SharedHarness::candidate({event(21, 0, .5, 0), event(22, .02, .5, 0)}, {7, 7}, {});
+  preview.score.score.revision = 13;
+  preview.score.score.expectedAppliedRevision = 0;
+  require(session.stageSharedTransaction(std::move(preview), std::move(*phraseBindings)).outcome ==
+              Outcome::Staged, "Stage isolated preview");
+  require(session.decideSharedTransaction({{owner, 6, 3, 13, project.run, project.project}}).outcome ==
+              Outcome::Queued, "Queue the private preview");
+  block();
+  require(std::abs(Loader::csoundGetSpout(cs.get())[32] - .125) < 1e-9,
+          "Only the first preview attack is sounding");
+  const auto sounding = session.sharedTransactionSnapshot({owner});
+  auto replacement = bundle();
+  replacement.definitions.front().body = "aVoice = 3 * gk_blueMachineControl0\nouts aVoice, aVoice\n";
+  replacement.occurrences.resize(1);
+  replacement.events.resize(1);
+  auto replacementBindings = layout->preparePrivate(cs.get(), std::move(replacement));
+  require(replacementBindings.has_value(), "Prepare the new sound without changing the active preview");
+  auto rebindings = layout->preparePrivateRebindings(*replacementBindings);
+  require(!rebindings.empty(), "Match the held and pending occurrence's owner, route and control schema");
+  SharedTransactionStage definition;
+  definition.purpose = SharedTransactionPurpose::Apply;
+  definition.header = {owner, 7, 4, 14, sounding.run, sounding.project};
+  definition.score = SharedHarness::candidate({event(21, 0, 1, 0)}, {7}, {});
+  definition.score.score.revision = sounding.project + 1;
+  definition.score.score.expectedAppliedRevision = sounding.project;
+  require(session.stageSharedTransaction(std::move(definition), std::move(*replacementBindings),
+              {}, std::move(rebindings)).outcome == Outcome::Staged, "Stage definition-only Apply");
+  require(session.decideSharedTransaction({{owner, 8, 4, 14, sounding.run, sounding.project}}).outcome ==
+              Outcome::Queued, "Queue definition-only Apply");
+  block();
+  const auto edited = session.sharedTransactionSnapshot({owner});
+  require(edited.run == sounding.run && edited.project == sounding.project &&
+              edited.mode == SharedTransactionMode::Audition && edited.voiceCount == 1 &&
+              std::abs(Loader::csoundGetSpout(cs.get())[32] - .125) < 1e-9,
+          "Apply preserves the audition clock and first exact activation");
+  for (unsigned i = 0; i < 20; ++i) block();
+  require(session.sharedTransactionSnapshot({owner}).voiceCount == 2 &&
+              std::abs(Loader::csoundGetSpout(cs.get())[32] - .5) < 1e-9,
+          "The second preview attack uses the new code with the same occurrence and old held voice");
   session.finish();
 }
 

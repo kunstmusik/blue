@@ -1219,12 +1219,15 @@ SharedTransactionReceipt CsoundEngine::stageSharedPlaybackTransaction(SharedTran
       return receipt(Outcome::Rejected, Reason::Dependency);
   }
   std::vector<RuntimeScorePrivateControlWrite> writes;
+  std::vector<RuntimeScorePrivateRebinding> rebindings;
   if (stage.purpose != SharedTransactionPurpose::Audition) {
     auto compatible = layout->preparePrivateControlWrites(prepared, stage.privateValues);
     if (!compatible) return receipt(Outcome::Rejected, Reason::Capacity);
     writes = std::move(*compatible);
+    if (!prepared.empty()) rebindings = layout->preparePrivateRebindings(prepared);
   }
-  return runtimeScore_->stageSharedTransaction(std::move(stage), std::move(prepared), std::move(writes));
+  return runtimeScore_->stageSharedTransaction(
+      std::move(stage), std::move(prepared), std::move(writes), std::move(rebindings));
 }
 
 SharedTransactionReceipt CsoundEngine::stagePrivateLive(SharedTransactionStage stage) {

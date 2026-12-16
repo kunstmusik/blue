@@ -16,6 +16,8 @@ struct RuntimeScorePrivateDefinition {
   uint32_t routeTarget, address;
   uint16_t controlCount;
   std::string source;
+  uint32_t requestedRoute = 0;
+  std::vector<std::string> mixerRoute;
 };
 
 struct RuntimeScorePrivateVoice {
@@ -26,6 +28,16 @@ struct RuntimeScorePrivateVoice {
       : definition(std::move(code)), occurrence(std::move(controls)) {
     for (size_t i = 0; i < occurrence.controls.size(); ++i)
       values_[i].store(occurrence.controls[i].value, std::memory_order_relaxed);
+  }
+
+  // Only the performer reads or replaces the attack definition. Swapping
+  // leaves retirement of an earlier definition with the transaction owner.
+  const RuntimeScorePrivateDefinition &attackDefinition() const noexcept {
+    return *(nextDefinition_ ? nextDefinition_ : definition);
+  }
+
+  void exchangeAttackDefinition(std::shared_ptr<const RuntimeScorePrivateDefinition> &staged) const noexcept {
+    nextDefinition_.swap(staged);
   }
 
   void setUnautomatedValue(size_t index, double value) const noexcept {
@@ -48,6 +60,7 @@ struct RuntimeScorePrivateVoice {
   }
 
 private:
+  mutable std::shared_ptr<const RuntimeScorePrivateDefinition> nextDefinition_;
   mutable std::array<std::atomic<double>, SharedPrivateMaxControls> values_{};
 };
 
@@ -55,6 +68,11 @@ struct RuntimeScorePrivateControlWrite {
   std::shared_ptr<const RuntimeScorePrivateVoice> voice;
   size_t index;
   double value;
+};
+
+struct RuntimeScorePrivateRebinding {
+  std::shared_ptr<const RuntimeScorePrivateVoice> voice;
+  std::shared_ptr<const RuntimeScorePrivateDefinition> definition;
 };
 
 using RuntimeScorePrivateBindings =

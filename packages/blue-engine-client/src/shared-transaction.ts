@@ -31,7 +31,7 @@ export interface SharedInputStage extends SharedTransactionFence {
   machines: SharedMachineResources;
 }
 export interface SharedStage extends SharedTransactionFence {
-  purpose?: 'project' | 'audition';
+  purpose?: 'project' | 'audition' | 'apply';
   machines?: SharedMachineResources;
   values?: readonly SharedMachineControlValue[];
   startBeat: number;
@@ -122,11 +122,23 @@ export function encodeSharedStage(stage: SharedStage | SharedInputStage) {
     return b;
   }
   const { score, startBeat, endBeat, owner } = stage;
-  const project = stage.purpose === 'project';
+  const apply = stage.purpose === 'apply';
+  const project = apply || stage.purpose === 'project';
   if (
     score.owner.sessionId !== owner.sessionId ||
     score.owner.generation !== owner.generation ||
     !stage.candidate ||
+    (apply &&
+      (score.revision !== stage.projectRevision + 1n ||
+        score.clips?.length ||
+        score.fixedChannels?.length ||
+        score.loop ||
+        score.reanchorBeat !== undefined ||
+        score.trackKeys.length ||
+        score.readerEntries?.length ||
+        score.trackInstrumentTargets?.length ||
+        score.automations.length ||
+        score.events.length !== (stage.machines?.bindings.length ?? 0))) ||
     (project
       ? (!stage.machines && !stage.values?.length) ||
         score.expectedAppliedRevision !== stage.projectRevision ||
@@ -156,7 +168,7 @@ export function encodeSharedStage(stage: SharedStage | SharedInputStage) {
   const sectionBytes = parts.reduce((size, [, part]) => size + (part ? 5 + part.length : 0), 0);
   const b = frame(op.stage, 83 + (project ? 0 : 29) + sectionBytes);
   writeFence(b, stage);
-  b[6] = project ? 1 : 0;
+  b[6] = apply ? 2 : project ? 1 : 0;
   b[87] = (project ? 1 : 2) + (machines ? 1 : 0) + (values ? 1 : 0);
   let i = 88;
   if (!project) {

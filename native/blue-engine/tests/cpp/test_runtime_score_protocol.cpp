@@ -421,6 +421,10 @@ void checkSharedTransactionFixtures() {
                     assert(!stage.privateBundle && stage.privateValues.size() == 1);
                     const auto& entry = stage.privateValues.front();
                     assert(entry.owner == 7 && entry.control == 9 && entry.value == 0.75);
+                    auto apply = request.payload;
+                    apply[1] = static_cast<char>(SharedTransactionPurpose::Apply);
+                    SharedTransactionStage bindingOnly;
+                    assert(!parseSharedTransactionStage(apply, bindingOnly)); // Not the immediate successor.
                 }
                 if (!decoded) assert(stage.header.command == 99);
                 break;

@@ -1,6 +1,7 @@
 #include "ProjectPerformance.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <iomanip>
 #include <limits>
@@ -15,6 +16,7 @@ using Disposition = ProjectPerformanceDisposition;
 constexpr uint64_t closed = uint64_t{1} << 63;
 constexpr uint64_t maxFrame = uint64_t{1} << 52;
 constexpr size_t maxReservedBytes = 16 * 1024 * 1024;
+constexpr size_t privateTargetTextSize = 32;
 
 bool terminal(Disposition disposition) noexcept {
   return disposition == Disposition::Cancelled || disposition == Disposition::Finished ||
@@ -129,8 +131,12 @@ ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &ba
     }
     std::ostringstream line;
     line.imbue(std::locale::classic());
-    line << std::setprecision(std::numeric_limits<double>::max_digits10)
-         << "i " << target.dispatchP1 << " 0 " << scheduled;
+    line << std::setprecision(std::numeric_limits<double>::max_digits10) << "i ";
+    // Leave room for the currently accepted physical target to be written
+    // at onset. The score-line suffix can contain authored string p-fields.
+    if (voice) line << std::string(privateTargetTextSize, ' ');
+    else line << target.dispatchP1;
+    line << " 0 " << scheduled;
     auto stringBytes = host_.info.maxOwnedStringBytes;
     for (const auto &value : row.pfields) {
       if (const auto *field = std::get_if<std::string>(&value)) {
@@ -365,11 +371,25 @@ bool ProjectPerformance::boundary(uint64_t frame, uint64_t revision, uint64_t or
   bool dispatched = false;
   for (size_t i = 0; i < count; ++i) {
     auto &slot = *due[i];
-    const auto &event = slot.prepared;
+    auto &event = slot.prepared;
     const auto *voice = event.privateVoice.get();
     const auto localSeconds = voice ? event.audibleStart - voice->occurrence.originSeconds : 0;
+    auto target = event.target;
+    if (voice) {
+      const auto &definition = voice->attackDefinition();
+      target.dispatchP1 = definition.address + (target.audibleP1 - std::trunc(target.audibleP1));
+      auto *first = event.scoreLine.data() + 2;
+      auto *last = first + privateTargetTextSize;
+      const auto number = std::to_chars(first, last, target.dispatchP1, std::chars_format::general,
+                                        std::numeric_limits<double>::max_digits10);
+      if (number.ec != std::errc{}) {
+        report(slot, Disposition::RuntimeFailure, frame, "Could not encode the private project input target");
+        continue;
+      }
+      std::fill(number.ptr, last, ' ');
+    }
     const auto result = host_.startOwned(csound_,
-        {event.target, event.audibleStart, event.audibleDuration, event.scoreLine.c_str(), voice, localSeconds},
+        {target, event.audibleStart, event.audibleDuration, event.scoreLine.c_str(), voice, localSeconds},
         &slot.activation);
     if (result == -2) {
       report(slot, Disposition::Cancelled, frame, "The installed project input target changed before onset");
