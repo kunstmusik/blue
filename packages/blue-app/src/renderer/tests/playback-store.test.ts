@@ -400,6 +400,7 @@ describe('playback store authoritative clock', () => {
     const pending = usePlaybackStore.getState().auditionScoreObjects(['sobj-1'], owner);
     await vi.waitFor(() => expect(api.auditionScoreObjects).toHaveBeenCalledOnce());
     await usePlaybackStore.getState().stopAuditioning(owner);
+    usePlaybackStore.getState().setStatus({ status: 'stopping', auditioning: false });
     rejectStart(new Error('Cancelled compilation'));
     await pending;
     expect(usePlaybackStore.getState()).toMatchObject({
@@ -407,7 +408,35 @@ describe('playback store authoritative clock', () => {
       isAuditioning: false,
       auditionOwner: null,
     });
+    expect(toast.error).not.toHaveBeenCalled();
   });
+
+  it.each(['transport Stop', 'host stopping status'])(
+    'reports the current audition start rejection after %s',
+    async (stopSource) => {
+      seedProject(4);
+      const invoke = vi.mocked(window.blueAPI.auditionScoreObjects);
+      const reply = Promise.withResolvers<boolean>();
+      invoke.mockReturnValueOnce(reply.promise);
+      const pending = usePlaybackStore.getState().auditionScoreObjects(['sobj-1']);
+      await vi.waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+
+      if (stopSource === 'transport Stop') {
+        await usePlaybackStore.getState().stop();
+      } else {
+        usePlaybackStore.getState().setStatus({ status: 'stopping' });
+      }
+      expect(usePlaybackStore.getState().status).toBe('stopping');
+
+      reply.reject(new Error('The audition start could not finish.'));
+      await pending;
+      expect(usePlaybackStore.getState()).toMatchObject({ status: 'error', isAuditioning: false });
+      expect(toast.error).toHaveBeenCalledExactlyOnceWith(
+        'Playback failed',
+        expect.objectContaining({ description: 'The audition start could not finish.' }),
+      );
+    },
+  );
 
   it('keeps library audition ownership through lifecycle reports and clears it on ordinary playback', async () => {
     seedProject(4);

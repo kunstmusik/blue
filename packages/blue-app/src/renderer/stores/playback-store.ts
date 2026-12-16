@@ -813,6 +813,8 @@ const initialLifecycle: PlaybackLifecycleIdle = {
 export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, get) => {
   type RuntimeControlOutcome = 'admitted' | 'rejected' | 'unavailable' | 'error' | 'skipped';
   let sharedSeekAttempt = 0;
+  // Explicit audition cancellation can outlast a host status update.
+  let cancelledAuditionAttemptId: number | undefined;
   const isCurrentSharedRun = (fence: SharedPlaybackFence) => {
     const latest = get().sharedPlaybackStatus;
     return (
@@ -1060,13 +1062,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
           }
         }
       } catch (err: unknown) {
-        const current = get().lifecycle;
-        if (
-          (current.phase === 'starting' ||
-            current.phase === 'playing' ||
-            current.phase === 'stopping') &&
-          current.attemptId === attemptId
-        ) {
+        if (isAttemptCurrent(get().lifecycle, attemptId)) {
           get().setError(err instanceof Error ? err.message : String(err));
         }
       }
@@ -1133,13 +1129,7 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
           }
         }
       } catch (err: unknown) {
-        const current = get().lifecycle;
-        if (
-          (current.phase === 'starting' ||
-            current.phase === 'playing' ||
-            current.phase === 'stopping') &&
-          current.attemptId === attemptId
-        ) {
+        if (isAttemptCurrent(get().lifecycle, attemptId)) {
           get().setError(err instanceof Error ? err.message : String(err));
         }
       }
@@ -1212,10 +1202,9 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
           }
         }
       } catch (err: unknown) {
-        const current = get().lifecycle;
         if (
-          (current.phase === 'starting' || current.phase === 'playing') &&
-          current.attemptId === attemptId
+          cancelledAuditionAttemptId !== attemptId &&
+          isAttemptCurrent(get().lifecycle, attemptId)
         ) {
           get().setError(err instanceof Error ? err.message : String(err));
         }
@@ -1224,6 +1213,8 @@ export const usePlaybackStore = create<PlaybackState & PlaybackActions>()((set, 
 
     stopAuditioning: async (owner) => {
       if (!get().isAuditioning || (owner && get().auditionOwner !== owner)) return;
+      const current = get().lifecycle;
+      if ('attemptId' in current) cancelledAuditionAttemptId = current.attemptId;
       await get().stop();
     },
 
