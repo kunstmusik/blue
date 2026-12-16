@@ -57,3 +57,21 @@
 **Rationale**. Trigger evaluation is fresh per accepted tick and may continue through audition. A Clip scene is an atomic sequenced choice. Preserve cycle output through repeated playback until an accepted refresh. New passes need fresh local phase even when compiled definitions are reused.
 
 **Alternatives**. Treating every trigger as a Score revision would cancel Live during audition. Preparing each Clip independently at the boundary risks partial scenes. Replaying late ticks produces an audible burst.
+
+## Implementation baseline for compatibility
+
+Reviewed the Java readers and writers in Blue change `3ca3f405`. `Sound.loadFromXML` accepts the pre-2.6.0 `instrumentText` element and current nested `instrument`. Its writer emits the nested instrument and comment with the common ScoreObject fields. `ObjectBuilder.loadFromXML` maps the pre-2.7.2 `isExternal` value to EXTERNAL or PYTHON and reads current `languageType`, `code`, `commandLine`, `graphicInterface`, `presetGroup`, `comment` and `editEnabled`. Its writer emits the explicit language and current nested fields. TypeScript uses the existing strict Machine aliases and rejects conflicting representations even though the legacy Java loader can take the last value. Java `Instance` resolves library references from the enclosing reference map. Java `LiveData` reads legacy direct placements or `LiveObject` placements and writes bins and sets. The latter passes that same reference map to the nested SoundObject loader and writer. Java has no Machine output-mode rule at that ingress.
+
+The existing TypeScript mode check runs after nested Live XML loading and applies recursively to Instances and PolyObjects. Removing the private-mode prohibition is a deliberate expansion of structural placement eligibility. It needs neither a project migration nor relaxation of malformed nested payload diagnostics. Existing Java compatibility diagnostics continue to govern export.
+
+Java `RealtimeRenderManager.auditionSoundObjects` explicitly stops a running render, filters a copied Score, clears retained layer mute and solo, adds mixer extra time to the upper marker and starts a one-shot render. Shared audition retains selection isolation and one-shot timing. The shared device and independent Live inputs survive the takeover, and the mixer tail is counted separately from the musical range.
+
+Before implementation, `pnpm --filter @blue/data test src/sound-objects/machine-xml.test.ts src/live/live-object.test.ts` passed 89 tests.
+
+## External Machine command lifetime
+
+Java `ObjectBuilder.generateNotes` expands BSB values before passing the author’s command line, duration and current project directory to the selected script engine. Its external failure identifies the ObjectBuilder and command. For live shared preparation the portable evaluator passes the expanded command input to the request-local host adapter. Electron captures the native project directory and request authority. The shared Node score host uses the same shell selection, PATH policy, UTF-8, file placeholders, exclusive reservations, output marker, and default 30-second timeout as ordinary CSD generation.
+
+The external request owns each allocated temporary file and the child started with those paths. Success and command failure settle after the process closes. Abort and timeout terminate the captured process tree and settle after retirement, leaving no temporary files. A host authority change can reject before spawn or discard late output. A subsequent request gets fresh files and its own process. Tests inject a short timeout, abort an active request, refuse a stale request and compare UTF-8 output obtained in an explicit project directory.
+
+Implementation is original within the existing MIT `@blue/data` and `@blue/score-host` scopes and the GPL-3.0-or-later Electron main adapter. It uses existing Node APIs and introduces no new dependencies or third-party material.

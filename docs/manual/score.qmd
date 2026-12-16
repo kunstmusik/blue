@@ -151,6 +151,11 @@ range. During playback, the playhead jumps to that beat, even if you click
 the same start again. If playback is paused, it stays paused at the new
 beat. Drag across the ruler to select a range.
 
+During a [selection audition](workflow-features.qmd#audition-a-selection),
+the ruler still edits the project's render start and range. The audition
+continues on its own timeline. Choose **Play project** to hear the Score
+from the updated start.
+
 Some Scores need Csound to play the complete score directly. In that case
 Blue saves the new start and explains that playback will continue from the
 current position. Press **Stop**, then **Play** to hear the new start.

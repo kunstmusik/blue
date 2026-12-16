@@ -57,6 +57,12 @@ and Both. **Score** is available in Score and Both. Switching output modes
 preserves your score text, scripts, instrument code, and automation settings.
 **Edit code** controls editing in the Score, Instrument, and UDO toolbars.
 
+With compatible Project Audio running, use **Apply to Audio** to make pending
+Machine instrument edits available to future notes. Already sounding notes keep
+their instrument version. If Apply reports a problem, follow the recovery
+message and apply again. During playback, compatible interface controls can
+change the sound immediately. Enabled automation governs its assigned controls.
+
 Blue 3 opens legacy **Sound** objects as Audio Machines and legacy
 **ObjectBuilder** objects as Score Machines, including supported resources
 imported from a library or Blue Share.

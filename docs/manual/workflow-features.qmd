@@ -3,12 +3,23 @@
 ## Audition a selection
 
 Select one or more Score objects and choose **Project → Audition
-ScoreObjects**, or press **Cmd/Ctrl+Shift+A**. Blue renders a disposable
-copy containing only the selected SoundObjects or audio clips, so the active
-project is not rewritten and unrelated timeline items are excluded. The
-audition starts at the earliest selected item's start and runs through the
-latest selected item's end; an enabled mixer can extend the tail by its
-extra render time. Interact with the Score timeline to stop auditioning.
+ScoreObjects**, or press **Cmd/Ctrl+Shift+A**. Audition starts at the earliest
+selected item and preserves the timing between selected SoundObjects and audio
+clips. An enabled mixer can extend the end of the audition by its extra render
+time.
+
+**Preparing audition** means Blue is preparing the selection. The current Score,
+Clips, or earlier audition can keep playing during this step. You can select
+another set of items and audition again to replace the request. **Auditioning**
+appears when the selection takes over. MIDI and Blue Live input remain available.
+
+Use **Stop** to end auditioning, or **Play project** to prepare playback from the
+project's current render start. You can edit that start during audition. Clip
+launching and project looping are available again when auditioning ends.
+
+When shared audition is unavailable and Project Audio is idle, Blue may offer
+**Render selection separately**. Confirm this option to render in a separate
+audio session.
 
 ## Freeze a ScoreObject
 

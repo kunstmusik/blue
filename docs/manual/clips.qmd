@@ -30,7 +30,9 @@ A filled square marks **Stop**. An outlined square marks **Keep Playing**,
 so launching the scene leaves that Track’s current clip playing. Press
 **Space** on a focused empty bin to toggle the marker, or press **Shift+F10**
 to find the Stop marker action. Each marker edit is one undoable action. On
-a populated bin, **Space** launches or stops the clip.
+a populated bin, **Space** launches or stops the clip. Starting a selection
+audition clears playing and queued Clips. Stop the audition to launch Clips
+again.
 
 Drop a single mono or stereo WAV or AIFF from your operating system or Blue's
 File Manager onto a bin. In the bin's context menu, choose **Import audio
@@ -120,8 +122,10 @@ Undo restores the settings with a fresh processor. [Edit an effect during playba
 
 A numeric GenericScore can address an enabled Arrangement instrument by
 number. Library Instances of playable PianoRolls and numeric GenericScores
-can also play. Instruments receive the note's numeric p-fields in their
-authored order. In a session with live Orchestra support, you can use
+can also play. With compatible Project Audio, [Machines](soundobject-types.qmd#machine)
+can play in **Audio**, **Score**, and **Both** modes. A looping Machine clip
+keeps playing its accepted cycle until a replacement cycle is ready.
+Instruments receive the note's numeric p-fields in their authored order. In a session with live Orchestra support, you can use
 **Apply to Audio** for eligible instrument edits while a clip loops. The new
 sound begins with future notes, including notes later in the current loop
 cycle. Earlier notes keep their release. Score uses the same accepted
