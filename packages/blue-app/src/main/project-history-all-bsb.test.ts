@@ -371,6 +371,61 @@ describe('all BSB property/configuration families', () => {
     },
   );
 
+  it('round-trips a Machine subchannel selection with a stable widget identity', async () => {
+    const f = setup('machine');
+    expect(
+      (
+        await f.commit({
+          type: 'addWidget',
+          widgetType: 'BSBSubChannelDropdown',
+          widgetId: 'sub-channel',
+          x: 130,
+          y: 10,
+        })
+      ).status,
+    ).toBe('committed');
+    f.history.checkpointSave();
+    const before = f.session.read().data!.saveToString();
+    const widgetIds = f.fingerprints();
+    expect(before).toContain('<channelOutput>Master</channelOutput>');
+
+    const result = await f.commit(
+      {
+        type: 'updateWidgetProperties',
+        widgetId: 'sub-channel',
+        properties: { channelOutput: 'Room Return' },
+      },
+      { label: 'Change instrument subchannel output', phase: 'single' },
+    );
+    expect(result.status).toBe('committed');
+    const after = f.session.read().data!.saveToString();
+    expect(after).toContain('<channelOutput>Room Return</channelOutput>');
+    expect(f.fingerprints()).toEqual(widgetIds);
+    expect(f.history.isDirty()).toBe(true);
+
+    expect(
+      (
+        await f.history.undo(
+          f.context.nextUndoRequest(f.session.read().documentId!, f.session.read().revision),
+        )
+      ).status,
+    ).toBe('committed');
+    expect(f.session.read().data!.saveToString()).toBe(before);
+    expect(f.fingerprints()).toEqual(widgetIds);
+    expect(f.history.isDirty()).toBe(false);
+
+    expect(
+      (
+        await f.history.redo(
+          f.context.nextRedoRequest(f.session.read().documentId!, f.session.read().revision),
+        )
+      ).status,
+    ).toBe('committed');
+    expect(f.session.read().data!.saveToString()).toBe(after);
+    expect(f.fingerprints()).toEqual(widgetIds);
+    expect(f.history.isDirty()).toBe(true);
+  });
+
   it.each([
     ['gain', { objectName: 'renamed' }],
     ['gain', { minimum: -1 }],

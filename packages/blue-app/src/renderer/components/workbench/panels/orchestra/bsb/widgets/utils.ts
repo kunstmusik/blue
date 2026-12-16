@@ -14,6 +14,7 @@ import {
   estimateTextWidth,
   getHSliderBankDisplaySize,
   getVSliderBankDisplaySize,
+  measureSubChannelDropdownWidth,
 } from '../../../../../../../shared/bsb-widget-layout';
 import {
   getBsbSwingHtmlMaxFontSizePx,
@@ -162,8 +163,7 @@ export function getDropdownDisplayWidth(node: BsbWidgetNodeSnapshot): number {
   if (node.type === 'BSBSubChannelDropdown') {
     const channelOutput =
       typeof node.properties.channelOutput === 'string' ? node.properties.channelOutput : '';
-    const text = channelOutput || node.objectName || 'Sub Channel';
-    maxW = measureTextWidth(text, font);
+    return measureSubChannelDropdownWidth(channelOutput || 'Master');
   } else {
     const itemsRaw = node.properties.dropdownItems;
     const items: Array<{ name?: string; value?: string }> = Array.isArray(itemsRaw)
