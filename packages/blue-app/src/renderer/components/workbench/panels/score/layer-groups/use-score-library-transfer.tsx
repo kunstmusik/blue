@@ -109,9 +109,28 @@ export function useScoreLibraryTransfer({
   const paste = useCallback(
     (position?: Position | null) => {
       if (!source) return;
+      const previous = lastTarget.current;
+      // Resolve against the latest revision, preserving the pointed layer identity
+      // across inserts and rejecting a different container or a removed layer.
+      const location = previous?.location;
+      const sameContainer =
+        location &&
+        previous.projectSessionId === projectSessionId &&
+        location.rootGroupId === scoreRootGroupId &&
+        location.containerPath.length === scoreContainerPath.length &&
+        location.containerPath.every(
+          (entry, i) =>
+            entry.layerId === scoreContainerPath[i]?.layerId &&
+            entry.objectIdentity === scoreContainerPath[i]?.objectIdentity,
+        );
       const target = position
         ? buildTarget(position.layerIndex, position.xBeats)
-        : lastTarget.current;
+        : sameContainer
+          ? buildTarget(
+              layers.findIndex((layer) => layer.layerId === location.layerId),
+              location.startTime,
+            )
+          : null;
       if (
         !target ||
         target.projectSessionId !== projectSessionId ||
@@ -122,7 +141,7 @@ export function useScoreLibraryTransfer({
       }
       void transfer({ kind: 'clipboard', source }, target);
     },
-    [buildTarget, projectSessionId, scoreRootGroupId, source, transfer],
+    [buildTarget, projectSessionId, scoreRootGroupId, scoreContainerPath, layers, source, transfer],
   );
 
   function handleDrag(event: DragEvent<HTMLDivElement>, dropping: boolean) {

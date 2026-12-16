@@ -112,7 +112,7 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function renderTracks() {
+function renderTracks(revision = 21) {
   act(() => {
     root.render(
       <TrackLayerGroupCanvas
@@ -131,7 +131,7 @@ function renderTracks() {
           })),
         }}
         projectSessionId={8}
-        projectRevision={21}
+        projectRevision={revision}
         scoreRootGroupId="tracks"
         scoreContainerPath={[]}
         totalBeats={16}
@@ -238,6 +238,21 @@ describe('Score Library drop targets', () => {
       expect.objectContaining({
         source: { kind: 'clipboard', source: useLibraryStore.getState().clipboard!.source },
         target: expect.objectContaining({
+          location: { rootGroupId: 'tracks', containerPath: [], layerId: 'second', startTime: 3 },
+        }),
+      }),
+    );
+    renderTracks(22);
+    await act(async () => {
+      surface.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, cancelable: true, key: 'v', metaKey: true }),
+      );
+    });
+    expect(previewLibraryTransfer).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        target: expect.objectContaining({
+          projectRevision: 22,
+          timeContextRevision: '22',
           location: { rootGroupId: 'tracks', containerPath: [], layerId: 'second', startTime: 3 },
         }),
       }),
