@@ -198,3 +198,9 @@ IDs follow execution order. [P] marks tasks safe to run together in the same ver
 ## Notes
 
 Track runtime defects and missing evidence separately. A passing document checklist, an unavailable device or a skipped test cannot be counted as implementation acceptance.
+
+## Phase 9: Convergence
+
+- [X] T073 Rebind future private attacks on accepted schedules, including a sounding preview, at the successful Apply boundary while preserving held definitions, routes and occurrence clocks per FR-014 (partial)
+- [X] T074 Publish compatible static control batches independently of unrelated failed Score generation, without accepting invalid edits, and test held audio per FR-013 (partial)
+- [X] T075 Exercise one-shot and looping Clip launches and Return with all three Machine modes under the stock shared host per SC-006 (partial)
