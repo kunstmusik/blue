@@ -1985,6 +1985,9 @@ export class SharedProjectPlayback {
       this.deps.bridge() === bridge;
     const dir = this.deps.projectDirectory();
     const leases: Lease[] = [];
+    // Until the coordinator receives its handle this call owns the native
+    // session, including a graph that has only partly completed registration.
+    let rollback: (() => Promise<void>) | undefined;
     try {
       const requiresMixer = this.deps.requireLiveMixer === true && data.getMixer().isEnabled();
       const [emitMetering, mixerSupported] = await Promise.all([
@@ -2097,12 +2100,9 @@ export class SharedProjectPlayback {
           prepared.startup.meterBindingMap &&
           buildMeterBindingMapPayload(data, prepared.startup.meterBindingMap),
       });
-      if (!isCurrent()) {
-        await handle.dispose();
-        throw new Error('Project audio preparation was cancelled.');
-      }
+      rollback = () => handle.dispose();
+      if (!isCurrent()) throw new Error('Project audio preparation was cancelled.');
       if (prepared.liveOnly && !handle.input) {
-        await handle.dispose();
         throw new Error(
           'This engine cannot play Blue Live input. Select the bundled Blue Engine or press Play for ordinary Score playback.',
         );
@@ -2153,6 +2153,32 @@ export class SharedProjectPlayback {
         loopEnabled: data.isLoopRendering(),
         signal,
       };
+      let releaseRuntimePerformance: (() => void) | undefined;
+      const capturePath = process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH;
+      let captured: RuntimeScoreSharedSnapshot | undefined;
+      let detached = false;
+      const dispose = async () => {
+        // A device close can be retried. Detach observers and release media only once.
+        if (detached) return handle.dispose();
+        detached = true;
+        try {
+          await this.detachGraph(
+            graph,
+            releaseRuntimePerformance,
+            Boolean(capturePath && captured),
+          );
+        } finally {
+          try {
+            await handle.dispose();
+            if (capturePath && captured)
+              await this.writeCaptureActions(capturePath, captured, graph, documentId);
+          } finally {
+            for (const lease of graph.scoreLeases.values()) lease.release();
+            for (const lease of graph.clipLeases.keys()) lease.release();
+          }
+        }
+      };
+      rollback = dispose;
       this.retainScoreReaders(graph, prepared, leases);
       for (const lease of leases.splice(0)) lease.release();
       const client = bridge.getClient();
@@ -2186,7 +2212,6 @@ export class SharedProjectPlayback {
           diagnostic: (message) => this.deps.inputDiagnostic?.(message),
         });
       }
-      const capturePath = process.env.BLUE_SHARED_PLAYBACK_CAPTURE_PATH;
       if (handle.orchestra && prepared.startup.liveOrchestra) {
         graph.orchestraDirectory = dir;
         graph.fixedSources = new Map(
@@ -2240,14 +2265,13 @@ export class SharedProjectPlayback {
         graph.orchestra = runtime;
         signal.addEventListener('abort', () => runtime.dispose(), { once: true });
       }
-      const releaseRuntimePerformance = this.deps.registerRuntimePerformance?.(
+      releaseRuntimePerformance = this.deps.registerRuntimePerformance?.(
         data,
         prepared.startup,
         bridge,
         () => isCurrent() && this.graph === graph,
       );
       this.publishOrchestra();
-      let captured: RuntimeScoreSharedSnapshot | undefined;
       return {
         ...handle,
         singleRun: stockScore,
@@ -2256,29 +2280,33 @@ export class SharedProjectPlayback {
           if (capturePath) captured = snapshot;
           return snapshot;
         },
-        dispose: async () => {
-          releaseRuntimePerformance?.();
-          if (capturePath) await graph.orchestra?.pollInitializationFailures();
-          graph.performance?.dispose();
-          graph.orchestra?.dispose();
-          if (this.graph === graph) {
-            this.graph = null;
-            this.publishOrchestra();
-          }
-          graph.gates?.publisher.reset('timeline');
-          try {
-            await handle.dispose();
-            if (capturePath && captured)
-              await this.writeCaptureActions(capturePath, captured, graph, documentId);
-          } finally {
-            for (const lease of graph.scoreLeases.values()) lease.release();
-            for (const lease of graph.clipLeases.keys()) lease.release();
-          }
-        },
+        dispose,
       };
     } catch (error) {
-      for (const lease of leases) lease.release();
+      try {
+        await rollback?.();
+      } finally {
+        for (const lease of leases) lease.release();
+      }
       throw error;
+    }
+  }
+
+  private async detachGraph(
+    graph: Graph,
+    releaseRuntimePerformance: (() => void) | undefined,
+    capture: boolean,
+  ): Promise<void> {
+    try {
+      releaseRuntimePerformance?.();
+      if (capture) await graph.orchestra?.pollInitializationFailures();
+    } finally {
+      const installed = this.graph === graph;
+      if (installed) this.graph = null;
+      graph.performance?.dispose();
+      graph.orchestra?.dispose();
+      graph.gates?.publisher.reset('timeline');
+      if (installed) this.publishOrchestra();
     }
   }
 

@@ -15,7 +15,7 @@ export interface ProjectAudioHost {
   readonly singleRun?: boolean;
   read(): Promise<RuntimeScoreSharedSnapshot>;
   control(command: RuntimeScoreSharedControl): Promise<RuntimeScoreSharedResult>;
-  /** Resolves after the host has relinquished its device. */
+  /** Resolves after releasing the device. A failed release can be retried. */
   dispose(): Promise<void>;
 }
 
@@ -93,6 +93,7 @@ export class ProjectAudioCoordinator {
   private controller: AbortController | null = null;
   private preparation: Preparation | null = null;
   private retirement = Promise.resolve();
+  private failedRelease?: ProjectAudioHost;
   private controls = Promise.resolve();
   private listeners = new Set<(snapshot: ProjectAudioSnapshot) => void>();
 
@@ -402,6 +403,7 @@ export class ProjectAudioCoordinator {
     }
     const controller = new AbortController();
     const lifetime = this.effectiveLifetime;
+    if (use === 'explicit') this.retryFailedRelease();
     const finished = this.retirement.then(() => this.start(fence, lifetime, controller.signal));
     const ready = finished.catch((error: unknown) => {
       if (!this.matches(fence)) return;
@@ -440,7 +442,7 @@ export class ProjectAudioCoordinator {
     } catch (error) {
       failure = { error };
     } finally {
-      if (!adopted && host) await host.dispose();
+      if (!adopted && host) await this.releaseHost(host);
     }
     if (failure) this.failPreparation(fence, failure.error);
   }
@@ -498,7 +500,26 @@ export class ProjectAudioCoordinator {
     }
   }
 
+  private async releaseHost(host: ProjectAudioHost): Promise<void> {
+    try {
+      await host.dispose();
+    } catch (error) {
+      this.failedRelease = host;
+      throw error;
+    }
+  }
+
+  // A failed close blocks automatic warmup. A later explicit start or generation
+  // change can retry that close, but may only open a device after it succeeds.
+  private retryFailedRelease(): void {
+    const host = this.failedRelease;
+    if (!host || this.preparation) return;
+    this.failedRelease = undefined;
+    this.retirement = this.retirement.catch(() => this.releaseHost(host));
+  }
+
   private retire(reason: string | null = null): void {
+    this.retryFailedRelease();
     const preparation = this.preparation;
     const host = this.host;
     const controller = this.controller;
@@ -512,7 +533,7 @@ export class ProjectAudioCoordinator {
     this.diagnostic = reason;
     this.effectiveLifetime = this.desiredLifetime;
     this.controls = Promise.resolve();
-    const closing = host ? Promise.resolve().then(() => host.dispose()) : undefined;
+    const closing = host ? Promise.resolve().then(() => this.releaseHost(host)) : undefined;
     this.retirement = Promise.all([this.retirement, preparation?.finished, closing]).then(() => {});
     void this.retirement.catch((error: unknown) => {
       if (this.generation !== retirementGeneration || this.preparation) return;

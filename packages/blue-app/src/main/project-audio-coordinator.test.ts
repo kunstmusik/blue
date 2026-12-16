@@ -94,6 +94,53 @@ describe('project audio coordinator', () => {
     expect(await coordinator.acquire(owner)).toMatchObject({ readiness: 'ready' });
   });
 
+  it.each(['retry', 'audio off', 'switch project'])(
+    'retries a failed startup cleanup before opening another host on %s',
+    async (action) => {
+      const { coordinator, start } = fixture('renderOnPlay');
+      const failed = makeHost(1n);
+      failed.read.mockRejectedValueOnce(new Error('Invalid initial snapshot'));
+      failed.dispose.mockRejectedValueOnce(new Error('Device busy'));
+      start.mockResolvedValueOnce(failed);
+      expect(await coordinator.powerOn(fence(coordinator))).toMatchObject({
+        readiness: 'failed',
+        diagnostic: 'Device busy',
+      });
+      const closed = deferred<void>();
+      failed.dispose.mockReturnValueOnce(closed.promise);
+      const recover = async () => {
+        if (action === 'switch project') coordinator.setProject('other', 'renderOnPlay');
+        if (action === 'audio off')
+          expect(await coordinator.audioOff(fence(coordinator))).toBe(true);
+        return coordinator.powerOn(fence(coordinator));
+      };
+      const pending = recover();
+      await vi.waitFor(() => expect(failed.dispose).toHaveBeenCalledTimes(2));
+      expect(start).toHaveBeenCalledOnce();
+      closed.resolve();
+      expect(await pending).toMatchObject({ readiness: 'ready', diagnostic: null });
+      expect(start).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('never starts a second device while a previous host still fails to close', async () => {
+    const { coordinator, hosts, start } = fixture('renderOnPlay');
+    await coordinator.acquire(fence(coordinator));
+    const host = hosts[0]!;
+    host.dispose.mockRejectedValue(new Error('Still busy'));
+    expect(await coordinator.audioOff(fence(coordinator))).toBe(false);
+    expect(await coordinator.powerOn(fence(coordinator))).toMatchObject({
+      readiness: 'failed',
+      diagnostic: 'Still busy',
+    });
+    expect(host.dispose).toHaveBeenCalledTimes(2);
+    expect(start).toHaveBeenCalledOnce();
+    host.dispose.mockResolvedValue(undefined);
+    expect(await coordinator.powerOn(fence(coordinator))).toMatchObject({ readiness: 'ready' });
+    expect(host.dispose).toHaveBeenCalledTimes(3);
+    expect(start).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a device release failure visible when cold audio is rearmed', async () => {
     const { coordinator, start, hosts } = fixture('renderOnPlay');
     const owner = fence(coordinator);

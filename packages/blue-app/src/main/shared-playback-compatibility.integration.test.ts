@@ -436,6 +436,33 @@ it.each(lifetimes)(
   },
 );
 
+it('releases an unadopted graph if runtime registration fails and allows a fresh Play', async () => {
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const first = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+  const second = makeProjectAudioHost(parkedProjectAudio({ sessionId: 2n, generation: 2n }, 1n));
+  const start = vi
+    .spyOn(bridge, 'startSharedPlayback')
+    .mockResolvedValueOnce({ ...first, publish: vi.fn() })
+    .mockResolvedValueOnce({ ...second, publish: vi.fn() });
+  const register = vi
+    .fn(() => () => {})
+    .mockImplementationOnce(() => {
+      throw new Error('Cannot register controls');
+    });
+  const app = harness(new BlueData(), bridge, null, () => true, register);
+  try {
+    expect(await app.shared.play()).toBeNull();
+    expect(first.dispose).toHaveBeenCalledOnce();
+    expect(app.shared.standaloneClipsConflict()).toBeUndefined();
+    expect(await app.shared.play()).toBe(true);
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    await app.dispose();
+  }
+  expect(first.dispose).toHaveBeenCalledOnce();
+  expect(second.dispose).toHaveBeenCalledOnce();
+});
+
 it('keeps runtime controls on the parked Always On graph and retires them with Audio Off', async () => {
   const bridge = new EngineBridge(window, 'unused-sidecar');
   const host = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
