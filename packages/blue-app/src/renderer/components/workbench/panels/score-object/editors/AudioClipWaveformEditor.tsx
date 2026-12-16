@@ -479,7 +479,7 @@ function AudioClipWaveformEditorContent({
   );
 
   const handleWheel = useCallback(
-    (event: React.WheelEvent<HTMLDivElement>) => {
+    (event: WheelEvent) => {
       if (sourceLength <= 0 || visibleSpan <= 0) return;
       if (event.ctrlKey || event.metaKey) {
         event.preventDefault();
@@ -515,6 +515,14 @@ function AudioClipWaveformEditorContent({
       visibleSpan,
     ],
   );
+
+  // This viewport owns zoom and horizontal pan, which must suppress browser defaults.
+  useLayoutEffect(() => {
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    viewport.addEventListener('wheel', handleWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', handleWheel);
+  }, [handleWheel]);
 
   const fades: Array<{
     direction: 'in' | 'out';
@@ -764,7 +772,6 @@ function AudioClipWaveformEditorContent({
             aria-label="Recording waveform and source beat grid"
             aria-describedby={fades.length ? id + '-fades' : undefined}
             className="relative min-h-[120px] flex-1 overflow-hidden bg-app-canvas text-app-text outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-app-focus select-none"
-            onWheel={handleWheel}
             onContextMenu={(event) => {
               contextPointRef.current = pxToSeconds(event.clientX);
               const handleTarget = (event.target as HTMLElement | null)?.closest('[data-handle]');

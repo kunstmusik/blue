@@ -1892,6 +1892,7 @@ export default function TrackLayerGroupCanvas({
           const [objectId, values] = pending[i]!;
           const item = gesture.originals.find((entry) => entry.objectId === objectId);
           if (!item?.editorTarget) continue;
+          // The snapshot projects both legacy and excerpt fade values from output seconds at each edge.
           const end = item.startBeats + item.durationBeats;
           const phase =
             total === 1 ? 'single' : i === 0 ? 'begin' : i === total - 1 ? 'end' : 'update';
@@ -1903,19 +1904,15 @@ export default function TrackLayerGroupCanvas({
                 patch: {
                   ...(values.fadeInBeats !== undefined
                     ? {
-                        fadeIn: item.audio?.excerpt
-                          ? audioOutputSeconds(
-                              item.startBeats,
-                              item.startBeats + values.fadeInBeats,
-                            )
-                          : beatsToSeconds(values.fadeInBeats),
+                        fadeIn: audioOutputSeconds(
+                          item.startBeats,
+                          item.startBeats + values.fadeInBeats,
+                        ),
                       }
                     : {}),
                   ...(values.fadeOutBeats !== undefined
                     ? {
-                        fadeOut: item.audio?.excerpt
-                          ? audioOutputSeconds(end - values.fadeOutBeats, end)
-                          : beatsToSeconds(values.fadeOutBeats),
+                        fadeOut: audioOutputSeconds(end - values.fadeOutBeats, end),
                       }
                     : {}),
                 },

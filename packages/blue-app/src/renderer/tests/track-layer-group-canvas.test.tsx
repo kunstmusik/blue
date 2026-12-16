@@ -1071,6 +1071,11 @@ describe('Track layer timeline gestures', () => {
 
   it('drags an AudioClip fade handle and commits the fade in seconds', () => {
     const group = makeTrackGroup([makeAudioItem('audio-object', 3, 2)]);
+    group.audioClipTempoMap = {
+      enabled: true,
+      visible: false,
+      points: [{ beat: 0, tempo: 120, curveType: 'constant' }],
+    };
     const { host, root, surface } = renderTrackCanvas(group);
 
     act(() => mouse(surface, 'mousemove', 80, 15));
@@ -1138,6 +1143,45 @@ describe('Track layer timeline gestures', () => {
     );
     act(() => root.unmount());
   });
+
+  it.each([
+    { side: 'in', field: 'fadeIn', dragPixels: 25, seconds: 1.25 },
+    { side: 'out', field: 'fadeOut', dragPixels: -25, seconds: 0.75 },
+  ])(
+    'commits the legacy fade-$side using the clock at its anchor',
+    ({ side, field, dragPixels, seconds }) => {
+      const item = makeAudioItem('legacy-audio', 3, 4);
+      const group = makeTrackGroup([item]);
+      group.audioClipTempoMap = {
+        enabled: true,
+        visible: false,
+        points: [
+          { beat: 0, tempo: 60, curveType: 'constant' },
+          { beat: 4, tempo: 120, curveType: 'constant' },
+        ],
+      };
+      const { host, root, surface } = renderTrackCanvas(group, [group], { tempo: 60 });
+      act(() => mouse(surface, 'mousemove', 100, 15));
+      const handle = host.querySelector(`[data-fade-handle="${side}"]`);
+      expect(handle).toBeTruthy();
+      act(() => {
+        mouse(handle!, 'mousedown', 110, 4);
+        mouse(window, 'mousemove', 110 + dragPixels, 4);
+        mouse(window, 'mouseup', 110 + dragPixels, 4);
+      });
+      expect(useProjectStore.getState().applyProjectDocumentPatch).toHaveBeenCalledExactlyOnceWith(
+        {
+          score: {
+            type: 'updateTypeSpecificEditor',
+            target: expect.objectContaining(item.editorTarget!),
+            patch: { [field]: seconds },
+          },
+        },
+        expect.objectContaining({ label: 'Edit Audio Fade', phase: 'single' }),
+      );
+      act(() => root.unmount());
+    },
+  );
 
   it('shows the Track background selection commands', () => {
     const group = makeTrackGroup([makeItem('track-object', 1, 1)]);

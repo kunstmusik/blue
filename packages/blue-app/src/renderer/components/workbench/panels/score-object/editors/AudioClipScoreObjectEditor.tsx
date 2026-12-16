@@ -231,8 +231,8 @@ function AudioClipScoreObjectEditorContent({
 
   const formattedCanonicalStart = formatCompactNumber(canonicalStart, 4);
   const formattedCanonicalEnd = formatCompactNumber(canonicalEnd, 4);
-  const draftStart = Number(startDraft);
-  const draftEnd = Number(endDraft);
+  const draftStart = startDraft.trim() ? Number(startDraft) : NaN;
+  const draftEnd = endDraft.trim() ? Number(endDraft) : NaN;
   const resolvedStart =
     startDraft === formattedCanonicalStart
       ? canonicalStart

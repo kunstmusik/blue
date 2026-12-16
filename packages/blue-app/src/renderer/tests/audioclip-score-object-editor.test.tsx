@@ -608,12 +608,24 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
       const viewport = container!.querySelector(
         '[role="group"][aria-label="Recording waveform and source beat grid"]',
       )!;
-      const zoomInAt = (clientX: number) =>
-        act(() =>
-          viewport.dispatchEvent(
-            new WheelEvent('wheel', { bubbles: true, ctrlKey: true, deltaY: -1, clientX }),
-          ),
-        );
+      const zoomInAt = (clientX: number) => {
+        const event = new WheelEvent('wheel', {
+          bubbles: true,
+          cancelable: true,
+          ctrlKey: true,
+          deltaY: -1,
+          clientX,
+        });
+        act(() => viewport.dispatchEvent(event));
+        expect(event.defaultPrevented).toBe(true);
+      };
+      const verticalScroll = new WheelEvent('wheel', {
+        bubbles: true,
+        cancelable: true,
+        deltaY: 40,
+      });
+      act(() => viewport.dispatchEvent(verticalScroll));
+      expect(verticalScroll.defaultPrevented).toBe(false);
       const resetZoom = () =>
         act(() =>
           container!
@@ -999,6 +1011,33 @@ describe('AudioClipScoreObjectEditor — Compact UI, TimeUnits, Processing, and 
         edit: { kind: 'fitBeats', beats: 8, startSeconds: 6, endSeconds: 8, mode: 'sync' },
       },
       { label: 'Fit Audio Clip to Beats' },
+    );
+  });
+
+  it('preserves a nonzero source start when a blank draft is followed by an end edit', () => {
+    const onPatch = vi.fn();
+    const doc = createDoc({
+      audioDuration: 10,
+      fileStartTime: 1.5,
+      excerpt: { mode: 'original', endSeconds: 3.5 },
+      fadeIn: 0,
+      fadeOut: 0,
+    });
+    act(() => root!.render(<AudioClipScoreObjectEditor document={doc} onPatch={onPatch} />));
+    const start = container!.querySelector<HTMLInputElement>('input[name="sourceStart"]')!;
+    const end = container!.querySelector<HTMLInputElement>('input[name="sourceEnd"]')!;
+    act(() => setInputValue(start, ''));
+    act(() => start.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onPatch).not.toHaveBeenCalled();
+    act(() => setInputValue(end, '4'));
+    act(() => end.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onPatch).toHaveBeenCalledExactlyOnceWith(
+      {
+        type: 'editAudioClipTiming',
+        target: baseTarget,
+        edit: { kind: 'excerpt', startSeconds: 1.5, endSeconds: 4 },
+      },
+      { label: 'Trim Audio Clip' },
     );
   });
 
