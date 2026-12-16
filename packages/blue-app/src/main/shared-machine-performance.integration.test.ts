@@ -1,6 +1,7 @@
 import {
   BSBKnob,
   GenericInstrument,
+  GenericScore,
   Instance,
   Machine,
   TrackLayerGroup,
@@ -111,6 +112,189 @@ for (const mode of ['SCORE', 'AUDIO', 'BOTH'] as const)
         vi.unstubAllEnvs();
         clearSettingsCache();
         await rm(dir, { recursive: true, force: true });
+      }
+    },
+    30000,
+  );
+
+for (const mode of ['SCORE', 'AUDIO', 'BOTH'] as const)
+  it.skipIf(skipNative)(
+    'launches one-shot and looping ' + mode + ' Clips and returns each to Score',
+    async () => {
+      const directory = await mkdtemp(join(tmpdir(), 'blue-machine-clips-'));
+      const master = join(directory, 'machine-clips.bluemast');
+      setSettingsFilePathForTesting(join(directory, 'settings.json'));
+      clearSettingsCache();
+      vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+      vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
+      const { data, settings, sceneId, clipId, trackId, groupId } =
+        createProjectPerformanceFixture();
+      data.getMixer().setEnabled(false);
+      data.setRenderEndTime(16);
+      for (const assignment of data.getArrangement().getArrangement()) {
+        (assignment.instr as GenericInstrument).setText(
+          'aSignal = 0.015625\nouts aSignal, aSignal',
+        );
+      }
+      const tracks = data.getScore().find((group) => group instanceof TrackLayerGroup)!;
+      const track = tracks[0]!;
+      const instrument = new GenericInstrument();
+      instrument.setText('aSignal = p4\naRight = 0\nouts aSignal, aRight');
+      track.setInstrument(instrument);
+      const sequenced = new GenericScore();
+      sequenced.setTimeBehavior(TimeBehavior.NONE);
+      sequenced.setSubjectiveDuration(TimeDuration.beats(16));
+      sequenced.setScoreText(
+        Array.from({ length: 128 }, (_, index) => `i1 ${index / 8} 0.125 0.5`).join('\n'),
+      );
+      track.splice(0, track.length, sequenced);
+
+      const machine = new Machine();
+      machine.setOutputMode(mode);
+      machine.setTimeBehavior(TimeBehavior.NONE);
+      machine.setSubjectiveDuration(TimeDuration.beats(1));
+      machine.setScoreMode('CSOUND_SCORE');
+      machine.setNoteText(
+        mode === 'BOTH' ? 'i1 0 0.5 0.0625\ni<MACHINE_ID> 0 0.5' : 'i1 0 0.5 0.0625',
+      );
+      machine
+        .getBlueSynthBuilder()
+        .setInstrumentText('aSignal = 0.125\naPhase line 0, 0.5, 1\nouts aSignal, aPhase');
+      const libraryId = data.getSoundObjectLibrary().addObject(machine);
+      const clips = data.getClips();
+      clips.launchQuantization = 'None';
+      const loopScene = clips.addScene();
+      const loopClipId = 'looping-machine';
+      for (const [scene, id, launchMode] of [
+        [sceneId!, clipId!, 'oneShot'],
+        [loopScene.id, loopClipId, 'loop'],
+      ] as const) {
+        const item = new Instance();
+        item.setSoundObject(machine);
+        item.setLibraryId(libraryId);
+        item.setTimeBehavior(TimeBehavior.NONE);
+        item.setSubjectiveDuration(TimeDuration.beats(1));
+        clips.setCell(scene, {
+          kind: 'clip',
+          groupId: groupId!,
+          trackId: trackId!,
+          id,
+          mode: launchMode,
+          item,
+        });
+      }
+
+      const host = performanceHost(directory, 'alwaysOn', data);
+      const { shared } = host;
+      const cycleFrames = (60 * settings.sampleRate) / settings.tempo;
+      const sampleOffset = 2048;
+      const advanceTo = async (frame: number) => {
+        await vi.waitFor(
+          async () => expect(Number((await shared.observe())!.frame)).toBeGreaterThan(frame),
+          {
+            timeout: 5000,
+          },
+        );
+      };
+      async function appliedTrackChange(
+        command:
+          | { type: 'launch'; sceneId: string; clipId: string }
+          | { type: 'return-track'; trackId: string },
+      ) {
+        const prior = (await shared.observe())!.lastCommandId;
+        const requested = await shared.command({ ...shared.status().fence!, ...command });
+        expect(requested, JSON.stringify(requested)).toEqual({ ok: true });
+        return vi.waitFor(
+          async () => {
+            const native = (await shared.observe())!;
+            const target = command.type === 'launch' ? 'clip' : 'score';
+            const change = native.records.find(
+              ({ result }) =>
+                result.identity > prior &&
+                result.kind === 'reserve' &&
+                result.code === 'applied' &&
+                result.members.some(({ source }) => source.kind === target),
+            );
+            expect(change?.result.effective).toBeDefined();
+            expect(
+              shared.status().tracks.find((status) => status.trackId === trackId),
+            ).toMatchObject(
+              command.type === 'launch'
+                ? { source: 'clip', clipId: command.clipId }
+                : { source: 'score' },
+            );
+            return Number(change!.result.effective!.frame);
+          },
+          { timeout: 3000 },
+        );
+      }
+
+      try {
+        let oneShot = 0,
+          afterOneShot = 0,
+          loop = 0,
+          afterLoop = 0;
+        try {
+          await host.power();
+          expect(await shared.play(), JSON.stringify(shared.status())).toBe(true);
+          oneShot = await appliedTrackChange({
+            type: 'launch',
+            sceneId: sceneId!,
+            clipId: clipId!,
+          });
+          await advanceTo(oneShot + cycleFrames + sampleOffset * 2);
+          afterOneShot = await appliedTrackChange({ type: 'return-track', trackId: trackId! });
+          await advanceTo(afterOneShot + sampleOffset * 3);
+          loop = await appliedTrackChange({
+            type: 'launch',
+            sceneId: loopScene.id,
+            clipId: loopClipId,
+          });
+          await advanceTo(loop + cycleFrames * 2 + sampleOffset * 2);
+          expect(shared.status().tracks.find((status) => status.trackId === trackId)).toMatchObject(
+            {
+              source: 'clip',
+              clipId: loopClipId,
+              clipPhase: { cycleFrames },
+            },
+          );
+          afterLoop = await appliedTrackChange({ type: 'return-track', trackId: trackId! });
+          await advanceTo(afterLoop + sampleOffset * 3);
+          expect(host.start).toHaveBeenCalledTimes(1);
+        } finally {
+          await host.dispose();
+        }
+
+        const pcm = await readFile(master);
+        expect(pcm.subarray(0, 8).toString('ascii')).toBe('BLUEMAST');
+        const sample = (frame: number, channel: number) =>
+          pcm.readDoubleLE(16 + 16 * frame + 8 * channel);
+        const level = { SCORE: 0.0625, AUDIO: 0.125, BOTH: 0.1875 }[mode];
+        expect(sample(oneShot + sampleOffset, 0)).toBeCloseTo(level, 5);
+        expect(sample(oneShot + cycleFrames + sampleOffset, 0)).toBeCloseTo(0, 5);
+        // The next authored Score attack can be up to an eighth of a beat after Return.
+        // Inspect two blocks after that interval to allow for control-block rounding.
+        const scoreLevelAfter = (frame: number) =>
+          Math.max(
+            ...Array.from({ length: 2 * settings.ksmps }, (_, offset) =>
+              sample(frame + sampleOffset * 2 + offset, 0),
+            ),
+          );
+        expect(scoreLevelAfter(afterOneShot)).toBeCloseTo(0.5, 5);
+        for (let cycle = 0; cycle < 3; cycle++) {
+          const frame = loop + cycle * cycleFrames + sampleOffset;
+          expect(sample(frame, 0)).toBeCloseTo(level, 5);
+          expect(sample(frame, 1)).toBeCloseTo(
+            mode === 'SCORE' ? 0 : sampleOffset / cycleFrames,
+            2,
+          );
+        }
+        expect(scoreLevelAfter(afterLoop)).toBeCloseTo(0.5, 5);
+        expect(sample(afterLoop + sampleOffset * 2, 1)).toBeCloseTo(0, 5);
+      } finally {
+        vi.unstubAllEnvs();
+        clearSettingsCache();
+        await rm(directory, { recursive: true, force: true });
       }
     },
     30000,

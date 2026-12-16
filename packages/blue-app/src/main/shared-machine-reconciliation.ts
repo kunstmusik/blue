@@ -1,5 +1,12 @@
 import { createHash } from 'node:crypto';
-import type { BlueSynthBuilder, BlueData, Machine, SharedMachinePlan } from '@blue/data';
+import {
+  prepareSharedMachineInstrument,
+  type BlueSynthBuilder,
+  type BlueData,
+  type Machine,
+  type SharedMachinePlan,
+  type SharedMachineStartup,
+} from '@blue/data';
 import type { SharedMachineControlValue, SharedMachineResources } from '@blue/engine-client';
 import { visitProjectMachines } from '../shared/project-editor';
 import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
@@ -146,12 +153,11 @@ export class SharedMachineReconciliation {
     }
     if (!reason) this.remember();
   }
-  instruments(applyOwner?: string, restoring = false) {
+  instruments(restoring = false) {
     const result = new Map<string, BlueSynthBuilder>();
     for (const [key, row] of this.owners) {
       const accepted = restoring && row.restoring ? row.restoring : row.accepted;
-      if (applyOwner !== key && row.current.source !== accepted.source)
-        result.set(key, accepted.model);
+      if (row.current.source !== accepted.source) result.set(key, accepted.model);
     }
     return result;
   }
@@ -215,6 +221,71 @@ export class SharedMachineReconciliation {
     }
     return result;
   }
+}
+
+/** Build a definition for each audible route without evaluating a generator. Adopt
+ * only its code. The schedule retains its own events, control curves and clocks. */
+export function prepareMachineApplication(
+  owner: string,
+  model: BlueSynthBuilder,
+  startup: SharedMachineStartup,
+  plans: readonly (SharedMachinePlan | undefined)[],
+  trackTargets: ReadonlyMap<string, number> | undefined,
+  fallback: string | null,
+  linked: boolean,
+) {
+  const routes = new Set<string | null>();
+  for (const plan of plans)
+    for (const row of plan?.occurrences ?? []) if (row.ownerId === owner) routes.add(row.trackId);
+  if (!routes.size || fallback) routes.add(fallback);
+  if (linked) routes.add(null);
+  const prepared = new Map(
+    [...routes].map((route) => [route, prepareSharedMachineInstrument(model, route, startup)]),
+  );
+  const occurrences = [...prepared].map(([trackId, { definition, controls }], i) => ({
+    id: String(i),
+    ownerId: owner,
+    trackId,
+    definitionKey: definition.key,
+    originBeat: 0,
+    spanBeats: 1,
+    originSeconds: 0,
+    spanSeconds: 1,
+    controls,
+  }));
+  const resources = bindPrivateMachines(
+    [
+      {
+        instance: 0n,
+        plan: { definitions: [...prepared.values()].map((r) => r.definition), occurrences },
+        events: occurrences.map((_, i) => ({ key: BigInt(i + 1) })),
+        targets: occurrences.map((row) => ({ kind: 'self', occurrenceId: row.id })),
+      },
+    ],
+    trackTargets,
+  )!;
+  const replacements = new Map<SharedMachinePlan, SharedMachinePlan>();
+  for (const plan of plans) {
+    if (!plan?.occurrences.some((o) => o.ownerId === owner)) continue;
+    const definitions = new Map(plan.definitions.map((d) => [d.key, d]));
+    const next = plan.occurrences.map((row) => {
+      if (row.ownerId !== owner) return row;
+      const replacement = prepared.get(row.trackId)!.definition;
+      if (
+        JSON.stringify(definitions.get(row.definitionKey)?.parameterSchema) !==
+        JSON.stringify(replacement.parameterSchema)
+      )
+        throw new Error('Machine control layout changed. Reopen Project Audio.');
+      definitions.set(replacement.key, replacement);
+      return { ...row, definitionKey: replacement.key };
+    });
+    const used = new Set(next.map((o) => o.definitionKey));
+    replacements.set(plan, {
+      definitions: [...definitions.values()].filter((d) => used.has(d.key)),
+      occurrences: next,
+    });
+  }
+  return { resources, replacements };
 }
 
 export interface MachineEventSource {

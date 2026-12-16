@@ -254,8 +254,8 @@ jobs:
           const app = JSON.parse(readFileSync(join(root, 'app-results.json'), 'utf8'));
           const expectedApp = new Map([
             ['shared-audition.integration.test.ts', 5],
-            ['shared-machine.integration.test.ts', 6],
-            ['shared-machine-performance.integration.test.ts', 4],
+            ['shared-machine.integration.test.ts', 8],
+            ['shared-machine-performance.integration.test.ts', 7],
             ['project-performance.integration.test.ts', 20],
             ['project-evaluate.integration.test.ts', 14],
             ['project-performance-parity.integration.test.ts', 10],

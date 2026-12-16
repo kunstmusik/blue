@@ -3,7 +3,11 @@ import { Machine, TrackLayerGroup, Instance } from '@blue/data';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
-import { SharedMachineReconciliation, bindPrivateMachines } from './shared-machine-reconciliation';
+import {
+  SharedMachineReconciliation,
+  bindPrivateMachines,
+  prepareMachineApplication,
+} from './shared-machine-reconciliation';
 
 function fixture() {
   const { data } = createProjectPerformanceFixture();
@@ -48,7 +52,7 @@ it('keeps every linked placement on accepted code through typing, failure, retry
   failed.finish('rejected');
   expect(accepted()).toBe('original');
   const retried = runtime.begin(machine)!;
-  expect(runtime.instruments(retried.owner).size).toBe(0);
+  expect(accepted()).toBe('original');
   retried.finish();
   write('next', 3);
   expect(accepted()).toBe('new');
@@ -87,9 +91,7 @@ it('restores the audible history edge only after the matching score revision is 
   runtime.begin(machine)!.finish();
   write('pending', 4, 'draft');
   expect([...runtime.instruments().values()][0]?.getInstrumentText()).toBe('changed');
-  expect([...runtime.instruments(undefined, true).values()][0]?.getInstrumentText()).toBe(
-    'original',
-  );
+  expect([...runtime.instruments(true).values()][0]?.getInstrumentText()).toBe('original');
   runtime.published(4);
   expect(runtime.status()[selections[0]!]).toMatchObject({ acceptedRevision: 1, state: 'pending' });
   write('changed', 5, 'edited');
@@ -113,10 +115,66 @@ it('reconciles undo during an acknowledged Apply and remembers the applied sourc
     state: 'preparing',
     acceptedRevision: 2,
   });
-  expect(runtime.instruments(undefined, true).size).toBe(0);
+  expect(runtime.instruments(true).size).toBe(0);
   runtime.published(3);
   expect(runtime.status()[selections[0]!]).toMatchObject({ state: 'applied', acceptedRevision: 1 });
   write('applied', 4, 'candidate');
   runtime.published(4);
   expect(runtime.status()[selections[0]!]).toMatchObject({ state: 'applied', acceptedRevision: 2 });
+});
+it('rebinds only the applied owner on all scheduled routes, preserving each cached envelope', () => {
+  const { machine } = fixture();
+  const model = machine.getBlueSynthBuilder();
+  const startup = { csdText: '', dependencySignature: 'startup' };
+  const occurrence = {
+    id: 'first',
+    definitionKey: 'old',
+    ownerId: 'linked',
+    trackId: 'track-1',
+    originBeat: 5,
+    originSeconds: 2.5,
+    spanSeconds: 2,
+    spanBeats: 4,
+    controls: [],
+  };
+  const previous = {
+    key: 'old',
+    body: 'original',
+    trackId: 'track-1',
+    dependencySignature: 'startup',
+    parameterSchema: [],
+  };
+  const plan = {
+    definitions: [previous],
+    occurrences: [occurrence, { ...occurrence, id: 'other', ownerId: 'independent' }],
+  };
+  const otherTrack = {
+    definitions: [{ ...previous, trackId: 'track-2' }],
+    occurrences: [{ ...occurrence, trackId: 'track-2' }],
+  };
+  model.setInstrumentText('aTone = 0.5\nouts aTone, aTone');
+  const { resources, replacements } = prepareMachineApplication(
+    'linked',
+    model,
+    startup,
+    [plan, otherTrack],
+    new Map([
+      ['track-1', 7],
+      ['track-2', 8],
+    ]),
+    null,
+    true,
+  );
+  expect(resources.definitions.map((d) => d.routeTarget)).toEqual([7, 8, 0]);
+  const replaced = replacements.get(plan)!;
+  expect(replaced.occurrences[0]).toEqual({
+    ...occurrence,
+    definitionKey: expect.not.stringMatching(/^old$/),
+  });
+  expect(replaced.occurrences[1]).toBe(plan.occurrences[1]);
+  expect(plan.occurrences[0]!.definitionKey).toBe('old');
+  expect(replacements.get(otherTrack)!.definitions).toHaveLength(1);
+  expect(() =>
+    prepareMachineApplication('linked', model, startup, [plan], new Map(), null, false),
+  ).toThrow(/installed Track route/);
 });

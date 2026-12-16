@@ -372,67 +372,63 @@ export class SharedAudition {
       this.finish(attempt);
     }
   }
-  /** Validate an idle Live or Clip instrument without an audible attack. */
-  async validateInstrument(
+  /** Supply one private event descriptor per route. Apply validates these rows
+   * without scheduling them or replacing the accepted project timeline. */
+  async applyInstrument(
     host: Transport,
     owner: RuntimeScoreOwner,
     machines: SharedMachineResources,
     current: () => boolean,
   ) {
-    const status = await host.readSharedTransaction(owner, this.cursor.get(host));
-    const revisions = await host.dependencies?.();
     if (!current() || this.pending)
       throw new Error(
         'Wait for the current audition request before applying a private instrument.',
       );
-    const candidate = ++this.sequence;
-    const fence: SharedTransactionFence = {
-      owner,
-      candidate,
-      command: ++this.command,
-      epoch: candidate,
-      expectedRun: status.run,
-      projectRevision: status.projectRevision,
-      orchestraRevision: 0n,
-      mixerRevision: 0n,
-      dependency: 0n,
-      ...revisions,
-    };
-    const stage = await host.sendSharedTransaction(
-      {
-        ...fence,
+    return this.applyPrivateResources(host, owner, () => current() && !this.pending, machines);
+  }
+  async publishControls(
+    host: Transport,
+    owner: RuntimeScoreOwner,
+    values: readonly SharedMachineControlValue[],
+    current: () => boolean,
+  ) {
+    return this.applyPrivateResources(host, owner, current, undefined, values);
+  }
+  private async applyPrivateResources(
+    host: Transport,
+    owner: RuntimeScoreOwner,
+    current: () => boolean,
+    machines?: SharedMachineResources,
+    values?: readonly SharedMachineControlValue[],
+  ) {
+    const status = await host.readSharedTransaction(owner, this.cursor.get(host));
+    const events =
+      machines?.bindings.map(({ eventKey }) => ({
+        key: eventKey,
         startBeat: 0,
         endBeat: 1,
-        machines,
-        score: {
-          owner,
-          revision: candidate,
-          expectedAppliedRevision: 0n,
-          endBeat: 1,
-          tailSeconds: 0,
-          tempo: [{ beat: 0, bpm: 60, linear: false }],
-          events: [{ key: 1n, startBeat: 0, endBeat: 1, pfields: [1, 0, 1] }],
-          trackKeys: [],
-          scoreTrackKeys: [0],
-          scoreOrder: [0],
-          automations: [],
-        },
-      },
-      current,
-    );
-    if (stage.outcome !== 'staged')
-      throw new Error(
-        'Cannot compile the private Machine (' +
-          stage.reason +
-          '). Verify the instrument and its routing.',
-      );
-    const result = await this.decide(
+        pfields: [1, 0, 1],
+      })) ?? [];
+    return this.publishProject(
       host,
-      { ...fence, command: ++this.command, action: 'cancel' },
-      () => true,
+      {
+        owner,
+        revision: status.projectRevision + 1n,
+        expectedAppliedRevision: status.projectRevision,
+        endBeat: 1,
+        tailSeconds: 0,
+        tempo: [{ beat: 0, bpm: 60, linear: false }],
+        events,
+        trackKeys: [],
+        scoreTrackKeys: events.map(() => 0),
+        scoreOrder: events.map((_, i) => i),
+        automations: [],
+      },
+      machines,
+      current,
+      values,
+      'apply',
     );
-    if (!['cancelled', 'retired'].includes(result.outcome))
-      throw new Error('The engine could not confirm private instrument validation.');
   }
   async publishLive(
     host: Transport,
@@ -502,6 +498,7 @@ export class SharedAudition {
     machines: SharedMachineResources | undefined,
     current: () => boolean,
     values?: readonly SharedMachineControlValue[],
+    purpose: 'project' | 'apply' = 'project',
   ) {
     if (!host?.privateMachines)
       throw new Error(
@@ -528,7 +525,7 @@ export class SharedAudition {
     const stage = await host.sendSharedTransaction(
       {
         ...fence,
-        purpose: 'project',
+        purpose,
         startBeat: 0,
         endBeat: score.endBeat,
         score,

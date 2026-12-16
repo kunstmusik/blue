@@ -2,6 +2,7 @@ import { createExternalMachineExecutor } from './external-executor';
 import { SharedAudition } from './shared-audition';
 import {
   bindPrivateMachines,
+  prepareMachineApplication,
   SharedMachineReconciliation,
   type MachineEventSource,
 } from './shared-machine-reconciliation';
@@ -11,7 +12,7 @@ import type {
   ProjectAudioRequestResult,
 } from '../shared/project-performance';
 import {
-  prepareSharedMachineInstrument,
+  type SharedMachinePlan,
   prepareSharedAudition,
   collectSharedAuditionAudioReaders,
   createSharedAuditionBase,
@@ -145,6 +146,7 @@ interface SharedClip {
 
 interface Graph {
   machines: SharedMachineReconciliation;
+  auditionPlan?: SharedMachinePlan;
   performance?: ProjectPerformance;
   /** Last confirmed publication. The UI poll can still describe an earlier score. */
   confirmedRevision?: bigint;
@@ -717,15 +719,11 @@ export class SharedProjectPlayback {
     );
   }
 
-  private async queueScoreUpdate(
-    extension?: {
-      startBeat: number;
-      unbounded: boolean;
-      current: () => boolean;
-    },
-    applyOwner?: string,
-    onApplied?: () => void,
-  ): Promise<void> {
+  private async queueScoreUpdate(extension?: {
+    startBeat: number;
+    unbounded: boolean;
+    current: () => boolean;
+  }): Promise<void> {
     this.syncProject();
     const graph = this.graph;
     const before = this.deps.readProject();
@@ -743,12 +741,11 @@ export class SharedProjectPlayback {
     const fence = this.audioFence();
     if (!graph || !before.data || !fence) return;
     graph.machines.sync(before.data, before.revision, before.stateId);
-    if (!applyOwner && !extension && graph.documentRevision === before.revision) return;
+    if (!extension && graph.documentRevision === before.revision) return;
     const { documentId, revision } = before;
     const data = projectForGraph(graph, before.data);
     if (
       !extension &&
-      !applyOwner &&
       graph.documentRevision === revision - 1 &&
       this.deps.bridge()?.handledLiveMixerRevision?.(revision)
     ) {
@@ -847,11 +844,9 @@ export class SharedProjectPlayback {
           readerUnbounded ? -1 : data.getRenderEndTime(),
           orchestraOptions(graph),
           graph.startupTrackIds,
-          (extension || applyOwner) && graph.scoreDocumentRevision === revision
+          extension && graph.scoreDocumentRevision === revision
             ? graph.prepared.startup
             : undefined,
-          undefined,
-          applyOwner,
         );
         if (!preparingCurrent()) return;
 
@@ -871,8 +866,6 @@ export class SharedProjectPlayback {
           (Boolean(graph.orchestra) &&
             requested.startup.liveOrchestra?.fixedProgram !==
               graph.prepared.startup.liveOrchestra?.fixedProgram);
-        if (applyOwner && needsReopen)
-          throw new Error('The Machine requires new startup dependencies. Reopen project audio.');
         const keptTracks = new Set(requested.trackIds);
         const removedTracks = graph.prepared.trackIds.filter((id) => !keptTracks.has(id));
         // A removed source must stop even when the new mixer or instrument
@@ -925,7 +918,6 @@ export class SharedProjectPlayback {
                 new Map([...loops.values()].map(({ id, wire }) => [id, wire.instanceId])),
                 clipLeases,
                 preparingCurrent,
-                applyOwner,
               )
             : [];
         const bindings = new Map(refreshed.map((clip) => [clip.id, clip]));
@@ -940,13 +932,6 @@ export class SharedProjectPlayback {
             : clip;
         });
         if (!preparingCurrent()) return;
-        if (
-          applyOwner &&
-          ![prepared.privateMachinePlan, ...clips.map((c) => c.machine?.plan)].some((plan) =>
-            plan?.occurrences.some((o) => o.ownerId === applyOwner),
-          )
-        )
-          throw new Error('The active schedule no longer uses this instrument.');
         const latest = await graph.handle.read();
         if (!preparingCurrent()) return;
         const candidate = makeSharedPlaybackCandidate(
@@ -989,9 +974,6 @@ export class SharedProjectPlayback {
           admittedRevision = true;
           this.retainClips(graph, clips, next.revision, snapshot.limits.appliedRecords, clipLeases);
           await this.awaitRevision(graph, next.revision, latest.runToken);
-          // The engine has accepted this sound even if the author typed a newer draft
-          // while the receipt was in flight. Record it before the next queued rebuild.
-          onApplied?.();
         };
         const gateIntent = needsReopen
           ? null
@@ -1075,12 +1057,21 @@ export class SharedProjectPlayback {
         }
         this.reason = undefined;
       } catch (error) {
-        if (extension || applyOwner) throw error;
+        if (extension) throw error;
         scoreIssue = {
           kind: 'failed',
           revision,
           reason: error instanceof Error ? error.message : String(error),
         };
+        // Static Machine controls use the installed definitions. A rejected
+        // Score edit must not delay them or replace the accepted timeline.
+        try {
+          await this.publishMachineControlsAfterScoreFailure(graph, current);
+        } catch (controlError) {
+          const message =
+            controlError instanceof Error ? controlError.message : String(controlError);
+          scoreIssue.reason += ' Machine controls could not be confirmed. ' + message;
+        }
       } finally {
         if (scoreIssue && current()) {
           graph.scoreIssue = scoreIssue;
@@ -1115,6 +1106,17 @@ export class SharedProjectPlayback {
       () => {},
     );
     return updated;
+  }
+
+  private async publishMachineControlsAfterScoreFailure(graph: Graph, current: () => boolean) {
+    const host = graph.handle.audition;
+    if (!host?.privateMachines || !current()) return;
+    const controls = graph.machines.changedControls();
+    if (!controls.length) return;
+    const { owner } = await graph.handle.read();
+    if (!current()) return;
+    await this.auditions.publishControls(host, owner, controls, current);
+    graph.machines.confirmControls(controls);
   }
 
   async dispose(): Promise<void> {
@@ -1166,66 +1168,52 @@ export class SharedProjectPlayback {
     if (!application) return { ...result, disposition: 'superseded' };
     this.publishStatus();
     try {
-      const scheduled = [
-        graph.prepared.privateMachinePlan,
-        ...Array.from(graph.clips.values(), (c) => (c.wire.loop ? c.machine?.plan : undefined)),
-      ].some((plan) => plan?.occurrences.some((o) => o.ownerId === application.owner));
-      if (scheduled) {
-        await this.queueScoreUpdate(undefined, application.owner, () => {
-          if (this.graph === graph && !graph.signal.aborted) application.finish();
-        });
-      } else {
-        const route = request.target.clips?.trackId ?? null;
-        const { definition, controls } = prepareSharedMachineInstrument(
+      const current = () =>
+        graph === this.graph &&
+        application.current() &&
+        !graph.signal.aborted &&
+        this.deps.readProject().revision === application.revision;
+      const publish = async () => {
+        if (!current()) return;
+        const plans = [
+          graph.prepared.privateMachinePlan,
+          this.auditions.sounding ? graph.auditionPlan : undefined,
+          ...Array.from(graph.clips.values(), (c) => c.machine?.plan),
+        ];
+        const { resources, replacements } = prepareMachineApplication(
+          application.owner,
           machine.getBlueSynthBuilder(),
-          route,
           {
             csdText: graph.prepared.startup.csdText,
             dependencySignature: graph.prepared.startupDependencySignature,
           },
-        );
-        const resources = bindPrivateMachines(
-          [
-            {
-              instance: 0n,
-              events: [{ key: 1n }],
-              targets: [{ kind: 'self', occurrenceId: 'validation' }],
-              plan: {
-                definitions: [definition],
-                occurrences: [
-                  {
-                    id: 'validation',
-                    ownerId: application.owner,
-                    trackId: route,
-                    definitionKey: definition.key,
-                    originBeat: 0,
-                    spanBeats: 1,
-                    originSeconds: 0,
-                    spanSeconds: 1,
-                    controls,
-                  },
-                ],
-              },
-            },
-          ],
+          plans,
           graph.keys.trackTargets,
+          request.target.clips?.trackId ?? null,
+          request.target.ownerKind === 'library',
         );
         const native = await graph.handle.read();
-        await this.auditions.validateInstrument(
-          graph.handle.audition,
+        if (!current()) return;
+        await this.auditions.applyInstrument(
+          graph.handle.audition!,
           native.owner,
-          resources!,
-          () => this.graph === graph && application.current() && !graph.signal.aborted,
+          resources,
+          current,
         );
-      }
-      if (
-        graph !== this.graph ||
-        !application.current() ||
-        graph.signal.aborted ||
-        this.deps.readProject().revision !== application.revision
-      )
-        return { ...result, disposition: 'superseded' };
-      if (!scheduled) application.finish();
+        if (graph !== this.graph || graph.signal.aborted) return;
+        // Record what the engine adopted before another edit can reuse its cached bindings.
+        const replace = (plan?: SharedMachinePlan) => plan && (replacements.get(plan) ?? plan);
+        const plan = replace(graph.prepared.privateMachinePlan);
+        if (plan) graph.prepared = { ...graph.prepared, privateMachinePlan: plan };
+        graph.auditionPlan = replace(graph.auditionPlan);
+        for (const clip of graph.clips.values())
+          if (clip.machine?.plan) clip.machine.plan = replace(clip.machine.plan);
+        application.finish();
+      };
+      const applied = this.editQueue.then(publish);
+      this.editQueue = applied.catch(() => {});
+      await applied;
+      if (!current()) return { ...result, disposition: 'superseded' };
       return { ...result, disposition: 'accepted' };
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
@@ -1348,6 +1336,7 @@ export class SharedProjectPlayback {
         valid,
       );
       if (!current()) return { ...result, disposition: 'superseded' };
+      graph.auditionPlan = prepared.privateMachinePlan;
       this.trackIntents.clear();
       this.trackIssues.clear();
       await this.coordinator.refresh(fence);
@@ -3016,7 +3005,6 @@ export class SharedProjectPlayback {
     startupTrackIds?: readonly string[],
     readerExtensionOf?: Eligible['startup'],
     selected?: readonly ScoreObject[],
-    applyOwner?: string,
   ): Promise<Eligible> {
     const assertCurrent = () => {
       signal.throwIfAborted();
@@ -3094,7 +3082,7 @@ export class SharedProjectPlayback {
         assertCurrent();
         return client ?? undefined;
       },
-      acceptedPrivateMachineInstruments: this.graph?.machines.instruments(applyOwner, !selected),
+      acceptedPrivateMachineInstruments: this.graph?.machines.instruments(!selected),
       startupTrackIds,
       readerExtensionOf,
       liveOrchestra: orchestra
@@ -3558,7 +3546,6 @@ export class SharedProjectPlayback {
     instances: ReadonlyMap<string, bigint>,
     leases: Lease[],
     isCurrent: () => boolean,
-    applyOwner?: string,
   ): Promise<SharedClip[]> {
     const base = clipMediaBasePath(this.deps.readProject());
     const directory = base ? dirname(base) : this.deps.projectDirectory();
@@ -3572,7 +3559,7 @@ export class SharedProjectPlayback {
       privateMachines: !!graph.handle.audition?.privateMachines,
       isCurrent,
       ensureJavaRuntime: async () => (await this.deps.ensureJava?.(data)) ?? undefined,
-      acceptedPrivateMachineInstruments: graph.machines.instruments(applyOwner, true),
+      acceptedPrivateMachineInstruments: graph.machines.instruments(true),
       getSourceIdentity: getRuntimeScoreSourceIdentity,
       liveOrchestra: orchestraOptions(graph),
       startupTrackIds: graph.startupTrackIds,

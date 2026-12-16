@@ -155,9 +155,15 @@ for (const mode of ['AUDIO', 'BOTH'] as const)
     },
     30000,
   );
-it.skipIf(skipNative)(
-  'updates the sounding private level without adopting typed code or restarting its envelope',
-  async () => {
+it.skipIf(skipNative).each([
+  {
+    title: 'updates a held Machine without applying typed code or restarting its envelope',
+    invalidScore: false,
+  },
+  { title: 'updates a held Machine while an unrelated Score edit is rejected', invalidScore: true },
+])(
+  '$title',
+  async ({ invalidScore }) => {
     const dir = await mkdtemp(join(tmpdir(), 'blue-machine-stem-'));
     setSettingsFilePathForTesting(join(dir, 'settings.json'));
     clearSettingsCache();
@@ -197,11 +203,30 @@ it.skipIf(skipNative)(
         await host.power();
         expect(await shared.play()).toBe(true);
         early = await capture();
+        const before = (await shared.observe())!;
+        if (invalidScore) {
+          const broken = new Machine();
+          broken.setName('Invalid Score Machine');
+          broken.setOutputMode('SCORE');
+          broken.setScoreMode('CSOUND_SCORE');
+          broken.setSubjectiveDuration(TimeDuration.beats(4));
+          broken.setNoteText('f1 0 256 10 1');
+          layer.push(broken);
+        }
         instrument.setInstrumentText('invalid draft that must not affect sending a preset');
         expect(instrument.updateWidgetValue('gain', 0.75)).toBe(true);
         project.recordMutation({ changed: true });
         shared.onProjectEdit();
         await shared.whenEditsSettled();
+        const after = (await shared.observe())!;
+        expect(after.runToken).toBe(before.runToken);
+        if (invalidScore) {
+          expect(shared.status().reason).toContain('Invalid Score Machine');
+          expect(shared.status().reason).toContain('Unsupported score statement: f1 0 256 10 1');
+          expect(after.appliedRevision).toBe(before.appliedRevision);
+        } else {
+          expect(after.appliedRevision).toBeGreaterThan(before.appliedRevision);
+        }
         late = await capture();
         expect(host.start).toHaveBeenCalledTimes(1);
       } finally {
@@ -304,6 +329,76 @@ it.skipIf(skipNative)(
           3,
         );
       }
+    } finally {
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  30000,
+);
+it.skipIf(skipNative)(
+  'applies a new sound only to the next attack of an already sounding audition',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-apply-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    const master = join(dir, 'apply.bluemast');
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
+    const { data } = createProjectPerformanceFixture({ kind: 'zero-track' });
+    const layer = (data.getScore()[0] as PolyObject)[0]!;
+    const machine = new Machine();
+    machine.setOutputMode('BOTH');
+    machine.setScoreMode('CSOUND_SCORE');
+    machine.setTimeBehavior(TimeBehavior.NONE);
+    machine.setSubjectiveDuration(TimeDuration.beats(8));
+    machine.setNoteText('i<MACHINE_ID> 0 8\ni<MACHINE_ID> 4 3');
+    const body = (level: number) => 'aLevel = ' + level + '\nouts aLevel,aLevel';
+    machine.getBlueSynthBuilder().setInstrumentText(body(0.125));
+    layer.splice(0, 1, machine);
+    const target =
+      createScoreDocumentSnapshot(data).layerGroups[0]!.layers[0]!.items[0]!.editorTarget!;
+    const host = performanceHost(dir, 'alwaysOn', data);
+    const { shared, project } = host;
+    try {
+      try {
+        await host.power();
+        const preview = await shared.audition(42, {
+          ...shared.status().fence!,
+          callerId: 'window',
+          attemptId: 1,
+          operation: 'start',
+          target: { timelineIds: [target.selectionId] },
+        });
+        expect(preview, preview.reason).toMatchObject({ disposition: 'accepted' });
+        machine.getBlueSynthBuilder().setInstrumentText(body(0.25));
+        project.recordMutation({ changed: true });
+        shared.onProjectEdit();
+        await shared.whenEditsSettled();
+        const applied = await shared.applyMachine({
+          ...shared.status().fence!,
+          callerId: 'window',
+          attemptId: 2,
+          target,
+          expectedSourceRevision: project.read().revision,
+        });
+        expect(applied, applied.reason).toMatchObject({ disposition: 'accepted' });
+        expect(shared.status().audition?.sounding).toBeDefined();
+        await vi.waitFor(() => expect(shared.status().audition?.sounding).toBeUndefined(), {
+          timeout: 7000,
+        });
+        expect(host.start).toHaveBeenCalledTimes(1);
+      } finally {
+        await host.dispose();
+      }
+      const pcm = await readFile(master);
+      const level = (frame: number) => pcm.readDoubleLE(16 + frame * 16);
+      let onset = 0;
+      while (onset < (pcm.length - 16) / 16 && level(onset) === 0) onset++;
+      expect(level(onset + 48000)).toBeCloseTo(0.125, 6);
+      expect(level(onset + 100000)).toBeCloseTo(0.375, 6);
+      expect(level(onset + 174000)).toBeCloseTo(0.125, 6);
     } finally {
       vi.unstubAllEnvs();
       clearSettingsCache();
