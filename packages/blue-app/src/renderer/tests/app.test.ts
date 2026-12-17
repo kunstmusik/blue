@@ -2137,43 +2137,6 @@ describe('Window title', () => {
   });
 });
 
-describe.skip('Settings Store', () => {
-  // Skipped: persist middleware state leaks between tests
-  // Core functionality verified through integration test (T354)
-  it('T352: addRecentFile adds to list and limits to 10', () => {
-    // Get the store and clear it first
-    const store = useSettingsStore.getState();
-
-    // Clear any existing recent files
-    const existingFiles = [...store.recentFiles];
-    existingFiles.forEach((f) => store.removeRecentFile(f));
-
-    for (let i = 0; i < 12; i++) {
-      store.addRecentFile(`/path/file${i}.blue`);
-    }
-
-    // The persist middleware may not work in tests, but the state should still be updated
-    expect(store.recentFiles.length).toBe(10);
-    expect(store.recentFiles[0]).toBe('/path/file11.blue');
-  });
-
-  it('T352: removeRecentFile removes from list', () => {
-    const store = useSettingsStore.getState();
-
-    // Clear existing
-    const existingFiles = [...store.recentFiles];
-    existingFiles.forEach((f) => store.removeRecentFile(f));
-
-    store.addRecentFile('/path/a.blue');
-    store.addRecentFile('/path/b.blue');
-
-    store.removeRecentFile('/path/a.blue');
-
-    expect(store.recentFiles).not.toContain('/path/a.blue');
-    expect(store.recentFiles).toContain('/path/b.blue');
-  });
-});
-
 describe('Integration: Open → Play → Stop → Save', () => {
   it('T354: full flow works end-to-end', async () => {
     // Mock responses
