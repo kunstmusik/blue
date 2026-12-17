@@ -4,10 +4,8 @@ import * as path from 'path';
 import { pathToFileURL } from 'url';
 
 import type { EffectEditorRequest } from '../shared/project-editor';
-import {
-  PROJECT_DOCUMENT_UPDATED_CHANNEL,
-  type ProjectDocumentUpdatedEvent,
-} from '../shared/workbench-window-contract';
+import type { ProjectDocumentUpdatedEvent } from '../shared/project-history';
+import { sendProjectUpdate } from './project-update-delivery';
 import { attachEditorLayout, forgetEditorLayouts } from './window-state-manager';
 
 export type EffectEditorMode = 'interface' | 'edit';
@@ -282,17 +280,17 @@ export function broadcastProjectDocumentUpdateToEffectWindows(
       'mixer' in snapshot ||
       'orchestra' in snapshot ||
       'blueLive' in snapshot)
-      ? ({
+      ? {
           ...event,
           snapshot:
             snapshot.projectUdos !== undefined
               ? { projectUdos: snapshot.projectUdos }
               : { loaded: true },
-        } as unknown as ProjectDocumentUpdatedEvent)
+        }
       : event;
   for (const [key, state] of effectEditorWindows.entries()) {
     if (!key.includes(':project:')) continue;
     if (state.window.isDestroyed()) continue;
-    state.window.webContents.send(PROJECT_DOCUMENT_UPDATED_CHANNEL, scopedEvent);
+    sendProjectUpdate(state.window.webContents, scopedEvent);
   }
 }

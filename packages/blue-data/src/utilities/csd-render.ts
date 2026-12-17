@@ -3,6 +3,11 @@ import { CurveType } from '../time/curve-type';
 import { formatJavaDouble } from './number-format';
 import { replaceAll } from './text';
 
+// Escape Csound macro expansion as well as the string delimiters and control characters.
+export function formatCsoundStringLiteral(value: string): string {
+  return JSON.stringify(value).replaceAll('$', '\\$');
+}
+
 export function processCommandBlocks(input: string): string {
   const lines = input.split('\n');
   const buffer: string[] = [];

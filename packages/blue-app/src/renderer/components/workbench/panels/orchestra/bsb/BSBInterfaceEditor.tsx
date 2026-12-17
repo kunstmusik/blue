@@ -1,5 +1,5 @@
 import { AutomationCurve, Parameter } from '@blue/data';
-import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import React, { useState, useCallback, useMemo, useEffect, useLayoutEffect, useRef } from 'react';
 import type {
   BlueSynthBuilderInstrumentSnapshot,
   BsbInterfacePatch,
@@ -9,15 +9,23 @@ import type {
 } from '../../../../../../shared/project-editor';
 import { BSB_PROPERTY_SPLIT_SIZE_PX } from '../../../../../../shared/window-layout-settings';
 import { collectBsbReplacementKeysFromSnapshotTree } from '../../../../../../shared/project-editor';
-import { getProjectDocumentId, useProjectStore } from '../../../../../stores/project-store';
+import {
+  flushProjectDocumentPatches,
+  getProjectDocumentId,
+  reportProjectPatchError,
+  useProjectStore,
+} from '../../../../../stores/project-store';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
 import { prepareBsbWidgetCreation } from '../../../../../../shared/bsb-widget-commands';
 import { bsbInterfaceActionLabel } from '../../../../../../shared/project-editor';
+import { registerHistoryEditorSettlement } from '../../../../../lib/history-scope-router';
 import {
-  registerHistoryEditorSettlement,
-  settleHistoryEditors,
-} from '../../../../../lib/history-scope-router';
-import { BsbGestureAuthorityContext, type BsbInterfacePatchHandler } from './bsb-history';
+  BsbGestureAuthorityContext,
+  BsbPerformanceDragContext,
+  settleBeforeBsbEdit,
+  type BsbInterfacePatchHandler,
+  type BsbPerformanceDrag,
+} from './bsb-history';
 import BSBInterfaceCanvas from './BSBInterfaceCanvas';
 import BSBPropertySheet from './BSBPropertySheet';
 import BSBGridSettingsPanel from './BSBGridSettingsPanel';
@@ -35,6 +43,14 @@ interface BSBInterfaceEditorProps {
   showEditModeToggle?: boolean;
   /** Normalized local envelope position for Machine interfaces. */
   automationPosition?: number;
+}
+
+interface PerformanceGesture {
+  id: string;
+  widgetId: string;
+  isCurrent: () => boolean;
+  finish: () => void;
+  lastPatch?: BsbInterfacePatch;
 }
 
 type RightPanelTab = 'properties' | 'grid';
@@ -71,40 +87,53 @@ function BSBInterfaceEditor({
   const [selectedWidgetIds, setSelectedWidgetIds] = useState<Set<string>>(new Set());
   const [rightTab, setRightTab] = useState<RightPanelTab>('properties');
   const editorRef = useRef<HTMLDivElement>(null);
-  const performanceGesture = useRef<{
-    id: string;
-    widgetId: string;
-    lastPatch?: BsbInterfacePatch;
-    dispatch: BSBInterfaceEditorProps['onInstrumentPatch'];
-  } | null>(null);
-  const settlePerformanceGesture = useCallback(() => {
-    const gesture = performanceGesture.current;
-    performanceGesture.current = null;
-    if (gesture?.lastPatch) {
-      void gesture.dispatch(
-        { bsbInterface: gesture.lastPatch },
-        {
-          label: bsbInterfaceActionLabel(gesture.lastPatch),
-          gestureId: gesture.id,
-          phase: 'end',
+  const performanceGesture = useRef<PerformanceGesture | null>(null);
+  const bindPerformanceDrag = useCallback(
+    ({ widgetId, hostDocument, isCurrent, stop }: BsbPerformanceDrag) => {
+      settleBeforeBsbEdit(hostDocument);
+      const gesture: PerformanceGesture = {
+        id: crypto.randomUUID(),
+        widgetId,
+        isCurrent,
+        finish: () => {
+          void settle()?.catch(reportProjectPatchError);
         },
-      );
-    }
-  }, []);
-  useEffect(() => {
-    const hostDocument = editorRef.current?.ownerDocument;
-    const hostWindow = hostDocument?.defaultView;
-    if (!hostDocument || !hostWindow) return;
-    const unregister = registerHistoryEditorSettlement(hostDocument, settlePerformanceGesture);
-    hostWindow.addEventListener('mouseup', settlePerformanceGesture);
-    hostWindow.addEventListener('blur', settlePerformanceGesture);
-    return () => {
-      unregister();
-      hostWindow.removeEventListener('mouseup', settlePerformanceGesture);
-      hostWindow.removeEventListener('blur', settlePerformanceGesture);
-      settlePerformanceGesture();
-    };
-  }, [settlePerformanceGesture]);
+      };
+      const submit = async (patch: BsbInterfacePatch) => {
+        await onInstrumentPatch(
+          { bsbInterface: patch },
+          { label: bsbInterfaceActionLabel(patch), gestureId: gesture.id, phase: 'end' },
+        );
+        // During a main-process history boundary the paused queue drains its own prefix.
+        if (isCurrent()) await flushProjectDocumentPatches({ allowDuringSettlement: true });
+      };
+
+      // Input ends synchronously. A later shortcut must still join the same dispatch
+      // and queue flush, even if a key capture, release or unmount got here first.
+      let pending: Promise<void> | undefined;
+      const settle = (): Promise<void> | undefined => {
+        if (performanceGesture.current !== gesture) return pending;
+        performanceGesture.current = null;
+        stop();
+        if (!gesture.lastPatch || !isCurrent()) {
+          unregister();
+          return;
+        }
+        pending = submit(gesture.lastPatch).finally(unregister);
+        return pending;
+      };
+      const unregister = registerHistoryEditorSettlement(hostDocument, settle);
+      performanceGesture.current = gesture;
+      return gesture.finish;
+    },
+    [onInstrumentPatch],
+  );
+  const sessionId = useProjectStore((state) => state.sessionId);
+  const documentId = useProjectStore((state) => state.documentId);
+  useLayoutEffect(() => {
+    const gesture = performanceGesture.current;
+    if (gesture && !gesture.isCurrent()) gesture.finish();
+  }, [sessionId, documentId, instrument]);
   const renderStartTime = useProjectStore((state) => state.transport.renderStartTime);
 
   const editEnabled = instrument.editEnabled;
@@ -159,7 +188,7 @@ function BSBInterfaceEditor({
         metadata = { gestureId: gesture.id, phase: gesture.lastPatch ? 'update' : 'begin' };
         gesture.lastPatch = patch;
       } else if (!metadata || metadata.phase === 'single') {
-        void settleHistoryEditors(editorRef.current?.ownerDocument);
+        settleBeforeBsbEdit(editorRef.current?.ownerDocument);
       }
       void onInstrumentPatch(
         { bsbInterface: prepareBsbWidgetCreation(patch) },
@@ -235,22 +264,7 @@ function BSBInterfaceEditor({
     <BsbGestureAuthorityContext.Provider value={captureGestureAuthority}>
       <div
         ref={editorRef}
-        onMouseDownCapture={(event) => {
-          if (editEnabled || event.button !== 0) return;
-          const target = event.target as Element;
-          const widgetId =
-            typeof target.closest === 'function'
-              ? target.closest('[data-widget-id]')?.getAttribute('data-widget-id')
-              : null;
-          if (!widgetId || isTextEditingTarget(event.target)) return;
-          void settleHistoryEditors(event.currentTarget.ownerDocument);
-          performanceGesture.current = {
-            id: crypto.randomUUID(),
-            widgetId,
-            dispatch: onInstrumentPatch,
-          };
-        }}
-        onKeyDownCapture={settlePerformanceGesture}
+        onKeyDownCapture={() => performanceGesture.current?.finish()}
         className="flex h-full min-h-0 flex-col bg-blue-bg"
         data-shortcut-scope="bsb-interface-editor"
         onKeyDown={handleEditorKeyDown}
@@ -340,7 +354,9 @@ function BSBInterfaceEditor({
           />
         ) : (
           <div className="min-h-0 flex-1">
-            <BSBInterfaceCanvas {...canvasProps} />
+            <BsbPerformanceDragContext.Provider value={bindPerformanceDrag}>
+              <BSBInterfaceCanvas {...canvasProps} />
+            </BsbPerformanceDragContext.Provider>
           </div>
         )}
       </div>

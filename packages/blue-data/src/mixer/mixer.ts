@@ -476,7 +476,8 @@ export class Mixer implements BlueDataObject {
     return context ? mixer : requireXmlValue(ctx.result(mixer), sink);
   }
 
-  deepCopy(mode: CopyMode = 'duplication'): BlueDataObject {
+  /** Copies the full mixer and its channels, using duplication identities by default. */
+  deepCopy(mode: CopyMode = 'duplication'): Mixer {
     const copy = new Mixer();
     copy._enabled = this._enabled;
     copy._enableMeters = this._enableMeters;

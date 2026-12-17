@@ -43,10 +43,10 @@ the project's stored definitions retain their names and code. See
 
 ## Call an embedded UDO from Global Orc
 
-In a Generic Instrument or BlueSynthBuilder, Csound reads **Global Orc**
-before Blue emits the definitions from the **UDO** tab. With Csound 7, put
-a `declare` statement above the global call. The declaration must have the
-same input and output types as the embedded UDO. For a Classic UDO called
+In a Generic Instrument, BlueSynthBuilder, or JavaScript Instrument, Csound
+reads **Global Orc** before Blue emits the definitions from the **UDO** tab.
+With Csound 7, put a `declare` statement above the global call. The declaration
+must have the same input and output types as the embedded UDO. For a Classic UDO called
 `AdjustValue` with input and output type `i`, write this in **Global Orc**.
 
 ```csound

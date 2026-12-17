@@ -33,7 +33,8 @@ import {
   type PerformedTimelineAction,
 } from '../../../blue-data/src/blue-data/shared-playback-reference';
 import type { ProjectAudioLifetime } from '../shared/program-settings';
-import { ClipStretchPreparation } from './clip-stretch-preparation';
+import { prepareProjectClips } from './clip-playback';
+import { ClipStretchPreparation, type ClipStretchLease } from './clip-stretch-preparation';
 import { EngineBridge } from './engine-bridge';
 import { EngineRuntimeService } from './engine-runtime';
 import {
@@ -453,7 +454,29 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         ).toBeGreaterThan(BigInt(before));
       });
     history?.checkpointSave();
+    const readerLeases: ClipStretchLease[] = [];
     try {
+      if (readerScene) {
+        // The one-shot reader must enter at beat 16. Prepare its real excerpt
+        // before the one-second lead-in so worker startup cannot race that beat.
+        // The separate late-media case exercises a missed reservation.
+        const prepared = await prepareProjectClips(
+          project,
+          [{ sceneId: readerScene.id, clipId: 'reader-fill' }],
+          directory,
+          {
+            preparation: mediaPreparation,
+            outputPrecision: 'float64',
+            sharedOrchestra: true,
+            scope: {
+              signal: new AbortController().signal,
+              retain: (lease) => readerLeases.push(lease),
+            },
+          },
+        );
+        if (!prepared.eligible) throw new Error(prepared.reason);
+        expect(readerLeases).toHaveLength(1);
+      }
       shared.syncProject();
       if (lifetime === 'alwaysOn') {
         await vi.waitFor(
@@ -777,6 +800,8 @@ it.runIf(Boolean(enabled)).each(scenarios)(
         expect(
           await shared.command({ ...initial, type: 'launch', sceneId: readerScene.id }),
         ).toEqual({ ok: true });
+        // Playback now owns the excerpt through the end of the one-shot.
+        readerLeases.pop()!.release();
         await vi.waitFor(
           () =>
             expect(
@@ -1521,6 +1546,7 @@ it.runIf(Boolean(enabled)).each(scenarios)(
       waitingForBoundary.resolve();
       await shared.dispose();
       await bridge.stopEngine(false);
+      for (const lease of readerLeases) lease.release();
       await mediaPreparation.dispose();
       if (!evidenceRoot) await rm(directory, { recursive: true, force: true });
     }

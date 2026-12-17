@@ -6,7 +6,11 @@ import { prepareMachineSampleChange } from './shared-machine-sample-change';
 import { machineTableRegistry } from './shared-machine-table-bank';
 
 const sampleSource = 'giSample ftgen 0, 0, 0, -1, "<Sample>", .125, 0, 1';
-const startupBase = { csdText: '<CsInstruments>\n</CsInstruments>' };
+const startupBase = {
+  csdText: '<CsInstruments>\n</CsInstruments>',
+  midiInstrumentTargets: [],
+  blueX7Bindings: [],
+};
 
 function addSampleWidget(model: BlueSynthBuilder, name: string, filename: string) {
   const widget = new BSBFileSelector();

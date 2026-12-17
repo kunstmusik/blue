@@ -50,6 +50,8 @@ const electronMock = vi.hoisted(() => {
     setBounds = vi.fn();
     setContentSize = vi.fn();
     webContents: {
+      id: number;
+      isDestroyed: () => boolean;
       send: ReturnType<typeof vi.fn>;
       getZoomFactor: ReturnType<typeof vi.fn>;
       setZoomFactor: ReturnType<typeof vi.fn>;
@@ -63,6 +65,8 @@ const electronMock = vi.hoisted(() => {
     constructor(options: Record<string, unknown>) {
       this.options = options;
       this.webContents = {
+        id: instances.length + 1,
+        isDestroyed: this.isDestroyed,
         send: vi.fn(),
         getZoomFactor: vi.fn(() => 1),
         setZoomFactor: vi.fn(),
@@ -205,6 +209,36 @@ describe('effect editor window manager', () => {
 
     closeEffectEditorWindow(libraryRequest);
     expect(electronMock.instances[1]?.close).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries only the failed renderer and still delivers to the remaining effects', () => {
+    const mainWindow = { isDestroyed: vi.fn(() => false) } as never;
+    for (const effectId of ['first', 'unavailable', 'last']) {
+      openEffectEditorWindow(mainWindow, { ownerType: 'project', effectId });
+    }
+    const [first, unavailable, last] = electronMock.instances;
+    const failure = new Error('renderer unavailable');
+    unavailable!.webContents.send.mockImplementation(() => {
+      throw failure;
+    });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const event = { sessionId: 3, revision: 9, snapshot: {} } as ProjectDocumentUpdatedEvent;
+      broadcastProjectDocumentUpdateToEffectWindows(event);
+      expect(first!.webContents.send).toHaveBeenCalledOnce();
+      expect(unavailable!.webContents.send).toHaveBeenCalledTimes(2);
+      expect(last!.webContents.send).toHaveBeenCalledExactlyOnceWith(
+        PROJECT_DOCUMENT_UPDATED_CHANNEL,
+        event,
+      );
+      expect(log).toHaveBeenCalledWith(
+        expect.stringContaining('delivery failed'),
+        expect.anything(),
+        failure,
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it('routes project document updates to open project effect windows but not library windows (US4)', () => {

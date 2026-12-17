@@ -1,44 +1,8 @@
-import { describe, expect, it, vi, beforeEach, afterEach } from 'vite-plus/test';
+import { afterEach, describe, expect, it } from 'vite-plus/test';
 import { useSettingsStore } from '../stores/settings-store';
 
-const localStorageStore: Record<string, string> = {};
-
-vi.mock('../stores/settings-store', async () => {
-  const actual = await vi.importActual<any>('../stores/settings-store');
-  return actual;
-});
-
-beforeEach(() => {
-  useSettingsStore.setState({
-    enginePath: 'blue-engine',
-    recentFiles: [],
-    windowBounds: null,
-    midiInputDevice: '',
-    midiOutputDevice: '',
-    oscInputPort: 0,
-    oscOutputPort: 0,
-    oscOutputHost: 'localhost',
-  });
-  vi.stubGlobal('localStorage', {
-    getItem: (key: string) => localStorageStore[key] ?? null,
-    setItem: (key: string, value: string) => {
-      localStorageStore[key] = value;
-    },
-    removeItem: (key: string) => {
-      delete localStorageStore[key];
-    },
-    clear: () => {
-      Object.keys(localStorageStore).forEach((k) => delete localStorageStore[k]);
-    },
-    get length() {
-      return Object.keys(localStorageStore).length;
-    },
-    key: (i: number) => Object.keys(localStorageStore)[i] ?? null,
-  });
-});
-
 afterEach(() => {
-  vi.restoreAllMocks();
+  useSettingsStore.setState(useSettingsStore.getInitialState(), true);
 });
 
 describe('Settings store (T066)', () => {
@@ -56,24 +20,30 @@ describe('Settings store (T066)', () => {
     expect(state.oscOutputHost).toBe('localhost');
   });
 
-  it('preserves synchronized legacy settings fields on state updates', () => {
-    useSettingsStore.setState({
-      enginePath: '/usr/local/bin/csound',
+  it('restores the saved settings after the in-memory values change', async () => {
+    const saved = {
+      enginePath: '/usr/local/bin/blue-engine',
       windowBounds: { x: 10, y: 20, width: 800, height: 600 },
       midiInputDevice: 'MIDI Device 1',
       midiOutputDevice: 'MIDI Out 1',
       oscInputPort: 8000,
       oscOutputPort: 9000,
       oscOutputHost: '192.168.1.100',
-    });
-    const state = useSettingsStore.getState();
-    expect(state.enginePath).toBe('/usr/local/bin/csound');
-    expect(state.windowBounds).toEqual({ x: 10, y: 20, width: 800, height: 600 });
-    expect(state.midiInputDevice).toBe('MIDI Device 1');
-    expect(state.midiOutputDevice).toBe('MIDI Out 1');
-    expect(state.oscInputPort).toBe(8000);
-    expect(state.oscOutputPort).toBe(9000);
-    expect(state.oscOutputHost).toBe('192.168.1.100');
+    };
+    useSettingsStore.setState(saved);
+    const storage = useSettingsStore.persist.getOptions().storage!;
+    const persisted = await storage.getItem('blue-settings');
+    expect(persisted?.state).toMatchObject(saved);
+    useSettingsStore.setState(useSettingsStore.getInitialState(), true);
+    await storage.setItem('blue-settings', persisted!);
+    await useSettingsStore.persist.rehydrate();
+    expect(useSettingsStore.getState()).toMatchObject(saved);
+  });
+
+  it('keeps the ten most recent projects in descending recency order', () => {
+    const paths = Array.from({ length: 12 }, (_, i) => '/path/file' + i + '.blue');
+    for (const path of paths) useSettingsStore.getState().addRecentFile(path);
+    expect(useSettingsStore.getState().recentFiles).toEqual(paths.slice(-10).reverse());
   });
 
   it('addRecentFile adds and deduplicates', () => {
@@ -99,8 +69,9 @@ describe('Settings store (T066)', () => {
   });
 
   it('removeRecentFile removes the file', () => {
+    useSettingsStore.getState().addRecentFile('/b.blue');
     useSettingsStore.getState().addRecentFile('/c.blue');
     useSettingsStore.getState().removeRecentFile('/c.blue');
-    expect(useSettingsStore.getState().recentFiles).not.toContain('/c.blue');
+    expect(useSettingsStore.getState().recentFiles).toEqual(['/b.blue']);
   });
 });

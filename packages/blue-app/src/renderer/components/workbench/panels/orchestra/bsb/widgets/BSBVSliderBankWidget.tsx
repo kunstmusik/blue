@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useRef } from 'react';
+import React, { useCallback } from 'react';
+import { useBsbValueDrag } from './useBsbValueDrag';
 import {
   BSB_VALUE_PANEL_HEIGHT,
   BSB_VALUE_PANEL_WIDTH,
@@ -70,14 +71,10 @@ function BSBVSliderBankWidget({
   const range = maximum - minimum || 1;
   const displaySize = getWidgetDisplaySize(node);
   const bankSize = getVSliderBankDisplaySize(sliders.length, sliderHeight, gap, showValue);
-  const sliderRefs = useRef<Array<SVGSVGElement | null>>([]);
-  const dragRef = useRef<{ sliderIndex: number } | null>(null);
-
-  const updateSliderValue = useCallback(
-    (sliderIndex: number, clientY: number) => {
-      const element = sliderRefs.current[sliderIndex];
-      if (!element) return;
-      const rect = element.getBoundingClientRect();
+  const handleMouseDown = useBsbValueDrag(
+    node,
+    editEnabled,
+    (rect, { clientY }, sliderIndex) => {
       const y = clientY - rect.top;
       const trackStart = THUMB_R;
       const trackEnd = Math.max(trackStart + 1, rect.height - THUMB_R);
@@ -97,31 +94,8 @@ function BSBVSliderBankWidget({
         value: nextValue,
       });
     },
-    [maximum, minimum, node.id, onBsbInterfacePatch, range, resolution, resolutionDecimal],
+    sliders.length,
   );
-
-  useEffect(() => {
-    if (editEnabled) return;
-
-    const ownerWindow = sliderRefs.current[0]?.ownerDocument?.defaultView || window;
-
-    const handleMouseMove = (event: MouseEvent) => {
-      if (!dragRef.current) return;
-      event.preventDefault();
-      updateSliderValue(dragRef.current.sliderIndex, event.clientY);
-    };
-
-    const handleMouseUp = () => {
-      dragRef.current = null;
-    };
-
-    ownerWindow.addEventListener('mousemove', handleMouseMove);
-    ownerWindow.addEventListener('mouseup', handleMouseUp);
-    return () => {
-      ownerWindow.removeEventListener('mousemove', handleMouseMove);
-      ownerWindow.removeEventListener('mouseup', handleMouseUp);
-    };
-  }, [editEnabled, updateSliderValue]);
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<SVGSVGElement>, sliderIndex: number, currentVal: number) => {
@@ -186,19 +160,10 @@ function BSBVSliderBankWidget({
               style={{ width: BSB_VALUE_PANEL_WIDTH }}
             >
               <svg
-                ref={(element) => {
-                  sliderRefs.current[i] = element;
-                }}
                 width={BSB_VALUE_PANEL_WIDTH}
                 height={sliderHeight}
                 className="block shrink-0 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-app-focus rounded-sm"
-                onMouseDown={(event) => {
-                  if (editEnabled) return;
-                  event.preventDefault();
-                  event.stopPropagation();
-                  dragRef.current = { sliderIndex: i };
-                  updateSliderValue(i, event.clientY);
-                }}
+                onMouseDown={(event) => handleMouseDown(event, i)}
                 onKeyDown={(e) => handleKeyDown(e, i, val)}
                 tabIndex={editEnabled ? -1 : 0}
                 role="slider"

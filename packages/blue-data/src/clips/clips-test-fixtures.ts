@@ -1,3 +1,5 @@
+import type { SharedScorePreparation } from '../score/runtime-score';
+import type { ClipPlaybackPreparation } from './clip-playback';
 import { BlueData } from '../blue-data';
 import { Track } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
@@ -8,6 +10,13 @@ import { PianoRoll } from '../sound-objects/piano-roll';
 import { PianoNote } from '../sound-objects/piano-roll/piano-note';
 import { TimeDuration } from '../time/time-duration';
 import { TimePosition } from '../time/time-position';
+
+export function clipStartupFromScore(
+  score: Extract<SharedScorePreparation, { eligible: true }>,
+): Extract<ClipPlaybackPreparation, { eligible: true }> {
+  if (score.tempo.length !== 1) throw new Error('Expected a constant tempo.');
+  return { ...score, tempo: [score.tempo[0]], clips: [] };
+}
 
 export function clipFixture() {
   const data = new BlueData();

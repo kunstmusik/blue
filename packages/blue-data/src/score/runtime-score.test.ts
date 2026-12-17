@@ -1673,9 +1673,9 @@ describe('Runtime Score convergence guards and startup dependency signature', ()
       expect(prepareRuntimeScore(bad.data)).toMatchObject({ eligible: false });
     }
 
-    // Handle unresolved assignment.instr == null cleanly without TypeError.
     const nullInstr = fixture();
     const assignment = nullInstr.data.getArrangement().getArrangement()[0]!;
+    // @ts-expect-error Simulate an unresolved instrument from an untyped caller.
     assignment.instr = null;
     expect(prepareRuntimeScore(nullInstr.data)).toEqual({
       eligible: false,

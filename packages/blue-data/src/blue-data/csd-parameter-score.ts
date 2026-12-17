@@ -1,13 +1,7 @@
 import type { BlueData } from '../blue-data';
 import { CSOUND_MAX_OUTPUT_CHANNELS } from '../project-properties';
 import { BLUE_VERSION } from '../blue-constants';
-import { Arrangement } from '../arrangement';
-import {
-  blueMixerInLine,
-  maskMixerComments,
-  parseBlueMixerOut,
-  parseOutputArguments,
-} from './blue-mixer-out';
+import { Arrangement, convertBlueMixerOut } from '../arrangement';
 import {
   reserveLiveOrchestraSources,
   type LiveOrchestraCompileOptions,
@@ -26,8 +20,8 @@ import {
 import { Parameter } from '../automation/parameter';
 import { Instrument } from '../instruments/instrument';
 import { GenericInstrument } from '../instruments/generic-instrument';
-import { CompileData } from '../compile-data';
-import { BSBCompilationUnit } from '../instruments/blue-synth-builder/bsb-compilation-unit';
+import { formatCsoundStringLiteral } from '../utilities/csd-render';
+import { CompileData, type StringChannelEntry } from '../compile-data';
 import { setJavaScriptSession, type JavaScriptSession } from '../javascript-runtime';
 import { setJavaRuntimeClient, type JavaRuntimeClientContract } from '../java-runtime';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
@@ -161,120 +155,57 @@ export function buildScoreText(
   return `${ftables}\n\n${scoreGlobalText}\n\n${scoreNotesText}e\n\n`;
 }
 
-export function buildRuntimeInitStatements(
-  blueData: BlueData,
-  parameters: Parameter[],
-  stringChannels: Array<{ objectName: string; value: string; channelName: string }>,
-  profile: CsdRenderProfile = 'realtime',
-  renderStartTime: number = blueData.getRenderStartTime(),
-): string {
-  const stringInits = buildStringChannelInits(blueData, stringChannels, profile);
-  const paramInits = buildParameterInits(blueData, parameters, profile, renderStartTime);
-
-  return [stringInits, paramInits].filter((section) => section.length > 0).join('\n');
-}
-
-export function collectAlwaysOnInstruments(
-  blueData: BlueData,
+export function appendAlwaysOnInstruments(
   arrangement: Arrangement,
   mixer: Mixer,
-  channelIdAssignments: Map<Channel, number>,
   parameterMap: Map<Instrument, Parameter[]>,
   compileData: CompileData,
   nchnls: number,
-): GenericInstrument[] {
-  const alwaysOnInstruments: GenericInstrument[] = [];
+): (number | string)[] {
+  const targets: (number | string)[] = [];
 
-  const sourceChannels = mixer.getAllSourceChannels();
-
-  for (const ia of arrangement.getArrangement()) {
-    if (!ia.enabled || !ia.instr) {
-      continue;
+  // Java appends "_alwaysOn" directly. Reserve every alias first so a helper
+  // cannot redefine an authored name. Csound's leading + controls ordering only.
+  const sources = arrangement.getArrangement().filter((ia) => ia.enabled && ia.instr);
+  const reserved = new Set<string>();
+  for (const ia of sources) {
+    for (const alias of ia.arrangementId.split(',')) {
+      reserved.add(alias.trim().replace(/^\+\s*/, ''));
     }
-
-    const instr = ia.instr as any;
-    let compiled = '';
-    const instrParams = parameterMap.get(ia.instr);
-
-    if (typeof instr.generateAlwaysOnInstrument === 'function') {
-      compiled = instr.generateAlwaysOnInstrument(instrParams) ?? '';
-    }
-
-    if (!compiled && typeof instr.getAlwaysOnInstrumentText === 'function') {
-      const alwaysOnText = instr.getAlwaysOnInstrumentText();
-      if (!alwaysOnText) {
-        continue;
-      }
-
-      const unit = new BSBCompilationUnit();
-      if (typeof instr.getGraphicInterface === 'function') {
-        instr.getGraphicInterface().collectReplacements(unit, instrParams);
-      }
-      compiled = unit.replaceBSBValues(alwaysOnText);
-    }
-
-    if (!compiled || compiled.trim().length === 0) {
-      continue;
-    }
-
-    const sourceId = compileData.getInstrSourceId(ia.instr);
-    const sourceChannel =
-      (sourceId
-        ? sourceChannels.find((channel) => channel.getAssociation() === sourceId)
-        : undefined) ?? sourceChannels.find((channel) => channel.getName() === ia.arrangementId);
-    const channelId = sourceChannel ? channelIdAssignments.get(sourceChannel) : undefined;
-
-    if (
-      mixer.isEnabled() &&
-      channelId !== undefined &&
-      (compiled.includes('blueMixerOut') || compiled.includes('blueMixerIn'))
-    ) {
-      const code = maskMixerComments(compiled).split('\n');
-      compiled = compiled
-        .split('\n')
-        .map((line: string, index) => {
-          const activeLine = code[index]!;
-          const read = blueMixerInLine.exec(activeLine);
-          const write = /^\s*blueMixerOut\b/.test(activeLine);
-          if (!read && !write) return line;
-
-          const start = activeLine.search(/\S/);
-          const prefix = line.slice(0, start);
-          const output = prefix.trim() ? [prefix] : [];
-          if (read) {
-            const { args } = parseOutputArguments(read[1]!);
-            output.push(
-              ...args
-                .slice(0, nchnls)
-                .map(
-                  (variable, lane) =>
-                    variable.trim() + ' = ' + Mixer.getChannelVar(channelId, lane),
-                ),
-            );
-            const suffix = line.slice(read[0].length);
-            if (suffix.trim()) output.push(suffix);
-          } else {
-            const call = parseBlueMixerOut(line.slice(start));
-            if (/^".*"$/.test(call.args[0]?.trim() ?? '')) return line;
-            output.push(
-              ...call.args
-                .slice(0, nchnls)
-                .map((arg, lane) => Mixer.getChannelVar(channelId, lane) + ' = ' + arg),
-            );
-            if (call.comment) output.push(call.comment);
-          }
-          return output.join('\n');
-        })
-        .join('\n');
-    }
-
-    const alwaysOnInstrument = new GenericInstrument();
-    alwaysOnInstrument.setText(compiled);
-    compileData.addInstrSourceId(alwaysOnInstrument, ia.arrangementId);
-    alwaysOnInstruments.push(alwaysOnInstrument);
   }
 
-  return alwaysOnInstruments;
+  for (const ia of sources) {
+    const body = ia.instr.generateAlwaysOnInstrument(parameterMap.get(ia.instr));
+    if (!body?.trim()) continue;
+
+    // Resolve the original strip (including Track associations) before assigning a helper ID.
+    const compiled = convertBlueMixerOut(compileData, mixer, ia, body, nchnls);
+    const alwaysOnInstrument = new GenericInstrument();
+    alwaysOnInstrument.setText(compiled);
+    compileData.addInstrSourceId(
+      alwaysOnInstrument,
+      compileData.getInstrSourceId(ia.instr) ?? ia.arrangementId,
+    );
+    // An alias list declares one instrument, so its helper needs one score target.
+    const aliases = ia.arrangementId.split(',').map((id) => id.trim());
+    if (aliases.some((id) => /^\d+$/.test(id))) {
+      targets.push(arrangement.addInstrumentAtEnd(alwaysOnInstrument));
+    } else {
+      const first = aliases[0]!;
+      const base = first.replace(/^\+\s*/, '') + '_alwaysOn';
+      let target = base;
+      for (let suffix = 1; reserved.has(target); suffix++) target = base + '_' + suffix;
+      reserved.add(target);
+      arrangement.addInstrumentWithId(
+        alwaysOnInstrument,
+        first.startsWith('+') ? '+' + target : target,
+        false,
+      );
+      targets.push(target);
+    }
+  }
+
+  return targets;
 }
 
 export function appendParameterAutomationNotes(
@@ -395,7 +326,7 @@ export function createRenderSnapshot(
   const arrangement = new Arrangement(blueData.getArrangement(), mode);
   const tables = new Tables(blueData.getTableSet());
   const sourceMixer = blueData.getMixer();
-  const mixer = sourceMixer.deepCopy(mode) as Mixer;
+  const mixer = sourceMixer.deepCopy(mode);
   copyMixerRuntimeIdentities(sourceMixer, mixer, liveMixer);
   for (const channel of [
     ...mixer.getAllSourceChannels(),
@@ -591,33 +522,18 @@ export function buildParameterInits(
 export function collectStringChannels(
   blueData: BlueData,
   arrangement?: Arrangement,
-): Array<{
-  objectName: string;
-  value: string;
-  channelName: string;
-}> {
-  const channels: Array<{
-    objectName: string;
-    value: string;
-    channelName: string;
-  }> = [];
+): StringChannelEntry[] {
+  const channels: StringChannelEntry[] = [];
   let idx = 0;
 
   const arr = arrangement ?? blueData.getArrangement();
 
   for (const ia of arr.getArrangement()) {
     if (!ia.enabled || !ia.instr) continue;
-    const instr = ia.instr as any;
-    if (typeof instr.getStringChannels === 'function') {
-      for (const sc of instr.getStringChannels()) {
-        const channelName = `gS_blue_str${idx++}`;
-        sc.channelName = channelName;
-        channels.push({
-          objectName: sc.objectName,
-          value: sc.value,
-          channelName,
-        });
-      }
+    for (const sc of ia.instr.getStringChannels?.() ?? []) {
+      const channelName = 'gS_blue_str' + idx++;
+      sc.channelName = channelName;
+      channels.push({ objectName: sc.objectName, value: sc.value, channelName });
     }
   }
 
@@ -638,36 +554,22 @@ export function buildParameterMap(
 
   for (const ia of arr.getArrangement()) {
     if (!ia.enabled || !ia.instr) continue;
-    const instr = ia.instr as any;
-    if (typeof instr.getParameters === 'function') {
-      const instrParams = instr.getParameters();
-      if (instrParams && Array.isArray(instrParams) && instrParams.length > 0) {
-        map.set(ia.instr, instrParams);
-      }
-    }
+    const params = ia.instr.getParameters?.();
+    if (params?.length) map.set(ia.instr, params);
   }
 
   return map;
 }
 
-/**
- * Build string channel init statements for globalOrc.
- * Mirrors Java's handleParameters() string channel handling.
- *
- * Output:
- *   gS_blue_str0 = "/path/to/file.wav"
- *   gS_blue_str0 chnexport "gS_blue_str0", 3
- *   ...
- */
+// Java's CSDRender emits raw values. Quote them here so filenames remain literal Csound text.
 export function buildStringChannelInits(
-  blueData: BlueData,
-  channels: Array<{ objectName: string; value: string; channelName: string }>,
+  channels: readonly StringChannelEntry[],
   profile: CsdRenderProfile = 'realtime',
 ): string {
   const lines: string[] = [];
 
   for (const sc of channels) {
-    lines.push(`${sc.channelName} = "${sc.value}"`);
+    lines.push(`${sc.channelName} = ${formatCsoundStringLiteral(sc.value)}`);
     if (profile !== 'disk') {
       lines.push(`${sc.channelName} chnexport "${sc.channelName}", 3`);
     }

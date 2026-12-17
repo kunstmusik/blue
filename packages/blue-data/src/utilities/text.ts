@@ -53,20 +53,19 @@ const globalOrcCallTokens =
   /(?<!\S)([A-Za-z_]\w*)(?!\S)|(?<![\w.$])\b[A-Za-z_]\w*(?=(?::[A-Za-z_]\w*(?:\[\])*)?[ \t]*\()/g;
 
 /**
- * Preserve an instrument Global Orc's explicit forward declarations when
- * Blue renames embedded opcodes during CSD generation.
+ * Rename positional calls and explicitly declared functions in Global Orc.
+ * Keep comments and string literals intact even without a declaration.
  */
 export function replaceGlobalOrcOpcodeNames(
   replacements: Map<string, string>,
   input: string,
 ): string {
-  if (!input.includes('declare')) return replaceOpcodeNames(replacements, input);
+  if (!replacements.size) return input;
   const activeCode = input.replace(globalOrcNonCode, (token) => token.replace(/[^\r\n]/g, ' '));
   const declared = new Set<string>();
   for (const [, name] of activeCode.matchAll(/^[ \t]*declare[ \t]+([A-Za-z_]\w*)(?=[ \t]*\()/gm)) {
     if (replacements.has(name!)) declared.add(name!);
   }
-  if (declared.size === 0) return replaceOpcodeNames(replacements, input);
 
   const pieces: string[] = [];
   let cursor = 0;

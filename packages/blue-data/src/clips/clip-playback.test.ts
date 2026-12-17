@@ -28,6 +28,7 @@ import { Machine } from '../sound-objects/machine';
 import { GenericScore } from '../sound-objects/generic-score';
 import { Instance } from '../sound-objects/instance';
 import { PatternObject } from '../sound-objects/pattern-object';
+import { PianoRoll } from '../sound-objects/piano-roll';
 import { PythonObject } from '../sound-objects/python-object';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { TempoPoint } from '../time/tempo-point';
@@ -41,7 +42,7 @@ import {
   prepareClipPlaybackAsync,
   type ClipPlaybackSelection,
 } from './clip-playback';
-import { clipFixture } from './clips-test-fixtures';
+import { clipFixture, clipStartupFromScore } from './clips-test-fixtures';
 
 function fixture() {
   const { data, group, other, roll, audio, definition, instance } = clipFixture();
@@ -294,7 +295,7 @@ describe('portable Clips playback', () => {
       { sharedOrchestra: true, liveOrchestra, layoutManifest: manifest },
       undefined,
       undefined,
-      { ...score, clips: [] },
+      clipStartupFromScore(score),
     );
     if (!launch.eligible) throw new Error(launch.reason);
     const reader = launch.clips[0]!;
@@ -483,7 +484,7 @@ describe('portable Clips playback', () => {
       reason: expect.stringContaining('choose an enabled Arrangement instrument for p1'),
     });
     const cell = data.getClips().getCell(scene.id, 'g1', track.getUniqueId());
-    if (cell?.kind !== 'clip' || !('getNotes' in cell.item))
+    if (cell?.kind !== 'clip' || !(cell.item instanceof PianoRoll))
       throw new Error('Expected a PianoRoll.');
     cell.item.getNotes()[0]!.start = 5;
     expect(prepareClipPlayback(data, [rollSelection])).toMatchObject({
@@ -502,7 +503,7 @@ describe('portable Clips playback', () => {
   it('rejects empty cycles and oversized internal repeats before playback', () => {
     const { data, scene, track, rollSelection } = fixture();
     const cell = data.getClips().getCell(scene.id, 'g1', track.getUniqueId());
-    if (cell?.kind !== 'clip' || !('getNotes' in cell.item))
+    if (cell?.kind !== 'clip' || !(cell.item instanceof PianoRoll))
       throw new Error('Expected a PianoRoll.');
     cell.item.setTimeBehavior(TimeBehavior.REPEAT);
     cell.item.setRepeatPoint(TimeDuration.beats(1 / 1024));
@@ -511,7 +512,7 @@ describe('portable Clips playback', () => {
       eligible: false,
       reason: expect.stringContaining('capacity'),
     });
-    cell.item.removeNote(cell.item.getNotes()[0]!);
+    cell.item.removeNote(0);
     expect(prepareClipPlayback(data, [rollSelection])).toMatchObject({
       eligible: false,
       reason: expect.stringContaining('Add at least one playable event'),
@@ -868,7 +869,7 @@ describe('pre-launch Clips eligibility assessment', () => {
       { sharedOrchestra: true },
       undefined,
       undefined,
-      { ...score, clips: [] },
+      clipStartupFromScore(score),
     );
     const expectedClips = [
       {
@@ -1551,7 +1552,7 @@ describe('pre-launch Clips eligibility assessment', () => {
         generateInstrument(): string {
           throw new Error('must not run');
         }
-        saveAsXML() {
+        saveAsXML(): never {
           throw new Error('unused');
         }
         deepCopy() {
@@ -1636,7 +1637,9 @@ describe('pre-launch Clips eligibility assessment', () => {
       ] as const) {
         check(code, {
           layoutManifest: {
-            observations: new Map([[authoredPath, { filePath: privatePlaybackPath, status }]]),
+            observations: new Map([
+              [authoredPath, { filePath: privatePlaybackPath, status, channels: 'unsupported' }],
+            ]),
           },
         });
       }
@@ -1705,7 +1708,7 @@ describe('pre-launch Clips eligibility assessment', () => {
 
     // PianoRoll out-of-bounds note and invalid template.
     const rollCell = data.getClips().getCell(scene.id, group.getUniqueId(), track.getUniqueId());
-    if (rollCell?.kind !== 'clip' || !('getNotes' in rollCell.item))
+    if (rollCell?.kind !== 'clip' || !(rollCell.item instanceof PianoRoll))
       throw new Error('Expected PianoRoll');
     rollCell.item.getNotes()[0]!.start = 5;
     expect(assessClipPlaybackEligibility(data, rollSelection)).toMatchObject({
@@ -1753,7 +1756,10 @@ describe('pre-launch Clips eligibility assessment', () => {
       assessClipPlaybackEligibility(data, audioSelection, {
         layoutManifest: {
           observations: new Map([
-            ['samples/pulse.wav', { filePath: playbackPath, status: 'unreadable' }],
+            [
+              'samples/pulse.wav',
+              { filePath: playbackPath, status: 'unreadable', channels: 'unsupported' },
+            ],
           ]),
           playbackPaths: new Map(),
         },

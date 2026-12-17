@@ -3,7 +3,6 @@ import type { Parameter } from '../automation/parameter';
 import { appendParameterScoreJava } from '../automation/csd-parameter-automation';
 import { cloneTrackItem } from '../clips/clip-copy';
 import type { SceneCell } from '../clips/clips';
-import type { Mixer } from '../mixer/mixer';
 import { AudioClip } from '../score/audio/audio-clip';
 import { getAudioClipPlaybackDurationBeats } from '../score/audio/audio-clip-timing';
 import type { AudioLayoutManifest } from '../score/audio/audio-layout';
@@ -927,7 +926,7 @@ function buildTimelineReference(
         if (!enabled) arrangement.updateAssignment(arrangementId, { enabled: false });
       }
       const channels = snapshot.getMixer().getChannels();
-      const originalChannels = (data.getMixer().deepCopy('history') as Mixer).getChannels();
+      const originalChannels = data.getMixer().deepCopy('history').getChannels();
       const known = new Set(originalChannels.map((channel) => channel.getAssociation()));
       for (let index = channels.length - 1; index >= 0; index--) {
         const id = channels[index]!.getAssociation();
@@ -940,7 +939,7 @@ function buildTimelineReference(
       }
     }
     if (mixerActions.length && version !== data)
-      snapshot.setMixer(data.getMixer().deepCopy('history') as Mixer);
+      snapshot.setMixer(data.getMixer().deepCopy('history'));
     snapshot.setRenderStartTime(0);
     snapshot.setRenderEndTime(-1);
     const tracks = authoredTracks(snapshot);

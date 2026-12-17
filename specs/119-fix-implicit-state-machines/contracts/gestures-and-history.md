@@ -34,6 +34,20 @@ Line owner labels go through `LineObjectEditor.patchLines`, `ZakLineObjectEditor
 
 Tempo drag metadata passes through `TempoLineView → ColumnHeader → ScorePanel.handleTempoPatch`. Existing standalone tempo insertion remains a single non-drag action. Automation metadata passes through `AutomationLayerOverlay.onPatch` and both `ScoreTimeCanvas`/`TrackLayerGroupCanvas` adapters. Marker start carries host identity from `MarkerWidget`'s originating event.
 
+### BSB performance controls
+
+Knobs, sliders, slider banks and XY controls apply values live. `useBsbValueDrag` owns the press-time host listeners through `attachHostGesture`. `BSBInterfaceEditor` registers the history group with the same host at press time. A checkbox or dropdown change stays a single edit. These controls keep the last applied value when the drag ends. The move and resize policy above still applies to layout edits.
+
+| Phase | Event | Next phase and effect |
+| --- | --- | --- |
+| Idle | Primary press | Capture the project, assignment and widget identities. Attach to the pressed element's window and start the live edit. |
+| Active | Move on the host | Apply the latest value only while the captured target is current. |
+| Active | Release, host blur, pointer cancellation, Escape, new press, mode change or unmount | Detach once and end the valid group. Consume Escape in capture phase. Further terminal events do nothing. |
+| Active | Target or session replaced | Detach without writing the old value to the new target. |
+| Active | History command | Join any in-flight terminal dispatch and flush, even after unmount. When main has paused the queue, the boundary drains the final patch. |
+
+The widget tests check listener cleanup, the editor tests cover canonical undo and redo, and the browser tests exercise a mounted slider adopted by a popout.
+
 ## Canonical history protocol
 
 Reuse `ProjectDocumentCommitMetadata`, `ProjectHistoryCommitRequest`, and the existing `commitProjectHistory` preload endpoint; no new channel or phase is needed.

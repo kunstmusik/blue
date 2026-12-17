@@ -19,7 +19,11 @@ import {
   finishProjectGesture,
   registerHistoryEditorSettlement,
 } from '../lib/history-scope-router';
-import { getProjectDocumentRevision, useProjectStore } from '../stores/project-store';
+import {
+  acceptProjectDocumentRevision,
+  getProjectDocumentRevision,
+  useProjectStore,
+} from '../stores/project-store';
 
 describe('project undo/redo failure reporting (T118)', () => {
   let undoProjectHistoryMock: ReturnType<typeof vi.fn>;
@@ -59,6 +63,47 @@ describe('project undo/redo failure reporting (T118)', () => {
   afterEach(() => {
     delete (window as { blueAPI?: unknown }).blueAPI;
     useProjectStore.setState({ loaded: false, documentId: null, projectInfo: null });
+  });
+
+  it('stops undo when the project changes during settlement', async () => {
+    const unregister = registerHistoryEditorSettlement(document, () => {
+      useProjectStore.setState({ documentId: 'doc-2', sessionId: 2 });
+    });
+    try {
+      await executeProjectUndo();
+      expect(undoProjectHistoryMock).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it.each(['stale', 'committed'])(
+    'ignores a late %s undo receipt after replacement',
+    async (status) => {
+      const sent = Promise.withResolvers<void>();
+      const receipt = Promise.withResolvers<unknown>();
+      undoProjectHistoryMock.mockImplementationOnce(() => {
+        sent.resolve();
+        return receipt.promise;
+      });
+      const undo = executeProjectUndo();
+      await sent.promise;
+      useProjectStore.setState({ documentId: 'doc-2', sessionId: 2 });
+      acceptProjectDocumentRevision(2, 7);
+      receipt.resolve(
+        status === 'stale'
+          ? { status, documentId: 'doc-1', currentRevision: 1 }
+          : { status, documentId: 'doc-1', revision: 1 },
+      );
+      await undo;
+      expect(getProjectDocumentRevision()).toBe(7);
+    },
+  );
+
+  it('reports a rejected redo request', async () => {
+    redoProjectHistoryMock.mockRejectedValue(new Error('Renderer disconnected'));
+    await executeProjectRedo();
+    expect(toast.error).toHaveBeenCalledExactlyOnceWith('Redo failed: Renderer disconnected');
   });
 
   it('surfaces a failed undo as visible error feedback', async () => {
@@ -227,6 +272,16 @@ describe('finishProjectGesture (T011)', () => {
     expect(flushPendingPatchesMock).toHaveBeenCalledTimes(1);
     expect(commitProjectHistoryMock).not.toHaveBeenCalled();
     expect(res.status).toBe('invalid');
+  });
+
+  it('keeps the new project revision when a gesture receipt arrives after replacement', async () => {
+    commitProjectHistoryMock.mockImplementationOnce(async () => {
+      useProjectStore.setState({ documentId: 'doc-2', sessionId: 2 });
+      acceptProjectDocumentRevision(2, 7);
+      return { status: 'committed', documentId: 'doc-1', revision: 1 };
+    });
+    await finishProjectGesture({ documentId: 'doc-1', sessionId: 1, gestureId: 'g-old' });
+    expect(getProjectDocumentRevision()).toBe(7);
   });
 
   it('rejects when sessionId does not match current project authority', async () => {

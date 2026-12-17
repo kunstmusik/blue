@@ -328,7 +328,7 @@ describe('shared project audio preparation', () => {
     const score = new GenericScore();
     score.setScoreText('i1 0 1 440 0.5');
     (data.getScore()[0] as PolyObject)[0]!.push(score);
-    for (const liveOrchestra of [undefined, { coldSources: true }]) {
+    for (const liveOrchestra of [undefined, { coldSources: true }] as const) {
       const prepared = prepareSharedScore(data, { liveOrchestra });
       if (!prepared.eligible) throw new Error(prepared.reason);
       expect(prepared.startup.liveOrchestra).toBeUndefined();
@@ -363,7 +363,9 @@ describe('shared project audio preparation', () => {
     expect(csdText).toContain('instr 3 ; reserved disk render end');
     expect(csdText.match(/\binstr 3\b/g)).toHaveLength(1);
     expect(liveOnlyAlwaysOnNotes).toEqual(['i4\t0.0\t-1', 'i"Pad_alwaysOn"\t0.0\t-1']);
-    expect(midiInstrumentTargets.map((target) => target.assignmentId)).toEqual(['1', '2', 'Pad']);
+    expect(midiInstrumentTargets).toMatchObject(
+      ['1', '2', 'Pad'].map((assignmentId) => ({ kind: 'orchestra', assignmentId })),
+    );
   });
 
   it('starts only compatibility infrastructure once and uses the ordinary realtime project settings', async () => {

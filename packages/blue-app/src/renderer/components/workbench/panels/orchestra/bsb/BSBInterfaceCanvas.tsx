@@ -10,8 +10,7 @@ import type {
   GridSettingsSnapshot,
   InstrumentPatch,
 } from '../../../../../../shared/project-editor';
-import { dispatchBsbAction } from './bsb-history';
-import { settleHistoryEditors } from '../../../../../lib/history-scope-router';
+import { dispatchBsbAction, settleBeforeBsbEdit } from './bsb-history';
 import { BSB_WIDGET_RESIZE_META } from './bsb-widget-meta';
 import {
   BSBHSliderWidget,
@@ -298,7 +297,7 @@ function BSBInterfaceCanvas({
   const handleWidgetAction = useCallback(
     (action: string) => {
       flushSync(() => {
-        void settleHistoryEditors(canvasRef.current?.ownerDocument);
+        settleBeforeBsbEdit(canvasRef.current?.ownerDocument);
       });
       const selIds = selectedWidgetIds;
       if (selIds.size === 0) return;
@@ -470,7 +469,7 @@ function BSBInterfaceCanvas({
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       if (!editEnabled || isTextEditingTarget(e.target)) return;
       flushSync(() => {
-        void settleHistoryEditors(canvasRef.current?.ownerDocument);
+        settleBeforeBsbEdit(canvasRef.current?.ownerDocument);
       });
 
       const commandKey = e.metaKey || e.ctrlKey;
@@ -552,7 +551,7 @@ function BSBInterfaceCanvas({
   });
 
   const enterGroup = (node: BsbWidgetNodeSnapshot) => {
-    void settleHistoryEditors(canvasRef.current?.ownerDocument);
+    settleBeforeBsbEdit(canvasRef.current?.ownerDocument);
     if (canvasRef.current) {
       const key = groupStack.map((e) => e.id).join('/');
       scrollMemory.current.set(key, {
@@ -573,7 +572,7 @@ function BSBInterfaceCanvas({
   };
 
   const navigateTo = (index: number) => {
-    void settleHistoryEditors(canvasRef.current?.ownerDocument);
+    settleBeforeBsbEdit(canvasRef.current?.ownerDocument);
     if (canvasRef.current) {
       const currentKey = groupStack.map((e) => e.id).join('/');
       scrollMemory.current.set(currentKey, {

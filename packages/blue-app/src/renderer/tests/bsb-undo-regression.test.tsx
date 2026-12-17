@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import { toast } from 'sonner';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { BlueData, BlueSynthBuilder, BSBGroup, BSBKnob } from '@blue/data';
 import { prepareBsbWidgetCreation } from '../../shared/bsb-widget-commands';
@@ -20,8 +21,14 @@ import { createProjectPatchQueue } from '../stores/project-store/project-patch-q
 import { applyBsbInterfacePatchToSnapshot } from '../stores/project-store/bsb-interface-snapshot';
 import { useBsbClipboardStore } from '../stores/bsb-clipboard-store';
 import { useProjectStore } from '../stores/project-store';
-import { settleHistoryEditors } from '../lib/history-scope-router';
+import * as projectStore from '../stores/project-store';
+import {
+  dispatchHistoryAction,
+  executeProjectCommand,
+  settleHistoryEditors,
+} from '../lib/history-scope-router';
 
+const { sessionId, documentId } = useProjectStore.getState();
 let mounted: { root: Root; container: HTMLDivElement } | undefined;
 let frames: Map<number, FrameRequestCallback>;
 let nextFrame: number;
@@ -38,13 +45,19 @@ beforeEach(() => {
   });
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
 });
+function unmountEditor() {
+  if (!mounted) return;
+  const { root, container } = mounted;
+  mounted = undefined;
+  act(() => root.unmount());
+  container.remove();
+}
+
 afterEach(() => {
-  if (mounted) {
-    act(() => mounted!.root.unmount());
-    mounted.container.remove();
-    mounted = undefined;
-  }
+  unmountEditor();
+  useProjectStore.setState({ sessionId, documentId });
   useBsbClipboardStore.getState().clearClipboard();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -56,7 +69,7 @@ function frame() {
   });
 }
 
-function fixture() {
+function fixture(endDispatch?: Promise<void>) {
   const data = new BlueData();
   const bsb = new BlueSynthBuilder();
   bsb.setBsbEditEnabled(true);
@@ -130,7 +143,8 @@ function fixture() {
       history.isDirty(),
       metadata,
     );
-    render();
+    if (mounted?.root === root) render();
+    if (metadata?.phase === 'end') return endDispatch;
   };
   const render = () =>
     root.render(<BSBInterfaceEditor instrument={optimistic} onInstrumentPatch={dispatch} />);
@@ -278,9 +292,7 @@ describe('BSB editor → queue → canonical undo', () => {
         );
       else if (terminal === 'blur') act(() => window.dispatchEvent(new Event('blur')));
       else {
-        act(() => mounted!.root.unmount());
-        mounted!.container.remove();
-        mounted = undefined;
+        unmountEditor();
       }
       await f.flush();
       expect(f.submissions).toHaveLength(before);
@@ -489,8 +501,8 @@ describe('BSB editor → queue → canonical undo', () => {
       expect(f.history.read().length).toBe(0);
     }
   });
-  it('keeps performance slider values in one gesture across queue flushes', async () => {
-    const f = fixture();
+  async function startPerformanceSlider(endDispatch?: Promise<void>) {
+    const f = fixture(endDispatch);
     const add = prepareBsbWidgetCreation({
       type: 'addWidget',
       widgetType: 'BSBHSlider',
@@ -520,18 +532,159 @@ describe('BSB editor → queue → canonical undo', () => {
     f.mouse(slider, 'mousedown', 20, 10);
     f.mouse(window, 'mousemove', 70, 10);
     await f.flush();
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
-    f.mouse(window, 'mousemove', 120, 10);
-    f.mouse(window, 'mouseup', 120, 10);
+
+    return { f, before, entries };
+  }
+
+  it.each(['session', 'document', 'assignment', 'instrument', 'widget', 'removal'])(
+    'does not replay a live value after %s replacement',
+    async (change) => {
+      const { f } = await startPerformanceSlider();
+      const submissions = f.submissions.length;
+      const replacement = structuredClone(f.optimistic());
+      if (change === 'session')
+        act(() =>
+          useProjectStore.setState({ sessionId: useProjectStore.getState().sessionId + 1 }),
+        );
+      if (change === 'document')
+        act(() => useProjectStore.setState({ documentId: 'next-project' }));
+      if (change === 'assignment') replacement.assignmentId = '7';
+      if (change === 'instrument') replacement.widgetTree.gestureTargetId = 'new-instrument';
+      if (change === 'widget')
+        replacement.widgetTree.children!.at(-1)!.gestureTargetId = 'new-slider';
+      if (change === 'removal') replacement.widgetTree.children!.pop();
+      if (change !== 'session' && change !== 'document') f.renderInstrument(replacement);
+      const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+      window.dispatchEvent(escape);
+      expect(escape.defaultPrevented).toBe(false);
+      f.mouse(window, 'mousemove', 120, 10);
+      f.mouse(window, 'mouseup');
+      await f.flush();
+      expect(f.submissions).toHaveLength(submissions);
+    },
+  );
+
+  it.each(['active', 'keydown', 'mouseup', 'pointercancel', 'Escape', 'blur', 'unmount'])(
+    'waits for both terminal dispatch and patch flush before a command after %s',
+    async (terminal) => {
+      const dispatch = Promise.withResolvers<void>();
+      const { f, before } = await startPerformanceSlider(dispatch.promise);
+      const gate = Promise.withResolvers<void>();
+      const flush = vi
+        .spyOn(projectStore, 'flushProjectDocumentPatches')
+        .mockImplementation(async () => {
+          await gate.promise;
+          await f.queue.flush();
+          return f.session.read().revision;
+        });
+      f.mouse(window, 'mousemove', 120, 10);
+      if (terminal === 'keydown') f.key('s', true);
+      else if (terminal === 'Escape') f.key('Escape');
+      else if (terminal === 'unmount') {
+        unmountEditor();
+      } else if (terminal !== 'active') f.mouse(window, terminal);
+      const command = vi.fn();
+      let pending: Promise<void> | undefined;
+      try {
+        await act(async () => {
+          pending = executeProjectCommand(command, document);
+        });
+        expect(command).not.toHaveBeenCalled();
+        expect(flush).not.toHaveBeenCalled();
+        await act(async () => dispatch.resolve());
+        expect(flush).toHaveBeenCalledExactlyOnceWith({ allowDuringSettlement: true });
+        expect(command).not.toHaveBeenCalled();
+        gate.resolve();
+        await pending;
+        expect(command).toHaveBeenCalledOnce();
+        expect(f.submissions.filter((m) => m.phase === 'end')).toHaveLength(1);
+        if (terminal !== 'unmount') {
+          await f.undo();
+          expect(f.state()).toBe(before);
+        }
+      } finally {
+        dispatch.resolve();
+        gate.resolve();
+        await pending;
+      }
+    },
+  );
+
+  it('reports a rejected drag once and stops a command joining its final flush', async () => {
+    const { f } = await startPerformanceSlider();
+    const flush = Promise.withResolvers<number>();
+    vi.spyOn(projectStore, 'flushProjectDocumentPatches').mockReturnValue(flush.promise);
+    const report = vi.spyOn(toast, 'error').mockReturnValue('test-error');
+    f.mouse(window, 'mouseup');
+    const command = vi.fn();
+    const pending = executeProjectCommand(command, document);
+    // Another local edit can also join the pending settlement synchronously.
+    const slider = f.container.querySelector('[role="slider"]')!;
+    act(() => {
+      slider.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
+    });
+    flush.reject(new Error('Rejected value'));
+    await expect(pending).rejects.toThrow('Rejected value');
+    expect(command).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      'Failed to save project changes: Rejected value',
+    );
     await f.flush();
-    expect(f.history.read().length).toBe(entries + 1);
-    const final = f.state();
-    expect(final).not.toBe(before);
-    await f.undo();
-    expect(f.state()).toBe(before);
-    await f.redo();
-    expect(f.state()).toBe(final);
+    await executeProjectCommand(command, document);
+    expect(command).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    ['undo', 'active'],
+    ['redo', 'released'],
+  ] as const)('stops native %s when the %s drag fails to flush', async (action, state) => {
+    useProjectStore.setState({ documentId: 'bsb-project' });
+    const send = vi.fn();
+    vi.stubGlobal('blueAPI', {
+      ...window.blueAPI,
+      undoProjectHistory: send,
+      redoProjectHistory: send,
+    });
+    const { f } = await startPerformanceSlider();
+    const report = vi.spyOn(toast, 'error').mockReturnValue('test-error');
+    const flush = vi
+      .spyOn(projectStore, 'flushProjectDocumentPatches')
+      .mockRejectedValue(new Error('Rejected value'));
+    if (state === 'released') f.mouse(window, 'mouseup');
+    await act(async () => {
+      await dispatchHistoryAction(action, document);
+    });
+    expect(flush).toHaveBeenCalledOnce();
+    expect(send).not.toHaveBeenCalled();
+    expect(report).toHaveBeenCalledExactlyOnceWith(
+      'Failed to save project changes: Rejected value',
+    );
+    await f.flush();
+  });
+
+  it.each(['mouseup', 'pointercancel', 'Escape', 'blur'])(
+    'keeps performance slider values in one gesture across queue flushes until %s',
+    async (terminal) => {
+      const { f, before, entries } = await startPerformanceSlider();
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      f.mouse(window, 'mousemove', 120, 10);
+      if (terminal === 'Escape') f.key('Escape');
+      else f.mouse(window, terminal, 120, 10);
+      await f.flush();
+      const settled = f.state();
+      f.mouse(window, 'mousemove', 10, 10);
+      f.mouse(window, 'mouseup', 10, 10);
+      await f.flush();
+      expect(f.history.read().length).toBe(entries + 1);
+      const final = f.state();
+      expect(final).toBe(settled);
+      expect(final).not.toBe(before);
+      await f.undo();
+      expect(f.state()).toBe(before);
+      await f.redo();
+      expect(f.state()).toBe(final);
+    },
+  );
   it('settles a pending move before computing a keyboard nudge', async () => {
     const f = fixture();
     f.enter('panel-a');

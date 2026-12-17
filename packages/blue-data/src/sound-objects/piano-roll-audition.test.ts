@@ -1,5 +1,6 @@
 import { it, expect } from 'vite-plus/test';
 import { PianoRoll } from './piano-roll';
+import { FieldType } from './piano-roll/field-type';
 import { PianoNote } from './piano-roll/piano-note';
 import { Scale } from './piano-roll/scale';
 import { CompileData } from '../compile-data';
@@ -50,7 +51,7 @@ it('rounds discrete fields, accepts names and rejects stale and malformed pitche
   const roll = makeRoll();
   roll.setInstrumentId('bell');
   const field = roll.getFieldDefinitions()[0]!;
-  field.setFieldType('DISCRETE');
+  field.setFieldType(FieldType.DISCRETE);
   expect(roll.prepareAudition(8, 2, 0)).toMatchObject({
     instrument: 'bell',
     pfields: [300, 0, 29],

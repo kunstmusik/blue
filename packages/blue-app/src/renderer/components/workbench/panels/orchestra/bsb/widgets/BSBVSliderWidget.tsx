@@ -1,4 +1,5 @@
-import React, { useCallback, useRef, useEffect } from 'react';
+import React, { useCallback } from 'react';
+import { useBsbValueDrag } from './useBsbValueDrag';
 import {
   BSB_VALUE_PANEL_HEIGHT,
   BSB_VALUE_PANEL_WIDTH,
@@ -51,97 +52,24 @@ function BSBVSliderWidget({
   const strVal = formatValue(value);
   const displayVal = formatDisplayValue(strVal);
 
-  const svgRef = useRef<SVGSVGElement>(null);
-  const dragging = useRef(false);
-  const paramsRef = useRef({
-    sliderHeight,
-    minimum,
-    maximum,
-    range,
-    nodeId: node.id,
-    resolution,
-    resolutionDecimal,
+  const handleMouseDown = useBsbValueDrag(node, editEnabled, (rect, event) => {
+    const position = event.clientY - rect.top;
+    const pct = Math.max(0, Math.min(1, (position - THUMB_R) / (sliderHeight - 2 * THUMB_R)));
+    const rawValue = minimum + (1 - pct) * range;
+    onBsbInterfacePatch({
+      type: 'updateWidgetProperties',
+      widgetId: node.id,
+      properties: {
+        value: snapWidgetValueToResolution(
+          rawValue,
+          minimum,
+          maximum,
+          resolution,
+          resolutionDecimal,
+        ),
+      },
+    });
   });
-  paramsRef.current = {
-    sliderHeight,
-    minimum,
-    maximum,
-    range,
-    nodeId: node.id,
-    resolution,
-    resolutionDecimal,
-  };
-  const patchRef = useRef(onBsbInterfacePatch);
-  patchRef.current = onBsbInterfacePatch;
-
-  useEffect(() => {
-    if (editEnabled) return;
-    const ownerWindow = svgRef.current?.ownerDocument?.defaultView || window;
-    const onMouseMove = (e: MouseEvent) => {
-      if (!dragging.current || !svgRef.current) return;
-      e.preventDefault();
-      const {
-        sliderHeight: sh,
-        minimum: min,
-        maximum: max,
-        range: r,
-        nodeId,
-        resolution: res,
-        resolutionDecimal: resDec,
-      } = paramsRef.current;
-      const rect = svgRef.current.getBoundingClientRect();
-      const y = e.clientY - rect.top;
-      const trackStart = THUMB_R;
-      const trackEnd = sh - THUMB_R;
-      const newPct = 1 - Math.max(0, Math.min(1, (y - trackStart) / (trackEnd - trackStart)));
-      const rawVal = min + newPct * r;
-      const newVal = snapWidgetValueToResolution(rawVal, min, max, res, resDec);
-      patchRef.current({
-        type: 'updateWidgetProperties',
-        widgetId: nodeId,
-        properties: { value: newVal },
-      });
-    };
-    const onMouseUp = () => {
-      dragging.current = false;
-    };
-    ownerWindow.addEventListener('mousemove', onMouseMove);
-    ownerWindow.addEventListener('mouseup', onMouseUp);
-    return () => {
-      ownerWindow.removeEventListener('mousemove', onMouseMove);
-      ownerWindow.removeEventListener('mouseup', onMouseUp);
-    };
-  }, [editEnabled]);
-
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent<SVGSVGElement>) => {
-      if (editEnabled) return;
-      e.preventDefault();
-      dragging.current = true;
-      const {
-        sliderHeight: sh,
-        minimum: min,
-        maximum: max,
-        range: r,
-        nodeId,
-        resolution: res,
-        resolutionDecimal: resDec,
-      } = paramsRef.current;
-      const rect = svgRef.current!.getBoundingClientRect();
-      const y = e.clientY - rect.top;
-      const trackStart = THUMB_R;
-      const trackEnd = sh - THUMB_R;
-      const newPct = 1 - Math.max(0, Math.min(1, (y - trackStart) / (trackEnd - trackStart)));
-      const rawVal = min + newPct * r;
-      const newVal = snapWidgetValueToResolution(rawVal, min, max, res, resDec);
-      patchRef.current({
-        type: 'updateWidgetProperties',
-        widgetId: nodeId,
-        properties: { value: newVal },
-      });
-    },
-    [editEnabled],
-  );
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<SVGSVGElement>) => {
@@ -159,14 +87,23 @@ function BSBVSliderWidget({
       if (nextVal !== null) {
         e.preventDefault();
         e.stopPropagation();
-        patchRef.current({
+        onBsbInterfacePatch({
           type: 'updateWidgetProperties',
           widgetId: node.id,
           properties: { value: nextVal },
         });
       }
     },
-    [editEnabled, value, minimum, maximum, resolution, resolutionDecimal, node.id],
+    [
+      onBsbInterfacePatch,
+      editEnabled,
+      value,
+      minimum,
+      maximum,
+      resolution,
+      resolutionDecimal,
+      node.id,
+    ],
   );
 
   const trackX = SLIDER_WIDTH / 2 - TRACK_W / 2;
@@ -194,7 +131,6 @@ function BSBVSliderWidget({
         style={{ width: displaySize.width, height: totalHeight }}
       >
         <svg
-          ref={svgRef}
           width={displaySize.width}
           height={sliderHeight}
           className="block focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-app-focus rounded-sm"

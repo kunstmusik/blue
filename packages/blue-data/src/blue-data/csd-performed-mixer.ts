@@ -5,7 +5,8 @@ import { Effect } from '../mixer/effect';
 import type { Mixer } from '../mixer/mixer';
 import type { Channel } from '../mixer/channel';
 import { buildLiveRoutingPlan, projectLiveRoutingMixer } from '../mixer/live-routing-plan';
-import { formatMixerStringLiteral, getEffectFileSelectors } from '../mixer/live-mixer-plan';
+import { formatCsoundStringLiteral } from '../utilities/csd-render';
+import { getEffectFileSelectors } from '../mixer/live-mixer-plan';
 import {
   buildMixerRouteGraph,
   computeMixerGateState,
@@ -782,7 +783,7 @@ export class PerformedMixerProgram {
       ...this.#processors.flatMap((owner) => [
         ...owner.controls.map(({ channel, value }) => `${channel} init ${value}`),
         ...owner.strings.map(
-          ({ channel, value }) => `${channel} = ${formatMixerStringLiteral(value)}`,
+          ({ channel, value }) => `${channel} = ${formatCsoundStringLiteral(value)}`,
         ),
       ]),
     ].join('\n');
@@ -875,7 +876,7 @@ export class PerformedMixerProgram {
         } else {
           for (const [port, value] of effect.strings.entries()) {
             lines.push(
-              `${effect.owner.strings[port]!.channel} strcpyk ${formatMixerStringLiteral(value)}`,
+              `${effect.owner.strings[port]!.channel} strcpyk ${formatCsoundStringLiteral(value)}`,
             );
           }
           for (const [port, parameter] of effect.desired.entries()) {

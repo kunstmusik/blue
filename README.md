@@ -208,7 +208,11 @@ git diff --check
 
 `pnpm test` runs the package suites in dependency order and then runs the
 repository script tests. Use `pnpm --filter @blue/app test:browser` for browser
-correctness. The full `pnpm build` also type-checks the app's main and preload
+correctness. These app suites resolve the data and engine-client packages from
+workspace source. For native Clips feedback coverage, run
+`pnpm --filter @blue/engine-native build` or set `BLUE_ENGINE_PATH` to a
+compatible engine. Set `BLUE_REQUIRE_CSOUND_AUDIO_TESTS=1` to make missing
+audio prerequisites fail the Clips tests. The full `pnpm build` also type-checks the app's main and preload
 tests without emitting them and produces the Electron bundles.
 
 `pnpm lint` runs Oxlint, the renderer typography audit, the native and Java lint

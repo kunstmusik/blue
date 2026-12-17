@@ -29,7 +29,7 @@ import {
   ClipStretchPreparation,
   type ClipStretchPreparationRequest,
 } from './clip-stretch-preparation';
-import { EngineRuntimeService } from './engine-runtime';
+import { developmentEnginePath, EngineRuntimeService } from './engine-runtime';
 
 const blockedRemovals = vi.hoisted(() => new Set<string>());
 const staging = vi.hoisted(() => ({
@@ -591,17 +591,8 @@ it('aborts unfinished workers on app disposal while keeping an existing lease al
 });
 
 const repoRoot = fileURLToPath(new URL('../../../../', import.meta.url));
-const engineName = process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine';
 const engine =
-  process.env.BLUE_ENGINE_PATH ||
-  join(
-    repoRoot,
-    'native',
-    'blue-engine',
-    'dist',
-    `${process.platform}-${process.arch}`,
-    engineName,
-  );
+  process.env.BLUE_ENGINE_PATH || developmentEnginePath(repoRoot, process.platform, process.arch);
 const nativePcmRoot = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
 const requiresAudio = Boolean(nativePcmRoot || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1');
 const csoundLibraryPath = process.env.CSOUND_LIBRARY_PATH;

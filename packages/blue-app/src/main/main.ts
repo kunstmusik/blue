@@ -519,6 +519,12 @@ import type {
   IpcMainLike,
 } from './ipc/ipc-registration';
 import { createProjectLifecycle } from './project-lifecycle';
+import {
+  completeProjectSave,
+  notifyProjectObserver,
+  notifyProjectStateObservers,
+  publishProjectUpdateToWindows,
+} from './project-update-delivery';
 import { forkProjectGraph } from './project-history-graph';
 import { createProjectHistory, type ProjectHistorySnapshotCaptureContext } from './project-history';
 import { ProjectSession } from './project-session';
@@ -743,8 +749,6 @@ function isMainWindowWebContents(sender: unknown): boolean {
   return typeof senderId === 'number' && senderId === mainWindow.webContents.id;
 }
 
-let lastCapturedChangedTargets: readonly string[] | undefined;
-
 function isNonLibraryScalarTarget(target: string): boolean {
   return (
     target === 'transport' ||
@@ -763,8 +767,32 @@ function hasLibraryRelevantChangedTargets(targets: readonly string[] | undefined
   return targets.some((target) => !isNonLibraryScalarTarget(target));
 }
 
+const projectStateObservers = {
+  mcp: () => mcpServerService?.notifyProjectResourcesUpdated(),
+  menu: rebuildApplicationMenuIfChanged,
+  title: updateWindowTitleIfChanged,
+};
+
+const projectUpdateWindows = {
+  hasSecondaryWindows: () =>
+    hasOpenProjectEffectWindows() || getOpenTrackInstrumentTargets().length > 0,
+  captureDocument: (event: ProjectHistoryDocumentUpdatedEvent) => {
+    const current = projectSession.read();
+    return current.sessionId === event.sessionId &&
+      current.documentId === event.documentId &&
+      current.revision === event.revision
+      ? getCurrentProjectDocument()
+      : null;
+  },
+  main: (event: ProjectHistoryDocumentUpdatedEvent) =>
+    sendToMainWindow(PROJECT_DOCUMENT_UPDATED_CHANNEL, event),
+  workbench: (event: ProjectHistoryDocumentUpdatedEvent) =>
+    broadcastToWorkbenchWindows(PROJECT_DOCUMENT_UPDATED_CHANNEL, event),
+  effects: broadcastProjectDocumentUpdateToEffectWindows,
+  tracks: broadcastProjectDocumentUpdateToTrackInstrumentWindows,
+};
+
 function captureHistoryPublishedSnapshot(context: ProjectHistorySnapshotCaptureContext): unknown {
-  lastCapturedChangedTargets = context.changedTargets;
   if (!getCurrentData()) return null;
   if (context.reason === 'rollback' && context.operationId !== undefined) {
     // Rollback restores earlier values, so the originating renderer needs the canonical snapshot.
@@ -804,50 +832,33 @@ const projectHistory = createProjectHistory({
   captureSnapshot: captureHistoryPublishedSnapshot,
   reconciliation: projectRuntimeReconciliation,
   isParticipantActive: isHistorySenderActive,
-  publishUpdated: async (event) => {
-    const changedTargets = lastCapturedChangedTargets;
-    lastCapturedChangedTargets = undefined;
+  publishUpdated: (event, changedTargets) => {
     if (!getCurrentData()) {
       console.error('[project-history] Refusing to publish an event without an active project');
       return;
     }
     const isMainWindowOptimistic =
       event.acceptedOperationIds?.some((id) => optimisticMainWindowOperationIds.has(id)) ?? false;
-    if (isMainWindowOptimistic && !hasFloatingWorkbenchWindows()) {
-      const mainEvent = event.snapshot === null ? event : { ...event, snapshot: null };
-      sendToMainWindow(PROJECT_DOCUMENT_UPDATED_CHANNEL, mainEvent);
-      if (event.snapshot !== null) {
-        broadcastProjectDocumentUpdateToEffectWindows(event as never);
-        broadcastProjectDocumentUpdateToTrackInstrumentWindows(event as never);
-      }
-    } else {
-      const fullEvent =
-        event.snapshot === null ? { ...event, snapshot: getCurrentProjectDocument() } : event;
-      if (fullEvent.snapshot === null) {
-        console.error(
-          '[project-history] Refusing to publish an event without a canonical snapshot',
-        );
-        return;
-      }
-      broadcastToWorkbenchWindows(PROJECT_DOCUMENT_UPDATED_CHANNEL, fullEvent);
-      broadcastProjectDocumentUpdateToEffectWindows(fullEvent as never);
-      broadcastProjectDocumentUpdateToTrackInstrumentWindows(fullEvent as never);
-    }
+    publishProjectUpdateToWindows(
+      event,
+      isMainWindowOptimistic && !hasFloatingWorkbenchWindows(),
+      projectUpdateWindows,
+    );
     if (event.publicationKind !== 'checkpoint') {
-      clipPlayback.onProjectEdit(
-        changedTargets,
-        engineBridge?.handledLiveMixerRevision(event.revision),
+      notifyProjectObserver('Clips', () =>
+        clipPlayback.onProjectEdit(
+          changedTargets,
+          engineBridge?.handledLiveMixerRevision(event.revision),
+        ),
       );
-      sharedProjectPlayback.onProjectEdit();
+      notifyProjectObserver('playback', () => sharedProjectPlayback.onProjectEdit());
     } else {
-      sharedProjectPlayback.syncProject();
+      notifyProjectObserver('playback', () => sharedProjectPlayback.syncProject());
     }
     if (hasLibraryRelevantChangedTargets(changedTargets)) {
-      unifiedLibraryService?.publishProjectChanged();
+      notifyProjectObserver('library', () => unifiedLibraryService?.publishProjectChanged());
     }
-    mcpServerService?.notifyProjectResourcesUpdated();
-    rebuildApplicationMenuIfChanged();
-    updateWindowTitleIfChanged();
+    notifyProjectStateObservers(projectStateObservers);
   },
   broadcastPrepareBoundary: async (event) => {
     broadcastHistoryBoundary(PROJECT_HISTORY_BOUNDARY_PREPARE_CHANNEL, event);
@@ -886,12 +897,16 @@ function publishHistoryCheckpoint(): void {
     publicationKind: 'checkpoint',
     snapshot,
   };
-  broadcastToWorkbenchWindows(PROJECT_DOCUMENT_UPDATED_CHANNEL, event);
-  broadcastProjectDocumentUpdateToEffectWindows(event as never);
-  broadcastProjectDocumentUpdateToTrackInstrumentWindows(event as never);
-  mcpServerService?.notifyProjectResourcesUpdated();
-  rebuildApplicationMenuIfChanged();
-  updateWindowTitleIfChanged();
+  publishProjectUpdateToWindows(event, false, projectUpdateWindows);
+}
+
+function finishSave(filePath: string, onSavedAs?: () => void): void {
+  completeProjectSave(projectHistory, {
+    ...projectStateObservers,
+    onSavedAs,
+    publishCheckpoint: publishHistoryCheckpoint,
+    complete: () => mainWindow?.webContents.send('save-complete', { filePath }),
+  });
 }
 
 const collectedIpcHandlers = new Map<string, IpcMainInvokeHandler>();
@@ -1324,8 +1339,12 @@ const sharedProjectPlayback = new SharedProjectPlayback({
     if (payload) mainWindow?.webContents.send('engine-output', payload);
   },
   notifyOrchestra: (snapshot) => {
-    broadcastToWorkbenchWindows(LIVE_ORCHESTRA_STATUS, snapshot);
-    broadcastTrackOrchestraStatus(snapshot, resolveTrackOrchestraKey);
+    notifyProjectObserver('live orchestra', () =>
+      broadcastToWorkbenchWindows(LIVE_ORCHESTRA_STATUS, snapshot),
+    );
+    notifyProjectObserver('track orchestra', () =>
+      broadcastTrackOrchestraStatus(snapshot, resolveTrackOrchestraKey),
+    );
   },
   enabled: () => true,
   requireLiveMixer: !directMixerDeviceBaseline,
@@ -1357,7 +1376,9 @@ const sharedProjectPlayback = new SharedProjectPlayback({
   engineOptions: buildRealtimeEngineOptions,
   prepareMedia: clipStretchPreparation,
   notify: (status) => {
-    broadcastToWorkbenchWindows(SHARED_PLAYBACK_STATUS, status);
+    notifyProjectObserver('shared playback', () =>
+      broadcastToWorkbenchWindows(SHARED_PLAYBACK_STATUS, status),
+    );
     const live = liveStatus(status);
     const projection = JSON.stringify({ ...live, sequence: undefined });
     if (projection !== lastLiveProjection) {
@@ -3677,15 +3698,7 @@ async function saveFileAsInternal(): Promise<boolean> {
 
   if (!saved) return false;
 
-  sharedProjectPlayback.onProjectSavedAs();
-  // Save As succeeds against the same document content, so it takes the same
-  // history checkpoint and fenced projection publication as a regular save
-  // (spec 106 FR-009 / T035).
-  projectHistory.checkpointSave();
-  publishHistoryCheckpoint();
-  updateWindowTitleIfChanged();
-  rebuildApplicationMenuIfChanged();
-  mainWindow?.webContents.send('save-complete', { filePath: getCurrentFilePath() });
+  finishSave(getCurrentFilePath(), () => sharedProjectPlayback.onProjectSavedAs());
 
   const nextProjectDir = getCurrentFilePath() ? path.dirname(getCurrentFilePath()) : null;
   if (previousProjectDir !== nextProjectDir) {
@@ -3827,16 +3840,7 @@ function doSave(filePath: string): boolean {
   if (!getCurrentData()) return false;
   if (!writeProjectToDisk(filePath)) return false;
 
-  // A successful save checkpoints the history (saved-state marker, closed
-  // gesture groups) and publishes the fresh projection at the unchanged
-  // revision to every workbench renderer (spec 106 FR-009 / T035).
-  projectHistory.checkpointSave();
-  publishHistoryCheckpoint();
-  updateWindowTitleIfChanged();
-  rebuildApplicationMenuIfChanged();
-  if (mainWindow) {
-    mainWindow.webContents.send('save-complete', { filePath });
-  }
+  finishSave(filePath);
   return true;
 }
 

@@ -180,7 +180,7 @@ export function generateJavaScriptInstrument(
   arrangementId: string,
 ): string {
   const shared = SHARED_SOURCES.get(compileData);
-  if (!shared) return instrument.generateInstrument();
+  if (!shared) return instrument.generateInstrument(compileData);
 
   const trackId = compileData.getInstrSourceId(instrument);
   const key = trackId === undefined ? `arrangement:${arrangementId}` : `track:${trackId}`;

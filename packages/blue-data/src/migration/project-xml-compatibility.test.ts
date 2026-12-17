@@ -5,6 +5,7 @@ import { Element } from '../serialization/xml-reader';
 import { UpgradeManager } from './upgrade-manager';
 import { readProjectXml } from '../blue-data/xml-policy';
 import { createModernLiveData, createOldFormatLiveData } from '../live/blue-live-trigger-fixtures';
+import { LiveObjectSet } from '../live/live-object-set';
 import { authoredClipsFixture } from '../clips/clips-test-fixtures';
 import { GenericInstrument } from '../instruments/generic-instrument';
 
@@ -327,8 +328,14 @@ it('preserves significant legacy UDO code and rejects orphan or incomplete text'
 
 describe('Blue Live, Clips, and legacy project compatibility without schema changes', () => {
   it('loads legacy and modern Blue Live projects without adding a Clips section on save', () => {
+    const modern = createModernLiveData();
+    const selection = new LiveObjectSet();
+    selection.setName('Pair');
+    selection.setLiveObjectIds(['lo-01', 'lo-10']);
+    modern.getLiveObjectSets().add(selection);
+
     for (const [label, liveData] of [
-      ['modern-live.blue', createModernLiveData()],
+      ['modern-live.blue', modern],
       ['old-live.blue', createOldFormatLiveData()],
     ] as const) {
       const legacy = new BlueData();
@@ -341,8 +348,8 @@ describe('Blue Live, Clips, and legacy project compatibility without schema chan
       expect(reopened.ok).toBe(true);
       if (!reopened.ok) throw new Error(JSON.stringify(reopened.diagnostics));
       expect(reopened.value.saveToString()).toBe(xml);
-      expect(reopened.value.getLiveData().getLiveObjectSets().length).toBe(
-        legacy.getLiveData().getLiveObjectSets().length,
+      expect(reopened.value.getLiveData().getLiveObjectSets().getSets()).toEqual(
+        liveData.getLiveObjectSets().getSets(),
       );
     }
   });

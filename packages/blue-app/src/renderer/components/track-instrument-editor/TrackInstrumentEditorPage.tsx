@@ -42,6 +42,19 @@ interface PendingInstrumentPatch {
   metadata?: ProjectDocumentCommitMetadata;
 }
 
+function canCoalesceHistory(
+  previous?: ProjectDocumentCommitMetadata,
+  next?: ProjectDocumentCommitMetadata,
+): boolean {
+  if (!previous?.phase && !next?.phase && !previous?.gestureId && !next?.gestureId) return true;
+  return (
+    !!previous?.gestureId &&
+    previous.gestureId === next?.gestureId &&
+    (previous.phase === 'begin' || previous.phase === 'update') &&
+    (next.phase === 'update' || next.phase === 'end')
+  );
+}
+
 function parseRequestFromLocation(): TrackInstrumentEditorRequest | null {
   const params = new URLSearchParams(window.location.search);
   const rootGroupId = params.get('rootGroupId');
@@ -529,24 +542,17 @@ export default function TrackInstrumentEditorPage(): React.ReactElement {
 
       const pending = pendingPatchesRef.current;
       const previous = pending[pending.length - 1];
-      const merged = previous ? mergePendingInstrumentPatch(previous.patch, instrumentPatch) : null;
+      const merged =
+        previous && canCoalesceHistory(previous.metadata, metadata)
+          ? mergePendingInstrumentPatch(previous.patch, instrumentPatch)
+          : null;
       if (merged) {
-        let mergedMetadata = metadata ?? previous?.metadata;
-        if (
-          previous?.metadata?.gestureId &&
-          metadata?.gestureId &&
-          previous.metadata.gestureId === metadata.gestureId
-        ) {
-          if (previous.metadata.phase === 'begin' && metadata.phase === 'update') {
-            mergedMetadata = { ...metadata, phase: 'begin' };
-          } else if (previous.metadata.phase === 'begin' && metadata.phase === 'end') {
-            mergedMetadata = { ...metadata, phase: 'single' };
-          }
-        }
-        pending[pending.length - 1] = {
-          patch: merged,
-          metadata: mergedMetadata,
-        };
+        // A fully queued drag commits once. Until release, retain its opening phase.
+        const mergedMetadata: ProjectDocumentCommitMetadata | undefined =
+          previous?.metadata?.phase === 'begin'
+            ? { ...metadata, phase: metadata?.phase === 'end' ? 'single' : 'begin' }
+            : (metadata ?? previous?.metadata);
+        pending[pending.length - 1] = { patch: merged, metadata: mergedMetadata };
       } else {
         pending.push({ patch: instrumentPatch, metadata });
       }

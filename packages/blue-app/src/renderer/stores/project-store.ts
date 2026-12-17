@@ -450,6 +450,19 @@ function normalizeProjectDocumentPatch(patch: ProjectDocumentPatch): ProjectDocu
   return mixer === normalized.mixer ? normalized : { ...normalized, mixer };
 }
 
+// The queue timer and multiple editor settlements can await the same failed commit.
+const reportedPatchErrors = new WeakSet<Error>();
+
+export function reportProjectPatchError(error: unknown): void {
+  if (error instanceof Error) {
+    if (reportedPatchErrors.has(error)) return;
+    reportedPatchErrors.add(error);
+  }
+  toast.error(
+    `Failed to save project changes: ${error instanceof Error ? error.message : String(error)}`,
+  );
+}
+
 function getProjectPatchQueue(): ProjectPatchQueue {
   if (!projectPatchQueue) {
     projectPatchQueue = createProjectPatchQueue({
@@ -513,11 +526,7 @@ function getProjectPatchQueue(): ProjectPatchQueue {
         return history.stateId !== history.savedStateId;
       },
       onClojureConflictsChanged: (clojureFieldConflicts) => storeSet({ clojureFieldConflicts }),
-      reportBackgroundError: (error) => {
-        toast.error(
-          `Failed to save project changes: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      },
+      reportBackgroundError: reportProjectPatchError,
       logRefreshError: (error) => {
         console.error('[project-store] Failed to refresh canonical project state:', error);
       },
@@ -621,13 +630,7 @@ export function reserveProjectHistoryContextSequence(): number {
 }
 
 export const __testFlushPendingPatches = (): void => {
-  void getProjectPatchQueue()
-    .flush()
-    .catch((error: unknown) => {
-      toast.error(
-        `Failed to save project changes: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+  void getProjectPatchQueue().flush().catch(reportProjectPatchError);
 };
 
 export const __testAwaitPendingPatches = async (): Promise<void> => {

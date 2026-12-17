@@ -41,6 +41,20 @@ If a single prepared entry exceeds the byte budget, return an oversize proposal 
 
 `operationId`, `documentId`, `expectedRevision`, resolved targets, candidate/validated assignments, before-state capture, final changed set, affected runtime owners, editor invalidations, and optional one-use oversize approval token. No external effects run during preparation. A failed prepare/apply leaves graph, revision, cursor and checkpoint unchanged. Publication and history update form one synchronous success boundary; after-publication delivery failures are retried/reconciled, never misreported as document rejection.
 
+### Operation receipts and delivery
+
+`ProjectHistory` owns the pending requests and bounded receipt cache for the current document. Each commit, undo or redo binds its operation ID to the request kind and payload before any synchronous observer can run. A different request using a retained ID is invalid.
+
+| Phase | Event | Next phase and effect |
+| --- | --- | --- |
+| Pending | Identical retry | Share the pending promise. |
+| Published | Observer or renderer fails | Keep the canonical revision. Retry only the affected send once. A failed publisher can retry while the same document, session and revision are current. Never replay runtime reconciliation. |
+| Settled | Identical retry | Return the cached receipt without applying the operation again. |
+| Pending or settled | Oversize confirmation | Reset undo and redo entries while retaining operation identity in this document. |
+| Pending or settled | Document replacement | Retire pending requests and receipts. Late completions cannot fill the new cache. |
+
+`project-update-delivery.ts` owns individual renderer sends. If a window closes or keeps failing, the other windows still receive their updates. See `project-history-retries.test.ts` and `effect-editor-window-manager.test.ts`.
+
 ## Renderer participant and draft
 
 - Participant: trusted context identity bound to sender, documentId, accepted revision, local sequence, pending prefix, barrier state.

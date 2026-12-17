@@ -29,6 +29,7 @@ import {
   type WorkbenchWindowRegisterResponse,
 } from '../shared/workbench-window-contract';
 import { getPanel } from '../shared/workbench-menu';
+import { sendProjectUpdate } from './project-update-delivery';
 import { WorkbenchWindowManager } from './workbench-window-manager';
 import { registerIpcTransaction, type IpcMainLike } from './ipc/ipc-registration';
 
@@ -239,6 +240,11 @@ export function someLiveWorkbenchWebContents(
   });
 }
 
+function sendWorkbenchMessage(contents: WebContents, channel: string, payload: unknown): void {
+  if (channel === PROJECT_DOCUMENT_UPDATED_CHANNEL) sendProjectUpdate(contents, payload);
+  else contents.send(channel, payload);
+}
+
 /**
  * Sends a message to every live registered workbench renderer (main + floating).
  * Used to broadcast project, playback, and layout-reset events so floating
@@ -250,7 +256,7 @@ export function broadcastToWorkbenchWindows(channel: string, payload: unknown): 
   for (const entry of m.getAll()) {
     const contents = webContentsByWindowId.get(entry.windowId);
     if (contents && !contents.isDestroyed()) {
-      contents.send(channel, payload);
+      sendWorkbenchMessage(contents, channel, payload);
     }
   }
 }
@@ -265,7 +271,7 @@ export function sendToMainWindow(channel: string, payload: unknown): void {
   if (!mainId) return;
   const contents = webContentsByWindowId.get(mainId);
   if (contents && !contents.isDestroyed()) {
-    contents.send(channel, payload);
+    sendWorkbenchMessage(contents, channel, payload);
   }
 }
 

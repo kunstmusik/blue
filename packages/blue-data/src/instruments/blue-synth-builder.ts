@@ -382,12 +382,15 @@ export class BlueSynthBuilder extends Instrument {
     return this.renderTextWithReplacements(this._instrumentText, parameters);
   }
 
-  override generateAlwaysOnInstrument(): string | null {
+  override generateAlwaysOnInstrument(parameters?: Parameter[]): string | null {
     if (!this._alwaysOnInstrumentText || this._alwaysOnInstrumentText.trim().length === 0) {
       return null;
     }
 
-    return this.renderTextWithReplacements(this._alwaysOnInstrumentText, this._parameters);
+    return this.renderTextWithReplacements(
+      this._alwaysOnInstrumentText,
+      parameters ?? this._parameters,
+    );
   }
 
   generateGlobalOrc(): string | null {
