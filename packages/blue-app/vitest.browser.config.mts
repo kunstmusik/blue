@@ -1,5 +1,5 @@
 import { defineConfig } from 'vite-plus';
-import { resolve } from 'path';
+import { testAliases } from './vitest-aliases.mts';
 import tailwindcss from '@tailwindcss/vite';
 import { playwright } from 'vite-plus/test/browser-playwright';
 import { testTags } from './test-tags.mts';
@@ -25,11 +25,6 @@ export default defineConfig({
     ],
   },
   test: {
-    // Vitest v4 compatibility: preserve mock call history.
-    // Remove after tests no longer rely on calls from setup or earlier tests.
-    // https://viteplus.dev/guide/vitest-v5#remove-unneeded-compatibility-settings
-    // https://vitest.dev/guide/migration/#clearmocks-is-enabled-by-default
-    clearMocks: false,
     tags: testTags,
     tagsFilter: ['!performance'],
     include: ['src/renderer/browser/**/*.browser.test.tsx'],
@@ -73,8 +68,6 @@ export default defineConfig({
   },
   resolve: {
     dedupe: ['react', 'react-dom'],
-    alias: {
-      '@': resolve(import.meta.dirname, 'src/renderer'),
-    },
+    alias: testAliases,
   },
 });

@@ -1,6 +1,6 @@
 import { defineConfig } from 'vite-plus';
 import { GithubActionsReporter } from 'vite-plus/test/node';
-import { resolve } from 'path';
+import { testAliases } from './vitest-aliases.mts';
 import { createPackageReporterConfig } from '../../scripts/vitest-package-reporters.mts';
 import { testTags } from './test-tags.mts';
 
@@ -21,8 +21,6 @@ export default defineConfig({
     ...createPackageReporterConfig('@blue/app', GithubActionsReporter),
   },
   resolve: {
-    alias: {
-      '@': resolve(import.meta.dirname, 'src/renderer'),
-    },
+    alias: testAliases,
   },
 });
