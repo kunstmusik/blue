@@ -200,3 +200,21 @@ boundary through its existing callers.
   Apply the [popout conventions](popout-popup-conventions.md) to extracted menus.
   Keep track-grid virtualization and focus ownership in the Tracker editor,
   separate from pitch, scale, and formatting helpers.
+
+### Shared audition and Machine playback
+
+- `SharedProjectPlayback` owns a document generation, projects the accepted orchestra and
+  stages Score or Clip changes through the same Project Audio handle. Project replacement,
+  Power off and device changes invalidate outstanding preparation before closing the host.
+- `SharedAudition` owns request order, cancellation and the distinction between pending and
+  sounding previews. The native block boundary decides takeover. A newer request can
+  cancel preparation while the previous preview plays. Stop and Play wait for any claim
+  already in progress. An uncertain response keeps the media pinned until a matching
+  retirement receipt or confirmed close.
+- `SharedMachineReconciliation` resolves editor placements to authored identities and tracks
+  accepted sources separately from edits. ProjectHistory state IDs identify revisited
+  audible versions. The main process qualifies control and program changes before submission.
+  Existing voices pin their own compiled definitions and local control clocks.
+- `ProjectPerformance` owns input epochs, tokens and exact releases. Trigger generation
+  runs on a detached copy. A sequenced takeover does not cancel managed input. The external
+  score host owns each child and its temporary files until exit or cancellation.

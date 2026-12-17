@@ -7,6 +7,18 @@ import type {
   StandaloneClipLaunchRetry,
 } from '../../shared/clip-playback';
 
+import type { ProjectAudioAttempt } from '../../shared/project-performance';
+
+let projectAudioCallerId: string | undefined;
+let projectAudioAttemptId = 0;
+
+export function createProjectAudioAttempt(
+  owner: Pick<ProjectAudioAttempt, 'documentId' | 'sessionId'>,
+): ProjectAudioAttempt {
+  projectAudioCallerId ??= globalThis.crypto.randomUUID();
+  return { ...owner, callerId: projectAudioCallerId, attemptId: ++projectAudioAttemptId };
+}
+
 const subscriptions = new Set<() => void>();
 let current: SharedPlaybackStatus | null = null;
 let detach: (() => void) | undefined;
@@ -97,10 +109,20 @@ export class StandaloneClipLaunchError extends Error {
   }
 }
 
+export const AUDITION_CLIP_LAUNCH_REASON = 'Stop auditioning before launching Clips.';
+
 export async function requestSharedPlayback(
   fence: SharedPlaybackFence,
   action: SharedPlaybackAction,
 ): Promise<void> {
+  if (
+    action.type === 'launch' &&
+    current?.audition?.sounding &&
+    current.fence?.documentId === fence.documentId &&
+    current.fence.sessionId === fence.sessionId
+  ) {
+    throw new Error(AUDITION_CLIP_LAUNCH_REASON);
+  }
   const address = action.type === 'launch' ? clipLaunchAddress(fence, action) : null;
   const pending = address
     ? (pendingClipLaunches.get(address) ?? { inFlight: 0, standaloneStarts: 0 })

@@ -18,13 +18,15 @@ add_executable(test_project_input
     $<TARGET_OBJECTS:blue-score-host>
 )
 target_include_directories(test_project_input PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_project_input PRIVATE Boost::boost)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_project_input PRIVATE dl)
 endif()
 add_test(NAME ProjectInput-BatchReservation COMMAND test_project_input reservation)
 add_test(NAME ProjectInput-SaturatedCancellation COMMAND test_project_input saturation)
 add_test(NAME ProjectInput-OwnedActivations COMMAND test_project_input activations)
-set_tests_properties(ProjectInput-OwnedActivations PROPERTIES
+add_test(NAME ProjectInput-PrivateLiveActivations COMMAND test_project_input private-live)
+set_tests_properties(ProjectInput-OwnedActivations ProjectInput-PrivateLiveActivations PROPERTIES
     LABELS "integration;requires-csound" SKIP_RETURN_CODE 77 TIMEOUT 15)
 
 add_executable(test_project_performance_protocol
@@ -279,7 +281,7 @@ target_link_libraries(test_project_evaluate PRIVATE blue-audio-scheduling Boost:
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_project_evaluate PRIVATE dl)
 endif()
-foreach(mode shared stock exit stock-exit sync-exit stock-sync-exit negative-exit orchestra-exit mixer-exit ordinary-mixer-exit ordinary-score-exit runtime-score-exit mixer-initializer-exit mixer)
+foreach(mode shared stock private-stage private-identity exit stock-exit sync-exit stock-sync-exit negative-exit orchestra-exit mixer-exit ordinary-mixer-exit ordinary-score-exit runtime-score-exit mixer-initializer-exit mixer)
     add_test(NAME ProjectEvaluate-${mode} COMMAND test_project_evaluate ${mode})
     set_tests_properties(ProjectEvaluate-${mode} PROPERTIES
         LABELS "integration;requires-csound" ENVIRONMENT "BLUE_SHARED_PLAYBACK_TEST_PROFILE=1;BLUE_RUNTIME_SCORE_TEST_PROFILE=1"
@@ -537,6 +539,7 @@ set_tests_properties(SharedPlaybackOriginalHostTests PROPERTIES
 
 add_executable(test_runtime_score_protocol
     test_runtime_score_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/ProjectPerformanceProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
 )
@@ -544,7 +547,8 @@ target_include_directories(test_runtime_score_protocol PRIVATE ${CMAKE_SOURCE_DI
 target_link_libraries(test_runtime_score_protocol PRIVATE Boost::boost)
 target_compile_definitions(test_runtime_score_protocol PRIVATE
     BLUE_RUNTIME_SCORE_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/runtime-score-wire.tsv"
-    BLUE_SHARED_PLAYBACK_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/shared-playback-wire.tsv")
+    BLUE_SHARED_PLAYBACK_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/shared-playback-wire.tsv"
+    BLUE_SHARED_TRANSACTION_WIRE_FIXTURES="${CMAKE_SOURCE_DIR}/tests/fixtures/shared-transactions-v1.tsv")
 add_test(NAME RuntimeScoreProtocolTests COMMAND test_runtime_score_protocol)
 
 add_executable(test_live_mixer_revision
@@ -659,6 +663,8 @@ set_tests_properties(OrchestraOrderTests OrchestraPinnedScoreTests PROPERTIES
 
 add_executable(test_orchestra_protocol
     test_orchestra_protocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/ProjectPerformanceProtocol.cpp
+    ${CMAKE_SOURCE_DIR}/src/protocol/RuntimeScoreProtocol.cpp
     ${BLUE_COMMAND_CODEC_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
 )

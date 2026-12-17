@@ -9,6 +9,7 @@
 #include <cmath>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -132,7 +133,8 @@ std::string lowercaseName(std::string_view name) {
   return lowercase;
 }
 
-bool lexicalSource(std::string_view text, bool allowForSeparator = false) {
+bool lexicalSource(std::string_view text, bool allowForSeparator = false,
+                   bool allowPrivateTables = false) {
   constexpr std::string_view symbols = " \t\r_+-*/%<>=&|!~^?:(),[].";
   while (!text.empty()) {
     if (letter(text.front()) || text.front() == '_' || starts(text, "0dbfs")) {
@@ -141,7 +143,8 @@ bool lexicalSource(std::string_view text, bool allowForSeparator = false) {
       const auto lowercase = lowercaseName(name);
       if (reservedHostName(lowercase) ||
           (runtimeGlobalName(lowercase) && !generatedWidgetName(name)) ||
-          knownExternalOperation(lowercase)) return false;
+          (knownExternalOperation(lowercase) &&
+           !(allowPrivateTables && (name == "ftgentmp" || name == "tableiw")))) return false;
       if (name == "in") {
         if (!allowForSeparator) return false;
         allowForSeparator = false;
@@ -234,7 +237,7 @@ bool writesProtectedValue(std::string_view line, std::string_view remaining) {
   return false;
 }
 
-size_t outputExpressionCount(std::string_view text) {
+std::string_view outputArguments(std::string_view text) {
   // A statement can use an argument list in parentheses. Preserve any
   // parentheses belonging to the first expression of an ordinary statement.
   if (starts(text, "(")) {
@@ -247,6 +250,11 @@ size_t outputExpressionCount(std::string_view text) {
       }
     }
   }
+  return trim(text);
+}
+
+size_t outputExpressionCount(std::string_view text) {
+  text = outputArguments(text);
   int depth = 0;
   size_t start = 0, arguments = 1;
   for (size_t i = 0; i < text.size(); ++i) {
@@ -270,7 +278,7 @@ size_t outputExpressionCount(std::string_view text) {
 }
 
 bool voiceBody(std::string_view text, const OrchestraTargetBinding &binding,
-               const OpcodeNames &declaredOpcodes) {
+               const OpcodeNames &declaredOpcodes, bool privateMachine = false) {
   if (text.empty()) return false;
   const bool direct = binding.mixerRoute.empty();
   size_t outputs = 0;
@@ -298,7 +306,7 @@ bool voiceBody(std::string_view text, const OrchestraTargetBinding &binding,
           !lexicalSource(args.substr(2))) return false;
       ++outputs;
     } else if ((!direct && outputs) || (!continued && writesProtectedValue(line, text)) ||
-               !lexicalSource(line, name == "for")) {
+               !lexicalSource(line, name == "for", privateMachine)) {
       return false;
     }
   }
@@ -339,8 +347,85 @@ bool mutatesFirstInput(std::string_view name) {
 
 using InstalledUdos = std::unordered_map<const void *, const INSTRTXT *>;
 
+std::optional<double> literalNumber(const ARG *arg) {
+  if (!arg || arg->type != ARG_CONSTANT || !arg->argPtr) return std::nullopt;
+  const auto value = static_cast<const CS_VAR_MEM *>(arg->argPtr)->value;
+  return std::isfinite(value) ? std::optional<double>(value) : std::nullopt;
+}
+
+// The compiled operands establish ownership. A matching numeric table number
+// never authorizes a write. Csound's ftgentmp deinit callback releases each
+// table when the owning voice retires, including after an explicit release.
+class PrivateTableWrites {
+public:
+  bool observeInputs(const TEXT &text) {
+    // Csound resolves ARG_LABEL by the first matching $label opcode text.
+    // A forward jump cannot skip table setup (subsequent setup is refused).
+    // A backward jump may only target the same side of every setup operation.
+    if (std::string_view(text.oentry->opname) == "$label") {
+      if (!text.opcod) return false;
+      labels_.emplace(text.opcod, setupCount_);
+    }
+    for (auto *arg = text.inArgs; arg; arg = arg->next) {
+      if (arg->type != ARG_LABEL) continue;
+      if (!arg->argPtr) return false;
+      crossedBranch_ = true;
+      const auto label = labels_.find(static_cast<const char *>(arg->argPtr));
+      if (label != labels_.end() && label->second != setupCount_) return false;
+    }
+    return true;
+  }
+
+  bool admitAllocation(const TEXT &text) {
+    constexpr size_t maxTables = 8;
+    constexpr double maxTableSamples = 1 << 20;
+    const auto *number = text.inArgs;
+    const auto *onset = number ? number->next : nullptr;
+    const auto *size = onset ? onset->next : nullptr;
+    const auto *generator = size ? size->next : nullptr;
+    const auto length = literalNumber(size);
+    const auto gen = literalNumber(generator);
+    const auto *handle = text.outArgs;
+    if (crossedBranch_ || tables_.size() >= maxTables || literalNumber(number) != 0 ||
+        literalNumber(onset) != 0 || !length || *length <= 0 || *length > maxTableSamples ||
+        *length != std::floor(*length) || !gen || !handle || handle->next ||
+        handle->type != ARG_LOCAL || !handle->argPtr || handle->structPath) return false;
+    constexpr std::array<double, 7> generators{2, 5, 7, 9, 10, 20, 24};
+    if (std::find(generators.begin(), generators.end(), std::abs(*gen)) == generators.end())
+      return false;
+    ++setupCount_;
+    return tables_.emplace(handle->argPtr, *length).second;
+  }
+
+  bool admitWrite(const TEXT &text) {
+    const auto *index = text.inArgs ? text.inArgs->next : nullptr;
+    const auto *handle = index ? index->next : nullptr;
+    if (crossedBranch_ || text.outArgs || !handle || handle->type != ARG_LOCAL ||
+        handle->structPath) return false;
+    const auto found = tables_.find(handle->argPtr);
+    const auto position = literalNumber(index);
+    if (found == tables_.end() || !position || *position != std::floor(*position) ||
+        *position < 0 || *position >= found->second)
+      return false;
+    for (auto *option = handle->next; option; option = option->next)
+      if (literalNumber(option) != 0) return false;
+    ++setupCount_;
+    return true;
+  }
+
+  bool owns(const ARG &arg) const {
+    return arg.type == ARG_LOCAL && tables_.count(arg.argPtr);
+  }
+
+private:
+  std::unordered_map<const void *, double> tables_;
+  std::unordered_map<std::string_view, size_t> labels_;
+  size_t setupCount_ = 0;
+  bool crossedBranch_ = false;
+};
+
 bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding &binding,
-                             const InstalledUdos &installed) {
+                             const InstalledUdos &installed, bool privateMachine = false) {
   // Csound's compiled templates expose the selected opcode overload and the
   // actual storage of its operands. UDO inputs can alias their caller, so
   // carry protected operands through the resolved call graph.
@@ -355,11 +440,12 @@ bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding
     pending.pop_back();
     const bool udo = invocation.definition != voice;
     std::unordered_set<const void *> protectedLocals;
+    PrivateTableWrites tables;
     const auto protectedValue = [&](const ARG &arg) {
       using liveOrchestraScope::readOnlyGlobals;
       const auto name = argumentName(arg);
       return arg.type == ARG_GLOBAL || arg.type == ARG_PFIELD ||
-          (arg.type == ARG_LOCAL && protectedLocals.count(arg.argPtr)) ||
+          (arg.type == ARG_LOCAL && protectedLocals.count(arg.argPtr)) || tables.owns(arg) ||
           std::find(std::begin(readOnlyGlobals), std::end(readOnlyGlobals), name) !=
               std::end(readOnlyGlobals);
     };
@@ -368,7 +454,10 @@ bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding
       if (!text.oentry || !text.oentry->opname) return false;
       const auto resolved = std::string_view(text.oentry->opname);
       const auto name = resolved.substr(0, resolved.find('.'));
+      const bool allowTables = privateMachine && !udo;
+      if (allowTables && !tables.observeInputs(text)) return false;
       if (const auto *identity = text.oentry->useropinfo) {
+        if (allowTables && (name == "ftgentmp" || name == "tableiw")) return false;
         const auto dependency = installed.find(identity);
         if (dependency == installed.end()) return false;
         std::string mask;
@@ -378,7 +467,8 @@ bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding
           pending.push_back({dependency->second, std::move(mask)});
       } else if (name == "endin" || name == "endop") {
         break;
-      } else if (!udo && (name == "blueOrchestraVoice" || name == "blueOrchestraTime")) {
+      } else if (!udo && (name == "blueOrchestraVoice" || name == "blueOrchestraTime" ||
+                          name == "blueMachineControl")) {
         // Solely the generated private wrapper may write p1, p2 and p3.
         continue;
       } else if (udo && name == "xin") {
@@ -388,6 +478,12 @@ bool compatibleCompiledVoice(const INSTRTXT *voice, const OrchestraTargetBinding
           if (index < invocation.protectedInputs.size() && invocation.protectedInputs[index] == '1')
             protectedLocals.insert(arg->argPtr);
         }
+        continue;
+      } else if (allowTables && resolved == "ftgentmp.i") {
+        if (!tables.admitAllocation(text)) return false;
+        continue;
+      } else if (allowTables && resolved == "tableiw") {
+        if (!tables.admitWrite(text)) return false;
         continue;
       } else if (!(udo && (name == "xout" || name == "setksmps")) &&
                  !(!udo && binding.mixerRoute.empty() && stockOutput(name))) {
@@ -448,7 +544,11 @@ struct StockOrchestraRevision::Target {
 
   struct Slot {
     std::atomic<uint32_t> leases{0};
+    std::atomic<uint32_t> privateLeases{0};
     std::atomic<bool> quarantined{false};
+    // The stock and Machine compilers both serialize under the engine's live compiler lock.
+    std::weak_ptr<const RuntimeScorePrivateDefinition> privateDefinition;
+    std::string compiledMachineSource;
     double greatestP1 = 0; // Performer only. Conservatively kept until final deinit.
   };
   std::array<Slot, privateCount + 1> slots;
@@ -767,8 +867,8 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
       lastLeased = candidate;
       continue;
     }
-    if (candidate == current || candidate == predecessor ||
-        slot.quarantined.load(std::memory_order_relaxed)) continue;
+    if (candidate == current || candidate == predecessor || !slot.privateDefinition.expired() ||
+        slot.privateLeases.load(std::memory_order_acquire) || slot.quarantined.load(std::memory_order_relaxed)) continue;
     if (address <= lastLeased || (address < current && candidate > current)) address = candidate;
   }
   if (!address) {
@@ -780,6 +880,7 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
     return {Outcome::Capacity, 0, "The source compiler budget is full for this performance"};
   const auto orc = prefix + source + suffix;
 #ifdef BLUE_CSOUND_OPCODE_SDK
+  target->slots[address - binding.address].compiledMachineSource.clear();
   reserved_.store(address, std::memory_order_release);
   const auto before = instrumentList(cs);
   const auto *prior = before ? before[address] : nullptr;
@@ -813,6 +914,303 @@ OrchestraPreparation StockOrchestraRevision::prepare(csound::CSOUND *cs, const O
 #endif
 }
 
+namespace {
+std::optional<std::string> privateVoiceBody(std::string_view source, const OrchestraTargetBinding &binding,
+                                            uint16_t controlCount) {
+  std::string body;
+  constexpr std::string_view control = "gk_blueMachineControl";
+  while (!source.empty()) {
+    const auto lineWithComment = take(source, '\n');
+    const auto line = trim(lineWithComment.substr(0, lineWithComment.find(';')));
+    auto remaining = line;
+    std::string rewritten;
+    while (!remaining.empty()) {
+      const bool boundary = remaining.size() == line.size() || !identifierPart(line[line.size() - remaining.size() - 1]);
+      if (boundary && starts(remaining, "kMachineValue") && remaining.size() > 13 && digit(remaining[13]))
+        return std::nullopt; // Reserved for generated control reads.
+      if (boundary && starts(remaining, control)) {
+        auto limit = remaining.begin() + control.size();
+        while (limit != remaining.end() && digit(*limit)) ++limit;
+        const auto length = static_cast<size_t>(limit - remaining.begin());
+        const auto digits = remaining.substr(control.size(), length - control.size());
+        uint16_t index = 0;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), index);
+        if (digits.empty() || parsed.ec != std::errc{} || index >= controlCount ||
+            (limit != remaining.end() && identifierPart(*limit))) return std::nullopt;
+        rewritten += "kMachineValue" + std::to_string(index);
+        remaining.remove_prefix(length);
+      } else {
+        rewritten.push_back(remaining.front());
+        remaining.remove_prefix(1);
+      }
+    }
+    std::string_view args(rewritten);
+    const auto opcode = word(args);
+    args = trim(args);
+    const bool positionalOutput = opcode == "out" || opcode == "outs" || opcode == "outc";
+    if (opcode != "blueMixerOut" && (!positionalOutput || binding.mixerRoute.empty())) {
+      body += rewritten + "\n";
+      continue;
+    }
+    args = outputArguments(args);
+    if (opcode == "blueMixerOut" && starts(args, "\"")) {
+      const auto quote = args.find('"', 1);
+      if (quote == std::string_view::npos) return std::nullopt;
+      const auto destination = args.substr(1, quote - 1);
+      if (destination != "Master" && destination != "master") return std::nullopt;
+      // A private Track voice cannot bypass its installed mixer strip.
+      if (!binding.mixerRoute.empty() && !starts(binding.mixerRoute.front(), "ga_bluesub_Master_"))
+        return std::nullopt;
+      args = trim(args.substr(quote + 1));
+      if (!starts(args, ",")) return std::nullopt;
+      args = trim(args.substr(1));
+    }
+    if (binding.mixerRoute.empty()) {
+      body += "outc " + std::string(args) + "\n";
+      continue;
+    }
+    std::vector<std::string_view> channels;
+    size_t start = 0;
+    int depth = 0;
+    for (size_t i = 0; i < args.size(); ++i) {
+      const char ch = args[i];
+      if (ch == '(' || ch == '[') ++depth;
+      else if (ch == ')' || ch == ']') --depth;
+      else if (ch == ',' && depth == 0) {
+        channels.push_back(trim(args.substr(start, i - start)));
+        start = i + 1;
+      }
+    }
+    channels.push_back(trim(args.substr(start)));
+    if (depth != 0 || channels.size() != binding.mixerRoute.size()) return std::nullopt;
+    for (size_t i = 0; i < channels.size(); ++i)
+      body += binding.mixerRoute[i] + " += " + std::string(channels[i]) + "\n";
+  }
+  return body;
+}
+} // namespace
+
+std::optional<RuntimeScorePrivateBindings> StockOrchestraRevision::preparePrivate(
+    csound::CSOUND *cs, SharedPrivateBundle bundle, const LiveSourceCompiler &compile) {
+#ifdef BLUE_CSOUND_OPCODE_SDK
+  if (!ready_) return std::nullopt;
+  constexpr size_t maxHeldOccurrences = 1024;
+  privateVoices_.erase(std::remove_if(privateVoices_.begin(), privateVoices_.end(),
+      [](const auto &voice) { return voice.expired(); }), privateVoices_.end());
+  if (privateVoices_.size() + bundle.occurrences.size() > maxHeldOccurrences) return std::nullopt;
+  std::vector<std::shared_ptr<const RuntimeScorePrivateDefinition>> definitions;
+  definitions.reserve(bundle.definitions.size());
+  struct NewSlot { Target *target; uint32_t address; OrchestraTargetBinding route; };
+  std::vector<NewSlot> newSlots;
+  std::string staged;
+  for (const auto &definition : bundle.definitions) {
+    auto *target = definition.routeTarget ? find(definition.routeTarget) : nullptr;
+    if (!definition.routeTarget) {
+      for (size_t i = 0; i < count_ && !target; ++i) {
+        if (targets_[i].binding.editable()) target = &targets_[i];
+      }
+    }
+    if (!target || !target->binding.editable()) return std::nullopt;
+    auto route = target->binding;
+    if (!definition.routeTarget) {
+      // Physical numeric ordering and the DSP route are independent. A
+      // truly unscoped voice can borrow any startup bank without inheriting
+      // its public source's mute or mixer strip.
+      route.mixerRoute.clear();
+      auto lines = std::string_view(definition.body);
+      bool usesMixer = false;
+      while (!lines.empty()) {
+        auto line = trim(take(lines, '\n'));
+        if (word(line) == "blueMixerOut") {
+          usesMixer = true;
+          break;
+        }
+      }
+      if (usesMixer && mixerAddress_) {
+        const auto channels = CsoundLoader::csoundGetChannels(cs, 0);
+        if (!channels || channels > CsoundMaxAudioChannels) return std::nullopt;
+        for (uint32_t channel = 0; channel < channels; ++channel)
+          route.mixerRoute.push_back("ga_bluesub_Master_" + std::to_string(channel));
+      }
+    }
+    const auto body = privateVoiceBody(definition.body, route, definition.controlCount);
+    if (!body || !voiceBody(*body, route, declaredOpcodes_, true)) return std::nullopt;
+
+    std::string source;
+    for (uint16_t index = 0; index < definition.controlCount; ++index)
+      source += "kMachineValue" + std::to_string(index) + " blueMachineControl " + std::to_string(index) + "\n";
+    source += *body;
+    const auto reserved = reserved_.load(std::memory_order_acquire);
+    const auto newDefinition = [&](uint32_t address) {
+      return std::make_shared<RuntimeScorePrivateDefinition>(
+          RuntimeScorePrivateDefinition{target->binding.target, address, definition.controlCount, source,
+                                        definition.routeTarget, route.mixerRoute});
+    };
+    uint32_t freeAddress = 0;
+    std::shared_ptr<const RuntimeScorePrivateDefinition> existing;
+    const auto scanBank = [&](Target *bank) {
+      const auto [current, predecessor] = bank->activeAddresses(std::memory_order_acquire);
+      for (auto address = bank->binding.address; address <= bank->binding.last; ++address) {
+        if (address == current || address == predecessor || address == reserved) continue;
+        auto &slot = bank->slots[address - bank->binding.address];
+        if (slot.quarantined.load(std::memory_order_acquire) ||
+            slot.leases.load(std::memory_order_acquire)) continue;
+        auto code = slot.privateDefinition.lock();
+        if (code) {
+          if (code->source == source && code->controlCount == definition.controlCount &&
+              code->requestedRoute == definition.routeTarget && code->mixerRoute == route.mixerRoute) {
+            existing = std::move(code);
+            break;
+          }
+        } else if (slot.compiledMachineSource == source) {
+          target = bank;
+          existing = newDefinition(address);
+          slot.privateDefinition = existing;
+          break;
+        } else if (!freeAddress && !slot.privateLeases.load(std::memory_order_acquire)) {
+          target = bank;
+          freeAddress = address;
+        }
+      }
+    };
+    if (definition.routeTarget) {
+      scanBank(target);
+    } else {
+      // Prefer an exact existing definition over a free slot in another bank.
+      for (size_t i = 0; i < count_ && !existing; ++i)
+        if (targets_[i].binding.editable()) scanBank(&targets_[i]);
+    }
+    if (existing) {
+      definitions.push_back(std::move(existing));
+      continue;
+    }
+    if (!freeAddress) return std::nullopt;
+    route.target = target->binding.target;
+    auto code = newDefinition(freeAddress);
+    target->slots[freeAddress - target->binding.address].privateDefinition = code;
+    newSlots.push_back({target, freeAddress, std::move(route)});
+    staged += "instr " + std::to_string(freeAddress) + "\n" + std::string(OrchestraVoicePrefix) +
+        code->source + "\n" + std::string(OrchestraVoiceSuffix) + "endin\n";
+    definitions.push_back(std::move(code));
+  }
+  if (!newSlots.empty()) {
+    if (newSlots.size() > OrchestraMaxPrograms - programs_.load(std::memory_order_relaxed) ||
+        staged.size() > OrchestraMaxCompiledBytes - bytes_.load(std::memory_order_relaxed)) return std::nullopt;
+    std::vector<const INSTRTXT *> original;
+    original.reserve(newSlots.size());
+    const auto before = instrumentList(cs);
+    if (!before) return std::nullopt;
+    for (const auto &[target, address, route] : newSlots) {
+      original.push_back(before[address]);
+      target->slots[address - target->binding.address].compiledMachineSource.clear();
+    }
+    programs_.fetch_add(static_cast<uint32_t>(newSlots.size()), std::memory_order_relaxed);
+    bytes_.fetch_add(static_cast<uint32_t>(staged.size()), std::memory_order_relaxed);
+    const auto result = compile ? compile(staged.c_str())
+                                : std::make_optional(CsoundLoader::csoundCompileOrc(cs, staged.c_str(), 0));
+    if (!result) return std::nullopt;
+    const auto after = instrumentList(cs);
+    bool valid = *result == 0 && after;
+    for (size_t i = 0; i < newSlots.size(); ++i) {
+      const auto &[target, address, route] = newSlots[i];
+      const auto *compiled = after ? after[address] : nullptr;
+      if (!compiled || compiled == original[i] ||
+          !compatibleCompiledVoice(compiled, route, dependencies_->udos, true)) valid = false;
+      if (!after || (*result != 0 && compiled != original[i]))
+        target->slots[address - target->binding.address].quarantined.store(true, std::memory_order_release);
+    }
+    if (!valid) return std::nullopt;
+    for (const auto &[target, address, route] : newSlots) {
+      auto &slot = target->slots[address - target->binding.address];
+      if (auto definition = slot.privateDefinition.lock()) slot.compiledMachineSource = definition->source;
+    }
+  }
+
+  std::vector<std::shared_ptr<const RuntimeScorePrivateVoice>> occurrences;
+  occurrences.reserve(bundle.occurrences.size());
+  for (auto &occurrence : bundle.occurrences) {
+    auto definition = definitions[occurrence.definition];
+    occurrences.push_back(std::make_shared<RuntimeScorePrivateVoice>(std::move(definition), std::move(occurrence)));
+  }
+  RuntimeScorePrivateBindings bindings;
+  for (const auto &event : bundle.events)
+    bindings.emplace(std::pair{event.clipInstance, event.event}, occurrences[event.occurrence]);
+  for (const auto &voice : occurrences) privateVoices_.push_back(voice);
+  return bindings;
+#else
+  return std::nullopt;
+#endif
+}
+
+std::optional<std::vector<RuntimeScorePrivateControlWrite>> StockOrchestraRevision::preparePrivateControlWrites(
+    const RuntimeScorePrivateBindings &bindings, const std::vector<SharedPrivateValue> &authored) {
+  // Schedule candidates may imply a scalar update, but only an explicit
+  // automation edit can replace a retained occurrence's curve.
+  std::map<std::pair<uint64_t, uint64_t>, std::optional<double>> values;
+  std::unordered_set<const RuntimeScorePrivateVoice *> seen;
+  for (const auto &[event, voice] : bindings) {
+    if (!seen.insert(voice.get()).second) continue;
+    for (const auto &control : voice->occurrence.controls) {
+      auto [at, added] = values.try_emplace(std::pair{voice->occurrence.owner, control.id}, control.value);
+      if (!control.points.empty() || (!added && at->second != control.value)) at->second.reset();
+    }
+  }
+  using Update = std::pair<double, std::shared_ptr<const SharedPrivateControl>>;
+  std::map<std::pair<uint64_t, uint64_t>, Update> explicitValues;
+  for (const auto &row : authored)
+    explicitValues.try_emplace(std::pair{row.owner, row.control}, row.value,
+        row.replacement ? std::make_shared<SharedPrivateControl>(*row.replacement) : nullptr);
+  std::vector<RuntimeScorePrivateControlWrite> writes;
+  for (const auto &weak : privateVoices_) {
+    auto voice = weak.lock();
+    if (!voice) continue;
+    for (size_t i = 0; i < voice->occurrence.controls.size(); ++i) {
+      const auto &control = voice->occurrence.controls[i];
+      const auto identity = std::pair{voice->occurrence.owner, control.id};
+      const auto explicitValue = explicitValues.find(identity);
+      const auto inferred = values.find(identity);
+      std::optional<Update> update;
+      if (explicitValue != explicitValues.end())
+        update = explicitValue->second;
+      else if (!seen.count(voice.get()) && inferred != values.end() && inferred->second)
+        update = Update{*inferred->second, nullptr};
+      if (!update) continue;
+      if (writes.size() == SharedPrivateMaxValues) return std::nullopt;
+      writes.push_back({voice, i, update->first, std::move(update->second)});
+    }
+  }
+  return writes;
+}
+
+std::vector<RuntimeScorePrivateRebinding> StockOrchestraRevision::preparePrivateRebindings(
+    const RuntimeScorePrivateBindings &bindings) {
+  using Key = std::tuple<uint64_t, uint32_t, std::vector<std::string>, std::vector<uint64_t>>;
+  const auto identity = [](const RuntimeScorePrivateVoice &voice) -> Key {
+    std::vector<uint64_t> ids;
+    ids.reserve(voice.occurrence.controls.size());
+    for (const auto &control : voice.occurrence.controls) ids.push_back(control.id);
+    return {voice.occurrence.owner, voice.definition->requestedRoute, voice.definition->mixerRoute, std::move(ids)};
+  };
+  std::map<Key, std::shared_ptr<const RuntimeScorePrivateDefinition>> definitions;
+  std::unordered_set<const RuntimeScorePrivateVoice *> seen;
+  for (const auto &[event, voice] : bindings) {
+    if (!seen.insert(voice.get()).second) continue;
+    auto [at, inserted] = definitions.try_emplace(identity(*voice), voice->definition);
+    // Conflicting destinations for the same authored source cannot infer a
+    // replacement for an existing occurrence. Its preparer must distinguish them.
+    if (!inserted && at->second != voice->definition) at->second.reset();
+  }
+  std::vector<RuntimeScorePrivateRebinding> rebindings;
+  for (const auto &entry : privateVoices_) {
+    auto voice = entry.lock();
+    if (!voice || seen.count(voice.get())) continue;
+    const auto replacement = definitions.find(identity(*voice));
+    if (replacement != definitions.end() && replacement->second)
+      rebindings.push_back({std::move(voice), replacement->second});
+  }
+  return rebindings;
+}
+
 void StockOrchestraRevision::releaseReservation(uint32_t address, bool quarantine) noexcept {
   if (quarantine) {
     for (size_t n = 0; n < count_; ++n) {
@@ -838,7 +1236,8 @@ void StockOrchestraRevision::reportBudget(OrchestraRevisionReceipt &status) cons
       const auto leases = slot.leases.load(std::memory_order_acquire);
       if (current == address) status.active += leases;
       else if (leases) status.draining += leases;
-      else if (reserved != address && predecessor != address && !slot.quarantined.load(std::memory_order_relaxed)) ++status.available;
+      else if (reserved != address && predecessor != address &&
+              !slot.privateLeases.load(std::memory_order_relaxed) && !slot.quarantined.load(std::memory_order_relaxed)) ++status.available;
     }
   }
 }
@@ -899,6 +1298,18 @@ void StockOrchestraRevision::retire(double p1, double dispatched) noexcept {
   if (slot.leases.fetch_sub(1, std::memory_order_release) == 1) slot.greatestP1 = 0;
 }
 
+void StockOrchestraRevision::holdPrivate(uint32_t bank, uint32_t address) noexcept {
+  auto *target = find(bank);
+  if (!target || address < target->binding.address || address > target->binding.last) return;
+  target->slots[address - target->binding.address].privateLeases.fetch_add(1, std::memory_order_release);
+}
+
+void StockOrchestraRevision::retirePrivate(uint32_t bank, uint32_t address) noexcept {
+  auto *target = find(bank);
+  if (!target || address < target->binding.address || address > target->binding.last) return;
+  target->slots[address - target->binding.address].privateLeases.fetch_sub(1, std::memory_order_release);
+}
+
 bool StockOrchestraRevision::canUse(uint32_t key, uint32_t address, double lowestPossibleP1) const noexcept {
   const auto *target = find(key);
   if (!target || !target->binding.editable()) return true;
@@ -936,8 +1347,8 @@ bool StockOrchestraRevision::adoptOwnerChange(const OrchestraRevisionPublication
         address < target->binding.address || address > target->binding.last) return false;
     if (!canUse(claim.target, address, lowestPossibleP1)) return false;
     const auto &slot = target->slots[address - target->binding.address];
-    if (slot.leases.load(std::memory_order_relaxed) || slot.quarantined.load(std::memory_order_acquire))
-      return false;
+    if (slot.leases.load(std::memory_order_relaxed) || slot.privateLeases.load(std::memory_order_relaxed) ||
+        slot.quarantined.load(std::memory_order_acquire)) return false;
     // Without a matching withdrawal, this owner cannot occupy two sites.
     if (claim.ownerKey != claim.expectedOwnerKey &&
         std::any_of(targets_.get(), targets_.get() + count_, [&](const auto &other) {
@@ -973,9 +1384,11 @@ uint64_t StockOrchestraRevision::recoverInitializationFailure(double authoredP1,
   if (!predecessor || active != static_cast<uint32_t>(dispatchedP1)) return 0;
   // Earlier versions can remain leased across the bad attack. Only restore
   // if the predecessor fits their processing order at the next onset.
+  const auto &currentSlot = target->slots[active - target->binding.address];
+  const auto &restoredSlot = target->slots[predecessor - target->binding.address];
   if (!canUse(target->binding.target, predecessor, target->binding.target) ||
-      target->slots[active - target->binding.address].leases.load(std::memory_order_relaxed))
-    return 0;
+      currentSlot.leases.load(std::memory_order_relaxed) ||
+      restoredSlot.privateLeases.load(std::memory_order_relaxed)) return 0;
   const auto request = target->replacementRequest;
   target->setAddresses(predecessor);
   target->replacementRequest = 0;

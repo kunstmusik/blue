@@ -500,6 +500,13 @@ void RuntimeScoreTransport::park() noexcept {
   crossedLoop_.reset();
 }
 
+RuntimeScoreTransport RuntimeScoreTransport::freshTimeline() const noexcept {
+  RuntimeScoreTransport clock(sampleRate_, quantum_, nearest_);
+  clock.frame_ = frame_;
+  clock.anchorFrame_ = frame_;
+  return clock;
+}
+
 RuntimeScoreTransport RuntimeScoreTransport::projectedAtFrame(uint64_t frame) const noexcept {
   auto clock = *this;
   clock.frame_ = std::max(frame_, frame);

@@ -391,6 +391,51 @@ describe('Library transfers to Clips', () => {
     }
   });
 
+  it('pastes an independent User Library item on a Track and drops it on a SoundObject layer', async () => {
+    const { data, service, address, createUserSource } = await clipsTransferFixture();
+    try {
+      const clipboard = await createUserSource();
+      const dragSessionId = 'user-sound-object';
+      for (const index of [1, 0]) {
+        const snapshot = createProjectEditorSnapshot(data, null, address().projectSessionId);
+        const group = snapshot.score!.layerGroups[index]!;
+        if (index === 0) {
+          const { nodeId, revision, libraryType } = clipboard.source;
+          await service.beginLibraryDrag({
+            dragSessionId,
+            key: { scope: 'user', nodeId, libraryType },
+            revision,
+          });
+        }
+        const preview = await service.previewLibraryTransfer({
+          source: index === 1 ? clipboard : { kind: 'drag', dragSessionId },
+          target: {
+            kind: 'score',
+            ...address(),
+            location: {
+              rootGroupId: group.groupId,
+              layerId: group.layers[0]!.layerId,
+              containerPath: [],
+              startTime: 3.5,
+            },
+            timeContextRevision: String(address().projectRevision),
+          },
+        });
+        if (!preview.ok) throw new Error(preview.error.message);
+        expect(preview.value.canApply).toBe(true);
+        expect(preview.value.allowedModes).toEqual(['independent']);
+        const result = await service.applyLibraryTransfer(preview.value.previewToken);
+        if (!result.ok) throw new Error(result.error.message);
+        const inserted = (data.getScore()[index] as TrackLayerGroup | PolyObject)[0]![0]!;
+        expect(inserted).toBeInstanceOf(GenericScore);
+        expect(inserted.getName()).toBe('Phrase');
+        expect(inserted.getStartTime().toBeats(data.getScore().getTimeContext())).toBe(3.5);
+      }
+    } finally {
+      await service.stop();
+    }
+  });
+
   it('retains the existing independent defaults for Score and Blue Live', async () => {
     const { data, projectSource, service, address } = await clipsTransferFixture();
     try {

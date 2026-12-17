@@ -42,6 +42,7 @@ import {
   createSharedSoundObjectInstance,
   createClipId,
   isLiveSoundObjectEligible,
+  getTrackPlacementForSoundObject,
 } from '@blue/data';
 import {
   applyProjectDocumentPatch,
@@ -1136,6 +1137,13 @@ export class UnifiedLibraryProjectAdapter {
         input.mode === 'sharedInstance'
           ? 'Link Project SoundObject to Clips'
           : 'Copy Library SoundObject to Clips';
+    } else if (input.key.libraryType === 'soundObject' && input.target.location) {
+      label =
+        input.mode === 'sharedInstance'
+          ? 'Link Project SoundObject to Score'
+          : input.fromClipboard
+            ? 'Paste Library SoundObject'
+            : 'Insert Library SoundObject';
     }
     return withProjectRevision(
       project,
@@ -1662,6 +1670,12 @@ export class UnifiedLibraryProjectAdapter {
             : copySoundObjectForProject(definition);
         if (input.mode === 'sharedInstance' && !source.libraryId) {
           throw new Error('Only project shared SoundObjects can create shared instances');
+        }
+        if (resolvedTarget.track && !resolvedTarget.track.accepts(soundObject)) {
+          throw new Error(
+            getTrackPlacementForSoundObject(soundObject).reason ??
+              'This SoundObject cannot be placed on a Track.',
+          );
         }
         const selectionId = randomUUID();
         const durationBeats = soundObject

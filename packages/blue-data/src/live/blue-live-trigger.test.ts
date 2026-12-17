@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { TimeDuration } from '../time/time-duration';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { BlueData } from '../blue-data';
 import { NoteList } from '../sound-objects/note-list';
 import { Note } from '../sound-objects/note';
@@ -153,15 +154,18 @@ describe('blue-live-trigger tempo scaling', () => {
 });
 
 describe('blue-live-trigger prepareTriggerBatch', () => {
-  it('triggers a Score Machine and rejects private Machines through nested references', async () => {
+  it('prepares private trigger occurrences through nested references only for an enabled host', async () => {
     const data = new BlueData();
     const machine = new Machine();
     machine.setOutputMode('SCORE');
+    machine.setSubjectiveDuration(TimeDuration.beats(1));
     machine.setScoreMode('CSOUND_SCORE');
     machine.setNoteText('i7 0 1 440');
     const instance = new Instance();
     instance.setSoundObject(machine);
+    instance.setTimeBehavior(TimeBehavior.NONE);
     const poly = new PolyObject();
+    poly.setTimeBehavior(TimeBehavior.NONE);
     poly.newLayerAt(0).push(instance);
     const live = new LiveObject();
     live.setSoundObject(poly);
@@ -173,12 +177,24 @@ describe('blue-live-trigger prepareTriggerBatch', () => {
 
     for (const mode of ['AUDIO', 'BOTH'] as const) {
       machine.setOutputMode(mode);
+      if (mode === 'BOTH') machine.setNoteText('i<MACHINE_ID> 0 1 220');
       const rejected = await prepareTriggerBatch(data, 'selected', live.getUniqueId());
       expect(rejected).toMatchObject({
         kind: 'failure',
         failure: { code: 'generation-failed', targetId: live.getUniqueId() },
       });
-      if (rejected.kind === 'failure') expect(rejected.failure.message).toMatch(/Live Space/);
+      const withPrivate = await prepareTriggerBatch(data, 'selected', live.getUniqueId(), {
+        privateMachineStartup: { csdText: '', dependencySignature: 'test graph' },
+      });
+      expect(withPrivate).toMatchObject({
+        kind: 'prepared',
+        batch: {
+          rows: [{ target: { kind: 'self' } }],
+          privateMachinePlan: {
+            occurrences: [{ trackId: null, originSeconds: 0, spanSeconds: 1 }],
+          },
+        },
+      });
       expect(live.getSoundObject()).toBe(poly);
     }
   });
@@ -420,6 +436,61 @@ describe('blue-live-trigger runtime-backed generation', () => {
       reinitializeJython: async () => ({ ok: true, result: { libraryPaths: [] } }),
     };
   }
+
+  it('does not acquire Java for an unselected Live target or an inactive retained Machine script', async () => {
+    const data = new BlueData();
+    const bins = data.getLiveData().getLiveObjectBins();
+    const inactive = new LiveObject();
+    const audio = new Machine();
+    audio.setOutputMode('AUDIO');
+    audio.setScoreMode('SCRIPT');
+    audio.setLanguageType('PYTHON');
+    audio.setCode('unreachable');
+    inactive.setSoundObject(audio);
+    bins.setLiveObject(0, 0, inactive);
+    const java = new LiveObject();
+    const selected = new Machine();
+    selected.setOutputMode('SCORE');
+    selected.setScoreMode('SCRIPT');
+    selected.setLanguageType('PYTHON');
+    java.setSoundObject(selected);
+    bins.setLiveObject(1, 0, java);
+    const ensureJavaRuntime = vi.fn();
+    const result = await prepareTriggerBatch(data, 'selected', inactive.getUniqueId(), {
+      ensureJavaRuntime,
+      privateMachineStartup: { csdText: '', dependencySignature: '' },
+    });
+    expect(result.kind).toBe('prepared');
+    expect(ensureJavaRuntime).not.toHaveBeenCalled();
+  });
+
+  it('discards a cancelled Live Java acquisition before evaluation', async () => {
+    const data = new BlueData();
+    const live = new LiveObject();
+    const machine = new Machine();
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('SCRIPT');
+    machine.setLanguageType('CLOJURE');
+    live.setSoundObject(machine);
+    data.getLiveData().getLiveObjectBins().setLiveObject(0, 0, live);
+    let current = true;
+    const evaluateClojureScoreObject = vi.fn();
+    const ensureJavaRuntime = vi.fn(async () => {
+      current = false;
+      return { evaluateClojureScoreObject } as unknown as JavaRuntimeClientContract;
+    });
+    await expect(
+      prepareTriggerBatch(data, 'selected', live.getUniqueId(), {
+        ensureJavaRuntime,
+        isCurrent: () => current,
+      }),
+    ).resolves.toMatchObject({
+      kind: 'failure',
+      failure: { message: expect.stringContaining('cancelled') },
+    });
+    expect(ensureJavaRuntime).toHaveBeenCalledOnce();
+    expect(evaluateClojureScoreObject).not.toHaveBeenCalled();
+  });
 
   it('prepares native objects synchronously without a runtime', async () => {
     const original = createModernProject();

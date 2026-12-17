@@ -3038,7 +3038,7 @@ export type MachineEditorPatch =
     }
   | { type: 'setComment'; value: string }
   | { type: 'setEditEnabled'; value: boolean }
-  | { type: 'bsbInterface'; patch: BsbInterfacePatch }
+  | { type: 'bsbInterface'; patch: BsbInterfacePatch; automationPhase?: number }
   | {
       type: 'setAutomation';
       parameterId: string;

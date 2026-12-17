@@ -286,9 +286,9 @@ describe('Blue Live snapshot/patch contract', () => {
     expect(replacement.getSoundObject()?.getName()).not.toBe('Must not apply');
   });
 
-  it('rejects malformed, unsupported, and out-of-range setCell payloads', () => {
+  it('rejects malformed and out-of-range cells and accepts a legacy Sound', () => {
     const data = createProjectWithLiveData();
-    const unsupported = new Sound();
+    const legacy = new Sound();
 
     const makeCell = (serializedXml: string) => ({
       uniqueId: 'candidate',
@@ -316,20 +316,20 @@ describe('Blue Live snapshot/patch contract', () => {
         blueLive: { type: 'setCell', column: 0, row: 0, cell: makeCell('<not-xml') },
       }),
     ).toBe(false);
-    expect(() =>
+    expect(createBlueLiveProjectSnapshot(data.getLiveData()).bins.cells[0]![0]).toBeNull();
+    expect(
       applyProjectDocumentPatch(data, {
         blueLive: {
           type: 'setCell',
           column: 0,
           row: 0,
-          cell: makeCell(unsupported.saveAsXML().toXml()),
+          cell: makeCell(legacy.saveAsXML().toXml()),
         },
       }),
-    ).toThrow(/Live Space supports Machines with Score output/);
-    expect(createBlueLiveProjectSnapshot(data.getLiveData()).bins.cells[0]![0]).toBeNull();
+    ).toBe(true);
   });
 
-  it('checks Machine output through shared references before changing a Live cell', () => {
+  it('keeps the shared Machine reference valid across output modes', () => {
     const data = createProjectWithLiveData();
     const machine = new Machine();
     machine.setOutputMode('SCORE');
@@ -353,12 +353,14 @@ describe('Blue Live snapshot/patch contract', () => {
 
     for (const mode of ['AUDIO', 'BOTH'] as const) {
       machine.setOutputMode(mode);
-      expect(() =>
+      expect(
         applyProjectDocumentPatch(data, {
           blueLive: { ...patch.blueLive, cell: { ...cell, uniqueId: mode } },
         }),
-      ).toThrow(/Live Space supports Machines with Score output/);
-      expect(data.getLiveData().getLiveObjectBins().getLiveObject(0, 0)).toBe(accepted);
+      ).toBe(true);
+      const current = data.getLiveData().getLiveObjectBins().getLiveObject(0, 0)!.getSoundObject();
+      expect(current).toBeInstanceOf(Instance);
+      expect((current as Instance).getSoundObject()).toBe(machine);
     }
   });
 

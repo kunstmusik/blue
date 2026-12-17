@@ -7,6 +7,8 @@ import {
 
 export const BLUE_LIBRARY_DRAG_MIME = 'application/x-blue-library-drag';
 
+// Start the main-process session during dragstart, before the descriptor can reach a drop
+// target. Main registers the session before awaiting source validation.
 export function beginLibraryNodeDrag(node: LibraryBrowseNode): LibraryDragDescriptor | null {
   if (!node.key || node.nodeKind !== 'item') return null;
   const descriptor: LibraryDragDescriptor = {

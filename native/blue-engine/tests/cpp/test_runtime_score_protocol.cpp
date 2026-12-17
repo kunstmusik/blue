@@ -377,7 +377,120 @@ void checkSharedFixtures() {
 
 } // namespace
 
+void checkSharedTransactionFixtures() {
+    std::ifstream input(BLUE_SHARED_TRANSACTION_WIRE_FIXTURES);
+    assert(input);
+    size_t checked = 0;
+    std::string line;
+    while (std::getline(input, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream row(line);
+        std::string name, kind, valid, hex, bytes;
+        std::getline(row, name, '\t');
+        std::getline(row, kind, '\t');
+        std::getline(row, valid, '\t');
+        std::getline(row, hex);
+        for (size_t offset = 0; offset < hex.size(); offset += 2)
+            bytes.push_back(static_cast<char>(std::stoul(hex.substr(offset, 2), nullptr, 16)));
+        if (kind == "receipt") {
+            SharedTransactionReceipt receipt{SharedTransactionOutcome::Queued, SharedTransactionReason::None,
+                                             5, 3, 0, 1024, 3, 7};
+            assert(serializeSharedTransactionReceipt(receipt) == bytes);
+        } else if (kind == "snapshot") {
+            SharedTransactionSnapshot snapshot{SharedTransactionOutcome::Expired, 7, 0, 3, 1024,
+                SharedTransactionMode::Audition, 2.5, 4, 0,
+                {{SharedTransactionOutcome::Applied, SharedTransactionReason::None, 5, 3, 12, 1024, 3, 7}}};
+            assert(serializeSharedTransactionSnapshot(snapshot) == bytes);
+        } else {
+            assert(kind == "request");
+            Request request;
+            assert(Request::parse(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size(), request));
+            bool decoded = false;
+            switch (request.command) {
+            case Command::SHARED_TRANSACTION_STAGE: {
+                SharedTransactionStage stage;
+                stage.header.command = 99;
+                decoded = parseSharedTransactionStage(request.payload, stage);
+                if (name == "audition" && decoded) {
+                    assert(stage.header.owner.sessionId == UINT64_C(9007199254740993));
+                    assert(stage.header.run == 2 && stage.header.project == 7);
+                    assert(stage.score.score.revision == 3 && stage.startBeat == 2 && stage.endBeat == 8);
+                }
+                if (name == "private-live" && decoded) {
+                    assert(stage.purpose == SharedTransactionPurpose::Live && stage.privateBundle);
+                    // Corrupt the input version, binding scope and row ordinal independently.
+                    for (auto offset : {size_t{88}, request.payload.size() - 18, request.payload.size() - 10}) {
+                        auto bad = request.payload;
+                        bad[offset] = 2;
+                        SharedTransactionStage invalid;
+                        assert(!parseSharedTransactionStage(bad, invalid));
+                    }
+                }
+                if (name == "private-values" && decoded) {
+                    assert(stage.purpose == SharedTransactionPurpose::Project);
+                    assert(!stage.privateBundle && stage.privateValues.size() == 1);
+                    const auto& entry = stage.privateValues.front();
+                    assert(entry.owner == 7 && entry.control == 9 && entry.value == 0.75 && !entry.replacement);
+                    const auto valuesOffset = request.payload.size() - 27;
+                    // Start from the v1 golden, then exercise both row kinds in
+                    // v2 with checked lengths, curve kind and point ordering.
+                    const auto automationPacket = [&](std::string suffix) {
+                        auto packet = request.payload;
+                        packet[valuesOffset] = 2;
+                        packet[valuesOffset - 4] += static_cast<char>(suffix.size());
+                        packet += suffix;
+                        return packet;
+                    };
+                    SharedTransactionStage automation;
+                    assert(parseSharedTransactionStage(automationPacket(std::string("\0", 1)), automation));
+                    assert(!automation.privateValues.front().replacement);
+                    const std::string pointZero(8, '\0');
+                    const std::string pointOne("\0\0\0\0\0\0\xf0\x3f", 8);
+                    const std::string curvePrefix("\1\2\2\0", 4);
+                    const auto validCurve = curvePrefix + pointZero + pointOne + pointOne + pointZero;
+                    assert(parseSharedTransactionStage(automationPacket(validCurve), automation));
+                    const auto& curve = *automation.privateValues.front().replacement;
+                    assert(curve.id == 9 && curve.value == 0.75 && curve.curve == SharedPrivateCurve::Step &&
+                           curve.points.size() == 2 && curve.points.front().value == 1 &&
+                           curve.points.back().phase == 1 && curve.points.back().value == 0);
+                    assert(parseSharedTransactionStage(automationPacket(std::string("\1\0\0\0", 4)), automation));
+                    assert(automation.privateValues.front().replacement->points.empty());
+                    assert(!parseSharedTransactionStage(automationPacket(std::string("\2", 1)), automation));
+                    assert(!parseSharedTransactionStage(automationPacket(validCurve.substr(0, validCurve.size() - 1)), automation));
+                    assert(!parseSharedTransactionStage(automationPacket(curvePrefix + pointOne + pointOne + pointZero + pointZero), automation));
+                    auto apply = request.payload;
+                    apply[1] = static_cast<char>(SharedTransactionPurpose::Apply);
+                    SharedTransactionStage bindingOnly;
+                    assert(!parseSharedTransactionStage(apply, bindingOnly)); // Not the immediate successor.
+                }
+                if (!decoded) assert(stage.header.command == 99);
+                break;
+            }
+            case Command::SHARED_TRANSACTION_DECIDE: {
+                SharedTransactionDecision decision;
+                decision.header.command = 99;
+                decoded = parseSharedTransactionDecision(request.payload, decision);
+                if (!decoded) assert(decision.header.command == 99);
+                break;
+            }
+            case Command::SHARED_TRANSACTION_READ: {
+                SharedTransactionRead read;
+                read.afterSequence = 99;
+                decoded = parseSharedTransactionRead(request.payload, read);
+                if (!decoded) assert(read.afterSequence == 99);
+                break;
+            }
+            default: assert(false);
+            }
+            assert(decoded == (valid == "1"));
+        }
+        ++checked;
+    }
+    assert(checked == 29);
+}
+
 int main() {
+    checkSharedTransactionFixtures();
     checkSharedFixtures();
     RuntimeScoreStatusQuery query;
     std::string recovery(32, '\0');

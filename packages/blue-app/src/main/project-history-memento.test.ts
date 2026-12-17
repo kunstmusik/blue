@@ -38,6 +38,7 @@ import {
   type ProjectEditorSnapshot,
 } from '../shared/project-editor';
 import { ProjectHistory } from './project-history';
+import { MockHistoryContext } from './project-history-test-support';
 
 describe('project-history-memento', () => {
   describe('validatePreconditions', () => {
@@ -116,6 +117,74 @@ describe('project-history-memento', () => {
       result.transaction.rollback();
       expect(data.getProjectProperties().title).toBe('Initial Title');
       expect(data.getGlobalOrcSco().getGlobalOrc()).toBe('sr = 44100');
+    });
+
+    it('commits the last snapped value even when it returns to the original endpoint', async () => {
+      const session = new ProjectSession();
+      const data = new BlueData();
+      session.replace(data, null);
+      const history = new ProjectHistory({ session });
+      history.markClean();
+      const context = new MockHistoryContext('ruler');
+      const { documentId, revision } = session.read();
+      const range = () => [data.getRenderStartTime(), data.getRenderEndTime()];
+      const commit = await history.commit(
+        context.nextCommitRequest(
+          documentId!,
+          revision,
+          'Select Render Range',
+          [2, 1, 1, 0].map((renderStartTime) => ({
+            transport: { renderStartTime, renderEndTime: 3 },
+          })),
+        ),
+      );
+      expect(commit.status).toBe('committed');
+      if (commit.status !== 'committed') return;
+      expect(commit.receipt?.patchChanged).toEqual([true, true, false, true]);
+      expect(range()).toEqual([0, 3]);
+      expect(history.isDirty()).toBe(true);
+      expect(
+        (await history.undo(context.nextUndoRequest(documentId!, session.read().revision))).status,
+      ).toBe('committed');
+      expect(range()).toEqual([0, -1]);
+      expect(history.isDirty()).toBe(false);
+      expect(
+        (await history.redo(context.nextRedoRequest(documentId!, session.read().revision))).status,
+      ).toBe('committed');
+      expect(range()).toEqual([0, 3]);
+      expect(history.isDirty()).toBe(true);
+      expect(session.read().data).toBe(data);
+    });
+
+    it('restores both range endpoints when the start crosses the old end', () => {
+      const data = new BlueData();
+      data.setRenderEndTime(3);
+      const result = prepareTransaction(data, [
+        { transport: { renderStartTime: 5 } },
+        { transport: { renderEndTime: 8 } },
+      ]);
+      if (result.status !== 'prepared' || result.transaction.kind !== 'scalar')
+        throw new Error('Expected scalar range');
+      expect([data.getRenderStartTime(), data.getRenderEndTime()]).toEqual([5, 8]);
+      result.transaction.rollback();
+      expect([data.getRenderStartTime(), data.getRenderEndTime()]).toEqual([0, 3]);
+      result.transaction.apply();
+      expect([data.getRenderStartTime(), data.getRenderEndTime()]).toEqual([5, 8]);
+    });
+
+    it('does not dirty the project for a batch returning to the original range and text', () => {
+      const data = new BlueData();
+      data.setRenderEndTime(3);
+      const text = data.getGlobalOrcSco().getGlobalOrc();
+      const result = prepareTransaction(data, [
+        { transport: { renderEndTime: 1 }, globalOrc: 'draft' },
+        { transport: { renderEndTime: 3 }, globalOrc: text },
+      ]);
+      if (result.status !== 'prepared') throw new Error('Expected scalar range');
+      expect(result.transaction.changed).toBe(false);
+      expect(result.transaction.patchChanged).toEqual([true, true]);
+      expect(data.getRenderEndTime()).toBe(3);
+      expect(data.getGlobalOrcSco().getGlobalOrc()).toBe(text);
     });
 
     it('rollback never throws even when encountering corrupt records', () => {

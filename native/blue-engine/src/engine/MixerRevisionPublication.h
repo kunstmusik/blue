@@ -60,6 +60,7 @@ public:
   bool hasColdBank() const noexcept { return startup_.coldBank; }
   bool hasColdInstruments() const noexcept { return startup_.coldInstruments; }
   bool ended() const noexcept { return ended_.load(std::memory_order_acquire); }
+  uint64_t completedRevision() const noexcept { return boundaryRevision_.load(std::memory_order_acquire); }
   uint64_t completedFrame() const noexcept { return boundaryFrame_.load(std::memory_order_acquire); }
   uint64_t orchestraMixerFence() const noexcept {
     // Routing admission proves all compiled ingress bindings are stable.

@@ -29,7 +29,7 @@ function makeRouter(options: { loaded?: boolean; running?: boolean } = {}) {
     }),
   };
   const playback = {
-    startFresh: vi.fn(async () => {
+    playAfterEdits: vi.fn(async () => {
       calls.push('play');
     }),
     stop: vi.fn(async () => {
@@ -71,7 +71,8 @@ describe('OscCommandRouter', () => {
       harness.router.dispatch(event('score.play', 2)),
     ]);
 
-    expect(harness.calls).toEqual(['rewind', 'flush', 'flush', 'play']);
+    expect(harness.calls).toEqual(['rewind', 'flush', 'play']);
+    expect(harness.playback.playAfterEdits).toHaveBeenCalledExactlyOnceWith('fresh');
   });
 
   it('stops regular playback even with no project but no-ops project-dependent score commands', async () => {
@@ -82,7 +83,7 @@ describe('OscCommandRouter', () => {
 
     expect(harness.playback.stop).toHaveBeenCalledOnce();
     expect(harness.project.navigateToNextMarker).not.toHaveBeenCalled();
-    expect(harness.playback.startFresh).not.toHaveBeenCalled();
+    expect(harness.playback.playAfterEdits).not.toHaveBeenCalled();
   });
 
   it('routes both marker directions through their canonical actions and flushes each patch', async () => {
@@ -113,14 +114,47 @@ describe('OscCommandRouter', () => {
     expect(harness.api.sendBlueLiveAllNotesOff).not.toHaveBeenCalled();
   });
 
+  it('interrupts Play immediately and waits for cleanup before the next Play', async () => {
+    const { router, playback } = makeRouter();
+    const entered = Promise.withResolvers<void>();
+    const releasePlay = Promise.withResolvers<void>();
+    const releaseStop = Promise.withResolvers<void>();
+    playback.playAfterEdits.mockImplementationOnce(async () => {
+      entered.resolve();
+      await releasePlay.promise;
+    });
+    playback.stop.mockReturnValueOnce(releaseStop.promise);
+    const first = router.dispatch(event('score.play'));
+    await entered.promise;
+    const stop = router.dispatch(event('score.stop', 2));
+    expect(playback.stop).toHaveBeenCalledOnce();
+    const next = router.dispatch(event('score.play', 3));
+    releasePlay.resolve();
+    await Promise.resolve();
+    expect(playback.playAfterEdits).toHaveBeenCalledOnce();
+    releaseStop.resolve();
+    await Promise.all([first, stop, next]);
+    expect(playback.playAfterEdits).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops only plays queued before Stop and keeps marker changes ordered', async () => {
+    const { router, calls } = makeRouter();
+    await Promise.all([
+      router.dispatch(event('score.rewind')),
+      router.dispatch(event('score.play', 2)),
+      router.dispatch(event('score.markerNext', 3)),
+      router.dispatch(event('score.stop', 4)),
+      router.dispatch(event('score.play', 5)),
+    ]);
+    expect(calls).toEqual(['rewind', 'flush', 'next', 'flush', 'stop', 'play']);
+  });
+
   it('catches one command failure and continues processing later commands', async () => {
     const harness = makeRouter();
-    harness.playback.startFresh.mockRejectedValueOnce(new Error('engine unavailable'));
+    harness.playback.playAfterEdits.mockRejectedValueOnce(new Error('engine unavailable'));
 
-    await Promise.all([
-      harness.router.dispatch(event('score.play', 1)),
-      harness.router.dispatch(event('score.stop', 2)),
-    ]);
+    await harness.router.dispatch(event('score.play', 1));
+    await harness.router.dispatch(event('score.stop', 2));
 
     expect(harness.onError).toHaveBeenCalledOnce();
     expect(harness.playback.stop).toHaveBeenCalledOnce();

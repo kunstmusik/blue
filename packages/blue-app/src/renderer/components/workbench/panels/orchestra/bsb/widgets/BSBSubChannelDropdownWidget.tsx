@@ -1,6 +1,9 @@
 import React from 'react';
-import { ChevronDown } from 'lucide-react';
-import { getWidgetDisplaySize } from './utils';
+import { Channel } from '@blue/data';
+import { AppSelect } from '../../../../../AppSelect';
+import { useProjectStore } from '../../../../../../stores/project-store';
+import { dispatchBsbAction } from '../bsb-history';
+import { getWidgetDisplaySize, stripBsbSwingHtmlText } from './utils';
 import BsbTextLabel from './BsbTextLabel';
 import WidgetWrapper from './WidgetWrapper';
 import type { BSBWidgetComponentProps } from './widget-component-props';
@@ -21,9 +24,24 @@ function BSBSubChannelDropdownWidget({
   getWidgetPosition,
   onWidgetAction,
 }: BSBSubChannelDropdownWidgetProps): React.ReactElement {
-  const channelOutput =
-    typeof node.properties.channelOutput === 'string' ? node.properties.channelOutput : '';
-  const displayText = channelOutput || node.objectName || 'Sub Channel';
+  const subChannels = useProjectStore((state) => state.mixer?.subChannels);
+  const selected =
+    typeof node.properties.channelOutput === 'string' && node.properties.channelOutput
+      ? node.properties.channelOutput
+      : Channel.MASTER;
+  const available = new Set([
+    Channel.MASTER,
+    ...(subChannels ?? []).map((channel) => channel.name),
+  ]);
+  const values = available.has(selected) ? [...available] : [...available, selected];
+  const options = values.map((value) => ({
+    value,
+    textValue: stripBsbSwingHtmlText(value),
+    label: (
+      <BsbTextLabel text={value} plainClassName="block truncate" htmlClassName="block max-w-full" />
+    ),
+    disabled: !available.has(value),
+  }));
   const displaySize = getWidgetDisplaySize(node);
 
   return (
@@ -43,19 +61,28 @@ function BSBSubChannelDropdownWidget({
       getWidgetPosition={getWidgetPosition}
       onWidgetAction={onWidgetAction}
     >
-      <button
-        type="button"
-        aria-disabled="true"
-        className="flex h-full w-full items-center justify-between gap-1 rounded border border-blue-border bg-app-bsb-control px-2 py-1 text-role-body text-app-text outline-none"
+      <AppSelect
+        aria-label={
+          node.objectName ? 'Subchannel output for ' + node.objectName : 'Subchannel output'
+        }
+        title={stripBsbSwingHtmlText(selected)}
+        value={selected}
+        options={options}
+        className="h-full w-full border-blue-border bg-app-bsb-control"
+        tabIndex={editEnabled ? -1 : undefined}
         style={{ pointerEvents: editEnabled ? 'none' : undefined }}
-      >
-        <BsbTextLabel
-          text={displayText}
-          plainClassName="truncate"
-          htmlClassName="inline-block max-w-full"
-        />
-        <ChevronDown size={12} className="shrink-0" />
-      </button>
+        onKeyDown={(event) => {
+          if (editEnabled) event.preventDefault();
+        }}
+        onValueChange={(channelOutput) => {
+          if (editEnabled || !onBsbInterfacePatch || channelOutput === selected) return;
+          dispatchBsbAction(
+            onBsbInterfacePatch,
+            [{ type: 'updateWidgetProperties', widgetId: node.id, properties: { channelOutput } }],
+            'Change instrument subchannel output',
+          );
+        }}
+      />
     </WidgetWrapper>
   );
 }

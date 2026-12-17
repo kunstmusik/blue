@@ -73,6 +73,8 @@ public:
   double firstOpenBeat() const noexcept;
   void rebindTiming(const RuntimeScoreTempoMap &map) noexcept { map_ = &map; }
   void park() noexcept;
+  // Fresh timeline at the same continuous host frame.
+  RuntimeScoreTransport freshTimeline() const noexcept;
   bool adopt(const RuntimeScoreTempoMap &map, double endBeat, double tailSeconds) noexcept;
   bool adopt(const RuntimeScoreTempoMap &map, double endBeat, double tailSeconds,
              std::optional<Loop> loop) noexcept;

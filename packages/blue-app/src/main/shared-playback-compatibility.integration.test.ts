@@ -11,6 +11,7 @@ import {
   GenericInstrument,
   GenericScore,
   LiveObject,
+  Machine,
   TimeBehavior,
   TimeDuration,
   TimePosition,
@@ -130,7 +131,7 @@ function harness(
   >[0]['registerRuntimePerformance'],
   preparationOptions: Pick<
     ConstructorParameters<typeof SharedProjectPlayback>[0],
-    'sampleDirectory' | 'prepareLiveOnly' | 'prepareStockScore'
+    'sampleDirectory' | 'prepareLiveOnly' | 'prepareStockScore' | 'restartStockLoop'
   > = {},
 ) {
   const filename = join(directory, 'compatibility.blue');
@@ -207,6 +208,29 @@ it('leaves the global lifetime unchanged when the toolbar is unavailable', async
       await app.shared.command({ ...status.fence!, type: 'set-lifetime', lifetime: 'alwaysOn' }),
     ).toMatchObject({ ok: false, reason: /unavailable/i });
     expect(app.shared.status().desired).toBe(status.desired);
+  } finally {
+    await app.dispose();
+  }
+});
+
+it('never reruns an active Machine through the whole Score fallback after generation fails', async () => {
+  updateProjectAudioLifetime('renderOnPlay');
+  const { data } = createProjectPerformanceFixture({ kind: 'zero-track' });
+  const machine = new Machine();
+  machine.setOutputMode('SCORE');
+  machine.setScoreMode('SCRIPT');
+  machine.setLanguageType('JAVASCRIPT');
+  machine.setCode('throw new Error("generator failed");');
+  (data.getScore()[0] as PolyObject)[0]!.splice(0, 1, machine);
+  const bridge = new EngineBridge(window, 'unused-sidecar');
+  const start = vi.spyOn(bridge, 'startSharedPlayback');
+  const prepareStockScore = vi.fn(async (snapshot: BlueData) => snapshot.toRealtimePlaybackCSD());
+  const app = harness(data, bridge, null, () => true, undefined, { prepareStockScore });
+  try {
+    expect(await app.shared.play()).toBeFalsy();
+    expect(app.shared.status().reason).toContain('generator failed');
+    expect(prepareStockScore).not.toHaveBeenCalled();
+    expect(start).not.toHaveBeenCalled();
   } finally {
     await app.dispose();
   }
@@ -708,6 +732,63 @@ it.each(lifetimes)('disposes a late startup after Power off in %s', async (lifet
     await app.dispose();
   }
 });
+
+it.each(['natural completion', 'Stop during Play', 'Stop during replacement'])(
+  'restarts a short looping Csound Score only on natural completion (%s)',
+  async (scenario) => {
+    const bridge = new EngineBridge(window, 'unused-sidecar');
+    const host = makeProjectAudioHost(parkedProjectAudio({ sessionId: 1n, generation: 1n }, 1n));
+    vi.spyOn(bridge, 'startSharedPlayback').mockResolvedValue({ ...host, publish: vi.fn() });
+    const { data } = createProjectPerformanceFixture({ kind: 'stock-only' });
+    data.getGlobalOrcSco().setGlobalSco('i1 0 1 220 0.03125');
+    data.setRenderEndTime(1);
+    data.setLoopRendering(true);
+    const restartStockLoop = vi.fn();
+    const app = harness(data, bridge, null, () => true, undefined, {
+      prepareStockScore: async (snapshot) => snapshot.toRealtimePlaybackCSD(),
+      restartStockLoop,
+    });
+    const blocked = createDeferred<void>();
+    const resume = createDeferred<void>();
+    const apply = host.control.getMockImplementation()!;
+    host.control.mockImplementationOnce(async (command) => {
+      const result = await apply(command);
+      host.patch({ transport: 'completed', scoreParticipating: false });
+      if (scenario === 'Stop during Play') {
+        blocked.resolve();
+        await resume.promise;
+      }
+      return result;
+    });
+    const coordinator = app.shared['coordinator'];
+    const replace = coordinator.replaceCompletedHost.bind(coordinator);
+    if (scenario === 'Stop during replacement') {
+      vi.spyOn(coordinator, 'replaceCompletedHost').mockImplementationOnce(async (...args) => {
+        const replaced = await replace(...args);
+        blocked.resolve();
+        await resume.promise;
+        return replaced;
+      });
+    }
+    try {
+      const playing = app.shared.play();
+      if (scenario !== 'natural completion') {
+        await blocked.promise;
+        const stopping = app.shared.stop();
+        resume.resolve();
+        await stopping;
+      }
+      await playing;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect(host.control).toHaveBeenCalledWith(expect.objectContaining({ kind: 'play' }));
+      expect(host.dispose).toHaveBeenCalledOnce();
+      expect(restartStockLoop).toHaveBeenCalledTimes(scenario === 'natural completion' ? 1 : 0);
+    } finally {
+      resume.resolve();
+      await app.dispose();
+    }
+  },
+);
 
 it('releases cold project audio when the Score Play command loses its revision fence', async () => {
   const bridge = new EngineBridge(window, 'unused-sidecar');

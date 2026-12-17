@@ -1,13 +1,19 @@
+import { bindPrivateMachines } from './shared-machine-reconciliation';
 import type {
+  TriggerRuntimeContext,
+  SharedMachinePlan,
   CompiledMidiInstrumentTarget,
   PreparedLiveNote,
   PreparedScoreBatch,
 } from '@blue/data';
-import type {
-  EngineClient,
-  ProjectInputRow,
-  ProjectPerformanceReceipt,
-  RuntimeScoreOwner,
+import {
+  SharedTransactionTransportError,
+  type EngineClient,
+  type ProjectInputBatch,
+  type SharedMachineResources,
+  type ProjectInputRow,
+  type ProjectPerformanceReceipt,
+  type RuntimeScoreOwner,
 } from '@blue/engine-client';
 import type { BlueLiveStatusSnapshot } from '../shared/blue-live-status';
 import type {
@@ -25,6 +31,12 @@ export interface ProjectInputTransport {
   >;
 }
 interface PerformanceHost {
+  machineContext?: () => TriggerRuntimeContext;
+  publishPrivate?: (
+    input: ProjectInputBatch,
+    machines: SharedMachineResources,
+    current: () => boolean,
+  ) => Promise<{ ok: true } | { ok: false; message: string }>;
   transport: ProjectInputTransport;
   generation: number;
   targets: () => readonly CompiledMidiInstrumentTarget[];
@@ -68,6 +80,10 @@ export class ProjectPerformance {
         }),
     );
   }
+  private preparation = new AbortController();
+  get preparationSignal() {
+    return this.preparation.signal;
+  }
   get cancellationEpoch() {
     return this.epoch;
   }
@@ -76,6 +92,9 @@ export class ProjectPerformance {
   }
   get active() {
     return this.voices.size > 0;
+  }
+  machineContext() {
+    return this.host.machineContext?.();
   }
   async submitPreparedBatch(
     batch: PreparedScoreBatch,
@@ -86,25 +105,41 @@ export class ProjectPerformance {
     if (expected !== this.host.generation || !current()) return stale;
     if (batch.managedError || batch.rows.length !== batch.noteCount)
       return { ok: false, message: batch.managedError ?? 'Incomplete Live note batch.' };
-    return this.submit(batch.rows, owner, current);
+    return this.submit(batch.rows, owner, current, undefined, batch.privateMachinePlan);
   }
   async submit(
     notes: readonly PreparedLiveNote[],
     owner: bigint,
     current: () => boolean = () => true,
     token?: bigint,
+    plan?: SharedMachinePlan,
   ): Promise<ProjectInputOutcome> {
     const snapshot = this.host.snapshot();
     if (!snapshot || !this.isRunning() || !current()) return stale;
     if (!notes.length) return { ok: true };
     if (token !== undefined && (notes.length !== 1 || this.voices.has(token)))
       return { ok: false, message: 'Invalid activation token.' };
+    let machines: SharedMachineResources | undefined;
+    try {
+      machines = bindPrivateMachines([
+        {
+          instance: 0n,
+          events: notes.map((_, index) => ({ key: BigInt(index + 1) })),
+          targets: notes.map((note) => note.target),
+          plan,
+        },
+      ]);
+    } catch (error) {
+      return { ok: false, message: String(error) };
+    }
+    if (machines && !this.host.publishPrivate)
+      return { ok: false, message: 'This engine cannot bind private Live Machine notes.' };
     const targets = new Set(this.targets.map((t) => t.runtimeInstrumentId));
     const rows: ProjectInputRow[] = [];
     for (const note of notes) {
       const instrument = note.instrument;
       const target = typeof instrument === 'number' ? Math.trunc(instrument) : instrument;
-      if (!targets.has(target))
+      if (note.target?.kind !== 'self' && !targets.has(target))
         return {
           ok: false,
           message: `Live cell ${note.liveObjectId} needs instrument ${instrument}, which is unavailable in Project Audio.`,
@@ -137,6 +172,18 @@ export class ProjectPerformance {
       for (const row of rows) this.retire(row.token, identity.request);
     };
     try {
+      if (machines) {
+        const sent = await this.host.publishPrivate!(
+          { identity, owner, epoch, revision: snapshot.appliedRevision, rows },
+          machines,
+          canSend,
+        );
+        if (!sent.ok) {
+          reject();
+          return sent;
+        }
+        return canSend() ? { ok: true } : stale;
+      }
       const result = await this.host.transport.client.projectInputBatch(
         { identity, owner, epoch, revision: snapshot.appliedRevision, rows },
         canSend,
@@ -150,7 +197,11 @@ export class ProjectPerformance {
       return { ok: true };
     } catch (error) {
       reject();
-      if (this.isRunning()) this.host.fault(String(error));
+      if (
+        this.isRunning() &&
+        !(error instanceof SharedTransactionTransportError && !error.unreliableReply)
+      )
+        this.host.fault(String(error));
       return { ok: false, message: String(error) };
     }
   }
@@ -174,6 +225,9 @@ export class ProjectPerformance {
 
   panic() {
     this.epoch++;
+    const previous = this.preparation;
+    this.preparation = new AbortController();
+    previous.abort();
     return this.cancel();
   }
   private async cancel(owner?: bigint, token?: bigint): Promise<ProjectInputOutcome> {
@@ -251,6 +305,7 @@ export class ProjectPerformance {
   }
   dispose() {
     this.disposed = true;
+    this.preparation.abort();
     for (const voice of this.voices.values()) voice.finish();
     this.voices.clear();
     this.retiredBatchReleases.clear();

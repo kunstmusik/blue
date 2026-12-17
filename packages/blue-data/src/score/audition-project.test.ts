@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
+import { PythonProcessor } from '../note-processors/python-processor';
 import { BlueData } from '../blue-data';
 import { AudioClip } from './audio/audio-clip';
 import { PolyObject } from '../sound-objects/poly-object';
@@ -10,6 +11,13 @@ import { TimePosition } from '../time/time-position';
 import { TrackLayerGroup } from './track/track-layer-group';
 import { GenericInstrument } from '../instruments/generic-instrument';
 import { createAuditionProjectCopy } from './audition-project';
+import {
+  collectSharedAuditionAudioReaders,
+  createSharedAuditionBase,
+  prepareSharedAudition,
+} from './shared-audition';
+import { createNestedSharedAuditionFixture } from './shared-machine-fixtures.test-support';
+import { prepareSharedScoreAsync } from './runtime-score';
 
 function scoreAt(name: string, start: number, duration: number): GenericScore {
   const score = new GenericScore();
@@ -412,5 +420,114 @@ describe('createAuditionProjectCopy', () => {
     expect(csd).toContain('ga_bluesub_Master_1');
     expect(csd).not.toMatch(/ga_bluemix_\d+_\d/);
     expect(csd).toContain('BlueMixer');
+  });
+});
+
+describe('shared audition', () => {
+  it('retains the Track catalog and original sibling geometry, and integrates both endpoints', async () => {
+    const { data, selected, selectedTrack, otherTrack, leadingSilence } =
+      createNestedSharedAuditionFixture();
+    const result = await prepareSharedAudition(data, [leadingSilence, selected]);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.trackIds).toEqual([selectedTrack.getUniqueId(), otherTrack.getUniqueId()]);
+    expect(result.startBeat).toBe(0);
+    expect(result.endBeat).toBe(6);
+    expect(result.durationSeconds).toBeCloseTo(4.875, 9);
+    expect(result.tailSeconds).toBe(0.3046875);
+    expect(result.events).toHaveLength(1);
+    expect(result.events[0]).toMatchObject({
+      trackId: selectedTrack.getUniqueId(),
+      startBeat: 4,
+      endBeat: 6,
+    });
+    expect(result.timedEvents[0]).toMatchObject({ startSeconds: 3.5, endSeconds: 4.875 });
+    expect(selectedTrack.isMuted()).toBe(true);
+    expect(otherTrack.isSolo()).toBe(true);
+  });
+
+  it('keeps an unselected Track route without evaluating its processors', async () => {
+    const { data, selected, otherTrack } = createNestedSharedAuditionFixture();
+    const processor = new PythonProcessor();
+    otherTrack.getNoteProcessorChain().addProcessor(processor);
+    const result = await prepareSharedAudition(data, [selected]);
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.trackIds).toContain(otherTrack.getUniqueId());
+    expect(otherTrack.getNoteProcessorChain().getProcessors()).toEqual([processor]);
+  });
+
+  it('retains startup tables following a multiline comment on a tempo line', () => {
+    const data = new BlueData();
+    const score = 't 0 120 /* hide this text\n*/ f10 0 16 2 1';
+    data.getGlobalOrcSco().setGlobalSco(score);
+    const base = createSharedAuditionBase(data);
+    expect(base.getGlobalOrcSco().getGlobalSco()).toBe('f10 0 16 2 1');
+    expect(base.getScore().getTimeContext().getTempoMap().getTempo()).toBe(120);
+    expect(data.getGlobalOrcSco().getGlobalSco()).toBe(score);
+  });
+
+  it('prepares a selected reader using the integrated tempo duration', async () => {
+    const { data, selectedTrack } = createNestedSharedAuditionFixture();
+    const clip = clipAt('Selected media', 2, 3);
+    selectedTrack.push(clip);
+    expect(collectSharedAuditionAudioReaders(data, [clip])).toEqual([clip]);
+    const filePath = clip.getAudioFile();
+    const result = await prepareSharedAudition(data, [clip], {
+      layoutManifest: {
+        observations: new Map([
+          [filePath, { filePath, status: 'verified', channels: 2, duration: 6 }],
+        ]),
+        playbackPaths: new Map([[filePath, filePath]]),
+      },
+    });
+    if (!result.eligible) throw new Error(result.reason);
+    expect(result.durationSeconds).toBe(2.34375);
+    expect(result.events).toMatchObject([
+      {
+        startBeat: 2,
+        endBeat: 5,
+        reader: true,
+        readerEntry: { entryFrame: 0, renderedEnd: 103359 },
+      },
+    ]);
+  });
+
+  it('rejects stale and duplicate selections and completes a silent valid range', async () => {
+    const { data, selected, leadingSilence } = createNestedSharedAuditionFixture();
+    await expect(prepareSharedAudition(data, [selected, selected])).resolves.toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('duplicate'),
+    });
+    await expect(prepareSharedAudition(data, [selected.deepCopy()])).resolves.toMatchObject({
+      eligible: false,
+      reason: expect.stringContaining('current project'),
+    });
+    await expect(prepareSharedAudition(data, [leadingSilence])).resolves.toMatchObject({
+      eligible: true,
+      startBeat: 0,
+      endBeat: 1,
+      events: [],
+      tailSeconds: 0.4609375,
+    });
+  });
+
+  it('prepares a silent ramp-project base with the same startup and no Score scripts', async () => {
+    const { data, selected } = createNestedSharedAuditionFixture();
+    const base = await prepareSharedScoreAsync(createSharedAuditionBase(data));
+    const audition = await prepareSharedAudition(data, [selected]);
+    if (!base.eligible) throw new Error(base.reason);
+    if (!audition.eligible) throw new Error(audition.reason);
+    expect(base.events).toEqual([]);
+    expect(base.startupDependencySignature).toEqual(audition.startupDependencySignature);
+  });
+
+  it('collapses a selected descendant under its selected ancestor', async () => {
+    const { data, parent, selected, unselected } = createNestedSharedAuditionFixture();
+    unselected.setJavaScriptCode('score = "";');
+    const ancestor = await prepareSharedAudition(data, [parent]);
+    const redundant = await prepareSharedAudition(data, [parent, selected]);
+    if (!ancestor.eligible) throw new Error(ancestor.reason);
+    if (!redundant.eligible) throw new Error(redundant.reason);
+    expect(redundant.endBeat).toBe(ancestor.endBeat);
+    expect(redundant.events).toEqual(ancestor.events);
   });
 });

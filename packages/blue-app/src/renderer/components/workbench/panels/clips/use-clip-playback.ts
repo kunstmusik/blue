@@ -17,6 +17,7 @@ import {
 } from './clip-launch-feedback';
 import {
   ClipPlaybackError,
+  AUDITION_CLIP_LAUNCH_REASON,
   getSharedPlaybackStatusSnapshot,
   requestSharedPlayback,
   supersedeSharedClipLaunch,
@@ -381,6 +382,14 @@ export async function requestClipPlayback(
     };
   }
   if (command.type === 'launch-clip' || command.type === 'launch-scene') {
+    const audio = getSharedPlaybackStatusSnapshot();
+    if (
+      audio?.audition?.sounding &&
+      audio.fence?.documentId === context.documentId &&
+      audio.fence.sessionId === context.sessionId
+    ) {
+      throw new Error(AUDITION_CLIP_LAUNCH_REASON);
+    }
     supersedeSharedClipLaunch(context, command);
     dismissStandaloneClipRetry(context, command);
   }
@@ -575,10 +584,18 @@ export function useClipPlayback() {
     sharedStatus.fence.sessionId === sessionId
       ? sharedStatus
       : null;
-  const liveShared = shared?.readiness === 'ready' ? shared : null;
+  const auditioning =
+    !!sharedStatus?.audition?.sounding &&
+    sharedStatus.fence?.documentId === documentId &&
+    sharedStatus.fence.sessionId === sessionId;
+  const liveShared = shared?.readiness === 'ready' && !auditioning ? shared : null;
   // The two transports have different instance identities and clock domains.
   const current =
-    !liveShared && status && status.sessionId === sessionId && status.documentId === documentId
+    !auditioning &&
+    !liveShared &&
+    status &&
+    status.sessionId === sessionId &&
+    status.documentId === documentId
       ? status
       : null;
   const playingClipIds = useMemo(
@@ -652,7 +669,8 @@ export function useClipPlayback() {
       : (current?.clockRunning ?? false),
     preparing: shared?.readiness === 'preparing' || (current?.preparing ?? false),
     error: current?.error,
-    sharedDiagnostic: shared?.reason,
+    sharedDiagnostic: auditioning ? AUDITION_CLIP_LAUNCH_REASON : shared?.reason,
+    auditioning,
     launchClip,
     stopClip,
   };

@@ -7,7 +7,16 @@
 import { isUtf8 } from 'node:buffer';
 import { randomBytes } from 'node:crypto';
 import { Request, Subscriber } from 'zeromq';
-import { ORCHESTRA_COMMAND } from './protocol';
+import {
+  encodeSharedDecision,
+  encodeSharedStage,
+  encodeSharedTransactionRead,
+  decodeSharedReceipt,
+  decodeSharedTransactionSnapshot,
+  type SharedDecision,
+  type SharedStage,
+  type SharedInputStage,
+} from './shared-transaction';
 import {
   encodeOrchestraRevision,
   decodeOrchestraRevision,
@@ -16,6 +25,9 @@ import {
 } from './orchestra-revision-protocol';
 import {
   BLUE_ENGINE_PROTOCOL_VERSION,
+  SHARED_MACHINE_AUTOMATION_FEATURE,
+  SHARED_PRIVATE_MACHINES_FEATURE,
+  SHARED_AUDITION_FEATURE,
   AUTOMATION_DECIMAL_FEATURE,
   BATCH_CHANNELS_FEATURE,
   ORDERED_GATE_WRITE_FEATURE,
@@ -123,6 +135,8 @@ import {
   CMD_DISABLE_AUTOMATION,
   CMD_LIST_AUTOMATION,
   CMD_CLEAR_AUTOMATION,
+  ORCHESTRA_COMMAND,
+  SHARED_TRANSACTION_COMMAND,
 } from './protocol';
 import {
   decodeRuntimeScoreResult,
@@ -308,6 +322,17 @@ function encodeTextCommand(command: number, text: string): Buffer {
   frame.writeUInt32LE(payload.length, 1);
   payload.copy(frame, 5);
   return frame;
+}
+
+/** A definite rejection has no boundary receipt to poll for. */
+export class SharedTransactionTransportError extends Error {
+  constructor(
+    message: string,
+    readonly unreliableReply: boolean,
+  ) {
+    super(message);
+    this.name = 'SharedTransactionTransportError';
+  }
 }
 
 export class EngineClient {
@@ -1196,6 +1221,68 @@ export class EngineClient {
 
   supportsRuntimeScoreClipsFeedback(): boolean {
     return this.runtimeScoreClipsFeedbackGuard().ok;
+  }
+
+  supportsPrivateMachines(): boolean {
+    return (
+      this.supportsSharedAudition() &&
+      this.featureGuard(SHARED_PRIVATE_MACHINES_FEATURE, 'Private Machines').ok
+    );
+  }
+  supportsMachineAutomation(): boolean {
+    return (
+      this.supportsPrivateMachines() &&
+      this.featureGuard(SHARED_MACHINE_AUTOMATION_FEATURE, 'Live Machine automation').ok
+    );
+  }
+
+  supportsSharedAudition(): boolean {
+    return (
+      this.supportsRuntimeScoreShared() &&
+      this.featureGuard(SHARED_AUDITION_FEATURE, 'Shared audition').ok
+    );
+  }
+
+  async readSharedTransaction(owner: RuntimeScoreOwner, after = 0n) {
+    if (!this.supportsSharedAudition()) throw new Error('Shared audition is unavailable.');
+    const { response } = await this.sendRawWithTransport(
+      SHARED_TRANSACTION_COMMAND.read,
+      encodeSharedTransactionRead(owner, after),
+    );
+    if (!response.ok) throw new Error(response.message);
+    return decodeSharedTransactionSnapshot(response.payload);
+  }
+
+  async sendSharedTransaction(
+    request: SharedStage | SharedInputStage | SharedDecision,
+    canSend?: () => boolean,
+  ) {
+    if (!this.supportsSharedAudition()) throw new Error('Shared audition is unavailable.');
+    if ('input' in request && !this.supportsProjectInput())
+      throw new Error('Managed input is unavailable.');
+    if (
+      (('machines' in request && request.machines) || ('values' in request && request.values)) &&
+      !this.supportsPrivateMachines()
+    )
+      throw new Error('This engine does not support private Machines.');
+    if (
+      'values' in request &&
+      request.values?.some((row) => row.automation) &&
+      !this.supportsMachineAutomation()
+    )
+      throw new Error('This engine does not support live Machine automation.');
+    const frame = 'action' in request ? encodeSharedDecision(request) : encodeSharedStage(request);
+    const { response, unreliableReply } = await this.sendRawWithTransport(
+      frame[0]!,
+      frame,
+      canSend,
+      'Shared operation superseded before delivery',
+    );
+    if (!response.ok) throw new SharedTransactionTransportError(response.message, unreliableReply);
+    const result = decodeSharedReceipt(response.payload);
+    if (result.command !== request.command || result.candidate !== request.candidate)
+      throw new Error('Shared receipt belongs to a different request.');
+    return result;
   }
 
   supportsRuntimeScoreShared(): boolean {

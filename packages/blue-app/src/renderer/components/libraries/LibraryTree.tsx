@@ -191,26 +191,6 @@ export function LibraryTree({
     });
   };
 
-  const prepareDrag = useCallback(
-    (node: LibraryBrowseNode) => {
-      if (readOnly || node.supportStatus === 'unsupported' || dragDescriptors.current[node.nodeId])
-        return;
-      const descriptor =
-        node.scope === 'user' && node.nodeKind === 'folder'
-          ? {
-              dragSessionId: crypto.randomUUID(),
-              libraryType: node.libraryType,
-              sourceScope: 'user' as const,
-            }
-          : beginLibraryNodeDrag(node);
-      if (descriptor) {
-        dragDescriptors.current[node.nodeId] = descriptor;
-        if (node.scope === 'user') draggedUserNodes.current[descriptor.dragSessionId] = node;
-      }
-    },
-    [readOnly],
-  );
-
   const activate = (index: number): void => {
     const candidate = visible[index]?.node;
     if (candidate) markActive(index);
@@ -436,8 +416,6 @@ export function LibraryTree({
               style={{ paddingLeft: `${(level - 1) * 14 + 4}px` }}
               onMouseDown={() => markActive(index)}
               onContextMenu={() => markActive(index)}
-              onPointerDown={() => prepareDrag(node)}
-              onMouseEnter={() => prepareDrag(node)}
               draggable={
                 !readOnly &&
                 ((node.nodeKind === 'item' && node.supportStatus !== 'unsupported') ||
@@ -448,13 +426,25 @@ export function LibraryTree({
                 // Arborist source. Keep the shared tree manager from starting
                 // an empty drag for the same DOM event.
                 event.stopPropagation();
-                const descriptor = dragDescriptors.current[node.nodeId];
-                if (!descriptor) {
+                if (readOnly || node.supportStatus === 'unsupported') {
                   event.preventDefault();
-                  setDragMessage('Preparing library item. Try dragging again.');
-                  prepareDrag(node);
                   return;
                 }
+                const descriptor =
+                  node.scope === 'user' && node.nodeKind === 'folder'
+                    ? {
+                        dragSessionId: crypto.randomUUID(),
+                        libraryType: node.libraryType,
+                        sourceScope: 'user' as const,
+                      }
+                    : beginLibraryNodeDrag(node);
+                if (!descriptor) {
+                  event.preventDefault();
+                  return;
+                }
+                dragDescriptors.current[node.nodeId] = descriptor;
+                if (node.scope === 'user')
+                  draggedUserNodes.current[descriptor.dragSessionId] = node;
                 writeLibraryDragDescriptor(event.dataTransfer, descriptor);
                 const context = captureClipsContext();
                 const host = event.currentTarget.ownerDocument.defaultView;

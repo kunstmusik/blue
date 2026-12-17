@@ -45,6 +45,7 @@ import {
 
 const AUDIO_INSTRUMENT_PREFIX = 'track-audio-instrument:';
 const clipPlaybackClocks = new WeakMap<CompileData, number>();
+const auditionReaderClocks = new WeakMap<CompileData, TempoMap>();
 const preparedClips = new WeakMap<CompileData, WeakMap<AudioClip, string>>();
 
 export function registerPreparedClipAudio(
@@ -97,7 +98,9 @@ export function prepareClipAudioReaders(
   trackIds: Iterable<string>,
   context: TimeContext,
   secondsPerBeat: number,
+  audition = false,
 ): void {
+  if (audition) auditionReaderClocks.set(compileData, context.getTempoMap());
   clipPlaybackClocks.set(compileData, secondsPerBeat);
   compileData.appendGlobalOrc(AUDIO_CLIP_CONDITION_ORC);
   const targets = Array.from(trackIds, (id) =>
@@ -269,11 +272,19 @@ export function generateTrackAudioPlaybackNotes(
       else if (sourceSampleRate)
         clipFileStart = Math.round(clipFileStart * sourceSampleRate) / sourceSampleRate;
     }
-    const clipDur =
-      secondsPerBeat === undefined
+    const auditionClock = auditionReaderClocks.get(compileData);
+    const auditionInterval = auditionClock
+      ? getAudioClipScoreInterval(clip, context, startTime, endTime, auditionClock)
+      : undefined;
+    if (auditionInterval === null) continue;
+    const clipDur = auditionInterval
+      ? auditionInterval.end - auditionInterval.start
+      : secondsPerBeat === undefined
         ? clip.getTimelineDurationBeats(context)
         : getAudioClipPlaybackDurationBeats(clip, context, secondsPerBeat);
-    const clipSeconds = clipDur * (secondsPerBeat ?? 1);
+    const clipSeconds = auditionClock
+      ? auditionClock.beatsToSeconds(clipStart + clipDur) - auditionClock.beatsToSeconds(clipStart)
+      : clipDur * (secondsPerBeat ?? 1);
     if (secondsPerBeat !== undefined) {
       if (!Number.isFinite(clipSeconds) || clipSeconds <= 0)
         throw new Error('Set a finite positive duration for the AudioClip.');
@@ -353,7 +364,11 @@ export function generateTrackAudioPlaybackNotes(
       windowsBytes?.forEach((byte, index) => note.setPField(String(byte), 14 + index));
     }
     note.setPField(String(clipFileStart), 5);
-    note.setPField(String(startOffset * (secondsPerBeat ?? 1)), 6);
+    const enteredSeconds = auditionClock
+      ? auditionClock.beatsToSeconds(clipStart + startOffset) -
+        auditionClock.beatsToSeconds(clipStart)
+      : startOffset * (secondsPerBeat ?? 1);
+    note.setPField(String(enteredSeconds), 6);
     note.setPField(String(clipSeconds), 7);
     note.setPField(fadeTypeToCsound(clip.getFadeInType()).toString(), 8);
     note.setPField(String(clip.getFadeIn()), 9);

@@ -212,6 +212,11 @@ public:
   RuntimeScoreSharedResult publishRuntimeScoreShared(RuntimeScoreSharedCandidate candidate);
   RuntimeScoreSharedResult controlRuntimeScoreShared(const RuntimeScoreSharedControl &request);
   RuntimeScoreSharedSnapshot runtimeScoreSharedSnapshot(const RuntimeScoreSharedRead &request);
+  SharedTransactionReceipt stageSharedPlaybackTransaction(SharedTransactionStage stage);
+  SharedTransactionReceipt stagePrivateLive(SharedTransactionStage stage);
+  std::optional<SharedTransactionReceipt> decidePrivateLive(const SharedTransactionDecision &decision);
+  SharedTransactionReceipt decideSharedPlaybackTransaction(const SharedTransactionDecision &decision);
+  SharedTransactionSnapshot sharedPlaybackTransactionSnapshot(const SharedTransactionRead &request);
   ProjectPerformanceReceipt submitProjectInput(const ProjectInputBatch &batch);
   ProjectPerformanceReceipt releaseProjectInput(const ProjectInputRelease &request);
   ProjectPerformanceReceipt panicProjectInput(const ProjectPerformanceIdentity &identity);
@@ -291,6 +296,7 @@ private:
   class ProjectBoundary;
   class ProjectCompiler;
   std::optional<int> compileLiveSource(const char *source, bool mixer);
+  std::optional<int> compileSharedPrivateSource(const char *source, SharedTransactionReceipt &failure);
   std::string waitForProjectEvaluation(bool &destroyOnCaller);
   void syncSharedMemoryFromChannels();
   void syncSharedMemoryFromChannels(

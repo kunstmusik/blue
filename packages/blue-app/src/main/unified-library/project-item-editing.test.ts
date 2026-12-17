@@ -16,14 +16,22 @@ import { tmpdir } from 'node:os';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { UnifiedLibraryProjectAdapter } from './project-adapter';
 import { UnifiedLibraryRepositoryClient } from './repository-client';
+import { UnifiedLibraryService } from './service';
 import { ProjectHistory, type ProjectHistoryDependencies } from '../project-history';
 import { dormantClipsHint } from '../project-history-runtime-patches';
 import { ProjectRuntimeReconciliation } from '../project-runtime-reconciliation';
 import { ProjectSession } from '../project-session';
 import { MockHistoryContext } from '../project-history-test-support';
-import type { LibraryClipBinAddress, LibraryInsertionMode } from '../../shared/unified-library';
+import type {
+  LibraryClipBinAddress,
+  LibraryExactTransferTarget,
+  LibraryInsertionMode,
+  LibraryTransferSourceReference,
+} from '../../shared/unified-library';
+import { createProjectEditorSnapshot } from '../../shared/project-editor';
 import {
   assignExplicitScoreObjectId,
+  assignLayerGroupId,
   getScoreObjectId,
 } from '../../shared/project-editor/identity';
 
@@ -113,6 +121,135 @@ function startLibraryHistory(
 }
 
 describe('project library item editing', () => {
+  it.each([
+    { destination: 'Track', transfer: 'drag', mode: 'sharedInstance' },
+    { destination: 'nested SoundObject layer', transfer: 'clipboard', mode: 'independent' },
+  ] as const)(
+    'inserts a Library SoundObject into a $destination through $transfer with undo and redo',
+    async ({ destination, transfer, mode }) => {
+      const data = new BlueData();
+      const definition = new GenericScore();
+      definition.setName('Library Phrase');
+      definition.setSubjectiveDuration(TimeDuration.beats(3));
+      const libraryId = data.getSoundObjectLibrary().addObject(definition);
+      const root = data.getScore()[0] as PolyObject;
+      const nested = new PolyObject();
+      nested.newLayerAt(0);
+      root[0]!.push(nested);
+      const tracks = new TrackLayerGroup();
+      tracks.push(new ScoreTrack(), new ScoreTrack());
+      data.getScore().push(tracks);
+      const isTrack = destination === 'Track';
+      const reconciliation = new ProjectRuntimeReconciliation();
+      const reconcileCommit = vi.spyOn(reconciliation, 'reconcileCommit');
+      const { session, history, context, documentId, live, adapter } = startLibraryHistory(data, {
+        reconciliation,
+      });
+      const service = new UnifiedLibraryService(
+        ':memory:',
+        (path) => UnifiedLibraryRepositoryClient.openForTesting(path),
+        adapter,
+      );
+      await service.start();
+      try {
+        const { sessionId, revision } = session.read();
+        const snapshot = createProjectEditorSnapshot(data, null, sessionId);
+        const rootSnapshot = snapshot.score!.layerGroups[0]!;
+        const container = rootSnapshot.layers[0]!.items[0]!;
+        const track = tracks[1]!;
+        const target: LibraryExactTransferTarget = {
+          kind: 'score',
+          projectSessionId: sessionId,
+          projectRevision: revision,
+          timeContextRevision: String(revision),
+          location: {
+            rootGroupId: isTrack ? tracks.getUniqueId() : rootSnapshot.groupId,
+            containerPath: isTrack
+              ? []
+              : [{ layerId: rootSnapshot.layers[0]!.layerId, objectIdentity: container.objectId }],
+            layerId: isTrack ? track.getUniqueId() : `${assignLayerGroupId(nested)}-layer-0`,
+            startTime: 5.5,
+          },
+        };
+        const entry = adapter.list('soundObject')[0]!;
+        const clipboard: LibraryTransferSourceReference = {
+          kind: 'clipboard',
+          source: { kind: 'library', key: entry.key, revision: entry.revision },
+        };
+        let source: LibraryTransferSourceReference = clipboard;
+        if (transfer === 'drag') {
+          const dragSessionId = 'score-library-drag';
+          await expect(
+            service.beginLibraryDrag({
+              dragSessionId,
+              key: entry.key,
+              revision: entry.revision,
+            }),
+          ).resolves.toMatchObject({ ok: true });
+          source = { kind: 'drag', dragSessionId };
+        }
+
+        history.markClean();
+        const item = () => {
+          const currentScore = live().getScore();
+          return isTrack
+            ? (currentScore[1] as TrackLayerGroup)[1]![0]
+            : ((currentScore[0] as PolyObject)[0]![0] as PolyObject)[0]![0];
+        };
+        const preview = await service.previewLibraryTransfer({ source, target, mode });
+        if (!preview.ok) throw new Error(preview.error.message);
+        expect(preview.value.blockingReasons).toEqual([]);
+        expect(preview.value).toMatchObject({ canApply: true, requestedMode: mode });
+        expect(item()).toBeUndefined();
+        expect(history.isDirty()).toBe(false);
+        const competing = await service.previewLibraryTransfer({ source: clipboard, target, mode });
+        if (!competing.ok) throw new Error(competing.error.message);
+        expect(competing.value.canApply).toBe(true);
+
+        const receipt = await service.applyLibraryTransfer(preview.value.previewToken);
+        if (!receipt.ok) throw new Error(receipt.error.message);
+        await expect(
+          service.applyLibraryTransfer(competing.value.previewToken),
+        ).resolves.toMatchObject({
+          ok: false,
+          error: { code: 'stale-target' },
+        });
+        const expectInserted = () => {
+          const placed = item();
+          expect(placed).toBeInstanceOf(isTrack ? Instance : GenericScore);
+          expect(placed?.getName()).toBe('Library Phrase');
+          expect(placed?.getStartTime()).toEqual(TimePosition.beats(5.5));
+          expect(placed?.getSubjectiveDuration()).toEqual(TimeDuration.beats(3));
+          expect(getScoreObjectId(placed!)).toBe(receipt.value.insertedIdentity);
+          const currentDefinition = live().getSoundObjectLibrary().getObjectById(libraryId);
+          if (placed instanceof Instance) {
+            expect(placed.getSoundObject()).toBe(currentDefinition);
+          } else {
+            expect(placed).not.toBe(currentDefinition);
+          }
+        };
+        expectInserted();
+        expect(history.isDirty()).toBe(true);
+        expect(history.read().undoLabel).toBe(
+          isTrack ? 'Link Project SoundObject to Score' : 'Paste Library SoundObject',
+        );
+        expect(
+          (await history.undo(context.nextUndoRequest(documentId, session.read().revision))).status,
+        ).toBe('committed');
+        expect(item()).toBeUndefined();
+        expect(history.isDirty()).toBe(false);
+        expect(
+          (await history.redo(context.nextRedoRequest(documentId, session.read().revision))).status,
+        ).toBe('committed');
+        expectInserted();
+        expect(history.isDirty()).toBe(true);
+        expect(reconcileCommit).toHaveBeenCalledTimes(3);
+      } finally {
+        await service.stop();
+      }
+    },
+  );
+
   it('keeps the first and last linked bin attached to the exact definition throughout history and reopen', async () => {
     const data = new BlueData();
     const library = data.getSoundObjectLibrary();

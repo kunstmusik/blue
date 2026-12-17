@@ -298,6 +298,135 @@ describe.each([false, true, 'machine'] as const)('every BSB action, owner=%s', (
 
 describe('all BSB property/configuration families', () => {
   it.each([
+    [0.75, 0.8],
+    [0.2, 0.2],
+  ])(
+    'edits the automated Machine point at local phase for %s and restores the whole gesture on undo',
+    async (value, expected) => {
+      const f = setup('machine');
+      const param = () =>
+        ((f.session.read().data!.getScore()[0] as TrackLayerGroup)[0]![0] as Machine)
+          .getBlueSynthBuilder()
+          .getParameters()
+          .find((p) => p.getName() === 'gain')!;
+      param().setAutomationEnabled(true);
+      param().setPoints([
+        { time: 0, value: 0.1 },
+        { time: 1, value: 0.2 },
+      ]);
+      f.history.checkpointSave();
+      const before = f.session.read().data!.saveToString();
+      const ids = f.fingerprints();
+      const patch = f.wrap({
+        type: 'updateWidgetProperties',
+        widgetId: 'gain',
+        properties: { value },
+      });
+      if (
+        patch.score?.type !== 'updateTypeSpecificEditor' ||
+        patch.score.patch.machine?.type !== 'bsbInterface'
+      )
+        throw new Error('Missing Machine patch');
+      const gesture = {
+        score: {
+          ...patch.score,
+          patch: { machine: { ...patch.score.patch.machine, automationPhase: 0.375 } },
+        },
+      };
+      const commit = await f.history.commit(
+        f.context.nextCommitRequest(
+          f.session.read().documentId!,
+          f.session.read().revision,
+          'Edit Machine automation',
+          [gesture],
+        ),
+      );
+      expect(commit.status).toBe('committed');
+      expect(param().getPoints()).toEqual([
+        { time: 0, value: 0.1 },
+        { time: 0.375, value: expected },
+        { time: 1, value: 0.2 },
+      ]);
+      const after = f.session.read().data!.saveToString();
+      expect(f.history.isDirty()).toBe(true);
+      expect(
+        (
+          await f.history.undo(
+            f.context.nextUndoRequest(f.session.read().documentId!, f.session.read().revision),
+          )
+        ).status,
+      ).toBe('committed');
+      expect(f.session.read().data!.saveToString()).toBe(before);
+      expect(f.history.isDirty()).toBe(false);
+      expect(
+        (
+          await f.history.redo(
+            f.context.nextRedoRequest(f.session.read().documentId!, f.session.read().revision),
+          )
+        ).status,
+      ).toBe('committed');
+      expect(f.session.read().data!.saveToString()).toBe(after);
+      expect(f.fingerprints()).toEqual(ids);
+      expect(f.history.isDirty()).toBe(true);
+    },
+  );
+
+  it('round-trips a Machine subchannel selection with a stable widget identity', async () => {
+    const f = setup('machine');
+    expect(
+      (
+        await f.commit({
+          type: 'addWidget',
+          widgetType: 'BSBSubChannelDropdown',
+          widgetId: 'sub-channel',
+          x: 130,
+          y: 10,
+        })
+      ).status,
+    ).toBe('committed');
+    f.history.checkpointSave();
+    const before = f.session.read().data!.saveToString();
+    const widgetIds = f.fingerprints();
+    expect(before).toContain('<channelOutput>Master</channelOutput>');
+
+    const result = await f.commit(
+      {
+        type: 'updateWidgetProperties',
+        widgetId: 'sub-channel',
+        properties: { channelOutput: 'Room Return' },
+      },
+      { label: 'Change instrument subchannel output', phase: 'single' },
+    );
+    expect(result.status).toBe('committed');
+    const after = f.session.read().data!.saveToString();
+    expect(after).toContain('<channelOutput>Room Return</channelOutput>');
+    expect(f.fingerprints()).toEqual(widgetIds);
+    expect(f.history.isDirty()).toBe(true);
+
+    expect(
+      (
+        await f.history.undo(
+          f.context.nextUndoRequest(f.session.read().documentId!, f.session.read().revision),
+        )
+      ).status,
+    ).toBe('committed');
+    expect(f.session.read().data!.saveToString()).toBe(before);
+    expect(f.fingerprints()).toEqual(widgetIds);
+    expect(f.history.isDirty()).toBe(false);
+
+    expect(
+      (
+        await f.history.redo(
+          f.context.nextRedoRequest(f.session.read().documentId!, f.session.read().revision),
+        )
+      ).status,
+    ).toBe('committed');
+    expect(f.session.read().data!.saveToString()).toBe(after);
+    expect(f.fingerprints()).toEqual(widgetIds);
+    expect(f.history.isDirty()).toBe(true);
+  });
+
+  it.each([
     ['gain', { objectName: 'renamed' }],
     ['gain', { minimum: -1 }],
     ['gain', { maximum: 2 }],

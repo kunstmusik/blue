@@ -21,6 +21,10 @@ import {
   applyJMaskPatchToPayload,
   createJMaskPayloadSummary,
 } from '../../../../../shared/project-editor';
+import {
+  editMachinePoint,
+  machineGestureValues,
+} from '../../../../../shared/project-editor/machine-automation';
 import { normalizeAudioFadeType } from '../../../../../shared/project-editor/snapshot-score-editor';
 import { applyPianoRollPatchToPayload, type PianoRollPayload } from './editors/pianoroll/types';
 import { beatsToSeconds, secondsToBeats } from '../../../../time/time-unit-logic';
@@ -374,6 +378,27 @@ export function applyPatchToDocument(
           editor.automationParameters,
           change.patch,
         );
+        if (
+          change.automationPhase !== undefined &&
+          'widgetId' in change.patch &&
+          change.patch.widgetId
+        ) {
+          const node = findBsbWidgetNodeById(
+            previous.widgetTree ?? undefined,
+            change.patch.widgetId,
+          );
+          if (node) {
+            const values = machineGestureValues(node.objectName, change.patch);
+            const phase = change.automationPhase;
+            editor.automationParameters = editor.automationParameters.map((parameter) => {
+              if (!parameter.automationEnabled || !values.has(parameter.name)) return parameter;
+              return {
+                ...parameter,
+                points: editMachinePoint(parameter.points, phase, parameter.value),
+              };
+            });
+          }
+        }
         break;
       }
       case 'setAutomation':

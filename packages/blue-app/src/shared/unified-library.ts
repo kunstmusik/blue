@@ -297,7 +297,9 @@ export interface LibraryMutationPreview {
 
 export interface ScoreInsertionLocation {
   readonly rootGroupId: string;
+  /** The nested PolyObject path. A root Track group always has an empty path. */
   readonly containerPath: readonly { readonly layerId: string; readonly objectIdentity: string }[];
+  /** The destination layer ID, which is the Track ID for a Track group. */
   readonly layerId: string;
   readonly startTime: number;
 }

@@ -33,6 +33,7 @@ import { preflightSharedPlayback, RuntimeScorePublisher } from './runtime-score-
 import * as renderCommand from './render-command';
 import { applyRuntimeChannelValuesBatch } from './project-runtime-reconciliation';
 import type { EngineRuntimeService } from './engine-runtime';
+import { createDeferred } from './project-history-test-support';
 import { EngineSession, type EngineSessionCreationRequest } from './engine-session';
 import { mixerEffectIdentity } from './live-mixer-project';
 import type { LiveMixerStartup } from './live-mixer-reconciliation';
@@ -1726,6 +1727,74 @@ i1 0 1
       expect(stopSpy).not.toHaveBeenCalled();
       expect(bridge.isCurrentlyPlaying()).toBe(true);
       await bridge.stopPlayback();
+    }
+
+    // Cancel an exclusive preview while the engine's START reply is pending.
+    {
+      let allowed = true;
+      const { bridge } = createWiredBridge({
+        start: vi.fn(async () => {
+          allowed = false;
+          return { ok: true, message: '' };
+        }) as never,
+      });
+      const res = await bridge.playCSD(
+        sampleCsd,
+        undefined,
+        undefined,
+        undefined,
+        ['-d'],
+        undefined,
+        {
+          cancelPendingStart: true,
+          check: () =>
+            allowed
+              ? { ok: true }
+              : { ok: false, code: 'CANCELLED', message: 'Audition cancelled' },
+        },
+      );
+      expect(res).toMatchObject({ ok: false, fenced: true, failureKind: 'project' });
+      expect(bridge.getActiveSession()).toBeNull();
+      expect(bridge.isCurrentlyPlaying()).toBe(false);
+    }
+
+    // An external Stop clears the lock before the pending engine reply.
+    for (const step of ['compileOrc', 'start'] as const) {
+      const entered = createDeferred<void>();
+      const resume = createDeferred<void>();
+      const { bridge } = createWiredBridge({
+        [step]: vi.fn(async () => {
+          entered.resolve();
+          await resume.promise;
+          return { ok: true, message: '' };
+        }),
+      });
+      const broadcast = vi.spyOn(workbenchWindowHost, 'broadcastToWorkbenchWindows');
+      try {
+        const pending = bridge.playCSD(
+          sampleCsd,
+          undefined,
+          undefined,
+          undefined,
+          ['-d'],
+          undefined,
+          {
+            cancelPendingStart: true,
+            check: () => ({ ok: true }),
+          },
+        );
+        await entered.promise;
+        await bridge.stopPlayback();
+        resume.resolve();
+        await expect(pending).resolves.toMatchObject({ ok: false, fenced: true });
+        expect(bridge.getActiveSession()).toBeNull();
+        expect(broadcast.mock.calls.filter(([name]) => name === 'playback-status')).toEqual([
+          ['playback-status', { status: 'stopped' }],
+        ]);
+      } finally {
+        resume.resolve();
+        broadcast.mockRestore();
+      }
     }
 
     // 5. Ordinary UI playback without a fence continues normally

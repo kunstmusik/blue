@@ -13,7 +13,7 @@ import {
   Square,
 } from 'lucide-react';
 import { cn } from '../../lib/cn';
-import { usePlaybackStore } from '../../stores/playback-store';
+import { selectPreparingAudition, usePlaybackStore } from '../../stores/playback-store';
 import { useProjectStore } from '../../stores/project-store';
 import { isTerminalRuntimeScoreTransport } from '../../../shared/runtime-score-playback';
 
@@ -176,12 +176,14 @@ export default function PlaybackControls({
   const isLoading = useProjectStore((s) => s.isLoading);
   const loopRendering = useProjectStore((s) => s.transport.loopRendering);
   const setLoopRendering = useProjectStore((s) => s.setLoopRendering);
-  const flushPatches = useProjectStore((s) => s.flushPendingPatches);
+  const playAfterEdits = usePlaybackStore((s) => s.playAfterEdits);
   const isPlaying = usePlaybackStore((s) => s.isPlaying);
   const status = usePlaybackStore((s) => s.status);
+  const auditioning = usePlaybackStore((s) => s.isAuditioning && s.isPlaying);
+  const preparingAudition = usePlaybackStore(selectPreparingAudition);
+  const waitingForPlayEdits = usePlaybackStore((s) => s.waitingForPlayEdits);
   const followPlayback = usePlaybackStore((s) => s.followPlayback);
   const toggleFollowPlayback = usePlaybackStore((s) => s.toggleFollowPlayback);
-  const togglePlay = usePlaybackStore((s) => s.togglePlay);
   const stopPlayback = usePlaybackStore((s) => s.stop);
   const runtimeTransport = usePlaybackStore((s) =>
     s.runtimeScoreStatus?.path === 'runtime' ? s.runtimeScoreStatus.transport : null,
@@ -200,14 +202,21 @@ export default function PlaybackControls({
   const isBusy = status === 'starting' || status === 'stopping';
   const canControl = hasProject && !isLoading;
   const canStop =
+    waitingForPlayEdits ||
+    preparingAudition ||
     isPlaying ||
     status === 'starting' ||
     status === 'stopping' ||
     (runtimeTransport !== null && !isTerminalRuntimeScoreTransport(runtimeTransport));
   const activeTransport = shared?.readiness === 'ready' ? shared.transport : runtimeTransport;
-  const runtimeAction =
-    activeTransport === 'playing' ? 'pause' : activeTransport === 'paused' ? 'resume' : null;
-  const canStart = !canStop || runtimeTransport === 'draining';
+  const runtimeAction = auditioning
+    ? null
+    : activeTransport === 'playing'
+      ? 'pause'
+      : activeTransport === 'paused'
+        ? 'resume'
+        : null;
+  const canStart = auditioning || !isPlaying || runtimeTransport === 'draining';
 
   const handlePrimaryTransport = async () => {
     if (runtimeAction) {
@@ -218,8 +227,7 @@ export default function PlaybackControls({
       }
       return;
     }
-    await flushPatches();
-    await togglePlay();
+    await playAfterEdits('play');
   };
 
   const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad|iPod/.test(navigator.platform);
@@ -242,11 +250,13 @@ export default function PlaybackControls({
       </ToolbarIconButton>
       <ToolbarIconButton
         title={
-          runtimeAction === 'pause'
-            ? 'Pause playback'
-            : runtimeAction === 'resume'
-              ? 'Resume playback'
-              : 'Play'
+          auditioning
+            ? 'Play project'
+            : runtimeAction === 'pause'
+              ? 'Pause playback'
+              : runtimeAction === 'resume'
+                ? 'Resume playback'
+                : 'Play'
         }
         active={runtimeAction === 'pause'}
         disabled={!canControl || isBusy || (!runtimeAction && !canStart)}
@@ -281,14 +291,29 @@ export default function PlaybackControls({
         <span className="font-mono text-role-body font-semibold">F</span>
       </ToolbarIconButton>
       <ToolbarIconButton
-        title={loopRendering ? 'Loop rendering on' : 'Loop rendering off'}
+        title={
+          auditioning
+            ? 'Stop auditioning to change project looping'
+            : loopRendering
+              ? 'Loop rendering on'
+              : 'Loop rendering off'
+        }
         pressed={loopRendering}
-        disabled={!hasProject || isLoading}
+        disabled={!hasProject || isLoading || auditioning}
         onClick={() => setLoopRendering(!loopRendering)}
       >
         <Repeat className="h-4 w-4" aria-hidden="true" />
       </ToolbarIconButton>
       {children}
+      {(preparingAudition || auditioning) && (
+        <span
+          role="status"
+          className="flex flex-wrap gap-x-2 text-role-callout text-app-text-muted"
+        >
+          {auditioning && <span>Auditioning</span>}
+          {preparingAudition && <span>Preparing audition</span>}
+        </span>
+      )}
       <RuntimeScoreStatus />
     </div>
   );

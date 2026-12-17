@@ -72,6 +72,10 @@ struct Record {
       nullptr; // Valid only between this opcode's init and deinit.
   double leaseP1 = 0;
   bool owned = false;
+  const RuntimeScorePrivateVoice *privateVoice = nullptr;
+  double privateSeconds = 0;
+  uint64_t privateStartFrame = 0;
+  uint32_t privateBank = 0, privateAddress = 0;
 };
 
 struct Host {
@@ -311,6 +315,40 @@ struct OrchestraVoice {
   Record *record;
   uint64_t epoch;
 };
+struct MachineControl {
+  OPDS h;
+  double *output, *index;
+  Record *record;
+  uint64_t epoch;
+  size_t slot;
+};
+
+int32_t machineControl(Instance *cs, void *data) {
+  auto &op = *static_cast<MachineControl *>(data);
+  const auto *owner = host(cs);
+  if (!owner || owner->epoch != op.epoch || !op.record ||
+      op.record->instance != op.h.insdshead || !op.record->privateVoice) return -1;
+  const auto frame = reinterpret_cast<CSOUND *>(cs)->GetCurrentTimeSamples(reinterpret_cast<CSOUND *>(cs));
+  const auto elapsed = std::max(0.0, static_cast<double>(frame) - op.record->privateStartFrame) /
+      CsoundLoader::csoundGetSr(cs);
+  *op.output = op.record->privateVoice->valueAt(op.slot, op.record->privateSeconds + elapsed);
+  return 0;
+}
+
+int32_t bindMachineControl(Instance *cs, void *data) {
+  auto &op = *static_cast<MachineControl *>(data);
+  auto *owner = host(cs);
+  auto *record = owner ? owner->boundShared : nullptr;
+  if (!record || record->instance != op.h.insdshead || !record->privateVoice) return -1;
+  if (!op.index || !std::isfinite(*op.index) || *op.index < 0 ||
+      *op.index >= record->privateVoice->occurrence.controls.size() ||
+      *op.index != std::trunc(*op.index)) return -1;
+  op.record = record;
+  op.epoch = owner->epoch;
+  op.slot = static_cast<size_t>(*op.index);
+  return machineControl(cs, data);
+}
+
 struct OrchestraTime {
   OPDS h;
   double *p1, *p2, *p3, *target, *clock, *scheduledDuration;
@@ -322,6 +360,8 @@ int32_t bindOrchestra(Instance *cs, void *data) {
   if (!owner || !owner->orchestra || !op.record) return -1;
   owner->boundShared = op.record;
   op.epoch = owner->epoch;
+  if (op.record->privateVoice)
+    op.record->privateStartFrame = static_cast<uint64_t>(reinterpret_cast<CSOUND *>(cs)->GetCurrentTimeSamples(reinterpret_cast<CSOUND *>(cs)));
   *op.p1 = op.record->p1;
   *op.p2 = op.record->p2;
   *op.p3 = op.record->audibleDuration;
@@ -496,6 +536,7 @@ bool installOpcodes(Instance *cs, size_t &registered) {
        performOrchestra, endOrchestra},
       {"blueOrchestraTime", sizeof(OrchestraTime), "iii", "iii", restoreOrchestraTime,
        restoreOrchestraTime, nullptr},
+      {"blueMachineControl", sizeof(MachineControl), "k", "i", bindMachineControl, machineControl, nullptr},
       {"blueOrchestraClock", sizeof(OrchestraClock), "k", "", nullptr, orchestraClock, nullptr},
       {"blueOrchestraHelperReady", sizeof(OPDS), "", "", orchestraHelperReady, nullptr, nullptr},
       {"blueSharedReaderInfo", sizeof(ReaderInfo), "i", "ii", readerInfo, nullptr, nullptr},
@@ -625,7 +666,8 @@ int32_t startOwned(Instance *cs, const csound::ScoreOwnedStart &start, csound::S
   auto &owner = *host(cs);
   if (owner.freeOwned.empty()) return -3;
   const auto &target = start.target;
-  if (owner.orchestra) {
+  if (start.privateVoice && !owner.orchestra) return -2;
+  if (owner.orchestra && !start.privateVoice) {
     double dispatch = 0;
     uint64_t revision = 0;
     if (!owner.orchestra->captureInputBinding(target.effectiveP1, dispatch, revision) ||
@@ -646,7 +688,16 @@ int32_t startOwned(Instance *cs, const csound::ScoreOwnedStart &start, csound::S
   record = {1, record.generation + 1, target.audibleP1, start.audibleStart, target.dispatchP1, start.audibleDuration};
   record.owned = true;
   record.leaseP1 = target.effectiveP1;
-  if (owner.orchestra) owner.orchestra->hold(record.leaseP1, record.dispatchP1);
+  record.privateVoice = start.privateVoice;
+  record.privateSeconds = start.privateSeconds;
+  if (record.privateVoice) {
+    const auto &definition = record.privateVoice->attackDefinition();
+    record.privateBank = definition.routeTarget;
+    record.privateAddress = definition.address;
+    owner.orchestra->holdPrivate(record.privateBank, record.privateAddress);
+  } else if (owner.orchestra) {
+    owner.orchestra->hold(record.leaseP1, record.dispatchP1);
+  }
   owner.freeOwned.pop_back();
   owner.submittedOwned.push_back(slot);
   *handle = {owner.epoch, record.generation, slot, 0};
@@ -677,15 +728,20 @@ int32_t acknowledgeOwned(Instance *cs, const csound::ScoreActivation *handle) {
   auto *record = owner.lookup(*handle);
   if (!record || !record->owned || record->instance ||
       (record->state != finished && record->state != initFailed)) return -4;
-  if (owner.orchestra) owner.orchestra->retire(record->leaseP1, record->dispatchP1);
+  if (record->privateVoice)
+    owner.orchestra->retirePrivate(record->privateBank, record->privateAddress);
+  else if (owner.orchestra)
+    owner.orchestra->retire(record->leaseP1, record->dispatchP1);
+  record->privateVoice = nullptr;
   record->trigger = 0;
   owner.freeOwned.push_back(handle->slot);
   return 0;
 }
 
-int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint32_t count,
-                           double audibleDuration, double audibleStart, double scheduledDuration,
-                           const RuntimeScorePreparedReader *reader) {
+int32_t dispatchPrepared(Instance *cs, uint64_t id, const double *fields, uint32_t count,
+                         double audibleDuration, double audibleStart, double scheduledDuration,
+                         const RuntimeScorePreparedReader *reader,
+                         const RuntimeScorePrivateVoice *privateVoice, double privateSeconds) {
   auto &owner = *host(cs);
   if (!fields || count < 3 || count > csound::MAX_EVENT_PFIELDS ||
       !(audibleDuration > 0) || !std::isfinite(audibleDuration) || !std::isfinite(audibleStart) ||
@@ -694,8 +750,9 @@ int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint
                    [](double x) { return std::isfinite(x); }))
     return -1;
   const auto *target = findTarget(owner, fields[0]);
-  if (!target || (owner.orchestra && !owner.orchestra->admitsP1(fields[0])) || (target->preparedReader &&
-      (!reader || count < 6 || !reader->entry(fields[4] + fields[5], CsoundLoader::csoundGetSr(cs))))) return -1;
+  if (privateVoice ? !owner.orchestra :
+      (!target || (owner.orchestra && !owner.orchestra->admitsP1(fields[0])) || (target->preparedReader &&
+       (!reader || count < 6 || !reader->entry(fields[4] + fields[5], CsoundLoader::csoundGetSr(cs)))))) return -1;
   if (!id || id <= owner.lastId)
     return -8;
   if (owner.free.empty())
@@ -705,13 +762,23 @@ int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint
   // Generation also travels through a Csound numeric operand on release.
   if (record.generation >= (uint64_t{1} << 53) - 1)
     return -7;
-  const double dispatchP1 =
-      owner.orchestra ? owner.orchestra->dispatchP1(fields[0]) :
-      owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
+  const auto *definition = privateVoice ? &privateVoice->attackDefinition() : nullptr;
+  const double dispatchP1 = definition
+      ? definition->dispatchP1(fields[0])
+      : owner.orchestra ? owner.orchestra->dispatchP1(fields[0]) :
+        owner.clips ? fields[0] : target->compiled + (slot + 1) / slotDivisor;
   if (dispatchP1 == 0) return -1;
   record = {id, record.generation + 1, fields[0], audibleStart, dispatchP1, audibleDuration};
   record.reader = reader;
-  if (owner.orchestra) owner.orchestra->hold(record.p1, dispatchP1);
+  record.privateVoice = privateVoice;
+  record.privateSeconds = privateSeconds;
+  if (definition) {
+    record.privateBank = definition->routeTarget;
+    record.privateAddress = definition->address;
+    owner.orchestra->holdPrivate(record.privateBank, record.privateAddress);
+  } else if (owner.orchestra) {
+    owner.orchestra->hold(record.p1, dispatchP1);
+  }
   owner.free.pop_back();
   owner.recent = slot;
   owner.lastId = id;
@@ -740,6 +807,20 @@ int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint
   CsoundLoader::csoundEvent(cs, 0, receipt, 6, 0);
   return 0;
 }
+int32_t dispatchWithReader(Instance *cs, uint64_t id, const double *fields, uint32_t count,
+                           double audibleDuration, double audibleStart, double scheduledDuration,
+                           const RuntimeScorePreparedReader *reader) {
+  return dispatchPrepared(cs, id, fields, count, audibleDuration, audibleStart, scheduledDuration, reader, nullptr, 0);
+}
+
+int32_t dispatchPrivate(Instance *cs, uint64_t id, const double *fields, uint32_t count,
+                        double audibleDuration, double audibleStart, double scheduledDuration,
+                        const RuntimeScorePrivateVoice *voice, double occurrenceSeconds) {
+  if (!voice) return -1;
+  return dispatchPrepared(cs, id, fields, count, audibleDuration, audibleStart, scheduledDuration,
+                          nullptr, voice, occurrenceSeconds);
+}
+
 int32_t dispatchWithTiming(Instance *cs, uint64_t id, const double *fields,
                            uint32_t count, double audibleDuration, double audibleStart, double scheduledDuration) {
   return dispatchWithReader(cs, id, fields, count, audibleDuration, audibleStart, scheduledDuration, nullptr);
@@ -825,7 +906,11 @@ int32_t acknowledge(Instance *cs, uint64_t id) {
   if (record->instance ||
       (record->state != finished && record->state != initFailed))
     return -5;
-  if (owner.orchestra) owner.orchestra->retire(record->p1, record->dispatchP1);
+  if (record->privateVoice)
+    owner.orchestra->retirePrivate(record->privateBank, record->privateAddress);
+  else if (owner.orchestra)
+    owner.orchestra->retire(record->p1, record->dispatchP1);
+  record->privateVoice = nullptr;
   record->trigger = 0;
   owner.free.push_back(owner.recent);
   return 0;
@@ -922,6 +1007,7 @@ csound::ScoreVoiceApi runtimeScoreHostApi() noexcept {
   api.dispatch = dispatch;
   api.dispatchWithStart = dispatchWithStart;
   api.dispatchWithTiming = dispatchWithTiming;
+  api.dispatchPrivate = dispatchPrivate;
   api.isAutomationTarget = isAutomationTarget;
   api.isPreparedReaderTarget = isPreparedReaderTarget;
   api.prepareReader = [](Instance *cs, const char *path, double sampleRate, size_t maxSamples) {

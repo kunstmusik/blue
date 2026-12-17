@@ -1,3 +1,4 @@
+import { replaceTrackInstrumentP1 } from './score-generation-options';
 import type { JavaScriptInstrument } from '../instruments/javascript-instrument';
 import type { CompileData } from '../compile-data';
 import type { Note } from '../sound-objects/note';
@@ -30,13 +31,22 @@ export interface SharedScoreOwner {
   readonly trackId: string | null;
   readonly reader: boolean;
   readonly automation?: boolean;
+  readonly machineId?: string;
+  readonly placementKey?: string;
 }
 
 export interface SharedScoreSource {
   readonly placementKey: string;
   readonly owner: SharedScoreOwner;
+  readonly machineName?: string;
   /** Unprocessed notes for compilation retries and extensions of the same revision. */
   generated?: NoteList;
+  piano?: RuntimePianoRollSource;
+}
+
+export interface SharedScoreScope {
+  readonly sources: Map<object, SharedScoreSource>;
+  readonly instances: Map<object, SharedScoreScope>;
 }
 
 /** Original target recorded before applying a Track instrument assignment. */
@@ -100,7 +110,7 @@ const SOURCE_KEYS = new WeakMap<CompileData, ReadonlyMap<PianoRoll, RuntimePiano
 const SHARED_SOURCES = new WeakMap<
   CompileData,
   {
-    sources: ReadonlyMap<object, SharedScoreSource>;
+    scope: SharedScoreScope;
     budget: RuntimePianoRollSource['budget'];
     instruments: Map<string, string>;
     reuseOnly: boolean;
@@ -109,7 +119,12 @@ const SHARED_SOURCES = new WeakMap<
 const CLIP_SCORE_BUDGETS = new WeakMap<CompileData, RuntimePianoRollSource['budget']>();
 const EVENTS = new WeakMap<
   Note,
-  { key: string; budget: RuntimePianoRollSource['budget']; owner?: SharedScoreOwner }
+  {
+    key: string;
+    budget: RuntimePianoRollSource['budget'];
+    owner?: SharedScoreOwner;
+    repeatPath: readonly number[];
+  }
 >();
 
 function recordEvent(
@@ -117,12 +132,13 @@ function recordEvent(
   key: string,
   budget: RuntimePianoRollSource['budget'],
   owner?: SharedScoreOwner,
+  repeatPath: readonly number[] = [],
 ): void {
   if (note.getPCount() > budget.remainingFields) {
     throw new Error('Runtime Score numeric fields exceed the 4 MiB revision capacity.');
   }
   budget.remainingFields -= note.getPCount();
-  EVENTS.set(note, { key, budget, owner });
+  EVENTS.set(note, { key, budget, owner, repeatPath });
 }
 
 export function setRuntimeScoreSources(
@@ -138,12 +154,23 @@ export function beginRuntimeClipScore(compileData: CompileData): void {
 
 export function setSharedScoreSources(
   compileData: CompileData,
-  sources: ReadonlyMap<object, SharedScoreSource>,
+  scope: SharedScoreScope,
   budget: RuntimePianoRollSource['budget'],
   instruments: Map<string, string>,
   reuseOnly: boolean,
 ): void {
-  SHARED_SOURCES.set(compileData, { sources, budget, instruments, reuseOnly });
+  SHARED_SOURCES.set(compileData, { scope, budget, instruments, reuseOnly });
+}
+
+export function enterSharedScoreInstance(compileData: CompileData, instance: object): () => void {
+  const state = SHARED_SOURCES.get(compileData);
+  const parent = state?.scope;
+  const scope = parent?.instances.get(instance);
+  if (!state || !parent || !scope) return () => {};
+  state.scope = scope;
+  return () => {
+    state.scope = parent;
+  };
 }
 
 /** Retain raw bodies before ID and mixer substitutions. Each compile clones the instruments. */
@@ -177,23 +204,80 @@ export function generatePlacementNotes(
   generate: (reserve?: (fieldCount: number, noteCount?: number) => void) => NoteList,
 ): NoteList {
   const shared = SHARED_SOURCES.get(compileData);
-  const source = shared?.sources.get(placement);
+  const source = shared?.scope.sources.get(placement);
   if (!shared || !source) return generate();
 
-  if (!source.generated) {
-    if (shared.reuseOnly)
-      throw new Error('The installed Score has no generation for this placement.');
-    let events = MAX_RUNTIME_SCORE_EVENTS;
-    let fields = shared.budget.remainingFields;
-    source.generated = generate((fieldCount, noteCount = 1) => {
-      events -= noteCount;
-      fields -= fieldCount;
-      if (events < 0) throw new Error('Generated notes exceed the available event capacity.');
-      if (fields < 0)
-        throw new Error('Generated notes exceed the available numeric field capacity.');
-    });
+  try {
+    source.generated ??= generate(reservePlacementFields(shared, source));
+  } catch (error) {
+    throw generationError(source, error);
   }
-  const notes = source.generated.deepCopy();
+  return clonePlacementNotes(compileData, placement, source.generated);
+}
+
+export async function generatePlacementNotesAsync(
+  compileData: CompileData,
+  placement: object,
+  generate: () => Promise<NoteList>,
+): Promise<NoteList> {
+  const shared = SHARED_SOURCES.get(compileData);
+  const source = shared?.scope.sources.get(placement);
+  if (!shared || !source) return generate();
+  if (!source.generated) {
+    const reserve = reservePlacementFields(shared, source);
+    try {
+      const generated = await generate();
+      for (const note of generated) reserve(note.getPCount());
+      source.generated = generated;
+    } catch (error) {
+      throw generationError(source, error);
+    }
+  }
+  return clonePlacementNotes(compileData, placement, source.generated);
+}
+
+function generationError(source: SharedScoreSource, error: unknown) {
+  if (!source.machineName) return error;
+  const prefix = `Machine "${source.machineName}"`;
+  const message = error instanceof Error ? error.message : String(error);
+  return message.startsWith(prefix) ? error : new Error(`${prefix}: ${message}`, { cause: error });
+}
+
+function reservePlacementFields(
+  state: NonNullable<ReturnType<typeof SHARED_SOURCES.get>>,
+  source: SharedScoreSource,
+) {
+  if (!source.generated && state.reuseOnly)
+    throw new Error('The installed Score has no generation for this placement.');
+  let events = MAX_RUNTIME_SCORE_EVENTS;
+  let fields = state.budget.remainingFields;
+  return (fieldCount: number, noteCount = 1): void => {
+    events -= noteCount;
+    fields -= fieldCount;
+    if (events < 0) throw new Error('Generated notes exceed the available event capacity.');
+    if (fields < 0) throw new Error('Generated notes exceed the available numeric field capacity.');
+  };
+}
+
+function clonePlacementNotes(
+  compileData: CompileData,
+  placement: object,
+  generated: NoteList,
+): NoteList {
+  const notes = generated.deepCopy();
+  const remapped = new Map<number, number>();
+  for (const note of notes) {
+    const occurrence = note.getSoundOccurrence();
+    if (!occurrence) continue;
+    let instrumentNumber = remapped.get(occurrence.instrumentNumber);
+    if (instrumentNumber === undefined) {
+      instrumentNumber = compileData.reserveInstrumentNumber();
+      remapped.set(occurrence.instrumentNumber, instrumentNumber);
+    }
+    note.setSoundOccurrence(undefined);
+    note.setPField(replaceTrackInstrumentP1(note.getPField(1), instrumentNumber)!, 1);
+    note.setSoundOccurrence({ ...occurrence, instrumentNumber });
+  }
   recordRuntimeClipScoreNotes(compileData, placement, notes);
   return notes;
 }
@@ -216,13 +300,13 @@ export function recordSharedAutomation(
 
 export function recordSharedScoreReader(compileData: CompileData, clip: object, note: Note): void {
   const shared = SHARED_SOURCES.get(compileData);
-  const source = shared?.sources.get(clip);
+  const source = shared?.scope.sources.get(clip);
   if (shared && source) recordEvent(note, source.placementKey, shared.budget, source.owner);
 }
 
 export function isExcludedSharedScoreReader(compileData: CompileData, clip: object): boolean {
   const shared = SHARED_SOURCES.get(compileData);
-  return shared !== undefined && !shared.sources.has(clip);
+  return shared !== undefined && !shared.scope.sources.has(clip);
 }
 
 export function recordRuntimeClipScoreNotes(
@@ -231,7 +315,7 @@ export function recordRuntimeClipScoreNotes(
   notes: NoteList,
 ): void {
   const shared = SHARED_SOURCES.get(compileData);
-  const source = shared?.sources.get(placement);
+  const source = shared?.scope.sources.get(placement);
   if (shared && source) {
     let index = 0;
     for (const note of notes) {
@@ -258,7 +342,10 @@ export function getRuntimePianoRollSource(
   compileData: CompileData,
   roll: PianoRoll,
 ): RuntimePianoRollSource | undefined {
-  return SOURCE_KEYS.get(compileData)?.get(roll);
+  return (
+    SHARED_SOURCES.get(compileData)?.scope.sources.get(roll)?.piano ??
+    SOURCE_KEYS.get(compileData)?.get(roll)
+  );
 }
 
 export function getRuntimeScoreEventKey(note: Note): string | undefined {
@@ -302,6 +389,38 @@ export function releaseRuntimeScoreFields(notes: Iterable<Note>): void {
 export function deriveRuntimeScoreEvent(source: Note, event: Note, repetition: number): void {
   const original = EVENTS.get(source);
   if (original) {
-    recordEvent(event, `${original.key}/repeat:${repetition}`, original.budget, original.owner);
+    recordEvent(event, `${original.key}/repeat:${repetition}`, original.budget, original.owner, [
+      ...original.repeatPath,
+      repetition,
+    ]);
   }
+}
+
+export function restoreRuntimeScoreEvent(source: Note, restored: Note, copyIndex: number): void {
+  const event = EVENTS.get(source);
+  if (!event) return;
+  if (copyIndex === 0) event.budget.remainingFields += source.getPCount();
+  recordEvent(
+    restored,
+    copyIndex === 0 ? event.key : `${event.key}/copy:${copyIndex}`,
+    event.budget,
+    event.owner,
+    event.repeatPath,
+  );
+  const target = ORIGINAL_TRACK_TARGETS.get(source);
+  const restoredP1 = restored.getPField(1);
+  if (target && restoredP1 !== undefined) {
+    ORIGINAL_TRACK_TARGETS.set(
+      restored,
+      restoredP1 === source.getPField(1) ? target : { originalP1: restoredP1, assignable: false },
+    );
+  }
+}
+
+export function getSharedMachineOccurrenceId(note: Note): string | undefined {
+  const event = EVENTS.get(note);
+  if (!event || !event.owner?.machineId) return undefined;
+  return note.getSoundOccurrence()?.groupId
+    ? JSON.stringify([event.owner.placementKey, event.repeatPath])
+    : event.key;
 }

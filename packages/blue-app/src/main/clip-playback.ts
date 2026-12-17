@@ -47,6 +47,7 @@ import {
 } from './missing-audio-assets';
 import { preflightBlueEngineScoreAudioLayout } from './audio-layout-preflight';
 import { blueEngineReaderFilename } from './csound-windows-filename';
+import { createExternalMachineExecutor } from './external-executor';
 import type {
   RuntimeScoreClipObservationRow,
   RuntimeScoreClipsObservation,
@@ -399,6 +400,8 @@ export async function prepareProjectClips(
     sfDir?: string | null;
     session?: JavaScriptSession;
     runtimeClient?: JavaRuntimeClientContract | null;
+    ensureJavaRuntime?: () => Promise<JavaRuntimeClientContract | undefined>;
+    isCurrent?: () => boolean;
     emitMetering?: boolean;
     liveMixer?: LiveMixerCompileOptions;
     compiled?: Prepared;
@@ -408,6 +411,9 @@ export async function prepareProjectClips(
     liveOrchestra?: LiveOrchestraCompileOptions;
     startupTrackIds?: readonly string[];
     scope?: PreparationScope;
+    privateMachines?: boolean;
+    acceptedPrivateMachineInstruments?: ReadonlyMap<string, import('@blue/data').BlueSynthBuilder>;
+    getSourceIdentity?: (node: object) => string;
   } = {},
 ): Promise<ClipPlaybackPreparation | PreparedWithAudioSources> {
   const files = new Set<string>();
@@ -568,6 +574,7 @@ export async function prepareProjectClips(
   } catch (error) {
     return { eligible: false, reason: error instanceof Error ? error.message : String(error) };
   }
+  const current = () => !options.scope?.signal.aborted && (options.isCurrent?.() ?? true);
   const prepared = await prepareClipPlaybackAsync(
     data,
     selection,
@@ -576,6 +583,16 @@ export async function prepareProjectClips(
       emitMetering: options.emitMetering,
       liveMixer: options.liveMixer,
       preparedAudioByClipId,
+      executeExternalMachine: createExternalMachineExecutor(
+        mediaDirectory,
+        options.scope?.signal,
+        current,
+      ),
+      ensureJavaRuntime: options.ensureJavaRuntime,
+      isCurrent: current,
+      privateMachines: options.privateMachines,
+      acceptedPrivateMachineInstruments: options.acceptedPrivateMachineInstruments,
+      getSourceIdentity: options.getSourceIdentity,
       sharedOrchestra: options.sharedOrchestra,
       liveOrchestra: options.liveOrchestra,
       startupTrackIds: options.startupTrackIds,

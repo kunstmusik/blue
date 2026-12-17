@@ -1,3 +1,4 @@
+import { AutomationCurve, Parameter } from '@blue/data';
 import React, { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import type {
   BlueSynthBuilderInstrumentSnapshot,
@@ -32,6 +33,8 @@ interface BSBInterfaceEditorProps {
     metadata?: ProjectDocumentCommitMetadata,
   ) => void | Promise<void>;
   showEditModeToggle?: boolean;
+  /** Normalized local envelope position for Machine interfaces. */
+  automationPosition?: number;
 }
 
 type RightPanelTab = 'properties' | 'grid';
@@ -40,6 +43,7 @@ function BSBInterfaceEditor({
   instrument,
   onInstrumentPatch,
   showEditModeToggle = true,
+  automationPosition,
 }: BSBInterfaceEditorProps) {
   const currentInstrument = useRef(instrument);
   currentInstrument.current = instrument;
@@ -104,9 +108,39 @@ function BSBInterfaceEditor({
   const renderStartTime = useProjectStore((state) => state.transport.renderStartTime);
 
   const editEnabled = instrument.editEnabled;
+  const usesLocalAutomation = automationPosition !== undefined;
+  const parameters = useMemo(() => {
+    if (!usesLocalAutomation) return undefined;
+    return new Map(
+      instrument.automationParameters
+        ?.filter((p) => p.automationEnabled)
+        .map((p) => {
+          const parameter = new Parameter();
+          parameter.setAutomationEnabled(true);
+          parameter.setCurve(
+            p.curve === 'STEP'
+              ? AutomationCurve.STEP
+              : p.curve === 'EXPONENTIAL'
+                ? AutomationCurve.EXPONENTIAL
+                : AutomationCurve.LINEAR,
+          );
+          if (p.resolutionDecimal !== undefined) parameter.setResolutionText(p.resolutionDecimal);
+          else if (p.resolution !== undefined) parameter.setResolution(p.resolution);
+          parameter.setPoints(p.points.map(({ x, y }) => ({ time: x, value: y })));
+          return [p.name, parameter] as const;
+        }),
+    );
+  }, [instrument.automationParameters, usesLocalAutomation]);
   const previewInstrument = useMemo(
-    () => buildAutomationPreviewInstrument(instrument, renderStartTime),
-    [instrument, renderStartTime],
+    () =>
+      editEnabled
+        ? instrument
+        : buildAutomationPreviewInstrument(
+            instrument,
+            automationPosition ?? renderStartTime,
+            parameters,
+          ),
+    [instrument, editEnabled, renderStartTime, automationPosition, parameters],
   );
   const canvasInstrument = editEnabled ? instrument : previewInstrument;
 
@@ -345,6 +379,7 @@ function findWidgetInTree(
 function buildAutomationPreviewInstrument(
   instrument: BlueSynthBuilderInstrumentSnapshot,
   time: number,
+  normalized?: ReadonlyMap<string, Parameter>,
 ): BlueSynthBuilderInstrumentSnapshot {
   const parameters = instrument.automationParameters;
   if (!parameters || parameters.length === 0 || !instrument.widgetTree) {
@@ -356,7 +391,13 @@ function buildAutomationPreviewInstrument(
     if (!parameter.automationEnabled) {
       continue;
     }
-    values.set(parameter.name, getAutomationPreviewValue(parameter, time));
+    const evaluator = normalized?.get(parameter.name);
+    values.set(
+      parameter.name,
+      evaluator && parameter.points.length > 0
+        ? evaluator.getValue(time)
+        : getAutomationPreviewValue(parameter, time),
+    );
   }
 
   if (values.size === 0) {

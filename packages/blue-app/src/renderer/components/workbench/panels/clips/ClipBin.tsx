@@ -47,6 +47,7 @@ export default function ClipBin({
   onEdit,
   onToggleStop,
   onTransport,
+  launchDisabledReason,
   onDragStart,
   onDragEnd,
   navigate,
@@ -68,6 +69,7 @@ export default function ClipBin({
   onEdit: (context: ClipsContext) => void;
   onToggleStop: (context: ClipsContext, menuIntent?: boolean) => Promise<void>;
   onTransport: () => void;
+  launchDisabledReason?: string;
   onDragStart?: (event: DragEvent<HTMLButtonElement>) => void;
   onDragEnd?: (event: DragEvent<HTMLButtonElement>) => void;
   navigate: (event: KeyboardEvent<HTMLButtonElement>) => void;
@@ -115,6 +117,8 @@ export default function ClipBin({
         : 'Queued'
       : undefined;
   const name = clipCellName(cell);
+  const launchDisabled = cell?.kind === 'clip' && !playing && !queued && launchDisabledReason;
+
   const transportLabel =
     cell?.kind === 'clip'
       ? (queued ? 'Cancel queued launch of ' : playing ? 'Stop ' : 'Launch ') +
@@ -124,6 +128,7 @@ export default function ClipBin({
       : (cell?.kind === 'stop' ? 'Remove' : 'Add') + ' stop marker in ' + address;
 
   function activateTransport(context: ClipsContext | null) {
+    if (launchDisabled) return;
     if (cell?.kind === 'clip') onTransport();
     else if (context) void onToggleStop(context).catch(() => {});
   }
@@ -203,10 +208,11 @@ export default function ClipBin({
           <button
             type="button"
             aria-label={transportLabel}
-            title={transportLabel}
+            title={launchDisabled || transportLabel}
+            aria-disabled={Boolean(launchDisabled) || undefined}
             tabIndex={-1}
             className={cn(
-              'grid place-items-center rounded-l border-r border-app-border text-app-text-muted hover:bg-app-hover active:bg-app-surface-strong focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
+              'grid place-items-center rounded-l border-r border-app-border text-app-text-muted aria-disabled:opacity-50 hover:bg-app-hover active:bg-app-surface-strong focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus',
               playing && 'bg-app-accent text-app-accent-foreground hover:bg-app-accent-hover',
               queued && !playing && 'text-app-warning',
             )}
@@ -360,11 +366,12 @@ export default function ClipBin({
           <ClipsMenuItem
             as={ContextMenu.Item}
             label={menu?.stopLabel ?? transportLabel}
+            disabledReason={launchDisabled || undefined}
             onSelect={() => {
               if (!menu) return;
               if (menu.stopIntent !== undefined)
                 void onToggleStop(menu.context, menu.stopIntent).catch(() => {});
-              else if (cell?.kind === 'clip') onTransport();
+              else if (cell?.kind === 'clip' && !launchDisabled) onTransport();
             }}
           />
         </ContextMenu.Content>

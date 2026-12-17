@@ -9,6 +9,20 @@ export function runExternalScoreCommand(
   directory: string | null,
   env?: NodeJS.ProcessEnv,
 ): string;
+/**
+ * Runs a project-relative generator with the synchronous runner's shell and file semantics.
+ * Cancels execution and cleans up reserved files before settling on timeout or abort.
+ */
+export function runExternalScoreCommandAsync(
+  commandLine: string,
+  text: string,
+  directory: string | null,
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
+): Promise<string>;
 export function formatExternalExecutionError(error: unknown): string;
 export function prepareCommandLine(
   commandLine: string,

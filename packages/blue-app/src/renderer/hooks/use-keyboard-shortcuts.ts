@@ -116,9 +116,8 @@ export function useKeyboardShortcuts(): void {
   const loadProject = useProjectStore((s) => s.loadProject);
   const saveProject = useProjectStore((s) => s.saveProject);
   const saveProjectAs = useProjectStore((s) => s.saveProjectAs);
-  const togglePlay = usePlaybackStore((s) => s.togglePlay);
+  const playAfterEdits = usePlaybackStore((s) => s.playAfterEdits);
   const stop = usePlaybackStore((s) => s.stop);
-  const flushPatches = useProjectStore((s) => s.flushPendingPatches);
   const hasProject = useProjectStore((s) => s.filePath !== null);
 
   useEffect(() => {
@@ -146,8 +145,7 @@ export function useKeyboardShortcuts(): void {
 
       if (e.code === 'Space' && !meta && !e.repeat && hasProject && !editingText) {
         e.preventDefault();
-        await flushPatches();
-        await togglePlay();
+        await playAfterEdits('toggle');
       }
 
       if (
@@ -185,5 +183,5 @@ export function useKeyboardShortcuts(): void {
 
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [hasProject, loadProject, saveProject, saveProjectAs, togglePlay, stop, flushPatches]);
+  }, [hasProject, loadProject, saveProject, saveProjectAs, playAfterEdits, stop]);
 }

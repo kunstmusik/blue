@@ -1,4 +1,4 @@
-export { EngineClient } from './engine-client';
+export { EngineClient, SharedTransactionTransportError } from './engine-client';
 export type {
   RuntimeScoreMutationReply,
   RuntimeScoreClipsFeedbackReply,
@@ -21,3 +21,4 @@ export * from './mixer-revision-protocol';
 export * from './orchestra-revision-protocol';
 export * from './mixer-routing-protocol';
 export * from './project-performance-protocol';
+export * from './shared-transaction';

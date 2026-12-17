@@ -2,6 +2,7 @@ import { evaluateScoreExpression } from '../utilities/score-expression';
 import { formatBlueNumber, formatJavaDouble } from '../utilities/number-format';
 import type { ScoreNormalizationOrigin } from '../score/score-generation-options';
 import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
+import type { Machine } from './machine';
 import type { TimeContext } from '../time/time-context';
 
 const TOKEN_PATTERN = /"(?:\\.|[^"\\])*"|\[[^\]]*\]|\S*/g;
@@ -26,6 +27,8 @@ export interface SoundOccurrence {
   readonly groupId?: object;
   /** BlueSynthBuilder model associated with this generated occurrence. */
   readonly instrument: BlueSynthBuilder;
+  /** Canonical source in the detached evaluation graph. */
+  readonly machine?: Machine;
   /** Provisional Csound instrument number allocated for the occurrence. */
   readonly instrumentNumber: number;
   /** Persistent identifier of the owning score track. */

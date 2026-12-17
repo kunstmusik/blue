@@ -4,8 +4,11 @@ import { counterOperations, readOnlyGlobals } from './live-orchestra-scope.gener
 const outsideInstance =
   /\b(?:active|alwayson|compileorc|compilestr|create|diskin\w*|event\w*|evalstr|fout\w*|in32|inch|instr|endin|getinstance|isactive|killinstance|maxalloc|mute|nstance|nstrnum|nstrstr|pause|perf|play|prealloc|readscore|sched\w*|scoreline\w*|seed|setoption|setp|splice|subinstr\w*|system\w*|turnoff\w*|turnon|unschedule\w*|vco2init)\b/i;
 const reservedOpcodes = /(?:^|\n)\s*opcode\s+(?:blueShared\w*|blueOrchestra\w*|outc)\b/i;
-const literal = /"(?:[^"\\]|\\.)*"/g;
-const sourceTokens = /"(?:[^"\\]|\\.)*"|\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|;[^\r\n]*/g;
+const literal = /"(?:[^"\\]|\\.)*"|\{\{[\s\S]*?\}\}/g;
+const sourceTokens = new RegExp(
+  literal.source + String.raw`|/\*[\s\S]*?\*/|//[^\r\n]*|;[^\r\n]*`,
+  'g',
+);
 
 // Only translate the explicit, zero-argument k-rate call in a verified
 // definition. Other timek forms still fail shared playback qualification.
@@ -121,7 +124,8 @@ export function qualifyFixedCode(
   scope: 'dependency' | 'bsb' | 'generic' = 'dependency',
   generatedMixerWrites?: ReadonlySet<number>,
 ): void {
-  if (/^[ \t]*;@blue-/m.test(authored)) newDependency();
+  for (const [token] of authored.matchAll(sourceTokens))
+    if (token.startsWith(';@blue-')) newDependency();
   if (generatedMixerWrites?.size) {
     // Replace only the destinations of statements emitted by the Blue mixer
     // expansion. Raw global writes and RHS dependencies still undergo validation.
@@ -134,10 +138,10 @@ export function qualifyFixedCode(
   }
   let source = expandFixedMacros(
     authored.replace(sourceTokens, (token) =>
-      token.startsWith('"') ? token : token.replace(/[^\r\n]/g, ' '),
+      token.startsWith('"') || token.startsWith('{{') ? token : token.replace(/[^\r\n]/g, ' '),
     ),
   );
-  if (reservedOpcodes.test(source)) newDependency();
+  if (reservedOpcodes.test(source.replace(literal, ''))) newDependency();
   if (scope === 'generic') {
     checkVoiceOutputs(source.replace(literal, '').split('\n'));
   }

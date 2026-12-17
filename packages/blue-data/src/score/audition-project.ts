@@ -1,5 +1,8 @@
+import { NoteProcessorChain } from '../note-processors/note-processor-chain';
 import { BlueData } from '../blue-data';
 import type { ScoreObject } from './score-object';
+import { AudioClip } from './audio/audio-clip';
+import { getAudioClipScoreInterval } from './audio/audio-clip-timing';
 import { Track } from './track/track';
 import { TrackLayerGroup } from './track/track-layer-group';
 import { PolyObject } from '../sound-objects/poly-object';
@@ -21,6 +24,15 @@ export function createAuditionProjectCopy(
   source: BlueData,
   selectedObjects: readonly ScoreObject[],
 ): BlueData {
+  return projectAuditionSelection(source, selectedObjects).project;
+}
+
+/** Internal detached selection that retains canonical placement identity for the shared scheduler. */
+export function projectAuditionSelection(
+  source: BlueData,
+  selectedObjects: readonly ScoreObject[],
+  playbackContext?: TimeContext,
+): { project: BlueData; originals: ReadonlyMap<ScoreObject, ScoreObject> } {
   if (selectedObjects.length === 0) {
     throw new Error('Audition requires at least one selected score object');
   }
@@ -28,15 +40,31 @@ export function createAuditionProjectCopy(
     throw new Error('Audition selection contains duplicate score objects');
   }
 
-  const selected = new Set(selectedObjects);
-  const context = source.getScore().getTimeContext();
+  const selected = collapseSelectedPaths(source.getScore(), new Set(selectedObjects));
+  const context = playbackContext ?? source.getScore().getTimeContext();
   const { ranges, found, overhangs } = timelineRanges(source.getScore(), context, selected);
   if (found.size !== selected.size) {
     throw new Error('Selected score object is not part of the current project');
   }
 
-  const copy = source.deepCopy() as BlueData;
+  const copy = source.deepCopy(playbackContext ? 'history' : 'duplication');
+  const originals = new Map<ScoreObject, ScoreObject>();
+  const recordCopies = (original: ScoreObject, detached: ScoreObject): void => {
+    originals.set(detached, original);
+    if (original instanceof PolyObject && detached instanceof PolyObject) {
+      original.forEach((layer, layerIndex) =>
+        layer.forEach((child, index) => recordCopies(child, detached[layerIndex]![index]!)),
+      );
+    }
+  };
   const retainedGroups: LayerGroup<Layer>[] = [];
+  if (playbackContext) {
+    const library = copy.getSoundObjectLibrary();
+    for (const { libraryId, object } of source.getSoundObjectLibrary().getEntries()) {
+      const detached = library.getObjectById(libraryId);
+      if (detached) recordCopies(object, detached);
+    }
+  }
   const sourceScore = source.getScore();
   const copiedScore = copy.getScore();
 
@@ -46,20 +74,68 @@ export function createAuditionProjectCopy(
     if (!sourceGroup || !copiedGroup) continue;
 
     if (sourceGroup instanceof PolyObject && copiedGroup instanceof PolyObject) {
+      if (playbackContext) recordCopies(sourceGroup, copiedGroup);
       if (filterPolyObject(sourceGroup, copiedGroup, selected, context, overhangs))
         retainedGroups.push(copiedGroup);
       continue;
     }
 
     if (sourceGroup instanceof TrackLayerGroup && copiedGroup instanceof TrackLayerGroup) {
-      if (filterTrackLayerGroup(sourceGroup, copiedGroup, selected))
+      if (playbackContext) {
+        sourceGroup.forEach((track, trackIndex) =>
+          track.forEach((item, itemIndex) =>
+            recordCopies(item, copiedGroup[trackIndex]![itemIndex]!),
+          ),
+        );
+      }
+      if (
+        filterTrackLayerGroup(
+          sourceGroup,
+          copiedGroup,
+          selected,
+          context,
+          overhangs,
+          !!playbackContext,
+        )
+      )
         retainedGroups.push(copiedGroup);
     }
   }
 
   copiedScore.splice(0, copiedScore.length, ...retainedGroups);
-  setRenderWindow(copy, ranges);
-  return copy;
+  if (playbackContext) copiedScore.setTimeContext(playbackContext);
+  setRenderWindow(copy, ranges, !playbackContext);
+  return { project: copy, originals };
+}
+
+function collapseSelectedPaths(
+  score: Score,
+  requested: ReadonlySet<ScoreObject>,
+): Set<ScoreObject> {
+  const found = new Set<ScoreObject>();
+  const kept = new Set<ScoreObject>();
+  const ancestors = new Set<PolyObject>();
+  function visit(item: ScoreObject, covered: boolean): void {
+    const selected = requested.has(item);
+    if (selected) {
+      if (found.has(item))
+        throw new Error('Audition selection has an ambiguous timeline placement');
+      found.add(item);
+      if (!covered) kept.add(item);
+    }
+    if (!(item instanceof PolyObject)) return;
+    if (ancestors.has(item)) throw new Error('Audition selection contains a cyclic timeline path');
+    ancestors.add(item);
+    for (const layer of item) for (const child of layer) visit(child, covered || selected);
+    ancestors.delete(item);
+  }
+  for (const group of score) {
+    if (group instanceof PolyObject || group instanceof TrackLayerGroup)
+      for (const layer of group) for (const item of layer) visit(item, false);
+  }
+  if (found.size !== requested.size)
+    throw new Error('Selected score object is not part of the current project');
+  return kept;
 }
 
 interface Range {
@@ -92,7 +168,10 @@ function timelineRanges(
     const isSelected = selected.has(object);
     if (!isSelected && !(object instanceof PolyObject)) return [];
     const start = object.getStartTime().toBeats(context);
-    const duration = object.getSubjectiveDuration().toBeats(context);
+    const duration =
+      object instanceof AudioClip
+        ? (getAudioClipScoreInterval(object, context, 0, -1)?.end ?? start) - start
+        : object.getSubjectiveDuration().toBeats(context);
     const ranges: Range[] = [];
     if (isSelected) {
       found.add(object);
@@ -275,13 +354,20 @@ function filterTrackLayerGroup(
   source: TrackLayerGroup,
   copy: TrackLayerGroup,
   selected: Set<ScoreObject>,
+  context: TimeContext,
+  overhangs: ReadonlyMap<PolyObject, number>,
+  retainEmptyTracks: boolean,
 ): boolean {
   for (let trackIndex = source.length - 1; trackIndex >= 0; trackIndex -= 1) {
     const sourceTrack = source[trackIndex];
     const copyTrack = copy[trackIndex];
-    if (!sourceTrack || !copyTrack || !filterTrack(sourceTrack, copyTrack, selected)) {
-      copy.removeLayers(trackIndex, trackIndex);
-      continue;
+    if (!sourceTrack || !copyTrack) continue;
+    if (!filterTrack(sourceTrack, copyTrack, selected, context, overhangs)) {
+      if (!retainEmptyTracks) {
+        copy.removeLayers(trackIndex, trackIndex);
+        continue;
+      }
+      copyTrack.setNoteProcessorChain(new NoteProcessorChain());
     }
     copyTrack.setMuted(false);
     copyTrack.setSolo(false);
@@ -289,15 +375,21 @@ function filterTrackLayerGroup(
   return copy.length > 0;
 }
 
-function filterTrack(source: Track, copy: Track, selected: Set<ScoreObject>): boolean {
-  for (let objectIndex = source.length - 1; objectIndex >= 0; objectIndex -= 1) {
-    const sourceObject = source[objectIndex];
-    const copyObject = copy[objectIndex];
-    if (!sourceObject || !copyObject || !selected.has(sourceObject)) {
-      copy.splice(objectIndex, 1);
-      continue;
-    }
-    if (copyObject instanceof PolyObject) clearPolyObjectMuteSolo(copyObject);
+function filterTrack(
+  source: Track,
+  copy: Track,
+  selected: Set<ScoreObject>,
+  context: TimeContext,
+  overhangs: ReadonlyMap<PolyObject, number>,
+): boolean {
+  for (let index = source.length - 1; index >= 0; index -= 1) {
+    const sourceObject = source[index]!;
+    const copyObject = copy[index]!;
+    const keep =
+      sourceObject instanceof PolyObject && copyObject instanceof PolyObject
+        ? filterPolyObject(sourceObject, copyObject, selected, context, overhangs)
+        : selected.has(sourceObject);
+    if (!keep) copy.splice(index, 1);
   }
   return copy.length > 0;
 }
@@ -312,7 +404,7 @@ function clearPolyObjectMuteSolo(polyObject: PolyObject): void {
   }
 }
 
-function setRenderWindow(copy: BlueData, ranges: readonly Range[]): void {
+function setRenderWindow(copy: BlueData, ranges: readonly Range[], includeTail: boolean): void {
   if (ranges.length === 0) {
     throw new Error('Selected score objects have no playable render range');
   }
@@ -328,7 +420,7 @@ function setRenderWindow(copy: BlueData, ranges: readonly Range[]): void {
     throw new Error('Selected score objects do not have a finite render range');
   }
 
-  if (copy.getMixer().isEnabled()) end += copy.getMixer().getExtraRenderTime();
+  if (includeTail && copy.getMixer().isEnabled()) end += copy.getMixer().getExtraRenderTime();
   if (end <= start) throw new Error('Selected score objects have no playable render range');
   copy.setLoopRendering(false);
   copy.setRenderStartTime(start);

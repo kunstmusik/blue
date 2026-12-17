@@ -271,7 +271,11 @@ function AudioClipScoreObjectEditorContent({
         ? formatCompactNumber(activeCalibrationBpm, 3)
         : '';
 
-  const isAuditioning = usePlaybackStore((s) => s.isAuditioning);
+  const isAuditioning = usePlaybackStore((s) => {
+    const target = s.sharedPlaybackStatus?.audition?.sounding?.target;
+    if (!target) return s.isAuditioning;
+    return 'timelineIds' in target && target.timelineIds.includes(document.target.selectionId);
+  });
   const auditionScoreObjects = usePlaybackStore((s) => s.auditionScoreObjects);
   const stopAuditioning = usePlaybackStore((s) => s.stopAuditioning);
   const { playingClipIds, instances, timing, timingMode, shared, launchClip, stopClip } =
@@ -381,7 +385,9 @@ function AudioClipScoreObjectEditorContent({
       return;
     }
     if (isAuditioning) {
-      void stopAuditioning();
+      const playback = usePlaybackStore.getState();
+      if (playback.sharedPlaybackStatus?.audition?.sounding) void playback.stop();
+      else void stopAuditioning();
     } else {
       void auditionScoreObjects([document.target.selectionId]);
     }

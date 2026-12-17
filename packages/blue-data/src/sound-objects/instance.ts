@@ -1,3 +1,4 @@
+import { enterSharedScoreInstance } from '../score/runtime-score-provenance';
 import { withSoundOccurrences, withSoundOccurrencesAsync } from './sound-occurrences';
 /**
  * Instance — references a SoundObject from the SoundObjectLibrary.
@@ -97,13 +98,19 @@ export class Instance extends AbstractSoundObject {
         };
         const fullSoundSource =
           isSoundInstrumentDeferred(compileData) && containsSound(this._soundObject);
-        let nl = this._soundObject.generateForCSD(
-          context,
-          compileData,
-          fullSoundSource ? 0 : startTime,
-          fullSoundSource ? -1 : endTime,
-          sourceOptions,
-        );
+        const leaveScope = enterSharedScoreInstance(compileData, this);
+        let nl: NoteList;
+        try {
+          nl = this._soundObject.generateForCSD(
+            context,
+            compileData,
+            fullSoundSource ? 0 : startTime,
+            fullSoundSource ? -1 : endTime,
+            sourceOptions,
+          );
+        } finally {
+          leaveScope();
+        }
         const descriptor = getTrackPlacementForSoundObject(this._soundObject).descriptor;
         markTrackInstrumentTargets(
           nl,
@@ -167,21 +174,27 @@ export class Instance extends AbstractSoundObject {
         };
         const fullSoundSource =
           isSoundInstrumentDeferred(compileData) && containsSound(this._soundObject);
-        let nl = this._soundObject.generateForCSDAsync
-          ? await this._soundObject.generateForCSDAsync(
-              context,
-              compileData,
-              fullSoundSource ? 0 : startTime,
-              fullSoundSource ? -1 : endTime,
-              sourceOptions,
-            )
-          : this._soundObject.generateForCSD(
-              context,
-              compileData,
-              fullSoundSource ? 0 : startTime,
-              fullSoundSource ? -1 : endTime,
-              sourceOptions,
-            );
+        const leaveScope = enterSharedScoreInstance(compileData, this);
+        let nl: NoteList;
+        try {
+          nl = this._soundObject.generateForCSDAsync
+            ? await this._soundObject.generateForCSDAsync(
+                context,
+                compileData,
+                fullSoundSource ? 0 : startTime,
+                fullSoundSource ? -1 : endTime,
+                sourceOptions,
+              )
+            : this._soundObject.generateForCSD(
+                context,
+                compileData,
+                fullSoundSource ? 0 : startTime,
+                fullSoundSource ? -1 : endTime,
+                sourceOptions,
+              );
+        } finally {
+          leaveScope();
+        }
         const descriptor = getTrackPlacementForSoundObject(this._soundObject).descriptor;
         markTrackInstrumentTargets(
           nl,

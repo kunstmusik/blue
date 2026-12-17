@@ -64,7 +64,7 @@ export interface OscCommandExecutionContext {
     navigateToPreviousMarker(): void;
   };
   playback: {
-    startFresh(): Promise<void>;
+    playAfterEdits(action: 'fresh'): Promise<void>;
     stop(): Promise<void>;
   };
   blueLive: {
@@ -96,8 +96,8 @@ export const OSC_COMMAND_REGISTRY: readonly OscCommandDefinition[] = [
     description: 'Start a fresh regular-score performance.',
     async execute({ project, playback }) {
       if (!project.loaded) return;
-      await project.flushPendingPatches();
-      await playback.startFresh();
+      // Playback must own the request before it waits for pending edits.
+      await playback.playAfterEdits('fresh');
     },
   },
   {

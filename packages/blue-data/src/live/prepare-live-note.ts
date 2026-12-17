@@ -13,12 +13,16 @@ function readLiveField(text: string | undefined): number | string | undefined {
   return Number.isFinite(number) ? number : undefined;
 }
 
-export function prepareLiveNote(note: Note, liveObjectId: string): PreparedLiveNote | string {
+export function prepareLiveNote(
+  note: Note,
+  liveObjectId: string,
+  occurrenceId?: string,
+): PreparedLiveNote | string {
   const instrument = readLiveField(note.getPField(1));
   if (
     instrument === undefined ||
     instrument === '' ||
-    (typeof instrument === 'number' && instrument < 1)
+    (typeof instrument === 'number' && (occurrenceId ? Math.abs(instrument) < 1 : instrument < 1))
   )
     return `Live cell ${liveObjectId} requires a named or positive numeric instrument in p1.`;
 
@@ -37,5 +41,12 @@ export function prepareLiveNote(note: Note, liveObjectId: string): PreparedLiveN
       return `Live cell ${liveObjectId} requires a number or quoted string in p${index}.`;
     pfields.push(value);
   }
-  return { liveObjectId, instrument, startSeconds, durationSeconds, pfields };
+  return {
+    liveObjectId,
+    instrument,
+    startSeconds,
+    durationSeconds,
+    pfields,
+    ...(occurrenceId && { target: { kind: 'self', occurrenceId } }),
+  };
 }

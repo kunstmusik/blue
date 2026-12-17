@@ -1,4 +1,5 @@
 #include "RuntimeScoreSession.h"
+#include "SharedPlaybackTransaction.h"
 #include "csound/StockOrchestraRevision.h"
 
 #include <algorithm>
@@ -17,6 +18,12 @@ using Source = RuntimeScoreSharedSourceKind;
 using Transport = RuntimeScoreWireTransport;
 using State = RuntimeScoreTransport::State;
 using Crossing = RuntimeScoreSharedCrossing;
+using TxOutcome = SharedTransactionOutcome;
+using TxReason = SharedTransactionReason;
+using TxAction = SharedTransactionAction;
+using TxMode = SharedTransactionMode;
+using TxPhase = SharedAuditionPhase;
+constexpr size_t kNoAudition = SharedAuditionSlots;
 constexpr size_t kMembers = RUNTIME_SCORE_MAX_CLIPS;
 constexpr size_t kResults = RUNTIME_SCORE_MAX_CONTROL_RESULTS;
 constexpr size_t kCommands = RUNTIME_SCORE_MAX_PENDING_CONTROLS;
@@ -145,7 +152,45 @@ struct RuntimeScoreSession::SharedState {
     bool observedRolling = false;
   };
 
+  struct Audition {
+    std::atomic<TxPhase> phase{TxPhase::Retired};
+    std::atomic<bool> adoptEnqueued{false};
+    SharedTransactionHeader header;
+    double startBeat = 0, endBeat = 0;
+    std::string wire, privateWire, valuesWire;
+    SharedTransactionPurpose purpose = SharedTransactionPurpose::Audition;
+    std::unique_ptr<const PreparedRevision> revision;
+    std::vector<RuntimeScorePrivateControlWrite> privateWrites;
+    std::vector<RuntimeScorePrivateRebinding> privateRebindings;
+    void applyPrivateEdits() noexcept {
+      for (auto &write : privateWrites) {
+        if (write.replacement)
+          write.voice->exchangeControl(write.index, write.replacement);
+        else
+          write.voice->setUnautomatedValue(write.index, write.value);
+      }
+      for (auto &binding : privateRebindings) binding.voice->exchangeAttackDefinition(binding.definition);
+    }
+    uint64_t adoptionCommand = 0; // Performer only after publication.
+  };
+
+  struct TransactionCommand {
+    SharedTransactionDecision request;
+    size_t slot = kNoAudition;
+  };
+
+  struct SubmittedTransaction {
+    SharedTransactionDecision request;
+    uint64_t queueIndex = 0;
+    bool projectPublication = false;
+  };
+
   struct View {
+    uint64_t nextTransaction = 0, completedProjectTransaction = 0;
+    TxMode transactionMode = TxMode::Project;
+    double transactionBeat = 0;
+    uint64_t nextTransactionReceipt = 1;
+    std::array<SharedTransactionReceipt, SharedTransactionReceiptCount> transactionReceipts{};
     uint64_t version = UINT64_MAX;
     uint64_t revision = 0, run = 0, pass = 0, frame = 0, nextRecord = 1, evidenceLostThrough = 0;
     std::optional<uint64_t> faultFrame;
@@ -166,6 +211,25 @@ struct RuntimeScoreSession::SharedState {
     std::array<RuntimeScoreSharedClipRetention, kRetainedClips> clips;
     size_t clipCount = 0;
   };
+
+  std::array<Audition, SharedAuditionSlots> auditions;
+  std::array<TransactionCommand, SharedTransactionQueueSize> transactions;
+  std::atomic<uint64_t> txWrite{0}, txRead{0};
+  std::array<SubmittedTransaction, SharedTransactionReceiptCount> submittedTransactions;
+  uint64_t completedProjectTransaction = 0; // Performer, in project publication order.
+  uint64_t highTransaction = 0, highCandidate = 0, highEpoch = 0;
+  size_t stagedAudition = kNoAudition;
+  size_t playingAudition = kNoAudition;
+  TxMode transactionMode = TxMode::Project;
+  double parkedBeat = 0;
+  std::optional<RuntimeScoreTransport::Loop> projectLoop;
+  std::array<SharedTransactionReceipt, SharedTransactionReceiptCount> transactionReceipts{};
+  uint64_t nextTransactionReceipt = 1;
+
+  void recordTransaction(SharedTransactionReceipt receipt) noexcept {
+    receipt.sequence = nextTransactionReceipt++;
+    transactionReceipts[receipt.sequence % transactionReceipts.size()] = receipt;
+  }
 
   std::array<Request, kCommands> queue;
   std::atomic<uint64_t> write{0}, processed{0}, nextOpen{0};
@@ -310,6 +374,312 @@ RuntimeScoreSharedResult RuntimeScoreSession::publishShared(RuntimeScoreSharedCa
   default: result.code = Code::REJECTED; result.reason = Reason::UNREADY; break;
   }
   return result;
+}
+
+bool RuntimeScoreSession::auditionOwnsTransport() const noexcept {
+  return sharedState_->transactionMode != TxMode::Project;
+}
+
+bool RuntimeScoreSession::refreshAuditionChannelsWhileParked(std::string &error) {
+  auto &state = *sharedState_;
+  for (auto &slot : state.auditions) {
+    const auto phase = slot.phase.load(std::memory_order_acquire);
+    if (!slot.revision || (phase != TxPhase::Staged && phase != TxPhase::Queued && phase != TxPhase::Claimed)) continue;
+    if (const auto *missing = bindChannels(*slot.revision); missing && phase == TxPhase::Claimed) {
+      error = "Shared audition lost the Csound control channel '" + *missing + "'";
+      return false;
+    }
+  }
+  return true;
+}
+
+void RuntimeScoreSession::setSharedReturnLoop(const RuntimeScoreLoop &loop) noexcept {
+  sharedState_->projectLoop = loop.enabled
+      ? std::make_optional(RuntimeScoreTransport::Loop{loop.startBeat, loop.endBeat}) : std::nullopt;
+}
+
+std::optional<SharedTransactionReceipt> RuntimeScoreSession::checkSharedStage(const SharedTransactionStage &stage) {
+  const auto &header = stage.header;
+  SharedTransactionReceipt result{TxOutcome::Unavailable, TxReason::Unsupported, header.command, header.candidate};
+  const bool audition = stage.purpose == SharedTransactionPurpose::Audition;
+  const bool project = stage.purpose == SharedTransactionPurpose::Project ||
+      stage.purpose == SharedTransactionPurpose::Apply;
+  if (!shared_ || stockScore_ || (!audition && !project) || header.dependency) return result;
+  auto &state = *sharedState_;
+  const auto &view = state.read();
+  result.frame = view.frame;
+  result.run = view.run;
+  result.project = view.revision;
+  if (header.owner != owner_ || isClosed()) {
+    result.outcome = TxOutcome::Stale;
+    result.reason = TxReason::Owner;
+    return result;
+  }
+  if (!isNewSharedTransactionCommand(header.command) || !isNewSharedTransactionCandidate(header.candidate)) {
+    const auto old = std::find_if(state.auditions.begin(), state.auditions.end(), [&](const auto &slot) {
+      return (slot.phase.load(std::memory_order_acquire) == TxPhase::Staged ||
+              slot.phase.load(std::memory_order_acquire) == TxPhase::Queued) &&
+          slot.header.command == header.command;
+    });
+    if (old == state.auditions.end()) {
+      result.outcome = TxOutcome::Expired;
+      result.reason = TxReason::None;
+    } else {
+      const bool same = old->header == header && old->startBeat == stage.startBeat &&
+          old->endBeat == stage.endBeat && old->purpose == stage.purpose &&
+          old->wire == stage.score.wireBytes && old->privateWire == stage.privateWire &&
+          old->valuesWire == stage.valuesWire;
+      result.outcome = same ? TxOutcome::Staged : TxOutcome::Rejected;
+      result.reason = same ? TxReason::None : TxReason::Conflict;
+    }
+    return result;
+  }
+  if (header.project != view.revision || header.run != view.run || header.epoch < state.highEpoch) {
+    result.outcome = TxOutcome::Stale;
+    result.reason = TxReason::Dependency;
+    return result;
+  }
+  return std::nullopt;
+}
+
+bool RuntimeScoreSession::isNewSharedTransactionCommand(uint64_t command) const noexcept {
+  return command > sharedState_->highTransaction;
+}
+
+bool RuntimeScoreSession::isNewSharedTransactionCandidate(uint64_t candidate) const noexcept {
+  return candidate > sharedState_->highCandidate;
+}
+
+void RuntimeScoreSession::observePrivateTransactionCommand(uint64_t command, uint64_t stagedCandidate) noexcept {
+  sharedState_->highTransaction = std::max(sharedState_->highTransaction, command);
+  sharedState_->highCandidate = std::max(sharedState_->highCandidate, stagedCandidate);
+}
+
+SharedTransactionReceipt RuntimeScoreSession::stageSharedTransaction(
+    SharedTransactionStage stage, RuntimeScorePrivateBindings bindings,
+    std::vector<RuntimeScorePrivateControlWrite> privateWrites,
+    std::vector<RuntimeScorePrivateRebinding> privateRebindings) {
+  if (auto refused = checkSharedStage(stage)) return *refused;
+  auto &state = *sharedState_;
+  const auto &view = state.views[state.viewRead];
+  const auto &header = stage.header;
+  const bool audition = stage.purpose == SharedTransactionPurpose::Audition;
+  SharedTransactionReceipt result{TxOutcome::Unavailable, TxReason::Unsupported,
+      header.command, header.candidate, 0, view.frame, view.run, view.revision};
+  if (!audition && bindings.empty() && stage.privateValues.empty()) return result;
+  state.highTransaction = header.command;
+  auto slot = std::find_if(state.auditions.begin(), state.auditions.end(), [](const auto &entry) {
+    return entry.phase.load(std::memory_order_acquire) == TxPhase::Retired;
+  });
+  if (slot == state.auditions.end()) {
+    result.outcome = TxOutcome::Rejected;
+    result.reason = TxReason::Capacity;
+    return result;
+  }
+  reclaim();
+  if (stage.purpose == SharedTransactionPurpose::Project && stage.score.score.revision <= highestRevision_) {
+    result.outcome = TxOutcome::Stale;
+    result.reason = TxReason::Dependency;
+    return result;
+  }
+  slot->revision.reset();
+  RuntimeScoreRejection failure{};
+  std::optional<RuntimeScoreSharedReaderDiagnostic> diagnostic;
+  auto prepared = prepare(std::move(stage.score.score), failure, &stage.score, diagnostic, audition, &bindings);
+  if (!prepared || (audition && std::any_of(prepared->events.begin(), prepared->events.end(), [&](const auto &event) {
+        return event.event.startBeat < stage.startBeat ||
+            (event.event.startBeat >= stage.endBeat && !(event.automation && event.event.startBeat == stage.endBeat)) ||
+            event.event.endBeat > prepared->endBeat;
+      }))) {
+    result.outcome = TxOutcome::Rejected;
+    result.reason = failure.kind == RuntimeScoreRejectionKind::STARTS_PER_BLOCK
+        ? TxReason::Capacity : TxReason::Unsupported;
+    prepared.reset();
+    reclaim();
+    return result;
+  }
+  if (state.stagedAudition != kNoAudition) cancelSharedAudition(state.auditions[state.stagedAudition].phase);
+  slot->header = header;
+  slot->startBeat = stage.startBeat;
+  slot->endBeat = stage.endBeat;
+  slot->wire = std::move(stage.score.wireBytes);
+  slot->privateWire = std::move(stage.privateWire);
+  slot->valuesWire = std::move(stage.valuesWire);
+  slot->purpose = stage.purpose;
+  slot->privateWrites = std::move(privateWrites);
+  slot->privateRebindings = std::move(privateRebindings);
+  slot->revision = std::move(prepared);
+  slot->adoptionCommand = 0;
+  state.highEpoch = header.epoch;
+  state.highCandidate = header.candidate;
+  state.stagedAudition = static_cast<size_t>(slot - state.auditions.begin());
+  slot->phase.store(TxPhase::Staged, std::memory_order_release);
+  result.outcome = TxOutcome::Staged;
+  result.reason = TxReason::None;
+  return result;
+}
+
+SharedTransactionReceipt RuntimeScoreSession::decideSharedTransaction(const SharedTransactionDecision &decision) {
+  const auto &header = decision.header;
+  SharedTransactionReceipt result{TxOutcome::Unavailable, TxReason::Unsupported, header.command, header.candidate};
+  if (!shared_ || stockScore_ || header.dependency) return result;
+  auto &state = *sharedState_;
+  const auto &view = state.read();
+  result.frame = view.frame;
+  result.run = view.run;
+  result.project = view.revision;
+  if (header.owner != owner_ || isClosed()) {
+    result.outcome = TxOutcome::Stale;
+    result.reason = TxReason::Owner;
+    return result;
+  }
+  if (header.command <= state.highTransaction) {
+    const auto &submitted = state.submittedTransactions[header.command % state.submittedTransactions.size()];
+    if (submitted.request.header.command != header.command) {
+      result.outcome = TxOutcome::Expired;
+      result.reason = TxReason::None;
+    } else if (!(submitted.request == decision)) {
+      result.outcome = TxOutcome::Rejected;
+      result.reason = TxReason::Conflict;
+    } else {
+      const auto first = view.nextTransactionReceipt > view.transactionReceipts.size()
+          ? view.nextTransactionReceipt - view.transactionReceipts.size() : 1;
+      for (auto sequence = view.nextTransactionReceipt; sequence > first;) {
+        --sequence;
+        const auto &old = view.transactionReceipts[sequence % view.transactionReceipts.size()];
+        if (old.command == header.command && old.outcome != TxOutcome::Retired) return old;
+      }
+      const bool pending = submitted.projectPublication
+          ? view.completedProjectTransaction < header.command : submitted.queueIndex >= view.nextTransaction;
+      result.outcome = pending ? TxOutcome::Queued : TxOutcome::Expired;
+      result.reason = TxReason::None;
+    }
+    return result;
+  }
+  state.highTransaction = header.command;
+  if (header.epoch < state.highEpoch && decision.action != TxAction::Cancel) {
+    result.outcome = TxOutcome::Stale;
+    result.reason = TxReason::Dependency;
+    return result;
+  }
+
+  const auto write = state.txWrite.load(std::memory_order_relaxed);
+  if (write & kQueueClosed) {
+    result.outcome = TxOutcome::Stale;
+    result.reason = TxReason::Owner;
+    return result;
+  }
+  if (write - state.txRead.load(std::memory_order_acquire) >= state.transactions.size()) {
+    result.outcome = TxOutcome::Rejected;
+    result.reason = TxReason::Capacity;
+    return result;
+  }
+  size_t index = state.stagedAudition;
+  auto *slot = index == kNoAudition ? nullptr : &state.auditions[index];
+  if (decision.action == TxAction::Adopt) {
+    if (!slot || slot->header.candidate != header.candidate || slot->header.epoch != header.epoch ||
+        slot->header.run != header.run || slot->header.project != header.project ||
+        slot->header.orchestra != header.orchestra || slot->header.mixer != header.mixer) {
+      result.outcome = TxOutcome::Stale;
+      result.reason = TxReason::Dependency;
+      return result;
+    }
+    const bool publishProject = slot->purpose == SharedTransactionPurpose::Project;
+    if (publishProject && (!slot->revision || slot->revision->revision <= highestRevision_ ||
+        slot->revision->predecessor != view.revision)) {
+      result.outcome = TxOutcome::Stale;
+      result.reason = TxReason::Dependency;
+      return result;
+    }
+    slot->adoptEnqueued.store(true, std::memory_order_release);
+    auto staged = TxPhase::Staged;
+    if (!slot->phase.compare_exchange_strong(staged, TxPhase::Queued, std::memory_order_acq_rel)) {
+      slot->adoptEnqueued.store(false, std::memory_order_release);
+      result.outcome = TxOutcome::Stale;
+      result.reason = TxReason::Dependency;
+      return result;
+    }
+    if (publishProject) {
+      const auto revision = slot->revision->revision;
+      slot->revision->projectTransaction = header;
+      slot->revision->projectTransactionSlot = index;
+      if (!publication_.enqueue(slot->revision)) {
+        auto queued = TxPhase::Queued;
+        slot->phase.compare_exchange_strong(queued, TxPhase::Staged, std::memory_order_acq_rel);
+        slot->adoptEnqueued.store(false, std::memory_order_release);
+        result.outcome = TxOutcome::Rejected;
+        result.reason = TxReason::Capacity;
+        return result;
+      }
+      highestRevision_ = acceptedRevision_ = revision;
+      state.stagedAudition = kNoAudition;
+      state.submittedTransactions[header.command % state.submittedTransactions.size()] = {decision, 0, true};
+      result.outcome = TxOutcome::Queued;
+      result.reason = TxReason::None;
+      return result;
+    }
+  } else if (decision.action == TxAction::Cancel) {
+    const auto target = std::find_if(state.auditions.begin(), state.auditions.end(), [&](const auto &entry) {
+      const auto phase = entry.phase.load(std::memory_order_acquire);
+      return (phase == TxPhase::Staged || phase == TxPhase::Queued) &&
+          entry.header.candidate == header.candidate && header.epoch >= entry.header.epoch;
+    });
+    if (target == state.auditions.end() || !cancelSharedAudition(target->phase)) {
+      result.outcome = TxOutcome::Stale;
+      result.reason = TxReason::Dependency;
+      return result;
+    }
+    if (slot == &*target) state.stagedAudition = kNoAudition;
+    index = kNoAudition;
+  } else {
+    index = kNoAudition;
+  }
+
+  state.transactions[write % state.transactions.size()] = {decision, index};
+  auto expected = write;
+  if (!state.txWrite.compare_exchange_strong(expected, write + 1, std::memory_order_release)) {
+    result.outcome = TxOutcome::Stale;
+    result.reason = TxReason::Owner;
+    return result;
+  }
+  if (decision.action == TxAction::Adopt) state.stagedAudition = kNoAudition;
+  state.submittedTransactions[header.command % state.submittedTransactions.size()] = {decision, write};
+  state.highEpoch = std::max(state.highEpoch, header.epoch);
+  result.outcome = TxOutcome::Queued;
+  result.reason = TxReason::None;
+  return result;
+}
+
+SharedTransactionSnapshot RuntimeScoreSession::sharedTransactionSnapshot(const SharedTransactionRead &query) {
+  if (!shared_ || stockScore_) return {};
+  if (query.owner != owner_) return {TxOutcome::Stale};
+  auto &state = *sharedState_;
+  const auto &view = state.read();
+  SharedTransactionSnapshot snapshot{TxOutcome::Applied, view.revision, 0, view.run,
+      view.faultFrame.value_or(view.frame), view.transactionMode, view.transactionBeat,
+      static_cast<uint32_t>(view.voiceCount)};
+  for (auto &slot : state.auditions) {
+    const auto phase = slot.phase.load(std::memory_order_acquire);
+    if (phase == TxPhase::Retired) {
+      slot.revision.reset();
+      slot.wire.clear();
+      slot.privateWire.clear();
+      slot.privateWrites.clear();
+      slot.privateRebindings.clear();
+    } else if (phase == TxPhase::Staged || phase == TxPhase::Queued) {
+      snapshot.pending = slot.header.candidate;
+      ++snapshot.pendingCount;
+    }
+  }
+  reclaim();
+  const auto first = view.nextTransactionReceipt > view.transactionReceipts.size()
+      ? view.nextTransactionReceipt - view.transactionReceipts.size() : 1;
+  if (query.afterSequence < first - 1) snapshot.outcome = TxOutcome::Expired;
+  auto sequence = std::max(first, std::min(query.afterSequence, view.nextTransactionReceipt - 1) + 1);
+  for (; sequence < view.nextTransactionReceipt; ++sequence) {
+    snapshot.receipts.push_back(view.transactionReceipts[sequence % view.transactionReceipts.size()]);
+  }
+  return snapshot;
 }
 
 RuntimeScoreSharedResult RuntimeScoreSession::controlShared(const RuntimeScoreSharedControl &request) {
@@ -468,6 +838,14 @@ void RuntimeScoreSession::captureShared() noexcept {
   auto &view = state.views[state.viewWrite];
   const auto *active = publication_.active();
   view.revision = active ? active->revision : 0;
+  view.nextTransaction = state.txRead.load(std::memory_order_relaxed);
+  view.completedProjectTransaction = state.completedProjectTransaction;
+  view.transactionMode = state.transactionMode;
+  view.transactionBeat = state.transactionMode == TxMode::Parked ? state.parkedBeat : transport_.positionBeat();
+  if (view.nextTransactionReceipt != state.nextTransactionReceipt || state.faultFrame) {
+    view.nextTransactionReceipt = state.nextTransactionReceipt;
+    view.transactionReceipts = state.transactionReceipts;
+  }
   view.run = state.run;
   view.frame = transport_.frame();
   view.faultFrame = state.faultFrame;
@@ -477,10 +855,15 @@ void RuntimeScoreSession::captureShared() noexcept {
   view.transport = stockScoreCompleted_ ? Transport::COMPLETED : wireState(transport_.state());
   view.score = state.score;
   view.retirementThrough = state.retirementThrough;
-  if (active) {
-    view.timing = active->sharedTiming;
+  const auto *sounding = state.playingAudition == kNoAudition ? active :
+      state.auditions[state.playingAudition].revision.get();
+  if (sounding) {
+    view.timing = sounding->sharedTiming;
     view.clock = transport_;
     view.clock->rebindTiming(view.timing->tempo);
+  } else {
+    view.clock.reset();
+    view.timing.reset();
   }
   const bool stateChanged = view.version != state.version;
   if (stateChanged) {
@@ -652,6 +1035,81 @@ void RuntimeScoreSession::recordSharedPublication(const PreparedRevision &next) 
   state.releaseEvidence = &record;
 }
 
+bool RuntimeScoreSession::claimSharedProjectTransaction(const PreparedRevision &next, OrchestraFences observed) noexcept {
+  auto &state = *sharedState_;
+  const auto &header = *next.projectTransaction;
+  const auto &slot = state.auditions[next.projectTransactionSlot];
+  if (slot.phase.load(std::memory_order_acquire) != TxPhase::Queued) {
+    finishSharedProjectTransaction(next, TxOutcome::Cancelled, TxReason::None);
+    return false;
+  }
+  const auto *project = publication_.active();
+  if (header.run != state.run || header.project != (project ? project->revision : 0) ||
+      header.orchestra != (orchestra_ ? orchestra_->appliedRevision() : 0) ||
+      header.mixer != observed.appliedMixer || observed.changing) {
+    finishSharedProjectTransaction(next, TxOutcome::Stale, TxReason::Dependency);
+    return false;
+  }
+  const auto write = state.write.load(std::memory_order_acquire);
+  for (auto index = state.processed.load(std::memory_order_relaxed); index != write; ++index) {
+    const auto &request = state.queue[index % kCommands].control;
+    if (request.kind == Kind::STOP && request.runToken == header.run && request.requiredAppliedRevision == header.project) {
+      finishSharedProjectTransaction(next, TxOutcome::Cancelled, TxReason::None);
+      return false;
+    }
+  }
+  if (!claimSharedAudition(state.auditions[next.projectTransactionSlot].phase)) {
+    finishSharedProjectTransaction(next, TxOutcome::Cancelled, TxReason::None);
+    return false;
+  }
+  return true;
+}
+
+void RuntimeScoreSession::finishSharedProjectTransaction(
+    const PreparedRevision &next, SharedTransactionOutcome outcome, SharedTransactionReason reason) noexcept {
+  auto &state = *sharedState_;
+  auto &slot = state.auditions[next.projectTransactionSlot];
+  const auto &header = *next.projectTransaction;
+  if (outcome == TxOutcome::Rejected && slot.phase.load(std::memory_order_acquire) == TxPhase::Cancelled) {
+    outcome = TxOutcome::Cancelled;
+    reason = TxReason::None;
+  }
+  if (outcome == TxOutcome::Applied) slot.applyPrivateEdits();
+  const auto project = outcome == TxOutcome::Applied ? next.revision : header.project;
+  state.recordTransaction({outcome, reason, header.command, header.candidate, 0,
+                           transport_.frame(), state.run, project});
+  state.completedProjectTransaction = header.command;
+  // The normal Score publication now owns the revision, including its Machine
+  // definitions. The transaction no longer owns an audition lease.
+  slot.adoptEnqueued.store(false, std::memory_order_release);
+  slot.phase.store(TxPhase::Retired, std::memory_order_release);
+}
+
+void RuntimeScoreSession::cancelSharedAuditionsAtBoundary() noexcept {
+  for (auto &slot : sharedState_->auditions) cancelSharedAudition(slot.phase);
+}
+
+void RuntimeScoreSession::retireUnusedAuditions() noexcept {
+  auto &state = *sharedState_;
+  for (auto &slot : state.auditions) {
+    const auto phase = slot.phase.load(std::memory_order_acquire);
+    if ((phase != TxPhase::Releasing && phase != TxPhase::Cancelled) ||
+        slot.adoptEnqueued.load(std::memory_order_acquire)) continue;
+    const auto candidate = slot.header.candidate;
+    if (std::any_of(voices_.begin(), voices_.end(),
+                    [=](const Voice &voice) { return voice.auditionCandidate == candidate; })) continue;
+    const auto *project = publication_.active();
+    const auto command = slot.adoptionCommand ? slot.adoptionCommand : slot.header.command;
+    if (phase == TxPhase::Cancelled && !slot.adoptionCommand) {
+      state.recordTransaction({TxOutcome::Cancelled, TxReason::None, command, candidate, 0,
+                               transport_.frame(), state.run, project ? project->revision : 0});
+    }
+    state.recordTransaction({TxOutcome::Retired, TxReason::None, command, candidate, 0,
+                             transport_.frame(), state.run, project ? project->revision : 0});
+    slot.phase.store(TxPhase::Retired, std::memory_order_release);
+  }
+}
+
 void RuntimeScoreSession::sharedDidPerformBlock() noexcept {
   auto &state = *sharedState_;
   observeVoices();
@@ -668,6 +1126,7 @@ void RuntimeScoreSession::sharedDidPerformBlock() noexcept {
     state.records[record.sequence % kResults] = record;
   }
   state.pendingCount = 0;
+  if (!faulted_) retireUnusedAuditions();
 }
 
 void RuntimeScoreSession::finishShared() noexcept {
@@ -682,6 +1141,14 @@ void RuntimeScoreSession::finishShared() noexcept {
     sharedDidPerformBlock();
   }
   if (faulted_ && !state.faultFrame) state.faultFrame = transport_.frame();
+  if (faulted_) {
+    for (auto &receipt : state.transactionReceipts) {
+      if (receipt.outcome == TxOutcome::Applied && receipt.frame == transport_.frame()) {
+        receipt.outcome = TxOutcome::RuntimeFault;
+        receipt.reason = TxReason::None;
+      }
+    }
+  }
   const auto *active = publication_.active();
   for (; read != write; ++read) {
     const auto &request = state.queue[read % kCommands].control;
@@ -696,6 +1163,24 @@ void RuntimeScoreSession::finishShared() noexcept {
     state.remember(result);
   }
   state.processed.store(read, std::memory_order_release);
+  const auto txWrite = state.txWrite.fetch_or(kQueueClosed, std::memory_order_acq_rel) & ~kQueueClosed;
+  auto txRead = state.txRead.load(std::memory_order_relaxed);
+  for (; txRead != txWrite; ++txRead) {
+    const auto &header = state.transactions[txRead % state.transactions.size()].request.header;
+    state.recordTransaction({faulted_ ? TxOutcome::RuntimeFault : TxOutcome::Stale, TxReason::Owner,
+                             header.command, header.candidate, 0, transport_.frame(), state.run,
+                             active ? active->revision : 0});
+  }
+  state.txRead.store(txRead, std::memory_order_release);
+  if (const auto *pending = publication_.pendingWhileParked(); pending && pending->projectTransaction) {
+    finishSharedProjectTransaction(*pending, faulted_ ? TxOutcome::RuntimeFault : TxOutcome::Cancelled, TxReason::Owner);
+  }
+  if (state.playingAudition != kNoAudition) {
+    const auto &slot = state.auditions[state.playingAudition];
+    state.recordTransaction({faulted_ ? TxOutcome::RuntimeFault : TxOutcome::Ended, TxReason::None,
+                             slot.adoptionCommand, slot.header.candidate, 0, transport_.frame(), state.run,
+                             active ? active->revision : 0});
+  }
   state.finished = true;
   captureShared();
 }
@@ -706,7 +1191,9 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   auto &state = *sharedState_;
   const auto now = transport_.frame();
   state.nextOpen.store(now + quantum_, std::memory_order_release);
-  const auto revision = active ? active->revision : 0;
+  const auto *project = active;
+  const auto revision = project ? project->revision : 0;
+  if (state.playingAudition != kNoAudition) active = state.auditions[state.playingAudition].revision.get();
   const auto resultFor = [&](const RuntimeScoreSharedControl &request) {
     SharedState::Result result;
     result.identity = request.commandId;
@@ -760,6 +1247,11 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   const auto collect = [&](auto &tracks, RuntimeScoreTransport &clock, bool score, std::optional<double> scoreEntry,
                            std::array<Start, kStarts> &starts, size_t &count) {
     const auto timing = clock;
+    const auto countTracks = active->sharedTracks.size();
+    const auto scheduleTrack = [&](uint32_t key) {
+      return static_cast<size_t>(std::lower_bound(active->sharedTracks.begin(), active->sharedTracks.end(), key) -
+                                 active->sharedTracks.begin());
+    };
     const auto due = clock.boundary(!voices_.empty());
     const auto limit = std::min<size_t>(starts.size(), capacity_ - voices_.size());
     if (score) {
@@ -768,7 +1260,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         if (window.pass != clock.processedPass()) continue;
         const auto [first, last] = active->dueEvents(window);
         for (auto event = first; event != last; ++event) {
-          if (event->trackKey && tracks[trackIndex(event->trackKey)].source.kind != Source::SCORE) continue;
+          if (event->trackKey && tracks[scheduleTrack(event->trackKey)].source.kind != Source::SCORE) continue;
           const auto target = resolveOrchestraEvent(*event);
           if (!target) continue;
           if (count == limit) return false;
@@ -818,7 +1310,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
           starts[count++] = {event, pass, 0, onset, remaining, 0, 0, true, {{value, endValue}}};
         }
       }
-      const bool hasReaderEntry = scoreEntry || std::any_of(tracks.begin(), tracks.begin() + state.trackCount,
+      const bool hasReaderEntry = scoreEntry || std::any_of(tracks.begin(), tracks.begin() + countTracks,
           [](const auto &track) { return track.scoreEntry.has_value(); });
       if (hasReaderEntry && clock.state() == State::Playing) {
         for (const auto &entry : active->sharedReaderEntries) {
@@ -826,7 +1318,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
           const auto *event = active->find(entry.eventKey);
           auto beat = scoreEntry;
           if (event->trackKey) {
-            const auto &track = tracks[trackIndex(event->trackKey)];
+            const auto &track = tracks[scheduleTrack(event->trackKey)];
             if (track.source.kind != Source::SCORE) continue;
             if (track.scoreEntry) beat = track.scoreEntry;
           }
@@ -842,11 +1334,11 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
           if (count == limit) return false;
           starts[count++] = {event, clock.processedPass(), 0, static_cast<long double>(now), duration, 0, offset, true};
         }
-        for (size_t i = 0; i < state.trackCount; ++i) tracks[i].scoreEntry.reset();
+        for (size_t i = 0; i < countTracks; ++i) tracks[i].scoreEntry.reset();
       }
     }
     if (clock.state() != State::Playing) return true;
-    for (size_t i = 0; i < state.trackCount; ++i) {
+    for (size_t i = 0; i < countTracks; ++i) {
       auto &track = tracks[i];
       if (track.source.kind != Source::CLIP) continue;
       auto &cursor = track.clip;
@@ -913,9 +1405,10 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       return preparedReaderEntry(*start.event, start.readerOffset);
     });
   };
-  const auto preflight = [&](auto tracks, RuntimeScoreTransport clock, bool score, std::optional<double> scoreEntry) {
+  const auto preflight = [&](auto tracks, RuntimeScoreTransport clock, bool score, std::optional<double> scoreEntry,
+                             bool switchingTimeline = false) {
     auto budget = score ? active->sharedBudgets[0] : PreparedRevision::SharedBudget{};
-    for (size_t i = 0; i < state.trackCount; ++i) {
+    for (size_t i = 0; i < active->sharedTracks.size(); ++i) {
       const auto &track = tracks[i];
       if (score && track.source.kind == Source::SCORE) {
         budget.starts += active->sharedBudgets[i + 1].starts;
@@ -925,7 +1418,8 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
         budget.voices += track.clip.playing->peakVoices;
       }
     }
-    if (budget.starts > kStarts || budget.voices > capacity_) return Reason::CAPACITY;
+    if (budget.starts > kStarts || budget.voices > capacity_ - (switchingTimeline ? voices_.size() : 0))
+      return Reason::CAPACITY;
     std::array<Start, kStarts> starts;
     size_t count = 0;
     if (!collect(tracks, clock, score, scoreEntry, starts, count)) return Reason::CAPACITY;
@@ -934,6 +1428,154 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
 
   const auto write = state.write.load(std::memory_order_acquire);
   auto read = state.processed.load(std::memory_order_relaxed);
+  const auto txWrite = state.txWrite.load(std::memory_order_acquire);
+  auto txRead = state.txRead.load(std::memory_order_relaxed);
+  const auto matchesDependencies = [&](const SharedTransactionHeader &header) {
+    return !revisionUnavailable && !orchestraFences.changing && header.project == revision &&
+        header.run == state.run && header.mixer == orchestraFences.appliedMixer &&
+        header.orchestra == (orchestra_ ? orchestra_->appliedRevision() : 0);
+  };
+  bool stopAtBoundary = false;
+  for (auto index = read; index != write; ++index) {
+    const auto &request = state.queue[index % kCommands].control;
+    if (request.kind == Kind::STOP && request.runToken == state.run && request.requiredAppliedRevision == revision)
+      stopAtBoundary = true;
+  }
+  for (auto index = txRead; index != txWrite; ++index) {
+    const auto &request = state.transactions[index % state.transactions.size()].request;
+    if (request.action == TxAction::Stop && auditionOwnsTransport() && matchesDependencies(request.header))
+      stopAtBoundary = true;
+  }
+
+  const auto detachAudition = [&] {
+    if (state.playingAudition == kNoAudition) return;
+    state.auditions[state.playingAudition].phase.store(TxPhase::Releasing, std::memory_order_release);
+    state.playingAudition = kNoAudition;
+    soundingAudition_ = 0;
+  };
+  const auto finishAudition = [&](TxMode mode) {
+    state.parkedBeat = transport_.positionBeat();
+    transport_ = transport_.freshTimeline();
+    if (project) {
+      transport_.adopt(project->tempo, project->endBeat, project->tailSeconds, state.projectLoop);
+      if (mode == TxMode::Project && project->bindingGeneration == (bindingGeneration_ ? bindingGeneration_() : 0)) {
+        for (const auto &channel : project->fixedChannels) {
+          if (channel.binding) *channel.binding = channel.value;
+        }
+      }
+    }
+    active = project;
+    detachAudition();
+    state.transactionMode = mode;
+    state.score = false;
+    state.launcher = false;
+    state.scoreEntry.reset();
+    state.cancelGroups(Reason::NONE);
+    state.trackCount = project ? project->sharedTracks.size() : 0;
+    for (size_t i = 0; i < state.trackCount; ++i) state.tracks[i] = {project->sharedTracks[i]};
+    ++state.version;
+  };
+  for (; txRead != txWrite; ++txRead) {
+    const auto &submission = state.transactions[txRead % state.transactions.size()];
+    const auto &request = submission.request;
+    const auto &header = request.header;
+    SharedTransactionReceipt receipt{TxOutcome::Stale, TxReason::Dependency,
+                                     header.command, header.candidate, 0, now, state.run, revision};
+    auto *slot = submission.slot == kNoAudition ? nullptr : &state.auditions[submission.slot];
+    if (request.action == TxAction::Cancel) {
+      receipt.outcome = TxOutcome::Cancelled;
+      receipt.reason = TxReason::None;
+    } else if (request.action == TxAction::Stop && auditionOwnsTransport() && matchesDependencies(header)) {
+      cancelSharedAuditionsAtBoundary();
+      releaseWhere([](const Voice &) { return true; }, nullptr);
+      finishAudition(TxMode::Project);
+      receipt.run = ++state.run;
+      receipt.outcome = TxOutcome::Applied;
+      receipt.reason = TxReason::None;
+    } else if (request.action == TxAction::Adopt && slot && slot->purpose == SharedTransactionPurpose::Apply) {
+      if (stopAtBoundary) {
+        receipt.outcome = TxOutcome::Cancelled;
+        receipt.reason = TxReason::None;
+      } else if (matchesDependencies(header)) {
+        if (claimSharedAudition(slot->phase)) {
+          slot->applyPrivateEdits();
+          receipt.outcome = TxOutcome::Applied;
+        } else {
+          receipt.outcome = TxOutcome::Cancelled;
+        }
+        receipt.reason = TxReason::None;
+      }
+    } else if (!stopAtBoundary && matchesDependencies(header) &&
+               ((request.action == TxAction::Adopt && slot) ||
+                (request.action == TxAction::Return && project && auditionOwnsTransport()))) {
+      const bool audition = request.action == TxAction::Adopt;
+      const auto *previous = active;
+      active = audition ? slot->revision.get() : project;
+      const auto start = audition ? slot->startBeat : request.anchorBeat;
+      auto clock = transport_.freshTimeline();
+      auto loop = audition ? std::nullopt : state.projectLoop;
+      auto tracks = decltype(state.tracks){};
+      for (size_t i = 0; i < active->sharedTracks.size(); ++i) tracks[i].key = active->sharedTracks[i];
+      const bool boundChannels = (active->fixedChannels.empty() && active->automatedChannels.empty()) ||
+          active->bindingGeneration == (bindingGeneration_ ? bindingGeneration_() : 0);
+      const bool validTargets = !orchestraLayout_ ||
+          std::all_of(active->orchestraP1.begin(), active->orchestraP1.end(),
+              [&](const auto &target) { return orchestraLayout_->canUse(target.first, 0, target.second); });
+      const auto problem = boundChannels && validTargets &&
+          clock.adopt(active->tempo, active->endBeat, active->tailSeconds, loop) && clock.play(start)
+          ? preflight(tracks, clock, true, clock.positionBeat(), true) : Reason::MISSING_BINDING;
+      if (problem != Reason::NONE) {
+        active = previous;
+        receipt.outcome = TxOutcome::Rejected;
+        receipt.reason = problem == Reason::CAPACITY ? TxReason::Capacity : TxReason::Dependency;
+      } else if (slot && !claimSharedAudition(slot->phase)) {
+        active = previous;
+        receipt.outcome = TxOutcome::Cancelled;
+        receipt.reason = TxReason::None;
+      } else {
+        if (!auditionOwnsTransport()) state.projectLoop = transport_.loop();
+        releaseWhere([](const Voice &) { return true; }, nullptr);
+        state.cancelGroups(Reason::SUPERSEDED);
+        transport_ = clock;
+        detachAudition();
+        if (audition) {
+          state.playingAudition = submission.slot;
+          soundingAudition_ = slot->header.candidate;
+        } else {
+          for (const auto &channel : active->fixedChannels) *channel.binding = channel.value;
+        }
+        state.transactionMode = audition ? TxMode::Audition : TxMode::Project;
+        state.tracks = std::move(tracks);
+        state.trackCount = active->sharedTracks.size();
+        state.score = true;
+        state.launcher = false;
+        state.scoreEntry = clock.positionBeat();
+        state.runOrigin = now;
+        dispatchPass_ = clock.pass();
+        receipt.run = ++state.run;
+        receipt.outcome = TxOutcome::Applied;
+        receipt.reason = TxReason::None;
+        ++state.version;
+      }
+    } else if (stopAtBoundary && request.action == TxAction::Adopt) {
+      receipt.outcome = TxOutcome::Cancelled;
+      receipt.reason = TxReason::None;
+    }
+    if (slot) {
+      slot->adoptionCommand = header.command;
+      if (receipt.outcome != TxOutcome::Applied || slot->purpose == SharedTransactionPurpose::Apply) {
+        if (slot->phase.load(std::memory_order_acquire) == TxPhase::Cancelled) {
+          receipt.outcome = TxOutcome::Cancelled;
+          receipt.reason = TxReason::None;
+        }
+        slot->phase.store(TxPhase::Releasing, std::memory_order_release);
+      }
+      slot->adoptEnqueued.store(false, std::memory_order_release);
+    }
+    state.recordTransaction(receipt);
+  }
+  state.txRead.store(txRead, std::memory_order_release);
+
   for (; read != write; ++read) {
     const auto &submission = state.queue[read % kCommands];
     const auto &request = submission.control;
@@ -950,6 +1592,18 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
     }
     if (!active || request.requiredAppliedRevision != revision) {
       reject(Code::STALE, Reason::STALE_REVISION);
+      continue;
+    }
+    if (auditionOwnsTransport()) {
+      if (request.kind != Kind::STOP) {
+        reject(Code::STALE, Reason::STALE_RUN);
+        continue;
+      }
+      cancelSharedAuditionsAtBoundary();
+      ++state.run;
+      auto &record = effect(result);
+      releaseWhere([](const Voice &) { return true; }, &record);
+      finishAudition(TxMode::Project);
       continue;
     }
     if (request.kind == Kind::STOP_CLIP) {
@@ -1197,6 +1851,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       releaseWhere([&](const Voice &voice) { return !keepsClips || !voice.clipId; }, &record);
     }
     if (request.kind == Kind::STOP) {
+      cancelSharedAuditionsAtBoundary();
       if (orchestra_) orchestra_->invalidate();
       state.launcher = false;
       for (size_t i = 0; i < state.trackCount; ++i) {
@@ -1222,7 +1877,7 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   }
 
   if (!active) return Boundary::Continue;
-  if (orchestra_) {
+  if (orchestra_ && !auditionOwnsTransport()) {
     orchestraFences.score = revision;
     if (const auto *claim = orchestra_->probe(orchestraFences, orchestraFrame, 1)) {
       const auto minimumP1 = [claim](const auto &minima) {
@@ -1437,11 +2092,12 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
       // The disk reference converts a binary64 frame position to beats. Dividing
       // in extended precision first can move a half-block release by one k-period.
       const double performedBeat = static_cast<double>(elapsed) / (sampleRate_ * secondsPerBeat);
-      const double audibleStart = performedBeat * secondsPerBeat;
+      const double audibleStart = soundingAudition_ ? static_cast<double>(elapsed / sampleRate_) :
+          performedBeat * secondsPerBeat;
       // Stock fixed-tempo Score warps the nominal endpoints before subtracting.
       const double warpedEnd = (performedBeat + start.event->event.pfields[2]) * secondsPerBeat;
       const double warpedDuration = warpedEnd - audibleStart;
-      const double duration = !start.useRemainingDuration && warpedDuration > 0
+      const double duration = !soundingAudition_ && !start.useRemainingDuration && warpedDuration > 0
           ? warpedDuration : static_cast<double>(start.duration / sampleRate_);
       const double periodsPerSecond = sampleRate_ / quantum_;
       const long double roundedEnd = std::floor((audibleStart + duration) * periodsPerSecond + 0.5) * quantum_;
@@ -1460,7 +2116,12 @@ RuntimeScoreSession::Boundary RuntimeScoreSession::sharedBoundary(
   if (state.score && transport_.state() != State::Stopped) {
     active->automation->processAtProjectBeat(transport_.positionBeat());
   }
-  if (transport_.state() == State::Completed) {
+  if (transport_.state() == State::Completed && state.playingAudition != kNoAudition) {
+    const auto &slot = state.auditions[state.playingAudition];
+    state.recordTransaction({TxOutcome::Ended, TxReason::None, slot.adoptionCommand,
+                             slot.header.candidate, 0, now, state.run, revision});
+    finishAudition(TxMode::Parked);
+  } else if (transport_.state() == State::Completed) {
     sharedNaturalCompletion_ = true;
     state.cancelGroups(Reason::NONE);
     state.score = false;

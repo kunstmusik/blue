@@ -497,7 +497,7 @@ describe('UnifiedLibraryProjectAdapter', () => {
   });
 
   it.each(['Machine', 'GenericScore'] as const)(
-    'rejects replacing a Live-referenced %s with a private Machine atomically',
+    'allows replacing a Live-referenced %s with a private Machine atomically',
     (kind) => {
       const data = new BlueData();
       const original = kind === 'Machine' ? new Machine() : new GenericScore();
@@ -519,14 +519,13 @@ describe('UnifiedLibraryProjectAdapter', () => {
       const source = adapter.getEditorSource(key)!;
       const incoming = new Machine();
       incoming.setOutputMode('BOTH');
-      const before = data.saveToString();
-      expect(() =>
-        adapter.saveEditorSource(key, source.revision, incoming.saveAsXML().toXml()),
-      ).toThrow(/Live Space/);
-      expect(commits).toBe(0);
-      expect(data.saveToString()).toBe(before);
-      expect(data.getSoundObjectLibrary().getObjectById(libraryId)).toBe(original);
-      expect(instance.getSoundObject()).toBe(original);
+      const xml = incoming.saveAsXML().toXml();
+      expect(adapter.saveEditorSource(key, source.revision, xml)).not.toBeNull();
+      expect(commits).toBe(1);
+      const installed = data.getSoundObjectLibrary().getObjectById(libraryId);
+      expect(installed).not.toBe(original);
+      expect(instance.getSoundObject()).toBe(installed);
+      expect(installed?.constructor).toBe(incoming.constructor);
     },
   );
 
@@ -555,7 +554,7 @@ describe('UnifiedLibraryProjectAdapter', () => {
   });
 
   it.each(['poly', 'frozen'] as const)(
-    'rejects a Live-referenced replacement containing a private Machine in %s',
+    'accepts a Live-referenced replacement containing a private Machine in %s',
     (kind) => {
       const data = new BlueData();
       const original = new GenericScore();
@@ -582,14 +581,13 @@ describe('UnifiedLibraryProjectAdapter', () => {
       } else {
         replacement.setFrozenSoundObject(machine);
       }
-      const before = data.saveToString();
-      expect(() =>
-        adapter.saveEditorSource(key, source.revision, replacement.saveAsXML().toXml()),
-      ).toThrow(/Live Space/);
-      expect(commits).toBe(0);
-      expect(data.saveToString()).toBe(before);
-      expect(data.getSoundObjectLibrary().getObjectById(libraryId)).toBe(original);
-      expect(instance.getSoundObject()).toBe(original);
+      const xml = replacement.saveAsXML().toXml();
+      expect(adapter.saveEditorSource(key, source.revision, xml)).not.toBeNull();
+      expect(commits).toBe(1);
+      const installed = data.getSoundObjectLibrary().getObjectById(libraryId);
+      expect(installed).not.toBe(original);
+      expect(instance.getSoundObject()).toBe(installed);
+      expect(installed?.constructor).toBe(replacement.constructor);
     },
   );
 

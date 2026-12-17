@@ -57,6 +57,7 @@ import {
 } from '../../../hooks/host-portals';
 import {
   requestSharedPlayback,
+  AUDITION_CLIP_LAUNCH_REASON,
   getSharedPlaybackStatusSnapshot,
   ClipPlaybackError,
   StandaloneClipLaunchError,
@@ -349,6 +350,7 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
     preparing,
     error: playbackError,
     sharedDiagnostic,
+    auditioning,
   } = useClipPlayback();
   const openPanel = useWorkbenchStore((s) => s.openPanel);
   const clipboard = useScoreSelectionStore((s) => s.clipboard);
@@ -689,6 +691,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
   }
 
   async function runPlayback(action: ClipPlaybackAction, column?: ClipColumn) {
+    if (auditioning && (action.type === 'launch-clip' || action.type === 'launch-scene')) {
+      reportPlaybackError(AUDITION_CLIP_LAUNCH_REASON);
+      return;
+    }
     const captured = captureClipsContext();
     const initiatingWindow = section.current?.ownerDocument.defaultView;
     if (!captured || !initiatingWindow) return;
@@ -2006,16 +2012,21 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                       <button
                         type="button"
                         data-scene-launch
+                        aria-disabled={auditioning || undefined}
+                        title={auditioning ? AUDITION_CLIP_LAUNCH_REASON : undefined}
                         tabIndex={
                           chosen?.sceneId === s.id && !chosenColumn && !sceneActionsFocused ? 0 : -1
                         }
-                        className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus"
+                        className="flex min-w-0 flex-1 items-center gap-2 px-2 text-left text-role-body hover:bg-app-hover focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-app-focus aria-disabled:opacity-50"
                         aria-label={
                           sceneState === 'idle'
                             ? 'Launch scene ' + s.name
                             : `Launch scene ${s.name}, ${sceneState === 'mixed' ? 'Mixed' : 'Playing'}`
                         }
-                        onClick={() => void runPlayback({ type: 'launch-scene', sceneId: s.id })}
+                        onClick={() => {
+                          if (!auditioning)
+                            void runPlayback({ type: 'launch-scene', sceneId: s.id });
+                        }}
                         onFocus={() => selectTarget(rowTarget)}
                         onKeyDown={(event) => navigate(event, row, -2)}
                       >
@@ -2125,7 +2136,10 @@ function ClipsGrid({ replacedFocus }: { replacedFocus: RefObject<Element | null>
                           cell={cell}
                           playing={cell?.kind === 'clip' && playingClipIds.has(cell.clipId)}
                           queued={cell?.kind === 'clip' && queuedClipIds.has(cell.clipId)}
-                          sharedPhase={sharedPlaying?.clipPhase}
+                          sharedPhase={auditioning ? undefined : sharedPlaying?.clipPhase}
+                          launchDisabledReason={
+                            auditioning ? AUDITION_CLIP_LAUNCH_REASON : undefined
+                          }
                           activeInstance={
                             cell?.kind === 'clip'
                               ? (instances.find(

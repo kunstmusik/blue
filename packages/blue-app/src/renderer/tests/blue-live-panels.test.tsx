@@ -602,7 +602,7 @@ describe('Blue Live panel tab render tests (T045)', () => {
   });
 
   it.each(['AUDIO', 'BOTH', 'nested'] as const)(
-    'reports %s Machine clipboard rejection without replacing a cell',
+    'pastes a %s Machine without changing the Score selection',
     async (mode) => {
       seedProject(makeBlueLiveSnapshot());
       const machine = new Machine();
@@ -624,7 +624,6 @@ describe('Blue Live panel tab render tests (T045)', () => {
           serializedXml: source.saveAsXML().toXml(),
         },
       ]);
-      const before = structuredClone(useProjectStore.getState().blueLive);
       const selected = useScoreSelectionStore.getState().selectedObjectIds;
       act(() =>
         root.render(
@@ -635,8 +634,8 @@ describe('Blue Live panel tab render tests (T045)', () => {
       );
       await openCellMenu(1, 0);
       await selectMenuItem('Paste');
-      expect(document.body.textContent).toMatch(/Live Space supports Machines with Score output/);
-      expect(useProjectStore.getState().blueLive).toEqual(before);
+      const pasted = useProjectStore.getState().blueLive!.bins.cells[1]![0]!;
+      expect(pasted.serializedXml).toBe(source.saveAsXML().toXml());
       expect(useScoreSelectionStore.getState().selectedObjectIds).toBe(selected);
     },
   );

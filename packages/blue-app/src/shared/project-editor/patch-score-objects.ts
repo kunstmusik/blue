@@ -1,5 +1,4 @@
 import { clipboardLibraryRefs, readClipboardItem } from './sound-object-clipboard';
-import { assertMachineLiveEligibility } from './machine-live-eligibility';
 import { resolveAudioClipTimeContext } from './audio-clip-playback-clock';
 import {
   BlueData,
@@ -81,6 +80,7 @@ import {
   assignScoreObjectId,
   recordScoreObjectIdForData,
 } from './identity';
+import { editMachinePoint, machineGestureValues } from './machine-automation';
 import { applyBsbInterfacePatch, applyEmbeddedOpcodeListPatch } from './bsb-widgets';
 import {
   findPatternsLayerGroupByGroupId,
@@ -933,7 +933,6 @@ export function applyMachineEditorPatch(
   data: BlueData | undefined,
   machine: Machine,
   value: unknown,
-  liveTarget = machine,
 ): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new Error('Invalid Machine edit');
@@ -946,7 +945,7 @@ export function applyMachineEditorPatch(
     setInstrument: ['type', 'field', 'value'],
     setComment: ['type', 'value'],
     setEditEnabled: ['type', 'value'],
-    bsbInterface: ['type', 'patch'],
+    bsbInterface: ['type', 'patch', 'automationPhase'],
     setAutomation: [
       'type',
       'parameterId',
@@ -969,7 +968,6 @@ export function applyMachineEditorPatch(
         throw new Error('Invalid Machine output mode');
       }
       if (!data) throw new Error('Machine output edits require project context');
-      assertMachineLiveEligibility(data, liveTarget, mode);
       if (machine.getOutputMode() === mode) return false;
       machine.setOutputMode(mode);
       return true;
@@ -1060,6 +1058,15 @@ export function applyMachineEditorPatch(
       if (!MACHINE_BSB_PATCH_TYPES.has(interfacePatch.type))
         throw new Error('Invalid Machine interface edit');
       const instrument = machine.getBlueSynthBuilder();
+      const phase = patch.automationPhase;
+      if (
+        phase !== undefined &&
+        (typeof phase !== 'number' ||
+          !(phase >= 0 && phase <= 1) ||
+          (interfacePatch.type !== 'updateWidgetProperties' &&
+            interfacePatch.type !== 'updateSliderBankValue'))
+      )
+        throw new Error('Invalid Machine automation phase');
       if (interfacePatch.type === 'setEditEnabled') {
         if (typeof interfacePatch.value !== 'boolean')
           throw new Error('Invalid Machine layout lock');
@@ -1068,12 +1075,33 @@ export function applyMachineEditorPatch(
         layout.setEditEnabled(interfacePatch.value);
         return true;
       }
-      const changed = applyBsbInterfacePatch(instrument, interfacePatch);
-      if (changed) {
-        instrument.getParameters();
-        if (machine.getOutputMode() === 'BOTH' && machine.hasReservedMachineIdControl()) {
-          throw new Error('Machine BOTH output reserves the MACHINE_ID control name');
+      let changed = applyBsbInterfacePatch(instrument, interfacePatch);
+      // Synchronize parameter identities after structural edits as well as gestures.
+      if (!changed && phase === undefined) return false;
+      const parameters = instrument.getParameters();
+      if (
+        phase !== undefined &&
+        (interfacePatch.type === 'updateWidgetProperties' ||
+          interfacePatch.type === 'updateSliderBankValue')
+      ) {
+        const widget = instrument.getGraphicInterface().findWidgetById(interfacePatch.widgetId);
+        const values = machineGestureValues(widget?.objectName ?? '', interfacePatch);
+        for (const parameter of parameters) {
+          if (!parameter.isAutomationEnabled() || !values.has(parameter.getName())) continue;
+          // The widget has already applied its range and resolution constraints.
+          const points = parameter.getPoints().map(({ time, value }) => ({ x: time, y: value }));
+          const edited = editMachinePoint(points, phase, parameter.getFixedValue());
+          if (
+            points.length === edited.length &&
+            points.every((point, i) => point.y === edited[i]!.y)
+          )
+            continue;
+          parameter.setPoints(edited.map(({ x, y }) => ({ time: x, value: y })));
+          changed = true;
         }
+      }
+      if (changed && machine.getOutputMode() === 'BOTH' && machine.hasReservedMachineIdControl()) {
+        throw new Error('Machine BOTH output reserves the MACHINE_ID control name');
       }
       return changed;
     }
@@ -1156,7 +1184,7 @@ export function applyScoreObjectLeafPatch(
   sObj: SoundObject | AudioClip,
   patch: ScoreObjectLeafPatch,
   context: TimeContext,
-  options?: { colorAccepted?: boolean; projectData?: BlueData; liveTarget?: Machine },
+  options?: { colorAccepted?: boolean; projectData?: BlueData },
 ): boolean {
   switch (patch.type) {
     case 'editAudioClipTiming': {
@@ -1329,12 +1357,7 @@ export function applyScoreObjectLeafPatch(
         ) {
           throw new Error('Machine edits must target a Machine and contain one explicit intent');
         }
-        return applyMachineEditorPatch(
-          options?.projectData,
-          sObj,
-          patch.patch.machine,
-          options?.liveTarget,
-        );
+        return applyMachineEditorPatch(options?.projectData, sObj, patch.patch.machine);
       }
       if (sObj instanceof Machine && !(sObj instanceof Sound) && !(sObj instanceof ObjectBuilder)) {
         throw new Error('Machine edits require an explicit Machine intent');

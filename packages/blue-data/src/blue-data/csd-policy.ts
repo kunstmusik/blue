@@ -1,3 +1,4 @@
+import type { SharedMachineTableBank } from './shared-machine-table-bank';
 import type { BlueData } from '../blue-data';
 import type { PerformedMixerProgram } from './csd-performed-mixer';
 import { includeCompiledRoutingIngress } from './csd-live-routing';
@@ -118,6 +119,8 @@ import { computeDiskPruningSet, getEffectiveTrackLayerMuteSoloMode } from './csd
 
 /** Generated Csound text and render-local bindings that a host can use to control the compiled snapshot. */
 export type RenderCsdResult = {
+  /** Immutable owner-specific tables in a shared playback startup document. */
+  readonly machineTables?: readonly SharedMachineTableBank[];
   /** Complete generated Csound document. */
   csdText: string;
   /** Interactive graph and generated channels, present when negotiated by the realtime host. */
@@ -1250,6 +1253,65 @@ export function buildRuntimeScoreCSD(
   return { startup, events, enabledTargets, startupDependencySignature };
 }
 
+export async function buildSharedRuntimeScoreCSDAsync(
+  data: BlueData,
+  configureGeneration: (compileData: CompileData) => void,
+  options: {
+    session?: JavaScriptSession;
+    javaRuntimeClient?: JavaRuntimeClientContract | null;
+    emitMetering?: boolean;
+    layoutManifest?: AudioLayoutManifest | null;
+    liveMixer?: LiveMixerCompileOptions;
+    liveOrchestra?: LiveOrchestraCompileOptions;
+  },
+) {
+  let events = new NoteList();
+  let enabledTargets = new Set<number>();
+  const { result: startup, startupDependencySignature } = await buildStandardCSDWithRuntimeAsync(
+    data,
+    'realtime',
+    options.session,
+    options.javaRuntimeClient,
+    options.emitMetering,
+    options.layoutManifest,
+    undefined,
+    options.liveMixer,
+    options.liveOrchestra,
+    false,
+    {
+      configureGeneration,
+      captureEvents(notes, state) {
+        events = notes;
+        if (state.liveOrchestra) state.orchestraNotes = notes;
+        enabledTargets = compiledClipTargets.get(state.compileData) ?? new Set();
+      },
+    },
+  );
+  const orchestra = options.liveOrchestra;
+  if (
+    !startup.liveOrchestra &&
+    (orchestra?.coldSources === true || orchestra?.coldTrackSources === true)
+  ) {
+    return buildSharedRuntimeScoreCSDAsync(data, configureGeneration, {
+      ...options,
+      liveOrchestra: { ownerByAssignmentId: orchestra.ownerByAssignmentId },
+    });
+  }
+  for (const definition of startup.liveOrchestra?.definitions ?? []) {
+    const trackAccepted =
+      definition.owner.kind === 'track' &&
+      orchestra?.acceptedTrackTargets?.get(definition.owner.trackId) === definition.publicId;
+    if (
+      definition.dormant &&
+      !trackAccepted &&
+      !orchestra?.acceptedColdPublicIds?.has(definition.publicId)
+    ) {
+      enabledTargets.delete(definition.publicId);
+    }
+  }
+  return { startup, events, enabledTargets, startupDependencySignature };
+}
+
 export function buildPerformedDiskCSD(
   blueData: BlueData,
   configureGeneration: (compileData: CompileData) => void,
@@ -1495,7 +1557,10 @@ export async function buildStandardCSDAsync(
   return assembled.result;
 }
 
-type ClipGeneration = (compileData: CompileData, options: ScoreGenerationOptions) => void;
+type ClipGeneration = (
+  compileData: CompileData,
+  options: ScoreGenerationOptions,
+) => void | Promise<void>;
 
 export function buildRuntimeClipCSDAsync(
   data: BlueData,
@@ -1517,7 +1582,7 @@ export function buildRuntimeClipCSDAsync(
     layoutManifest,
     (compileData, options) => {
       configure(compileData);
-      generate(compileData, options);
+      return generate(compileData, options);
     },
     liveMixer,
     liveOrchestra,
@@ -1561,6 +1626,10 @@ async function buildStandardCSDWithRuntimeAsync(
   liveMixer?: LiveMixerCompileOptions,
   liveOrchestra?: LiveOrchestraCompileOptions,
   liveOnly = false,
+  shared?: {
+    configureGeneration: (compileData: CompileData) => void;
+    captureEvents: (notes: NoteList, state: StandardCSDState) => void;
+  },
 ) {
   const state = createStandardCSDState(
     blueData,
@@ -1569,9 +1638,9 @@ async function buildStandardCSDWithRuntimeAsync(
     runtimeClient,
     emitMetering,
     layoutManifest,
-    !!generateClips || liveOnly,
-    !!generateClips || liveOnly,
-    liveOnly,
+    !!generateClips || liveOnly || !!shared,
+    !!generateClips || liveOnly || !!shared,
+    liveOnly || !!shared,
     liveMixer,
     liveOrchestra,
     liveOnly,
@@ -1582,7 +1651,8 @@ async function buildStandardCSDWithRuntimeAsync(
   try {
     const scoreOptions = prepareStandardCSDScoreGeneration(state);
     let noteList = new NoteList();
-    if (generateClips) generateClips(state.compileData, scoreOptions);
+    shared?.configureGeneration(state.compileData);
+    if (generateClips) await generateClips(state.compileData, scoreOptions);
     else if (!liveOnly)
       noteList = await getBlueDataState(blueData).score.generateForCSDAsync(
         state.compileData,
@@ -1590,6 +1660,11 @@ async function buildStandardCSDWithRuntimeAsync(
         state.endTime,
         scoreOptions,
       );
+    if (shared) {
+      appendSharedAutomation(state, noteList);
+      shared.captureEvents(noteList, state);
+      noteList = new NoteList();
+    }
     const inputs = prepareStandardCSDOrchestraInputs(state, noteList);
     const orc = await state.clonedArrangement.generateOrchestraAsync(
       state.compileData,

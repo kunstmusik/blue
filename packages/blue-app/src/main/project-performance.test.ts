@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
-import type { ProjectInputBatch, ProjectPerformanceReceipt } from '@blue/engine-client';
+import type {
+  EngineClient,
+  ProjectInputBatch,
+  ProjectPerformanceReceipt,
+} from '@blue/engine-client';
 import { evaluateOrdinaryProject, ProjectPerformance } from './project-performance';
-import type { EngineClient } from '@blue/engine-client';
 import { codeEvaluationTarget } from '../shared/clip-playback';
 import {
   acceptsPerformanceSender,
@@ -71,6 +74,17 @@ describe('project performance', () => {
     expect(matchesInputFence({ sessionId: 2, documentRevision: 3 }, 3, 3)).toBe(false);
     expect(matchesInputFence({ sessionId: 3, documentRevision: 3 }, 3, 3)).toBe(true);
   });
+  it('aborts generator work on panic and closes the replacement signal on disposal', async () => {
+    const { host } = setup();
+    const previous = host.preparationSignal;
+    await host.panic();
+    expect(previous.aborted).toBe(true);
+    const replacement = host.preparationSignal;
+    expect(replacement.aborted).toBe(false);
+    host.dispose();
+    expect(replacement.aborted).toBe(true);
+  });
+
   it('preflights the entire set and publishes ordered rows once to the captured host', async () => {
     const { host, send } = setup();
     expect((await host.submit([note, { ...note, instrument: 9 }], 1n)).ok).toBe(false);
@@ -84,6 +98,17 @@ describe('project performance', () => {
         { onsetFrames: 0n },
       ],
     });
+  });
+  it('returns a diagnostic for invalid private bindings without faulting Project Audio', async () => {
+    const { host, send, fault, release } = setup();
+    const result = await host.submit(
+      [{ ...note, target: { kind: 'self', occurrenceId: 'missing' } }],
+      2n,
+    );
+    expect(result).toMatchObject({ ok: false, message: /Missing private Machine/ });
+    expect(send).not.toHaveBeenCalled();
+    expect(fault).not.toHaveBeenCalled();
+    expect(release).not.toHaveBeenCalled();
   });
   it('requires the session observed by the sender for panic and notes', () => {
     expect(matchesInputSession(undefined, 4)).toBe(false);

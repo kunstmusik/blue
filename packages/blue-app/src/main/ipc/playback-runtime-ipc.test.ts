@@ -22,7 +22,9 @@ import type {
 } from '@blue/engine-client';
 import {
   PLAYBACK_RUNTIME_IPC_CHANNELS,
+  createAudioAttemptGate,
   createClipEligibilityHandlers,
+  createAuditionDispatcher,
   createLiveOrchestraHandlers,
   registerPlaybackRuntimeIpc,
   type PlaybackRuntimeListenerChannel,
@@ -831,5 +833,189 @@ describe('playback/runtime IPC registrar', () => {
     } finally {
       broadcastSpy.mockRestore();
     }
+  });
+});
+
+it('fences audition and apply attempts by sender, project and renderer caller', () => {
+  const sender = new EventEmitter() as WebContents;
+  const event = { sender } as IpcMainInvokeEvent;
+  const gate = createAudioAttemptGate(
+    (e) => e.sender === sender,
+    () => ({ documentId: 'doc', sessionId: 5 }),
+  );
+  const request = { attemptId: 3, callerId: 'editor', sessionId: 5, documentId: 'doc' };
+  expect(gate({} as IpcMainInvokeEvent, request)).toBe(false);
+  expect(gate(event, { ...request, sessionId: 4 })).toBe(false);
+  expect(gate(event, request)).toBe(true);
+  expect(gate(event, request)).toBe(false);
+  expect(gate(event, { ...request, attemptId: 2 })).toBe(false);
+  expect(gate(event, { ...request, callerId: 'other' })).toBe(true);
+});
+
+describe('audition dispatch during exclusive startup', () => {
+  const event = { sender: { id: 11 } } as IpcMainInvokeEvent;
+  const other = { sender: { id: 12 } } as IpcMainInvokeEvent;
+  const request = {
+    documentId: 'doc',
+    sessionId: 4,
+    callerId: 'editor',
+    attemptId: 1,
+    operation: 'exclusive' as const,
+    target: { timelineIds: ['note'] },
+  };
+  function setup() {
+    const project = { documentId: 'doc', sessionId: 4, revision: 5, data: new BlueData() };
+    const handoff = createDeferred<void>();
+    const released = createDeferred<void>();
+    const start = vi.fn(() => true);
+    const deps = {
+      allowed: () => true,
+      read: () => project,
+      available: vi.fn(() => true),
+      canYield: () => true,
+      confirm: vi.fn(async () => true),
+      render: vi.fn(async (_target: unknown, current: () => boolean) => {
+        handoff.resolve();
+        await released.promise;
+        return current() && start();
+      }),
+      shared: vi.fn(async () => ({
+        disposition: 'superseded' as const,
+        attemptId: 2,
+        requestId: null,
+      })),
+      stop: vi.fn(async () => {}),
+    };
+    return { ...createAuditionDispatcher(deps), deps, handoff, released, start };
+  }
+
+  it('honors external Stop while the approved audition waits for Project Audio to close', async () => {
+    const { dispatch, stop, deps, handoff, released, start } = setup();
+    const pending = dispatch(event, request);
+    await handoff.promise;
+    await stop();
+    expect(deps.stop).toHaveBeenCalledOnce();
+    released.resolve();
+    await expect(pending).resolves.toMatchObject({ disposition: 'cancelled' });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it.each(['pending start', 'previous engine', 'project change'] as const)(
+    'revokes Play project across %s before opening a new session',
+    async (where) => {
+      const { restart, stop, deps } = setup();
+      const closing = createDeferred<void>();
+      const pending = createDeferred<boolean>();
+      const start = vi.fn(async () => true);
+      if (where !== 'pending start') deps.stop.mockReturnValueOnce(closing.promise);
+      const result = restart({
+        pending: where === 'pending start' ? pending.promise : null,
+        join: () => null,
+        needsStop: () => true,
+        start,
+      });
+      if (where === 'project change') deps.read().sessionId++;
+      else await stop();
+      pending.resolve(true);
+      closing.resolve();
+      await expect(result).resolves.toBe(false);
+      expect(start).not.toHaveBeenCalled();
+    },
+  );
+
+  it('revokes ordinary Score startup and its failure reporting on Stop', async () => {
+    const { captureStart, stop } = setup();
+    const current = captureStart();
+    expect(current()).toBe(true);
+    const stopping = stop();
+    expect(current()).toBe(false);
+    await stopping;
+    expect(captureStart()()).toBe(true);
+  });
+
+  it('starts the Score after its own handoff stop completes', async () => {
+    const { restart, deps } = setup();
+    const start = vi.fn(async (current: () => boolean) => current());
+    await expect(
+      restart({ pending: null, join: () => null, needsStop: () => true, start }),
+    ).resolves.toBe(true);
+    expect(deps.stop).toHaveBeenCalledOnce();
+    expect(start).toHaveBeenCalledOnce();
+  });
+
+  it('dismisses a stale confirmation when Stop arrives before approval', async () => {
+    const { dispatch, stop, deps } = setup();
+    const approval = createDeferred<boolean>();
+    deps.confirm.mockReturnValueOnce(approval.promise);
+    const pending = dispatch(event, request);
+    await stop();
+    approval.resolve(true);
+    await expect(pending).resolves.toMatchObject({ disposition: 'cancelled' });
+    expect(deps.render).not.toHaveBeenCalled();
+  });
+
+  it.each(['start', 'exclusive'] as const)(
+    'keeps an approved render when a later %s is unavailable',
+    async (operation) => {
+      const { dispatch, deps, handoff, released, start } = setup();
+      const pending = dispatch(event, request);
+      await handoff.promise;
+      // During device release the engine has no active render yet.
+      await expect(dispatch(other, { ...request, operation })).resolves.toMatchObject({
+        disposition: 'unavailable',
+      });
+      deps.available.mockReturnValue(false);
+      await expect(dispatch(event, { ...request, operation, attemptId: 2 })).resolves.toMatchObject(
+        { disposition: 'unavailable' },
+      );
+      released.resolve();
+      await expect(pending).resolves.toMatchObject({ disposition: 'accepted' });
+      expect(start).toHaveBeenCalledOnce();
+      expect(deps.confirm).toHaveBeenCalledOnce();
+      expect(deps.shared).not.toHaveBeenCalled();
+    },
+  );
+
+  it('only accepts a targeted cancel from the owner during preparation', async () => {
+    const { dispatch, handoff, released, start } = setup();
+    const pending = dispatch(event, request);
+    await handoff.promise;
+    const cancel = { ...request, operation: 'cancel' as const, targetAttemptId: 1, attemptId: 2 };
+    await expect(dispatch(other, cancel)).resolves.toMatchObject({ disposition: 'superseded' });
+    await expect(dispatch(event, { ...cancel, sessionId: 5 })).resolves.toMatchObject({
+      disposition: 'superseded',
+    });
+    await expect(dispatch(event, { ...cancel, targetAttemptId: 9 })).resolves.toMatchObject({
+      disposition: 'superseded',
+    });
+    await expect(dispatch(event, { ...cancel, attemptId: 3 })).resolves.toMatchObject({
+      disposition: 'cancelled',
+    });
+    released.resolve();
+    await expect(pending).resolves.toMatchObject({ disposition: 'cancelled' });
+    expect(start).not.toHaveBeenCalled();
+  });
+
+  it('keeps the approved replacement when the old confirmation settles late', async () => {
+    const { dispatch, deps, handoff, released } = setup();
+    const old = createDeferred<boolean>();
+    deps.confirm.mockReturnValueOnce(old.promise);
+    const first = dispatch(event, request);
+    const next = dispatch(event, { ...request, attemptId: 2 });
+    await handoff.promise;
+    old.resolve(true);
+    await expect(first).resolves.toMatchObject({ disposition: 'cancelled' });
+    released.resolve();
+    await expect(next).resolves.toMatchObject({ disposition: 'accepted' });
+    expect(deps.render).toHaveBeenCalledOnce();
+  });
+
+  it('reports a genuine exclusive render failure for a request that is still current', async () => {
+    const { dispatch, deps } = setup();
+    deps.render.mockResolvedValueOnce(false);
+    await expect(dispatch(event, request)).resolves.toMatchObject({
+      disposition: 'rejected',
+      reason: expect.stringContaining('Check the Output panel'),
+    });
   });
 });

@@ -1,3 +1,4 @@
+import { LibraryDropMarker, useScoreLibraryTransfer } from './use-score-library-transfer';
 import ScenePlacementDialog from '../../clips/ScenePlacementDialog';
 import {
   captureClipsContext,
@@ -405,6 +406,18 @@ export default function TrackLayerGroupCanvas({
     },
     [meterMap, snapBeats, snapEnabled, snapValue, frameSnapContext],
   );
+  const library = useScoreLibraryTransfer({
+    layers: group.layers,
+    projectSessionId,
+    projectRevision,
+    scoreRootGroupId,
+    scoreContainerPath,
+    enabled: mode === 'score',
+    pixelsPerBeat,
+    totalBeats,
+    snap: snapBeat,
+  });
+  const { canPaste: librarySoundObjectAvailable, paste: pasteLibrary } = library;
   const beatsToSeconds = useCallback(
     (beats: number) => (tempo > 0 ? (Math.max(0, beats) * 60) / tempo : Math.max(0, beats)),
     [tempo],
@@ -1153,8 +1166,9 @@ export default function TrackLayerGroupCanvas({
 
   const handlePaste = useCallback(() => {
     if (!contextMenuPos) return;
-    pasteAtTrackPosition(contextMenuPos.layerIndex, contextMenuPos.xBeats);
-  }, [contextMenuPos, pasteAtTrackPosition]);
+    if (librarySoundObjectAvailable) pasteLibrary(contextMenuPos);
+    else pasteAtTrackPosition(contextMenuPos.layerIndex, contextMenuPos.xBeats);
+  }, [contextMenuPos, librarySoundObjectAvailable, pasteAtTrackPosition, pasteLibrary]);
 
   const handleMouseDown = useCallback(
     (event: React.MouseEvent<HTMLDivElement>) => {
@@ -1169,9 +1183,15 @@ export default function TrackLayerGroupCanvas({
       const hit = findTimelineHit(group.layers, xBeats, y, pixelsPerBeat, DEFAULT_ROW_HEIGHT);
       const layerHit = findTimelineLayerAtY(group.layers, y, DEFAULT_ROW_HEIGHT);
 
-      if ((event.metaKey || event.ctrlKey) && !hit && layerHit && clipboard.length > 0) {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !hit &&
+        layerHit &&
+        (librarySoundObjectAvailable || clipboard.length > 0)
+      ) {
         event.preventDefault();
-        pasteAtTrackPosition(layerHit.layerIndex, xBeats);
+        if (librarySoundObjectAvailable) pasteLibrary({ layerIndex: layerHit.layerIndex, xBeats });
+        else pasteAtTrackPosition(layerHit.layerIndex, xBeats);
         gestureRef.current = null;
         return;
       }
@@ -1340,6 +1360,8 @@ export default function TrackLayerGroupCanvas({
       clearLayerSelection,
       clearSelection,
       clipboard.length,
+      librarySoundObjectAvailable,
+      pasteLibrary,
       collectSelectedOriginals,
       getDisplayItem,
       group.groupId,
@@ -2008,7 +2030,8 @@ export default function TrackLayerGroupCanvas({
         handleCut();
       } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'v') {
         event.preventDefault();
-        handlePaste();
+        if (librarySoundObjectAvailable) pasteLibrary();
+        else handlePaste();
       } else if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
@@ -2026,7 +2049,16 @@ export default function TrackLayerGroupCanvas({
         handleRemove();
       }
     },
-    [group.layers, handleCopy, handleCut, handlePaste, handleRemove, setSelection],
+    [
+      group.layers,
+      handleCopy,
+      handleCut,
+      handlePaste,
+      handleRemove,
+      librarySoundObjectAvailable,
+      pasteLibrary,
+      setSelection,
+    ],
   );
 
   const handleSelectLayer = useCallback(() => {
@@ -2204,7 +2236,10 @@ export default function TrackLayerGroupCanvas({
             ...(cursorOverride ? { cursor: cursorOverride } : {}),
           }}
           onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
+          onMouseMove={(event) => {
+            handleMouseMove(event);
+            library.rememberPointer(event);
+          }}
           onMouseUp={handleMouseUp}
           onMouseLeave={() => {
             if (!gestureRef.current) setCursorOverride(null);
@@ -2219,6 +2254,7 @@ export default function TrackLayerGroupCanvas({
           }}
           onDragOver={(event) => {
             if (handleClipPlacementDrag(event, false)) return;
+            if (library.handleDrag(event, false)) return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) {
               setAudioDropGhost(null);
               setAudioDropGuideBeat(null);
@@ -2265,6 +2301,7 @@ export default function TrackLayerGroupCanvas({
             setAudioDropGuideBeat(startBeats);
           }}
           onDragLeave={(event) => {
+            library.leave(event);
             if (!containsNode(event.currentTarget, event.relatedTarget)) {
               clipTransferGesture.unwatch(clearPlacementFeedback);
               clearPlacementFeedback();
@@ -2278,12 +2315,14 @@ export default function TrackLayerGroupCanvas({
             setAudioDropGuideBeat(null);
             lastAudioDropSourceRef.current = null;
             if (handleClipPlacementDrag(event, true)) return;
+            if (library.handleDrag(event, true)) return;
             if (!dataTransferMayCarryAudioDrop(event.dataTransfer)) return;
             event.preventDefault();
             event.dataTransfer.dropEffect = 'copy';
             void commitAudioFileDrop(event);
           }}
           onContextMenu={(event) => {
+            library.rememberPointer(event);
             const { x, y } = toLocalXY(event.clientX, event.clientY);
             const focused = event.currentTarget.ownerDocument.activeElement;
             const keyboardItem =
@@ -2552,6 +2591,7 @@ export default function TrackLayerGroupCanvas({
               }}
             />
           )}
+          <LibraryDropMarker marker={library.marker} />
           {audioDropGhost && (
             <>
               <div
@@ -2681,6 +2721,11 @@ export default function TrackLayerGroupCanvas({
               <ContextMenu.Item className="editor-context-menu__item" onSelect={handleCopy}>
                 Copy<span className="float-right text-blue-muted text-role-callout ml-4">⌘C</span>
               </ContextMenu.Item>
+              {librarySoundObjectAvailable && (
+                <ContextMenu.Item className="editor-context-menu__item" onSelect={handlePaste}>
+                  Paste
+                </ContextMenu.Item>
+              )}
               <ClipsMenuItem
                 as={ContextMenu.Item}
                 label="Copy to Clips…"
@@ -2777,7 +2822,7 @@ export default function TrackLayerGroupCanvas({
               >
                 Add AudioClip
               </ContextMenu.Item>
-              {clipboard.length > 0 && (
+              {(librarySoundObjectAvailable || clipboard.length > 0) && (
                 <ContextMenu.Item className="editor-context-menu__item" onSelect={handlePaste}>
                   Paste
                 </ContextMenu.Item>

@@ -5,10 +5,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import type { LibraryBrowseNode } from '../../shared/unified-library';
+import { readLibraryDragDescriptor } from '../components/libraries/library-drag-drop';
 import SoundObjectLibraryPanel from '../components/workbench/panels/SoundObjectLibraryPanel';
 import { useLibraryEditorStore } from '../stores/library-editor-store';
 import { useLibraryStore } from '../stores/library-store';
 import { useProjectStore } from '../stores/project-store';
+import { createTestDataTransfer } from './library-interaction-test-helpers';
 
 const originalProjectState = useProjectStore.getState();
 
@@ -150,12 +152,17 @@ describe('Project SoundObject Library panel', () => {
     });
     expect(openLibraryItemEditor).toHaveBeenCalledWith({ key: sharedNode.key, pinned: false });
 
-    act(() => row.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true })));
-    await act(async () => {
-      await Promise.resolve();
+    const transfer = createTestDataTransfer();
+    const dragStart = new Event('dragstart', { bubbles: true, cancelable: true });
+    Object.defineProperty(dragStart, 'dataTransfer', { value: transfer });
+    act(() => row.dispatchEvent(dragStart));
+    expect(readLibraryDragDescriptor(transfer)).toMatchObject({
+      libraryType: 'soundObject',
+      sourceScope: 'projectShared',
     });
     expect(beginLibraryDrag).toHaveBeenCalledWith(
       expect.objectContaining({
+        dragSessionId: readLibraryDragDescriptor(transfer)?.dragSessionId,
         key: sharedNode.key,
         revision: 'shared-hash',
       }),

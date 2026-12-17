@@ -651,8 +651,11 @@ void checkColdStockBank(std::string directive = {}, const char *macroOption = nu
 }
 
 void checkUnverifiedProjectMacros() {
-  const auto include = std::string("#include \"") + BLUE_LIVE_MIXER_FIXTURES +
-      "/cold-bank-macro-override.orc\"\n";
+  // The Csound 7.0 preprocessor limits the length of the include token.
+  // Pass the fixture directory through the instance's search path.
+  const std::string include = "#include \"cold-bank-macro-override.orc\"\n";
+  const auto includeSearch = "--env:INCDIR=\"" +
+      std::filesystem::path(BLUE_LIVE_MIXER_FIXTURES).generic_u8string() + "\"";
   const std::string conditional =
       "#define BLUE_USE_OVERRIDE #1#\n#ifdef BLUE_USE_OVERRIDE\n#define M_PI #0.75#\n#end\n";
   for (const auto &directive : {include, conditional}) {
@@ -661,6 +664,7 @@ void checkUnverifiedProjectMacros() {
     CsoundEngine engine;
     require(engine.create(), engine.getLastError());
     require(engine.setOption("-+rtaudio=null -odac -b128 -B256 -d -m0"), engine.getLastError());
+    require(engine.setOption(includeSearch), engine.getLastError());
     require(engine.compileOrc(orchestra), engine.getLastError());
     require(engine.readScore("i1 0 -1\ni9 0 -1\nf0 z"), engine.getLastError());
     require(engine.observeMaster(48000 * 6), "Could not arm the macro refusal observation");

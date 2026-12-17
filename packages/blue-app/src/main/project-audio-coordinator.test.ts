@@ -1,3 +1,4 @@
+import { ProjectAudioRollbackError } from './project-audio-coordinator';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import type { RuntimeScoreSharedResult, RuntimeScoreSharedSnapshot } from '@blue/engine-client';
 import {
@@ -750,4 +751,25 @@ describe('Project Audio power and performance uses', () => {
     await off;
     expect(await second).toMatchObject({ powerHeld: true, readiness: 'ready' });
   });
+});
+
+it('retains failed partial startup leases until retry actually closes the host', async () => {
+  const media = vi.fn();
+  const dispose = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('still open'))
+    .mockImplementation(async () => media());
+  const start = vi
+    .fn<ProjectAudioCoordinatorDeps['start']>()
+    .mockRejectedValueOnce(new ProjectAudioRollbackError({ dispose }, new Error('rollback')))
+    .mockImplementation(async ({ generation }) => makeHost(generation));
+  const coordinator = new ProjectAudioCoordinator({ start });
+  coordinator.setProject(documentId, 'renderOnPlay');
+  await coordinator.acquire(fence(coordinator));
+  await coordinator.acquire(fence(coordinator));
+  expect(media).not.toHaveBeenCalled();
+  expect(start).toHaveBeenCalledTimes(1);
+  await coordinator.acquire(fence(coordinator));
+  expect(start).toHaveBeenCalledTimes(2);
+  expect(media).toHaveBeenCalledTimes(1);
 });

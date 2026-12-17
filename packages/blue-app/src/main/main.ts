@@ -96,6 +96,12 @@ import {
   NATIVE_CONFIRMATION_CHANNEL,
   type NativeConfirmationResult,
 } from '../shared/confirmation-dialog';
+import {
+  PROJECT_AUDIO_AUDITION,
+  PROJECT_AUDIO_MACHINE_APPLY,
+  isProjectAudioAuditionRequest,
+  isProjectAudioMachineApplyRequest,
+} from '../shared/project-performance';
 import { showNativeConfirmation } from './native-confirmation';
 import { BLUE_X7_IMPORT_SYSEX_CHANNEL, selectBlueX7SysexFile } from './blue-x7-sysex-import';
 import {
@@ -125,7 +131,7 @@ import type { EngineProbeRequest, EngineProbeResult } from '../shared/engine-run
 import type { CsoundIoQueryRequest, CsoundIoQueryResult } from '../shared/csound-runtime';
 import { initializeJavaScriptRuntime, JavaScriptSession } from '@blue/data';
 import type { AudioLayoutManifest } from '@blue/data';
-import { EngineBridge } from './engine-bridge';
+import { EngineBridge, type EnginePlaybackFence } from './engine-bridge';
 import { ClipStretchPreparation } from './clip-stretch-preparation';
 import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import { SharedProjectPlayback } from './shared-project-playback';
@@ -496,7 +502,9 @@ import { DEFAULT_BLUESHARE_ORIGIN } from './blueshare/transport';
 import { registerBlueShareIpc } from './blueshare/ipc';
 import { registerMainProcessDomainIpc } from './ipc/main-process-domain-ipc';
 import {
+  createAudioAttemptGate,
   createClipEligibilityHandlers,
+  createAuditionDispatcher,
   createLiveOrchestraHandlers,
 } from './ipc/playback-runtime-ipc';
 import {
@@ -1301,6 +1309,7 @@ const directMixerDeviceBaseline =
   process.env.BLUE_LIVE_MIXER_DEVICE_VARIANT === 'direct';
 let lastLiveProjection = '';
 const sharedProjectPlayback = new SharedProjectPlayback({
+  ensureJava: (data) => ensureJavaRuntimeSession(data, true),
   prepareLiveOnly: async (data, options) => {
     await ensureJavaScriptEngine();
     if (getCurrentData() !== data) throw new Error('The Live project changed.');
@@ -1386,12 +1395,16 @@ const clipPlayback = new ClipPlaybackController({
     const directory = base ? path.dirname(base) : null;
     const samples = getProjectMediaDirectory(data, directory);
     const sfDir = samples && fs.existsSync(samples) ? samples : process.env.SFDIR;
-    const preparation = { sfDir, preparation: clipStretchPreparation, scope };
+    const preparation = {
+      sfDir,
+      preparation: clipStretchPreparation,
+      scope,
+      ensureJavaRuntime: async () => (await ensureJavaRuntimeSession(data, true)) ?? undefined,
+      isCurrent: () => getCurrentData() === data,
+    };
     if (compiled)
       return prepareProjectClips(data, selection, directory, { ...preparation, compiled });
-    await ensureJavaScriptEngine();
     if (getCurrentData() !== data) throw new Error('The project changed during Clips preparation.');
-    const runtimeClient = await runProjectOnLoad(data);
     const [emitMetering, mixerSupported] = await Promise.all([
       engineBridge?.probeMixerMeteringSupport(),
       engineBridge?.probeLiveMixerRevisionSupport(),
@@ -1399,8 +1412,6 @@ const clipPlayback = new ClipPlaybackController({
     if (mixerSupported) ensureMixerEditorIdentities(data);
     return prepareProjectClips(data, selection, directory, {
       ...preparation,
-      session: javaScriptSession ?? undefined,
-      runtimeClient,
       emitMetering,
       liveMixer: mixerSupported ? engineBridge?.getLiveMixerCompileOptions() : undefined,
     });
@@ -1683,7 +1694,7 @@ const mcpPlaybackController = createGuardedMcpPlaybackController({
     }
     return { ok: true, value: undefined };
   },
-  stopPlayback: () => stopPlaybackInternal(),
+  stopPlayback: () => auditionDispatcher.stop(),
 });
 
 const mcpBridge = new McpBridge({
@@ -3937,8 +3948,11 @@ function clojureProjectPatchChangesRuntimeDependencies(
   });
 }
 
-async function ensureJavaRuntimeSession(data: BlueData | null): Promise<JavaRuntimeClient | null> {
-  if (!data || !javaRuntimeSessionManager || !data.usesJavaRuntime()) {
+async function ensureJavaRuntimeSession(
+  data: BlueData | null,
+  required = false,
+): Promise<JavaRuntimeClient | null> {
+  if (!data || !javaRuntimeSessionManager || (!required && !data.usesJavaRuntime())) {
     return null;
   }
 
@@ -3949,12 +3963,9 @@ async function ensureJavaRuntimeSession(data: BlueData | null): Promise<JavaRunt
   );
 }
 
-function getProjectOnLoadState(
-  data: BlueData,
-  javaRuntimeClient: JavaRuntimeClient | null,
-): ProjectOnLoadState {
+function getProjectOnLoadState(javaRuntimeClient: JavaRuntimeClient | null): ProjectOnLoadState {
   const jythonStateRevision =
-    data.usesJavaRuntime() && javaRuntimeClient && javaRuntimeSessionManager
+    javaRuntimeClient && javaRuntimeSessionManager
       ? javaRuntimeSessionManager.getJythonStateRevision()
       : null;
 
@@ -3977,13 +3988,19 @@ function projectOnLoadStateMatches(
   );
 }
 
-async function runProjectOnLoad(data: BlueData, force = false): Promise<JavaRuntimeClient | null> {
-  const javaRuntimeClient = await ensureJavaRuntimeSession(data);
-  const nextState = getProjectOnLoadState(data, javaRuntimeClient);
+async function runProjectOnLoad(
+  data: BlueData,
+  force = false,
+  requireJava = false,
+  isCurrent: () => boolean = () => true,
+): Promise<JavaRuntimeClient | null> {
+  const javaRuntimeClient = await ensureJavaRuntimeSession(data, requireJava);
+  if (!isCurrent()) throw new Error('Project script preparation was cancelled.');
+  const nextState = getProjectOnLoadState(javaRuntimeClient);
 
   if (force || !projectOnLoadStateMatches(lastProjectOnLoadState, nextState)) {
     await data.processOnLoadAsync(javaScriptSession ?? undefined, javaRuntimeClient ?? undefined);
-    if (!force) lastProjectOnLoadState = nextState;
+    if (isCurrent() && !force) lastProjectOnLoadState = nextState;
   }
 
   return javaRuntimeClient;
@@ -4018,6 +4035,7 @@ async function togglePlay(): Promise<boolean> {
   }
 
   const shared = sharedProjectPlayback.status();
+  if (shared.audition?.sounding) return trackPlaybackStart(startSharedScore());
   if (
     shared.transport === 'playing' ||
     shared.transport === 'draining' ||
@@ -4051,38 +4069,35 @@ async function restartPlayback(): Promise<boolean> {
 
   mcpPlaybackController.clearMcpPlaybackGrant();
 
-  if (playbackStartPromise) {
-    await playbackStartPromise;
-  }
-  const shared = sharedProjectPlayback.status();
-  const joined = sharedProjectPlayback.joinRunningScore();
-  if (joined) return joined;
-  const sharedTransport = shared.transport;
-  if (
-    clipPlayback.ownsPerformance ||
-    engineBridge.isCurrentlyPlaying() ||
-    sharedTransport === 'playing' ||
-    sharedTransport === 'paused' ||
-    sharedTransport === 'draining'
-  ) {
-    await stopPlayback();
-  }
-
-  return trackPlaybackStart(startSharedScore());
+  return auditionDispatcher.restart({
+    pending: playbackStartPromise,
+    join: () => sharedProjectPlayback.joinRunningScore(),
+    needsStop: () => {
+      const { transport } = sharedProjectPlayback.status();
+      return (
+        clipPlayback.ownsPerformance ||
+        Boolean(engineBridge?.isCurrentlyPlaying()) ||
+        transport === 'playing' ||
+        transport === 'paused' ||
+        transport === 'draining'
+      );
+    },
+    start: (current) => trackPlaybackStart(startSharedScore(current)),
+  });
 }
 
-async function startSharedScore(canStart: () => boolean = () => true): Promise<boolean> {
-  const documentId = projectSession.read().documentId;
+async function startSharedScore(requested: () => boolean = () => true): Promise<boolean> {
+  const current = auditionDispatcher.captureStart();
+  const canStart = () => current() && requested();
   try {
     const started = await sharedProjectPlayback.play(canStart);
     if (started) return true;
-    if (canStart() && projectSession.read().documentId === documentId) {
+    if (canStart()) {
       const { reason } = sharedProjectPlayback.status();
       broadcastPlaybackError(reason ?? 'Blue could not start Score playback.');
     }
   } catch (error) {
-    if (canStart() && projectSession.read().documentId === documentId)
-      broadcastPlaybackError(error);
+    if (canStart()) broadcastPlaybackError(error);
   }
   return false;
 }
@@ -4355,11 +4370,11 @@ function startRuntimeScorePublication(
 async function startPlayback(
   data: BlueData | null = getCurrentData(),
   forceProcessOnLoad = false,
-  mcpFence?: McpPlaybackFence,
+  requestFence?: McpPlaybackFence,
 ): Promise<boolean> {
   if (!engineBridge || !data || !mainWindow) return false;
   if (clipPlayback.ownsPerformance) return false;
-  if (mcpFence && !mcpFence.check().ok) return false;
+  if (requestFence && !requestFence.check().ok) return false;
   const canonicalDataAtStart = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   const attemptGeneration = timelinePerformanceGeneration;
@@ -4368,6 +4383,7 @@ async function startPlayback(
   const audition = data !== canonicalDataAtStart;
   activeAuditionPlayback = audition;
   let registeredPerformance = false;
+  let reportedStarting = false;
 
   const isSessionCurrent = (): boolean =>
     timelineStartupOwner === owner &&
@@ -4375,11 +4391,12 @@ async function startPlayback(
     getCurrentProjectSessionId() === projectSessionAtStart &&
     getCurrentData() === canonicalDataAtStart;
 
-  const attemptFence: McpPlaybackFence = {
+  const attemptFence: McpPlaybackFence & EnginePlaybackFence = {
+    cancelPendingStart: audition,
     check: () =>
       !isSessionCurrent()
         ? { ok: false, code: 'CANCELLED', message: 'Playback was stopped or the project changed.' }
-        : (mcpFence?.check() ?? { ok: true, value: true }),
+        : (requestFence?.check() ?? { ok: true, value: true }),
   };
 
   const documentAtStart = projectSession.read();
@@ -4412,6 +4429,7 @@ async function startPlayback(
     const dispatched = await runGuardedPlaybackSequence(
       {
         prepareRuntime: async () => {
+          reportedStarting = true;
           broadcastToWorkbenchWindows('playback-status', {
             status: 'starting',
             message: 'Preparing playback...',
@@ -4454,7 +4472,8 @@ async function startPlayback(
           }
           return isSessionCurrent();
         },
-        runProjectOnLoad: () => runProjectOnLoad(data, forceProcessOnLoad),
+        runProjectOnLoad: () =>
+          runProjectOnLoad(data, forceProcessOnLoad, false, () => attemptFence.check().ok),
         generateRealtimeCsd: async (javaRuntimeClient) => {
           renderWholeCsd = () => {
             renderMixerRevision = projectSession.read().revision;
@@ -4671,8 +4690,15 @@ async function startPlayback(
     return false;
   } finally {
     if (timelineStartupOwner === owner) {
-      if (audition && !registeredPerformance && timelinePerformanceGeneration === attemptGeneration)
+      if (
+        audition &&
+        !registeredPerformance &&
+        timelinePerformanceGeneration === attemptGeneration
+      ) {
         activeAuditionPlayback = false;
+        if (reportedStarting && requestFence && !requestFence.check().ok)
+          broadcastToWorkbenchWindows('playback-status', { status: 'stopped' });
+      }
       timelineStartupOwner = null;
     }
     endMixerPreparation?.();
@@ -4884,12 +4910,22 @@ function endAuditionAudio(owner: symbol | null): void {
   sharedProjectPlayback.exclusiveEnded('audition');
 }
 
-async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
+// The approved handoff may need to close a prior render without cancelling itself.
+async function stopForAuditionHandoff() {
+  mcpPlaybackController.clearMcpPlaybackGrant();
+  await stopCurrentPlayback();
+}
+
+async function auditionScoreObjects(
+  objectIds: unknown,
+  current: () => boolean = () => true,
+): Promise<boolean> {
   const data = getCurrentData();
   const projectSessionAtStart = getCurrentProjectSessionId();
   if (!data || !engineBridge || !mainWindow || isRenderOperationActive()) return false;
   const engine = engineBridge;
   const isCurrentProject = () =>
+    current() &&
     engineBridge === engine &&
     getCurrentData() === data &&
     getCurrentProjectSessionId() === projectSessionAtStart;
@@ -4919,9 +4955,12 @@ async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
     if (!isCurrentProject()) return false;
     const preview =
       librarySessionId === null ? null : prepareLibraryScorePreview(data, librarySessionId);
-    if (activeAuditionPlayback) await stopPlayback();
+    if (activeAuditionPlayback) await stopForAuditionHandoff();
     if (!isCurrentProject()) return false;
-    if (!(await sharedProjectPlayback.yieldForExclusive('audition'))) {
+    if (
+      !sharedProjectPlayback.canYieldAudition() ||
+      !(await sharedProjectPlayback.yieldForExclusive('audition'))
+    ) {
       if (isCurrentProject())
         broadcastPlaybackError('Stop project playback before auditioning score objects.');
       return false;
@@ -4929,19 +4968,26 @@ async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
     auditionAudioOwner = owner;
     if (!isCurrentProject()) return false;
 
+    const mayStart = () =>
+      isCurrentProject() && auditionAudioOwner === owner && !isRenderOperationActive();
     const startAudition = async (auditionData: BlueData) =>
-      isCurrentProject() &&
-      auditionAudioOwner === owner &&
-      !isRenderOperationActive() &&
-      trackPlaybackStart(startPlayback(auditionData, true));
+      mayStart() &&
+      trackPlaybackStart(
+        startPlayback(auditionData, true, {
+          check: () =>
+            mayStart()
+              ? { ok: true, value: true }
+              : { ok: false, code: 'CANCELLED', message: 'The audition request was cancelled.' },
+        }),
+      );
     if (preview) {
-      if (engine.isCurrentlyPlaying()) await stopPlayback();
+      if (engine.isCurrentlyPlaying()) await stopForAuditionHandoff();
       started = await startAudition(preview.data);
     } else if (selected) {
       started = await auditionSelectedScoreObjects(data, selected, {
         isRenderOperationActive: isRenderOperationActive(),
         isRealtimePlaying: () => engine.isCurrentlyPlaying(),
-        stopRealtime: stopPlayback,
+        stopRealtime: stopForAuditionHandoff,
         startRealtime: startAudition,
       });
     }
@@ -4954,7 +5000,7 @@ async function auditionScoreObjects(objectIds: unknown): Promise<boolean> {
   }
 }
 
-async function stopPlaybackInternal(): Promise<void> {
+async function stopCurrentPlayback(): Promise<void> {
   const auditionOwner = activeAuditionPlayback ? auditionAudioOwner : null;
   activeAuditionPlayback = false;
   activePlaybackDocumentId = null;
@@ -4969,7 +5015,7 @@ async function stopPlaybackInternal(): Promise<void> {
 
 async function stopPlayback(): Promise<void> {
   mcpPlaybackController.clearMcpPlaybackGrant();
-  await stopPlaybackInternal();
+  await auditionDispatcher.stop();
 }
 
 async function blueLiveAllNotesOff() {
@@ -5401,8 +5447,78 @@ ipcRegistration.handle(
   },
 );
 
-ipcRegistration.handle('audition-score-objects', async (_event, objectIds: unknown) => {
-  return auditionScoreObjects(objectIds);
+const applyGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
+const legacyAuditionGate = createAudioAttemptGate(isPerformanceWindow, () => projectSession.read());
+let legacyAttempt = 0;
+const auditionDispatcher = createAuditionDispatcher({
+  allowed: isPerformanceWindow,
+  read: () => projectSession.read(),
+  available: () =>
+    Boolean(engineBridge && mainWindow) &&
+    !isRenderOperationActive() &&
+    !clipPlayback.ownsPerformance &&
+    !activeAuditionPlayback,
+  canYield: () => sharedProjectPlayback.canYieldAudition(),
+  confirm: async () => {
+    if (!mainWindow) return false;
+    const confirm = await showNativeConfirmation(mainWindow, {
+      id: 'exclusive-audition',
+      type: 'question',
+      title: 'Render selection separately?',
+      message: 'Temporarily close project audio to render the selection?',
+      actions: [
+        { id: 'render', role: 'accept', label: 'Render separately' },
+        { id: 'cancel', role: 'cancel', label: 'Cancel' },
+      ],
+      defaultActionId: 'cancel',
+      cancelActionId: 'cancel',
+    });
+    return confirm.actionId === 'render' && confirm.outcome === 'selected';
+  },
+  render: (target, current) =>
+    auditionScoreObjects('timelineIds' in target ? target.timelineIds : target, current),
+  shared: (sender, request, data) => {
+    const library =
+      request.operation === 'start' && 'librarySessionId' in request.target
+        ? prepareLibraryScorePreview(data, request.target.librarySessionId, true)
+        : undefined;
+    return sharedProjectPlayback.audition(sender, request, library);
+  },
+  stop: stopCurrentPlayback,
+});
+ipcRegistration.handle(PROJECT_AUDIO_AUDITION, (event, value: unknown) => {
+  if (!isProjectAudioAuditionRequest(value)) throw new Error('Invalid audition request.');
+  return auditionDispatcher.dispatch(event, value);
+});
+ipcRegistration.handle(PROJECT_AUDIO_MACHINE_APPLY, (event, value: unknown) => {
+  if (!isProjectAudioMachineApplyRequest(value)) throw new Error('Invalid Machine application.');
+  const project = projectSession.read();
+  if (
+    !applyGate(event, value) ||
+    !project.data ||
+    project.revision !== value.expectedSourceRevision ||
+    !resolveEditorTarget(project.data, value.target)
+  )
+    return { disposition: 'superseded', attemptId: value.attemptId, requestId: null };
+  projectHistory.closeGroup();
+  return sharedProjectPlayback.applyMachine(value);
+});
+ipcRegistration.handle('audition-score-objects', async (event, objectIds: unknown) => {
+  const { documentId, sessionId } = projectSession.read();
+  const request = {
+    documentId,
+    sessionId,
+    callerId: 'legacy',
+    attemptId: legacyAttempt + 1,
+    operation: 'start',
+    target: Array.isArray(objectIds) ? { timelineIds: objectIds } : objectIds,
+  };
+  if (!isProjectAudioAuditionRequest(request)) return false;
+  legacyAttempt = request.attemptId;
+  return (
+    (await auditionDispatcher.dispatch(event, request, legacyAuditionGate)).disposition ===
+    'accepted'
+  );
 });
 
 ipcRegistration.on('sync-audition-score-object-availability', (event, enabled: unknown) => {
@@ -7331,13 +7447,13 @@ async function runScoreObjectTestRequest(
   });
 }
 
-function prepareLibraryScorePreview(source: BlueData, sessionId: string) {
+function prepareLibraryScorePreview(source: BlueData, sessionId: string, shared = false) {
   const draft = unifiedLibraryService?.getSoundObjectDraftForPreview(sessionId);
   if (!draft) throw new Error('The library editor is unavailable.');
   if (draft.key.scope !== 'user' && draft.key.projectSessionId !== getCurrentProjectSessionId()) {
     throw new Error('The library editor belongs to a different project.');
   }
-  return createLibraryScorePreview(source, draft.payloadXml);
+  return createLibraryScorePreview(source, draft.payloadXml, shared);
 }
 
 for (const channel of [
@@ -7428,7 +7544,7 @@ ipcRegistration.handle('java-runtime:reinitialize', async () => {
       getCurrentFilePath(),
     );
     await getCurrentData().processOnLoadAsync(javaScriptSession ?? undefined, javaRuntimeClient);
-    lastProjectOnLoadState = getProjectOnLoadState(getCurrentData(), javaRuntimeClient);
+    lastProjectOnLoadState = getProjectOnLoadState(javaRuntimeClient);
     return { ok: true };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

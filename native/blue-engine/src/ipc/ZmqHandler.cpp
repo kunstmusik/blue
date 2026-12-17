@@ -590,6 +590,30 @@ bool ZmqHandler::processOne() {
                 break;
             }
 
+            case Command::SHARED_TRANSACTION_STAGE: {
+                SharedTransactionStage stage;
+                resp = parseSharedTransactionStage(req.payload, stage)
+                    ? Response::ok(serializeSharedTransactionReceipt(engine_.stageSharedPlaybackTransaction(std::move(stage))))
+                    : Response::error("Invalid shared playback Stage");
+                break;
+            }
+
+            case Command::SHARED_TRANSACTION_DECIDE: {
+                SharedTransactionDecision decision;
+                resp = parseSharedTransactionDecision(req.payload, decision)
+                    ? Response::ok(serializeSharedTransactionReceipt(engine_.decideSharedPlaybackTransaction(decision)))
+                    : Response::error("Invalid shared playback Decide");
+                break;
+            }
+
+            case Command::SHARED_TRANSACTION_READ: {
+                SharedTransactionRead request;
+                resp = parseSharedTransactionRead(req.payload, request)
+                    ? Response::ok(serializeSharedTransactionSnapshot(engine_.sharedPlaybackTransactionSnapshot(request)))
+                    : Response::error("Invalid shared playback Read");
+                break;
+            }
+
             case Command::PROJECT_EVALUATE: {
                 ProjectEvaluate evaluate;
                 std::string diagnostic;

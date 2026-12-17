@@ -927,11 +927,27 @@ export function createScoreDocumentSnapshot(
 export function resolveScoreInsertionLocation(
   data: BlueData,
   location: ScoreInsertionLocation,
-): { groupId: string; layerIndex: number } | null {
+): { groupId: string; layerIndex: number; track?: TrackLayerGroup[number] } | null {
   const score = data.getScore();
-  const root = Array.from(score).find(
-    (group) => group instanceof PolyObject && assignLayerGroupId(group) === location.rootGroupId,
+  const roots = Array.from(score).filter(
+    (group) =>
+      (group instanceof TrackLayerGroup && group.getUniqueId() === location.rootGroupId) ||
+      (group instanceof PolyObject && assignLayerGroupId(group) === location.rootGroupId),
   );
+  if (roots.length !== 1) return null;
+  const root = roots[0];
+  if (root instanceof TrackLayerGroup) {
+    if (location.containerPath.length !== 0) return null;
+    let layerIndex = -1;
+    for (const [index, track] of root.entries()) {
+      if (track.getUniqueId() !== location.layerId) continue;
+      if (layerIndex >= 0) return null;
+      layerIndex = index;
+    }
+    return layerIndex < 0
+      ? null
+      : { groupId: root.getUniqueId(), layerIndex, track: root[layerIndex] };
+  }
   if (!(root instanceof PolyObject)) return null;
 
   let container = root;

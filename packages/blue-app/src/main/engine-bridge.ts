@@ -248,12 +248,14 @@ export type PlaybackErrorWarningCallback = (message: string) => void;
 export type PlaybackStateChangeCallback = (running: boolean) => void;
 
 export interface EnginePlaybackFence {
+  /** User cancellation can stop a preview while the engine's START reply is pending. */
+  readonly cancelPendingStart?: boolean;
   check(): { readonly ok: boolean; readonly code?: string; readonly message?: string };
 }
 
 export interface EngineOperationResult {
   ok: boolean;
-  /** True when aborted due to an MCP authorization/receipt fence before engine start. */
+  /** True when the caller or owning session changed during startup. */
   fenced?: boolean;
   /** Distinguishes invalid project source from an engine/runtime failure. */
   failureKind?: 'engine' | 'project';
@@ -324,6 +326,11 @@ export interface SharedPlaybackStartup {
 }
 
 export interface SharedPlaybackEngineHandle {
+  readonly audition?: Pick<EngineClient, 'readSharedTransaction' | 'sendSharedTransaction'> & {
+    privateMachines?: boolean;
+    machineAutomation?: boolean;
+    dependencies?(): Promise<{ orchestraRevision: bigint; mixerRevision: bigint }>;
+  };
   readonly evaluate?: ReturnType<typeof projectEvaluator>;
   readonly input?: ProjectInputTransport;
   readonly orchestra?: OrchestraTransport;
@@ -2694,6 +2701,18 @@ export class EngineBridge {
    * Stop playback, kill the engine, and reset state.
    */
   async stopEngine(emitStatus = true, message?: string): Promise<void> {
+    const sessionId = this.playbackSessionId;
+    // A command-ready session can be stopped before START has returned. It
+    // has no terminal poller yet, so this stop owns the final notification.
+    const notifyClosed = (status: 'stopped' | 'error', detail?: string) => {
+      if (
+        emitStatus &&
+        !this.activeSession &&
+        !this.playbackLock &&
+        sessionId === this.playbackSessionId
+      )
+        this.sendPlaybackStatus(status, detail);
+    };
     if (this.runtimeScoreSession) {
       this.runtimeScoreSession.stopRequested = true;
     }
@@ -2701,7 +2720,6 @@ export class EngineBridge {
     const client = session?.getClient();
 
     if (session && client && (this.isPlaying || session.isCommandAccepting())) {
-      const wasPlaying = this.isPlaying;
       if (emitStatus && this.isPlaying) {
         this.sendPlaybackStatus('stopping', message ?? 'Stopping playback...');
       }
@@ -2718,9 +2736,7 @@ export class EngineBridge {
             { kind: 'failed', reason: `Engine stop failed: ${resp.message}` },
             session,
           );
-          if (emitStatus && wasPlaying && !this.activeSession) {
-            this.sendPlaybackStatus('error', `Engine stop failed: ${resp.message}`);
-          }
+          notifyClosed('error', `Engine stop failed: ${resp.message}`);
         } else if (this.terminalCleanupPromise) {
           await this.terminalCleanupPromise;
         } else if (this.awaitingPlaybackTerminalState) {
@@ -2734,7 +2750,9 @@ export class EngineBridge {
           }
           await this.finalizePlaybackFromEngine(stateResp.state, 'stop-command');
         } else {
-          await this.killEngine(undefined, session);
+          const closed = await this.killEngine(undefined, session);
+          if (closed) notifyClosed('stopped', message);
+          else notifyClosed('error', 'The engine could not be confirmed stopped.');
         }
       } catch (err) {
         if (this.activeSession !== session) return;
@@ -2743,18 +2761,15 @@ export class EngineBridge {
         );
         const reason = err instanceof Error ? err.message : String(err);
         await this.killEngine({ kind: 'failed', reason }, session);
-        if (emitStatus && wasPlaying && !this.activeSession) {
-          this.sendPlaybackStatus('error', reason);
-        }
+        notifyClosed('error', reason);
       }
 
       return;
     }
 
-    await this.killEngine();
-    if (emitStatus) {
-      this.sendPlaybackStatus('stopped', message);
-    }
+    const closed = await this.killEngine();
+    if (closed) notifyClosed('stopped', message);
+    else notifyClosed('error', 'The engine could not be confirmed stopped.');
   }
 
   /**
@@ -3222,6 +3237,55 @@ export class EngineBridge {
                 },
               }
             : undefined,
+          audition:
+            !shared.stockScore && client.supportsSharedAudition?.()
+              ? {
+                  privateMachines: client.supportsPrivateMachines?.(),
+                  machineAutomation: client.supportsMachineAutomation?.(),
+                  dependencies: async () => {
+                    requireCurrent();
+                    const orchestra = client.supportsLiveOrchestra()
+                      ? await client.sendOrchestraRevision({ kind: 'status', ...owner }, isCurrent)
+                      : undefined;
+                    const mixer =
+                      liveMixer && client.supportsLiveMixerRevision()
+                        ? await client.getMixerRevisionStatus()
+                        : undefined;
+                    requireCurrent();
+                    if (orchestra && !orchestra.ok) throw new Error(orchestra.message);
+                    if (mixer && !mixer.ok) throw new Error(mixer.message);
+                    return {
+                      orchestraRevision: orchestra?.receipt.appliedRevision ?? 0n,
+                      mixerRevision: mixer?.status.audibleRevision ?? 0n,
+                    };
+                  },
+                  readSharedTransaction: async (target, after) => {
+                    requireCurrent();
+                    if (
+                      target.sessionId !== owner.sessionId ||
+                      target.generation !== owner.generation
+                    )
+                      throw new Error('The audition session changed.');
+                    const status = await client.readSharedTransaction(target, after);
+                    requireCurrent();
+                    return status;
+                  },
+                  sendSharedTransaction: async (command, canSend) => {
+                    requireCurrent();
+                    if (
+                      command.owner.sessionId !== owner.sessionId ||
+                      command.owner.generation !== owner.generation
+                    )
+                      throw new Error('The audition session changed.');
+                    const result = await client.sendSharedTransaction(
+                      command,
+                      () => isCurrent() && (!canSend || canSend()),
+                    );
+                    requireCurrent();
+                    return result;
+                  },
+                }
+              : undefined,
           read: async () => {
             requireCurrent();
             const response = await client.getRuntimeScoreSharedSnapshot({ owner });
@@ -3272,7 +3336,7 @@ export class EngineBridge {
         return { ok: true };
       }
 
-      if (runtime || this.playbackLock !== playbackLock) {
+      if (runtime || fence?.cancelPendingStart || this.playbackLock !== playbackLock) {
         const afterStartFenced = await abortIfFenced();
         if (afterStartFenced) return afterStartFenced;
         this.runtimeScoreSession = runtimeSession;

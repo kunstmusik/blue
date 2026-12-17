@@ -16,6 +16,9 @@
  * The controller accepts injected accessors so it can be unit-tested without
  * importing main.ts internals or spawning processes.
  */
+import { transferProjectEditorIdentities } from '../shared/project-editor/identity';
+import { dirname } from 'node:path';
+import { createExternalMachineExecutor } from './external-executor';
 import type { BlueData } from '@blue/data';
 import {
   prepareTriggerBatch,
@@ -44,7 +47,9 @@ export interface BlueLiveTriggerEngineSession {
   isRunning(): boolean;
   getStatus(): BlueLiveStatusSnapshot;
   readonly cancellationEpoch?: bigint;
+  readonly preparationSignal?: AbortSignal;
   retainInput?: ProjectPerformance['retainInput'];
+  machineContext?: ProjectPerformance['machineContext'];
   submitPreparedBatch: ProjectPerformance['submitPreparedBatch'];
 }
 
@@ -100,6 +105,7 @@ interface ArmedRepeat {
  */
 export class BlueLiveTriggerController {
   private inFlight?: () => boolean;
+  private preparing?: AbortController;
   private gateEpoch = 0;
   private acceptingTriggers = true;
   private repeat?: ArmedRepeat;
@@ -116,6 +122,7 @@ export class BlueLiveTriggerController {
   closeGate(): void {
     this.gateEpoch++;
     this.acceptingTriggers = false;
+    this.preparing?.abort();
     this.stopRepeatSchedule();
   }
 
@@ -222,6 +229,7 @@ export class BlueLiveTriggerController {
     const repeat = this.repeat;
     if (!repeat) return;
     this.repeat = undefined;
+    if (this.inFlight && !this.inFlight()) this.preparing?.abort();
     clearTimeout(repeat.timer);
     repeat.release?.();
     this.accessors.onRepeatStateChanged?.();
@@ -320,7 +328,13 @@ export class BlueLiveTriggerController {
         senderCurrent()
       );
     };
+    this.preparing?.abort();
     this.inFlight = current;
+    const preparing = new AbortController();
+    this.preparing = preparing;
+    const signal = session.preparationSignal
+      ? AbortSignal.any([session.preparationSignal, preparing.signal])
+      : preparing.signal;
     try {
       return await this.runPreparation(
         request,
@@ -330,11 +344,13 @@ export class BlueLiveTriggerController {
         blueLiveSessionId,
         owner,
         current,
+        signal,
       );
     } finally {
       release?.();
       if (this.inFlight === current) {
         this.inFlight = undefined;
+        this.preparing = undefined;
       }
     }
   }
@@ -347,17 +363,30 @@ export class BlueLiveTriggerController {
     blueLiveSessionId: number,
     owner: bigint,
     current: () => boolean,
+    signal: AbortSignal,
   ): Promise<LegacyBlueLiveTriggerResult> {
     // Deep-copy the canonical project for isolated preparation.
-    const isolatedCopy = project.deepCopy() as BlueData;
+    const isolatedCopy = project.deepCopy('history') as BlueData;
+    const machines = this.accessors.getBlueLiveSession()?.machineContext?.();
+    if (machines) transferProjectEditorIdentities(project, isolatedCopy);
 
-    const runtime = await this.resolveRuntime(project, projectSessionId);
-
+    const filename = this.accessors.getCurrentFilePath();
+    const preparingCurrent = () =>
+      current() && this.accessors.getDocumentRevision() === documentRevision;
+    const runtime = this.resolveRuntime(project, projectSessionId, filename, preparingCurrent);
     const result = await prepareTriggerBatch(
       isolatedCopy,
       request.mode,
       'liveObjectId' in request ? request.liveObjectId : undefined,
-      runtime,
+      {
+        ...runtime,
+        ...machines,
+        executeExternalMachine: createExternalMachineExecutor(
+          filename ? dirname(filename) : null,
+          signal,
+          preparingCurrent,
+        ),
+      },
     );
 
     // Fence: check document revision and session generation after preparation.
@@ -464,41 +493,23 @@ export class BlueLiveTriggerController {
     };
   }
 
-  /**
-   * Resolve the runtime context for preparation. Acquires the Java runtime
-   * client when the copied project reports it uses one, and always supplies
-   * the active JavaScript session.
-   */
-  private async resolveRuntime(
+  private resolveRuntime(
     project: BlueData,
     projectSessionId: number,
-  ): Promise<TriggerRuntimeContext> {
-    const context: TriggerRuntimeContext = {
+    filePath: string | null,
+    isCurrent: () => boolean,
+  ): TriggerRuntimeContext {
+    return {
+      isCurrent,
+      javaScriptSession: this.accessors.getJavaScriptSession() ?? undefined,
+      ensureJavaRuntime: async () => {
+        if (!isCurrent()) return undefined;
+        const manager = this.accessors.getJavaRuntimeSessionManager();
+        return manager?.ensureReady(project, projectSessionId, filePath);
+      },
       resolveTuningDependencies: (soundObject) =>
         resolveTuningDependencies(soundObject, { scope: 'performance' }),
     };
-
-    const jsSession = this.accessors.getJavaScriptSession();
-    if (jsSession) {
-      context.javaScriptSession = jsSession;
-    }
-
-    if (project.usesJavaRuntime()) {
-      const manager = this.accessors.getJavaRuntimeSessionManager();
-      if (manager) {
-        try {
-          context.javaRuntimeClient = await manager.ensureReady(
-            project,
-            projectSessionId,
-            this.accessors.getCurrentFilePath(),
-          );
-        } catch {
-          context.javaRuntimeClient = null;
-        }
-      }
-    }
-
-    return context;
   }
 }
 

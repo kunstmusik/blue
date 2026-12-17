@@ -207,7 +207,7 @@ describe('resolveFreezeTargets', () => {
     const operation = await executeFreezeUnfreeze(
       {
         data,
-        projectDirectory: path.join(process.cwd(), 'freeze-project'),
+        projectDirectory: path.join(os.tmpdir(), 'freeze-project'),
         utility: { csoundExecutable: 'csound', freezeFlags: '-Wdo', freezeMaxJobs: 4 },
         platform: 'linux',
       },
@@ -409,7 +409,7 @@ describe('resolveFreezeTargets', () => {
   );
 
   it('keeps a multi-target operation atomic when a later target is rejected', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-atomic-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-atomic-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -453,7 +453,7 @@ describe('resolveFreezeTargets', () => {
   });
 
   it('removes the allocated artifact when metadata inspection fails', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-invalid-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-invalid-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -493,7 +493,7 @@ describe('resolveFreezeTargets', () => {
   });
 
   it('rejects a freeze artifact whose audio format does not match the platform extension', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-format-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-format-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -532,7 +532,7 @@ describe('resolveFreezeTargets', () => {
   });
 
   it('cancels without replacing the source or retaining the generated artifact', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-cancel-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-cancel-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -639,7 +639,7 @@ describe('resolveFreezeTargets', () => {
   });
 
   it('replaces the canonical object and exposes the Frozen editor and bar snapshot', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-success-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-success-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -770,7 +770,7 @@ describe('executeFreezeUnfreeze item events', () => {
   }
 
   it('emits pending, running with the allocated file, streamed output, and complete for a freeze', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-item-events-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-item-events-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -855,7 +855,7 @@ describe('executeFreezeUnfreeze item events', () => {
   });
 
   it('emits pending and complete carrying the freeze file for an unfreeze', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-item-unfreeze-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-item-unfreeze-'));
     try {
       fs.writeFileSync(path.join(projectDirectory, 'freeze0.wav'), createWavFile());
       const data = new BlueData();
@@ -899,7 +899,7 @@ describe('executeFreezeUnfreeze item events', () => {
   });
 
   it('emits a failed item event with the reason when Csound fails', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-item-fail-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-item-fail-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -940,7 +940,7 @@ describe('executeFreezeUnfreeze item events', () => {
   });
 
   it('does not report staged items complete when a later target fails', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-item-rollback-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-item-rollback-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -992,7 +992,7 @@ describe('executeFreezeUnfreeze item events', () => {
   });
 
   it('emits failed item events for targets rejected during resolution', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-item-reject-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-item-reject-'));
     try {
       const data = new BlueData();
       const target = createTarget(0, 'lib-1');
@@ -1074,7 +1074,7 @@ describe('executeFreezeUnfreeze parallel execution (SPEC 085)', () => {
   }
 
   it('runs freeze renders concurrently up to the configured max jobs', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-parallel-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-parallel-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1115,7 +1115,7 @@ describe('executeFreezeUnfreeze parallel execution (SPEC 085)', () => {
   });
 
   it('queues jobs beyond the cap and produces order-independent results', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-queue-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-queue-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1192,7 +1192,7 @@ describe('executeFreezeUnfreeze parallel execution (SPEC 085)', () => {
   });
 
   it('allocates pairwise-distinct freeze filenames for parallel jobs', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-names-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-names-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1249,7 +1249,7 @@ describe('executeFreezeUnfreeze parallel execution (SPEC 085)', () => {
   });
 
   it('renders strictly one at a time in input order with freezeMaxJobs 1', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-serial-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-serial-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1291,7 +1291,7 @@ describe('executeFreezeUnfreeze parallel execution (SPEC 085)', () => {
   });
 
   it('does not occupy render slots for unfreeze items in a mixed selection', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-mixed-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-mixed-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1387,7 +1387,7 @@ describe('executeFreezeUnfreeze hybrid failure handling (SPEC 085)', () => {
   }
 
   it('drains in-flight jobs when one object fails per-object', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-drain-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-drain-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1455,9 +1455,7 @@ describe('executeFreezeUnfreeze hybrid failure handling (SPEC 085)', () => {
   });
 
   it('removes an artifact when staging fails after the render succeeds', async () => {
-    const projectDirectory = fs.mkdtempSync(
-      path.join(process.cwd(), 'freeze-post-render-failure-'),
-    );
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-post-render-failure-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1502,7 +1500,7 @@ describe('executeFreezeUnfreeze hybrid failure handling (SPEC 085)', () => {
   });
 
   it('aborts all in-flight jobs immediately on a systemic failure', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-systemic-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-systemic-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1583,7 +1581,7 @@ describe('executeFreezeUnfreeze hybrid failure handling (SPEC 085)', () => {
   });
 
   it('cancels cleanly while several jobs are in flight', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-cancel-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-cancel-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];
@@ -1671,7 +1669,7 @@ describe('executeFreezeUnfreeze aggregate progress (SPEC 085)', () => {
   }
 
   it('reports order-independent aggregate progress across concurrent jobs', async () => {
-    const projectDirectory = fs.mkdtempSync(path.join(process.cwd(), 'freeze-progress-'));
+    const projectDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'freeze-progress-'));
     try {
       const data = new BlueData();
       const layer = (data.getScore()[0] as PolyObject)[0];

@@ -91,6 +91,9 @@ enum class Command : uint8_t {
     PROJECT_INPUT_PANIC   = 0x62,
     PROJECT_EVALUATE      = 0x63,
     PROJECT_INPUT_READ    = 0x64,
+    SHARED_TRANSACTION_STAGE  = 0x65,
+    SHARED_TRANSACTION_DECIDE = 0x66,
+    SHARED_TRANSACTION_READ   = 0x67,
 };
 
 /*

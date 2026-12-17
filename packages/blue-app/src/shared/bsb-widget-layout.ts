@@ -11,6 +11,11 @@ export const BSB_LINE_SELECTOR_HEIGHT = 28;
 export const BSB_XY_READOUT_HEIGHT = 18;
 export const BSB_CANVAS_SCROLL_PADDING = 10;
 
+export function measureSubChannelDropdownWidth(channelOutput: string): number {
+  // The app's Body role is 13px. Leave space for the trigger padding and chevron.
+  return Math.max(88, estimateTextWidth(stripBsbSwingHtmlText(channelOutput), 13) + 36);
+}
+
 function getTextFontSize(font: string): number {
   const match = font.match(/(\d+(?:\.\d+)?)px/);
   return match ? Number.parseFloat(match[1]!) : 12;
@@ -299,8 +304,7 @@ function getDropdownDisplayWidthFromSnapshot(
   if (node.type === 'BSBSubChannelDropdown') {
     const channelOutput =
       typeof node.properties.channelOutput === 'string' ? node.properties.channelOutput : '';
-    const text = channelOutput || node.objectName || 'Sub Channel';
-    maxW = estimateTextWidth(text, getTextFontSize(font));
+    return measureSubChannelDropdownWidth(channelOutput || 'Master');
   } else {
     const itemsRaw = node.properties.dropdownItems;
     const items: Array<{ name?: string; value?: string }> = Array.isArray(itemsRaw)

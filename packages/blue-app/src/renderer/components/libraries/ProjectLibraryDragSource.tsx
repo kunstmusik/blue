@@ -1,14 +1,6 @@
 import { clipTransferGesture } from '../workbench/panels/clips/clip-transfers';
 import { captureClipsContext } from '../workbench/panels/clips/clip-commands';
-import {
-  cloneElement,
-  forwardRef,
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactElement,
-} from 'react';
+import { cloneElement, forwardRef, useEffect, useRef, useState, type ReactElement } from 'react';
 import { createPortal } from 'react-dom';
 
 import type { LibraryBrowseNode, LibraryDragDescriptor } from '../../../shared/unified-library';
@@ -42,10 +34,6 @@ export const ProjectLibraryDragSource = forwardRef<HTMLElement, ProjectLibraryDr
       },
       [],
     );
-    const prepare = useCallback(() => {
-      if (!descriptorRef.current && node) descriptorRef.current = beginLibraryNodeDrag(node);
-    }, [node]);
-
     const {
       draggable: forwardedDraggable,
       onDragEnd: forwardedDragEnd,
@@ -62,24 +50,22 @@ export const ProjectLibraryDragSource = forwardRef<HTMLElement, ProjectLibraryDr
       onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
         children.props.onPointerDown?.(event);
         forwardedPointerDown?.(event);
-        prepare();
       },
       onMouseEnter: (event: React.MouseEvent<HTMLElement>) => {
         children.props.onMouseEnter?.(event);
         forwardedMouseEnter?.(event);
-        prepare();
       },
       onDragStart: (event: React.DragEvent<HTMLElement>) => {
         children.props.onDragStart?.(event);
         forwardedDragStart?.(event);
         if (event.defaultPrevented) return;
         if (!node) return;
-        const descriptor = descriptorRef.current;
+        const descriptor = beginLibraryNodeDrag(node);
         if (!descriptor) {
           event.preventDefault();
-          prepare();
           return;
         }
+        descriptorRef.current = descriptor;
         writeLibraryDragDescriptor(event.dataTransfer, descriptor);
         const context = captureClipsContext();
         const document = event.currentTarget.ownerDocument;

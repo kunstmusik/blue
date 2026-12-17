@@ -1,3 +1,8 @@
+import { activeSoundObjectUsesJavaRuntime } from '../blue-data/runtime-policy';
+import {
+  setExternalMachineExecutor,
+  type ExternalMachineExecutor,
+} from '../sound-objects/external';
 /**
  * Pure Blue Live Manual Trigger preparation service.
  *
@@ -20,6 +25,18 @@
  *   - Fail an enabled batch atomically if any member fails.
  *   - Await asynchronous generation when available.
  */
+import {
+  createSharedMachinePlanBuilder,
+  type SharedMachinePlan,
+  type SharedMachineStartup,
+} from '../blue-data/shared-machine-plan';
+import type { BlueSynthBuilder } from '../instruments/blue-synth-builder';
+import { getPortableSourceId } from '../score/runtime-score';
+import {
+  containsSound,
+  deferSoundInstruments,
+  resolveSoundOccurrence,
+} from '../sound-objects/sound-occurrences';
 import { BlueData } from '../blue-data';
 import { LiveData } from '../live-data';
 import { LiveObject } from './live-object';
@@ -69,6 +86,13 @@ export type TriggerPreparationResult =
 export interface PreparedLiveNote {
   /** Stable ID of the Live cell that generated this note. */
   readonly liveObjectId: string;
+  /** Explicit private target for a host supporting grouped Machine voice admission. */
+  readonly target?: {
+    /** Uses the private occurrence rather than an installed ordinary target. */
+    readonly kind: 'self';
+    /** ID of the corresponding occurrence in the prepared batch. */
+    readonly occurrenceId: string;
+  };
   /** Authored Csound instrument name or positive numeric p1, including its fractional instance tag. */
   readonly instrument: number | string;
   /** Relative start in seconds after applying Live tempo. */
@@ -93,6 +117,8 @@ export interface PreparedScoreBatch {
   rows: readonly PreparedLiveNote[];
   /** Reason the whole batch requires score-text semantics outside managed Live input. */
   managedError?: string;
+  /** Resources for private Live notes. The batch requires grouped admission when present. */
+  privateMachinePlan?: SharedMachinePlan;
   /** Exactly `60 / tempo`. */
   tempoScale: number;
   /** The tempo used for scaling. */
@@ -139,8 +165,20 @@ export interface TriggerRuntimeContext {
   javaScriptSession?: JavaScriptSession;
   /** Host adapter for Clojure and Jython execution. */
   javaRuntimeClient?: JavaRuntimeClientContract | null;
+  /** Acquires Java once when an active selected target needs it. */
+  ensureJavaRuntime?: () => Promise<JavaRuntimeClientContract | undefined>;
+  /** Checks that the trigger still owns preparation before and after asynchronous work. */
+  isCurrent?: () => boolean;
   /** Optionally resolves external Scala files on each selected target's isolated SoundObject. */
   resolveTuningDependencies?: (soundObject: SoundObject) => void;
+  /** Installed private-capable orchestra against which to qualify Machine definitions. */
+  privateMachineStartup?: SharedMachineStartup;
+  /** Canonical model identity used to bind Machine controls across detached graphs. */
+  getMachineIdentity?: (machine: SoundObject) => string;
+  /** Request-local execution of active EXTERNAL Machine sources. Omit to reject external execution. */
+  executeExternalMachine?: ExternalMachineExecutor;
+  /** Accepted instrument sources keyed by canonical Machine identity. */
+  acceptedPrivateMachineInstruments?: ReadonlyMap<string, BlueSynthBuilder>;
 }
 
 /**
@@ -257,6 +295,33 @@ export async function prepareTriggerBatch(
     };
   }
 
+  const isCurrent = () => runtime?.isCurrent?.() !== false;
+  const cancelled: TriggerPreparationResult = {
+    kind: 'failure',
+    failure: { code: 'generation-failed', message: 'Live preparation was cancelled.' },
+  };
+  if (!isCurrent()) return cancelled;
+  const javaTarget =
+    !runtime?.javaRuntimeClient && runtime?.ensureJavaRuntime
+      ? targets.find((target) => activeSoundObjectUsesJavaRuntime(target.getSoundObject()))
+      : undefined;
+  if (javaTarget && runtime?.ensureJavaRuntime) {
+    try {
+      const javaRuntimeClient = await runtime.ensureJavaRuntime();
+      if (!isCurrent()) return cancelled;
+      if (javaRuntimeClient) runtime = { ...runtime, javaRuntimeClient };
+    } catch (error) {
+      if (!isCurrent()) return cancelled;
+      return {
+        kind: 'failure',
+        failure: {
+          code: 'runtime-unavailable',
+          message: error instanceof Error ? error.message : String(error),
+          targetId: javaTarget.getUniqueId(),
+        },
+      };
+    }
+  }
   const context = project.getScore().getTimeContext();
   const tempoScale = 60 / tempo;
   const compileData = createRequestLocalCompileData(project, runtime);
@@ -267,9 +332,17 @@ export async function prepareTriggerBatch(
   const merged = new NoteList();
   const rows: PreparedLiveNote[] = [];
   let managedError: string | undefined;
+  const privateMachines =
+    runtime?.privateMachineStartup &&
+    createSharedMachinePlanBuilder(
+      { beatsToSeconds: (beats) => beats * tempoScale },
+      runtime.privateMachineStartup,
+      runtime.acceptedPrivateMachineInstruments,
+    );
 
   try {
     for (const target of targets) {
+      if (!isCurrent()) return cancelled;
       const soundObject = target.getSoundObject();
       if (!soundObject) {
         return {
@@ -310,6 +383,7 @@ export async function prepareTriggerBatch(
       // generateForCSD does not scale/repeat the notes. We then apply our own
       // tempo scaling afterward.
       const originalTimeBehavior = soundObject.getTimeBehavior();
+      if (containsSound(soundObject)) deferSoundInstruments(compileData);
       soundObject.setTimeBehavior(TimeBehavior.NONE);
 
       try {
@@ -327,6 +401,7 @@ export async function prepareTriggerBatch(
           };
         }
 
+        if (!isCurrent()) return cancelled;
         const invalidTiming = findInvalidTiming(notes);
         if (invalidTiming) {
           return {
@@ -339,11 +414,49 @@ export async function prepareTriggerBatch(
           };
         }
 
+        const groups = new Map<object, string>();
+        for (const note of notes) {
+          const occurrence = resolveSoundOccurrence(note);
+          if (!occurrence) continue;
+          if (!privateMachines || !occurrence.machine) {
+            return {
+              kind: 'failure',
+              failure: {
+                code: 'generation-failed',
+                message: 'This Live Space host cannot bind private Machine voices.',
+                targetId: target.getUniqueId(),
+              },
+            };
+          }
+          const group = occurrence.groupId ?? note;
+          let id = groups.get(group);
+          if (id === undefined) {
+            id = JSON.stringify([target.getUniqueId(), groups.size]);
+            groups.set(group, id);
+          }
+          try {
+            privateMachines.capture(
+              {
+                id,
+                ownerId: (runtime?.getMachineIdentity ?? getPortableSourceId)(occurrence.machine),
+                trackId: null,
+              },
+              occurrence,
+            );
+          } catch (error) {
+            return {
+              kind: 'failure',
+              failure: mapGenerationError(error, target.getUniqueId(), runtime),
+            };
+          }
+        }
         scaleNotesByTempo(notes, tempoScale);
         merged.merge(notes);
         if (managedError === undefined) {
           for (const note of notes) {
-            const prepared = prepareLiveNote(note, target.getUniqueId());
+            const occurrence = resolveSoundOccurrence(note);
+            const occurrenceId = occurrence && groups.get(occurrence.groupId ?? note);
+            const prepared = prepareLiveNote(note, target.getUniqueId(), occurrenceId);
             if (typeof prepared === 'string') {
               managedError = prepared;
               rows.length = 0;
@@ -361,6 +474,9 @@ export async function prepareTriggerBatch(
     disposeJavaScriptCompileState(compileData);
   }
 
+  const privateMachinePlan = privateMachines?.finish();
+  if (managedError && privateMachinePlan?.occurrences.length)
+    return { kind: 'failure', failure: { code: 'generation-failed', message: managedError } };
   const scoreText = merged.toScoreText();
   const noteCount = merged.length;
 
@@ -385,6 +501,7 @@ export async function prepareTriggerBatch(
       scoreText,
       rows,
       ...(managedError === undefined ? {} : { managedError }),
+      ...(privateMachinePlan?.occurrences.length && { privateMachinePlan }),
       tempoScale,
       tempo,
     },
@@ -427,6 +544,7 @@ function createRequestLocalCompileData(
   runtime?: TriggerRuntimeContext,
 ): CompileData {
   const compileData = new CompileData(project.getArrangement(), project.getTableSet(), false);
+  setExternalMachineExecutor(compileData, runtime?.executeExternalMachine);
   if (runtime?.javaScriptSession) {
     // The data-layer helpers look up the session from the CompileData.
     setJavaScriptSession(compileData, runtime.javaScriptSession);

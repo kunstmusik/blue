@@ -1,3 +1,4 @@
+import type { JavaRuntimeClientContract } from '../java-runtime';
 import { posix, win32 } from 'node:path';
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { Arrangement } from '../arrangement';
@@ -21,6 +22,9 @@ import {
 } from '../score/runtime-score-provenance';
 import { Track } from '../score/track/track';
 import { TrackLayerGroup } from '../score/track/track-layer-group';
+import { JavaScriptObject } from '../sound-objects/javascript-object';
+import { ClojureObject } from '../sound-objects/clojure-object';
+import { Machine } from '../sound-objects/machine';
 import { GenericScore } from '../sound-objects/generic-score';
 import { Instance } from '../sound-objects/instance';
 import { PatternObject } from '../sound-objects/pattern-object';
@@ -110,6 +114,173 @@ function prepared(data: ReturnType<typeof fixture>['data'], clips: ClipPlaybackS
 }
 
 describe('portable Clips playback', () => {
+  it('qualifies scripted Machines without execution and prepares only an opted-in private cycle', async () => {
+    const { data, group, track, scene } = fixture();
+    const machine = new Machine();
+    machine.setOutputMode('BOTH');
+    machine.setScoreMode('SCRIPT');
+    machine.setLanguageType('JAVASCRIPT');
+    machine.setTimeBehavior(TimeBehavior.NONE);
+    machine.setSubjectiveDuration(TimeDuration.beats(2));
+    machine.setCode('score = "i<MACHINE_ID> 0 1 " + clipPitch;');
+    const setup = new JavaScriptObject();
+    setup.setOnLoadProcessable(true);
+    setup.setJavaScriptCode('globalThis.clipPitch = (globalThis.clipPitch ?? 439) + 1;');
+    track.push(setup);
+    machine
+      .getBlueSynthBuilder()
+      .setInstrumentText('aTone oscili 0.03, p4\nblueMixerOut aTone, aTone');
+    const selection = { sceneId: scene.id, clipId: 'machine' };
+    data.getClips().setCell(scene.id, {
+      kind: 'clip',
+      id: selection.clipId,
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'loop',
+      item: copyClipItem(data, machine),
+    });
+    const generation = vi.spyOn(Machine.prototype, 'generateForCSDAsync');
+    try {
+      expect(assessClipPlaybackEligibility(data, selection).status).toBe('outstanding');
+      expect(generation).not.toHaveBeenCalled();
+      const denied = await prepareClipPlaybackAsync(data, [selection]);
+      expect(denied).toMatchObject({
+        eligible: false,
+        reason: expect.stringContaining('private Machine'),
+      });
+      const admitted = await prepareClipPlaybackAsync(data, [selection], {
+        privateMachines: true,
+        liveOrchestra: {},
+      });
+      if (!admitted.eligible) throw new Error(admitted.reason);
+      const warm = await prepareClipPlaybackAsync(
+        data,
+        [selection],
+        {
+          privateMachines: true,
+          liveOrchestra: {},
+        },
+        undefined,
+        undefined,
+        admitted,
+      );
+      if (!warm.eligible) throw new Error(warm.reason);
+      const cycle = admitted.clips[0]!;
+      expect(warm.clips).toEqual(admitted.clips);
+      expect(cycle.events[0]?.pfields[3]).toBe(440);
+      expect(cycle.privateMachinePlan?.definitions[0]?.dependencySignature).toBe(
+        admitted.startupDependencySignature,
+      );
+      expect(cycle.events[0]).not.toHaveProperty('trackTarget');
+      expect(cycle).toMatchObject({
+        clipId: selection.clipId,
+        loop: true,
+        durationBeats: 2,
+        events: [{ target: { kind: 'self' }, startBeat: 0, endBeat: 1 }],
+        privateMachinePlan: {
+          occurrences: [{ originBeat: 0, spanBeats: 2, trackId: track.getUniqueId() }],
+        },
+      });
+    } finally {
+      generation.mockRestore();
+    }
+  });
+
+  it.each(['PYTHON', 'CLOJURE'] as const)(
+    'lazily acquires the %s runtime for a selected Clip on an installed orchestra',
+    async (language) => {
+      const { data, group, track, scene, audioSelection, rollSelection } = fixture();
+      const machine = new Machine();
+      machine.setOutputMode('SCORE');
+      machine.setScoreMode('SCRIPT');
+      machine.setLanguageType(language);
+      machine.setTimeBehavior(TimeBehavior.NONE);
+      machine.setCode('authorized fixture source');
+      machine.setSubjectiveDuration(TimeDuration.beats(2));
+      const selection = { sceneId: audioSelection.sceneId, clipId: 'java-machine' };
+      data.getClips().setCell(selection.sceneId, {
+        kind: 'clip',
+        id: selection.clipId,
+        groupId: group.getUniqueId(),
+        trackId: track.getUniqueId(),
+        mode: 'loop',
+        item: copyClipItem(data, machine),
+      });
+      const setup = language === 'PYTHON' ? new PythonObject() : new ClojureObject();
+      if (setup instanceof PythonObject) setup.setPythonCode('project definitions');
+      else setup.setClojureCode('project definitions');
+      setup.setOnLoadProcessable(true);
+      track.push(setup);
+      const onLoad = vi.fn().mockResolvedValue({ ok: true });
+      const evaluate = vi.fn().mockResolvedValue({ ok: true, result: { scoreText: 'i1 0 1 440' } });
+      const client = {
+        [language === 'PYTHON' ? 'evaluateJythonObjectBuilder' : 'evaluateClojureScoreObject']:
+          evaluate,
+        [language === 'PYTHON' ? 'evaluateJythonScoreObject' : 'evaluateClojure']: onLoad,
+      } as unknown as JavaRuntimeClientContract;
+      const ensureJavaRuntime = vi.fn().mockResolvedValue(client);
+      const startup = await prepareClipPlaybackAsync(data, [rollSelection], { ensureJavaRuntime });
+      if (!startup.eligible) throw new Error(startup.reason);
+      expect(ensureJavaRuntime).not.toHaveBeenCalled();
+      const prepared = await prepareClipPlaybackAsync(
+        data,
+        [selection],
+        { ensureJavaRuntime },
+        undefined,
+        undefined,
+        startup,
+      );
+      if (!prepared.eligible) throw new Error(prepared.reason);
+      expect(prepared.clips[0]?.events[0]).toMatchObject({ startBeat: 0, endBeat: 1 });
+      expect(ensureJavaRuntime).toHaveBeenCalledTimes(1);
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(onLoad).toHaveBeenCalledOnce();
+      expect(onLoad).toHaveBeenCalledWith(expect.objectContaining({ code: 'project definitions' }));
+      expect(onLoad.mock.invocationCallOrder[0]).toBeLessThan(
+        evaluate.mock.invocationCallOrder[0]!,
+      );
+      const missing = await prepareClipPlaybackAsync(data, [selection]);
+      expect(missing).toMatchObject({
+        eligible: false,
+        reason: expect.stringContaining('requires a Java runtime session'),
+      });
+      expect(evaluate).toHaveBeenCalledTimes(1);
+      expect(scene.id).not.toBe(selection.sceneId);
+    },
+  );
+
+  it('abandons Clip preparation when Java becomes ready after its request was cancelled', async () => {
+    const { data, group, track, audioSelection } = fixture();
+    const machine = new Machine();
+    machine.setOutputMode('SCORE');
+    machine.setScoreMode('SCRIPT');
+    machine.setLanguageType('PYTHON');
+    machine.setCode('unreachable');
+    const selection = { sceneId: audioSelection.sceneId, clipId: 'cancelled-machine' };
+    data.getClips().setCell(selection.sceneId, {
+      kind: 'clip',
+      id: selection.clipId,
+      groupId: group.getUniqueId(),
+      trackId: track.getUniqueId(),
+      mode: 'oneShot',
+      item: copyClipItem(data, machine),
+    });
+    let current = true;
+    const evaluateJythonObjectBuilder = vi.fn();
+    const ensureJavaRuntime = vi.fn(async () => {
+      current = false;
+      return { evaluateJythonObjectBuilder } as unknown as JavaRuntimeClientContract;
+    });
+    await expect(
+      prepareClipPlaybackAsync(data, [selection], {
+        ensureJavaRuntime,
+        isCurrent: () => current,
+      }),
+    ).resolves.toMatchObject({ eligible: false, reason: expect.stringContaining('cancelled') });
+    expect(ensureJavaRuntime).toHaveBeenCalledOnce();
+    expect(evaluateJythonObjectBuilder).not.toHaveBeenCalled();
+  });
+
   it('keeps cached audio readers after reserved Orchestra and Track instruments', async () => {
     const { data, audioSelection } = fixture();
     const liveOrchestra = { coldSources: true, coldTrackSources: true } as const;

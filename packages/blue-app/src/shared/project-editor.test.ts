@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
+import { assignScoreObjectId } from './project-editor/identity';
 import {
   BlueData,
   AudioClip,
@@ -46,6 +47,23 @@ describe('resolveTimelineScoreObjects', () => {
     const clipId = snapshot.score!.layerGroups[0]!.layers[0]!.items[1]!.objectId;
 
     expect(resolveTimelineScoreObjects(data, [objectId, clipId])).toEqual([score, clip]);
+  });
+
+  it('resolves a Track child without substituting its parent and rejects ambiguous placements', () => {
+    const data = new BlueData();
+    const group = new TrackLayerGroup();
+    const track = group.newLayerAt(0);
+    const parent = new PolyObject();
+    const child = new GenericScore();
+    parent.newLayerAt(0).push(child);
+    track.push(parent);
+    data.getScore().push(group);
+    const parentId = assignScoreObjectId(parent, 'sobj');
+    const childId = assignScoreObjectId(child, 'sobj');
+
+    expect(resolveTimelineScoreObjects(data, [childId, parentId])).toEqual([child, parent]);
+    track.push(child);
+    expect(resolveTimelineScoreObjects(data, [childId])).toBeNull();
   });
 
   it('rejects duplicate and stale IDs without returning partial selections', () => {

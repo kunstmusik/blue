@@ -249,6 +249,34 @@ describe('ScorePanel session resets', () => {
     }
   });
 
+  it('keeps a pending shared audition when selection changes on the timeline', () => {
+    seedLoadedProject();
+    const stop = vi
+      .spyOn(usePlaybackStore.getState(), 'stopAuditioning')
+      .mockResolvedValue(undefined);
+    usePlaybackStore.setState({
+      localAuditionAttempt: {
+        documentId: 'project',
+        sessionId: 1,
+        callerId: 'score',
+        attemptId: 1,
+        target: { timelineIds: ['phrase'] },
+      },
+    });
+    const { container, root } = renderPanel();
+    try {
+      const timeline = container.querySelector('.score-timeline-scroll')!;
+      act(() => {
+        timeline.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+      });
+      expect(stop).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+      stop.mockRestore();
+    }
+  });
+
   it('stops an active audition on a score-timeline press', () => {
     seedLoadedProject();
     const stopAuditioning = vi.fn().mockResolvedValue(undefined);

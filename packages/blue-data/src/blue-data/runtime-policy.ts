@@ -66,56 +66,44 @@ async function processLiveDataOnLoadAsync(
   }
 }
 
+function chainUsesJavaRuntime(chain: NoteProcessorChain | null | undefined): boolean {
+  return chain?.getProcessors().some((processor) => processor instanceof PythonProcessor) ?? false;
+}
+
+function soundObjectUsesJavaRuntime(
+  soundObject: SoundObject | null | undefined,
+  seen: Set<SoundObject>,
+  activeOnly: boolean,
+): boolean {
+  if (!soundObject || seen.has(soundObject)) return false;
+  seen.add(soundObject);
+
+  if (soundObject instanceof Machine) return soundObject.usesJavaRuntime();
+  if (chainUsesJavaRuntime(soundObject.getNoteProcessorChain())) return true;
+  if (soundObject instanceof ClojureObject || soundObject instanceof PythonObject) return true;
+  if (soundObject instanceof Instance)
+    return soundObjectUsesJavaRuntime(soundObject.getSoundObject(), seen, activeOnly);
+  if (soundObject instanceof PolyObject) {
+    const solo = activeOnly && soundObject.hasSoloLayers();
+    return soundObject.some((layer) => {
+      if (activeOnly && (layer.isMuted() || (solo && !layer.isSolo()))) return false;
+      return (
+        chainUsesJavaRuntime(layer.getNoteProcessorChain()) ||
+        layer.some((item) => soundObjectUsesJavaRuntime(item, seen, activeOnly))
+      );
+    });
+  }
+  return false;
+}
+
+export function activeSoundObjectUsesJavaRuntime(soundObject: SoundObject | null): boolean {
+  return soundObjectUsesJavaRuntime(soundObject, new Set(), true);
+}
+
 export function usesJavaRuntime(blueData: BlueData): boolean {
   const seen = new Set<SoundObject>();
-
-  const chainUsesJavaRuntime = (chain: NoteProcessorChain | null | undefined): boolean => {
-    if (!chain) {
-      return false;
-    }
-
-    return chain.getProcessors().some((processor) => processor instanceof PythonProcessor);
-  };
-
-  const visit = (soundObject: SoundObject | null | undefined): boolean => {
-    if (!soundObject || seen.has(soundObject)) {
-      return false;
-    }
-
-    seen.add(soundObject);
-
-    if (soundObject instanceof Machine) {
-      return soundObject.usesJavaRuntime();
-    }
-
-    if (chainUsesJavaRuntime(soundObject.getNoteProcessorChain())) {
-      return true;
-    }
-
-    if (soundObject instanceof ClojureObject || soundObject instanceof PythonObject) {
-      return true;
-    }
-
-    if (soundObject instanceof Instance) {
-      return visit(soundObject.getSoundObject());
-    }
-
-    if (soundObject instanceof PolyObject) {
-      for (const layer of soundObject) {
-        if (chainUsesJavaRuntime(layer.getNoteProcessorChain())) {
-          return true;
-        }
-
-        for (const nested of layer) {
-          if (visit(nested)) {
-            return true;
-          }
-        }
-      }
-    }
-
-    return false;
-  };
+  const visit = (soundObject: SoundObject | null | undefined) =>
+    soundObjectUsesJavaRuntime(soundObject, seen, false);
 
   if (chainUsesJavaRuntime(blueData.getScore().getNoteProcessorChain())) {
     return true;

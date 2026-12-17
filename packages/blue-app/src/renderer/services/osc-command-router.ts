@@ -9,7 +9,7 @@ export interface OscProjectActions {
 }
 
 export interface OscPlaybackActions {
-  startFresh(): Promise<void>;
+  playAfterEdits(action: 'fresh'): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -38,14 +38,37 @@ export interface OscCommandRouterDeps {
  */
 export class OscCommandRouter {
   private queue: Promise<void> = Promise.resolve();
+  private stopSequence = 0;
+  private activePlay?: { stopping?: Promise<void> };
 
   constructor(private readonly deps: OscCommandRouterDeps) {}
 
   dispatch(event: OscCommandEvent): Promise<void> {
-    const command = this.queue.then(() => this.execute(event));
-    this.queue = command.catch((error: unknown) => {
-      this.deps.onError?.(error, event);
-    });
+    const report = (error: unknown) => this.deps.onError?.(error, event);
+    if (event.commandId === 'score.stop') {
+      ++this.stopSequence;
+      // Stop must reach the store while Play waits for edits or an engine.
+      // Subsequent commands still wait for both operations to settle.
+      if (this.activePlay && !this.activePlay.stopping) {
+        this.activePlay.stopping = this.execute(event).catch(report);
+        return this.activePlay.stopping;
+      }
+    }
+    const sequence = this.stopSequence;
+    this.queue = this.queue
+      .then(async () => {
+        if (event.commandId !== 'score.play') return this.execute(event);
+        if (sequence !== this.stopSequence) return;
+        const play: { stopping?: Promise<void> } = {};
+        this.activePlay = play;
+        try {
+          await this.execute(event);
+        } finally {
+          this.activePlay = undefined;
+          await play.stopping;
+        }
+      })
+      .catch(report);
     return this.queue;
   }
 

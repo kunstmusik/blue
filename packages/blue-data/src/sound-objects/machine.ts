@@ -1,3 +1,8 @@
+import {
+  generatePlacementNotes,
+  generatePlacementNotesAsync,
+  recordRuntimeClipScoreNotes,
+} from '../score/runtime-score-provenance';
 import type { CopyMode } from '../deep-copyable';
 import { PythonProcessor } from '../note-processors/python-processor';
 import { CompileData } from '../compile-data';
@@ -22,7 +27,7 @@ import { BSBGraphicInterface } from '../instruments/blue-synth-builder/bsb-graph
 import { collectBsbWidgets } from '../instruments/blue-synth-builder/bsb-identity';
 import { PresetGroup } from '../instruments/blue-synth-builder/preset-group';
 import { AbstractSoundObject } from './abstract-sound-object';
-import { getExternalCommandExecutor } from './external';
+import { getExternalCommandExecutor, getScopedMachineExecutor } from './external';
 import { executeJavaScriptCode } from './javascript-object';
 import { loadMachineFromXML, saveMachineAsXML } from './machine-xml';
 import { Note } from './note';
@@ -273,12 +278,14 @@ export class Machine extends AbstractSoundObject {
         note.setSubjectiveDuration(noteDuration);
         note.setSoundOccurrence({
           instrument: this.template,
+          machine: this,
           instrumentNumber,
           trackId: options?.trackId,
           envelopeStart: objectStart,
           envelopeDuration: duration,
         });
         notes.add(note);
+        recordRuntimeClipScoreNotes(compileData, this, notes);
         return notes;
       },
     );
@@ -355,6 +362,7 @@ export class Machine extends AbstractSoundObject {
       note.setSoundOccurrence({
         groupId,
         instrument: this.template,
+        machine: this,
         instrumentNumber,
         trackId: options?.trackId,
         envelopeStart: 0,
@@ -420,6 +428,19 @@ export class Machine extends AbstractSoundObject {
         'Machine Python note processor requires an asynchronous Java runtime session',
       );
     }
+    const notes = generatePlacementNotes(compileData, this, (reserve) => {
+      const raw = this.generateRawScore(context, compileData, options);
+      for (const note of raw) reserve?.(note.getPCount());
+      return raw;
+    });
+    return this.finishNotes(applyNoteProcessorChain(notes, this.getNoteProcessorChain()), context);
+  }
+
+  private generateRawScore(
+    context: TimeContext,
+    compileData: CompileData,
+    options?: ScoreGenerationOptions,
+  ): NoteList {
     const source = this.compiledSource();
     let score: string;
     if (this.scoreMode === 'CSOUND_SCORE') score = source;
@@ -429,18 +450,15 @@ export class Machine extends AbstractSoundObject {
         this.getSubjectiveDuration().toBeats(context),
         compileData,
       );
-    else if (this.languageType === 'EXTERNAL') score = this.executeExternal(source);
-    else
+    else if (this.languageType === 'EXTERNAL') {
+      if (getScopedMachineExecutor(compileData))
+        throw new Error(`Machine "${this.getName()}" EXTERNAL requires asynchronous preparation.`);
+      score = this.executeExternal(source);
+    } else
       throw new Error(
         `Machine ${this.languageType} execution requires an asynchronous Java runtime session`,
       );
-    return this.finishNotes(
-      applyNoteProcessorChain(
-        this.parseScore(score, compileData, options),
-        this.getNoteProcessorChain(),
-      ),
-      context,
-    );
+    return this.parseScore(score, compileData, options);
   }
 
   /** Generates notes for the active output mode, awaiting scripts and processors through the compile context. */
@@ -468,14 +486,42 @@ export class Machine extends AbstractSoundObject {
     compileData: CompileData,
     options?: ScoreGenerationOptions,
   ): Promise<NoteList> {
+    const notes = await generatePlacementNotesAsync(compileData, this, () =>
+      this.generateRawScoreAsync(context, compileData, options),
+    );
+    const processed = await applyNoteProcessorChainAsync(
+      notes,
+      this.getNoteProcessorChain(),
+      compileData,
+    );
+    return this.finishNotes(processed, context);
+  }
+
+  private async generateRawScoreAsync(
+    context: TimeContext,
+    compileData: CompileData,
+    options?: ScoreGenerationOptions,
+  ): Promise<NoteList> {
     const source = this.compiledSource();
     const duration = this.getSubjectiveDuration().toBeats(context);
     let score: string;
     if (this.scoreMode === 'CSOUND_SCORE') score = source;
     else if (this.languageType === 'JAVASCRIPT')
       score = executeJavaScriptCode(source, duration, compileData);
-    else if (this.languageType === 'EXTERNAL') score = this.executeExternal(source);
-    else {
+    else if (this.languageType === 'EXTERNAL') {
+      const scoped = getScopedMachineExecutor(compileData);
+      if (!scoped) score = this.executeExternal(source);
+      else if (!this.commandLine.trim() && !source.trim()) score = '';
+      else {
+        try {
+          if (!scoped.execute) throw new Error('An external command host adapter is required.');
+          score = await scoped.execute({ commandLine: this.commandLine, text: source });
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          throw new Error(`Machine "${this.getName()}" EXTERNAL: ${message}`, { cause: error });
+        }
+      }
+    } else {
       const runtime = getJavaRuntimeClient(compileData);
       if (!runtime)
         throw new Error(`Machine ${this.languageType} execution requires a Java runtime session`);
@@ -487,12 +533,7 @@ export class Machine extends AbstractSoundObject {
       if (!response.ok) throw new Error(formatRuntimeError(response.error));
       score = response.result?.scoreText ?? '';
     }
-    const processed = await applyNoteProcessorChainAsync(
-      this.parseScore(score, compileData, options),
-      this.getNoteProcessorChain(),
-      compileData,
-    );
-    return this.finishNotes(processed, context);
+    return this.parseScore(score, compileData, options);
   }
 
   override saveAsXML(_objRefMap?: ObjRefSaveMap): Element {

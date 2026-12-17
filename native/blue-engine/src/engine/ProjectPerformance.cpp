@@ -1,12 +1,14 @@
 #include "ProjectPerformance.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
 #include <tuple>
+#include <unordered_set>
 
 namespace blue {
 namespace {
@@ -14,6 +16,30 @@ using Disposition = ProjectPerformanceDisposition;
 constexpr uint64_t closed = uint64_t{1} << 63;
 constexpr uint64_t maxFrame = uint64_t{1} << 52;
 constexpr size_t maxReservedBytes = 16 * 1024 * 1024;
+constexpr size_t privateTargetTextSize = 32;
+
+// Private targets are positive uint32 instrument addresses plus a fraction.
+// Their binary64 fractions are exact multiples of 2^-52. Extract the decimal
+// digits using integer arithmetic so onset needs no locale, allocation, or
+// floating-point to_chars support on older macOS deployment targets.
+void writePrivateTarget(char *first, double p1) noexcept {
+  constexpr uint64_t scale = uint64_t{1} << 52;
+  constexpr int digits = std::numeric_limits<double>::max_digits10;
+  static_assert(privateTargetTextSize >= 10 + 1 + digits);
+  auto *last = first + privateTargetTextSize;
+  const auto address = static_cast<uint32_t>(p1);
+  auto *cursor = std::to_chars(first, last, address).ptr;
+  auto remainder = static_cast<uint64_t>((p1 - address) * scale);
+  if (remainder) {
+    *cursor++ = '.';
+    for (int i = 0; i < digits && remainder; ++i) {
+      remainder *= 10;
+      *cursor++ = static_cast<char>('0' + remainder / scale);
+      remainder %= scale;
+    }
+  }
+  std::fill(cursor, last, ' ');
+}
 
 bool terminal(Disposition disposition) noexcept {
   return disposition == Disposition::Cancelled || disposition == Disposition::Finished ||
@@ -63,7 +89,8 @@ bool ProjectPerformance::claimRequest(const ProjectPerformanceIdentity &identity
 }
 
 ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &batch,
-                                                      uint64_t revision, uint64_t orchestra) {
+                                                      uint64_t revision, uint64_t orchestra,
+                                                      const RuntimeScorePrivateBindings &bindings) {
   const auto refuse = [&](const char *detail) { return rejected(batch.identity, detail); };
   if (!claimRequest(batch.identity)) return refuse("The project audio request is stale or duplicated");
   if (batch.revision != revision) return refuse("The installed project playback revision changed");
@@ -84,6 +111,10 @@ ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &ba
   auto write = write_.load(std::memory_order_acquire);
   if (write & closed) return refuse("The project audio session ended");
   auto bytes = reservedBytes_;
+  for (const auto &[key, voice] : bindings) {
+    if (key.first || !key.second || key.second > batch.rows.size() || !voice || !voice->definition)
+      return refuse("A project input row has an invalid private Machine binding");
+  }
   for (const auto &row : batch.rows) {
     if (!row.token || std::any_of(slots_.begin(), slots_.end(), [&](const auto &slot) {
           return slot.inUse && slot.prepared.token == row.token;
@@ -95,8 +126,16 @@ ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &ba
     const auto *name = std::get_if<std::string>(&row.instrument);
     const auto p1 = name ? 0 : std::get<double>(row.instrument);
     csound::ScoreOwnedTarget target{};
-    if (!host_.resolveOwnedTarget(csound_, row.target, p1, name ? name->c_str() : nullptr, &target))
+    const auto binding = bindings.find({0, prepared.size() + 1});
+    std::shared_ptr<const RuntimeScorePrivateVoice> voice;
+    if (binding != bindings.end()) {
+      voice = binding->second;
+      if (name || !std::isfinite(p1) || p1 <= 0 || !voice->definition->address || row.duration <= 0)
+        return refuse("A private Machine row requires a numeric target and finite positive duration");
+      target = {p1, p1, voice->definition->dispatchP1(p1)};
+    } else if (!host_.resolveOwnedTarget(csound_, row.target, p1, name ? name->c_str() : nullptr, &target)) {
       return refuse("A project input target is unavailable on the installed orchestra");
+    }
 
     const auto delay = ((row.onsetFrames + quantum_ / 2) / quantum_) * quantum_;
     if (delay > maxFrame) return refuse("A project input onset exceeds the host frame limit");
@@ -115,8 +154,12 @@ ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &ba
     }
     std::ostringstream line;
     line.imbue(std::locale::classic());
-    line << std::setprecision(std::numeric_limits<double>::max_digits10)
-         << "i " << target.dispatchP1 << " 0 " << scheduled;
+    line << std::setprecision(std::numeric_limits<double>::max_digits10) << "i ";
+    // Leave room for the currently accepted physical target to be written
+    // at onset. The score-line suffix can contain authored string p-fields.
+    if (voice) line << std::string(privateTargetTextSize, ' ');
+    else line << target.dispatchP1;
+    line << " 0 " << scheduled;
     auto stringBytes = host_.info.maxOwnedStringBytes;
     for (const auto &value : row.pfields) {
       if (const auto *field = std::get_if<std::string>(&value)) {
@@ -133,7 +176,7 @@ ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &ba
     bytes += scoreLine.size();
     prepared.push_back({batch.identity, batch.owner, row.token, revision, orchestra, delay,
                         write + prepared.size(), target, static_cast<double>(row.onsetFrames) / sampleRate_,
-                        row.duration, std::move(scoreLine)});
+                        row.duration, std::move(scoreLine), std::move(voice)});
   }
 
   for (size_t i = 0; i < prepared.size(); ++i) {
@@ -156,6 +199,99 @@ ProjectPerformanceReceipt ProjectPerformance::submit(const ProjectInputBatch &ba
   return {batch.identity, Disposition::Admitted, {}, {}, {}};
 }
 
+bool ProjectPerformance::acceptsPrivateStage(
+    const SharedTransactionHeader &header, const ProjectInputBatch &batch) const noexcept {
+  return !privateStage_ && header.owner.sessionId == session_.session &&
+      header.owner.generation == session_.generation && owns(batch.identity) &&
+      header.command && header.candidate &&
+      header.project == batch.revision && header.epoch == batch.epoch &&
+      batch.identity.request > requestHighWater_ &&
+      !(discardedThroughEpoch_ && batch.epoch <= *discardedThroughEpoch_) &&
+      !(write_.load(std::memory_order_acquire) & closed);
+}
+
+std::optional<SharedTransactionReceipt> ProjectPerformance::replayPrivateStage(
+    const SharedTransactionHeader &header, const std::string &inputWire, const std::string &privateWire) const {
+  if (!privateStage_ || privateStage_->header.command != header.command) return std::nullopt;
+  const bool same = privateStage_->header == header && privateStage_->inputWire == inputWire &&
+      privateStage_->privateWire == privateWire;
+  return SharedTransactionReceipt{same ? SharedTransactionOutcome::Staged : SharedTransactionOutcome::Rejected,
+      same ? SharedTransactionReason::None : SharedTransactionReason::Conflict,
+      header.command, header.candidate, 0, 0, header.run, header.project};
+}
+
+SharedTransactionReceipt ProjectPerformance::stagePrivate(
+    const SharedTransactionHeader &header, ProjectInputBatch batch, RuntimeScorePrivateBindings bindings,
+    std::string inputWire, std::string privateWire) {
+  if (!acceptsPrivateStage(header, batch) || bindings.empty())
+    return {SharedTransactionOutcome::Rejected, SharedTransactionReason::Conflict,
+            header.command, header.candidate};
+  // The wire limit bounds one request. Bound retained contexts across all
+  // previous triggers as well, taking each shared occurrence only once.
+  size_t bytes = 0;
+  std::unordered_set<const RuntimeScorePrivateVoice *> seen;
+  const auto account = [&](const RuntimeScorePrivateVoice *voice) {
+    if (!voice || !seen.insert(voice).second) return;
+    bytes += sizeof(RuntimeScorePrivateVoice) + sizeof(SharedPrivateControl) * voice->occurrence.controls.size();
+    for (const auto &control : voice->occurrence.controls) bytes += sizeof(SharedPrivatePoint) * control.points.size();
+  };
+  for (const auto &slot : slots_)
+    if (slot.inUse) account(slot.prepared.privateVoice.get());
+  for (const auto &[key, voice] : bindings) account(voice.get());
+  if (bytes > maxReservedBytes)
+    return {SharedTransactionOutcome::Rejected, SharedTransactionReason::Capacity,
+            header.command, header.candidate};
+
+  privateStage_.emplace(PrivateStage{header, std::move(batch), std::move(bindings),
+                                     std::move(inputWire), std::move(privateWire)});
+  return {SharedTransactionOutcome::Staged, SharedTransactionReason::None,
+          header.command, header.candidate, 0, 0, header.run, header.project};
+}
+
+std::optional<SharedTransactionReceipt> ProjectPerformance::decidePrivate(
+    const SharedTransactionDecision &decision, uint64_t revision, uint64_t orchestra, uint64_t mixer,
+    bool newCommand) {
+  const auto &header = decision.header;
+  if (header.owner != RuntimeScoreOwner{session_.session, session_.generation}) return std::nullopt;
+  const auto previous = std::find_if(privateDecisions_.begin(), privateDecisions_.end(), [&](const auto &entry) {
+    return header.command && entry.first.header.command == header.command;
+  });
+  if (previous != privateDecisions_.end() && previous->first == decision) return previous->second;
+  if (previous != privateDecisions_.end())
+    return SharedTransactionReceipt{SharedTransactionOutcome::Rejected, SharedTransactionReason::Conflict,
+                                    header.command, header.candidate, 0, 0, header.run, revision};
+  if (!newCommand || !privateStage_ || privateStage_->header.candidate != header.candidate) return std::nullopt;
+  const auto &staged = privateStage_->header;
+  const bool cancel = decision.action == SharedTransactionAction::Cancel;
+  const bool adopt = decision.action == SharedTransactionAction::Adopt;
+  SharedTransactionReceipt receipt{SharedTransactionOutcome::Stale, SharedTransactionReason::Dependency,
+                                    header.command, header.candidate, 0, 0, header.run, revision};
+  if ((!adopt && !cancel) || header.command <= staged.command ||
+      (cancel ? header.epoch < staged.epoch : header.epoch != staged.epoch)) {
+    // This command is consumed even though the candidate remains available
+    // for a new decision. Replay its original verdict while retained.
+    privateDecisions_[nextPrivateDecision_++ % privateDecisions_.size()] = {decision, receipt};
+    return receipt;
+  }
+  if (cancel) {
+    receipt.outcome = SharedTransactionOutcome::Cancelled;
+    receipt.reason = SharedTransactionReason::None;
+  } else if (header.project == staged.project && header.project == revision &&
+             header.orchestra == staged.orchestra && header.orchestra == orchestra &&
+             header.mixer == staged.mixer && header.mixer == mixer &&
+             header.dependency == staged.dependency) {
+    // Submit rechecks the managed request fence and reserves all rows together.
+    const auto result = submit(privateStage_->batch, revision, orchestra, privateStage_->bindings);
+    receipt.outcome = result.disposition == Disposition::Admitted
+        ? SharedTransactionOutcome::Applied : SharedTransactionOutcome::Rejected;
+    receipt.reason = result.disposition == Disposition::Admitted
+        ? SharedTransactionReason::None : SharedTransactionReason::Conflict;
+  }
+  privateStage_.reset();
+  privateDecisions_[nextPrivateDecision_++ % privateDecisions_.size()] = {decision, receipt};
+  return receipt;
+}
+
 void ProjectPerformance::cancel(uint64_t owner, std::optional<uint64_t> token) noexcept {
   const auto mark = cancelledThrough_.load(std::memory_order_relaxed) + 1;
   for (auto &slot : slots_) {
@@ -169,12 +305,20 @@ void ProjectPerformance::cancel(uint64_t owner, std::optional<uint64_t> token) n
 ProjectPerformanceReceipt ProjectPerformance::release(const ProjectInputRelease &request) {
   if (!request.owner || !claimRequest(request.identity))
     return rejected(request.identity, "The project audio request is stale or duplicated");
+  if (privateStage_ && privateStage_->batch.owner == request.owner &&
+      (!request.token || std::any_of(privateStage_->batch.rows.begin(), privateStage_->batch.rows.end(),
+         [&](const auto &row) { return row.token == *request.token; })))
+    privateStage_.reset();
   cancel(request.owner, request.token);
   return {request.identity, Disposition::Admitted, {}, request.token, {}};
 }
 
 ProjectPerformanceReceipt ProjectPerformance::panic(const ProjectPerformanceIdentity &identity) {
   if (!claimRequest(identity)) return rejected(identity, "The project audio request is stale or duplicated");
+  if (privateStage_) {
+    epochHighWater_ = std::max(epochHighWater_, privateStage_->batch.epoch);
+    privateStage_.reset();
+  }
   discardedThroughEpoch_ = epochHighWater_;
   cancel(0, {});
   return {identity, Disposition::Admitted, {}, {}, {}};
@@ -270,9 +414,18 @@ bool ProjectPerformance::boundary(uint64_t frame, uint64_t revision, uint64_t or
   bool dispatched = false;
   for (size_t i = 0; i < count; ++i) {
     auto &slot = *due[i];
-    const auto &event = slot.prepared;
+    auto &event = slot.prepared;
+    const auto *voice = event.privateVoice.get();
+    const auto localSeconds = voice ? event.audibleStart - voice->occurrence.originSeconds : 0;
+    auto target = event.target;
+    if (voice) {
+      const auto &definition = voice->attackDefinition();
+      target.dispatchP1 = definition.dispatchP1(target.audibleP1);
+      writePrivateTarget(event.scoreLine.data() + 2, target.dispatchP1);
+    }
     const auto result = host_.startOwned(csound_,
-        {event.target, event.audibleStart, event.audibleDuration, event.scoreLine.c_str()}, &slot.activation);
+        {target, event.audibleStart, event.audibleDuration, event.scoreLine.c_str(), voice, localSeconds},
+        &slot.activation);
     if (result == -2) {
       report(slot, Disposition::Cancelled, frame, "The installed project input target changed before onset");
     } else if (result != 0) {

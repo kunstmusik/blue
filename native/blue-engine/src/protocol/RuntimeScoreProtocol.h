@@ -1,7 +1,11 @@
 #pragma once
 
+#include "SharedPrivateProtocol.h"
+
 #include "../automation/AutomationStore.h"
 #include "../csound/CsoundTypes.h"
+
+#include <tuple>
 
 #include <array>
 #include <cstddef>
@@ -409,6 +413,75 @@ struct RuntimeScoreSharedSnapshot {
     std::vector<RuntimeScoreSharedRecord> records;
     std::optional<RuntimeScoreSharedRetirement> retirement;
 };
+
+enum class SharedTransactionPurpose : uint8_t { Audition, Project, Apply, Live, Clip };
+enum class SharedTransactionAction : uint8_t { Adopt, Cancel, Stop, Return };
+enum class SharedTransactionOutcome : uint8_t {
+    Unavailable, Staged, Queued, Applied, Rejected, Cancelled, Stale, Ended, Retired, Expired, RuntimeFault
+};
+enum class SharedTransactionReason : uint8_t { None, Owner, Dependency, Capacity, Unsupported, Conflict };
+enum class SharedTransactionMode : uint8_t { Project, Audition, Parked };
+
+struct SharedTransactionHeader {
+    RuntimeScoreOwner owner;
+    uint64_t command = 0, epoch = 0, candidate = 0, run = 0, project = 0;
+    uint64_t orchestra = 0, mixer = 0, dependency = 0;
+
+    bool operator==(const SharedTransactionHeader& other) const noexcept {
+        return owner == other.owner &&
+            std::tie(command, epoch, candidate, run, project, orchestra, mixer, dependency) ==
+            std::tie(other.command, other.epoch, other.candidate, other.run, other.project,
+                     other.orchestra, other.mixer, other.dependency);
+    }
+};
+
+struct SharedTransactionStage {
+    SharedTransactionHeader header;
+    SharedTransactionPurpose purpose = SharedTransactionPurpose::Audition;
+    double startBeat = 0, endBeat = 0, tailSeconds = 0;
+    RuntimeScoreSharedCandidate score;
+    std::optional<SharedPrivateBundle> privateBundle;
+    std::string privateWire;
+    std::string inputWire;
+    std::vector<SharedPrivateValue> privateValues;
+    std::string valuesWire;
+};
+
+struct SharedTransactionDecision {
+    SharedTransactionHeader header;
+    SharedTransactionAction action = SharedTransactionAction::Adopt;
+    double anchorBeat = 0;
+
+    bool operator==(const SharedTransactionDecision& other) const noexcept {
+        return header == other.header && action == other.action && anchorBeat == other.anchorBeat;
+    }
+};
+
+struct SharedTransactionRead {
+    RuntimeScoreOwner owner;
+    uint64_t afterSequence = 0;
+};
+
+struct SharedTransactionReceipt {
+    SharedTransactionOutcome outcome = SharedTransactionOutcome::Unavailable;
+    SharedTransactionReason reason = SharedTransactionReason::None;
+    uint64_t command = 0, candidate = 0, sequence = 0, frame = 0, run = 0, project = 0;
+};
+
+struct SharedTransactionSnapshot {
+    SharedTransactionOutcome outcome = SharedTransactionOutcome::Unavailable;
+    uint64_t project = 0, pending = 0, run = 0, frame = 0;
+    SharedTransactionMode mode = SharedTransactionMode::Project;
+    double beat = 0;
+    uint32_t voiceCount = 0, pendingCount = 0;
+    std::vector<SharedTransactionReceipt> receipts;
+};
+
+bool parseSharedTransactionStage(const std::string& payload, SharedTransactionStage& output);
+bool parseSharedTransactionDecision(const std::string& payload, SharedTransactionDecision& output);
+bool parseSharedTransactionRead(const std::string& payload, SharedTransactionRead& output);
+std::string serializeSharedTransactionReceipt(const SharedTransactionReceipt& receipt);
+std::string serializeSharedTransactionSnapshot(const SharedTransactionSnapshot& snapshot);
 
 bool parseRuntimeScoreSharedCandidate(const std::string& payload, RuntimeScoreSharedCandidate& output);
 bool parseRuntimeScoreSharedControl(const std::string& payload, RuntimeScoreSharedControl& output);
