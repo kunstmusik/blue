@@ -173,6 +173,67 @@ for (const start of ['audition', 'play', 'power'] as const)
     30000,
   );
 
+it.skipIf(skipNative)(
+  'wraps a playing Machine to zero after a batched ruler gesture',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-machine-loop-'));
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    const { data } = createProjectPerformanceFixture();
+    const track = data.getScore().find((g) => g instanceof TrackLayerGroup) as TrackLayerGroup;
+    const machine = new Machine();
+    machine.setOutputMode('AUDIO');
+    machine.getBlueSynthBuilder().setInstrumentText('aTone oscili 0.01,330\nouts aTone,aTone');
+    machine.setSubjectiveDuration(TimeDuration.beats(13.390625));
+    track[0]!.splice(0, 1, machine);
+    data.setRenderStartTime(0);
+    data.setRenderEndTime(-1);
+    data.setLoopRendering(true);
+    const host = performanceHost(dir, 'alwaysOn', data);
+    const { project, shared } = host;
+    try {
+      await host.power();
+      expect(await shared.play(), JSON.stringify(shared.status())).toBe(true);
+      const history = new ProjectHistory({
+        session: project,
+        publishUpdated: () => shared.onProjectEdit(),
+      });
+      const editor = new MockHistoryContext('ruler');
+      const { documentId, revision } = project.read();
+      const result = await history.commit(
+        editor.nextCommitRequest(
+          documentId!,
+          revision,
+          'Select Render Range',
+          [2, 1, 0].map((renderStartTime) => ({
+            transport: { renderStartTime, renderEndTime: 3 },
+          })),
+          { gestureId: 'ruler', phase: 'begin' },
+        ),
+      );
+      expect(result.status).toBe('committed');
+      await shared.whenEditsSettled();
+      expect(project.read().data!.getRenderStartTime()).toBe(0);
+      for (let pass = 0; pass < 2; pass++) {
+        await vi.waitFor(async () => expect((await shared.observe())!.beat).toBeGreaterThan(2), {
+          timeout: 5000,
+        });
+        await vi.waitFor(async () => expect((await shared.observe())!.beat).toBeLessThan(1), {
+          timeout: 5000,
+        });
+      }
+      expect(host.start).toHaveBeenCalledTimes(1);
+    } finally {
+      await host.dispose();
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  25000,
+);
+
 function monoPcmWave(rate: number, frames: number, value: number): Buffer {
   const buffer = Buffer.from(buildWavBytes(1, rate, 16, frames));
   buffer.fill(Buffer.from([value & 0xff, (value >> 8) & 0xff]), 44);

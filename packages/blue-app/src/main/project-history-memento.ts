@@ -351,6 +351,7 @@ export function validatePreconditions(
 export function captureScalarFieldRecords(
   data: BlueData,
   patch: ProjectDocumentPatch,
+  range = { start: data.getRenderStartTime(), end: data.getRenderEndTime() },
 ): ScalarFieldRecord[] {
   const records: ScalarFieldRecord[] = [];
 
@@ -421,23 +422,28 @@ export function captureScalarFieldRecords(
   }
 
   if (patch.transport) {
-    if (patch.transport.renderStartTime !== undefined) {
-      records.push({
-        targetType: 'transport',
-        targetId: 'transport',
-        field: 'renderStartTime',
-        beforeValue: data.getRenderStartTime(),
-        afterValue: patch.transport.renderStartTime,
-      });
-    }
-    if (patch.transport.renderEndTime !== undefined) {
-      records.push({
-        targetType: 'transport',
-        targetId: 'transport',
-        field: 'renderEndTime',
-        beforeValue: data.getRenderEndTime(),
-        afterValue: patch.transport.renderEndTime,
-      });
+    const { renderStartTime, renderEndTime } = patch.transport;
+    if (renderStartTime !== undefined || renderEndTime !== undefined) {
+      // BlueData clears the end when the start crosses it. Treat both endpoints
+      // as one range, including when only one field was explicitly edited.
+      const start = renderStartTime ?? range.start;
+      const end = renderEndTime ?? range.end;
+      records.push(
+        {
+          targetType: 'transport',
+          targetId: 'transport',
+          field: 'renderStartTime',
+          beforeValue: range.start,
+          afterValue: start,
+        },
+        {
+          targetType: 'transport',
+          targetId: 'transport',
+          field: 'renderEndTime',
+          beforeValue: range.end,
+          afterValue: end <= start ? -1 : end,
+        },
+      );
     }
     if (patch.transport.loopRendering !== undefined) {
       records.push({
@@ -679,16 +685,24 @@ export function applyScalarFieldRecord(
  * Catches any exceptions per record to guarantee that rollback itself never throws.
  */
 export function rollbackScalarRecords(data: BlueData, records: readonly ScalarFieldRecord[]): void {
-  for (let i = records.length - 1; i >= 0; i--) {
-    const rec = records[i];
-    if (!rec) continue;
+  // Restore the start before its end even on reverse replay. Otherwise a
+  // later start can invalidate the old end before the start itself is restored.
+  const restore = (rec: ScalarFieldRecord) => {
     try {
       applyScalarFieldRecord(data, rec, 'reverse');
     } catch (e) {
       // Intentionally swallowed for no-throw rollback guarantee
       console.warn('rollbackScalarRecords warning for record:', rec, e);
     }
+  };
+  let end: ScalarFieldRecord | undefined;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const rec = records[i];
+    if (!rec) continue;
+    if (rec.targetType === 'transport' && rec.field === 'renderEndTime') end = rec;
+    else restore(rec);
   }
+  if (end) restore(end);
 }
 
 function isBsbSelectionOnly(patch: ProjectDocumentPatch): boolean {
@@ -763,16 +777,29 @@ export function prepareTransaction(
 
   // 3. Classify transaction
   if (allScalar) {
-    // Collect records
-    const allRecords: ScalarFieldRecord[] = [];
+    // The renderer can batch several moves in one gesture. Compare each
+    // write to the preceding value, then retain just the two history endpoints.
+    const fields = new Map<string, ScalarFieldRecord>();
+    const range = { start: data.getRenderStartTime(), end: data.getRenderEndTime() };
     const patchChanged: boolean[] = [];
     const patchAccepted: boolean[] = [];
     for (const patch of patches) {
-      const recs = captureScalarFieldRecords(data, patch);
-      allRecords.push(...recs);
-      patchChanged.push(recs.some((r) => r.beforeValue !== r.afterValue));
+      let changed = false;
+      for (const rec of captureScalarFieldRecords(data, patch, range)) {
+        const key = JSON.stringify([rec.targetType, rec.targetId, rec.field]);
+        const prior = fields.get(key);
+        changed ||= (prior ? prior.afterValue : rec.beforeValue) !== rec.afterValue;
+        if (prior) prior.afterValue = rec.afterValue;
+        else fields.set(key, rec);
+        if (rec.targetType === 'transport') {
+          if (rec.field === 'renderStartTime') range.start = Number(rec.afterValue);
+          if (rec.field === 'renderEndTime') range.end = Number(rec.afterValue);
+        }
+      }
+      patchChanged.push(changed);
       patchAccepted.push(true);
     }
+    const allRecords = [...fields.values()];
 
     // Apply scalar changes with rollback safety
     let appliedCount = 0;
