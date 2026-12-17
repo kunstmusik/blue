@@ -4,6 +4,7 @@ import { GenericScore } from '../sound-objects/generic-score';
 import { TimeBehavior } from '../sound-objects/time-behavior';
 import { TimeDuration } from '../time/time-duration';
 import { prepareSharedScore } from '../score/runtime-score';
+import { clipStartupFromScore } from './clips-test-fixtures';
 import { prepareClipPlayback, prepareClipPlaybackAsync } from './clip-playback';
 
 describe('Clips with live Orchestra definitions', () => {
@@ -59,7 +60,7 @@ describe('Clips with live Orchestra definitions', () => {
       { liveOrchestra: withOverlay, sharedOrchestra: true },
       undefined,
       undefined,
-      { ...startup, clips: [] },
+      clipStartupFromScore(startup),
     );
     if (!clipped.eligible) throw new Error(clipped.reason);
     expect(clipped.clips[0]!.events).toMatchObject([
@@ -114,7 +115,7 @@ describe('Clips with live Orchestra definitions', () => {
       id: drumClipId,
       item: placement,
     });
-    const compiled = { ...startup, clips: [] as const };
+    const compiled = clipStartupFromScore(startup);
     const launch = (acceptedColdPublicIds?: ReadonlySet<number>) =>
       prepareClipPlaybackAsync(
         data,
