@@ -1,4 +1,4 @@
-import { validateMachineTableMedia } from './machine-table-media';
+import { MachineSampleTables, validateMachineTableMedia } from './machine-table-media';
 import { createExternalMachineExecutor } from './external-executor';
 import { SharedAudition } from './shared-audition';
 import {
@@ -147,6 +147,7 @@ interface SharedClip {
 
 interface Graph {
   machines: SharedMachineReconciliation;
+  sampleTables: MachineSampleTables;
   auditionPlan?: SharedMachinePlan;
   performance?: ProjectPerformance;
   /** Last confirmed publication. The UI poll can still describe an earlier score. */
@@ -809,7 +810,7 @@ export class SharedProjectPlayback {
     const preparingCurrent = () => current() && (!extension || extension.current());
     const update = async () => {
       if (!preparingCurrent()) return;
-      const reconcileMachines = graph.machines.publication();
+      let reconcileMachines: ReturnType<SharedMachineReconciliation['publication']> | undefined;
       const leases: Lease[] = [];
       const clipLeases: Lease[] = [];
       const heldReturns: bigint[] = [];
@@ -862,15 +863,25 @@ export class SharedProjectPlayback {
           heldReturns.push(held.identity);
         }
         if (!preparingCurrent()) return;
+        const directory = this.deps.projectDirectory();
+        const installedMachineTables = await this.prepareMachineSamples(
+          graph,
+          data,
+          directory,
+          preparingCurrent,
+        );
+        if (!preparingCurrent()) return;
+        reconcileMachines = graph.machines.publication();
         const requested = await this.prepareScore(
           data,
-          this.deps.projectDirectory(),
+          directory,
           graph.signal,
           preparingCurrent,
           leases,
           graph.emitMetering,
           graph.liveMixer,
           {
+            installedMachineTables,
             readerStartBeat: readerStart,
             readerEndBeat: readerUnbounded ? -1 : data.getRenderEndTime(),
             orchestra: orchestraOptions(graph),
@@ -904,7 +915,7 @@ export class SharedProjectPlayback {
         // A removed source must stop even when the new mixer or instrument
         // layout cannot be installed in this graph. Keep the existing
         // orchestra and bindings for the surviving sources.
-        const prepared = needsReopen
+        let prepared = needsReopen
           ? {
               ...graph.prepared,
               trackIds: graph.prepared.trackIds.filter((id) => keptTracks.has(id)),
@@ -1020,7 +1031,7 @@ export class SharedProjectPlayback {
           this.retainClips(graph, clips, next.revision, snapshot.limits.appliedRecords, clipLeases);
           await this.awaitRevision(graph, next.revision, needsReopen ? latest.runToken : undefined);
           if (!needsReopen && this.graph === graph && !graph.signal.aborted) {
-            reconcileMachines(undefined, () => {
+            const published = reconcileMachines?.(undefined, () => {
               const owners = new Set<string>();
               for (const plan of [
                 prepared.privateMachinePlan,
@@ -1029,6 +1040,20 @@ export class SharedProjectPlayback {
                 for (const occurrence of plan?.occurrences ?? []) owners.add(occurrence.ownerId);
               return owners;
             });
+            // A filtered Machine did not publish a definition. Keep its accepted
+            // model and table binding together for independent Live and Clip triggers.
+            const previous = graph.prepared.startup.machineTables;
+            const banks = prepared.startup.machineTables;
+            if (
+              published &&
+              previous &&
+              banks?.some((bank, i) => bank !== previous[i] && !published.has(bank.ownerId))
+            ) {
+              const machineTables = banks.map((bank, i) =>
+                published.has(bank.ownerId) ? bank : (previous[i] ?? bank),
+              );
+              prepared = { ...prepared, startup: { ...prepared.startup, machineTables } };
+            }
           }
         };
         const gateIntent = needsReopen
@@ -1118,7 +1143,9 @@ export class SharedProjectPlayback {
       } finally {
         if (scoreIssue && current()) {
           graph.scoreIssue = scoreIssue;
-          reconcileMachines(scoreIssue.reason ?? 'Reopen Project Audio to update the Machine.');
+          (reconcileMachines ?? graph.machines.publication())(
+            scoreIssue.reason ?? 'Reopen Project Audio to update the Machine.',
+          );
           const snapshot = await graph.handle.read().catch(() => null);
           const groups = new Set(
             snapshot?.tracks.flatMap(({ pending }) =>
@@ -1146,6 +1173,38 @@ export class SharedProjectPlayback {
       () => {},
     );
     return updated;
+  }
+
+  private async prepareMachineSamples(
+    graph: Graph,
+    data: BlueData,
+    directory: string | null,
+    preparingCurrent: () => boolean,
+  ) {
+    const installedMachineTables = [...(graph.prepared.startup.machineTables ?? [])];
+    for (const [index, bank] of installedMachineTables.entries()) {
+      const edit = graph.machines.sampleEdit(bank);
+      if (!edit) continue;
+      try {
+        const next = await graph.sampleTables.prepare(
+          bank,
+          edit.model,
+          directory,
+          this.deps.sampleDirectory?.(data, directory) ?? process.env.SFDIR ?? null,
+          graph.handle.evaluate,
+          preparingCurrent,
+        );
+        if (!preparingCurrent()) return undefined;
+        if (next) {
+          installedMachineTables[index] = next;
+          edit.stage();
+        }
+      } catch (error) {
+        if (!preparingCurrent()) return undefined;
+        edit.fail(error instanceof Error ? error.message : String(error));
+      }
+    }
+    return installedMachineTables;
   }
 
   private async publishMachineControlsAfterScoreFailure(graph: Graph, current: () => boolean) {
@@ -2735,6 +2794,7 @@ export class SharedProjectPlayback {
           }),
         );
       const graph: Graph = {
+        sampleTables: new MachineSampleTables(),
         machines: new SharedMachineReconciliation(data, project.revision, project.stateId),
         liveMixerControlChannels,
         startupTrackIds: prepared.trackIds,
@@ -3200,6 +3260,7 @@ export class SharedProjectPlayback {
       readerExtensionOf,
       selected,
       selectionTables,
+      installedMachineTables,
     }: {
       readerStartBeat?: number;
       readerEndBeat?: number;
@@ -3208,6 +3269,7 @@ export class SharedProjectPlayback {
       readerExtensionOf?: Eligible['startup'];
       selected?: readonly ScoreObject[];
       selectionTables?: Eligible['startup']['machineTables'];
+      installedMachineTables?: Eligible['startup']['machineTables'];
     } = {},
   ): Promise<Eligible> {
     const assertCurrent = () => {
@@ -3287,7 +3349,7 @@ export class SharedProjectPlayback {
         return client ?? undefined;
       },
       installedMachineTables: this.graph
-        ? (this.graph.prepared.startup.machineTables ?? [])
+        ? (installedMachineTables ?? this.graph.prepared.startup.machineTables ?? [])
         : selectionTables,
       acceptedPrivateMachineInstruments: this.graph?.machines.instruments(!selected),
       startupTrackIds,
@@ -3773,7 +3835,8 @@ export class SharedProjectPlayback {
       privateMachines: !!graph.handle.audition?.privateMachines,
       isCurrent,
       ensureJavaRuntime: async () => (await this.deps.ensureJava?.(data)) ?? undefined,
-      acceptedPrivateMachineInstruments: graph.machines.instruments(true),
+      // Only a refresh in a pending Score revision may see its staged sources.
+      acceptedPrivateMachineInstruments: graph.machines.instruments(score !== graph.prepared),
       getSourceIdentity: getRuntimeScoreSourceIdentity,
       liveOrchestra: orchestraOptions(graph),
       startupTrackIds: graph.startupTrackIds,

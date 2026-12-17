@@ -1,6 +1,8 @@
 import { createHash } from 'node:crypto';
 import {
+  BSBFileSelector,
   prepareSharedMachineInstrument,
+  type SharedMachineTableBank,
   type BlueSynthBuilder,
   type BlueData,
   type Machine,
@@ -205,6 +207,50 @@ export class SharedMachineReconciliation {
     while (this.history.size > 201) this.history.delete(this.history.keys().next().value!);
   }
 
+  /** Change only installed sample selectors. Never take a pending instrument
+   * draft along with a file choice. History restores its exact published model. */
+  sampleEdit(bank: SharedMachineTableBank) {
+    const row = this.owners.get(bank.ownerId);
+    if (!bank.sampleWidgets || !row?.accepted) return;
+    const target = row.restoring ?? row.current;
+    if (target.source === row.accepted.source) return;
+    const source = row.accepted.model.getGraphicInterface();
+    const next = target.model.getGraphicInterface();
+    let copy: BlueSynthBuilder | undefined;
+    for (const id of new Set(Object.values(bank.sampleWidgets))) {
+      const before = source.findWidgetById(id);
+      const after = next.findWidgetById(id);
+      if (
+        !(before instanceof BSBFileSelector) ||
+        !(after instanceof BSBFileSelector) ||
+        after.stringChannelEnabled ||
+        before.objectName !== after.objectName ||
+        before.fileName === after.fileName
+      )
+        continue;
+      copy ??= row.accepted.model.deepCopy('history');
+      const widget = copy.getGraphicInterface().findWidgetById(id);
+      if (widget instanceof BSBFileSelector) widget.setPresetValue(after.fileName);
+    }
+    if (!copy) return;
+    const version = row.restoring ?? {
+      model: copy,
+      source: sourceOf(copy),
+      revision: target.revision,
+    };
+    return {
+      model: version.model,
+      stage: () => {
+        row.restoring = version;
+        this.updateState(row);
+      },
+      fail: (reason: string) => {
+        row.restoring = undefined;
+        this.updateState(row, reason);
+      },
+    };
+  }
+
   /** Capture the sources represented by this Score publication. Its receipt can
    * land after another document revision, which does not undo native adoption. */
   publication() {
@@ -232,6 +278,7 @@ export class SharedMachineReconciliation {
         this.updateState(row, reason);
       }
       if (!reason && this.revision === revision) this.remember();
+      return publishedOwners;
     };
   }
   instruments(restoring = false) {

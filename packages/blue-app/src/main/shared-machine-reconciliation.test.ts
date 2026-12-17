@@ -1,5 +1,5 @@
 import { it, expect } from 'vite-plus/test';
-import { BSBKnob, Machine, TrackLayerGroup, Instance } from '@blue/data';
+import { BSBFileSelector, BSBKnob, Machine, TrackLayerGroup, Instance } from '@blue/data';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
 import { getRuntimeScoreSourceIdentity } from '../shared/project-editor/identity';
@@ -338,4 +338,50 @@ it('allows Apply when a history restore has no participating occurrence', () => 
     state: 'applied',
     acceptedRevision: 5,
   });
+});
+
+it('restores sample selections independently of a pending instrument draft on both linked placements', () => {
+  const { data, machine, selections } = fixture();
+  const instrument = machine.getBlueSynthBuilder();
+  const file = new BSBFileSelector();
+  file.id = 'file';
+  file.objectName = 'source';
+  file.stringChannelEnabled = false;
+  file.setPresetValue('a.wav');
+  instrument.getGraphicInterface().getRootGroup().addChild(file);
+  instrument.setGlobalOrc('giFile ftgen 0,0,0,1,"<source>",0,0,0');
+  const ownerId = getRuntimeScoreSourceIdentity(machine);
+  const bank = {
+    ownerId,
+    namespace: 'mt1',
+    name: 'source',
+    startup: '',
+    files: [],
+    sampleWidgets: { giBlueMachineTable_mt1_0: file.id },
+  };
+  const runtime = new SharedMachineReconciliation(data, 1, 'start');
+  const accepted = () => runtime.instruments().get(ownerId)!;
+  instrument.setInstrumentText('unfinished');
+  runtime.sync(data, 2, 'draft');
+  const select = (path: string, rev: number, state: string) => {
+    file.setPresetValue(path);
+    runtime.sync(data, rev, state);
+    const edit = runtime.sampleEdit(bank)!;
+    expect(edit.model.getInstrumentText()).toBe('original');
+    expect(edit.model.generateGlobalOrc()).toContain(path);
+    edit.stage();
+    return runtime.publication();
+  };
+  const publish = select('b.wav', 3, 'second');
+  expect(accepted().generateGlobalOrc()).toContain('a.wav');
+  publish();
+  expect(accepted().generateGlobalOrc()).toContain('b.wav');
+  select('a.wav', 4, 'draft')();
+  expect(accepted().generateGlobalOrc()).toContain('a.wav');
+  select('b.wav', 5, 'second')();
+  expect(accepted().generateGlobalOrc()).toContain('b.wav');
+  for (const id of selections) expect(runtime.status()[id]?.state).toBe('pending');
+  select('c.wav', 6, 'third')('rejected');
+  expect(accepted().generateGlobalOrc()).toContain('b.wav');
+  for (const id of selections) expect(runtime.status()[id]?.state).toBe('failed');
 });

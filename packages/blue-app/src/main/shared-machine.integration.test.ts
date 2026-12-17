@@ -1,4 +1,5 @@
 import {
+  BSBFileSelector,
   BSBKnob,
   GenericInstrument,
   Instance,
@@ -9,14 +10,17 @@ import {
   TimeDuration,
   TimeBehavior,
 } from '@blue/data';
+import { buildWavBytes } from '@blue/data/test-support/audio-fixtures';
 import { tmpdir } from 'node:os';
-import { mkdtemp, rm, readFile } from 'node:fs/promises';
+import { mkdtemp, rm, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { it, expect, vi } from 'vite-plus/test';
 import { createProjectPerformanceFixture } from '../test-support/project-performance';
 import { createScoreDocumentSnapshot } from '../shared/project-editor';
+import type { MachineEditorPatch } from '../shared/project-editor/contract';
 import { performanceHost, skipNative } from './project-performance-test-support';
-import { createDeferred } from './project-history-test-support';
+import { ProjectHistory } from './project-history';
+import { createDeferred, MockHistoryContext } from './project-history-test-support';
 import { clearSettingsCache, setSettingsFilePathForTesting } from './program-settings-store';
 vi.mock('electron', () => ({
   app: { getPath: () => tmpdir() },
@@ -168,6 +172,112 @@ for (const start of ['audition', 'play', 'power'] as const)
     },
     30000,
   );
+
+function monoPcmWave(rate: number, frames: number, value: number): Buffer {
+  const buffer = Buffer.from(buildWavBytes(1, rate, 16, frames));
+  buffer.fill(Buffer.from([value & 0xff, (value >> 8) & 0xff]), 44);
+  return buffer;
+}
+
+it.skipIf(skipNative)(
+  'loads a changed Machine sample for future attacks without applying a pending instrument draft',
+  async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'blue-machine-sample-'));
+    const master = join(dir, 'master.bluemast');
+    setSettingsFilePathForTesting(join(dir, 'settings.json'));
+    clearSettingsCache();
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_TEST_PROFILE', '1');
+    vi.stubEnv('BLUE_SHARED_PLAYBACK_CAPTURE_PATH', master);
+    try {
+      const { data, settings } = createProjectPerformanceFixture({ kind: 'zero-track' });
+      await Promise.all([
+        writeFile(join(dir, 'sample-a.wav'), monoPcmWave(settings.sampleRate, 64, 8192)),
+        writeFile(join(dir, 'sample-b.wav'), monoPcmWave(settings.sampleRate, 128, -16384)),
+      ]);
+      const machine = new Machine();
+      machine.setName('Sample reader');
+      machine.setOutputMode('BOTH');
+      machine.setScoreMode('CSOUND_SCORE');
+      machine.setTimeBehavior(TimeBehavior.NONE);
+      machine.setSubjectiveDuration(TimeDuration.beats(8));
+      machine.setNoteText('i<MACHINE_ID> 0 7\ni<MACHINE_ID> 4 2');
+      const instrument = machine.getBlueSynthBuilder();
+      const file = new BSBFileSelector();
+      file.id = 'sample-file';
+      file.objectName = 'filename';
+      file.fileName = 'sample-a.wav';
+      file.stringChannelEnabled = false;
+      instrument.getGraphicInterface().getRootGroup().addChild(file);
+      instrument.setGlobalOrc('giSample ftgen 0,0,0,-1,"<filename>",0,0,1');
+      instrument.setInstrumentText(
+        'kLevel table 0, giSample\naLevel upsamp kLevel\nouts aLevel,aLevel',
+      );
+      const layer = (data.getScore()[0] as PolyObject)[0]!;
+      layer.splice(0, layer.length, machine);
+      const target =
+        createScoreDocumentSnapshot(data).layerGroups[0]!.layers[0]!.items[0]!.editorTarget!;
+      const widgetId = file.id;
+      const host = performanceHost(dir, 'alwaysOn', data);
+      const { project, shared } = host;
+      const history = new ProjectHistory({
+        session: project,
+        publishUpdated: () => shared.onProjectEdit(),
+      });
+      const editor = new MockHistoryContext('machine-sample');
+      const edit = async (label: string, patch: MachineEditorPatch) => {
+        const { documentId, revision } = project.read();
+        const result = await history.commit(
+          editor.nextCommitRequest(documentId!, revision, label, [
+            { score: { type: 'updateTypeSpecificEditor', target, patch: { machine: patch } } },
+          ]),
+        );
+        expect(result.status, 'reason' in result ? result.reason : undefined).toBe('committed');
+        await shared.whenEditsSettled();
+      };
+      try {
+        await host.power();
+        expect(await shared.play(), JSON.stringify(shared.status())).toBe(true);
+        await vi.waitFor(async () => expect((await shared.observe())!.beat).toBeGreaterThan(0.5));
+        await edit('Edit Machine instrument', {
+          type: 'setInstrument',
+          field: 'instrumentText',
+          value: 'not a valid Csound instrument',
+        });
+        await edit('Choose Machine sample', {
+          type: 'bsbInterface',
+          patch: {
+            type: 'updateWidgetProperties',
+            widgetId,
+            properties: { fileName: 'sample-b.wav' },
+          },
+        });
+        expect(shared.status().machineApplications?.[target.selectionId]?.state).toBe('pending');
+        await vi.waitFor(async () => expect((await shared.observe())!.beat).toBeGreaterThan(6.5), {
+          timeout: 5000,
+        });
+        expect(host.start).toHaveBeenCalledTimes(1);
+      } finally {
+        await host.dispose();
+      }
+      const pcm = await readFile(master);
+      expect(pcm.subarray(0, 8).toString()).toBe('BLUEMAST');
+      const levelAt = (frame: number) => pcm.readDoubleLE(16 + frame * 16);
+      const frames = (pcm.length - 16) / 16;
+      let onset = 0;
+      while (onset < frames && levelAt(onset) === 0) onset++;
+      expect(frames - onset).toBeGreaterThan(settings.sampleRate * 3.1);
+      expect(levelAt(onset + settings.sampleRate)).toBeCloseTo(0.25, 6);
+      expect(levelAt(onset + settings.sampleRate * 2.25)).toBeCloseTo(-0.25, 6);
+      expect(levelAt(onset + settings.sampleRate * 3.125)).toBeCloseTo(0.25, 6);
+    } finally {
+      vi.unstubAllEnvs();
+      clearSettingsCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+  15000,
+);
+
 for (const mode of ['AUDIO', 'BOTH'] as const)
   it.skipIf(skipNative)(
     'stages ' + mode + ' Machine changes and retains the last accepted body on failure',

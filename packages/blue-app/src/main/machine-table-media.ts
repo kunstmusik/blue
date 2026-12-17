@@ -1,5 +1,11 @@
 import { stat } from 'node:fs/promises';
 import { basename, join, sep } from 'node:path';
+import {
+  prepareMachineSampleChange,
+  type BlueSynthBuilder,
+  type SharedMachineTableBank,
+} from '@blue/data';
+import type { SharedPlaybackEngineHandle } from './engine-bridge';
 import { readAudioFileMetadataHeader } from './audio-file-metadata';
 import { resolveOwnedAudioPath } from './audio-path';
 
@@ -76,5 +82,64 @@ export async function validateMachineTableMedia(
         `Machine ${JSON.stringify(name)} cannot load ${JSON.stringify(filename)} because its GEN01 offset of ${skipSeconds} seconds exceeds the recording duration of ${duration} seconds. Reduce the skip time or select a longer recording.`,
       );
     }
+  }
+}
+
+// Old voices can still hold pointers to these tables. Keep them for the life of
+// one graph, bound cumulative loads, and reuse resident bindings on undo/redo.
+export class MachineSampleTables {
+  private readonly resident = new Map<string, SharedMachineTableBank>();
+  private loads = 0;
+  private samples = 0;
+
+  async prepare(
+    bank: SharedMachineTableBank,
+    model: BlueSynthBuilder,
+    directory: string | null,
+    sfDir: string | null,
+    evaluate: SharedPlaybackEngineHandle['evaluate'],
+    current: () => boolean,
+  ) {
+    const change = prepareMachineSampleChange(bank, model, 'load' + (this.loads + 1));
+    if (!change) return;
+    if (!change.declarations) return change.bank;
+    const key = JSON.stringify([bank.ownerId, change.bank.sampleBinding!.startup]);
+    const existing = this.resident.get(key);
+    if (existing) return existing;
+    if (!evaluate) throw new Error('Reopen Project Audio to load this Machine sample.');
+    let count = 0;
+    for (const { path, skipSeconds, channel } of change.files) {
+      const metadata = await inspectMachineTableMedia(path, directory, sfDir);
+      if (!current()) return;
+      const file = basename(path.replaceAll(/[\\/]/g, sep));
+      const label = 'Machine “' + bank.name + '” cannot load “' + file + '”. ';
+      if (!metadata) throw new Error(label + 'Choose a readable WAV or AIFF recording.');
+      if (channel > metadata.channels) throw new Error(label + 'The selected channel is missing.');
+      const skip = Math.round(skipSeconds * metadata.sampleRate);
+      if (skip >= metadata.frameCount)
+        throw new Error(label + 'Reduce the skip time or choose a longer recording.');
+      count += (metadata.frameCount - skip) * (channel === 0 ? metadata.channels : 1);
+    }
+    if (this.loads + change.files.length > 64 || this.samples + count > 32 * 1024 * 1024)
+      throw new Error(
+        'Machine sample capacity reached. Reopen Project Audio to release prior recordings.',
+      );
+    // Even an interrupted or unsuccessful evaluation can have installed tables.
+    this.loads += change.files.length;
+    this.samples += count;
+    const result = await evaluate(
+      {
+        editorKind: 'orc',
+        sourcePanelId: 'machine-sample',
+        requestId: this.loads,
+        text: change.declarations,
+        fence: null,
+      },
+      current,
+    );
+    if (!result.ok || result.disposition !== 'evaluated')
+      throw new Error(result.message || 'Csound could not load the Machine sample.');
+    this.resident.set(key, change.bank);
+    return change.bank;
   }
 }
