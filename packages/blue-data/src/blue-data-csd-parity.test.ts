@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { BlueData } from './blue-data';
 import { Arrangement } from './arrangement';
 import { Channel } from './mixer/channel';
+import { JavaScriptInstrument } from './instruments/javascript-instrument';
 import { GenericInstrument } from './instruments/generic-instrument';
 import { BlueSynthBuilder } from './instruments/blue-synth-builder';
 import { OpcodeDefinition } from './opcodes/opcode-definition';
@@ -21,7 +22,11 @@ import {
   processCommandBlocks,
 } from './utilities/csd-render';
 import { initializeJavaScriptRuntime } from './javascript-runtime';
-import { prepareRuntimeScore, prepareSharedScore } from './score/runtime-score';
+import {
+  prepareRuntimeScore,
+  prepareSharedScore,
+  prepareSharedScoreAsync,
+} from './score/runtime-score';
 import { GenericScore } from './sound-objects/generic-score';
 import { PianoRoll } from './sound-objects/piano-roll';
 import { PianoNote } from './sound-objects/piano-roll/piano-note';
@@ -70,13 +75,12 @@ const hasCsound7 =
   /Csound version 7\./.test(csoundVersion.stdout + csoundVersion.stderr);
 
 function globalUdoFixture(
-  createVoice: () => GenericInstrument | BlueSynthBuilder,
+  voice: GenericInstrument | BlueSynthBuilder | JavaScriptInstrument,
   printValues = false,
 ): BlueData {
   const data = new BlueData();
   data.getMixer().setEnabled(false);
   const other = new GenericInstrument();
-  const voice = createVoice();
   const classic = new OpcodeDefinition();
   classic.setName('ReviewGain');
   classic.setOutTypes('i');
@@ -109,6 +113,8 @@ function globalUdoFixture(
       : []),
   ].join('\n');
   if (voice instanceof GenericInstrument) voice.setText(body);
+  else if (voice instanceof JavaScriptInstrument)
+    voice.setText('instrument = ' + JSON.stringify(body));
   else voice.setInstrumentText(body);
   data.getArrangement().addInstrumentWithId(other, '1');
   data.getArrangement().addInstrumentWithId(voice, '2');
@@ -121,10 +127,28 @@ function globalUdoFixture(
 describe.each([
   ['Generic Instrument', () => new GenericInstrument()],
   ['BlueSynthBuilder', () => new BlueSynthBuilder()],
+  ['JavaScript Instrument', () => new JavaScriptInstrument()],
 ] as const)('%s Global Orc UDO declarations', (_, createVoice) => {
-  it('renames a declared UDO and its calls after a collision', () => {
-    const data = globalUdoFixture(createVoice);
-    const common = prepareSharedScore(data, { liveOrchestra: {} });
+  it('keeps literals and comments intact without a matching forward declaration', () => {
+    const voice = createVoice();
+    const data = globalUdoFixture(voice);
+    const path = 'gSFile = "Sounds/Soft ReviewGain Pad.wav"';
+    for (const comment of ['; A ReviewGain B', '/* declare ReviewGain(value:i):i */']) {
+      voice.setGlobalOrc([path, comment, 'giReviewBase init 3', 'giLevel ReviewGain 5'].join('\n'));
+      const csd = data.toDiskCSD();
+      expect(csd).toContain(path);
+      expect(csd).toContain(comment);
+      expect(csd).toContain('giLevel uniqueUDO0 5');
+    }
+  });
+
+  it('renames a declared UDO and its calls after a collision', async () => {
+    const voice = createVoice();
+    const data = globalUdoFixture(voice);
+    const common =
+      voice instanceof JavaScriptInstrument
+        ? await prepareSharedScoreAsync(data)
+        : prepareSharedScore(data, { liveOrchestra: {} });
     if (!common.eligible) throw new Error(common.reason);
     expect(common.startup.liveOrchestraUnavailable).toBeUndefined();
     for (const csd of [
@@ -152,7 +176,7 @@ describe.each([
       const directory = mkdtempSync(join(tmpdir(), 'blue-global-udo-'));
       try {
         const csd = join(directory, 'global-udo.csd');
-        const data = globalUdoFixture(createVoice, true);
+        const data = globalUdoFixture(createVoice(), true);
         for (const text of [data.toDiskCSD(), data.toRealtimePlaybackCSD().csdText]) {
           writeFileSync(csd, text);
           const performance = spawnSync('csound', ['-n', '-d', csd], { encoding: 'utf8' });

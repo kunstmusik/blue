@@ -3,7 +3,7 @@ import { XmlLoadContext, requireXmlValue } from '../serialization/xml-load';
 import type { XmlDiagnosticSink } from '../serialization/xml-load';
 import { checkShape, readText, parseXmlBoolean } from '../utilities/xml';
 import { OpcodeList } from '../opcodes/opcode-list';
-import { replaceOpcodeNames } from '../utilities/text';
+import { replaceGlobalOrcOpcodeNames, replaceOpcodeNames } from '../utilities/text';
 import {
   appendUserDefinedOpcodes,
   compiledInstrumentOpcodeRenames,
@@ -96,8 +96,13 @@ export class JavaScriptInstrument extends Instrument {
     );
   }
 
+  /** Resolves local opcode declarations and calls in the global orchestra for this compilation. */
   override generateGlobalOrc(): string | null {
-    return this._globalOrc || null;
+    if (!this._globalOrc) return null;
+    // Java returns the authored text here. Match Blue's other instrument types so
+    // a collision cannot bind global calls to a different instrument's opcode.
+    const renames = compiledInstrumentOpcodeRenames.get(this);
+    return renames?.size ? replaceGlobalOrcOpcodeNames(renames, this._globalOrc) : this._globalOrc;
   }
 
   override generateGlobalSco(): string | null {
