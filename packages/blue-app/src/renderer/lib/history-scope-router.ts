@@ -13,6 +13,7 @@ import {
   getProjectDocumentId,
   getProjectDocumentRevision,
   getProjectHistoryParticipantContextId,
+  reportProjectPatchError,
   reserveProjectHistoryContextSequence,
   useProjectStore,
 } from '../stores/project-store';
@@ -153,62 +154,71 @@ function reportHistoryCommandFailure(
   toast.error(`${action === 'undo' ? 'Undo' : 'Redo'} failed${detail ? `: ${detail}` : ''}`);
 }
 
-/**
- * Executes a project-scoped undo through the canonical IPC bridge.
- */
-export async function executeProjectUndo(hostDocument?: Document): Promise<void> {
-  const documentId = getProjectDocumentId();
-  const sessionId = useProjectStore.getState().sessionId;
-  if (!documentId || !window.blueAPI?.undoProjectHistory) return;
-
-  await settleHistoryEditors(hostDocument, 'undo');
-  flushFocusedProjectEditor(hostDocument);
-
-  const response = await window.blueAPI.undoProjectHistory({
-    documentId,
-    operationId: `undo-${crypto.randomUUID()}`,
-    expectedRevision: getProjectDocumentRevision(),
-    contextSequence: reserveProjectHistoryContextSequence(),
-    origin: { contextId: getProjectHistoryParticipantContextId(), viewId: 'workbench' },
-  });
-
-  if (response.status === 'committed') {
-    acceptProjectDocumentRevision(sessionId, response.revision);
-  } else if (response.status === 'stale') {
-    acceptProjectDocumentRevision(sessionId, response.currentRevision);
-  } else if (response.status === 'unchanged') {
-    acceptProjectDocumentRevision(sessionId, response.revision);
-  }
-  reportHistoryCommandFailure('undo', response);
+function isCurrentProject(documentId: string, sessionId: number): boolean {
+  return (
+    !!documentId &&
+    getProjectDocumentId() === documentId &&
+    useProjectStore.getState().sessionId === sessionId
+  );
 }
 
-/**
- * Executes a project-scoped redo through the canonical IPC bridge.
- */
-export async function executeProjectRedo(hostDocument?: Document): Promise<void> {
-  const documentId = getProjectDocumentId();
-  const sessionId = useProjectStore.getState().sessionId;
-  if (!documentId || !window.blueAPI?.redoProjectHistory) return;
-
-  await settleHistoryEditors(hostDocument, 'redo');
-  flushFocusedProjectEditor(hostDocument);
-
-  const response = await window.blueAPI.redoProjectHistory({
-    documentId,
-    operationId: `redo-${crypto.randomUUID()}`,
-    expectedRevision: getProjectDocumentRevision(),
-    contextSequence: reserveProjectHistoryContextSequence(),
-    origin: { contextId: getProjectHistoryParticipantContextId(), viewId: 'workbench' },
-  });
-
-  if (response.status === 'committed') {
+function acceptHistoryRevision(sessionId: number, response: ProjectHistoryResponse): void {
+  if (response.status === 'committed' || response.status === 'unchanged') {
     acceptProjectDocumentRevision(sessionId, response.revision);
   } else if (response.status === 'stale') {
     acceptProjectDocumentRevision(sessionId, response.currentRevision);
-  } else if (response.status === 'unchanged') {
-    acceptProjectDocumentRevision(sessionId, response.revision);
   }
-  reportHistoryCommandFailure('redo', response);
+}
+
+async function executeProjectHistoryAction(
+  action: 'undo' | 'redo',
+  hostDocument?: Document,
+): Promise<void> {
+  const documentId = getProjectDocumentId();
+  const sessionId = useProjectStore.getState().sessionId;
+  const method = action === 'undo' ? 'undoProjectHistory' : 'redoProjectHistory';
+  if (!documentId || !window.blueAPI?.[method]) return;
+
+  try {
+    await settleHistoryEditors(hostDocument, action);
+    if (!isCurrentProject(documentId, sessionId)) return;
+    flushFocusedProjectEditor(hostDocument);
+  } catch (error) {
+    reportProjectPatchError(error);
+    return;
+  }
+  if (!isCurrentProject(documentId, sessionId)) return;
+
+  let response: ProjectHistoryResponse;
+  try {
+    response = await window.blueAPI[method]({
+      documentId,
+      operationId: `${action}-${crypto.randomUUID()}`,
+      expectedRevision: getProjectDocumentRevision(),
+      contextSequence: reserveProjectHistoryContextSequence(),
+      origin: { contextId: getProjectHistoryParticipantContextId(), viewId: 'workbench' },
+    });
+  } catch (error) {
+    if (!isCurrentProject(documentId, sessionId)) return;
+    reportHistoryCommandFailure(action, {
+      status: 'failed',
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return;
+  }
+
+  // A late receipt must never switch the queue back to a replaced session.
+  if (!isCurrentProject(documentId, sessionId)) return;
+  acceptHistoryRevision(sessionId, response);
+  reportHistoryCommandFailure(action, response);
+}
+
+export function executeProjectUndo(hostDocument?: Document): Promise<void> {
+  return executeProjectHistoryAction('undo', hostDocument);
+}
+
+export function executeProjectRedo(hostDocument?: Document): Promise<void> {
+  return executeProjectHistoryAction('redo', hostDocument);
 }
 
 export interface FinishProjectGestureOptions {
@@ -232,15 +242,9 @@ export async function finishProjectGesture(
 ): Promise<ProjectHistoryResponse> {
   await useProjectStore.getState().flushPendingPatches();
 
-  const currentDocId = getProjectDocumentId();
-  const currentSessionId = useProjectStore.getState().sessionId;
   const operationId = `${options.phase ?? 'end'}-${crypto.randomUUID()}`;
 
-  if (
-    !currentDocId ||
-    currentDocId !== options.documentId ||
-    currentSessionId !== options.sessionId
-  ) {
+  if (!isCurrentProject(options.documentId, options.sessionId)) {
     return {
       status: 'invalid',
       operationId,
@@ -276,10 +280,8 @@ export async function finishProjectGesture(
 
   const response = await window.blueAPI.commitProjectHistory(request);
 
-  if (response.status === 'committed' || response.status === 'unchanged') {
-    acceptProjectDocumentRevision(options.sessionId, response.revision);
-  } else if (response.status === 'stale') {
-    acceptProjectDocumentRevision(options.sessionId, response.currentRevision);
+  if (isCurrentProject(options.documentId, options.sessionId)) {
+    acceptHistoryRevision(options.sessionId, response);
   }
 
   return response;
@@ -425,11 +427,7 @@ export async function dispatchHistoryAction(
   }
 
   // Project scope
-  if (action === 'undo') {
-    await executeProjectUndo(hostDocument);
-  } else {
-    await executeProjectRedo(hostDocument);
-  }
+  await executeProjectHistoryAction(action, hostDocument);
 
   return { handled: true, scope: 'project' };
 }
