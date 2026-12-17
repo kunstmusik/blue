@@ -6,10 +6,25 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { toast } from 'sonner';
 import type { LiveOrchestraStatusSnapshot } from '../../shared/live-orchestra';
 import type {
+  InstrumentPatch,
   TrackInstrumentEditorPatchResult,
   TrackInstrumentEditorSnapshot,
 } from '../../shared/project-editor';
+import type { ProjectDocumentCommitMetadata } from '../../shared/project-history';
 import { createDefaultBlueX7Voice } from '@blue/data';
+
+function gainPatch(value: number) {
+  return {
+    type: 'updateInstrument',
+    patch: {
+      bsbInterface: {
+        type: 'updateWidgetProperties',
+        widgetId: 'gain-slider',
+        properties: { value },
+      },
+    },
+  } as const;
+}
 
 vi.mock('sonner', () => ({
   toast: {
@@ -29,7 +44,10 @@ vi.mock('../components/workbench/panels/orchestra/InstrumentEditorPanel', () => 
     blueX7Runtime,
   }: {
     instrument: { name: string };
-    onOrchestraPatch: (patch: { type: 'updateInstrument'; patch: { name: string } }) => void;
+    onOrchestraPatch: (
+      patch: { type: 'updateInstrument'; patch: InstrumentPatch },
+      metadata?: ProjectDocumentCommitMetadata,
+    ) => void;
     onEditorUsable: () => void;
     liveOrchestra?: {
       observation?: { status: { owner: { key: string } } };
@@ -51,20 +69,29 @@ vi.mock('../components/workbench/panels/orchestra/InstrumentEditorPanel', () => 
         data-testid="rapid-control"
         onClick={() => {
           for (const value of [0.25, 0.5, 0.75]) {
-            onOrchestraPatch({
-              type: 'updateInstrument',
-              patch: {
-                bsbInterface: {
-                  type: 'updateWidgetProperties',
-                  widgetId: 'gain-slider',
-                  properties: { value },
-                },
-              },
-            } as never);
+            onOrchestraPatch(gainPatch(value));
           }
         }}
       >
         Rapid control
+      </button>
+      <button
+        type="button"
+        data-testid="consecutive-edits"
+        onClick={() => {
+          for (const [gestureId, start, finish] of [
+            ['first', 0.1, 0.3],
+            ['second', 0.5, 0.7],
+          ] as const) {
+            onOrchestraPatch(gainPatch(start), { gestureId, phase: 'begin' });
+            onOrchestraPatch(gainPatch(finish), { gestureId, phase: 'update' });
+            onOrchestraPatch(gainPatch(finish), { gestureId, phase: 'end' });
+          }
+          onOrchestraPatch(gainPatch(0.8), { phase: 'single' });
+          onOrchestraPatch(gainPatch(0.9), { phase: 'single' });
+        }}
+      >
+        Consecutive edits
       </button>
       <button type="button" data-testid="editor-usable" onClick={onEditorUsable}>
         Editor usable
@@ -256,7 +283,7 @@ describe('Track instrument editor window page', () => {
     act(() => root.unmount());
   });
 
-  it('streams rapid BSB controls immediately while serializing and coalescing durable patches', async () => {
+  async function renderWithDeferredUpdate() {
     window.history.replaceState(
       {},
       '',
@@ -266,13 +293,13 @@ describe('Track instrument editor window page', () => {
     const update = vi
       .fn()
       .mockImplementationOnce(() => firstUpdate.promise)
-      .mockResolvedValue({
+      .mockImplementation(async ({ track }) => ({
         status: 'applied',
         snapshot: {
           ...makeSnapshot(),
-          track: { ...makeSnapshot().track, projectRevision: 5 },
+          track: { ...track, projectRevision: track.projectRevision + 1 },
         },
-      });
+      }));
     const realtime = vi.fn().mockResolvedValue(undefined);
     window.blueAPI = {
       getTrackInstrumentEditorDocument: vi.fn().mockResolvedValue(makeSnapshot()),
@@ -289,6 +316,39 @@ describe('Track instrument editor window page', () => {
       await Promise.resolve();
     });
 
+    return { container, root, firstUpdate, update, realtime };
+  }
+
+  it('preserves the first drag endpoint before a queued second drag and discrete edits', async () => {
+    const { container, root, firstUpdate, update } = await renderWithDeferredUpdate();
+    act(() =>
+      container.querySelector<HTMLButtonElement>('[data-testid="consecutive-edits"]')!.click(),
+    );
+    expect(update).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      firstUpdate.resolve({
+        status: 'applied',
+        snapshot: { ...makeSnapshot(), track: { ...makeSnapshot().track, projectRevision: 4 } },
+      });
+    });
+    expect(
+      update.mock.calls.map(([{ patch, historyContext }]) => [
+        patch.bsbInterface.properties.value,
+        historyContext.gestureId,
+        historyContext.phase,
+      ]),
+    ).toEqual([
+      [0.1, 'first', 'begin'],
+      [0.3, 'first', 'end'],
+      [0.7, 'second', 'single'],
+      [0.8, undefined, 'single'],
+      [0.9, undefined, 'single'],
+    ]);
+    act(() => root.unmount());
+  });
+
+  it('streams rapid BSB controls immediately while serializing and coalescing durable patches', async () => {
+    const { container, root, firstUpdate, update, realtime } = await renderWithDeferredUpdate();
     await act(async () => {
       (container.querySelector('[data-testid="rapid-control"]') as HTMLButtonElement).click();
       await Promise.resolve();
