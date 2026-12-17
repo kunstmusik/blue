@@ -7,6 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { BrowserWindow } from 'electron';
 import {
+  RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEATURE,
+  RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+  RUNTIME_SCORE_FEATURE,
+  RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
+} from '@blue/engine-client/capabilities';
+import {
   AudioClip,
   BlueData,
   Channel,
@@ -26,7 +33,7 @@ import {
 import { ClipPlaybackController, prepareProjectClips } from './clip-playback';
 import { ClipStretchPreparation, type ClipStretchLease } from './clip-stretch-preparation';
 import { EngineBridge } from './engine-bridge';
-import { EngineRuntimeService } from './engine-runtime';
+import { developmentEnginePath, EngineRuntimeService } from './engine-runtime';
 import { ProjectSession } from './project-session';
 
 vi.mock('electron', () => ({
@@ -39,11 +46,7 @@ vi.mock('./workbench-window-host', () => ({
 
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const platform = process.platform;
-const name = process.platform === 'win32' ? 'blue-engine.exe' : 'blue-engine';
-const stagedEngine = join(root, 'packages', 'blue-app', '.engine-stage', name);
-const distEngine = join(root, 'native', 'blue-engine', 'dist', `${platform}-${process.arch}`, name);
-const engine =
-  process.env.BLUE_ENGINE_PATH || (existsSync(stagedEngine) ? stagedEngine : distEngine);
+const engine = process.env.BLUE_ENGINE_PATH || developmentEnginePath(root, platform, process.arch);
 const retainedDirectory = process.env.BLUE_PREPARED_CLIP_PCM_ROOT;
 const required = Boolean(retainedDirectory || process.env.BLUE_REQUIRE_CSOUND_AUDIO_TESTS === '1');
 const stockVersion = spawnSync('csound', ['--version'], { encoding: 'utf8' });
@@ -67,7 +70,9 @@ const nativeProbe =
 
 function requireAcousticRuntime() {
   expect(hasCsound, 'Stock Csound 7 CLI is unavailable.').toBe(true);
-  expect(nativeProbe?.ok, nativeProbe?.message).toBe(true);
+  if (!nativeProbe?.ok || !nativeProbe.report)
+    throw new Error(nativeProbe?.message || `Blue Engine probe failed for ${engine}.`);
+  return nativeProbe.report;
 }
 
 async function renderWithBlueEngine(
@@ -684,8 +689,28 @@ describe('real Clips runtime feedback acoustic sync (T017)', () => {
 
   it.skipIf(!required && !nativeProbe?.ok)(
     'aligns reported 0x35 phases and AudioClip source positions with acoustic markers within 64 frames at 44,100 and 48,000 Hz across launch modes, loop lengths, edits, and prepared excerpts (T017)',
-    async () => {
-      requireAcousticRuntime();
+    async (context) => {
+      const report = requireAcousticRuntime();
+      // Offline reader cases above only require Csound. This case also publishes
+      // filenames as wide p-fields and reads the realtime Clips feedback stream.
+      const missing = [
+        RUNTIME_SCORE_FEATURE,
+        RUNTIME_SCORE_CHANNEL_ORDER_FEATURE,
+        RUNTIME_SCORE_CLIPS_FEATURE,
+        RUNTIME_SCORE_CLIPS_FEEDBACK_FEATURE,
+        RUNTIME_SCORE_WIDE_PFIELDS_FEATURE,
+      ].filter((feature) => !report.engine.features.includes(feature));
+      if (report.csound.runtimeScoreHost !== 'available')
+        missing.push('runtimeScoreHost=available');
+      if (missing.length) {
+        const reason =
+          'Rebuild Blue Engine with the Csound 7 SDK or set BLUE_ENGINE_PATH. ' +
+          engine +
+          ' lacks ' +
+          missing.join(', ');
+        if (required) throw new Error(reason);
+        context.skip(reason);
+      }
 
       for (const outputRate of [44100, 48000] as const) {
         const sourceRate = outputRate === 48000 ? 44100 : 48000;
