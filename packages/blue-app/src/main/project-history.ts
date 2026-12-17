@@ -31,12 +31,6 @@ import type {
   ProjectHistoryResponse,
   ProjectHistoryStateProjection,
   ProjectDocumentUpdatedEvent,
-  ProjectHistoryCommittedResponse,
-  ProjectHistoryUnchangedResponse,
-  ProjectHistoryStaleResponse,
-  ProjectHistoryInvalidResponse,
-  ProjectHistoryOversizeResponse,
-  ProjectHistoryFailedResponse,
   ProjectHistoryBarrierReason,
   ProjectHistoryEntriesSnapshot,
   PrepareHistoryBoundaryEvent,
@@ -64,7 +58,10 @@ import {
   getTempoPointSnapshotId,
 } from '../shared/project-editor/identity';
 import type { ProjectSession, ProjectSessionSnapshot } from './project-session';
-import type { ProjectRuntimeReconciliation } from './project-runtime-reconciliation';
+import type {
+  CommittedRuntimeRevision,
+  ProjectRuntimeReconciliation,
+} from './project-runtime-reconciliation';
 import {
   prepareTransaction,
   rollbackScalarRecords,
@@ -328,7 +325,10 @@ export interface ProjectHistoryDependencies {
   readonly session: ProjectSession;
   /** Captures an immutable renderer-safe snapshot at publication time. */
   readonly captureSnapshot?: (context: ProjectHistorySnapshotCaptureContext) => unknown;
-  readonly publishUpdated?: (event: ProjectDocumentUpdatedEvent) => void | Promise<void>;
+  readonly publishUpdated?: (
+    event: ProjectDocumentUpdatedEvent,
+    changedTargets?: readonly string[],
+  ) => void | Promise<void>;
   readonly retainedEntryLimit?: number;
   readonly retainedBytesLimit?: number;
   readonly gestureGroupingTimeoutMs?: number;
@@ -363,7 +363,10 @@ function oversizeExplanation(bytes: number, limit: number): string {
 export class ProjectHistory {
   private readonly session: ProjectSession;
   private readonly captureSnapshot?: (context: ProjectHistorySnapshotCaptureContext) => unknown;
-  private readonly publishUpdated?: (event: ProjectDocumentUpdatedEvent) => void | Promise<void>;
+  private readonly publishUpdated?: (
+    event: ProjectDocumentUpdatedEvent,
+    changedTargets?: readonly string[],
+  ) => void | Promise<void>;
   private readonly retainedEntryLimit: number;
   private readonly retainedBytesLimit: number;
   private readonly broadcastPrepareBoundary?: (
@@ -381,8 +384,10 @@ export class ProjectHistory {
   private savedStateId: string | null = null;
   private activeGroup: ActiveGroupState | null = null;
   private activeCheckpoint: ActiveRollbackCheckpoint | null = null;
-  private receiptCache = new Map<string, ProjectHistoryResponse>();
-  private receiptFingerprints = new Map<string, string>();
+  private readonly receiptCache = new Map<
+    string,
+    { fingerprint: string; response: ProjectHistoryResponse }
+  >();
   private inFlightOperations = new Map<
     string,
     { fingerprint: string; promise: Promise<ProjectHistoryResponse> }
@@ -459,8 +464,61 @@ export class ProjectHistory {
     });
   }
 
+  private notifyCommitted(onCommitted?: () => void): void {
+    try {
+      onCommitted?.();
+    } catch (error) {
+      console.error('[project-history] Structural commit callback failed', error);
+    }
+  }
+
   private capturePublishedSnapshot(context: ProjectHistorySnapshotCaptureContext): unknown {
-    return this.captureSnapshot?.(context) ?? null;
+    try {
+      return this.captureSnapshot?.(context) ?? null;
+    } catch (error) {
+      // Null lets the host fall back to a full canonical snapshot.
+      console.error('[project-history] Snapshot capture failed', context.reason, error);
+      return null;
+    }
+  }
+
+  private async reconcilePublished(request: CommittedRuntimeRevision) {
+    try {
+      return await this.reconciliation?.reconcileCommit(request);
+    } catch (error) {
+      console.error('[project-history] Runtime reconciliation failed', request.revision, error);
+      return undefined;
+    }
+  }
+
+  private async deliverPublished(
+    update: Omit<ProjectDocumentUpdatedEvent, 'snapshot'>,
+    runtime: CommittedRuntimeRevision,
+    context: ProjectHistorySnapshotCaptureContext,
+  ) {
+    const event = { ...update, snapshot: this.capturePublishedSnapshot(context) };
+    const { changedTargets } = context;
+    // Start reconciliation before notifying playback observers. Retry only the
+    // update, never the mutation or its runtime effects.
+    const outcomes = this.reconcilePublished(runtime);
+    try {
+      await this.publishUpdated?.(event, changedTargets);
+    } catch (error) {
+      console.error('[project-history] Update delivery failed', event.revision, error);
+      const current = this.session.read();
+      if (
+        current.sessionId === event.sessionId &&
+        current.documentId === event.documentId &&
+        current.revision === event.revision
+      ) {
+        try {
+          await this.publishUpdated?.(event, changedTargets);
+        } catch (retryError) {
+          console.error('[project-history] Update retry failed', event.revision, retryError);
+        }
+      }
+    }
+    return outcomes;
   }
 
   getCursor(): number {
@@ -508,12 +566,18 @@ export class ProjectHistory {
   }
 
   clear(): void {
+    this.resetRetainedHistory();
+    this.receiptCache.clear();
+    this.inFlightOperations.clear();
+    this.rejectedGestures.clear();
+  }
+
+  // Oversize confirmation discards undo/redo, but stays in the same document.
+  private resetRetainedHistory(): void {
     this.entries = [];
     this.cursor = 0;
     this.activeGroup = null;
     this.activeCheckpoint = null;
-    this.receiptCache.clear();
-    this.receiptFingerprints.clear();
     this.pendingOversizeProposal = null;
     this.pendingDirectOversizeProposal = null;
   }
@@ -605,27 +669,27 @@ export class ProjectHistory {
     const publishedIsDirty = this.isDirty();
     const rollbackTargets = entry?.changedTargets;
 
-    const publishedSnapshot = this.capturePublishedSnapshot({
+    const capture: ProjectHistorySnapshotCaptureContext = {
       reason: 'rollback',
       operationId: request.operationId,
       originContextId: request.origin?.contextId,
       changedTargets: rollbackTargets,
-    });
+    };
 
     const inversePatches =
       entry?.inversePatches ??
       (entry?.record.kind === 'values'
         ? scalarRecordsToInversePatches(entry.record.records)
         : [{ orchestra: { type: 'structuralChange' } as never }]);
-    const reconciliationPromise = this.reconciliation?.reconcileCommit({
+    const runtime: CommittedRuntimeRevision = {
       orchestraHistory: this.orchestraHistoryTransition('rollback', entry, inversePatches),
       documentId: updatedSnap.documentId!,
       revision: updatedSnap.revision,
       patches: inversePatches,
       gestureId: gestureIdToDrain,
-    });
+    };
 
-    const updatedEvent: ProjectDocumentUpdatedEvent = {
+    const updatedEvent: Omit<ProjectDocumentUpdatedEvent, 'snapshot'> = {
       documentId: updatedSnap.documentId!,
       sessionId: updatedSnap.sessionId,
       revision: updatedSnap.revision,
@@ -634,14 +698,12 @@ export class ProjectHistory {
       history: projection,
       acceptedOperationIds: [request.operationId],
       sourceSequence: request.contextSequence,
-      snapshot: publishedSnapshot,
       originViewId: request.origin?.viewId,
       originContextId: request.origin?.contextId,
     };
-    await this.publishUpdated?.(updatedEvent);
-    await reconciliationPromise;
+    await this.deliverPublished(updatedEvent, runtime, capture);
 
-    const resp: ProjectHistoryUnchangedResponse = {
+    return {
       status: 'unchanged',
       operationId: request.operationId,
       documentId: updatedSnap.documentId ?? documentId,
@@ -659,11 +721,9 @@ export class ProjectHistory {
         stateId: updatedSnap.stateId ?? '',
       },
     };
-    this.cacheReceipt(request.operationId, resp);
-    return resp;
   }
 
-  read(request?: ProjectHistoryReadRequest): ProjectHistoryStateProjection {
+  read(_request?: ProjectHistoryReadRequest): ProjectHistoryStateProjection {
     const current = this.session.read();
     const canUndo = this.cursor > 0;
     const canRedo = this.cursor < this.entries.length;
@@ -714,26 +774,6 @@ export class ProjectHistory {
         afterStateId: entry.afterStateId,
       })),
     };
-  }
-
-  private cacheReceipt(operationId: string, response: ProjectHistoryResponse): void {
-    if (this.receiptCache.size >= RECEIPT_CACHE_LIMIT) {
-      const firstKey = this.receiptCache.keys().next().value;
-      if (firstKey !== undefined) {
-        this.receiptCache.delete(firstKey);
-        this.receiptFingerprints.delete(firstKey);
-      }
-    }
-    this.receiptCache.set(operationId, response);
-  }
-
-  /**
-   * Stable identity of a commit's semantic payload. Retries reuse the same
-   * operationId with an identical fingerprint; a reused operationId carrying a
-   * different payload is a conflict and must be rejected, never reapplied.
-   */
-  private static commitFingerprint(request: ProjectHistoryCommitRequest): string {
-    return JSON.stringify(request);
   }
 
   private createDirectReceipt(
@@ -861,60 +901,48 @@ export class ProjectHistory {
 
   private runIdempotentOperation(
     kind: 'commit' | 'undo' | 'redo',
-    operationId: string,
-    documentId: string,
-    payload: string,
+    request: ProjectHistoryCommitRequest | ProjectHistoryUndoRequest | ProjectHistoryRedoRequest,
     operation: () => Promise<ProjectHistoryResponse>,
   ): Promise<ProjectHistoryResponse> {
-    const fingerprint = payloadFingerprint(payload);
-    const knownFingerprint = this.receiptFingerprints.get(operationId);
-    if (knownFingerprint !== undefined && knownFingerprint !== fingerprint) {
-      return Promise.resolve({
-        status: 'invalid',
-        operationId,
-        documentId,
-        reason: `Conflicting reuse of operationId ${operationId}: ${kind} payload differs from the already-processed submission`,
-      });
-    }
-
-    const cached = this.receiptCache.get(operationId);
-    if (cached) return Promise.resolve(cached);
-
-    const inFlight = this.inFlightOperations.get(operationId);
-    if (inFlight) {
-      return inFlight.fingerprint === fingerprint
-        ? inFlight.promise
-        : Promise.resolve({
-            status: 'invalid',
-            operationId,
-            documentId,
-            reason: `Conflicting reuse of operationId ${operationId}: ${kind} payload differs from the in-flight submission`,
-          });
-    }
-
-    this.receiptFingerprints.set(operationId, fingerprint);
-    let operationPromise: Promise<ProjectHistoryResponse>;
-    try {
-      operationPromise = operation();
-    } catch (error) {
-      operationPromise = Promise.reject(error);
-    }
-    const promise = operationPromise.then((response) => {
-      // Individual execution paths cache their richer responses as they
-      // settle. Cache every remaining response here as well so an oversize,
-      // unchanged, or otherwise early return is still idempotent after the
-      // in-flight promise has completed.
-      if (!this.receiptCache.has(operationId)) {
-        this.cacheReceipt(operationId, response);
+    const { operationId, documentId } = request;
+    const fingerprint = payloadFingerprint({ kind, request });
+    const existing = this.receiptCache.get(operationId) ?? this.inFlightOperations.get(operationId);
+    if (existing) {
+      if (existing.fingerprint !== fingerprint) {
+        return Promise.resolve({
+          status: 'invalid',
+          operationId,
+          documentId,
+          reason: `Conflicting reuse of operationId ${operationId}: ${kind} payload differs from the original submission`,
+        });
       }
-      return response;
+      return 'response' in existing ? Promise.resolve(existing.response) : existing.promise;
+    }
+
+    // Register before starting synchronous work, including reentrant delivery callbacks.
+    let resolve!: (result: Promise<ProjectHistoryResponse>) => void;
+    let reject!: (error: unknown) => void;
+    const promise = new Promise<ProjectHistoryResponse>((accept, fail) => {
+      resolve = accept;
+      reject = fail;
     });
     this.inFlightOperations.set(operationId, { fingerprint, promise });
-    const cleanup = (): void => {
-      const current = this.inFlightOperations.get(operationId);
-      if (current?.promise === promise) this.inFlightOperations.delete(operationId);
+    const settle = (response?: ProjectHistoryResponse): void => {
+      // A document reset retires old operations even if delivery is still pending.
+      if (this.inFlightOperations.get(operationId)?.promise !== promise) return;
+      this.inFlightOperations.delete(operationId);
+      if (!response) return;
+      if (this.receiptCache.size >= RECEIPT_CACHE_LIMIT) {
+        this.receiptCache.delete(this.receiptCache.keys().next().value!);
+      }
+      this.receiptCache.set(operationId, { fingerprint, response });
     };
-    void promise.then(cleanup, cleanup);
+    void promise.then(settle, () => settle());
+    try {
+      resolve(operation());
+    } catch (error) {
+      reject(error);
+    }
     return promise;
   }
 
@@ -1242,35 +1270,28 @@ export class ProjectHistory {
   }
 
   commit(request: ProjectHistoryCommitRequest): Promise<ProjectHistoryResponse> {
-    const fingerprint = ProjectHistory.commitFingerprint(request);
     const isActiveBarrierPrefix =
       request.barrierId !== undefined && request.barrierId === this.activeBarrier?.barrierId;
-    return this.runIdempotentOperation(
-      'commit',
-      request.operationId,
-      request.documentId,
-      fingerprint,
-      () => {
-        if (isActiveBarrierPrefix || this.isPendingParticipantCommit(request)) {
-          return this.commitInternal({ ...request, barrierId: this.activeBarrier!.barrierId });
-        }
-        return new Promise<ProjectHistoryResponse>((resolve, reject) => {
-          let execution: Promise<ProjectHistoryResponse> | undefined;
-          const run = (barrierId?: string): Promise<ProjectHistoryResponse> => {
-            if (!execution) {
-              this.queuedParticipantCommits.delete(request);
-              execution = this.commitInternal(barrierId ? { ...request, barrierId } : request);
-              // Resolve the submission when its prefix finishes, not when its
-              // original queue slot is reached after the boundary command.
-              void execution.then(resolve, reject);
-            }
-            return execution;
-          };
-          this.queuedParticipantCommits.set(request, run);
-          void this.enqueueOrderedMutation(() => run()).catch(reject);
-        });
-      },
-    );
+    return this.runIdempotentOperation('commit', request, () => {
+      if (isActiveBarrierPrefix || this.isPendingParticipantCommit(request)) {
+        return this.commitInternal({ ...request, barrierId: this.activeBarrier!.barrierId });
+      }
+      return new Promise<ProjectHistoryResponse>((resolve, reject) => {
+        let execution: Promise<ProjectHistoryResponse> | undefined;
+        const run = (barrierId?: string): Promise<ProjectHistoryResponse> => {
+          if (!execution) {
+            this.queuedParticipantCommits.delete(request);
+            execution = this.commitInternal(barrierId ? { ...request, barrierId } : request);
+            // Resolve the submission when its prefix finishes, not when its
+            // original queue slot is reached after the boundary command.
+            void execution.then(resolve, reject);
+          }
+          return execution;
+        };
+        this.queuedParticipantCommits.set(request, run);
+        void this.enqueueOrderedMutation(() => run()).catch(reject);
+      });
+    });
   }
 
   commitGuarded(
@@ -1336,14 +1357,12 @@ export class ProjectHistory {
     }
 
     if (!current.data || !current.documentId) {
-      const resp: ProjectHistoryInvalidResponse = {
+      return {
         status: 'invalid',
         operationId: request.operationId,
         documentId: request.documentId,
         reason: 'No active project document in session',
       };
-      if (!guard) this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (guard) {
@@ -1365,7 +1384,7 @@ export class ProjectHistory {
 
     // Document lifetime mismatch
     if (request.documentId !== current.documentId) {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: request.documentId,
@@ -1373,8 +1392,6 @@ export class ProjectHistory {
         currentStateId: current.stateId ?? '',
         reason: `Document ID mismatch (expected ${request.documentId}, current ${current.documentId})`,
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     const participant = request.origin?.contextId
@@ -1397,7 +1414,7 @@ export class ProjectHistory {
 
     // Monotonic sequence high-watermark check per context
     if (participant && request.contextSequence < participant.lastSequence) {
-      const resp: ProjectHistoryUnchangedResponse = {
+      return {
         status: 'unchanged',
         operationId: request.operationId,
         documentId: current.documentId,
@@ -1406,7 +1423,6 @@ export class ProjectHistory {
         isDirty: this.isDirty(),
         history: this.read(),
       };
-      return resp;
     }
 
     // Revision mismatch with bounded stale retry
@@ -1418,7 +1434,7 @@ export class ProjectHistory {
         validatePreconditions(current.data, request.preconditions).valid;
 
       if (!canRetry) {
-        const resp: ProjectHistoryStaleResponse = {
+        return {
           status: 'stale',
           operationId: request.operationId,
           documentId: request.documentId,
@@ -1426,8 +1442,6 @@ export class ProjectHistory {
           currentStateId: current.stateId ?? '',
           reason: `Revision mismatch (expected ${request.expectedRevision}, current ${current.revision})`,
         };
-        this.cacheReceipt(request.operationId, resp);
-        return resp;
       }
     }
 
@@ -1482,12 +1496,12 @@ export class ProjectHistory {
         const projection = this.read();
         const publishedIsDirty = this.isDirty();
         const rollbackTargets = entry?.changedTargets;
-        const publishedSnapshot = this.capturePublishedSnapshot({
+        const capture: ProjectHistorySnapshotCaptureContext = {
           reason: 'rollback',
           operationId: request.operationId,
           originContextId: request.origin?.contextId,
           changedTargets: rollbackTargets,
-        });
+        };
 
         const inversePatches =
           entry?.inversePatches ??
@@ -1495,17 +1509,15 @@ export class ProjectHistory {
             ? scalarRecordsToInversePatches(entry.record.records)
             : [{ orchestra: { type: 'structuralChange' } as never }]);
 
-        const reconciliationPromise = this.reconciliation
-          ? this.reconciliation.reconcileCommit({
-              orchestraHistory: this.orchestraHistoryTransition('rollback', entry, inversePatches),
-              documentId: updatedSnap.documentId!,
-              revision: updatedSnap.revision,
-              patches: inversePatches,
-              gestureId: gestureIdToDrain,
-            })
-          : undefined;
+        const runtime: CommittedRuntimeRevision = {
+          orchestraHistory: this.orchestraHistoryTransition('rollback', entry, inversePatches),
+          documentId: updatedSnap.documentId!,
+          revision: updatedSnap.revision,
+          patches: inversePatches,
+          gestureId: gestureIdToDrain,
+        };
 
-        const updatedEvent: ProjectDocumentUpdatedEvent = {
+        const updatedEvent: Omit<ProjectDocumentUpdatedEvent, 'snapshot'> = {
           documentId: updatedSnap.documentId!,
           sessionId: updatedSnap.sessionId,
           revision: updatedSnap.revision,
@@ -1514,14 +1526,12 @@ export class ProjectHistory {
           history: projection,
           acceptedOperationIds: [request.operationId],
           sourceSequence: request.contextSequence,
-          snapshot: publishedSnapshot,
           originViewId: request.origin?.viewId,
           originContextId: request.origin?.contextId,
         };
-        await this.publishUpdated?.(updatedEvent);
-        const runtimeOutcomes = reconciliationPromise ? await reconciliationPromise : undefined;
+        const runtimeOutcomes = await this.deliverPublished(updatedEvent, runtime, capture);
 
-        const resp: ProjectHistoryCommittedResponse = {
+        return {
           status: 'committed',
           operationId: request.operationId,
           documentId: updatedSnap.documentId!,
@@ -1540,11 +1550,9 @@ export class ProjectHistory {
             stateId: updatedSnap.stateId!,
           },
         };
-        this.cacheReceipt(request.operationId, resp);
-        return resp;
       } else {
         // Obsolete or unmatched cancel must not close active group or rollback unrelated work
-        const resp: ProjectHistoryUnchangedResponse = {
+        return {
           status: 'unchanged',
           operationId: request.operationId,
           documentId: current.documentId,
@@ -1562,8 +1570,6 @@ export class ProjectHistory {
             stateId: current.stateId ?? '',
           },
         };
-        this.cacheReceipt(request.operationId, resp);
-        return resp;
       }
     }
 
@@ -1615,7 +1621,7 @@ export class ProjectHistory {
     });
 
     if (prep.status === 'stale') {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: current.documentId,
@@ -1623,19 +1629,15 @@ export class ProjectHistory {
         currentStateId: current.stateId ?? '',
         reason: prep.reason,
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (prep.status === 'invalid') {
-      const resp: ProjectHistoryInvalidResponse = {
+      return {
         status: 'invalid',
         operationId: request.operationId,
         documentId: current.documentId,
         reason: prep.reason,
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     const { transaction } = prep;
@@ -1657,7 +1659,7 @@ export class ProjectHistory {
           this.closeGroup();
           this.enforceLimits();
 
-          const resp: ProjectHistoryUnchangedResponse = {
+          return {
             status: 'unchanged',
             operationId: request.operationId,
             documentId: current.documentId,
@@ -1679,12 +1681,10 @@ export class ProjectHistory {
               stateId: current.stateId ?? '',
             },
           };
-          this.cacheReceipt(request.operationId, resp);
-          return resp;
         }
       }
 
-      const resp: ProjectHistoryUnchangedResponse = {
+      return {
         status: 'unchanged',
         operationId: request.operationId,
         documentId: current.documentId,
@@ -1706,8 +1706,6 @@ export class ProjectHistory {
           stateId: current.stateId ?? '',
         },
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     // Check oversize limit for structural transaction
@@ -1886,8 +1884,7 @@ export class ProjectHistory {
           };
         }
         // One-use consumption: clear pending token and reset retained history
-        this.pendingOversizeProposal = null;
-        this.clear();
+        this.resetRetainedHistory();
       } else {
         if (transaction.kind === 'scalar') {
           transaction.rollback();
@@ -1938,7 +1935,7 @@ export class ProjectHistory {
         payloadFingerprint: payloadFingerprint(request.patches),
       };
       const oversizeEstimated = candidateBytes;
-      const resp: ProjectHistoryOversizeResponse = {
+      return {
         status: 'oversize',
         operationId: request.operationId,
         documentId: current.documentId,
@@ -1947,8 +1944,6 @@ export class ProjectHistory {
         limitBytes: this.retainedBytesLimit,
         explanation: oversizeExplanation(oversizeEstimated, this.retainedBytesLimit),
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (!canGroup && this.activeGroup !== null) {
@@ -2092,35 +2087,33 @@ export class ProjectHistory {
     const projection = this.read();
     const publishedIsDirty = this.isDirty();
     const committedChangedTargets = this.entries[this.cursor - 1]?.changedTargets;
-    const publishedSnapshot = this.capturePublishedSnapshot({
+    const capture: ProjectHistorySnapshotCaptureContext = {
       reason: 'commit',
       operationId: request.operationId,
       originContextId: request.origin?.contextId,
       changedTargets: committedChangedTargets,
-    });
+    };
 
-    const reconciliationPromise = this.reconciliation
-      ? this.reconciliation.reconcileCommit({
-          orchestraHistory: this.orchestraHistoryTransition(
-            'commit',
-            this.entries[this.cursor - 1],
-            request.patches ?? [],
-          ),
-          documentId: updatedSnap.documentId!,
-          revision: updatedSnap.revision,
-          patches: forwardPatches,
-          mixerHistory: this.mixerHistoryTransition(
-            request.patches ?? [],
-            current.stateId,
-            updatedSnap.stateId,
-          ),
-          ...(request.gestureId &&
-            (isLiveGesture || request.phase === 'end') && { gestureId: request.gestureId }),
-          label: request.label,
-        })
-      : undefined;
+    const runtime: CommittedRuntimeRevision = {
+      orchestraHistory: this.orchestraHistoryTransition(
+        'commit',
+        this.entries[this.cursor - 1],
+        request.patches ?? [],
+      ),
+      documentId: updatedSnap.documentId!,
+      revision: updatedSnap.revision,
+      patches: forwardPatches,
+      mixerHistory: this.mixerHistoryTransition(
+        request.patches ?? [],
+        current.stateId,
+        updatedSnap.stateId,
+      ),
+      ...(request.gestureId &&
+        (isLiveGesture || request.phase === 'end') && { gestureId: request.gestureId }),
+      label: request.label,
+    };
 
-    const updatedEvent: ProjectDocumentUpdatedEvent = {
+    const updatedEvent: Omit<ProjectDocumentUpdatedEvent, 'snapshot'> = {
       documentId: updatedSnap.documentId!,
       sessionId: updatedSnap.sessionId,
       revision: updatedSnap.revision,
@@ -2129,15 +2122,13 @@ export class ProjectHistory {
       history: projection,
       acceptedOperationIds: [request.operationId],
       sourceSequence: request.contextSequence,
-      snapshot: publishedSnapshot,
       selectionHints: request.origin?.selection ? [...request.origin.selection] : undefined,
       originViewId: request.origin?.viewId,
       originContextId: request.origin?.contextId,
     };
-    await this.publishUpdated?.(updatedEvent);
-    const runtimeOutcomes = reconciliationPromise ? await reconciliationPromise : undefined;
+    const runtimeOutcomes = await this.deliverPublished(updatedEvent, runtime, capture);
 
-    const resp: ProjectHistoryCommittedResponse = {
+    return {
       status: 'committed',
       operationId: request.operationId,
       documentId: updatedSnap.documentId!,
@@ -2145,7 +2136,7 @@ export class ProjectHistory {
       stateId: updatedSnap.stateId!,
       isDirty: publishedIsDirty,
       history: projection,
-      changedTargets: [...(this.entries[this.cursor - 1]?.changedTargets ?? [])],
+      changedTargets: [...(committedChangedTargets ?? [])],
       runtimeOutcomes,
       receipt: {
         revision: updatedSnap.revision,
@@ -2162,8 +2153,6 @@ export class ProjectHistory {
         stateId: updatedSnap.stateId!,
       },
     };
-    this.cacheReceipt(request.operationId, resp);
-    return resp;
   }
 
   /**
@@ -2347,27 +2336,25 @@ export class ProjectHistory {
     }
     this.session.recordMutation({ changed: true, stateId: nextStateId });
     this.enforceLimits();
-    options.onCommitted?.();
+    this.notifyCommitted(options.onCommitted);
 
     const updatedSnap = this.session.read();
     const projection = this.read();
     const publishedIsDirty = this.isDirty();
-    const publishedSnapshot = this.capturePublishedSnapshot({
+    const capture: ProjectHistorySnapshotCaptureContext = {
       reason: 'direct-structure',
       originContextId: options.origin?.contextId,
-    });
+    };
 
-    const reconciliationPromise = this.reconciliation
-      ? this.reconciliation.reconcileCommit({
-          orchestraHistory: this.orchestraHistoryTransition('commit', entry, []),
-          documentId: updatedSnap.documentId!,
-          revision: updatedSnap.revision,
-          patches: [{ orchestra: { type: 'structuralChange' } as never }],
-          label: options.label,
-        })
-      : undefined;
+    const runtime: CommittedRuntimeRevision = {
+      orchestraHistory: this.orchestraHistoryTransition('commit', entry, []),
+      documentId: updatedSnap.documentId!,
+      revision: updatedSnap.revision,
+      patches: [{ orchestra: { type: 'structuralChange' } as never }],
+      label: options.label,
+    };
 
-    const updatedEvent: ProjectDocumentUpdatedEvent = {
+    const updatedEvent: Omit<ProjectDocumentUpdatedEvent, 'snapshot'> = {
       documentId: updatedSnap.documentId!,
       sessionId: updatedSnap.sessionId,
       revision: updatedSnap.revision,
@@ -2375,13 +2362,11 @@ export class ProjectHistory {
       isDirty: publishedIsDirty,
       history: projection,
       acceptedOperationIds: [],
-      snapshot: publishedSnapshot,
       selectionHints: options.origin?.selection,
       originViewId: options.origin?.viewId,
       originContextId: options.origin?.contextId,
     };
-    await this.publishUpdated?.(updatedEvent);
-    const runtimeOutcomes = reconciliationPromise ? await reconciliationPromise : undefined;
+    const runtimeOutcomes = await this.deliverPublished(updatedEvent, runtime, capture);
     const receipt: ProjectDocumentCommitReceipt = {
       revision: updatedSnap.revision,
       sessionId: updatedSnap.sessionId,
@@ -2496,10 +2481,7 @@ export class ProjectHistory {
           error: 'Oversize proposal token is invalid, stale, or already consumed',
         });
       }
-      this.pendingDirectOversizeProposal = null;
-      // The confirmation is a one-use branch reset. It is safe to discard all
-      // retained history because the proposal explicitly exceeded the limit.
-      this.clear();
+      this.resetRetainedHistory();
     } else if (estimatedBytes > this.retainedBytesLimit) {
       const token = `oversize-${randomUUID()}`;
       this.pendingDirectOversizeProposal = {
@@ -2563,33 +2545,31 @@ export class ProjectHistory {
     }
     this.session.recordMutation({ changed: true, stateId: nextStateId });
     this.enforceLimits();
-    if ('candidate' in options) options.onCommitted?.();
+    if ('candidate' in options) this.notifyCommitted(options.onCommitted);
 
     const updatedSnap = this.session.read();
     const projection = this.read();
     const publishedIsDirty = this.isDirty();
-    const publishedSnapshot = this.capturePublishedSnapshot({
+    const capture: ProjectHistorySnapshotCaptureContext = {
       reason: 'direct-structure',
       originContextId: options.origin?.contextId,
       changedTargets,
-    });
+    };
 
-    const reconciliationPromise = this.reconciliation
-      ? this.reconciliation.reconcileCommit({
-          orchestraHistory: this.orchestraHistoryTransition('commit', entry, runtimePatches),
-          documentId: updatedSnap.documentId!,
-          revision: updatedSnap.revision,
-          patches: runtimePatches,
-          mixerHistory: this.mixerHistoryTransition(
-            runtimePatches,
-            current.stateId,
-            updatedSnap.stateId,
-          ),
-          label: options.label,
-        })
-      : undefined;
+    const runtime: CommittedRuntimeRevision = {
+      orchestraHistory: this.orchestraHistoryTransition('commit', entry, runtimePatches),
+      documentId: updatedSnap.documentId!,
+      revision: updatedSnap.revision,
+      patches: runtimePatches,
+      mixerHistory: this.mixerHistoryTransition(
+        runtimePatches,
+        current.stateId,
+        updatedSnap.stateId,
+      ),
+      label: options.label,
+    };
 
-    const updatedEvent: ProjectDocumentUpdatedEvent = {
+    const updatedEvent: Omit<ProjectDocumentUpdatedEvent, 'snapshot'> = {
       documentId: updatedSnap.documentId!,
       sessionId: updatedSnap.sessionId,
       revision: updatedSnap.revision,
@@ -2597,13 +2577,11 @@ export class ProjectHistory {
       isDirty: publishedIsDirty,
       history: projection,
       acceptedOperationIds: [],
-      snapshot: publishedSnapshot,
       selectionHints: options.origin?.selection,
       originViewId: options.origin?.viewId,
       originContextId: options.origin?.contextId,
     };
-    await this.publishUpdated?.(updatedEvent);
-    if (reconciliationPromise) await reconciliationPromise;
+    await this.deliverPublished(updatedEvent, runtime, capture);
 
     return {
       revision: updatedSnap.revision,
@@ -2615,30 +2593,24 @@ export class ProjectHistory {
   }
 
   undo(request: ProjectHistoryUndoRequest): Promise<ProjectHistoryResponse> {
-    return this.runIdempotentOperation(
-      'undo',
-      request.operationId,
-      request.documentId,
-      JSON.stringify(request),
-      () => this.enqueueOrderedMutation(() => this.undoInternal(request)),
+    return this.runIdempotentOperation('undo', request, () =>
+      this.enqueueOrderedMutation(() => this.undoInternal(request)),
     );
   }
 
   private async undoInternal(request: ProjectHistoryUndoRequest): Promise<ProjectHistoryResponse> {
     const initial = this.session.read();
     if (!initial.data || !initial.documentId) {
-      const resp: ProjectHistoryInvalidResponse = {
+      return {
         status: 'invalid',
         operationId: request.operationId,
         documentId: request.documentId,
         reason: 'No active project document in session',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (request.documentId !== initial.documentId) {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: request.documentId,
@@ -2646,8 +2618,6 @@ export class ProjectHistory {
         currentStateId: initial.stateId ?? '',
         reason: `Document ID mismatch (expected ${request.documentId}, current ${initial.documentId})`,
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     const expectedRevisionBeforeBarrier = initial.revision;
@@ -2659,14 +2629,12 @@ export class ProjectHistory {
       });
     } catch (err) {
       const current = this.session.read();
-      const resp: ProjectHistoryFailedResponse = {
+      return {
         status: 'failed',
         operationId: request.operationId,
         documentId: current.documentId ?? request.documentId,
         error: err instanceof Error ? err.message : String(err),
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
   }
 
@@ -2677,18 +2645,16 @@ export class ProjectHistory {
     const current = this.session.read();
 
     if (!current.data || !current.documentId) {
-      const resp: ProjectHistoryInvalidResponse = {
+      return {
         status: 'invalid',
         operationId: request.operationId,
         documentId: request.documentId,
         reason: 'No active project document',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (request.documentId !== current.documentId) {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: request.documentId,
@@ -2696,15 +2662,13 @@ export class ProjectHistory {
         currentStateId: current.stateId ?? '',
         reason: 'Document ID mismatch',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (
       current.revision === expectedRevisionBeforeBarrier &&
       request.expectedRevision !== current.revision
     ) {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: request.documentId,
@@ -2712,12 +2676,10 @@ export class ProjectHistory {
         currentStateId: current.stateId ?? '',
         reason: 'Revision mismatch',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (this.cursor <= 0) {
-      const resp: ProjectHistoryUnchangedResponse = {
+      return {
         status: 'unchanged',
         operationId: request.operationId,
         documentId: current.documentId,
@@ -2726,8 +2688,6 @@ export class ProjectHistory {
         isDirty: this.isDirty(),
         history: this.read(),
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     // Target entry is at cursor - 1
@@ -2743,12 +2703,12 @@ export class ProjectHistory {
     const updatedSnap = this.session.read();
     const projection = this.read();
     const publishedIsDirty = this.isDirty();
-    const publishedSnapshot = this.capturePublishedSnapshot({
+    const capture: ProjectHistorySnapshotCaptureContext = {
       reason: 'undo',
       operationId: request.operationId,
       originContextId: request.origin?.contextId,
       changedTargets: entry.changedTargets,
-    });
+    };
 
     const inversePatches =
       entry.inversePatches ??
@@ -2756,23 +2716,21 @@ export class ProjectHistory {
         ? scalarRecordsToInversePatches(entry.record.records)
         : [{ orchestra: { type: 'structuralChange' } as never }]);
 
-    const reconciliationPromise = this.reconciliation
-      ? this.reconciliation.reconcileCommit({
-          orchestraHistory: this.orchestraHistoryTransition('undo', entry, inversePatches),
-          documentId: updatedSnap.documentId!,
-          revision: updatedSnap.revision,
-          patches: inversePatches,
-          label: `Undo ${entry.label}`,
-          mixerHistory: this.mixerHistoryTransition(
-            inversePatches,
-            entry.afterStateId,
-            entry.beforeStateId,
-            true,
-          ),
-        })
-      : undefined;
+    const runtime: CommittedRuntimeRevision = {
+      orchestraHistory: this.orchestraHistoryTransition('undo', entry, inversePatches),
+      documentId: updatedSnap.documentId!,
+      revision: updatedSnap.revision,
+      patches: inversePatches,
+      label: `Undo ${entry.label}`,
+      mixerHistory: this.mixerHistoryTransition(
+        inversePatches,
+        entry.afterStateId,
+        entry.beforeStateId,
+        true,
+      ),
+    };
 
-    const updatedEvent: ProjectDocumentUpdatedEvent = {
+    const updatedEvent: Omit<ProjectDocumentUpdatedEvent, 'snapshot'> = {
       documentId: updatedSnap.documentId!,
       sessionId: updatedSnap.sessionId,
       revision: updatedSnap.revision,
@@ -2781,7 +2739,6 @@ export class ProjectHistory {
       history: projection,
       acceptedOperationIds: [request.operationId],
       sourceSequence: request.contextSequence,
-      snapshot: publishedSnapshot,
       selectionHints: request.origin?.selection
         ? [...request.origin.selection]
         : entry.originSelectionHints
@@ -2790,10 +2747,9 @@ export class ProjectHistory {
       originViewId: request.origin?.viewId ?? entry.originViewId,
       originContextId: request.origin?.contextId ?? entry.sourceContextId,
     };
-    await this.publishUpdated?.(updatedEvent);
-    const runtimeOutcomes = reconciliationPromise ? await reconciliationPromise : undefined;
+    const runtimeOutcomes = await this.deliverPublished(updatedEvent, runtime, capture);
 
-    const resp: ProjectHistoryCommittedResponse = {
+    return {
       status: 'committed',
       operationId: request.operationId,
       documentId: updatedSnap.documentId!,
@@ -2804,35 +2760,27 @@ export class ProjectHistory {
       changedTargets: [...(entry.changedTargets ?? [])],
       runtimeOutcomes,
     };
-    this.cacheReceipt(request.operationId, resp);
-    return resp;
   }
 
   redo(request: ProjectHistoryRedoRequest): Promise<ProjectHistoryResponse> {
-    return this.runIdempotentOperation(
-      'redo',
-      request.operationId,
-      request.documentId,
-      JSON.stringify(request),
-      () => this.enqueueOrderedMutation(() => this.redoInternal(request)),
+    return this.runIdempotentOperation('redo', request, () =>
+      this.enqueueOrderedMutation(() => this.redoInternal(request)),
     );
   }
 
   private async redoInternal(request: ProjectHistoryRedoRequest): Promise<ProjectHistoryResponse> {
     const initial = this.session.read();
     if (!initial.data || !initial.documentId) {
-      const resp: ProjectHistoryInvalidResponse = {
+      return {
         status: 'invalid',
         operationId: request.operationId,
         documentId: request.documentId,
         reason: 'No active project document in session',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (request.documentId !== initial.documentId) {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: request.documentId,
@@ -2840,8 +2788,6 @@ export class ProjectHistory {
         currentStateId: initial.stateId ?? '',
         reason: `Document ID mismatch (expected ${request.documentId}, current ${initial.documentId})`,
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     const expectedRevisionBeforeBarrier = initial.revision;
@@ -2853,14 +2799,12 @@ export class ProjectHistory {
       });
     } catch (err) {
       const current = this.session.read();
-      const resp: ProjectHistoryFailedResponse = {
+      return {
         status: 'failed',
         operationId: request.operationId,
         documentId: current.documentId ?? request.documentId,
         error: err instanceof Error ? err.message : String(err),
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
   }
 
@@ -2871,18 +2815,16 @@ export class ProjectHistory {
     const current = this.session.read();
 
     if (!current.data || !current.documentId) {
-      const resp: ProjectHistoryInvalidResponse = {
+      return {
         status: 'invalid',
         operationId: request.operationId,
         documentId: request.documentId,
         reason: 'No active project document',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (request.documentId !== current.documentId) {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: request.documentId,
@@ -2890,15 +2832,13 @@ export class ProjectHistory {
         currentStateId: current.stateId ?? '',
         reason: 'Document ID mismatch',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (
       current.revision === expectedRevisionBeforeBarrier &&
       request.expectedRevision !== current.revision
     ) {
-      const resp: ProjectHistoryStaleResponse = {
+      return {
         status: 'stale',
         operationId: request.operationId,
         documentId: request.documentId,
@@ -2906,12 +2846,10 @@ export class ProjectHistory {
         currentStateId: current.stateId ?? '',
         reason: 'Revision mismatch',
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     if (this.cursor >= this.entries.length) {
-      const resp: ProjectHistoryUnchangedResponse = {
+      return {
         status: 'unchanged',
         operationId: request.operationId,
         documentId: current.documentId,
@@ -2920,8 +2858,6 @@ export class ProjectHistory {
         isDirty: this.isDirty(),
         history: this.read(),
       };
-      this.cacheReceipt(request.operationId, resp);
-      return resp;
     }
 
     // Target entry is at cursor
@@ -2937,12 +2873,12 @@ export class ProjectHistory {
     const updatedSnap = this.session.read();
     const projection = this.read();
     const publishedIsDirty = this.isDirty();
-    const publishedSnapshot = this.capturePublishedSnapshot({
+    const capture: ProjectHistorySnapshotCaptureContext = {
       reason: 'redo',
       operationId: request.operationId,
       originContextId: request.origin?.contextId,
       changedTargets: entry.changedTargets,
-    });
+    };
 
     let forwardPatches = entry.forwardPatches;
     if (!forwardPatches) {
@@ -2954,23 +2890,21 @@ export class ProjectHistory {
       forwardPatches = consolidateForwardPatchesForRedo(forwardPatches, updatedSnap.data!);
     }
 
-    const reconciliationPromise = this.reconciliation
-      ? this.reconciliation.reconcileCommit({
-          orchestraHistory: this.orchestraHistoryTransition('redo', entry, forwardPatches),
-          documentId: updatedSnap.documentId!,
-          revision: updatedSnap.revision,
-          patches: forwardPatches,
-          label: `Redo ${entry.label}`,
-          mixerHistory: this.mixerHistoryTransition(
-            forwardPatches,
-            entry.beforeStateId,
-            entry.afterStateId,
-            true,
-          ),
-        })
-      : undefined;
+    const runtime: CommittedRuntimeRevision = {
+      orchestraHistory: this.orchestraHistoryTransition('redo', entry, forwardPatches),
+      documentId: updatedSnap.documentId!,
+      revision: updatedSnap.revision,
+      patches: forwardPatches,
+      label: `Redo ${entry.label}`,
+      mixerHistory: this.mixerHistoryTransition(
+        forwardPatches,
+        entry.beforeStateId,
+        entry.afterStateId,
+        true,
+      ),
+    };
 
-    const updatedEvent: ProjectDocumentUpdatedEvent = {
+    const updatedEvent: Omit<ProjectDocumentUpdatedEvent, 'snapshot'> = {
       documentId: updatedSnap.documentId!,
       sessionId: updatedSnap.sessionId,
       revision: updatedSnap.revision,
@@ -2979,7 +2913,6 @@ export class ProjectHistory {
       history: projection,
       acceptedOperationIds: [request.operationId],
       sourceSequence: request.contextSequence,
-      snapshot: publishedSnapshot,
       selectionHints: request.origin?.selection
         ? [...request.origin.selection]
         : entry.originSelectionHints
@@ -2988,10 +2921,9 @@ export class ProjectHistory {
       originViewId: request.origin?.viewId ?? entry.originViewId,
       originContextId: request.origin?.contextId ?? entry.sourceContextId,
     };
-    await this.publishUpdated?.(updatedEvent);
-    const runtimeOutcomes = reconciliationPromise ? await reconciliationPromise : undefined;
+    const runtimeOutcomes = await this.deliverPublished(updatedEvent, runtime, capture);
 
-    const resp: ProjectHistoryCommittedResponse = {
+    return {
       status: 'committed',
       operationId: request.operationId,
       documentId: updatedSnap.documentId!,
@@ -3002,8 +2934,6 @@ export class ProjectHistory {
       changedTargets: [...(entry.changedTargets ?? [])],
       runtimeOutcomes,
     };
-    this.cacheReceipt(request.operationId, resp);
-    return resp;
   }
 }
 

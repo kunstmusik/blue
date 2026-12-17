@@ -743,8 +743,6 @@ function isMainWindowWebContents(sender: unknown): boolean {
   return typeof senderId === 'number' && senderId === mainWindow.webContents.id;
 }
 
-let lastCapturedChangedTargets: readonly string[] | undefined;
-
 function isNonLibraryScalarTarget(target: string): boolean {
   return (
     target === 'transport' ||
@@ -763,8 +761,17 @@ function hasLibraryRelevantChangedTargets(targets: readonly string[] | undefined
   return targets.some((target) => !isNonLibraryScalarTarget(target));
 }
 
+// The revision is already committed. Keep a failed observer from blocking the
+// remaining observers or replaying a successful playback notification.
+function notifyProjectObserver(name: string, notify: () => void): void {
+  try {
+    notify();
+  } catch (error) {
+    console.error('[project-history] Observer failed', name, error);
+  }
+}
+
 function captureHistoryPublishedSnapshot(context: ProjectHistorySnapshotCaptureContext): unknown {
-  lastCapturedChangedTargets = context.changedTargets;
   if (!getCurrentData()) return null;
   if (context.reason === 'rollback' && context.operationId !== undefined) {
     // Rollback restores earlier values, so the originating renderer needs the canonical snapshot.
@@ -804,9 +811,7 @@ const projectHistory = createProjectHistory({
   captureSnapshot: captureHistoryPublishedSnapshot,
   reconciliation: projectRuntimeReconciliation,
   isParticipantActive: isHistorySenderActive,
-  publishUpdated: async (event) => {
-    const changedTargets = lastCapturedChangedTargets;
-    lastCapturedChangedTargets = undefined;
+  publishUpdated: (event, changedTargets) => {
     if (!getCurrentData()) {
       console.error('[project-history] Refusing to publish an event without an active project');
       return;
@@ -817,8 +822,8 @@ const projectHistory = createProjectHistory({
       const mainEvent = event.snapshot === null ? event : { ...event, snapshot: null };
       sendToMainWindow(PROJECT_DOCUMENT_UPDATED_CHANNEL, mainEvent);
       if (event.snapshot !== null) {
-        broadcastProjectDocumentUpdateToEffectWindows(event as never);
-        broadcastProjectDocumentUpdateToTrackInstrumentWindows(event as never);
+        broadcastProjectDocumentUpdateToEffectWindows(event);
+        broadcastProjectDocumentUpdateToTrackInstrumentWindows(event);
       }
     } else {
       const fullEvent =
@@ -830,24 +835,26 @@ const projectHistory = createProjectHistory({
         return;
       }
       broadcastToWorkbenchWindows(PROJECT_DOCUMENT_UPDATED_CHANNEL, fullEvent);
-      broadcastProjectDocumentUpdateToEffectWindows(fullEvent as never);
-      broadcastProjectDocumentUpdateToTrackInstrumentWindows(fullEvent as never);
+      broadcastProjectDocumentUpdateToEffectWindows(fullEvent);
+      broadcastProjectDocumentUpdateToTrackInstrumentWindows(fullEvent);
     }
     if (event.publicationKind !== 'checkpoint') {
-      clipPlayback.onProjectEdit(
-        changedTargets,
-        engineBridge?.handledLiveMixerRevision(event.revision),
+      notifyProjectObserver('Clips', () =>
+        clipPlayback.onProjectEdit(
+          changedTargets,
+          engineBridge?.handledLiveMixerRevision(event.revision),
+        ),
       );
-      sharedProjectPlayback.onProjectEdit();
+      notifyProjectObserver('playback', () => sharedProjectPlayback.onProjectEdit());
     } else {
-      sharedProjectPlayback.syncProject();
+      notifyProjectObserver('playback', () => sharedProjectPlayback.syncProject());
     }
     if (hasLibraryRelevantChangedTargets(changedTargets)) {
-      unifiedLibraryService?.publishProjectChanged();
+      notifyProjectObserver('library', () => unifiedLibraryService?.publishProjectChanged());
     }
-    mcpServerService?.notifyProjectResourcesUpdated();
-    rebuildApplicationMenuIfChanged();
-    updateWindowTitleIfChanged();
+    notifyProjectObserver('MCP', () => mcpServerService?.notifyProjectResourcesUpdated());
+    notifyProjectObserver('menu', rebuildApplicationMenuIfChanged);
+    notifyProjectObserver('title', updateWindowTitleIfChanged);
   },
   broadcastPrepareBoundary: async (event) => {
     broadcastHistoryBoundary(PROJECT_HISTORY_BOUNDARY_PREPARE_CHANNEL, event);
@@ -887,8 +894,8 @@ function publishHistoryCheckpoint(): void {
     snapshot,
   };
   broadcastToWorkbenchWindows(PROJECT_DOCUMENT_UPDATED_CHANNEL, event);
-  broadcastProjectDocumentUpdateToEffectWindows(event as never);
-  broadcastProjectDocumentUpdateToTrackInstrumentWindows(event as never);
+  broadcastProjectDocumentUpdateToEffectWindows(event);
+  broadcastProjectDocumentUpdateToTrackInstrumentWindows(event);
   mcpServerService?.notifyProjectResourcesUpdated();
   rebuildApplicationMenuIfChanged();
   updateWindowTitleIfChanged();

@@ -38,16 +38,11 @@ import { createDeferred } from './project-history-test-support';
 
 function launcher(grid: ClipLaunchQuantization = 'None', followHistory = false) {
   let controller: ClipPlaybackController;
-  let changedTargets: readonly string[] | undefined;
   const fixture = clipsHistory(
     undefined,
     followHistory
       ? {
-          captureSnapshot: (context) => {
-            changedTargets = context.changedTargets;
-            return null;
-          },
-          publishUpdated: (event) => {
+          publishUpdated: (event, changedTargets) => {
             if (event.publicationKind !== 'checkpoint') controller.onProjectEdit(changedTargets);
           },
         }

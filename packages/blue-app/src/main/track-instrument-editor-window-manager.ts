@@ -10,10 +10,8 @@ import {
   type LiveOrchestraStatusSnapshot,
 } from '../shared/live-orchestra';
 import type { TrackInstrumentEditorRequest } from '../shared/project-editor';
-import {
-  PROJECT_DOCUMENT_UPDATED_CHANNEL,
-  type ProjectDocumentUpdatedEvent,
-} from '../shared/workbench-window-contract';
+import type { ProjectDocumentUpdatedEvent } from '../shared/project-history';
+import { sendProjectUpdate } from './project-update-delivery';
 import { attachEditorLayout, forgetEditorLayouts } from './window-state-manager';
 interface TrackInstrumentEditorWindowState {
   window: BrowserWindow;
@@ -315,13 +313,13 @@ export function broadcastProjectDocumentUpdateToTrackInstrumentWindows(
               matchingGroup && matchingLayer ? [{ ...matchingGroup, layers: [matchingLayer] }] : [],
           },
         },
-      } as unknown as ProjectDocumentUpdatedEvent;
-      state.window.webContents.send(PROJECT_DOCUMENT_UPDATED_CHANNEL, scopedEvent);
+      };
+      sendProjectUpdate(state.window.webContents, scopedEvent);
     }
     return;
   }
 
   for (const state of openWindows) {
-    state.window.webContents.send(PROJECT_DOCUMENT_UPDATED_CHANNEL, event);
+    sendProjectUpdate(state.window.webContents, event);
   }
 }
