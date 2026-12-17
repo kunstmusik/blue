@@ -32,11 +32,12 @@ export function useBsbValueDrag(
     event.stopPropagation();
     finish.current?.();
     const host = event.currentTarget;
-    const isCurrent = captureAuthority?.([node.id]);
+    const isCurrent = captureAuthority?.([node.id]) ?? (() => true);
     const dispose = attachHostGesture({
       host,
+      ownsEscape: isCurrent,
       onMove(move) {
-        if (isCurrent && !isCurrent()) {
+        if (!isCurrent()) {
           finish.current?.();
           return;
         }
@@ -46,10 +47,12 @@ export function useBsbValueDrag(
       onTerminal: () => finish.current?.(),
     });
     const stop = () => {
-      finish.current = null;
+      if (finish.current === end) finish.current = null;
       dispose();
     };
-    finish.current = bindDrag?.(node.id, stop) ?? stop;
+    const end =
+      bindDrag?.({ widgetId: node.id, hostDocument: host.ownerDocument, isCurrent, stop }) ?? stop;
+    finish.current = end;
     latest.current(host.getBoundingClientRect(), event.nativeEvent, sliderIndex);
   };
 }

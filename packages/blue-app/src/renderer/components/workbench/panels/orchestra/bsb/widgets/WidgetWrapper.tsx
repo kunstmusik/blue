@@ -1,10 +1,7 @@
-import {
-  registerHistoryEditorSettlement,
-  settleHistoryEditors,
-} from '../../../../../../lib/history-scope-router';
+import { registerHistoryEditorSettlement } from '../../../../../../lib/history-scope-router';
 import { attachHostGesture } from '../../../../../../lib/host-gesture';
 import { getProjectDocumentId, useProjectStore } from '../../../../../../stores/project-store';
-import { BsbGestureAuthorityContext, dispatchBsbAction } from '../bsb-history';
+import { BsbGestureAuthorityContext, dispatchBsbAction, settleBeforeBsbEdit } from '../bsb-history';
 import type { BsbInterfacePatchHandler } from '../bsb-history';
 import React, { useContext, useRef, useEffect } from 'react';
 import * as Tooltip from '@radix-ui/react-tooltip';
@@ -322,7 +319,7 @@ function WidgetWrapper({
         }
         const hostDocument = e.currentTarget.ownerDocument;
         const hostWindow = hostDocument?.defaultView ?? window;
-        void settleHistoryEditors(hostDocument);
+        settleBeforeBsbEdit(hostDocument);
 
         if (moveDragRef.current) {
           settleMove(hostWindow);
@@ -864,7 +861,7 @@ function ResizeHandle({
         if (e.button !== 0) return;
         const hostDocument = e.currentTarget.ownerDocument;
         const hostWindow = hostDocument?.defaultView ?? window;
-        void settleHistoryEditors(hostDocument);
+        settleBeforeBsbEdit(hostDocument);
 
         if (dragState.current) {
           settleResize(hostWindow);

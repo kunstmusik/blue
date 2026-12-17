@@ -2,6 +2,9 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { commands } from 'vite-plus/test/browser';
+import { BlueSynthBuilder, BSBHSlider, BSBCheckBox } from '@blue/data';
+import { buildSoundBSBInstrumentSnapshot } from '../../shared/project-editor/snapshot-mixer-orchestra';
+import BSBInterfaceEditor from '../components/workbench/panels/orchestra/bsb/BSBInterfaceEditor';
 import CommitNumberInput from '../components/CommitNumberInput';
 import BSBKnobWidget from '../components/workbench/panels/orchestra/bsb/widgets/BSBKnobWidget';
 import BSBHSliderWidget from '../components/workbench/panels/orchestra/bsb/widgets/BSBHSliderWidget';
@@ -203,15 +206,33 @@ describe('Accessibility Value Controls Browser Tests (T021)', () => {
     });
   });
 
-  it('follows an adopted slider into a popout and consumes Escape there', async () => {
+  it('binds value drags to the popout after the full BSB editor is adopted', async () => {
     const onPatch = vi.fn();
-    const node = makeTestWidgetNode('BSBHSlider', { properties: { sliderWidth: 100 } });
+    const bsb = new BlueSynthBuilder();
+    bsb.setBsbEditEnabled(false);
+    const sliderWidget = new BSBHSlider();
+    sliderWidget.id = 'slider';
+    sliderWidget.objectName = 'level';
+    sliderWidget.sliderWidth = 100;
+    sliderWidget.maximum = 100;
+    const toggle = new BSBCheckBox();
+    toggle.id = 'toggle';
+    toggle.y = 60;
+    const group = bsb.getGraphicInterface().getRootGroup();
+    group.addChild(sliderWidget);
+    group.addChild(toggle);
     act(() => {
       root.render(
-        <BSBHSliderWidget {...baseWidgetProps} node={node} onBsbInterfacePatch={onPatch} />,
+        <BSBInterfaceEditor
+          instrument={buildSoundBSBInstrumentSnapshot(bsb)}
+          onInstrumentPatch={onPatch}
+          showEditModeToggle={false}
+        />,
       );
     });
-    const host = window.open('about:blank', 'bsb-slider-drag', 'popup,width=480,height=320');
+    const windowName = 'bsb-slider-drag';
+    const pressEscape = () => vi.waitFor(() => commands.pressPopoutKey(windowName, 'Escape'));
+    const host = window.open('about:blank', windowName, 'popup,width=480,height=320');
     if (!host) throw new Error('Failed to open the slider popout');
     try {
       host.document.body.appendChild(container);
@@ -230,15 +251,26 @@ describe('Accessibility Value Controls Browser Tests (T021)', () => {
         expect(onPatch).toHaveBeenCalledOnce();
         host.dispatchEvent(move());
         expect(onPatch).toHaveBeenCalledTimes(2);
-        expect(onPatch.mock.lastCall![0].properties.value).toBe(50);
-        if (end === 'Escape') await commands.pressPopoutKey(host.name, 'Escape');
+        expect(onPatch.mock.lastCall![0].bsbInterface.properties.value).toBe(50);
+        if (end === 'Escape') await pressEscape();
         else host.dispatchEvent(new Event(end));
         host.dispatchEvent(move());
-        expect(onPatch).toHaveBeenCalledTimes(2);
+        expect(onPatch.mock.calls.map(([, metadata]) => metadata.phase)).toEqual([
+          'begin',
+          'update',
+          'end',
+        ]);
         expect(shortcut).not.toHaveBeenCalled();
       }
-      await commands.pressPopoutKey(host.name, 'Escape');
+      await pressEscape();
       expect(shortcut).toHaveBeenCalledOnce();
+      onPatch.mockClear();
+      const checkbox = container.querySelector('[data-widget-id="toggle"] svg')!;
+      for (const type of ['mousedown', 'mouseup', 'click']) {
+        checkbox.dispatchEvent(new MouseEvent(type, { bubbles: true, button: 0 }));
+      }
+      expect(onPatch).toHaveBeenCalledOnce();
+      expect(onPatch.mock.lastCall![1].phase).toBe('single');
     } finally {
       document.body.appendChild(container);
       host.close();

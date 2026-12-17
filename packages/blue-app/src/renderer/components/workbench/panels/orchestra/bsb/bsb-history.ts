@@ -1,4 +1,5 @@
 import { createContext } from 'react';
+import { reportProjectPatchError } from '../../../../../stores/project-store';
 import { settleHistoryEditors } from '../../../../../lib/history-scope-router';
 import type { BsbInterfacePatch } from '../../../../../../shared/project-editor';
 import type { ProjectDocumentCommitMetadata } from '../../../../../../shared/project-history';
@@ -8,13 +9,18 @@ export type BsbInterfacePatchHandler = (
   metadata?: ProjectDocumentCommitMetadata,
 ) => void;
 
+/** Finish active input synchronously. Commands can still await the same submission. */
+export function settleBeforeBsbEdit(hostDocument?: Document): void {
+  void settleHistoryEditors(hostDocument).catch(reportProjectPatchError);
+}
+
 /** Synchronous begin/end submissions become one explicitly bounded queue batch. */
 export function dispatchBsbAction(
   dispatch: BsbInterfacePatchHandler,
   patches: readonly BsbInterfacePatch[],
   label: string,
 ): void {
-  void settleHistoryEditors();
+  settleBeforeBsbEdit();
   const gestureId = crypto.randomUUID();
   patches.forEach((patch, index) => {
     dispatch(patch, {
@@ -37,7 +43,14 @@ export const BsbGestureAuthorityContext = createContext<
   ((widgetIds: readonly string[]) => () => boolean) | null
 >(null);
 
-/** Bind input cleanup to the editor's current performance gesture and return its settlement. */
+export interface BsbPerformanceDrag {
+  widgetId: string;
+  hostDocument: Document;
+  isCurrent: () => boolean;
+  stop: () => void;
+}
+
+/** Start one live history group for a value drag and return its terminal callback. */
 export const BsbPerformanceDragContext = createContext<
-  ((widgetId: string, stop: () => void) => () => void) | null
+  ((drag: BsbPerformanceDrag) => () => void) | null
 >(null);
