@@ -445,6 +445,7 @@ export {
 } from './score/shared-audition';
 export type { SharedAuditionEvent, SharedAuditionPreparation } from './score/shared-audition';
 export type { SharedMachineTableBank } from './blue-data/shared-machine-table-bank';
+export { prepareMachineSampleChange } from './blue-data/shared-machine-sample-change';
 export { prepareSharedMachineInstrument } from './blue-data/shared-machine-plan';
 export type {
   SharedMachineControl,

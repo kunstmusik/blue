@@ -12,6 +12,8 @@ const maxTableSize = 1_048_576;
 const voiceGenerators = new Set([2, 5, 7, 9, 10, 20, 24]);
 const startupGenerators = new Set([...voiceGenerators, 1, 21]);
 const startupTablePrefix = 'giBlueMachineTable_';
+const tableNamespace = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+const compiledTableName = /^giBlueMachineTable_[A-Za-z0-9_]+$/;
 const voiceTablePrefix = 'iMachineOwnTable';
 
 const sourceTokens = new RegExp(
@@ -126,6 +128,65 @@ function tableArguments(text: string, startup: boolean) {
   return { args, generator, file, length };
 }
 
+export function readCompiledMachineTables(startup: string) {
+  return startup
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const declaration = startupDeclaration.exec(line);
+      if (!declaration || !compiledTableName.test(declaration[1]!))
+        throw new Error('Shared Machine table binding is invalid.');
+      return { line, name: declaration[1]!, args: splitArguments(declaration[2]!) };
+    });
+}
+
+export function sameMachineSampleArguments(left: readonly string[], right: readonly string[]) {
+  return (
+    left.length === right.length && left.every((arg, index) => index === 4 || arg === right[index])
+  );
+}
+
+export function readReplaceableMachineSample(args: readonly string[]) {
+  if (Math.abs(literalNumber(args[3])) !== 1 || literalNumber(args[6]) !== 0) return undefined;
+  const file = readTableFile(args);
+  const channel = literalNumber(args[7]);
+  if (
+    !file ||
+    !isReplaceableMachineSamplePath(file.path) ||
+    !Number.isSafeInteger(channel) ||
+    channel < 0
+  )
+    return undefined;
+  return { ...file, channel };
+}
+
+export function isReplaceableMachineSamplePath(path: string) {
+  return path.length > 0 && !/["\\<>$#\p{Cc}\u2028\u2029]/u.test(path);
+}
+
+export function hasMachineStartupTableDependency(
+  args: readonly string[],
+  changedTables: ReadonlySet<string>,
+) {
+  return Math.abs(literalNumber(args[3])) === 24 && changedTables.has(args[4] ?? '');
+}
+
+export function machineSampleGlobalName(table: string, namespace: string) {
+  if (!compiledTableName.test(table) || !tableNamespace.test(namespace))
+    throw new Error('Shared Machine sample namespace is invalid.');
+  return table + '_sample_' + namespace;
+}
+
+export function bindMachineTableAliases(body: string, aliases: Readonly<Record<string, string>>) {
+  return mapIdentifiers(body, (name) => {
+    if (!Object.hasOwn(aliases, name)) return name;
+    const alias = aliases[name]!;
+    if (!compiledTableName.test(name) || !compiledTableName.test(alias))
+      throw new Error('Shared Machine sample binding is invalid.');
+    return alias;
+  });
+}
+
 function readTableFile(args: readonly string[]) {
   const literal = args[4];
   const skipSeconds = literalNumber(args[5]);
@@ -165,7 +226,7 @@ export function compileMachineTables(
   body: string,
   namespace: string,
 ): { startup: string; body: string; files: { path: string; skipSeconds: number }[] } {
-  if (!/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(namespace))
+  if (!tableNamespace.test(namespace))
     throw new Error('Shared Machine table namespace is invalid.');
   const startupNames = new Map<string, string>();
   const files: { path: string; skipSeconds: number }[] = [];

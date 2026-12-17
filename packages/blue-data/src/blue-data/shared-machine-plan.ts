@@ -374,6 +374,7 @@ function preparePrivateInstrument(
     name,
     needsTableCompilation ? globals : '',
     source,
+    model,
   );
   qualifyFixedCode(body, 'generic');
   const identity = JSON.stringify([trackId, body, parameterSchema, declarations]);
