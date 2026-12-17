@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vite-plus/test';
 import { Element } from './serialization/xml-reader';
+import { appendAlwaysOnInstruments } from './blue-data/csd-parameter-score';
+import { capturedLiveOrchestraBodies } from './blue-data/live-orchestra-plan';
+import { BlueSynthBuilder } from './instruments/blue-synth-builder';
 import { Arrangement } from './arrangement';
 import { GenericInstrument } from './instruments/generic-instrument';
 import { JavaScriptInstrument } from './instruments/javascript-instrument';
@@ -164,6 +167,32 @@ describe('blueMixerOut conversion', () => {
     }
     return arrangement.generateOrchestra(compileData, mixer);
   }
+
+  it('captures the Track route for its Always On helper without adding a MIDI target', () => {
+    const compile = new CompileData();
+    const arrangement = compile.getArrangement();
+    const voice = new BlueSynthBuilder();
+    voice.setInstrumentText('blueMixerOut aL, aR');
+    voice.setAlwaysOnInstrumentText('blueMixerOut aExtra, aExtra');
+    const id = compile.addInstrument(voice);
+    compile.addInstrSourceId(voice, 'track-uuid');
+    compile.setTrackInstrumentId('track-uuid', id);
+    const mixer = new Mixer();
+    const strip = new Channel();
+    strip.setAssociation('track-uuid');
+    mixer.getChannels().push(strip);
+    compile.getChannelIdAssignments().set(strip, 0);
+    capturedLiveOrchestraBodies.set(compile, []);
+
+    expect(appendAlwaysOnInstruments(arrangement, mixer, new Map(), compile, 2)).toEqual([2]);
+    arrangement.generateOrchestra(compile, mixer);
+    const [source, helper] = capturedLiveOrchestraBodies.get(compile)!;
+    expect(source.route).toEqual(['ga_bluemix_0_0', 'ga_bluemix_0_1']);
+    expect(helper.route).toEqual(source.route);
+    expect(compile.getCompiledMidiInstrumentTargets()).toEqual([
+      { kind: 'track', trackId: 'track-uuid', runtimeInstrumentId: id },
+    ]);
+  });
 
   it('uses the associated Orchestra strip after its user-facing name changes', () => {
     const mixer = new Mixer();

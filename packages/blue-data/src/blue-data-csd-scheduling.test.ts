@@ -117,6 +117,31 @@ describe('BlueData scheduling parity', () => {
     expect(live).toContain('i "Pad_alwaysOn" 0 36000');
   });
 
+  it.each([
+    ['Pad, Pad_alwaysOn', '', 'Pad_alwaysOn_1'],
+    ['+Pad, Bell', 'Pad_alwaysOn, +Pad_alwaysOn_1', '+Pad_alwaysOn_2'],
+    ['+ Pad, Bell', '+ Pad_alwaysOn, + Pad_alwaysOn_1', '+Pad_alwaysOn_2'],
+  ])('avoids occupied Always On names for %s in both scores', (id, occupied, helper) => {
+    const data = new BlueData();
+    const instrument = new BlueSynthBuilder();
+    instrument.setInstrumentText('aMain init 0');
+    instrument.setAlwaysOnInstrumentText('aExtra init 0');
+    data.getArrangement().addInstrument(instrument, id);
+    if (occupied) {
+      const other = new GenericInstrument();
+      other.setText('aOther init 0');
+      data.getArrangement().addInstrument(other, occupied);
+    }
+
+    for (const csd of [data.toCSD(), data.toBlueLiveCSD().csdText]) {
+      expect(csd).toContain('instr ' + helper + '\t');
+      const target = helper.replace(/^\+/, '');
+      expect(extractScoreEvents(csd)).toContainEqual(
+        expect.stringMatching(new RegExp('^i\\s*"' + target + '"\\s+0')),
+      );
+    }
+  });
+
   it('schedules always-on instruments using source arrangement ids', () => {
     const data = new BlueData();
 

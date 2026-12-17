@@ -164,9 +164,17 @@ export function appendAlwaysOnInstruments(
 ): (number | string)[] {
   const targets: (number | string)[] = [];
 
-  // Appending helpers must not extend the set of source assignments we visit.
-  for (const ia of arrangement.getArrangement().slice()) {
-    if (!ia.enabled || !ia.instr) continue;
+  // Java appends "_alwaysOn" directly. Reserve every alias first so a helper
+  // cannot redefine an authored name. Csound's leading + controls ordering only.
+  const sources = arrangement.getArrangement().filter((ia) => ia.enabled && ia.instr);
+  const reserved = new Set<string>();
+  for (const ia of sources) {
+    for (const alias of ia.arrangementId.split(',')) {
+      reserved.add(alias.trim().replace(/^\+\s*/, ''));
+    }
+  }
+
+  for (const ia of sources) {
     const body = ia.instr.generateAlwaysOnInstrument(parameterMap.get(ia.instr));
     if (!body?.trim()) continue;
 
@@ -174,15 +182,26 @@ export function appendAlwaysOnInstruments(
     const compiled = convertBlueMixerOut(compileData, mixer, ia, body, nchnls);
     const alwaysOnInstrument = new GenericInstrument();
     alwaysOnInstrument.setText(compiled);
-    compileData.addInstrSourceId(alwaysOnInstrument, ia.arrangementId);
+    compileData.addInstrSourceId(
+      alwaysOnInstrument,
+      compileData.getInstrSourceId(ia.instr) ?? ia.arrangementId,
+    );
     // An alias list declares one instrument, so its helper needs one score target.
     const aliases = ia.arrangementId.split(',').map((id) => id.trim());
     if (aliases.some((id) => /^\d+$/.test(id))) {
       targets.push(arrangement.addInstrumentAtEnd(alwaysOnInstrument));
     } else {
-      const name = aliases[0] + '_alwaysOn';
-      arrangement.addInstrumentWithId(alwaysOnInstrument, name, false);
-      targets.push(name.replace(/^\+/, ''));
+      const first = aliases[0]!;
+      const base = first.replace(/^\+\s*/, '') + '_alwaysOn';
+      let target = base;
+      for (let suffix = 1; reserved.has(target); suffix++) target = base + '_' + suffix;
+      reserved.add(target);
+      arrangement.addInstrumentWithId(
+        alwaysOnInstrument,
+        first.startsWith('+') ? '+' + target : target,
+        false,
+      );
+      targets.push(target);
     }
   }
 
