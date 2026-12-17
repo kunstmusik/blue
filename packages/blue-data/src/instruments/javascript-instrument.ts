@@ -3,7 +3,11 @@ import { XmlLoadContext, requireXmlValue } from '../serialization/xml-load';
 import type { XmlDiagnosticSink } from '../serialization/xml-load';
 import { checkShape, readText, parseXmlBoolean } from '../utilities/xml';
 import { OpcodeList } from '../opcodes/opcode-list';
-import { appendUserDefinedOpcodes } from '../opcodes/udo-utilities';
+import { replaceOpcodeNames } from '../utilities/text';
+import {
+  appendUserDefinedOpcodes,
+  compiledInstrumentOpcodeRenames,
+} from '../opcodes/udo-utilities';
 import { Instrument } from './instrument';
 import { CompileData } from '../compile-data';
 import {
@@ -86,7 +90,10 @@ export class JavaScriptInstrument extends Instrument {
       return;
     }
 
-    appendUserDefinedOpcodes(this._opcodeList, udoList);
+    compiledInstrumentOpcodeRenames.set(
+      this,
+      appendUserDefinedOpcodes(new OpcodeList(this._opcodeList), udoList),
+    );
   }
 
   override generateGlobalOrc(): string | null {
@@ -103,12 +110,13 @@ export class JavaScriptInstrument extends Instrument {
    * compilation, the instrument owns a temporary session for this call.
    */
   override generateInstrument(compileData?: CompileData): string {
-    if (compileData) return executeInstrumentScript(this._text, compileData);
-    const standalone = CompileData.createEmptyCompileData();
+    const context = compileData ?? CompileData.createEmptyCompileData();
     try {
-      return executeInstrumentScript(this._text, standalone);
+      const body = executeInstrumentScript(this._text, context);
+      const renames = compiledInstrumentOpcodeRenames.get(this);
+      return renames?.size ? replaceOpcodeNames(renames, body) : body;
     } finally {
-      disposeJavaScriptCompileState(standalone);
+      if (!compileData) disposeJavaScriptCompileState(context);
     }
   }
 
