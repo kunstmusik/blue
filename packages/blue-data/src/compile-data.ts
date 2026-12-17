@@ -328,12 +328,11 @@ export class CompileData {
 
   /** Allocates the next numeric ID after existing and previously reserved instrument numbers. */
   reserveInstrumentNumber(): number {
-    for (const assignment of this.arrangement.getArrangement()) {
-      if (!/^-?\d+$/.test(assignment.arrangementId)) continue;
-      const id = Number(assignment.arrangementId);
-      if (Number.isInteger(id) && id > this.nextInstrumentNumber) this.nextInstrumentNumber = id;
-    }
-    return ++this.nextInstrumentNumber;
+    this.nextInstrumentNumber = Math.max(
+      this.nextInstrumentNumber + 1,
+      Number(this.arrangement.getNextInstrumentId()),
+    );
+    return this.nextInstrumentNumber;
   }
 
   /** Appends a generated instrument under the supplied or allocated numeric ID and returns that ID. When collection is enabled, assigns runtime parameter and string channel names. */
@@ -347,33 +346,17 @@ export class CompileData {
   }
 
   private collectStringChannels(instr: Instrument): void {
-    const anyInstr = instr as any;
-    if (typeof anyInstr.getStringChannels === 'function') {
-      const channels = anyInstr.getStringChannels() as StringChannelEntry[];
-      if (channels) {
-        for (const sc of channels) {
-          const name = `gS_blue_str${this.nextStringChannelIndex++}`;
-          sc.channelName = name;
-          this.stringChannels.push({
-            objectName: sc.objectName,
-            value: sc.value,
-            channelName: name,
-          });
-        }
-      }
+    for (const sc of instr.getStringChannels?.() ?? []) {
+      const name = 'gS_blue_str' + this.nextStringChannelIndex++;
+      sc.channelName = name;
+      this.stringChannels.push({ objectName: sc.objectName, value: sc.value, channelName: name });
     }
   }
 
   private collectParameters(instr: Instrument): void {
-    const anyInstr = instr as any;
-    if (typeof anyInstr.getParameters === 'function') {
-      const params = anyInstr.getParameters() as Parameter[];
-      if (params) {
-        for (const p of params) {
-          p.setCompilationVarName(`gk_blue_auto${this.nextParameterIndex++}`);
-          this.originalParameters.push(p);
-        }
-      }
+    for (const p of instr.getParameters?.() ?? []) {
+      p.setCompilationVarName('gk_blue_auto' + this.nextParameterIndex++);
+      this.originalParameters.push(p);
     }
   }
 
@@ -517,13 +500,11 @@ export class CompileData {
   registerBlueX7CompiledBindings(): void {
     for (const ia of this.arrangement.getArrangement()) {
       if (!ia.enabled || !ia.instr) continue;
-      const anyInstr = ia.instr as {
-        getBlueX7EpochSymbol?: () => string;
-        getParameters?: () => Parameter[];
-      };
+      const instr = ia.instr;
       if (
-        typeof anyInstr.getBlueX7EpochSymbol !== 'function' ||
-        typeof anyInstr.getParameters !== 'function'
+        !('getBlueX7EpochSymbol' in instr) ||
+        typeof instr.getBlueX7EpochSymbol !== 'function' ||
+        !instr.getParameters
       )
         continue;
 
@@ -540,13 +521,11 @@ export class CompileData {
       }
 
       const parameterChannels = new Map<string, string>();
-      if (typeof anyInstr.getParameters === 'function') {
-        for (const parameter of anyInstr.getParameters() ?? []) {
-          const channel = parameter.getCompilationVarName();
-          const semanticKey = parameter.getName();
-          if (channel && semanticKey) {
-            parameterChannels.set(semanticKey, channel);
-          }
+      for (const parameter of instr.getParameters()) {
+        const channel = parameter.getCompilationVarName();
+        const semanticKey = parameter.getName();
+        if (channel && semanticKey) {
+          parameterChannels.set(semanticKey, channel);
         }
       }
 
@@ -555,7 +534,7 @@ export class CompileData {
         runtimeInstrumentId,
         parameterChannels,
         directGlobalChannels: parameterChannels,
-        domainEpoch: anyInstr.getBlueX7EpochSymbol(),
+        domainEpoch: instr.getBlueX7EpochSymbol(),
       });
     }
   }

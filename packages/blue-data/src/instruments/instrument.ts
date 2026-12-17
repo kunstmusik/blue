@@ -5,6 +5,7 @@
 import { DeepCopyable, type CopyMode } from '../deep-copyable';
 import { Element } from '../serialization/xml-reader';
 import type { CompileData } from '../compile-data';
+import type { StringChannel } from './blue-synth-builder/bsb-file-selector';
 import type { Parameter } from '../automation/parameter';
 
 /** Base class for authored instruments that contribute Csound code and compile-time resources. */
@@ -58,6 +59,12 @@ export abstract class Instrument implements DeepCopyable<Instrument> {
     return null;
   }
 
+  /** Returns the parameters that receive variable names during compilation, when supported. */
+  getParameters?(): Parameter[];
+
+  /** Returns widget channels whose names are assigned during compilation, when supported. */
+  getStringChannels?(): StringChannel[];
+
   /** Generate the instrument's orchestra code. */
   abstract generateInstrument(): string;
 
@@ -66,20 +73,11 @@ export abstract class Instrument implements DeepCopyable<Instrument> {
     _compileData?: CompileData,
     parameters?: Parameter[],
   ): Promise<string> {
-    if (
-      parameters &&
-      typeof (this as { generateInstrument?: unknown }).generateInstrument === 'function'
-    ) {
-      return (
-        this as unknown as { generateInstrument: (parameters: Parameter[]) => string }
-      ).generateInstrument(parameters);
-    }
-
-    return this.generateInstrument();
+    return generateParameterizedInstrument(this, parameters);
   }
 
-  /** Generate always-on instrument code (if needed). */
-  generateAlwaysOnInstrument(): string | null {
+  /** Generates the optional always-on body with this render's automation parameters. */
+  generateAlwaysOnInstrument(_parameters?: Parameter[]): string | null {
     return null;
   }
 
@@ -98,4 +96,12 @@ export abstract class Instrument implements DeepCopyable<Instrument> {
 
   /** Writes the concrete instrument type and its authored settings to XML. */
   abstract saveAsXML(): Element;
+}
+
+// JavaScript instruments have a separate session-aware overload and dispatch path.
+export function generateParameterizedInstrument(
+  instrument: { generateInstrument(parameters?: Parameter[]): string },
+  parameters?: Parameter[],
+): string {
+  return parameters ? instrument.generateInstrument(parameters) : instrument.generateInstrument();
 }

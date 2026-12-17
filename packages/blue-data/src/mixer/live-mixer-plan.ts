@@ -264,10 +264,6 @@ export function copyLiveMixerWidgetIdentities(
   }
 }
 
-export function formatMixerStringLiteral(value: string): string {
-  return JSON.stringify(value).replaceAll('$', '\\$');
-}
-
 function isLiveMixerStringValue(value: string): boolean {
   return !value.includes('\0') && stringEncoder.encode(value).length <= MAX_EFFECT_STRING_BYTES;
 }

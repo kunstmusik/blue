@@ -34,7 +34,6 @@ import {
 import { Mixer } from '../mixer/mixer';
 import { Effect } from '../mixer/effect';
 import {
-  formatMixerStringLiteral,
   prepareLiveMixerBindings,
   supportsLiveMixerProfile,
   type LiveMixerCompileOptions,
@@ -96,8 +95,7 @@ import {
   getRenderWindow,
   assignChannelIds,
   buildScoreText,
-  buildRuntimeInitStatements,
-  collectAlwaysOnInstruments,
+  appendAlwaysOnInstruments,
   appendParameterAutomationNotes,
   appendParameterScore,
   addScoreNote,
@@ -661,28 +659,19 @@ function prepareStandardCSDOrchestraInputs(
     : Math.max(totalDur, getNoteListDurationFromText(blueData, globalSco)) +
       (clonedMixer.isEnabled() ? clonedMixer.getExtraRenderTime() : 0);
 
-  const alwaysOnInstruments = collectAlwaysOnInstruments(
-    blueData,
+  const alwaysOnTargets = appendAlwaysOnInstruments(
     clonedArrangement,
     clonedMixer,
-    channelIdAssignments,
     parameterMap,
     compileData,
     nchnls,
   );
 
   const alwaysOnNotes = new NoteList();
-  for (const instrument of alwaysOnInstruments) {
-    const sourceId = compileData.getInstrSourceId(instrument);
-    if (sourceId && /^\d+$/.test(sourceId)) {
-      const instrId = clonedArrangement.addInstrumentAtEnd(instrument);
-      if (state.sharedPlayback) state.sharedHelperIds.add(instrId);
-      addScoreNote(blueData, alwaysOnNotes, `i${instrId} 0 ${globalDur}`);
-    } else {
-      const alwaysOnId = `${sourceId ?? 'unknown'}_alwaysOn`;
-      clonedArrangement.addInstrumentWithId(instrument, alwaysOnId, false);
-      addScoreNote(blueData, alwaysOnNotes, `i"${alwaysOnId}" 0 ${globalDur}`);
-    }
+  for (const target of alwaysOnTargets) {
+    if (state.sharedPlayback && typeof target === 'number') state.sharedHelperIds.add(target);
+    const id = typeof target === 'number' ? target : `"${target}"`;
+    addScoreNote(blueData, alwaysOnNotes, `i${id} 0 ${globalDur}`);
   }
 
   noteList.merge(alwaysOnNotes);
@@ -730,20 +719,15 @@ function prepareStandardCSDOrchestraInputs(
     clonedArrangement.generateGlobalOrc(compileData),
   );
 
-  const initStatements = buildRuntimeInitStatements(
+  const stringInits = buildStringChannelInits(scoreStringChannels, profile);
+  const paramInits = buildParameterInits(
     blueData,
     allParameters,
-    scoreStringChannels,
     profile,
     state.sharedPlayback ? blueData.getRenderStartTime() : startTime,
   );
-  const effectStringInits = effectStrings
-    .flatMap(({ channelName, value }) => [
-      `${channelName} = ${formatMixerStringLiteral(value)}`,
-      `${channelName} chnexport "${channelName}", 3`,
-    ])
-    .join('\n');
-  const stringInits = buildStringChannelInits(blueData, scoreStringChannels, profile);
+  const initStatements = [stringInits, paramInits].filter(Boolean).join('\n');
+  const effectStringInits = buildStringChannelInits(effectStrings);
   const structuralParamInits =
     profile === 'disk' ? '' : buildStructuralParameterInits(scoreParameters);
   const structuralInitStatements = [stringInits, structuralParamInits]
@@ -1787,7 +1771,7 @@ function buildBlueLiveCSD(
     assignParameterNames(parameters);
     const stringChannels = collectStringChannels(blueData, clonedArrangement);
     compileData.registerExistingAutomationState(parameters, stringChannels);
-    const stringInits = buildStringChannelInits(blueData, compileData.getStringChannels());
+    const stringInits = buildStringChannelInits(compileData.getStringChannels());
     const paramInits = buildParameterInits(
       blueData,
       compileData.getOriginalParameters(),
@@ -1818,27 +1802,18 @@ function buildBlueLiveCSD(
 
     const midiInstrumentTargets = compileData.getCompiledMidiInstrumentTargets();
 
-    const alwaysOnInstruments = collectAlwaysOnInstruments(
-      blueData,
+    const alwaysOnTargets = appendAlwaysOnInstruments(
       clonedArrangement,
       clonedMixer,
-      channelIdAssignments,
       parameterMap,
       compileData,
       nchnls,
     );
 
     let blueLiveSco = `${globalSco}\n`;
-    for (const instrument of alwaysOnInstruments) {
-      const sourceId = compileData.getInstrSourceId(instrument);
-      if (sourceId && /^\d+$/.test(sourceId)) {
-        const instrId = clonedArrangement.addInstrumentAtEnd(instrument);
-        blueLiveSco += `i${instrId} 0 ${totalDur}\n`;
-      } else {
-        const alwaysOnId = `${sourceId ?? 'unknown'}_alwaysOn`;
-        clonedArrangement.addInstrumentWithId(instrument, alwaysOnId, false);
-        blueLiveSco += `i "${alwaysOnId}" 0 ${totalDur}\n`;
-      }
+    for (const target of alwaysOnTargets) {
+      const id = typeof target === 'number' ? target : ` "${target}"`;
+      blueLiveSco += `i${id} 0 ${totalDur}\n`;
     }
 
     let mixerEffectUDOs: string[] = [];

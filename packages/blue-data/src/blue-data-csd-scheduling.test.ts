@@ -44,9 +44,9 @@ describe('BlueData scheduling parity', () => {
       data.getMixer().getChannels().push(channel);
 
       const alwaysOn = data.toCSD().match(/\tinstr 2\s*;[^\n]*\n([\s\S]*?)\tendin/)?.[1];
-      expect(alwaysOn).toMatch(/ga_bluemix_0_0\s*=\s*limit\(aL, -1, 1\)/);
-      expect(alwaysOn).toMatch(/ga_bluemix_0_1\s*=\s*aR\s*\n/);
-      expect(alwaysOn).toMatch(/ga_bluemix_0_2\s*=\s*aC\s*\n/);
+      expect(alwaysOn).toMatch(/ga_bluemix_0_0\s*\+=\s*limit\(aL, -1, 1\)/);
+      expect(alwaysOn).toMatch(/ga_bluemix_0_1\s*\+=\s*aR\s*\n/);
+      expect(alwaysOn).toMatch(/ga_bluemix_0_2\s*\+=\s*aC\s*\n/);
     },
   );
 
@@ -73,9 +73,48 @@ describe('BlueData scheduling parity', () => {
     if (hasInput) {
       expect(alwaysOn).toMatch(/aL\s*=\s*ga_bluemix_0_0/);
       expect(alwaysOn).toMatch(/aR\s*=\s*ga_bluemix_0_1/);
+      expect(alwaysOn).toMatch(/ga_bluemix_0_0\s*=\s*aL/);
+      expect(alwaysOn).toMatch(/ga_bluemix_0_1\s*=\s*aR/);
+    } else {
+      expect(alwaysOn).toMatch(/ga_bluemix_0_0\s*\+=\s*aL/);
+      expect(alwaysOn).toMatch(/ga_bluemix_0_1\s*\+=\s*aR/);
     }
-    expect(alwaysOn).toMatch(/ga_bluemix_0_0\s*=\s*aL/);
-    expect(alwaysOn).toMatch(/ga_bluemix_0_1\s*=\s*aR/);
+  });
+
+  it('schedules a helper after numeric aliases and routes its named subchannel', () => {
+    const data = new BlueData();
+    const instrument = new BlueSynthBuilder();
+    instrument.setAlwaysOnInstrumentText('blueMixerOut "Room", aL, aR');
+    data.getArrangement().addInstrument(instrument, '2, 7');
+    const room = new Channel();
+    room.setName('Room');
+    data.getMixer().getSubChannels().push(room);
+
+    const csd = data.toCSD();
+    expect(extractScoreEvents(csd).some((line) => line.startsWith('i8\t0'))).toBe(true);
+    expect(data.toBlueLiveCSD().csdText).toContain('i8 0 36000');
+    expect(csd).toMatch(/ga_bluesub_Room_0\s*\+=\s*aL/);
+    expect(csd).toMatch(/ga_bluesub_Room_1\s*\+=\s*aR/);
+
+    data.getMixer().setEnabled(false);
+    expect(data.toCSD()).toMatch(/outc\s+aL,\s*aR/);
+  });
+
+  it('addresses a named alias list with one Always On target in both scores', () => {
+    const data = new BlueData();
+    const instrument = new BlueSynthBuilder();
+    instrument.setInstrumentText('aMain init 0');
+    instrument.setAlwaysOnInstrumentText('aExtra init 0');
+    data.getArrangement().addInstrument(instrument, 'Pad, Bell');
+
+    const standard = data.toCSD();
+    expect(standard).toContain('instr Pad_alwaysOn');
+    expect(extractScoreEvents(standard)).toContainEqual(
+      expect.stringMatching(/^i"Pad_alwaysOn"\s+0/),
+    );
+    const live = data.toBlueLiveCSD().csdText;
+    expect(live).toContain('instr Pad_alwaysOn');
+    expect(live).toContain('i "Pad_alwaysOn" 0 36000');
   });
 
   it('schedules always-on instruments using source arrangement ids', () => {

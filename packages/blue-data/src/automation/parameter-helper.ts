@@ -26,13 +26,7 @@ export function getAllParameters(
   // Parameters from instruments in arrangement
   for (const ia of arrangement.getArrangement()) {
     if (!ia.enabled || !ia.instr) continue;
-    const instr = ia.instr as any;
-    if (typeof instr.getParameters === 'function') {
-      const instrParams = instr.getParameters();
-      if (instrParams && Array.isArray(instrParams)) {
-        parameters.push(...instrParams);
-      }
-    }
+    parameters.push(...(ia.instr.getParameters?.() ?? []));
   }
 
   if (!mixer.isEnabled()) return parameters;

@@ -7,7 +7,7 @@
  * generated CSD.
  */
 import { InstrumentAssignment } from './instruments/instrument-assignment';
-import { Instrument } from './instruments/instrument';
+import { Instrument, generateParameterizedInstrument } from './instruments/instrument';
 import { JavaScriptInstrument } from './instruments/javascript-instrument';
 import { CompileData } from './compile-data';
 import { Parameter } from './automation/parameter';
@@ -71,16 +71,7 @@ export class Arrangement {
 
   /** Appends an assignment using one more than the largest existing numeric ID and returns that number. */
   addInstrumentAtEnd(instrument: Instrument): number {
-    let max = 0;
-
-    for (const ia of this.arrangement) {
-      const numericId = parseNumericArrangementId(ia.arrangementId);
-      if (numericId !== null && numericId > max) {
-        max = numericId;
-      }
-    }
-
-    const nextId = max + 1;
+    const nextId = Number(this.getNextInstrumentId());
     const ia = new InstrumentAssignment();
     ia.arrangementId = String(nextId);
     ia.instr = instrument;
@@ -189,13 +180,13 @@ export class Arrangement {
     return changed;
   }
 
-  /** Returns one more than the largest numeric assignment ID as a string. */
+  /** Returns one more than the largest numeric assignment ID, including comma-separated aliases, as a string. */
   getNextInstrumentId(): string {
     let max = 0;
     for (const ia of this.arrangement) {
-      const numericId = parseNumericArrangementId(ia.arrangementId);
-      if (numericId !== null) {
-        max = Math.max(max, numericId);
+      for (const alias of ia.arrangementId.split(',')) {
+        const id = alias.trim();
+        if (/^\d+$/.test(id)) max = Math.max(max, Number(id));
       }
     }
     return String(max + 1);
@@ -253,7 +244,7 @@ export class Arrangement {
     const bodies = capturedLiveOrchestraBodies.get(compileData);
     if (bodies) {
       const channel = mixer?.isEnabled()
-        ? this.getChannelForArrangementId(mixer, ia.arrangementId, compileData)
+        ? getChannelForArrangementId(mixer, ia, compileData)
         : undefined;
       bodies.push({
         assignment: ia,
@@ -262,7 +253,7 @@ export class Arrangement {
         generatedMixerWrites,
         route: mixer?.isEnabled()
           ? Array.from({ length: compileData.getNchnls() }, (_, index) =>
-              this.getMixerVariable(compileData, mixer, channel, index),
+              getMixerVariable(compileData, channel, index),
             )
           : null,
         text,
@@ -304,10 +295,8 @@ export class Arrangement {
       let instrumentText: string;
       if (ia.instr instanceof JavaScriptInstrument) {
         instrumentText = generateJavaScriptInstrument(compileData, ia.instr, ia.arrangementId);
-      } else if (instrParams && typeof (ia.instr as any).generateInstrument === 'function') {
-        instrumentText = (ia.instr as any).generateInstrument(instrParams);
       } else {
-        instrumentText = ia.instr.generateInstrument();
+        instrumentText = generateParameterizedInstrument(ia.instr, instrParams);
       }
       if (!instrumentText) continue;
 
@@ -315,10 +304,10 @@ export class Arrangement {
       let transformed = this.replaceInstrumentId(ia.arrangementId, instrumentText);
 
       // Handle blueMixerOut → outc conversion
-      transformed = this.convertBlueMixerOut(
+      transformed = convertBlueMixerOut(
         compileData,
         mixer,
-        ia.arrangementId,
+        ia,
         transformed,
         nchnls,
         generatedMixerWrites,
@@ -357,10 +346,10 @@ export class Arrangement {
 
       let transformed = this.replaceInstrumentId(ia.arrangementId, instrumentText);
 
-      transformed = this.convertBlueMixerOut(
+      transformed = convertBlueMixerOut(
         compileData,
         mixer,
-        ia.arrangementId,
+        ia,
         transformed,
         nchnls,
         generatedMixerWrites,
@@ -447,147 +436,6 @@ export class Arrangement {
     return transformed;
   }
 
-  private convertBlueMixerOut(
-    compileData: CompileData,
-    mixer: Mixer | undefined,
-    arrangementId: string,
-    input: string,
-    nchnls: number,
-    generatedMixerWrites?: Set<number>,
-  ): string {
-    if (!input.includes('blueMixerOut') && !input.includes('blueMixerIn')) {
-      return input;
-    }
-
-    const buffer: string[] = [];
-    const lines = input.split(/\r?\n/);
-    const code = maskMixerComments(input).split(/\r?\n/);
-    let blueMixerInFound = false;
-
-    for (const [index, line] of lines.entries()) {
-      const activeLine = code[index]!;
-      const mixerIn = blueMixerInLine.exec(activeLine);
-      const mixerOut = /^[ \t]*blueMixerOut\b/.test(activeLine);
-      if (!mixerIn && !mixerOut) {
-        buffer.push(line);
-        continue;
-      }
-      const start = activeLine.search(/\S/);
-      const prefix = line.slice(0, start);
-      if (prefix.trim()) buffer.push(prefix);
-      if (mixerIn) {
-        if (!mixer?.isEnabled()) {
-          throw new Error('Error: Instrument uses blueMixerIn but mixer is not enabled');
-        }
-
-        blueMixerInFound = true;
-        const { args } = parseOutputArguments(mixerIn[1]!);
-        const channel = this.getChannelForArrangementId(mixer, arrangementId, compileData);
-
-        for (let i = 0; i < nchnls && i < args.length; i++) {
-          const arg = args[i].trim();
-          const variable = this.getMixerVariable(compileData, mixer, channel, i);
-          buffer.push(`${arg} = ${variable}`);
-        }
-        const suffix = line.slice(mixerIn[0].length);
-        if (suffix.trim()) buffer.push(suffix);
-
-        continue;
-      }
-
-      if (mixerOut) {
-        const call = parseBlueMixerOut(line.slice(start));
-        const args = call.args;
-        const firstArg = args[0]?.trim() ?? '';
-
-        if (/^".*"$/.test(firstArg)) {
-          if (!mixer?.isEnabled()) {
-            buffer.push(`outc ${args.slice(1).join(',')}${call.comment}`);
-            continue;
-          }
-
-          const subChannelName = firstArg.substring(1, firstArg.length - 1);
-          const subChannel = Array.from(mixer.getSubChannels()).find(
-            (channel) => subChannelName === channel.getName(),
-          );
-
-          if (!subChannel) {
-            throw new Error(`Unable to find subchannel with name: ${subChannelName}`);
-          }
-
-          mixer.addSubChannelDependency(subChannelName);
-
-          for (let i = 1; i < nchnls + 1 && i < args.length; i++) {
-            const arg = args[i] ?? '';
-            const variable = Mixer.getSubChannelVar(subChannelName, i - 1);
-            const operator = blueMixerInFound ? '=' : '+=';
-            generatedMixerWrites?.add(buffer.length);
-            buffer.push(`${variable} ${operator} ${arg}`);
-          }
-
-          if (call.comment) buffer.push(call.comment);
-
-          continue;
-        }
-
-        if (!mixer?.isEnabled()) {
-          buffer.push(`outc ${args.join(',')}${call.comment}`);
-          continue;
-        }
-
-        const channel = this.getChannelForArrangementId(mixer, arrangementId, compileData);
-        for (let i = 0; i < nchnls && i < args.length; i++) {
-          const arg = args[i] ?? '';
-          const variable = this.getMixerVariable(compileData, mixer, channel, i);
-          const operator = blueMixerInFound ? '=' : '+=';
-          generatedMixerWrites?.add(buffer.length);
-          buffer.push(`${variable} ${operator} ${arg}`);
-        }
-
-        if (call.comment) buffer.push(call.comment);
-
-        continue;
-      }
-    }
-
-    return buffer.join('\n');
-  }
-
-  private getChannelForArrangementId(
-    mixer: Mixer,
-    arrangementId: string,
-    compileData?: CompileData,
-  ): Channel | undefined {
-    const assignedInstrument = this.getInstrumentById(arrangementId);
-    const sourceId =
-      (assignedInstrument && compileData?.getInstrSourceId(assignedInstrument)) ?? arrangementId;
-    const channels = mixer.getAllSourceChannels();
-    // Track and arrangement associations survive display-name edits. Java's
-    // mixer also accepts the historic numeric channel name without an association.
-    return (
-      channels.find((channel) => channel.getAssociation() === sourceId) ??
-      channels.find((channel) => channel.getName() === arrangementId)
-    );
-  }
-
-  private getMixerVariable(
-    compileData: CompileData,
-    mixer: Mixer,
-    channel: Channel | undefined,
-    outputIndex: number,
-  ): string {
-    if (!channel) {
-      return Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, outputIndex);
-    }
-
-    const channelId = compileData.getChannelIdAssignments().get(channel);
-    if (typeof channelId !== 'number') {
-      throw new Error(`Unable to find mixer channel assignment for channel: ${channel.getName()}`);
-    }
-
-    return Mixer.getChannelVar(channelId, outputIndex);
-  }
-
   // ─── XML Serialization ───
 
   /** Serializes the current assignment order into a new arrangement element. */
@@ -620,10 +468,141 @@ export class Arrangement {
   }
 }
 
-function parseNumericArrangementId(arrangementId: string): number | null {
-  const trimmed = arrangementId.trim();
-  if (!/^-?\d+$/.test(trimmed)) {
-    return null;
+export function convertBlueMixerOut(
+  compileData: CompileData,
+  mixer: Mixer | undefined,
+  ia: InstrumentAssignment,
+  input: string,
+  nchnls: number,
+  generatedMixerWrites?: Set<number>,
+): string {
+  if (!input.includes('blueMixerOut') && !input.includes('blueMixerIn')) {
+    return input;
   }
-  return Number.parseInt(trimmed, 10);
+
+  const buffer: string[] = [];
+  const lines = input.split(/\r?\n/);
+  const code = maskMixerComments(input).split(/\r?\n/);
+  let blueMixerInFound = false;
+
+  for (const [index, line] of lines.entries()) {
+    const activeLine = code[index]!;
+    const mixerIn = blueMixerInLine.exec(activeLine);
+    const mixerOut = /^[ \t]*blueMixerOut\b/.test(activeLine);
+    if (!mixerIn && !mixerOut) {
+      buffer.push(line);
+      continue;
+    }
+    const start = activeLine.search(/\S/);
+    const prefix = line.slice(0, start);
+    if (prefix.trim()) buffer.push(prefix);
+    if (mixerIn) {
+      if (!mixer?.isEnabled()) {
+        throw new Error('Error: Instrument uses blueMixerIn but mixer is not enabled');
+      }
+
+      blueMixerInFound = true;
+      const { args } = parseOutputArguments(mixerIn[1]!);
+      const channel = getChannelForArrangementId(mixer, ia, compileData);
+
+      for (let i = 0; i < nchnls && i < args.length; i++) {
+        const arg = args[i].trim();
+        const variable = getMixerVariable(compileData, channel, i);
+        buffer.push(`${arg} = ${variable}`);
+      }
+      const suffix = line.slice(mixerIn[0].length);
+      if (suffix.trim()) buffer.push(suffix);
+
+      continue;
+    }
+
+    if (mixerOut) {
+      const call = parseBlueMixerOut(line.slice(start));
+      const args = call.args;
+      const firstArg = args[0]?.trim() ?? '';
+
+      if (/^".*"$/.test(firstArg)) {
+        if (!mixer?.isEnabled()) {
+          buffer.push(`outc ${args.slice(1).join(',')}${call.comment}`);
+          continue;
+        }
+
+        const subChannelName = firstArg.substring(1, firstArg.length - 1);
+        const subChannel = Array.from(mixer.getSubChannels()).find(
+          (channel) => subChannelName === channel.getName(),
+        );
+
+        if (!subChannel) {
+          throw new Error(`Unable to find subchannel with name: ${subChannelName}`);
+        }
+
+        mixer.addSubChannelDependency(subChannelName);
+
+        for (let i = 1; i < nchnls + 1 && i < args.length; i++) {
+          const arg = args[i] ?? '';
+          const variable = Mixer.getSubChannelVar(subChannelName, i - 1);
+          const operator = blueMixerInFound ? '=' : '+=';
+          generatedMixerWrites?.add(buffer.length);
+          buffer.push(`${variable} ${operator} ${arg}`);
+        }
+
+        if (call.comment) buffer.push(call.comment);
+
+        continue;
+      }
+
+      if (!mixer?.isEnabled()) {
+        buffer.push(`outc ${args.join(',')}${call.comment}`);
+        continue;
+      }
+
+      const channel = getChannelForArrangementId(mixer, ia, compileData);
+      for (let i = 0; i < nchnls && i < args.length; i++) {
+        const arg = args[i] ?? '';
+        const variable = getMixerVariable(compileData, channel, i);
+        const operator = blueMixerInFound ? '=' : '+=';
+        generatedMixerWrites?.add(buffer.length);
+        buffer.push(`${variable} ${operator} ${arg}`);
+      }
+
+      if (call.comment) buffer.push(call.comment);
+
+      continue;
+    }
+  }
+
+  return buffer.join('\n');
+}
+
+function getChannelForArrangementId(
+  mixer: Mixer,
+  ia: InstrumentAssignment,
+  compileData: CompileData,
+): Channel | undefined {
+  const { arrangementId, instr } = ia;
+  const sourceId = compileData.getInstrSourceId(instr) ?? arrangementId;
+  const channels = mixer.getAllSourceChannels();
+  // Track and arrangement associations survive display-name edits. Java's
+  // mixer also accepts the historic numeric channel name without an association.
+  return (
+    channels.find((channel) => channel.getAssociation() === sourceId) ??
+    channels.find((channel) => channel.getName() === arrangementId)
+  );
+}
+
+function getMixerVariable(
+  compileData: CompileData,
+  channel: Channel | undefined,
+  outputIndex: number,
+): string {
+  if (!channel) {
+    return Mixer.getSubChannelVar(Mixer.MASTER_CHANNEL, outputIndex);
+  }
+
+  const channelId = compileData.getChannelIdAssignments().get(channel);
+  if (typeof channelId !== 'number') {
+    throw new Error(`Unable to find mixer channel assignment for channel: ${channel.getName()}`);
+  }
+
+  return Mixer.getChannelVar(channelId, outputIndex);
 }
