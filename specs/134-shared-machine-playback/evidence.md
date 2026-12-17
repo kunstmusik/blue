@@ -94,3 +94,13 @@ On macOS arm64, compared the selection and Stop behavior in Java Blue’s `Realt
 - F9 and Space tests begin with a participating Score and a pending preview. Both issue Stop before the preview can take over during a delayed edit flush.
 - A Clips-only run and a paused Score each retain the requested start when a short preview begins and ends before edits settle.
 - A newer toolbar Pause cancels a delayed Score join from Clips and a queued fresh Play on Runtime Score.
+
+### File selector changes
+
+Java Blue at `3ca3f405` expands a non-channel `BSBFileSelector` as a literal path. The shared engine preserves that generation behavior and additionally loads a new immutable GEN01 table on a compatible file choice. A voice keeps the duration computed at initialization and its original waveform for the lifetime of its grains. This avoids repeated file I/O per attack. No user project, recording, Java implementation or new dependency is distributed.
+
+The native integration test commits a file choice through ProjectHistory while instrument text is pending. Captured levels are +0.25 for the held note, −0.25 while the new −0.50 note overlaps, and +0.25 after it ends. Before the fix the overlap was +0.50. A local 44.1 kHz null-device capture using an in-memory copy of `machine_test.blue` confirmed that the original xylophone remained audible during the current pass and a silent replacement took effect at the next loop and on Stop/Play. A missing file left the previous binding intact. Reverting, reselecting and choosing a different stereo recording used one engine start.
+
+### Render range during Machine playback
+
+Java Blue's `TimeBar` applies both endpoints on each drag update. The renderer can deliver multiple moves together. A single history batch with start beats 2, 1 and 0 and end beat 3 previously left `machine_test.blue` at 1–3 while the ruler showed 0–3. The first observed beat after wrap was 1.0055. With ordered scalar updates the same local project committed 0–3, and the first observations on two successive passes were 0.0026 and 0.0067. The automated Machine test exercises both wraps on one powered session. History tests cover the final snapped position, undo, redo, crossing the old end and returning to the original values within a batch.
