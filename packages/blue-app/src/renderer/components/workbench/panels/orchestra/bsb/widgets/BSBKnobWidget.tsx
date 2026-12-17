@@ -1,4 +1,5 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback } from 'react';
+import { useBsbValueDrag } from './useBsbValueDrag';
 import WidgetWrapper from './WidgetWrapper';
 import { formatDisplayValue, formatValue } from './ValuePanel';
 import BsbTextLabel from './BsbTextLabel';
@@ -71,68 +72,20 @@ function BSBKnobWidget({
       : Math.max(30, displaySize.height - labelH - valueH);
   const totalH = displaySize.height;
 
-  const svgRef = useRef<SVGSVGElement>(null);
-  const paramsRef = useRef({ minimum, range, knobSize, nodeId: node.id });
-  paramsRef.current = { minimum, range, knobSize, nodeId: node.id };
-
-  const patchRef = useRef(onBsbInterfacePatch);
-  patchRef.current = onBsbInterfacePatch;
-
-  const handleMouseDown = useCallback(
-    (e: React.MouseEvent<SVGSVGElement>) => {
-      if (editEnabled) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      const svg = svgRef.current;
-      if (!svg) return;
-
-      const ownerWindow = svg.ownerDocument?.defaultView || window;
-
-      const computeValue = (clientX: number, clientY: number): number => {
-        const rect = svg.getBoundingClientRect();
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        let angle = (Math.atan2(-(clientY - cy), clientX - cx) * 180) / Math.PI;
-        if (angle < 0) angle += 360;
-        let rel = ARC_START - angle;
-        if (rel < 0) rel += 360;
-        if (rel > ARC_LENGTH) return -1;
-        return rel / ARC_LENGTH;
-      };
-
-      const { minimum: min, range: r, nodeId } = paramsRef.current;
-
-      const newVal = computeValue(e.clientX, e.clientY);
-      if (newVal >= 0) {
-        patchRef.current({
-          type: 'updateWidgetProperties',
-          widgetId: nodeId,
-          properties: { value: min + newVal * r },
-        });
-      }
-
-      const onMouseMove = (moveEvent: MouseEvent) => {
-        const v = computeValue(moveEvent.clientX, moveEvent.clientY);
-        if (v >= 0) {
-          patchRef.current({
-            type: 'updateWidgetProperties',
-            widgetId: paramsRef.current.nodeId,
-            properties: { value: paramsRef.current.minimum + v * paramsRef.current.range },
-          });
-        }
-      };
-
-      const onMouseUp = () => {
-        ownerWindow.removeEventListener('mousemove', onMouseMove);
-        ownerWindow.removeEventListener('mouseup', onMouseUp);
-      };
-
-      ownerWindow.addEventListener('mousemove', onMouseMove);
-      ownerWindow.addEventListener('mouseup', onMouseUp);
-    },
-    [editEnabled],
-  );
+  const handleMouseDown = useBsbValueDrag(node, editEnabled, (rect, { clientX, clientY }) => {
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    let angle = (Math.atan2(-(clientY - cy), clientX - cx) * 180) / Math.PI;
+    if (angle < 0) angle += 360;
+    let rel = ARC_START - angle;
+    if (rel < 0) rel += 360;
+    if (rel > ARC_LENGTH) return;
+    onBsbInterfacePatch({
+      type: 'updateWidgetProperties',
+      widgetId: node.id,
+      properties: { value: minimum + (rel / ARC_LENGTH) * range },
+    });
+  });
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<SVGSVGElement>) => {
@@ -153,14 +106,22 @@ function BSBKnobWidget({
       if (nextVal !== null) {
         e.preventDefault();
         e.stopPropagation();
-        patchRef.current({
+        onBsbInterfacePatch({
           type: 'updateWidgetProperties',
           widgetId: node.id,
           properties: { value: nextVal },
         });
       }
     },
-    [editEnabled, node.properties.resolution, value, minimum, maximum, node.id],
+    [
+      onBsbInterfacePatch,
+      editEnabled,
+      node.properties.resolution,
+      value,
+      minimum,
+      maximum,
+      node.id,
+    ],
   );
 
   const accessibleLabel =
@@ -206,7 +167,6 @@ function BSBKnobWidget({
           </div>
         )}
         <KnobSVG
-          ref={svgRef}
           size={knobSize}
           value={knobVal}
           interactive={!editEnabled}

@@ -489,7 +489,7 @@ describe('BSB editor → queue → canonical undo', () => {
       expect(f.history.read().length).toBe(0);
     }
   });
-  it('keeps performance slider values in one gesture across queue flushes', async () => {
+  async function startPerformanceSlider() {
     const f = fixture();
     const add = prepareBsbWidgetCreation({
       type: 'addWidget',
@@ -520,18 +520,81 @@ describe('BSB editor → queue → canonical undo', () => {
     f.mouse(slider, 'mousedown', 20, 10);
     f.mouse(window, 'mousemove', 70, 10);
     await f.flush();
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+
+    return { f, before, entries };
+  }
+
+  it.each(['session', 'assignment', 'instrument', 'widget', 'removal'])(
+    'does not replay a live value after %s replacement',
+    async (change) => {
+      const { f } = await startPerformanceSlider();
+      const submissions = f.submissions.length;
+      const replacement = structuredClone(f.optimistic());
+      if (change === 'session')
+        act(() =>
+          useProjectStore.setState({ sessionId: useProjectStore.getState().sessionId + 1 }),
+        );
+      if (change === 'assignment') replacement.assignmentId = '7';
+      if (change === 'instrument') replacement.widgetTree.gestureTargetId = 'new-instrument';
+      if (change === 'widget')
+        replacement.widgetTree.children!.at(-1)!.gestureTargetId = 'new-slider';
+      if (change === 'removal') replacement.widgetTree.children!.pop();
+      f.renderInstrument(replacement);
+      f.mouse(window, 'mousemove', 120, 10);
+      f.mouse(window, 'mouseup');
+      await f.flush();
+      expect(f.submissions).toHaveLength(submissions);
+    },
+  );
+
+  it('waits for pending slider edits before settling a history command', async () => {
+    const { f, before } = await startPerformanceSlider();
+    const gate = Promise.withResolvers<void>();
+    const flush = vi
+      .spyOn(useProjectStore.getState(), 'flushPendingPatches')
+      .mockImplementation(async () => {
+        await gate.promise;
+        await f.queue.flush();
+      });
     f.mouse(window, 'mousemove', 120, 10);
-    f.mouse(window, 'mouseup', 120, 10);
-    await f.flush();
-    expect(f.history.read().length).toBe(entries + 1);
-    const final = f.state();
-    expect(final).not.toBe(before);
+    const settled = vi.fn();
+    let pending: Promise<void>;
+    await act(async () => {
+      pending = settleHistoryEditors(document).then(settled);
+    });
+    expect(flush).toHaveBeenCalledOnce();
+    expect(settled).not.toHaveBeenCalled();
+    gate.resolve();
+    await pending!;
+    expect(settled).toHaveBeenCalledOnce();
+    expect(f.submissions.at(-1)?.phase).toBe('end');
     await f.undo();
     expect(f.state()).toBe(before);
-    await f.redo();
-    expect(f.state()).toBe(final);
   });
+
+  it.each(['mouseup', 'pointercancel', 'Escape', 'blur'])(
+    'keeps performance slider values in one gesture across queue flushes until %s',
+    async (terminal) => {
+      const { f, before, entries } = await startPerformanceSlider();
+      vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 10_000);
+      f.mouse(window, 'mousemove', 120, 10);
+      if (terminal === 'Escape') f.key('Escape');
+      else f.mouse(window, terminal, 120, 10);
+      await f.flush();
+      const settled = f.state();
+      f.mouse(window, 'mousemove', 10, 10);
+      f.mouse(window, 'mouseup', 10, 10);
+      await f.flush();
+      expect(f.history.read().length).toBe(entries + 1);
+      const final = f.state();
+      expect(final).toBe(settled);
+      expect(final).not.toBe(before);
+      await f.undo();
+      expect(f.state()).toBe(before);
+      await f.redo();
+      expect(f.state()).toBe(final);
+    },
+  );
   it('settles a pending move before computing a keyboard nudge', async () => {
     const f = fixture();
     f.enter('panel-a');

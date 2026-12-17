@@ -1,8 +1,6 @@
 // @vitest-environment jsdom
 
-import React, { act } from 'react';
-import { createRoot } from 'react-dom/client';
-import { describe, it, expect, vi } from 'vite-plus/test';
+import { describe, it, expect } from 'vite-plus/test';
 import {
   getBsbReplacementKeysFromSnapshot,
   getBsbReplacementKeysFromWidget,
@@ -17,8 +15,6 @@ import {
   isValueNavigationKey,
 } from '../components/workbench/panels/orchestra/bsb/widgets/utils';
 import type { BsbWidgetNodeSnapshot } from '../../shared/project-editor';
-import BSBKnobWidget from '../components/workbench/panels/orchestra/bsb/widgets/BSBKnobWidget';
-import BSBHSliderWidget from '../components/workbench/panels/orchestra/bsb/widgets/BSBHSliderWidget';
 
 function makeSnapshot(
   overrides: Partial<BsbWidgetNodeSnapshot> & { type: string; objectName: string },
@@ -448,15 +444,6 @@ describe('computeKeyboardSteppedValue', () => {
   });
 });
 
-const defaultWidgetBaseProps = {
-  isSelected: false,
-  editEnabled: false,
-  onWidgetSelect: () => {},
-  selectedWidgetIds: new Set<string>(),
-  getWidgetPosition: () => undefined,
-  onWidgetAction: () => {},
-};
-
 describe('computeKeyboardSteppedValue precision, ranges, and clamping', () => {
   it('steps with decimal resolution avoiding IEEE floating point artifacts', () => {
     const res = computeKeyboardSteppedValue({
@@ -512,100 +499,5 @@ describe('computeKeyboardSteppedValue precision, ranges, and clamping', () => {
   it('jumps to negative bounds for Home and End', () => {
     expect(computeKeyboardSteppedValue({ current: -10, min: -96, max: 24, key: 'Home' })).toBe(-96);
     expect(computeKeyboardSteppedValue({ current: -10, min: -96, max: 24, key: 'End' })).toBe(24);
-  });
-});
-
-describe('BSB widgets owner-window drag listeners and no-new global listeners', () => {
-  it('binds knob drag listeners to ownerWindow and cleans them up without lingering listeners', () => {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    const addSpy = vi.spyOn(window, 'addEventListener');
-    const removeSpy = vi.spyOn(window, 'removeEventListener');
-
-    const node = makeSnapshot({
-      type: 'BSBKnob',
-      objectName: 'testKnob',
-      value: 50,
-      minimum: 0,
-      maximum: 100,
-    });
-
-    act(() => {
-      root.render(
-        React.createElement(BSBKnobWidget, {
-          ...defaultWidgetBaseProps,
-          node,
-          onBsbInterfacePatch: () => {},
-        }),
-      );
-    });
-
-    const svg = container.querySelector('svg');
-    expect(svg).not.toBeNull();
-
-    act(() => {
-      svg!.dispatchEvent(
-        new MouseEvent('mousedown', { clientX: 50, clientY: 50, bubbles: true, cancelable: true }),
-      );
-    });
-
-    expect(addSpy).toHaveBeenCalledWith('mousemove', expect.any(Function));
-    expect(addSpy).toHaveBeenCalledWith('mouseup', expect.any(Function));
-
-    act(() => {
-      window.dispatchEvent(new MouseEvent('mouseup', { clientX: 60, clientY: 60, bubbles: true }));
-    });
-
-    expect(removeSpy).toHaveBeenCalledWith('mousemove', expect.any(Function));
-    expect(removeSpy).toHaveBeenCalledWith('mouseup', expect.any(Function));
-
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-    addSpy.mockRestore();
-    removeSpy.mockRestore();
-  });
-
-  it('binds slider and bank drag listeners to ownerWindow and cleans them up on unmount', () => {
-    const container = document.createElement('div');
-    document.body.appendChild(container);
-    const root = createRoot(container);
-
-    const addSpy = vi.spyOn(window, 'addEventListener');
-    const removeSpy = vi.spyOn(window, 'removeEventListener');
-
-    const hNode = makeSnapshot({
-      type: 'BSBHSlider',
-      objectName: 'hSlider',
-      value: 25,
-      minimum: 0,
-      maximum: 100,
-    });
-
-    act(() => {
-      root.render(
-        React.createElement(BSBHSliderWidget, {
-          ...defaultWidgetBaseProps,
-          node: hNode,
-          onBsbInterfacePatch: () => {},
-        }),
-      );
-    });
-
-    const initialAddCount = addSpy.mock.calls.length;
-
-    act(() => {
-      root.unmount();
-    });
-    container.remove();
-
-    // Verify unmount cleaned up any active listeners
-    expect(removeSpy.mock.calls.length).toBeGreaterThanOrEqual(initialAddCount);
-
-    addSpy.mockRestore();
-    removeSpy.mockRestore();
   });
 });

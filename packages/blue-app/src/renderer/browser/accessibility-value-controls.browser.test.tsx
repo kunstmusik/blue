@@ -1,7 +1,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
-
+import { commands } from 'vite-plus/test/browser';
 import CommitNumberInput from '../components/CommitNumberInput';
 import BSBKnobWidget from '../components/workbench/panels/orchestra/bsb/widgets/BSBKnobWidget';
 import BSBHSliderWidget from '../components/workbench/panels/orchestra/bsb/widgets/BSBHSliderWidget';
@@ -201,6 +201,48 @@ describe('Accessibility Value Controls Browser Tests (T021)', () => {
       widgetId: 'widget-test-1',
       properties: { value: 100 },
     });
+  });
+
+  it('follows an adopted slider into a popout and consumes Escape there', async () => {
+    const onPatch = vi.fn();
+    const node = makeTestWidgetNode('BSBHSlider', { properties: { sliderWidth: 100 } });
+    act(() => {
+      root.render(
+        <BSBHSliderWidget {...baseWidgetProps} node={node} onBsbInterfacePatch={onPatch} />,
+      );
+    });
+    const host = window.open('about:blank', 'bsb-slider-drag', 'popup,width=480,height=320');
+    if (!host) throw new Error('Failed to open the slider popout');
+    try {
+      host.document.body.appendChild(container);
+      const slider = container.querySelector<SVGSVGElement>('[role="slider"]')!;
+      const left = slider.getBoundingClientRect().left;
+      const shortcut = vi.fn();
+      host.addEventListener('keydown', shortcut);
+      const move = () => new MouseEvent('mousemove', { buttons: 1, clientX: left + 50 });
+      for (const end of ['Escape', 'mouseup', 'blur']) {
+        onPatch.mockClear();
+        slider.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, buttons: 1, clientX: left }),
+        );
+        window.dispatchEvent(move());
+        window.dispatchEvent(new MouseEvent('mouseup'));
+        expect(onPatch).toHaveBeenCalledOnce();
+        host.dispatchEvent(move());
+        expect(onPatch).toHaveBeenCalledTimes(2);
+        expect(onPatch.mock.lastCall![0].properties.value).toBe(50);
+        if (end === 'Escape') await commands.pressPopoutKey(host.name, 'Escape');
+        else host.dispatchEvent(new Event(end));
+        host.dispatchEvent(move());
+        expect(onPatch).toHaveBeenCalledTimes(2);
+        expect(shortcut).not.toHaveBeenCalled();
+      }
+      await commands.pressPopoutKey(host.name, 'Escape');
+      expect(shortcut).toHaveBeenCalledOnce();
+    } finally {
+      document.body.appendChild(container);
+      host.close();
+    }
   });
 
   it('steps BSBHSliderWidget and BSBVSliderWidget with keyboard navigation', () => {

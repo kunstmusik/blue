@@ -17,7 +17,11 @@ import {
   registerHistoryEditorSettlement,
   settleHistoryEditors,
 } from '../../../../../lib/history-scope-router';
-import { BsbGestureAuthorityContext, type BsbInterfacePatchHandler } from './bsb-history';
+import {
+  BsbGestureAuthorityContext,
+  BsbPerformanceDragContext,
+  type BsbInterfacePatchHandler,
+} from './bsb-history';
 import BSBInterfaceCanvas from './BSBInterfaceCanvas';
 import BSBPropertySheet from './BSBPropertySheet';
 import BSBGridSettingsPanel from './BSBGridSettingsPanel';
@@ -74,14 +78,19 @@ function BSBInterfaceEditor({
   const performanceGesture = useRef<{
     id: string;
     widgetId: string;
+    isCurrent: () => boolean;
+    stopDrag?: () => void;
     lastPatch?: BsbInterfacePatch;
     dispatch: BSBInterfaceEditorProps['onInstrumentPatch'];
   } | null>(null);
   const settlePerformanceGesture = useCallback(() => {
     const gesture = performanceGesture.current;
     performanceGesture.current = null;
-    if (gesture?.lastPatch) {
-      void gesture.dispatch(
+    gesture?.stopDrag?.();
+    // An end replays the last live patch. Revoke input unconditionally, but never
+    // replay it against a different project, assignment or widget incarnation.
+    if (gesture?.lastPatch && gesture.isCurrent()) {
+      return gesture.dispatch(
         { bsbInterface: gesture.lastPatch },
         {
           label: bsbInterfaceActionLabel(gesture.lastPatch),
@@ -91,11 +100,28 @@ function BSBInterfaceEditor({
       );
     }
   }, []);
+  const bindPerformanceDrag = useCallback(
+    (widgetId: string, stop: () => void) => {
+      const gesture = performanceGesture.current;
+      if (!gesture || gesture.widgetId !== widgetId) return stop;
+      gesture.stopDrag = stop;
+      return () => {
+        if (performanceGesture.current === gesture) settlePerformanceGesture();
+      };
+    },
+    [settlePerformanceGesture],
+  );
   useEffect(() => {
     const hostDocument = editorRef.current?.ownerDocument;
     const hostWindow = hostDocument?.defaultView;
     if (!hostDocument || !hostWindow) return;
-    const unregister = registerHistoryEditorSettlement(hostDocument, settlePerformanceGesture);
+    const unregister = registerHistoryEditorSettlement(hostDocument, async () => {
+      const gesture = performanceGesture.current;
+      await settlePerformanceGesture();
+      if (gesture?.lastPatch && gesture.isCurrent()) {
+        await useProjectStore.getState().flushPendingPatches();
+      }
+    });
     hostWindow.addEventListener('mouseup', settlePerformanceGesture);
     hostWindow.addEventListener('blur', settlePerformanceGesture);
     return () => {
@@ -247,6 +273,7 @@ function BSBInterfaceEditor({
           performanceGesture.current = {
             id: crypto.randomUUID(),
             widgetId,
+            isCurrent: captureGestureAuthority([widgetId]),
             dispatch: onInstrumentPatch,
           };
         }}
@@ -340,7 +367,9 @@ function BSBInterfaceEditor({
           />
         ) : (
           <div className="min-h-0 flex-1">
-            <BSBInterfaceCanvas {...canvasProps} />
+            <BsbPerformanceDragContext.Provider value={bindPerformanceDrag}>
+              <BSBInterfaceCanvas {...canvasProps} />
+            </BsbPerformanceDragContext.Provider>
           </div>
         )}
       </div>

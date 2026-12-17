@@ -36,3 +36,8 @@ export function dispatchBsbAction(
 export const BsbGestureAuthorityContext = createContext<
   ((widgetIds: readonly string[]) => () => boolean) | null
 >(null);
+
+/** Bind input cleanup to the editor's current performance gesture and return its settlement. */
+export const BsbPerformanceDragContext = createContext<
+  ((widgetId: string, stop: () => void) => () => void) | null
+>(null);

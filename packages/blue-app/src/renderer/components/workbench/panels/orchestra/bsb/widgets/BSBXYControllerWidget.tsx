@@ -1,4 +1,5 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback } from 'react';
+import { useBsbValueDrag } from './useBsbValueDrag';
 import { BSB_XY_READOUT_HEIGHT } from '../../../../../../../shared/bsb-widget-layout';
 import WidgetWrapper from './WidgetWrapper';
 import { computeKeyboardSteppedValue, getWidgetDisplaySize } from './utils';
@@ -34,25 +35,15 @@ function BSBXYControllerWidget({
   const yPct = Math.max(0, Math.min(1, (yValue - yMin) / yRange));
   const displaySize = getWidgetDisplaySize(node);
 
-  const padRef = useRef<HTMLDivElement | null>(null);
-  const patchRef = useRef(onBsbInterfacePatch);
-  patchRef.current = onBsbInterfacePatch;
-  const paramsRef = useRef({ nodeId: node.id, xMin, xMax, yMin, yMax, xRange, yRange });
-  paramsRef.current = { nodeId: node.id, xMin, xMax, yMin, yMax, xRange, yRange };
-
-  const updateFromPointer = useCallback((clientX: number, clientY: number) => {
-    const pad = padRef.current;
-    if (!pad) return;
-    const rect = pad.getBoundingClientRect();
+  const handleMouseDown = useBsbValueDrag(node, editEnabled, (rect, { clientX, clientY }) => {
     const px = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
     const py = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-    const { nodeId, xMin: xn, xRange: xr, yMin: yn, yRange: yr } = paramsRef.current;
-    patchRef.current?.({
+    onBsbInterfacePatch?.({
       type: 'updateWidgetProperties',
-      widgetId: nodeId,
-      properties: { xValue: xn + px * xr, yValue: yn + py * yr },
+      widgetId: node.id,
+      properties: { xValue: xMin + px * xRange, yValue: yMin + py * yRange },
     });
-  }, []);
+  });
 
   const handleXKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
@@ -73,14 +64,14 @@ function BSBXYControllerWidget({
       if (nextVal !== null) {
         e.preventDefault();
         e.stopPropagation();
-        patchRef.current?.({
+        onBsbInterfacePatch?.({
           type: 'updateWidgetProperties',
           widgetId: node.id,
           properties: { xValue: nextVal },
         });
       }
     },
-    [editEnabled, node.id, node.properties.resolution, xMax, xMin, xValue],
+    [onBsbInterfacePatch, editEnabled, node.id, node.properties.resolution, xMax, xMin, xValue],
   );
 
   const handleYKeyDown = useCallback(
@@ -102,14 +93,14 @@ function BSBXYControllerWidget({
       if (nextVal !== null) {
         e.preventDefault();
         e.stopPropagation();
-        patchRef.current?.({
+        onBsbInterfacePatch?.({
           type: 'updateWidgetProperties',
           widgetId: node.id,
           properties: { yValue: nextVal },
         });
       }
     },
-    [editEnabled, node.id, node.properties.resolution, yMax, yMin, yValue],
+    [onBsbInterfacePatch, editEnabled, node.id, node.properties.resolution, yMax, yMin, yValue],
   );
 
   return (
@@ -131,28 +122,9 @@ function BSBXYControllerWidget({
     >
       <div className="flex h-full w-full flex-col overflow-hidden rounded border border-blue-border/40 bg-blue-surface/30">
         <div
-          ref={padRef}
           className="relative flex-1 min-h-0 bg-app-bsb-input"
           style={{ cursor: editEnabled ? 'default' : 'crosshair' }}
-          onMouseDown={
-            editEnabled
-              ? undefined
-              : (e) => {
-                  e.stopPropagation();
-                  updateFromPointer(e.clientX, e.clientY);
-                  const ownerWindow = padRef.current?.ownerDocument?.defaultView || window;
-                  const onMove = (ev: MouseEvent) => {
-                    ev.preventDefault();
-                    updateFromPointer(ev.clientX, ev.clientY);
-                  };
-                  const onUp = () => {
-                    ownerWindow.removeEventListener('mousemove', onMove);
-                    ownerWindow.removeEventListener('mouseup', onUp);
-                  };
-                  ownerWindow.addEventListener('mousemove', onMove);
-                  ownerWindow.addEventListener('mouseup', onUp);
-                }
-          }
+          onMouseDown={handleMouseDown}
         >
           <div
             role="slider"
