@@ -17,7 +17,7 @@ The workbench MUST retain text and undo state across dock layout resets. Tree-si
 
 ### Requirement: Project and raw CSD sources
 
-The workbench SHALL distinguish the editable CSD buffer from a read-only projection of a project. It MUST show load and generation failures, suppress unavailable playback and leave project execution capabilities disabled.
+The workbench SHALL distinguish the editable CSD buffer from a read-only projection of a project. It MUST show load and generation failures, suppress unavailable playback and leave project execution capabilities disabled by default. With explicit Java opt-in, only deliberate playback SHALL request Java execution on a committed snapshot.
 
 #### Scenario: Open a project
 
@@ -33,6 +33,16 @@ The workbench SHALL distinguish the editable CSD buffer from a read-only project
 
 - **WHEN** a user opens a standalone source file outside a Blue project or CSD
 - **THEN** only that source opens in the editor and both the playback button and shortcut leave the engine stopped
+
+#### Scenario: Trusted playback
+
+- **WHEN** a user enables Java for the open project and selects Play
+- **THEN** generation runs off the UI thread and only a current successful result may start the engine
+
+#### Scenario: Cancel a pending generation
+
+- **WHEN** playback stops, a project mutation commits or the window closes while Java generation is pending
+- **THEN** the host cancels the operation and discards any late result without starting audio
 
 ### Requirement: Owned engine process
 

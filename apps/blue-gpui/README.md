@@ -65,7 +65,7 @@ and the project details dock when present. **Reset layout** keeps the editor buf
 
 Opening a UTF-8 `.blue` file shows compatibility warnings in **Project details**
 and tries to generate a read-only realtime CSD. A load or generation error
-disables playback. Embedded scripts stay disabled in GPUI. In edit mode a
+prevents playback. Project scripts stay disabled by default. In edit mode a
 successfully loaded project still supports title edits, undo, redo and save
 when it has no instruments, no GenericScore or no playable CSD.
 Reopen the file to pick up external changes.
@@ -85,7 +85,7 @@ Rows follow document order, including nested scores. Switching with pending
 edits offers **Apply**, **Discard** and **Cancel**. Cancel keeps the editor
 focused on the same draft.
 **Apply** commits changes together in one history entry, stops active
-playback and regenerates the CSD. **Discard** restores the last committed
+playback and refreshes the preview. When Java is enabled, the next Play regenerates the CSD. **Discard** restores the last committed
 values. Apply or discard drafts before using project undo or redo.
 **Save** applies pending edits and writes the project. It refuses symlinks,
 read-only files and detected external changes. Failed saves retain history.
@@ -106,6 +106,19 @@ and clicks the rendered row centers without adjusting editor zoom.
 
 On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Option+Z to undo and
 Cmd+Option+Shift+Z to redo. Elsewhere substitute Ctrl and Alt for Cmd and Option.
+
+## Play a trusted Java project
+
+With Java 17+ and Maven installed, build Blue's separate helper. Enable it for one trusted project from the repository root.
+
+```sh
+pnpm --filter @blue/java-runtime build
+pnpm rust:ui --java-jar "$PWD/packages/blue-app/assets/java/blue-java.jar" --edit-project /path/to/trusted.blue
+```
+
+Omit `--edit-project` for a read-only project. Jython and Clojure scripts have your user permissions, including filesystem and network access. This option is never saved. The [Java runtime](../../rust/README.md#trusted-java-projects) is separate from the app bundle.
+
+In this mode the generated tab waits for **Play**. Apply pending edits first to include them. Play runs the committed snapshot in the background and sends the generated CSD to Blue Engine. Stop, committing a change, undo, redo or closing the app cancels pending generation. A failed attempt leaves a diagnostic in the project and **Output**. The next Play starts a fresh session. Saving or inspecting a project never starts Java.
 
 ## Play audio
 

@@ -37,3 +37,31 @@ The JS wrapper MUST invalidate active work on replacement attempts, committed ed
 
 - **WHEN** an asynchronous session is acquired after the document closes
 - **THEN** the session is released without invoking a closed handle or publishing a result
+
+### Requirement: Opt-in Java execution
+
+Native generation SHALL support explicit trusted Java execution via the separate Blue Java helper, preserving per-compilation state across Jython score, Machine, processor and instrument requests and Clojure on-load and score requests. Java MUST stay optional for loading, saving and ordinary generation. The adapter MUST NOT silently fetch declared project dependencies.
+
+#### Scenario: Trusted project
+
+- **WHEN** the caller enables Java and generates realtime or disk output
+- **THEN** the helper runs in the project directory, keeps state in execution order and closes before a fresh compilation begins
+
+#### Scenario: Interrupted or failed helper
+
+- **WHEN** the helper times out, receives cancellation, fails to start or returns an invalid response
+- **THEN** generation fails without playback or partial output, the host releases its child, and the project remains available for retry
+
+### Requirement: Typed Python note processing
+
+Processor-capable hosts SHALL exchange validated note lists with native and WASM callers. An unavailable processor or malformed result MUST produce a diagnostic without mutating the source.
+
+#### Scenario: Returned note list
+
+- **WHEN** a trusted processor updates timing, ties and numeric p-fields
+- **THEN** subsequent rendering consumes the validated notes in returned order and preserves the original project XML
+
+#### Scenario: Unsupported host
+
+- **WHEN** no processor capability is present
+- **THEN** the compiler retains the existing unsupported processor diagnostic before running a script on that object

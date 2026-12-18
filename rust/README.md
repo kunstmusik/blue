@@ -126,9 +126,29 @@ pnpm rust:host --javascript rust/parity/scripted.blue > scripted.csd
 pnpm rust:host --audio-root /path/to/assets /path/to/trusted.blue > trusted.csd
 ```
 
-The command prints CSD to stdout. Diagnostics go to stderr. JavaScript and local WAV metadata require separate flags. The audio root resolves relative paths and limits the files available for metadata. The CLI does not execute Csound, Java or external commands. With a separate engine, Csound runs with the host user's permissions.
+The command prints CSD to stdout. Diagnostics go to stderr. JavaScript and local WAV metadata require separate flags. The audio root resolves relative paths and limits the files available for metadata. The CLI does not invoke Csound or offer an external-command score runner. With a separate engine, Csound runs with the host user's permissions.
 
 Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. GPUI has a separate [opt-in editing mode](../apps/blue-gpui/README.md#preview-and-edit-blue-projects).
+
+### Trusted Java projects
+
+For projects you trust, install Java 17 or newer and build the [separate helper](../packages/blue-java/README.md) using Maven. Keep the staged JAR beside its `pythonLib` directory. The script can read files, start processes and use the network with your permissions. Inspect the project before granting access.
+
+```sh
+pnpm --filter @blue/java-runtime build
+jar="$PWD/packages/blue-app/assets/java/blue-java.jar"
+pnpm rust:host --java-jar "$jar" --disk /path/to/trusted.blue > trusted.csd
+pnpm rust:ui --java-jar "$jar" /path/to/trusted.blue
+```
+
+`--java-jar` enables Jython 2.7 and Clojure for the selected project. Each compile creates a private helper on the first Java request. Its working directory is the project directory. No project-declared Maven libraries are downloaded. Missing libraries, invalid replies, rejected scripts, cancellation or timeout fail the current generation. CLI `--javascript` and `--audio-root` remain independent. In GPUI only Play can start Java. See [Java execution evidence](../openspec/specs/host-execution/evidence.md#java-execution).
+
+Ordinary verification uses deterministic host responses and requires no JAR. After `pnpm rust:verify` and the helper build, exercise the real runtimes and the optional offline engine path with the following commands.
+
+```sh
+cargo test --manifest-path rust/Cargo.toml --locked -p blue-host -- --ignored
+BLUE_JAVA_JAR="$jar" BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" pnpm --dir rust/parity run test:audio
+```
 
 ## Musical time
 
