@@ -1,4 +1,12 @@
 <!-- Sync Impact Report
+5.0.0 to 6.0.0, 2026-12-18. Principles II and V now prioritize Electron
+for Rust parity because the port must reflect the current desktop experience
+where it differs from Java Blue. GPUI verification requires matched screenshots.
+Updated root and GPUI agent guidance and OpenSpec configuration. Java historical
+evidence, serialization contracts and release defaults remain in force.
+-->
+
+<!-- Sync Impact Report
 4.2.0 to 5.0.0, 2026-12-17. The owner authorized Rust-first development
 and Electron maintenance on this branch. The previous workflow required
 a second set of feature documents and assumed Electron was the only host.
@@ -32,8 +40,9 @@ project logic reusable, bundle-safe, and independently testable.
 
 ### II. Java-Compatible Behavior and Explicit Serialization Contracts
 
-Java Blue is the behavioral reference for parity work, `.blue` XML, CSD generation, rendering,
-formatting, migrations, and legacy project semantics. `.blue` XML MUST remain the canonical project
+For the Rust port, the current Electron application and its TypeScript packages take precedence
+over Java Blue for behavior and appearance. Java Blue remains a required reference for historical
+formats, migrations and legacy project semantics. `.blue` XML MUST remain the canonical project
 format. Each implementation MUST load supported Java Blue projects and independently serialized
 resources through explicit contracts for expected elements, attributes, values, and historical
 forms. Supported data MUST survive load/save, copy, and applicable history operations. Java Blue
@@ -60,7 +69,7 @@ state requires an explicit compatibility need.
 Established byte-level fixtures MUST continue to match where exact output is part of the
 contract. Structural project migrations MUST run on raw XML before model deserialization;
 class-local compatibility MUST also work for standalone resources. Any intentional divergence
-from Java behavior MUST be named in the feature spec and plan, justified, and covered by
+from the applicable reference behavior MUST be named in the feature spec and plan, justified, and covered by
 deterministic validation.
 
 ### III. Canonical State Ownership and Explicit Contracts
@@ -105,7 +114,7 @@ diagnostic without corrupting the project.
 ### V. Evidence-Driven Parity and Regression Safety
 
 Behavior, serialization, rendering, runtime, and UI changes MUST include verification proportional
-to their risk. Parity fixes MUST begin with the relevant Java source or Java-generated artifact.
+to their risk. Parity fixes MUST begin with the applicable source and evidence below.
 Behavioral fixes MUST add or update a focused automated regression test at the lowest practical
 boundary; bug fixes MUST reproduce the failure first when the harness supports it. Serialization
 changes MUST cover current and historical accepted data, canonical round trips, Java-compatible
@@ -216,10 +225,21 @@ on the supported Windows CI target.
 
 ## Development Workflow
 
-### Java-First Parity
+### Parity References
 
-For behavior mismatches, rendering failures, XML compatibility, or formatting defects, work MUST
-consult the Java implementation before changing Rust or TypeScript. Primary references are
+Rust parity work MUST start with the relevant Electron or TypeScript source. Use the live
+TypeScript implementation for differential checks. Where Electron lacks the behavior, consult
+Java Blue and document the basis for the chosen behavior.
+
+For GPUI ports, inspect Electron components, styles, theme definitions and rendered screenshots
+before implementation. Before delivery, compare screenshots of both running apps at matched
+viewport width, display scale, zoom, theme, project and interaction state. Verify layout,
+spacing, typography, colors, icons and control styling. Record the reference revision, capture
+conditions, comparison evidence and specific reasons for each intentional difference.
+Missing visual evidence MUST be reported as an open verification gap.
+
+For Java compatibility work and for behavior mismatches, rendering failures, XML compatibility
+or formatting defects in TypeScript, consult the Java implementation before editing. Primary references are
 `~/work/nbprojects/blue/blue-core` and `~/work/nbprojects/blue/blue-ui-core`; when applicable,
 compare Java-generated artifacts such as `~/work/blue/demo2026/01.csd`. Serialization work MUST
 also consult relevant Java Git history and distinguish class-local compatibility from project
@@ -270,8 +290,8 @@ and data commands, inventory, and measurement boundaries are in `docs/performanc
 ### Change Discipline and Validation
 
 Implementation MUST preserve unrelated work, keep edits surgical, and avoid speculative
-infrastructure. Reviews MUST compare the result with the feature spec, plan, tasks, Java reference
-when applicable, and this constitution. Validation MUST target affected packages first and expand
+infrastructure. Reviews MUST compare the result with the feature spec, plan, tasks, applicable
+reference evidence, and this constitution. Validation MUST target affected packages first and expand
 to repository-wide checks in proportion to cross-package risk.
 
 ## Governance
@@ -292,4 +312,4 @@ Code review MUST treat an unexplained MUST violation as blocking. A necessary ex
 documented in the change design with the rejected compliant alternative and
 MUST receive explicit project-owner approval.
 
-**Version**: 5.0.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-17
+**Version**: 6.0.0 | **Ratified**: 2026-04-11 | **Last Amended**: 2026-12-18

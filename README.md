@@ -10,7 +10,8 @@ New development on this branch targets the [Rust project model](rust/README.md)
 and [GPUI desktop app](apps/blue-gpui/README.md). The Electron application
 is in maintenance mode and remains the shipped application. Keep using it
 for compositions outside the [Rust compatibility matrix](openspec/specs/project-xml/evidence.md).
-Java Blue remains the behavioral reference. Its source is preserved on the
+The Rust port follows Electron for behavior and appearance. Java Blue remains
+the reference for historical projects and resources. Its source is preserved on the
 [`legacy/blue-2.x`](https://github.com/kunstmusik/blue/tree/legacy/blue-2.x) branch.
 
 ## Run the Rust app
@@ -217,8 +218,8 @@ tracks actual project compatibility separately from the focused parity suite.
 
 Use the [maintainer documentation index](docs/README.md) to find current
 architecture, renderer, testing, and release guidance.
-For behavior, rendering, or serialization changes, consult the Java reference
-and add focused regression coverage. Larger module changes follow the
+For Rust features, compare with Electron and add focused regression coverage.
+Use Java Blue to verify legacy serialization and migration rules. Larger module changes follow the
 [modularization guide](docs/modularization.md).
 
 Start validation with the affected package, then run workspace checks for

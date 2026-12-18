@@ -1,5 +1,7 @@
 # GPUI desktop app
 
+- Use Electron as the primary reference over Java. Before porting a view, inspect its components, styles and theme definitions in `packages/blue-app/` and a screenshot of the running Electron view.
+- Before delivery, compare rendered Electron and GPUI screenshots side by side at the same viewport width, display scale, app zoom, theme, project and interaction state. Check panel geometry, spacing, typography, colors, borders, icons and control states. Record the source revision, capture conditions, evidence and findings. Fix mismatches or give a specific reason for each intentional difference. Report missing comparisons as unverified.
 - Treat the GPUI workbench as a consumer of the Rust document. Bind controls to real document projections. Use empty states and actionable diagnostics when data is unavailable. Never substitute sample data for a failed project.
 - Address edits by stable document-local identity when multiple objects are available. Drafts belong to their target and revision. Verify selection changes, stale edits, discard, cancellation, failed saves and competing writes on disposable copies.
 - Keep file replacement and engine lifetime in the desktop host. Invalidate or reconcile playback on committed edits, undo, redo and replacement. Release child processes, temporary files and subscriptions on close.

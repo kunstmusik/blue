@@ -24,7 +24,8 @@ Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue-gpui/AGENTS.m
 
 ## Shared rules
 
-- Java Blue is the behavioral authority. Consult `~/work/nbprojects/blue/blue-core`, `blue-ui-core` and relevant history first. Compare Java artifacts when available and use the live TypeScript implementation in differential tests. Record and test intentional differences.
+- For the Rust port, follow the current Electron application when it differs from Java. Start with the relevant source under `packages/` and use live TypeScript in differential tests. For GPUI, inspect rendered Electron screenshots and verify theme, layout and styling against matched GPUI screenshots before delivery. Explain and test intentional differences.
+- Preserve [Java compatibility evidence](openspec/constitution.md#parity-references) for legacy semantics, XML and migrations. Compare applicable Java artifacts and record loader and writer revisions.
 - Keep `.blue` XML canonical and one `BlueData` per document. Preserve supported fields even without a runtime. Migrate documented forms, diagnose unexpected input precisely and reject unsafe input atomically. Follow the [XML contract](openspec/constitution.md#xml-and-serialized-resources). Opaque XML bags cannot replace typed fields.
 - Route durable changes through typed operations and `ProjectHistory`. Verify semantic labels, commit, undo, redo, identity, dirty state and playback reconciliation. Keep selection, previews and drafts separate. Restore cancelled previews. Non-undoable changes require explicit owner approval and rationale.
 - Use the [module and lifecycle review](docs/modularization.md) for structural changes, gestures and asynchronous work. Identify one owner, transitions, stale completions, cancellation and cleanup. Use native filesystem paths until conversion at an explicit boundary. Escape embedded Csound paths with forward slashes. Follow the [portability rules](openspec/constitution.md#host-path-portability-and-boundary-forms).
@@ -34,7 +35,8 @@ Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue-gpui/AGENTS.m
 
 - Choose one observable outcome and its test before editing. Use focused tests during development and the affected checks below before handoff. Keep speed measurements opt-in. Run `git diff --check` and check new files.
 - For shared behavior or changes across packages, also run `pnpm test` and `pnpm lint`. Use the workspace Vite+ commands for TypeScript. Keep TypeScript-specific rules with the affected packages.
-- Parallel work should have separate file ownership and one integrator for shared interfaces and final verification. Use the host-managed checkout when provided. Otherwise follow the repository worktree convention. Avoid concurrent generation into the same output directory.
+- For the Rust port, the primary agent coordinates implementation by subagents with separate file ownership, integrates their changes and verifies the result. Before each phase commit, have independent subagents review the integrated work adversarially. Address findings and rerun affected checks.
+- Use the host-managed checkout when provided. Otherwise follow the repository worktree convention. Avoid concurrent generation into the same output directory.
 - Report the behavior verified, reference inputs, limitations and any checks that could not run. Keep unrelated work intact.
 
 The default location for manually chosen worktrees is `<repository-root>/.worktrees/<worktree-name>`. Use a host-managed location when the host provides or requires one.
