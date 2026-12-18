@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { inspect, isDeepStrictEqual } from 'node:util';
 import { Project } from '../target/node/blue_data_wasm.js';
 import { visitExamples } from './examples.mjs';
-import { playbackReference } from './playback4.mjs';
+import { checkManifest, generationResult, makeManifest } from './generation-policy.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
 // Only these reviewed legacy Sound scores may reach TypeScript generation.
@@ -46,7 +46,7 @@ function compare(actual, expected, label) {
   );
 }
 
-function checkSound(path, xml) {
+function checkSound(path, xml, playbackReference) {
   const { readProjectXml } = referenceRequire('index.js');
   const report = readProjectXml(xml, { kind: 'project', label: path });
   assert.ok(report.ok, path + ' TypeScript load failed');
@@ -79,15 +79,17 @@ function checkSound(path, xml) {
   }
 }
 
-for (const { path, xml } of reviewed) checkSound(path, xml);
-
-const expected = [
-  'blue.soundObject.PythonObject requires an external score runtime.',
-  'blue.clojure.soundObject.ClojureObject requires an external score runtime.',
-  'blue.soundObject.External requires an external score runtime.',
-  'Machine requires the PYTHON runtime.',
-  'PythonProcessor requires a Python host.',
-];
+const print = process.argv[2] === '--print-manifest';
+assert.ok(
+  process.argv.length === (print ? 3 : 2),
+  'Usage: node rust/parity/generation.mjs [--print-manifest]',
+);
+if (!print) {
+  // Loading the playback reference prepares the TypeScript build. A candidate
+  // needs only WASM and must keep stdout reserved for the JSON.
+  const { playbackReference } = await import('./playback4.mjs');
+  for (const { path, xml } of reviewed) checkSound(path, xml, playbackReference);
+}
 
 function generate(xml) {
   const doc = new Project();
@@ -98,14 +100,7 @@ function generate(xml) {
     doc.applyPatch(doc.applyPatch(patch));
     assert.ok(doc.saveXml() === saved, 'Title edit did not undo cleanly');
     try {
-      const realtime = doc.toCSD();
-      const disk = doc.toDiskCSD();
-      assert.ok(realtime.includes('<CsScore>') && disk.includes('<CsScore>'));
-      return { result: 'generated' };
-    } catch (error) {
-      const reason = expected.find((text) => error.message?.endsWith(': ' + text));
-      if (!reason) throw error;
-      return { result: reason };
+      return { saved, result: generationResult(doc) };
     } finally {
       assert.ok(doc.saveXml() === saved, 'CSD generation changed the project');
     }
@@ -114,18 +109,30 @@ function generate(xml) {
   }
 }
 
-const { rows, unique } = await visitExamples(generate);
-const counts = new Map();
-for (const { result } of unique.values()) {
-  counts.set(result, 1 + (counts.get(result) ?? 0));
+const { rows, unique } = await visitExamples((xml) => {
+  const { saved, result } = generate(xml);
+  const reload = generate(saved);
+  assert.deepEqual(reload.result, result, 'Generation changed after canonical reload');
+  return result;
+});
+const manifest = makeManifest(rows);
+if (print) {
+  console.log(JSON.stringify(manifest, null, 2));
+} else {
+  const baseline = new URL('./generation-manifest.json', import.meta.url);
+  checkManifest(JSON.parse(readFileSync(baseline, 'utf8')), manifest);
+  const counts = new Map();
+  for (const { diagnostic } of unique.values()) {
+    const result = diagnostic ?? 'generated';
+    counts.set(result, 1 + (counts.get(result) ?? 0));
+  }
+  const paths = rows.filter(({ diagnostic }) => !diagnostic).length;
+  console.log(
+    'Portable realtime and disk CSD without hosts',
+    (counts.get('generated') ?? 0) + '/' + unique.size,
+    'distinct originals,',
+    paths + '/' + rows.length,
+    'paths. First results by distinct project',
+    Object.fromEntries(counts),
+  );
 }
-const paths = rows.filter(({ result }) => result === 'generated').length;
-console.log(
-  'Portable realtime and disk CSD without hosts',
-  counts.get('generated') + '/' + unique.size,
-  'distinct originals,',
-  paths + '/' + rows.length,
-  'paths. First results by distinct project',
-  Object.fromEntries(counts),
-);
-assert.ok(counts.get('generated') >= 27 && paths >= 46, 'Generation coverage decreased');

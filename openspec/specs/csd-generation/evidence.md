@@ -76,6 +76,22 @@ These 50 first failures can hide further requirements. A read-only count of Exte
 
 The [Phase 7 readers](../project-xml/evidence.md#phase-7-readers-and-writers) preserve data even when execution is unavailable. The [processor renderer](../../../rust/crates/blue-data/src/project/score/render.rs) applies embedded tuning and switches note fields from p4 onward, excluding the last field for Switch as in the reference. External scales require a resolver. Python processors can use the opt-in Java runtime. The [host tests](../../../rust/crates/blue-data/tests/host5.rs) check that a known unsupported chain fails before requesting its script. Unsupported private voices and file selectors requiring string channels fail generation explicitly. Ordinary widget substitution and automation use the [builder cases](../../../rust/parity/widgets7.mjs).
 
+### Reviewing a generation change
+
+The [manifest](../../../rust/parity/generation-manifest.json) records every licensed path, groups identical inputs by SHA-256 and pins the full UTF-8 realtime and disk CSD hashes or the exact first missing-runtime diagnostic. The [probe](../../../rust/parity/generation.mjs) repeats generation on a fresh document loaded from the canonical save. An unexpected error or a disk failure after successful realtime generation fails the check. The two SHA-pinned Sound projects retain their independent live TypeScript comparisons.
+
+At `63c6bf3c0` on macOS ARM64, the Node WASM probe reproduced all 77 outcomes after reload and on a repeat scan. Exchanging the results of `blueLiveMidi.blue` and `automation1.blue` in memory left the totals at 27 projects and 46 paths. The new check reported both projects. The [policy tests](../../../rust/parity/generation.test.mjs) also exercise changed notes, diagnostics, source digests and duplicate paths. A disposable copy of the path inventory omits one example in each tree. The [shared scan](../../../rust/parity/examples.mjs) reports both missing paths before inspecting project contents, including when the count falls below 67 in either tree.
+
+Run `pnpm rust:verify` for a fresh build and the complete suite. With current release bindings under `rust/target/node`, use these focused checks from the repository root. The last command shows a candidate diff without updating the baseline.
+
+```sh
+node --test rust/parity/generation.test.mjs
+node rust/parity/generation.mjs
+node rust/parity/generation.mjs --print-manifest | pnpm exec vp fmt --stdin-filepath=rust/parity/generation-manifest.json | diff -u rust/parity/generation-manifest.json -
+```
+
+Review changes to inputs, generated text or diagnostics before updating the affected records, including newly supported projects. A hash pins observed output. Keep independent fixtures for intended behavior and review executable content separately before changing any TypeScript comparison allowlist.
+
 ## Verification
 
 The [native runner](../../../rust/crates/blue-data/examples/project_xml.rs), Node WASM and Chromium WASM exercised the following comparisons at the reference revision on macOS arm64.

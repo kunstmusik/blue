@@ -1,0 +1,597 @@
+[
+  {
+    "paths": [
+      "examples/features/automation1.blue",
+      "packages/blue-app/assets/examples/features/automation1.blue"
+    ],
+    "sha256": "738f7087a24b3f8e0af960851c93ed7ab6dc2768748facd7ca22b62d6f138ff6",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/features/blueLiveMidi.blue",
+      "packages/blue-app/assets/examples/features/blueLiveMidi.blue"
+    ],
+    "sha256": "cddcbf3ef832c5705f98f02a425908a2650929780bde4a39cb5d7a2d8c2f405d",
+    "realtime": "fccb334780201de7eceb634e3b04247e7427da2a3d8aee797391f619a8d6b5ee",
+    "disk": "9601a7ded2eded12b6a31b84eaa6f5acccc4219081b6188223196807e1da6a20"
+  },
+  {
+    "paths": [
+      "examples/features/mixer.blue",
+      "packages/blue-app/assets/examples/features/mixer.blue"
+    ],
+    "sha256": "23c69812998a56980badba939078ad1cd9c234f5372ff8b0608fea6fef63fd9e",
+    "realtime": "b902de1cd54cb44d53e98b8d91cacc95cb566c32486e434ef4f6735bc0e6a927",
+    "disk": "28846eb4a334e17d4ee3f0dea86e2b476bc7e9c688731ff427af08dea984af62"
+  },
+  {
+    "paths": [
+      "examples/features/soundObjectLibrary_twelveTone.blue",
+      "packages/blue-app/assets/examples/features/soundObjectLibrary_twelveTone.blue"
+    ],
+    "sha256": "b74925cabd317bf68fdd6aeb465d7697ca47107309d5481927e66e9a4d842018",
+    "realtime": "ee4e6bc1164cbeb6585836bf26ff5efb00fc5f710466106206fb25233978836b",
+    "disk": "ee4e6bc1164cbeb6585836bf26ff5efb00fc5f710466106206fb25233978836b"
+  },
+  {
+    "paths": [
+      "examples/general/clojure-piano-phase.blue",
+      "packages/blue-app/assets/examples/general/clojure-piano-phase.blue"
+    ],
+    "sha256": "4bc386a447afe5813d44217a6cdddb8c87ebe6a5141d740c255c17cbd72b921c",
+    "diagnostic": "/blueData/score/soundObject: blue.clojure.soundObject.ClojureObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/general/patternsLayerGroupExample.blue",
+      "packages/blue-app/assets/examples/general/patternsLayerGroupExample.blue"
+    ],
+    "sha256": "0cfe2d0b432f694b8d01c0a4e00a8f8a22d5670728f585fc644acf336a578104",
+    "realtime": "a2cee97f41dbf1dc5da61c3b301037f367a5bbd7460bc213fe9a67250287878d",
+    "disk": "8dfa45749557f18825ef9242f75cf762c77b4cc59f3dcfc3ac8ca34c0fefe633"
+  },
+  {
+    "paths": [
+      "examples/noteProcessors/pythonProcessor.blue",
+      "packages/blue-app/assets/examples/noteProcessors/pythonProcessor.blue"
+    ],
+    "sha256": "f3f715ce6db4ba0f54832a9257c5459779014c37ca23b84cf5e1711a41c076ff",
+    "diagnostic": "/blueData/score/soundObject/soundLayer/soundObject/score: PythonProcessor requires a Python host."
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/FMbot-00.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/FMbot-00.blue"
+    ],
+    "sha256": "d740d97e94e0052320f4c98687ba859dd7ce2b59c3a3e2dd200f42de25a20586",
+    "realtime": "3de9de65f731bbef8068e2ff0cb4405d233c272181499a1f801d32b41344b636",
+    "disk": "fb604162e345cd0f9ae99979fb0c7ccfc63d9c05a8925ca52a6097e56d829b98"
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/Falltan.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/Falltan.blue"
+    ],
+    "sha256": "9650984e50913fa556b8e5e4c17589e13ce6e6eaa9bb016b625b30df76e9db23",
+    "realtime": "6a3e9f34d27996d66719c3f3e62aa6d7551715fe3a874db8823a6c02aae84d17",
+    "disk": "0d6716560022d71697697d551423a79706d8069e59c02ce79a59151e0b28d488"
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/Pythongorean Wanderers.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/Pythongorean Wanderers.blue"
+    ],
+    "sha256": "5864e62a66bc53654d310c0eb951b198dc0d3f090e909e17961bac6eabbf3a3e",
+    "realtime": "bb15f12f7401b30b3107929603f56e92060f572f99d98747df993d03482c080d",
+    "disk": "ab5fdc94a2a557917ae1edc9f1c0e80afa4cdabab7afe4371f2b61b78092267b"
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/Slendronica#1.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/Slendronica#1.blue"
+    ],
+    "sha256": "aec0cd6e7b421ff349c095da9e553591cb69342f6426d55b30dba59baf73d5ac",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/Tintinnabulation#1.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/Tintinnabulation#1.blue"
+    ],
+    "sha256": "3ec167169977ea34b4cf1d36f48cf954a06e90d64c117a1c8fb4d927062e87ff",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/Tintinnabulation#2.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/Tintinnabulation#2.blue"
+    ],
+    "sha256": "5dffd6f545de81f54e85a016929352bf074298671074c5d3a082f6b3b1ebefa5",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/TritiumTea.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/TritiumTea.blue"
+    ],
+    "sha256": "89f9287b9183fc802c789727e58ed09012254a919c4d4f3d74c98700ace57e53",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/Tutunwun.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/Tutunwun.blue"
+    ],
+    "sha256": "ef47bd5b2304f7dc7e57c423780598dc73c1a83697fa9c2e3f7f7ac9d9e62edd",
+    "diagnostic": "/blueData/score/soundObject/soundLayer/soundObject/score: PythonProcessor requires a Python host."
+  },
+  {
+    "paths": [
+      "examples/pieces/brianWong/syzygr/syzygyr.blue",
+      "packages/blue-app/assets/examples/pieces/brianWong/syzygr/syzygyr.blue"
+    ],
+    "sha256": "c21939d254b15caa1f2cf8b3624fef90b16f98e4588120c6ff8d992488dec1d2",
+    "realtime": "2376ee732daa3d443b529f76ebb346e0cbed79e71bd53fabdd491db41de8e4c5",
+    "disk": "c694cc885c4a71b74f2564840b51ed3efb6cb49bbe30139b2a7e083920eb384e"
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/01_theGeminiNebula/GeminiNebula.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/01_theGeminiNebula/GeminiNebula.blue"
+    ],
+    "sha256": "f0147f091ef7f1ab8eb023f67b13f56aba6b6b800cee7200265f017023ffe424",
+    "realtime": "8f3d269ddf790ecdda53f4d64ad502ad759b43f195f8a816fa721f4da4cc09a4",
+    "disk": "fe52aca346c492fb658526150d16d0a9dba01296090cdda49cbc5399b02b5525"
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/02_timewaveCanon/TimewaveCanon.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/02_timewaveCanon/TimewaveCanon.blue"
+    ],
+    "sha256": "9a3b2ddcbd5ecc25d993d54c40024e9ef84c4df9d845251b8f3b9c69c46b9695",
+    "realtime": "1952b989948fd822f993797a43345951da38f0c518338001d6a33ce08d83823a",
+    "disk": "5d18805f0e895361cc3761b9de31bd7480da9f4ad0a426fdf906a4b2ee2c2ffe"
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/03_Owllight/Owllight.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/03_Owllight/Owllight.blue"
+    ],
+    "sha256": "43cb6994c4a2c11c02f262f5f749637bd3efb3b3ac55f1991988a5ccc49f6456",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/04_Palimpsest/Palimpsest.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/04_Palimpsest/Palimpsest.blue"
+    ],
+    "sha256": "3c12ae2a63088d1990421346a84b230c8e229ba93eb98ffbc5ecd45fdf3ce2f0",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/05_Aurora/Aurora.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/05_Aurora/Aurora.blue"
+    ],
+    "sha256": "021cda990c8a9e667090d6bd9e8558d8079bc7f75a0f848a1df61af4c5242110",
+    "realtime": "16531d5c795acbf8f55ea5f9c22c8d01233fbec7a72679ae4bf6a4db06b70aad",
+    "disk": "a0f5e3db0bc7db277d14253b426d987a79704440449adb45c3914f2454e977ce"
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/06_SecondSleep/SecondSleep.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/06_SecondSleep/SecondSleep.blue"
+    ],
+    "sha256": "a10b8eed5021fb78d6ae795480fa197dbf3258483f2538ddced722ee4cd6fe88",
+    "realtime": "82175599eb0790a8c5e5984e54e45bcfdc6a4d7650ce6c73f03ae1a0b01d5afc",
+    "disk": "4437bb71d77738c7d69cb46d1692b48d263ad91e553ea35afc70f2c74ee91f0b"
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/07_UnstillLight/UnstillLight.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/07_UnstillLight/UnstillLight.blue"
+    ],
+    "sha256": "f422923e4385c70f542b3bd246023587db69f3558a194c73385007e549ae5fa8",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/08_herald/Herald.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/08_herald/Herald.blue"
+    ],
+    "sha256": "c25c60c611dab8faaeca2a6f1c49f7a6cf6604bcd4e6da475ac73a21fc799de7",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/daveSeidel/09_gyre/Gyre.blue",
+      "packages/blue-app/assets/examples/pieces/daveSeidel/09_gyre/Gyre.blue"
+    ],
+    "sha256": "0983e0f04d488429f11bcb465f9dcd65f36d409cd6ac179680524c86f9727da2",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": ["examples/pieces/daveSeidel/10_CloudStudies/centaur-pelog_cloud_study.blue"],
+    "sha256": "353b123eb0ed5b12765ea289daa7e1b8cd3644ab9e59a600079053eaf4eb3b2e",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": ["examples/pieces/daveSeidel/10_CloudStudies/meta-slendro_cloud_study_1.blue"],
+    "sha256": "31d2c2f0e6b40eeb6c228f83e29d5f39a3567974715f6fd81816b59a02a2b5b0",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": ["examples/pieces/daveSeidel/10_CloudStudies/meta-slendro_cloud_study_2.blue"],
+    "sha256": "4452d04bb377686b7f1512171fa5736738584c632a71c6e6d6b1eef722faf303",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": ["examples/pieces/daveSeidel/11_DriftStudyIII/DriftStudyIII.blue"],
+    "sha256": "250ca374f25c24a78fc9e25cc4d127cf73b10ea5e5d83739c34392e629b2bde9",
+    "realtime": "9d3810577f3c6e4f9a6ee0607fc9b1e54341e2c6c5b653b8e449ea716897078f",
+    "disk": "d4db74e7245c04a7c8d8fdb1cb3d99a7f6c7f7de0713b0d6b63752c3675aa9ce"
+  },
+  {
+    "paths": ["examples/pieces/daveSeidel/12_AnsibleCathedral/ansible_cathedral.blue"],
+    "sha256": "088a99880030b83b26aec7abcfa1e491f61c1fcf38abb1224633606ac03e50b0",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": ["examples/pieces/daveSeidel/13_Triune/disquiet0062-lifeofsine.blue"],
+    "sha256": "4ede733e18fd60d0af6fde66ea3df4247b4b880837da55f614f2a92308b40f04",
+    "realtime": "6a877c8bcc1d783191f787210929487dfdb06e4683ab255ee8d2bfff0079bf87",
+    "disk": "6a877c8bcc1d783191f787210929487dfdb06e4683ab255ee8d2bfff0079bf87"
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/01_onTheSensationsOfTone/onTheSensationsOfTone_final.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/01_onTheSensationsOfTone/onTheSensationsOfTone_final.blue"
+    ],
+    "sha256": "0a66d8e8ca27834494b067007fa82aedf97baf77630ff22d6b6cb693bcf39ef7",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/02_etude/etude_part1.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/02_etude/etude_part1.blue"
+    ],
+    "sha256": "f65d6aaff44111110e58390204f9225e249b9673de6c65993673eeed7e32a356",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/02_etude/etude_part2.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/02_etude/etude_part2.blue"
+    ],
+    "sha256": "caf8b5d045087be19b3ca3660e6aebe79a5580b7ed5f2bc94a4c35ef761c8bc2",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/02_etude/etude_part3.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/02_etude/etude_part3.blue"
+    ],
+    "sha256": "507bfddd1f8ac74232941bfe10e453183d8384bebce7e09102f4ff75454bc6db",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/02_etude/etude_part4.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/02_etude/etude_part4.blue"
+    ],
+    "sha256": "6fe544286b20ebf4fb653a41fe0cc350aacca384d4fc898931882c2beecf7c05",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/03_distantStars/distantStars.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/03_distantStars/distantStars.blue"
+    ],
+    "sha256": "8ed88108dad8789d89c724195f50cc1c83acbbd2ef90330bc558917459359966",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/04_phenomena/phenomena.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/04_phenomena/phenomena.blue"
+    ],
+    "sha256": "9c2a412df86baa34c41c9ca68a6e6eb3cdb923804ad12817e1b460b836165ccd",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/05_reminiscences/reminiscences.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/05_reminiscences/reminiscences.blue"
+    ],
+    "sha256": "2b6e9cb82214e4602299b0a99baec6dcc316c2bef5a9515f671a07ffd4977fba",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue"
+    ],
+    "sha256": "ff92aa35f0898662da7c3465a7d81f0b42497fa56d2149d281f88dc5670681e7",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/07_timeSphere/timeSphere.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/07_timeSphere/timeSphere.blue"
+    ],
+    "sha256": "dc18e10da9d7b1c2e6127e05d63ddc423093470c8999d10f397f6d59ef088cd0",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/08_transit/transit.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/08_transit/transit.blue"
+    ],
+    "sha256": "23f008ec3745e250956ed77ff8ac92919939edbf4698051eece902f9cd36382a",
+    "diagnostic": "/blueData/score/soundObject: blue.clojure.soundObject.ClojureObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/pieces/stevenYi/09_hidden_laws/hidden_laws.blue",
+      "packages/blue-app/assets/examples/pieces/stevenYi/09_hidden_laws/hidden_laws.blue"
+    ],
+    "sha256": "898f55132edbd68669370f91ee5ce3000b4fba4d2f213179a7e4a17e688b25bd",
+    "diagnostic": "/blueData/score/soundObject: blue.clojure.soundObject.ClojureObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/scripting/feldman.blue",
+      "packages/blue-app/assets/examples/scripting/feldman.blue"
+    ],
+    "sha256": "49da29bcc9fbdca4be9066c99ebc137271303b7111a62bdb2e0a538988f1f732",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/scripting/mikelsonPmask.blue",
+      "packages/blue-app/assets/examples/scripting/mikelsonPmask.blue"
+    ],
+    "sha256": "b3b9beb8d99dc6cc8e212033361c04b8d234ef1338f1fc4b98420ddae827a94c",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/clojureSoundObject.blue",
+      "packages/blue-app/assets/examples/soundObjects/clojureSoundObject.blue"
+    ],
+    "sha256": "b308075c09bad8d40bd08130f83631aaeb9bd67d90bf1485317a15e5551e3b98",
+    "diagnostic": "/blueData/score/soundObject: blue.clojure.soundObject.ClojureObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_AthenaCL1.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_AthenaCL1.blue"
+    ],
+    "sha256": "2581b0294dea015b5a73b47fe391dac0aab672dedcc2a24d18813a82379a8cd1",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_AthenaCL2.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_AthenaCL2.blue"
+    ],
+    "sha256": "5645e56e3064149b634d0e94234a4213a2505af5d5bd123bd9d0cb3e514d9a2e",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_AthenaCL3.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_AthenaCL3.blue"
+    ],
+    "sha256": "dba27a2f77e84ceac32a3c4e1b82185faacd2af9c7d648225eeb56c51adcf792",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_AthenaCL4.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_AthenaCL4.blue"
+    ],
+    "sha256": "635cc4af799a90f88cabcb12863b65b5c6f16d2015c23793ab3b0eba4808115f",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_commonMusic.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_commonMusic.blue"
+    ],
+    "sha256": "6f1bfcf2e9cce315eebe3288d5d280e545d07564320616d74d8cf2061c725b90",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_commonMusic2.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_commonMusic2.blue"
+    ],
+    "sha256": "5ef290f032ed3b33adc55a07facf431ebfcbc1ac33bbbd06713de03fdba76385",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_commonMusic3.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_commonMusic3.blue"
+    ],
+    "sha256": "84e084286924d64fb9200e1d0916694eee55504603f29e76a196f1e52bbec71a",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_ngen1a.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_ngen1a.blue"
+    ],
+    "sha256": "a075bc89bdf70be7d076f8eed343dc8296eb08ca65d5185e34506223c65bc866",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/external_ngen1b.blue",
+      "packages/blue-app/assets/examples/soundObjects/external_ngen1b.blue"
+    ],
+    "sha256": "4e84fd742deea71731ba57cc78195e7434f14e50514b14789307e421448b102b",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.External requires an external score runtime."
+  },
+  {
+    "paths": ["examples/soundObjects/lineObject.blue"],
+    "sha256": "82c848e2481dc47e1fbbd29dce8d053997e82d41598574b59c6a20838c0dd102",
+    "realtime": "2e387ba200b4c146aa6f0a0132cef12c5a36e0f73067c079401f68e736e4cb1c",
+    "disk": "2e387ba200b4c146aa6f0a0132cef12c5a36e0f73067c079401f68e736e4cb1c"
+  },
+  {
+    "paths": [
+      "examples/soundObjects/lineObject2.blue",
+      "packages/blue-app/assets/examples/soundObjects/lineObject2.blue"
+    ],
+    "sha256": "9b99964e292befb3d70dffd6f98602ed3775f73e0be60d2347ac9ae33b3487f6",
+    "realtime": "dbb3cb41d1fca0c390819f81b40c5b9eb226e5e28119e20f99287f3a68abfb85",
+    "disk": "dbb3cb41d1fca0c390819f81b40c5b9eb226e5e28119e20f99287f3a68abfb85"
+  },
+  {
+    "paths": ["examples/soundObjects/objectBuilder.blue"],
+    "sha256": "4d80aa80b5fe0d8a964443c7bb1d4d5b256d06e36db7712ea69f0e62d8c4e069",
+    "diagnostic": "/blueData/score/soundObject/scoreGeneration: Machine requires the PYTHON runtime."
+  },
+  {
+    "paths": ["examples/soundObjects/objectBuilder2.blue"],
+    "sha256": "8f597592a364bb1c904f44b17dde9b5026dc44a161f181fc85bac223f0e95e00",
+    "diagnostic": "/blueData/score/soundObject/scoreGeneration: Machine requires the PYTHON runtime."
+  },
+  {
+    "paths": [
+      "examples/soundObjects/patternObject.blue",
+      "packages/blue-app/assets/examples/soundObjects/patternObject.blue"
+    ],
+    "sha256": "ad15a2554cf2020d94f33b435c7860e982c29ee33991d75d77dd05c7cfa83fbc",
+    "realtime": "bea6cce88822c4fda8295ef17e43b1b36f96910d02cf983e1486b197a9c5c469",
+    "disk": "ff080a8269766bec1af6a103ec9c129a7bbe82af801b50affc90804e0d9f091c"
+  },
+  {
+    "paths": [
+      "examples/soundObjects/pianoRoll.blue",
+      "packages/blue-app/assets/examples/soundObjects/pianoRoll.blue"
+    ],
+    "sha256": "d80f15a9a1587513a6bbc6b9963415528f60f8beebacb5e81e359e6a362e8975",
+    "realtime": "a2b92d581b74918fdca44409c0e0f88d8b97ddf7707e55b1859edf509b1b6ef5",
+    "disk": "47c3aa7212d443b44602bf802dec59ef59fbd69d833bbb46c1ff340dc6b58609"
+  },
+  {
+    "paths": [
+      "examples/soundObjects/tracker.blue",
+      "packages/blue-app/assets/examples/soundObjects/tracker.blue"
+    ],
+    "sha256": "1f6c91599eeca633260e0af84f9da3bdf18077e0e7712b7a97be26a5cb34f1fa",
+    "realtime": "87816c1b510313db76f4590797e7ab1dc264758490234cf1dfd6b94f2717ef0c",
+    "disk": "d5f50757991792a3b08916473cf332372f12850984e7e6e0610352a5df3fa448"
+  },
+  {
+    "paths": [
+      "examples/techniques/pvoc.blue",
+      "packages/blue-app/assets/examples/techniques/pvoc.blue"
+    ],
+    "sha256": "0252079892a1a3a88e7153d3e2bbaf2d74ab924394304d10a5d8f26dd05ad6c0",
+    "realtime": "d39e0a1a4640b94ab1390d65bb263503a43106ca642488b4386ce3fa7b7beb5b",
+    "disk": "7bada56848b1281db9268a7bf4e56b42a190a173cc92b45f34b441c02de6b1b3"
+  },
+  {
+    "paths": ["examples/techniques/pvoc2.blue"],
+    "sha256": "4729df6eee9e8b9b5fb80a172cd7e00ca63c5e41e80c58a0c86a30b5df53f81a",
+    "realtime": "5a1cf6d8d2ffdf7d1cc41c085a2e2b1cf3295d33805425d71ec48e8d34d6e24a",
+    "disk": "036b3c910a25f6ee54e517f2ea2fa198a781b75fdda5e5dda0412c8888ac750b"
+  },
+  {
+    "paths": [
+      "examples/techniques/surfaces.blue",
+      "packages/blue-app/assets/examples/techniques/surfaces.blue"
+    ],
+    "sha256": "da5a8fd8aa2a83debeaa7548e26310221b7c2b389cbf2e01edb012d475407e66",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "examples/techniques/tapePiece.blue",
+      "packages/blue-app/assets/examples/techniques/tapePiece.blue"
+    ],
+    "sha256": "237644b5047c7f754e37aaeb6c7c010c6d74a05d76f7fe0d50ca28e0e20c747c",
+    "realtime": "7a8b58b3149d9a746d848bf9b9be2a9e123247311750b567c1a872d43850232a",
+    "disk": "3260161ca62591be2064517d5d95ccc1819c78fed72813253da8ba66288748c3"
+  },
+  {
+    "paths": [
+      "examples/techniques/twelveTone.blue",
+      "packages/blue-app/assets/examples/techniques/twelveTone.blue"
+    ],
+    "sha256": "ef3fa4538dc83021563b56a3a9ec33e1fbcd227ba17edbd48ee62650d025a1f1",
+    "realtime": "e5dd2e5faa6bbc9da80c02b0387644f86c24100d2c137979cebac4aa2589caec",
+    "disk": "c01779108710929fc90b93caea80cfa579714ad8ebcae1d00ea52b30182ddb5b"
+  },
+  {
+    "paths": [
+      "packages/blue-app/assets/examples/pieces/daveSeidel/10_CloudStudies/centaur-pelog_cloud_study.blue"
+    ],
+    "sha256": "67fc7068094b5a3a969fc9a7fdce372248a87e04672bdc6a979b5605bcb6b537",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "packages/blue-app/assets/examples/pieces/daveSeidel/10_CloudStudies/meta-slendro_cloud_study_1.blue"
+    ],
+    "sha256": "3f26bf42fc76353fea99da78db47d6f57409f60a66a901e19cc53284a1e90840",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "packages/blue-app/assets/examples/pieces/daveSeidel/10_CloudStudies/meta-slendro_cloud_study_2.blue"
+    ],
+    "sha256": "c7fc46a3e44204988f9f1efb58c64239944d5127d85c9907cbdc0a8688b125c3",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "packages/blue-app/assets/examples/pieces/daveSeidel/11_DriftStudyIII/DriftStudyIII.blue"
+    ],
+    "sha256": "59c1730f1d654385cf07475ecc8052821b9a8a4ca65059724006a399a9be5032",
+    "realtime": "9d3810577f3c6e4f9a6ee0607fc9b1e54341e2c6c5b653b8e449ea716897078f",
+    "disk": "d4db74e7245c04a7c8d8fdb1cb3d99a7f6c7f7de0713b0d6b63752c3675aa9ce"
+  },
+  {
+    "paths": [
+      "packages/blue-app/assets/examples/pieces/daveSeidel/12_AnsibleCathedral/ansible_cathedral.blue"
+    ],
+    "sha256": "208481f0e1ae77ea7c4cc79647edc1a9740767130e266b44d8c9603825a917bd",
+    "diagnostic": "/blueData/score/soundObject: blue.soundObject.PythonObject requires an external score runtime."
+  },
+  {
+    "paths": [
+      "packages/blue-app/assets/examples/pieces/daveSeidel/13_Triune/disquiet0062-lifeofsine.blue"
+    ],
+    "sha256": "637d516f626dfcaf346ed4151eb6bd556664e205fe0b7f511ffb7be1c3fd1cdc",
+    "realtime": "6a877c8bcc1d783191f787210929487dfdb06e4683ab255ee8d2bfff0079bf87",
+    "disk": "6a877c8bcc1d783191f787210929487dfdb06e4683ab255ee8d2bfff0079bf87"
+  },
+  {
+    "paths": ["packages/blue-app/assets/examples/soundObjects/line_object_audio_machine.blue"],
+    "sha256": "c28a456a622c3e92a87759df9afff2943ae9b7d207c0d37f67d3d5d4849ae844",
+    "realtime": "c455122f1319cd29bb8e4f72b851fe22d1dc52a906628ceaeb6d297a81da1ecf",
+    "disk": "c455122f1319cd29bb8e4f72b851fe22d1dc52a906628ceaeb6d297a81da1ecf"
+  },
+  {
+    "paths": ["packages/blue-app/assets/examples/soundObjects/score_machine.blue"],
+    "sha256": "0e7be7d2a68aa67324a1dff632cf67e019f8a9f488629883bc238194ae57d5f6",
+    "diagnostic": "/blueData/score/soundObject/scoreGeneration: Machine requires the PYTHON runtime."
+  },
+  {
+    "paths": ["packages/blue-app/assets/examples/soundObjects/score_machine_2.blue"],
+    "sha256": "ceea22d1bcfdf53d4e66e621bf2baa0839cd9485443c062fa94ad2355d15465c",
+    "diagnostic": "/blueData/score/soundObject/scoreGeneration: Machine requires the PYTHON runtime."
+  },
+  {
+    "paths": ["packages/blue-app/assets/examples/techniques/pvoc2_audio_machine.blue"],
+    "sha256": "684deaa0614aabfccb2a31979f05c66be2996b4b9b258b703193df7b4e6fe5f9",
+    "realtime": "78973b2a5500935b7ed44553937e36085774deb9be70fa95ec87137d10c5ca69",
+    "disk": "a347c0d3f147d2ab70969f6d7e8ee15a98f2f8798cd52044545fb92331a3587d"
+  }
+]
