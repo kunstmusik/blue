@@ -49,8 +49,21 @@ impl ProjectDocument {
         disk: bool,
         host: &'a mut super::CompileHost<'a>,
     ) -> Result<String, CompileError> {
+        self.compile_with_host_options(disk, false, host)
+    }
+
+    /// Enable typed PythonProcessor requests only when the host supports them.
+    pub fn compile_with_host_options<'a>(
+        &self,
+        disk: bool,
+        python_processor: bool,
+        host: &'a mut super::CompileHost<'a>,
+    ) -> Result<String, CompileError> {
         let project = self.compilable()?;
-        let mut session = super::host::Session(Some(host));
+        let mut session = super::host::Session {
+            callback: Some(host),
+            python_processor,
+        };
         project.score.on_load(project.live.sounds(), &mut session)?;
         project
             .compile_session(
@@ -99,7 +112,7 @@ impl BlueData {
     }
 
     fn compile(&self, profile: Profile) -> Result<RenderCsdResult, CompileError> {
-        self.compile_session(profile, &mut super::host::Session(None))
+        self.compile_session(profile, &mut super::host::Session::default())
     }
     fn compile_session(
         &self,
@@ -126,7 +139,7 @@ impl BlueData {
                 count,
             )?)
         };
-        if session.0.is_some()
+        if session.callback.is_some()
             && arrangement
                 .iter()
                 .any(|a| a.enabled && a.instrument.scripted())

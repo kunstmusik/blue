@@ -2,6 +2,16 @@
 use super::CompileError;
 use serde::{Deserialize, Serialize};
 
+/// Numeric note exchanged with a PythonProcessor host. P-fields include p1 through p3.
+/// Duration and tie are authoritative, matching @blue/data python-processor.ts (MIT).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct HostNote {
+    pub pfields: Vec<String>,
+    pub subjective_duration: f64,
+    pub tied: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
@@ -10,6 +20,10 @@ use serde::{Deserialize, Serialize};
     deny_unknown_fields
 )]
 pub enum HostRequest {
+    PythonProcessor {
+        code: String,
+        notes: Vec<HostNote>,
+    },
     Script {
         language: String,
         phase: String,
@@ -29,6 +43,9 @@ pub enum HostRequest {
     deny_unknown_fields
 )]
 pub enum HostReply {
+    Notes {
+        notes: Vec<HostNote>,
+    },
     Text {
         text: String,
     },
@@ -40,7 +57,11 @@ pub enum HostReply {
     },
 }
 pub type CompileHost<'a> = dyn FnMut(HostRequest) -> Result<HostReply, String> + 'a;
-pub(super) struct Session<'a>(pub Option<&'a mut CompileHost<'a>>);
+#[derive(Default)]
+pub(super) struct Session<'a> {
+    pub callback: Option<&'a mut CompileHost<'a>>,
+    pub python_processor: bool,
+}
 impl Session<'_> {
     pub fn script(
         &mut self,
@@ -60,7 +81,7 @@ impl Session<'_> {
         let error =
             |message: String| CompileError::new(path, format!("{language} {phase}: {message}"));
         let host = self
-            .0
+            .callback
             .as_mut()
             .ok_or_else(|| error("requires an external runtime.".into()))?;
         match host(HostRequest::Script {
@@ -79,7 +100,7 @@ impl Session<'_> {
     pub fn audio(&mut self, path: &'static str, file: &str) -> Result<(String, u32), CompileError> {
         let error = |message: String| CompileError::new(path, format!("{message}: {file}"));
         let host = self
-            .0
+            .callback
             .as_mut()
             .ok_or_else(|| error("Audio asset unavailable".into()))?;
         match host(HostRequest::Audio { path: file.into() }).map_err(error)? {

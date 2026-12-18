@@ -13,14 +13,31 @@ const MAX_REPEAT_EVENTS: usize = 8192;
 #[derive(Clone)]
 struct Note {
     instrument: String,
+    // Java Note retains timing p-fields independently of cached timing.
+    // setStartTime replaces p2, but setSubjectiveDuration leaves p3 alone.
+    p2: Option<String>,
+    p3: String,
     start: f64,
     duration: f64,
     tied: bool,
     fields: Vec<String>,
 }
 
+impl Note {
+    fn set_start(&mut self, start: f64) {
+        self.start = start;
+        self.p2 = None;
+    }
+}
+
 fn numeric(text: &str) -> Option<f64> {
     text.parse::<f64>().ok().filter(|n| n.is_finite())
+}
+
+fn valid_instrument(instrument: &str) -> bool {
+    instrument.starts_with(|c: char| c.is_ascii_digit())
+        && !instrument.contains(['e', 'E'])
+        && numeric(instrument).is_some_and(|n| n >= 1.0)
 }
 
 fn parse(text: &str) -> Result<Vec<Note>, CompileError> {
@@ -45,14 +62,13 @@ fn parse(text: &str) -> Result<Vec<Note>, CompileError> {
             .ok_or_else(invalid)?
             .split_whitespace();
         let instrument = tokens.next().ok_or_else(invalid)?;
-        if !instrument.starts_with(|c: char| c.is_ascii_digit())
-            || instrument.contains(['e', 'E'])
-            || numeric(instrument).is_none_or(|n| n < 1.0)
-        {
+        if !valid_instrument(instrument) {
             return Err(invalid());
         }
-        let start = tokens.next().and_then(numeric).ok_or_else(invalid)?;
-        let duration = tokens.next().and_then(numeric).ok_or_else(invalid)?;
+        let p2 = tokens.next().ok_or_else(invalid)?;
+        let start = numeric(p2).ok_or_else(invalid)?;
+        let p3 = tokens.next().ok_or_else(invalid)?;
+        let duration = numeric(p3).ok_or_else(invalid)?;
         let mut fields: Vec<_> = tokens.map(str::to_owned).collect();
         if fields.iter().any(|token| numeric(token).is_none()) {
             return Err(invalid());
@@ -67,6 +83,8 @@ fn parse(text: &str) -> Result<Vec<Note>, CompileError> {
         }
         notes.push(Note {
             instrument: instrument.into(),
+            p2: Some(p2.into()),
+            p3: p3.into(),
             start,
             duration: duration.abs(),
             tied: duration < 0.0,
@@ -96,7 +114,7 @@ fn normalize(notes: &mut [Note]) -> Result<(), CompileError> {
     notes.sort_by(|a, b| a.start.total_cmp(&b.start));
     let origin = notes.first().map_or(0., |n| n.start);
     for note in notes {
-        note.start = finite(note.start - origin)?;
+        note.set_start(finite(note.start - origin)?);
     }
     Ok(())
 }
@@ -122,10 +140,10 @@ fn pitch_class(value: f64) -> String {
 impl Chain {
     // Check processor dependencies before asking a host to generate any notes
     // for this chain. Muted layers and inactive presets are never evaluated.
-    fn check_dependencies(&self) -> Result<(), CompileError> {
+    fn check_dependencies(&self, session: &Session<'_>) -> Result<(), CompileError> {
         for processor in &self.0 {
             match processor {
-                Processor::Python(_) => {
+                Processor::Python(_) if !session.python_processor => {
                     return Err(CompileError::new(
                         PATH,
                         "PythonProcessor requires a Python host.",
@@ -149,16 +167,20 @@ impl Chain {
         Ok(())
     }
 
-    fn apply(&self, notes: &mut Vec<Note>) -> Result<(), CompileError> {
+    fn apply(&self, notes: &mut Vec<Note>, session: &mut Session<'_>) -> Result<(), CompileError> {
         for p in &self.0 {
             let (field, op) = match p {
                 Processor::Field { field, op } => (*field, op),
-                Processor::Python(_) | Processor::Tune(_, Tuning::External { .. }) => {
-                    return self.check_dependencies();
+                Processor::Python(code) => {
+                    render_host::process_notes(session, code, notes)?;
+                    continue;
+                }
+                Processor::Tune(_, Tuning::External { .. }) => {
+                    return self.check_dependencies(session);
                 }
                 Processor::Switch(a, b) => {
                     if *a < 4 || *b < 4 {
-                        return self.check_dependencies();
+                        return self.check_dependencies(session);
                     }
                     for n in &mut *notes {
                         // Both Java and TS reserve the last field in this processor.
@@ -210,13 +232,13 @@ impl Chain {
                             return Err(CompileError::new(PATH, "Rotate index out of bounds."));
                         }
                         for n in &mut notes[..split as usize] {
-                            n.start = finite(n.start + end)?;
+                            n.set_start(finite(n.start + end)?);
                         }
                         notes.rotate_left(split as usize);
                         normalize(notes)?;
                     } else {
                         for n in &mut *notes {
-                            n.start = finite(end - (n.start + n.duration))?;
+                            n.set_start(finite(end - (n.start + n.duration))?);
                         }
                     }
                     continue;
@@ -226,7 +248,7 @@ impl Chain {
                 let old = match field {
                     1 => numeric(&n.instrument),
                     2 => Some(n.start),
-                    3 => Some(n.duration),
+                    3 => numeric(&n.p3),
                     i => n.fields.get(i - 4).and_then(|s| numeric(s)),
                 }
                 .ok_or_else(|| CompileError::new(PATH, format!("Missing p-field {}.", field)))?;
@@ -245,8 +267,14 @@ impl Chain {
                     .ok_or_else(|| CompileError::new(PATH, "Invalid processor value."))?;
                 match field {
                     1 => n.instrument = text,
-                    2 => n.start = value,
-                    3 => n.duration = value.abs(),
+                    2 => {
+                        n.start = value;
+                        n.p2 = Some(text);
+                    }
+                    3 => {
+                        n.duration = value.abs();
+                        n.p3 = text;
+                    }
                     i => n.fields[i - 4] = text,
                 }
             }
@@ -304,7 +332,7 @@ impl Score {
         end: f64,
         mixer_enabled: bool,
     ) -> Result<RenderedNotes, CompileError> {
-        self.render_timeline(start, end, mixer_enabled, None, &mut Session(None), 0)
+        self.render_timeline(start, end, mixer_enabled, None, &mut Session::default(), 0)
     }
     pub(in crate::project) fn render_timeline(
         &self,
@@ -317,7 +345,7 @@ impl Score {
     ) -> Result<RenderedNotes, CompileError> {
         finite(start)?;
         finite(end)?;
-        self.chain.check_dependencies()?;
+        self.chain.check_dependencies(session)?;
         let audio = mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio);
         let solo = self.groups.iter().any(|g| match g {
             Group::Patterns(p) => p.rows.iter().any(|r| r.solo),
@@ -344,7 +372,7 @@ impl Score {
         for group in &self.groups {
             match group {
                 Group::Patterns(p) => {
-                    p.chain.check_dependencies()?;
+                    p.chain.check_dependencies(generation.session)?;
                     let mut local = vec![];
                     let first = (start / p.length as f64).floor() as usize;
                     for row in &p.rows {
@@ -362,12 +390,12 @@ impl Score {
                             }
                             let mut placed = events.clone();
                             for n in &mut placed {
-                                n.start = finite(n.start + i as f64 * p.length as f64)?;
+                                n.set_start(finite(n.start + i as f64 * p.length as f64)?);
                             }
                             append(&mut local, placed)?;
                         }
                     }
-                    p.chain.apply(&mut local)?;
+                    p.chain.apply(&mut local, generation.session)?;
                     append(&mut notes, local)?;
                 }
                 Group::Poly(o) => {
@@ -387,7 +415,7 @@ impl Score {
                 }
             }
         }
-        self.chain.apply(&mut notes)?;
+        self.chain.apply(&mut notes, generation.session)?;
         let mut output = RenderedNotes::default();
         for note in notes {
             output.duration = output.duration.max(finite(note.start + note.duration)?);
@@ -419,7 +447,7 @@ impl Score {
         end: f64,
         generation: &mut Generation<'_, '_>,
     ) -> Result<Vec<Note>, CompileError> {
-        layer.chain.check_dependencies()?;
+        layer.chain.check_dependencies(generation.session)?;
         let mut local = vec![];
         let mut children: Vec<_> = layer.objects.iter().collect();
         if layer.id.is_none() {
@@ -453,7 +481,7 @@ impl Score {
             if duration <= 0. || finite(at + duration)? <= start || (end > start && at >= end) {
                 continue;
             }
-            if generation.session.0.is_none() {
+            if generation.session.callback.is_none() {
                 return Err(CompileError::new(
                     "/blueData/score/trackLayerGroup/tracks/track/audioClip/audioFile",
                     format!(
@@ -499,6 +527,8 @@ impl Score {
                 instrument: generation.voice(name, &path, channels, post)?,
                 start: from,
                 duration: until - from,
+                p2: None,
+                p3: java_double(until - from),
                 tied: false,
                 fields: vec![number(finite(offset + self.seek(at, from - at)?)?)],
             });
@@ -506,7 +536,7 @@ impl Score {
         if layer.id.is_some() {
             rebase(&mut local, start)?;
         }
-        layer.chain.apply(&mut local)?;
+        layer.chain.apply(&mut local, generation.session)?;
         Ok(local)
     }
 
@@ -527,12 +557,14 @@ impl Score {
         if !matches!(&object.content, Content::Machine(m) if m.output == "AUDIO")
             && !matches!(&object.content, Content::Audio { .. } | Content::Comment(_))
         {
-            timing.chain.check_dependencies()?;
+            timing.chain.check_dependencies(generation.session)?;
         }
         let mut machine_id = None;
         let mut notes = match &object.content {
             Content::Generic(t) => parse(t)?,
-            Content::Script { .. } | Content::External { .. } if generation.session.0.is_none() => {
+            Content::Script { .. } | Content::External { .. }
+                if generation.session.callback.is_none() =>
+            {
                 return Err(CompileError::new(
                     "/blueData/score/soundObject",
                     format!("{} requires an external score runtime.", object.kind()),
@@ -581,6 +613,8 @@ impl Score {
                     instrument: generation.reserve(&m.template)?,
                     start: finite(timing.start.beats + from)?,
                     duration: finite(until - from)?,
+                    p2: None,
+                    p3: java_double(until - from),
                     tied: false,
                     fields: vec![],
                 }]);
@@ -651,6 +685,8 @@ impl Score {
                     instrument: generation.voice(&timing.name, &path, channels, post)?,
                     start: finite(timing.start.beats + from)?,
                     duration: until - from,
+                    p2: None,
+                    p3: java_double(until - from),
                     tied: false,
                     fields: vec![number(
                         self.seek(generation.beat_origin + timing.start.beats, from)?,
@@ -685,8 +721,9 @@ impl Score {
                         if step == b'1' {
                             let mut placed = source.clone();
                             for n in &mut placed {
-                                n.start =
-                                    finite(n.start + i as f64 * (1. / grid.subdivisions as f64))?;
+                                n.set_start(finite(
+                                    n.start + i as f64 * (1. / grid.subdivisions as f64),
+                                )?);
                             }
                             append(&mut notes, placed)?;
                         }
@@ -710,7 +747,7 @@ impl Score {
                 notes
             }
         };
-        timing.chain.apply(&mut notes)?;
+        timing.chain.apply(&mut notes, generation.session)?;
         if let Some(id) = machine_id
             && timing.behavior != TimeBehavior::None
             && notes.iter().any(|n| instrument_id(&n.instrument) == id)
@@ -726,7 +763,7 @@ impl Score {
             notes.retain(|n| n.start <= end);
         }
         for n in &mut notes {
-            n.start = finite(n.start + timing.start.beats)?;
+            n.set_start(finite(n.start + timing.start.beats)?);
         }
         Ok(notes)
     }
@@ -741,7 +778,7 @@ impl PolyObject {
 fn rebase(local: &mut Vec<Note>, start: f64) -> Result<(), CompileError> {
     if start > 0. {
         for note in &mut *local {
-            note.start = finite(note.start - start)?;
+            note.set_start(finite(note.start - start)?);
         }
         local.retain(|n| n.start >= 0.);
     }
@@ -783,6 +820,7 @@ fn transform(
         let mut result = vec![];
         repeat(notes, timing, period, |n, start, duration| {
             result.push(Note {
+                p2: None,
                 start,
                 duration,
                 ..n.clone()
@@ -793,7 +831,7 @@ fn transform(
     } else if timing.behavior == TimeBehavior::Scale && length > 0. {
         let factor = finite(timing.duration.beats / length)?;
         for n in notes {
-            n.start = finite(n.start * factor)?;
+            n.set_start(finite(n.start * factor)?);
             n.duration = finite(n.duration * factor)?;
         }
     }

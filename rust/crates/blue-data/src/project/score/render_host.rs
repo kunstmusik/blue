@@ -18,14 +18,36 @@ impl Score {
         session: &mut Session<'_>,
     ) -> Result<(), CompileError> {
         let mut budget = MAX_REPEAT_EVENTS;
-        for object in self
-            .groups
-            .iter()
-            .filter(|g| !matches!(g, Group::Patterns(_)))
-            .flat_map(Group::objects)
-            .chain(live)
-        {
-            self.load_object(object, session, &mut budget)?;
+        self.chain.check_dependencies(session)?;
+        for group in &self.groups {
+            match group {
+                Group::Patterns(_) => {}
+                Group::Poly(o) => self.load_object(o, session, &mut budget, Ok(()))?,
+                Group::Tracks { layers, .. } => {
+                    self.load_layers(layers, session, &mut budget, Ok(()))?
+                }
+            }
+        }
+        for object in live {
+            self.load_object(object, session, &mut budget, Ok(()))?;
+        }
+        Ok(())
+    }
+
+    fn load_layers(
+        &self,
+        layers: &[SoundLayer],
+        session: &mut Session<'_>,
+        budget: &mut usize,
+        parent: Result<(), CompileError>,
+    ) -> Result<(), CompileError> {
+        for layer in layers {
+            let dependencies = parent
+                .clone()
+                .and_then(|_| layer.chain.check_dependencies(session));
+            for child in &layer.objects {
+                self.load_object(child, session, budget, dependencies.clone())?;
+            }
         }
         Ok(())
     }
@@ -34,20 +56,22 @@ impl Score {
         object: &Object,
         session: &mut Session<'_>,
         budget: &mut usize,
+        parent: Result<(), CompileError>,
     ) -> Result<(), CompileError> {
         *budget = budget
             .checked_sub(1)
             .ok_or_else(|| CompileError::new(PATH, "Too many on-load placements."))?;
+        // Only report inherited errors at an actual on-load dispatch. Other
+        // placements may be muted or outside the requested render window.
+        let dependencies = parent.and_then(|_| object.basic.chain.check_dependencies(session));
         match &object.content {
             Content::Instance(id) => {
                 if let Some((_, target)) = self.library.iter().find(|(key, _)| key == id) {
-                    self.load_object(target, session, budget)?;
+                    self.load_object(target, session, budget, dependencies)?;
                 }
             }
             Content::Poly(poly) => {
-                for child in poly.layers.iter().flat_map(|layer| &layer.objects) {
-                    self.load_object(child, session, budget)?;
-                }
+                self.load_layers(&poly.layers, session, budget, dependencies)?;
             }
             Content::Script {
                 field,
@@ -55,6 +79,7 @@ impl Score {
                 on_load: true,
                 ..
             } => {
+                dependencies?;
                 session.script(
                     PATH,
                     language(field),
@@ -116,4 +141,79 @@ impl Generation<'_, '_> {
             format!("{vars}\tdiskin2\t\"{path}\", 1, p4\n{post}\n"),
         ))
     }
+}
+
+pub(super) fn process_notes(
+    session: &mut Session<'_>,
+    code: &str,
+    notes: &mut Vec<Note>,
+) -> Result<(), CompileError> {
+    use crate::project::{HostNote, HostReply, HostRequest};
+    let error = |message: String| CompileError::new(PATH, format!("PythonProcessor: {message}"));
+    let host = session
+        .callback
+        .as_mut()
+        .filter(|_| session.python_processor)
+        .ok_or_else(|| error("requires a Python host.".into()))?;
+    if notes.len() > MAX_REPEAT_EVENTS {
+        return Err(error("Too many input notes.".into()));
+    }
+    let input = notes
+        .drain(..)
+        .map(|note| {
+            let mut pfields = vec![
+                note.instrument,
+                note.p2.unwrap_or_else(|| java_double(note.start)),
+                note.p3,
+            ];
+            pfields.extend(note.fields);
+            HostNote {
+                pfields,
+                subjective_duration: note.duration,
+                tied: note.tied,
+            }
+        })
+        .collect();
+    let HostReply::Notes { notes: output } = host(HostRequest::PythonProcessor {
+        code: code.into(),
+        notes: input,
+    })
+    .map_err(error)?
+    else {
+        return Err(error("Expected a note list.".into()));
+    };
+    if output.len() > MAX_REPEAT_EVENTS {
+        return Err(error("Too many returned notes.".into()));
+    }
+    // Consume each record independently. Score text parsing would implicitly carry
+    // trailing fields from another note after reordering or deleting events.
+    for (index, note) in output.into_iter().enumerate() {
+        let invalid = || error(format!("Invalid returned note {}.", index + 1));
+        let mut fields = note.pfields.into_iter();
+        let instrument = fields
+            .next()
+            .filter(|p| valid_instrument(p))
+            .ok_or_else(invalid)?;
+        let p2 = fields.next().ok_or_else(invalid)?;
+        let start = numeric(&p2).ok_or_else(invalid)?;
+        let p3 = fields.next().ok_or_else(invalid)?;
+        let duration = note.subjective_duration;
+        if numeric(&p3).is_none()
+            || fields.as_slice().iter().any(|p| numeric(p).is_none())
+            || duration < 0.
+            || !(start + duration).is_finite()
+        {
+            return Err(invalid());
+        }
+        notes.push(Note {
+            instrument,
+            p2: Some(p2),
+            p3,
+            start,
+            duration,
+            tied: note.tied,
+            fields: fields.collect(),
+        });
+    }
+    Ok(())
 }

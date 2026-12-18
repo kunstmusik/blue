@@ -305,3 +305,36 @@ test(
     assert.throws(() => doc.applyPatch(patch), /wrong document/i);
   },
 );
+
+test('processor replay snapshots a reused host note buffer', async (t) => {
+  const shared = {
+    kind: 'notes',
+    notes: [{ pfields: ['1', '0', '1', '220'], subjectiveDuration: 1, tied: false }],
+  };
+  class Project {
+    compileStep(_disk, input, enabled) {
+      assert.equal(enabled, true);
+      const replies = JSON.parse(input);
+      if (replies.length === 2) {
+        return JSON.stringify({ csd: replies.map((r) => r.notes[0].pfields[3]).join(' ') });
+      }
+      return JSON.stringify({
+        request: { kind: 'pythonProcessor', code: String(replies.length), notes: [] },
+      });
+    }
+    free() {}
+  }
+  const doc = new BlueProject({ Project });
+  t.after(() => doc.close());
+  const result = await doc.compile({
+    pythonProcessor: true,
+    openSession: () => ({
+      resolve({ code }) {
+        if (code === '1') shared.notes[0].pfields[3] = '440';
+        return shared;
+      },
+      dispose() {},
+    }),
+  });
+  assert.equal(result, '220 440');
+});

@@ -10,7 +10,7 @@ export interface ProjectBindings {
     edit(input: string): string;
     toCSD(): string;
     toDiskCSD(): string;
-    compileStep(disk: boolean, replies: string): string;
+    compileStep(disk: boolean, replies: string, pythonProcessor?: boolean): string;
     free(): void;
   };
 }
@@ -57,7 +57,14 @@ export interface ProjectEdit {
   scoreText?: string | null;
 }
 
+export interface HostNote {
+  pfields: string[];
+  subjectiveDuration: number;
+  tied: boolean;
+}
+
 export type HostRequest =
+  | { kind: 'pythonProcessor'; code: string; notes: HostNote[] }
   | { kind: 'audio'; path: string }
   | {
       kind: 'script';
@@ -68,6 +75,7 @@ export type HostRequest =
       command: string | null;
     };
 export type HostReply =
+  | { kind: 'notes'; notes: HostNote[] }
   | { kind: 'audio'; path: string; channels: number; sampleRate: number; frames: number }
   | { kind: 'text'; text: string };
 
@@ -77,6 +85,8 @@ export interface HostSession {
 }
 
 export interface CompileOptions {
+  /** Only enable when the supplied session accepts Python note processing. */
+  pythonProcessor?: boolean;
   disk?: boolean;
   signal?: AbortSignal;
   openSession?: (signal: AbortSignal) => HostSession | Promise<HostSession>;

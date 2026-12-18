@@ -106,7 +106,12 @@ impl Project {
     /// Replay only the pure Rust part with responses from this operation.
     /// The JS owner performs each external request once outside this borrow.
     #[wasm_bindgen(js_name = compileStep)]
-    pub fn compile_step(&self, disk: bool, replies: &str) -> Result<String, JsError> {
+    pub fn compile_step(
+        &self,
+        disk: bool,
+        replies: &str,
+        python_processor: Option<bool>,
+    ) -> Result<String, JsError> {
         use blue_data::project::HostReply;
         use serde_json::json;
         const MAX_REQUESTS: usize = 256;
@@ -120,12 +125,16 @@ impl Project {
         }
         let mut responses = items.into_iter();
         let mut pending = None;
-        let result = self.0.compile_with_host(disk, &mut |request| {
-            responses.next().ok_or_else(|| {
-                pending = Some(request);
-                "Awaiting host response".to_owned()
-            })
-        });
+        let result = self.0.compile_with_host_options(
+            disk,
+            python_processor.unwrap_or(false),
+            &mut |request| {
+                responses.next().ok_or_else(|| {
+                    pending = Some(request);
+                    "Awaiting host response".to_owned()
+                })
+            },
+        );
         if responses.len() != 0 {
             return Err(JsError::new("Unexpected extra host responses"));
         }

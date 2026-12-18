@@ -20,21 +20,25 @@ async function interruptible(signal, work) {
   }
 }
 
-async function withSession(handle, disk, openSession, signal) {
+async function withSession(handle, disk, openSession, signal, pythonProcessor) {
   // Await acquisition even after cancellation. A session arriving late is
   // still ours to dispose, but must never touch the document.
   const session = await openSession(signal);
   try {
     const replies = [];
     while (true) {
-      const input = JSON.stringify(replies);
+      const input = '[' + replies.join(',') + ']';
       signal.throwIfAborted();
-      const step = JSON.parse(handle.compileStep(disk, input));
+      const step = JSON.parse(handle.compileStep(disk, input, pythonProcessor));
       if (typeof step.csd === 'string') return step.csd;
       if (!step.request) throw new Error('Invalid WASM compilation step');
       const reply = await interruptible(signal, () => session.resolve(step.request, signal));
       signal.throwIfAborted();
-      replies.push(reply);
+      // Host sessions can reuse mutable note buffers. Capture each answer
+      // once so later requests cannot rewrite an earlier replay step.
+      const captured = JSON.stringify(reply);
+      if (captured === undefined) throw new Error('Invalid host reply');
+      replies.push(captured);
     }
   } finally {
     await session.dispose();
@@ -97,7 +101,7 @@ export class BlueProject {
     return JSON.parse(inverse);
   }
 
-  async compile({ disk = false, openSession, signal } = {}) {
+  async compile({ disk = false, openSession, signal, pythonProcessor = false } = {}) {
     const handle = this.#current();
     const previous = this.#active;
     const owner = new AbortController();
@@ -108,7 +112,7 @@ export class BlueProject {
     try {
       previous?.abort();
       const result = await interruptible(active, () => {
-        if (openSession) return withSession(handle, disk, openSession, active);
+        if (openSession) return withSession(handle, disk, openSession, active, pythonProcessor);
         return disk ? handle.toDiskCSD() : handle.toCSD();
       });
       active.throwIfAborted();

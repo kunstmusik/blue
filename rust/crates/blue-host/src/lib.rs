@@ -1,7 +1,12 @@
-//! Native opt-in project host. Each compile owns and drops its QuickJS session.
+//! Native opt-in project host. One compilation owns all requested runtimes.
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
+mod java;
 use blue_data::project::{HostReply, HostRequest, ProjectDocument};
+pub use java::JavaConfig;
+#[cfg(feature = "javascript")]
 use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
+#[cfg(feature = "javascript")]
+use std::time::Instant;
 use std::{
     fs::File,
     io::{self, Read, Seek, SeekFrom},
@@ -10,13 +15,14 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 const MAX_TIME: Duration = Duration::from_secs(15);
 
 #[derive(Debug, Clone)]
 pub struct Options {
+    pub java: Option<JavaConfig>,
     pub javascript: bool,
     pub audio_root: Option<PathBuf>,
     pub timeout: Duration,
@@ -26,6 +32,7 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Self {
         Self {
+            java: None,
             javascript: false,
             audio_root: None,
             timeout: MAX_TIME,
@@ -48,20 +55,20 @@ impl Options {
 /// invalidates the entire result, including work done before the last callback.
 pub fn compile(doc: &ProjectDocument, disk: bool, options: &Options) -> Result<String, String> {
     options.check()?;
+    #[cfg(feature = "javascript")]
     let mut js = None;
-    let result = doc.compile_with_host(disk, &mut |request| {
+    let mut java = java::Session::default();
+    let result = doc.compile_with_host_options(disk, options.java.is_some(), &mut |request| {
         options.check()?;
         match request {
+            #[cfg(feature = "javascript")]
             HostRequest::Script {
                 language,
                 phase,
                 code,
                 duration,
                 ..
-            } => {
-                if language != "javascript" {
-                    return Err(format!("No native runtime for {language}"));
-                }
+            } if language == "javascript" => {
                 if !options.javascript {
                     return Err("JavaScript disabled".into());
                 }
@@ -80,17 +87,21 @@ pub fn compile(doc: &ProjectDocument, disk: bool, options: &Options) -> Result<S
                     .ok_or("Audio access disabled")?;
                 resolve(root, &path).map_err(|e| e.to_string())
             }
+            request => java.resolve(doc, request, options),
         }
     });
+    drop(java);
     options.check()?;
     result.map_err(|e| e.to_string())
 }
 
+#[cfg(feature = "javascript")]
 struct JavaScript {
     context: Context,
     runtime: Runtime,
 }
 
+#[cfg(feature = "javascript")]
 impl JavaScript {
     fn new() -> rquickjs::Result<Self> {
         let runtime = Runtime::new()?;
@@ -214,11 +225,8 @@ fn wav(file: &mut File) -> io::Result<(u32, u32, u64)> {
                 }
                 format = Some((channels, rate, u64::from(align)));
             }
-            b"data" => {
-                if data.replace(bytes).is_some() {
-                    return Err(invalid());
-                }
-            }
+            b"data" if data.is_some() => return Err(invalid()),
+            b"data" => data = Some(bytes),
             _ => {}
         }
     }
@@ -243,6 +251,7 @@ mod tests {
         doc
     }
 
+    #[cfg(feature = "javascript")]
     fn script(code: &str) -> ProjectDocument {
         let mut xml = SINE
             .replace(
@@ -260,6 +269,7 @@ mod tests {
         load(&xml)
     }
 
+    #[cfg(feature = "javascript")]
     fn enabled() -> Options {
         Options {
             javascript: true,
@@ -268,6 +278,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "javascript")]
     fn isolated_session_per_compile() {
         let doc = script(
             "var counter = (counter || 0) + 1; score = 'i1 0 ' + blueDuration + ' ' + counter;",
@@ -287,6 +298,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "javascript")]
     fn errors_and_interruption_discard_output() {
         let options = enabled();
         let error = compile(&script("throw new Error('boom')"), false, &options).unwrap_err();

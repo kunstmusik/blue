@@ -130,3 +130,13 @@ impl PluginData {
         w.close("pluginData");
     }
 }
+
+impl super::BlueData {
+    /// The native Java adapter never downloads project-declared dependencies.
+    pub fn has_clojure_dependencies(&self) -> bool {
+        self.plugins
+            .clojure
+            .as_ref()
+            .is_some_and(|items| !items.is_empty())
+    }
+}

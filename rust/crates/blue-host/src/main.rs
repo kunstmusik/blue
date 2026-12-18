@@ -1,6 +1,6 @@
 //! Compile an explicitly selected file to stdout. No project is modified or performed.
 use blue_data::project::ProjectDocument;
-use blue_host::{Options, compile};
+use blue_host::{JavaConfig, Options, compile};
 use std::{
     env, fs,
     io::{self, Write},
@@ -8,22 +8,29 @@ use std::{
     process::ExitCode,
 };
 
-const USAGE: &str = "Usage: blue-host [--javascript] [--audio-root DIR] [--disk] FILE.blue";
+const USAGE: &str =
+    "Usage: blue-host [--javascript] [--java-jar PATH] [--audio-root DIR] [--disk] FILE.blue";
 
 fn run() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
     let mut options = Options::default();
     let mut disk = false;
     let mut file = None;
+    let mut jar = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--javascript") if !options.javascript => options.javascript = true,
             Some("--disk") if !disk => disk = true,
+            Some("--java-jar") if jar.is_none() => {
+                jar = Some(PathBuf::from(args.next().ok_or(USAGE)?))
+            }
             Some("--audio-root") if options.audio_root.is_none() => {
                 options.audio_root = Some(PathBuf::from(args.next().ok_or(USAGE)?))
             }
             Some("--help") => {
-                println!("{USAGE}");
+                println!(
+                    "{USAGE}\nEnable scripts only for trusted projects. Java code runs with your permissions.\nUse the rebuilt Blue helper JAR beside its pythonLib directory."
+                );
                 return Ok(());
             }
             Some(a) if a.starts_with('-') => return Err(USAGE.into()),
@@ -32,6 +39,10 @@ fn run() -> Result<(), String> {
         }
     }
     let path = file.ok_or(USAGE)?;
+    if let Some(jar) = jar {
+        let project = std::path::absolute(&path).map_err(|e| e.to_string())?;
+        options.java = Some(JavaConfig::new(jar, project.parent().ok_or(USAGE)?));
+    }
     let xml = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut doc = ProjectDocument::default();
     let report = doc.load_xml(&xml, &path.to_string_lossy(), "host");

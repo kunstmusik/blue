@@ -8,7 +8,7 @@ mod coordinate;
 mod csd;
 mod format;
 mod host;
-pub use host::{CompileHost, HostReply, HostRequest};
+pub use host::{CompileHost, HostNote, HostReply, HostRequest};
 mod instrument;
 mod metadata;
 mod midi;

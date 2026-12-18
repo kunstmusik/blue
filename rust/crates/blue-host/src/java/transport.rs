@@ -1,0 +1,319 @@
+//! One serial stream per trusted compilation. Blocking pipe I/O runs off the
+//! owning thread so cancellation can always kill and reap a wedged helper.
+use super::JavaConfig;
+use serde_json::{Value, json};
+use std::{
+    collections::VecDeque,
+    hash::{BuildHasher, RandomState},
+    io::{self, BufRead, BufReader, Read, Write},
+    process::{Child, Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+const MAX_FRAME: usize = 8 * 1024 * 1024;
+const LOG_LIMIT: usize = 4096;
+const POLL: Duration = Duration::from_millis(20);
+type Log = Arc<Mutex<VecDeque<u8>>>;
+
+pub(super) struct Helper {
+    child: Child,
+    input: Option<Sender<(Vec<u8>, Instant)>>,
+    output: Receiver<io::Result<Vec<u8>>>,
+    log: Log,
+    token: String,
+    next: u64,
+    timeout: Duration,
+    cancelled: Arc<AtomicBool>,
+    // Failed sends, timeouts and truncated replies invalidate the stream.
+    in_flight: bool,
+}
+
+impl Helper {
+    pub(super) fn start(
+        config: &JavaConfig,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<(Self, bool), String> {
+        let jar = config
+            .jar
+            .canonicalize()
+            .map_err(|e| format!("Cannot open Java helper {}: {e}", config.jar.display()))?;
+        if !jar.is_file() {
+            return Err("Expected a Blue Java helper JAR".into());
+        }
+        let project = config
+            .project_dir
+            .canonicalize()
+            .map_err(|e| format!("Invalid project directory: {e}"))?;
+        let lib = jar.with_file_name("pythonLib");
+        let text = |p: &std::path::Path| {
+            p.to_str()
+                .map(str::to_owned)
+                .ok_or("Java requires Unicode paths")
+        };
+        let init = json!({
+            "projectSessionId":1,
+            "projectDir":text(&project)?,
+            "jythonPythonLibRoot":text(&lib)?,
+            "clojureDependencies":[]
+        });
+        // The private pipes are the transport boundary. Keep the helper's
+        // existing per-session token check even though it binds no sockets.
+        let token = format!("{:016x}", RandomState::new().hash_one(std::process::id()));
+        let child = Command::new("java")
+            .args([
+                "-Dfile.encoding=UTF-8",
+                "-Dpython.cachedir.skip=true",
+                "-jar",
+            ])
+            .arg(&jar)
+            .args([
+                "--stdio",
+                "--auth-token",
+                &token,
+                "--parent-pid",
+                &std::process::id().to_string(),
+            ])
+            .current_dir(&project)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("Cannot launch java. Install Java 17 or later: {e}"))?;
+        let (tx, requests) = mpsc::channel::<(Vec<u8>, Instant)>();
+        let (replies, rx) = mpsc::channel();
+        // Take ownership before any fallible setup so Drop also covers partial startup.
+        let mut helper = Self {
+            child,
+            input: Some(tx),
+            output: rx,
+            log: Log::default(),
+            token,
+            next: 0,
+            timeout: config.timeout.min(Duration::from_secs(120)),
+            cancelled,
+            in_flight: true,
+        };
+        let mut writer = helper.child.stdin.take().unwrap();
+        let mut reader = BufReader::new(helper.child.stdout.take().unwrap());
+        let mut stderr = helper.child.stderr.take().unwrap();
+        let log = helper.log.clone();
+        thread::Builder::new()
+            .name("blue-java-stderr".into())
+            .spawn(move || {
+                let mut block = [0; LOG_LIMIT];
+                while let Ok(n) = stderr.read(&mut block) {
+                    if n == 0 {
+                        break;
+                    }
+                    let mut tail = log.lock().unwrap();
+                    let discard = (tail.len() + n).saturating_sub(LOG_LIMIT);
+                    tail.drain(..discard);
+                    tail.extend(&block[..n]);
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let stopped = helper.cancelled.clone();
+        thread::Builder::new()
+            .name("blue-java-rpc".into())
+            .spawn(move || {
+                for (frame, deadline) in requests {
+                    if stopped.load(Ordering::Acquire) || Instant::now() >= deadline {
+                        break;
+                    }
+                    let response = writer
+                        .write_all(&frame)
+                        .and_then(|_| writer.flush())
+                        .and_then(|_| read_frame(&mut reader));
+                    let failed = response.is_err();
+                    if replies.send(response).is_err() || failed {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| e.to_string())?;
+        let health = helper.call("runtime.health", json!({}))?;
+        if !health["methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|m| m == "session.init"))
+        {
+            return Err("Incompatible Blue Java helper. Rebuild the JAR.".into());
+        }
+        let status = helper.call("session.init", init)?;
+        if status["projectSessionId"] != 1
+            || !status["dependenciesLoaded"]
+                .as_array()
+                .is_some_and(Vec::is_empty)
+        {
+            return Err("Invalid Java project session".into());
+        }
+        let ready = status["jythonReady"]
+            .as_bool()
+            .ok_or("Missing Jython status")?;
+        Ok((helper, ready))
+    }
+
+    pub(super) fn call(&mut self, method: &str, params: Value) -> Result<Value, String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("Compilation cancelled".into());
+        }
+        let deadline = Instant::now() + self.timeout;
+        let id = self.next.to_string();
+        self.next += 1;
+        let mut bytes = serde_json::to_vec(
+            &json!({"id":id,"method":method,"params":params,"authToken":self.token}),
+        )
+        .map_err(|e| e.to_string())?;
+        if bytes.len() > MAX_FRAME {
+            return Err("Java request exceeds 8 MiB".into());
+        }
+        bytes.push(b'\n');
+        let check = || {
+            if self.cancelled.load(Ordering::Acquire) {
+                return Err("Compilation cancelled".into());
+            }
+            deadline
+                .checked_duration_since(Instant::now())
+                .ok_or_else(|| format!("Java {method} timed out"))
+        };
+        check()?;
+        self.in_flight = true;
+        self.input
+            .as_ref()
+            .unwrap()
+            .send((bytes, deadline))
+            .map_err(|_| self.failure("Java request pipe closed"))?;
+        loop {
+            let response = self.output.recv_timeout(POLL.min(check()?));
+            check()?;
+            match response {
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(self.failure("Java helper disconnected"));
+                }
+                Ok(Err(e)) => return Err(self.failure(&format!("Java {method} failed: {e}"))),
+                Ok(Ok(frame)) => {
+                    let result = decode(&frame, &id);
+                    check()?;
+                    self.in_flight = false;
+                    return result;
+                }
+            }
+        }
+    }
+
+    fn failure(&self, message: &str) -> String {
+        let mut log = self.log.lock().unwrap();
+        let text = String::from_utf8_lossy(log.make_contiguous());
+        format!(
+            "{message}. Check Java 17+ and rebuild blue-java.jar. {}",
+            text.trim()
+        )
+    }
+}
+
+impl Drop for Helper {
+    fn drop(&mut self) {
+        // Closing the request channel drops stdin in the worker, requesting
+        // clean EOF shutdown. Never block on a pipe inherited by guest code.
+        self.input.take();
+        let start = Instant::now();
+        while !self.in_flight
+            && !self.cancelled.load(Ordering::Acquire)
+            && start.elapsed() < Duration::from_millis(300)
+        {
+            if matches!(self.child.try_wait(), Ok(Some(_))) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn read_frame(input: &mut impl BufRead) -> io::Result<Vec<u8>> {
+    let mut frame = Vec::new();
+    input
+        .take(MAX_FRAME as u64 + 1)
+        .read_until(b'\n', &mut frame)?;
+    if frame.pop() != Some(b'\n') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing, truncated or oversized reply",
+        ));
+    }
+    Ok(frame)
+}
+
+fn decode(frame: &[u8], id: &str) -> Result<Value, String> {
+    let mut reply: Value =
+        serde_json::from_slice(frame).map_err(|e| format!("Invalid Java reply: {e}"))?;
+    if reply["id"].as_str() != Some(id) {
+        return Err("Mismatched Java reply ID".into());
+    }
+    match reply["ok"].as_bool() {
+        Some(true) if reply["result"].is_object() && reply["error"].is_null() => {
+            Ok(reply["result"].take())
+        }
+        Some(false) => {
+            let e = &reply["error"];
+            let code = e["code"].as_str().unwrap_or("JAVA_ERROR");
+            let mut details = format!(
+                "{code}: {}",
+                e["message"].as_str().unwrap_or("Java execution failed")
+            );
+            for field in ["line", "column"] {
+                if let Some(n) = e[field].as_i64() {
+                    details.push_str(&format!(" ({field} {n})"));
+                }
+            }
+            for field in ["stdout", "stderr"] {
+                if let Some(s) = reply[field].as_str().filter(|s| !s.is_empty()) {
+                    details.push_str(&format!("\n{field}: {s}"));
+                }
+            }
+            Err(details.chars().take(LOG_LIMIT).collect())
+        }
+        _ => Err("Invalid Java response envelope".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn reject_truncated_mismatched_and_corrupt_replies() {
+        assert!(read_frame(&mut &b"{}"[..]).is_err());
+        assert!(read_frame(&mut vec![b'x'; MAX_FRAME + 1].as_slice()).is_err());
+        assert!(decode(br#"{"id":"1","ok":true,"result":{}}"#, "2").is_err());
+        assert!(decode(br#"{"id":"1","ok":true,"result":null}"#, "1").is_err());
+        assert!(decode(b"!", "1").is_err());
+        let e=decode(br#"{"id":"1","ok":false,"error":{"code":"TEST","message":"bad","line":4},"stderr":"details"}"#,"1").unwrap_err();
+        assert!(e.contains("TEST: bad (line 4)") && e.contains("details"));
+    }
+
+    #[test]
+    #[ignore = "requires the rebuilt Java helper"]
+    fn evaluation_timeout_stops_an_initialized_guest() {
+        let jar = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../packages/blue-app/assets/java/blue-java.jar");
+        let config = JavaConfig::new(jar, std::env::temp_dir());
+        let (mut helper, ready) = Helper::start(&config, Arc::default()).unwrap();
+        assert!(ready);
+        helper.timeout = Duration::from_millis(200);
+        let error = helper
+            .call(
+                "jython.evalInstrument",
+                json!({"code":"import time\ntime.sleep(30)"}),
+            )
+            .unwrap_err();
+        assert!(error.contains("jython.evalInstrument timed out"), "{error}");
+        assert!(helper.in_flight);
+    }
+}

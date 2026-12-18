@@ -179,7 +179,7 @@ impl Machine {
         duration: f64,
     ) -> std::result::Result<String, crate::project::CompileError> {
         if self.scripted {
-            if host.0.is_none() {
+            if host.callback.is_none() {
                 return Err(crate::project::CompileError::new(
                     "/blueData/score/soundObject/scoreGeneration",
                     format!("Machine requires the {} runtime.", self.language),
