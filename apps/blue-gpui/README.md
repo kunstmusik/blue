@@ -53,7 +53,8 @@ in the document. See the [font checks and remaining BSB work](../../openspec/spe
 
 Launch without a path to start **Untitled**. The starter has one editable five-note
 score and a quiet sine instrument. Nothing plays until you choose **Play project**.
-Edit the notes in **Project details**, apply changes, and play again.
+Edit notes in **Project details** and the instrument in **Orchestra**.
+Apply changes and play again.
 The starter scales its score to four beats. Changing a single note's duration
 can change its share of the phrase while the overall length stays fixed.
 
@@ -122,9 +123,24 @@ automation and audio waveforms are outside this view. Objects other than
 GenericScores support inspection only. Placement and duration cannot be changed here.
 
 Edit **Title** or select a numbered **GenericScore** in **Project details**.
-Rows follow document order, including nested scores. Switching with pending
-edits offers **Apply**, **Discard** and **Cancel**. Cancel keeps the editor
-focused on the same draft.
+Rows follow document order, including nested scores.
+
+### Edit an instrument
+
+Open **Orchestra** and select a numbered assignment. The arrangement lists
+disabled assignments with **Off**. A GenericInstrument opens its Csound body
+in the editor. On the starter, try changing `aTone poscil aEnv, p4` to
+`aTone poscil aEnv, p4 * 0.5` and applying it. The instrument now plays an
+octave lower. **Generated CSD** shows the updated body.
+
+Other instrument classes appear as read-only entries. Names, global code,
+opcodes and assignment settings are preserved in the project.
+
+### Apply and save
+
+Switching tabs keeps your edits. Choosing a different score or instrument
+with pending work offers **Apply**, **Discard** and **Cancel**. The choice
+covers the title, score and instrument together. Cancel keeps the current draft.
 **Apply** commits changes together in one history entry, stops active
 playback and refreshes the preview. When Java is enabled, the next Play regenerates the CSD. **Discard** restores the last committed
 values. Apply or discard drafts before using project undo or redo.
