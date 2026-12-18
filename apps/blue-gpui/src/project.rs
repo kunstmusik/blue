@@ -1,5 +1,7 @@
 use crate::history::ProjectHistory;
-use blue_data::project::{InstrumentTarget, ProjectDocument, ScoreTarget};
+use blue_data::project::{
+    InstrumentTarget, ProjectDocument, ScoreTarget, Transport, TransportPatch,
+};
 mod draft;
 use draft::Draft;
 pub(crate) use draft::{Selection, Target};
@@ -17,6 +19,7 @@ use std::{
 #[derive(Clone, Copy)]
 pub enum Command<'a> {
     Apply,
+    Transport(&'a TransportPatch, &'static str),
     Undo,
     Redo,
     Save,
@@ -29,6 +32,8 @@ type CaretLocation = (EntityId, usize, Size<Pixels>, Pixels);
 // Only the CSD generated from committed content can reach the player.
 pub struct Preview {
     pub path: Option<PathBuf>,
+    pub(crate) transport: Option<Transport>,
+    pub(crate) follow: bool,
     pub history: Option<Box<ProjectHistory>>,
     // Only one owner of the loaded document. Read-only Java playback also
     // needs a snapshot but has no edit history.
@@ -103,6 +108,8 @@ impl Preview {
             java: None,
             playback_document: None,
             history: None,
+            transport: None,
+            follow: true,
             draft: None,
             scroll: Default::default(),
             score_scroll: Default::default(),
@@ -200,6 +207,7 @@ impl Preview {
         }
     }
     fn refresh(&mut self, document: &ProjectDocument) {
+        self.transport = document.transport();
         self.targets = document.score_targets();
         self.instruments = document.instrument_targets();
         self.fields.truncate(1);
@@ -228,6 +236,10 @@ impl Preview {
                 .push(format!("Cannot generate CSD: {error}")),
         }
     }
+    pub(crate) fn can_set_range(&self, cx: &App) -> bool {
+        self.history.is_some() && self.draft.is_some() && !self.prompting && !self.pending(cx)
+    }
+
     pub fn command(
         &mut self,
         cmd: Command<'_>,
@@ -235,6 +247,9 @@ impl Preview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if matches!(cmd, Command::Transport(..)) && !self.can_set_range(cx) {
+            return false;
+        }
         let Some(d) = &self.draft else { return false };
         cx.notify();
         self.message.clear();
@@ -249,6 +264,7 @@ impl Preview {
         }
         let mut h = self.history.take().unwrap();
         let result = match cmd {
+            Command::Transport(patch, label) => h.set_transport(patch, label),
             Command::Undo | Command::Redo => h.travel(matches!(cmd, Command::Redo)),
             _ => h.commit(
                 &d.base,

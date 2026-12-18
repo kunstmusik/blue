@@ -1,12 +1,19 @@
-use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit, ProjectPatch};
+use blue_data::project::{
+    InstrumentEdit, ProjectDocument, ProjectEdit, ProjectPatch, TransportPatch,
+};
 use std::{
     fs,
     io::{self, Write},
     path::Path,
 };
 
+enum Patch {
+    Text(ProjectPatch),
+    Transport(TransportPatch),
+}
+
 struct Step {
-    patch: ProjectPatch,
+    patch: Patch,
     label: &'static str,
     destination: u64,
 }
@@ -85,15 +92,32 @@ impl ProjectHistory {
             (false, false, false) => return Ok(false),
         };
         let inverse = self.document.apply_patch(patch)?;
+        self.record(Patch::Text(inverse), label);
+        Ok(true)
+    }
+
+    pub fn set_transport(
+        &mut self,
+        patch: &TransportPatch,
+        label: &'static str,
+    ) -> Result<bool, &'static str> {
+        if self.document.transport().is_some_and(|t| t.patch == *patch) {
+            return Ok(false);
+        }
+        let inverse = self.document.apply_transport(patch.clone())?;
+        self.record(Patch::Transport(inverse), label);
+        Ok(true)
+    }
+
+    fn record(&mut self, patch: Patch, label: &'static str) {
         self.undo.push(Step {
-            patch: inverse,
+            patch,
             label,
             destination: self.current,
         });
         self.redo.clear();
         self.current = self.next;
         self.next += 1;
-        Ok(true)
     }
 
     pub fn travel(&mut self, redo: bool) -> Result<bool, &'static str> {
@@ -106,9 +130,19 @@ impl ProjectHistory {
             return Ok(false);
         };
         // Only trusted inverses follow the linear history across revisions.
-        let mut patch = step.patch.clone();
-        patch.revision = self.document.revision();
-        let inverse = self.document.apply_patch(patch)?;
+        let revision = self.document.revision();
+        let inverse = match &step.patch {
+            Patch::Text(p) => Patch::Text(self.document.apply_patch(ProjectPatch {
+                revision,
+                ..p.clone()
+            })?),
+            Patch::Transport(p) => {
+                Patch::Transport(self.document.apply_transport(TransportPatch {
+                    revision,
+                    ..p.clone()
+                })?)
+            }
+        };
         to.push(Step {
             patch: inverse,
             label: step.label,

@@ -1,5 +1,12 @@
 //! Authored beat positions, independent of playback and of application zoom.
-use crate::project::Preview;
+#[path = "timeline/ruler.rs"]
+mod ruler;
+use crate::{engine::Player, project::Preview};
+use blue_data::project::{Transport, TransportPatch};
+use ruler::Gesture;
+pub(super) struct SetRange(pub TransportPatch);
+impl EventEmitter<SetRange> for Timeline {}
+
 use blue_data::project::{TimelineGroup, TimelineLayer, TimelineObject};
 use gpui_kit::{
     component::{
@@ -26,11 +33,24 @@ struct Axis {
 }
 
 impl Axis {
-    fn new<'a>(layers: impl Iterator<Item = &'a TimelineLayer>, zoom: u8) -> Self {
+    fn new<'a>(
+        layers: impl Iterator<Item = &'a TimelineLayer>,
+        zoom: u8,
+        transport: Option<&Transport>,
+    ) -> Self {
         let (mut low, mut high) = (0_f64, 8_f64);
         for o in layers.flat_map(|l| &l.objects) {
             low = low.min(o.start_beat);
             high = high.max((o.start_beat + o.duration_beats).min(f64::MAX));
+        }
+        if let Some(t) = transport {
+            high = high
+                .max(t.score_end)
+                .max(t.patch.range.end)
+                .max(t.patch.range.start);
+            for (_, beat) in &t.markers {
+                high = high.max(*beat);
+            }
         }
         // Divide before subtracting to avoid overflow for a wide mixed-sign span.
         let step = 2_f64.powf((high / 8. - low / 8.).log2().ceil() - f64::from(zoom));
@@ -41,6 +61,22 @@ impl Axis {
             interval: step,
             ticks,
         }
+    }
+
+    // Global score events and release tails may outlast the visible objects.
+    // Keep the head on the correct tick. At extreme magnifications double
+    // the tick interval instead of allocating unbounded labels or pinning it.
+    fn extend_to(&mut self, beat: f64) {
+        if !beat.is_finite() {
+            return;
+        }
+        while beat / self.interval - self.first > 1024. {
+            self.interval *= 2.;
+            self.first = (self.first * 0.5).floor();
+        }
+        self.ticks = self
+            .ticks
+            .max((beat / self.interval - self.first).ceil() as usize);
     }
 
     fn width(self) -> f32 {
@@ -108,6 +144,10 @@ pub(super) struct Timeline {
     path: Vec<Location>,
     zoom: u8,
     scroll: ScrollHandle,
+    player: Entity<Player>,
+    gesture: Option<Gesture>,
+    last_start: Option<f64>,
+    focus: FocusHandle,
 }
 
 struct Section<'a> {
@@ -120,10 +160,16 @@ impl Timeline {
     pub(super) fn new(
         project: Entity<Preview>,
         groups: Vec<TimelineGroup>,
+        player: Entity<Player>,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
+        cx.observe(&player, |_, _, cx| cx.notify()).detach();
         Self {
+            player,
+            gesture: None,
+            last_start: None,
+            focus: cx.focus_handle(),
             project,
             groups,
             path: vec![],
@@ -154,6 +200,7 @@ impl Timeline {
     }
 
     fn navigate(&mut self, location: Option<Location>, cx: &mut Context<Self>) {
+        self.gesture = None;
         if let Some(location) = location {
             self.path.push(location);
         } else {
@@ -358,6 +405,7 @@ impl Timeline {
                     .tooltip(name)
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, _, cx| {
+                        this.gesture = None;
                         let old = this.zoom;
                         this.zoom = if increase {
                             (old + 1).min(MAX_ZOOM)
@@ -374,10 +422,36 @@ impl Timeline {
 }
 
 impl Render for Timeline {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sections = self.sections();
-        let axis = Axis::new(sections.iter().flat_map(|s| s.layers), self.zoom);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let nested = !self.path.is_empty();
+        let project = self.project.read(cx);
+        let transport = project.transport.as_ref().filter(|_| !nested);
+        let editable = transport.is_some() && project.can_set_range(cx);
+        if let Some(g) = &self.gesture
+            && (!editable
+                || transport.map(|t| &t.patch) != Some(&g.base)
+                || window.rem_size() != g.rem)
+        {
+            self.gesture = None;
+        }
+        let start = transport.map(|t| t.patch.range.start);
+        let reveal = start.filter(|_| self.last_start != start);
+        if reveal.is_none() || self.scroll.bounds().size.width > px(0.) {
+            self.last_start = start;
+        }
+        let sections = self.sections();
+        let mut axis = Axis::new(sections.iter().flat_map(|s| s.layers), self.zoom, transport);
+        let pointer = transport.and_then(|t| self.player.read(cx).elapsed().map(|e| t.playhead(e)));
+        if let Some(g) = &self.gesture {
+            axis = g.axis;
+        } else if let Some(beat) = pointer {
+            axis.extend_to(beat);
+        }
+        if self.gesture.is_none()
+            && let Some(beat) = pointer.filter(|_| project.follow).or(reveal)
+        {
+            self.follow(axis, beat, window.rem_size());
+        }
         let mut body = div().w(rems(HEADER + axis.width())).flex_none().child(
             div()
                 .flex()
@@ -391,19 +465,24 @@ impl Render for Timeline {
                 } else {
                     "Beats"
                 }))
-                .child(div().relative().w(rems(axis.width())).h_full().children(
-                    (0..=axis.ticks).map(|i| {
-                        div()
-                            .debug_selector(move || format!("timeline-tick-{i}"))
-                            .absolute()
-                            .left(rems(i as f32 * TICK))
-                            .w(rems(TICK))
-                            .line_height(rems(1.875))
-                            .pl_1()
-                            .truncate()
-                            .child(axis.label(i))
-                    }),
-                )),
+                .child(
+                    div()
+                        .relative()
+                        .w(rems(axis.width()))
+                        .h_full()
+                        .when(editable, |el| self.ruler(el, axis, cx))
+                        .children((0..=axis.ticks).map(|i| {
+                            div()
+                                .debug_selector(move || format!("timeline-tick-{i}"))
+                                .absolute()
+                                .left(rems(i as f32 * TICK))
+                                .w(rems(TICK))
+                                .line_height(rems(1.875))
+                                .pl_1()
+                                .truncate()
+                                .child(axis.label(i))
+                        })),
+                ),
         );
         for (g, section) in sections.iter().enumerate() {
             let label = match section.kind {
@@ -439,6 +518,20 @@ impl Render for Timeline {
                             .map(|(l, layer)| self.layer(g, l, layer, axis, cx)),
                     ),
             );
+        }
+        if let Some(t) = transport {
+            body = body.relative().children(self.overlay(axis, t, pointer));
+        }
+        if reveal.is_some() && self.scroll.bounds().size.width == px(0.) {
+            // ScrollHandle learns its viewport in prepaint, after first render.
+            let timeline = cx.weak_entity();
+            cx.defer(move |cx| {
+                let _ = timeline.update(cx, |this, cx| {
+                    if this.scroll.bounds().size.width > px(0.) {
+                        cx.notify();
+                    }
+                });
+            });
         }
         div()
             .size_full()

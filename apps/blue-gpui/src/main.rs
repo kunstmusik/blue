@@ -30,6 +30,7 @@ gpui::actions!(
         CloseWindow,
         SaveAsProject,
         ToggleCsd,
+        ToggleFollow,
         ApplyProject,
         UndoProject,
         RedoProject,
@@ -74,6 +75,15 @@ fn bind_actions(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(QUIT_KEY, Quit, None),
         KeyBinding::new(RUN_KEY, ToggleCsd, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-f"
+            } else {
+                "ctrl-shift-f"
+            },
+            ToggleFollow,
+            None,
+        ),
         KeyBinding::new(new, NewProject, None),
         KeyBinding::new(open, OpenProject, None),
         KeyBinding::new(close, CloseWindow, None),

@@ -1,3 +1,4 @@
+mod output;
 use gpui_kit::{Context, Task};
 use std::{
     collections::VecDeque,
@@ -7,7 +8,7 @@ use std::{
     process::{Child, Command, Stdio},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
@@ -64,16 +65,64 @@ fn capture(mut pipe: impl Read, log: Log) {
     }
 }
 
+// Zero means no clock yet. One is the first report at audio time zero.
+// Limit both the retained data and line size, even for unrelated Csound stdout.
+#[derive(Clone, Default)]
+struct Progress(Arc<AtomicU64>);
+
+impl Progress {
+    fn read(&self, mut pipe: impl Read) {
+        let mut block = [0; 4096];
+        let mut line = [0; 64];
+        let mut len = 0;
+        while let Ok(n) = pipe.read(&mut block) {
+            if n == 0 {
+                break;
+            }
+            for &byte in &block[..n] {
+                if byte == b'\n' {
+                    if len < line.len()
+                        && let Some(bytes) = line[..len].strip_prefix(b"BLUE_PROGRESS ")
+                        && let Ok(text) = std::str::from_utf8(bytes)
+                        && let Ok(micros) = text.trim_end_matches('\r').parse::<u64>()
+                        && let Some(value) = micros.checked_add(1)
+                    {
+                        self.0.fetch_max(value, Ordering::Relaxed);
+                    }
+                    len = 0;
+                } else if len < line.len() {
+                    line[len] = byte;
+                    len += 1;
+                }
+            }
+        }
+    }
+
+    fn seconds(&self) -> Option<f64> {
+        self.0
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+            .map(|t| t as f64 / 1_000_000.)
+    }
+}
+
 struct Performance {
-    child: Child,
+    // Drop the child before removing its snapshot, including on Windows.
+    process: Process,
+    command: Command,
     _snapshot: TempPath,
-    started: Instant,
-    reader: Option<thread::JoinHandle<()>>,
-    exited: Option<Instant>,
+    looping: bool,
 }
 
 impl Performance {
-    fn launch(engine: &Path, text: &str, cwd: Option<&Path>, log: Log) -> io::Result<Self> {
+    fn launch(
+        engine: &Path,
+        text: &str,
+        cwd: Option<&Path>,
+        looping: bool,
+        output: &str,
+        log: Log,
+    ) -> io::Result<Self> {
         let mut file = Builder::new()
             .prefix("blue-gpui-")
             .suffix(".csd")
@@ -84,32 +133,62 @@ impl Performance {
         if let Some(dir) = cwd {
             command.current_dir(dir);
         }
-        let child = command
-            .args(["--run-csound", "--", "-d", "-+msg_color=0", "-odac"])
+        command
+            .env("BLUE_ENGINE_REPORT_PROGRESS", "1")
+            .args(["--run-csound", "--", "-d", "-+msg_color=0", output])
             .arg(&snapshot)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()?;
+            .stdin(Stdio::null());
+        Ok(Self {
+            process: Process::spawn(&mut command, log)?,
+            command,
+            _snapshot: snapshot,
+            looping,
+        })
+    }
+}
+
+struct Process {
+    child: Child,
+    progress: Progress,
+    cancel: Arc<AtomicBool>,
+    readers: Vec<thread::JoinHandle<()>>,
+    exited: Option<Instant>,
+}
+
+impl Process {
+    fn spawn(command: &mut Command, log: Log) -> io::Result<Self> {
+        let (child, stdout, stderr) = output::spawn(command)?;
         let mut run = Self {
             child,
-            _snapshot: snapshot,
-            started: Instant::now(),
-            reader: None,
+            cancel: Arc::default(),
+            progress: Progress::default(),
+            readers: vec![],
             exited: None,
         };
-        let pipe = run.child.stderr.take().unwrap();
-        run.reader = Some(
+        let pipe = output::Output::new(stderr, &run.cancel);
+        run.readers.push(
             thread::Builder::new()
                 .name("csound-messages".into())
                 .spawn(move || capture(pipe, log))?,
+        );
+        let pipe = output::Output::new(stdout, &run.cancel);
+        let progress = run.progress.clone();
+        run.readers.push(
+            thread::Builder::new()
+                .name("csound-position".into())
+                .spawn(move || progress.read(pipe))?,
         );
         Ok(run)
     }
 }
 
-impl Drop for Performance {
+impl Drop for Process {
     fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+        for reader in self.readers.drain(..) {
+            reader.thread().unpark();
+            let _ = reader.join();
+        }
         if !matches!(self.child.try_wait(), Ok(Some(_))) {
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -120,6 +199,7 @@ impl Drop for Performance {
 #[derive(Default)]
 pub struct Player {
     run: Option<Performance>,
+    position: Option<f64>,
     pending: Option<Arc<AtomicBool>>,
     // Only background workers lock this. A replay waits for the preceding
     // helper's teardown, including cancellation and reaping the child.
@@ -170,9 +250,20 @@ impl Player {
         self.pending.is_some() || self.run.is_some()
     }
 
+    pub fn elapsed(&self) -> Option<f64> {
+        self.position
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_elapsed(&mut self, seconds: Option<f64>) {
+        self.position = seconds;
+    }
+
     pub fn status(&self) -> String {
         match &self.run {
-            Some(run) => format!("CSD  {:.1} s", run.started.elapsed().as_secs_f32()),
+            Some(_) => self
+                .elapsed()
+                .map_or_else(|| "Playing".into(), |s| format!("CSD  {s:.1} s")),
             None => self.outcome.clone().unwrap_or_else(|| "Ready".into()),
         }
     }
@@ -183,6 +274,7 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
+        self.position = None;
         if let Some(pending) = self.pending.take() {
             pending.store(true, Ordering::Release);
             self.outcome = Some("Stopped".into());
@@ -194,14 +286,25 @@ impl Player {
     }
 
     pub fn start(&mut self, source: &str, cwd: Option<&Path>, cx: &mut Context<Self>) {
+        self.start_project(source, cwd, false, cx);
+    }
+
+    pub fn start_project(
+        &mut self,
+        source: &str,
+        cwd: Option<&Path>,
+        looping: bool,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
         if self.active() {
             return;
         }
         self.failed = false;
         self.log = Log::default();
-        let launch =
-            executable().and_then(|path| Performance::launch(&path, source, cwd, self.log.clone()));
+        let launch = executable().and_then(|path| {
+            Performance::launch(&path, source, cwd, looping, "-odac", self.log.clone())
+        });
         match launch {
             Err(error) => self.fail(error.to_string()),
             Ok(run) => {
@@ -211,7 +314,7 @@ impl Player {
                 self.monitor = Some(cx.spawn(async |player, cx| {
                     loop {
                         cx.background_executor()
-                            .timer(Duration::from_millis(75))
+                            .timer(Duration::from_millis(40))
                             .await;
                         let running = player.update(cx, |player, cx| {
                             player.poll();
@@ -228,6 +331,7 @@ impl Player {
     }
 
     fn fail(&mut self, error: String) {
+        self.position = None;
         self.failed = true;
         self.outcome = Some("Failed".into());
         capture(format!("\n{error}").as_bytes(), self.log.clone());
@@ -237,25 +341,44 @@ impl Player {
         let Some(run) = self.run.as_mut() else {
             return;
         };
-        match run.child.try_wait() {
-            Ok(None) => return,
+        let pass = &mut run.process;
+        match pass.child.try_wait() {
+            Ok(None) => {
+                // Freeze one clock sample for all projections until the next poll.
+                self.position = pass.progress.seconds();
+                return;
+            }
             Ok(Some(exit)) => {
                 // The process can exit before its final diagnostics reach the reader.
                 // A grandchild could keep the pipe open. Never wait indefinitely for EOF.
-                if run.reader.as_ref().is_some_and(|r| !r.is_finished())
-                    && run.exited.get_or_insert_with(Instant::now).elapsed()
+                if pass.readers.iter().any(|r| !r.is_finished())
+                    && pass.exited.get_or_insert_with(Instant::now).elapsed()
                         < Duration::from_millis(250)
                 {
                     return;
                 }
-                if exit.success() {
-                    self.outcome = Some("Finished".into());
-                } else {
+                if !exit.success() {
                     self.fail(format!("blue-engine exited with {exit}"));
+                } else if !run.looping {
+                    self.outcome = Some("Finished".into());
+                } else if !pass.progress.seconds().is_some_and(|s| s > 0.)
+                    || pass.readers.iter().any(|r| !r.is_finished())
+                {
+                    self.fail("Loop stopped. No complete playback clock. Check the render range and update Blue Engine.".into());
+                } else {
+                    match Process::spawn(&mut run.command, self.log.clone()) {
+                        Ok(next) => {
+                            self.position = None;
+                            run.process = next;
+                            return;
+                        }
+                        Err(error) => self.fail(error.to_string()),
+                    }
                 }
             }
             Err(error) => self.fail(error.to_string()),
         }
+        self.position = None;
         self.run = None;
     }
 }
@@ -279,6 +402,150 @@ mod tests {
         let last = player.prepare();
         drop(player);
         assert!(last.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn progress_is_monotone_bounded_and_scoped_to_one_pass() {
+        let progress = Progress::default();
+        progress.read(&b"unrelated\nBLUE_PROGRESS bad\nBLUE_PROGRESS 18446744073709551615\n"[..]);
+        assert_eq!(progress.seconds(), None);
+        progress.read(&b"BLUE_PROGRESS 0\n"[..]);
+        assert_eq!(progress.seconds(), Some(0.));
+        let mut bytes = vec![b'X'; 4093];
+        bytes.extend_from_slice(
+            b"\nBLUE_PROGRESS 123456\r\nBLUE_PROGRESS 1000\nBLUE_PROGRESS 999999",
+        );
+        progress.read(&bytes[..]);
+        assert_eq!(progress.seconds(), Some(0.123456));
+        assert_eq!(Progress::default().seconds(), None);
+    }
+
+    #[test]
+    #[ignore = "requires the current Blue Engine with Csound 7, renders silently with -n"]
+    fn offline_project_repeats_one_snapshot_and_stops() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(
+            doc.load_xml(include_str!("../samples/Untitled.blue"), "test", "test")
+                .ok
+        );
+        let mut patch = doc.transport().unwrap().patch;
+        patch.range.start = 1.;
+        patch.range.end = 1.5;
+        patch.range.looping = true;
+        doc.apply_transport(patch).unwrap();
+        let csd = doc.to_csd().unwrap();
+        let mut player = Player::default();
+        let run = Performance::launch(
+            &executable().unwrap(),
+            &csd,
+            None,
+            true,
+            "-n",
+            player.log.clone(),
+        )
+        .unwrap();
+        let snapshot = run._snapshot.to_path_buf();
+        let first = run.process.progress.clone();
+        player.run = Some(run);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            player.poll();
+            assert!(player.active(), "{}", player.messages());
+            assert!(Instant::now() < deadline, "loop did not restart");
+            if !Arc::ptr_eq(&first.0, &player.run.as_ref().unwrap().process.progress.0) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(player.elapsed(), None);
+        let elapsed = first.seconds().unwrap();
+        assert!(
+            (elapsed - 0.5).abs() < 0.005,
+            "{elapsed} {}",
+            player.messages()
+        );
+        assert_eq!(std::fs::read_to_string(&snapshot).unwrap(), csd);
+        player.stop();
+        player.poll();
+        assert!(!player.active());
+        assert!(!snapshot.exists());
+        assert_eq!(player.elapsed(), None);
+    }
+
+    #[cfg(unix)]
+    fn fake_loop(script: &str) -> Player {
+        let mut player = Player::default();
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", script]);
+        player.run = Some(Performance {
+            process: Process::spawn(&mut command, player.log.clone()).unwrap(),
+            command,
+            _snapshot: Builder::new().tempfile().unwrap().into_temp_path(),
+            looping: true,
+        });
+        player
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pass_needs_both_success_and_positive_progress_to_repeat() {
+        for script in [
+            "exit 0",
+            "echo BLUE_PROGRESS 0",
+            "echo BLUE_PROGRESS 1; exit 1",
+        ] {
+            let mut player = fake_loop(script);
+            let pass = &mut player.run.as_mut().unwrap().process;
+            pass.child.wait().unwrap();
+            for reader in pass.readers.drain(..) {
+                reader.join().unwrap();
+            }
+            player.poll();
+            assert!(!player.active() && player.failed, "{script}");
+            assert_eq!(player.elapsed(), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stop_and_drain_timeout_release_both_readers_despite_inherited_output() {
+        for stop in [true, false] {
+            // A short-lived descendant retains both writers after the shell exits.
+            let mut player = fake_loop("sleep 2 & exit 0");
+            let pass = &mut player.run.as_mut().unwrap().process;
+            pass.child.wait().unwrap();
+            let progress = pass.progress.clone();
+            progress.0.store(2, Ordering::Relaxed);
+            assert_eq!(Arc::strong_count(&progress.0), 3);
+            assert_eq!(Arc::strong_count(&player.log), 2);
+            if stop {
+                player.stop();
+            } else {
+                pass.exited = Some(Instant::now() - Duration::from_secs(1));
+                player.poll();
+                assert!(player.failed);
+            }
+            assert!(!player.active());
+            assert_eq!(Arc::strong_count(&progress.0), 1);
+            assert_eq!(Arc::strong_count(&player.log), 1);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn playback_position_changes_only_on_poll() {
+        let mut player = fake_loop("exec sleep 10");
+        let progress = player.run.as_ref().unwrap().process.progress.clone();
+        progress.read(&b"BLUE_PROGRESS 0\n"[..]);
+        assert_eq!(player.elapsed(), None);
+        player.poll();
+        progress.read(&b"BLUE_PROGRESS 1000000\n"[..]);
+        assert_eq!(player.elapsed(), Some(0.));
+        assert_eq!(player.status(), "CSD  0.0 s");
+        player.poll();
+        assert_eq!(player.elapsed(), Some(1.));
+        player.stop();
+        assert_eq!(player.elapsed(), None);
     }
 
     #[test]

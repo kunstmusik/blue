@@ -5,7 +5,9 @@ mod orchestra;
 use orchestra::Orchestra;
 #[path = "timeline.rs"]
 mod timeline;
-use timeline::{PickScore, Timeline};
+use timeline::{PickScore, SetRange, Timeline};
+#[path = "transport.rs"]
+mod transport;
 
 use crate::{
     Input, ToggleCsd,
@@ -139,6 +141,20 @@ impl Workbench {
         let mut center = vec![];
         let mut bottom = vec![];
         let mut right = vec![];
+        let player = cx.new(|cx| {
+            cx.on_app_quit(|this: &mut Player, cx| {
+                this.stop();
+                let jobs = this.generation.clone();
+                cx.background_executor().spawn(async move {
+                    // Wait for cancellation cleanup within GPUI's quit budget.
+                    // The helper also watches its parent in case of abrupt exit.
+                    drop(jobs.lock());
+                })
+            })
+            .detach();
+            Player::default()
+        });
+        cx.observe(&player, |_, _, cx| cx.notify()).detach();
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window);
@@ -148,10 +164,11 @@ impl Workbench {
                     preview
                 });
                 if let Some(history) = preview.read(cx).history.as_ref() {
-                    // Only text edits are supported. The document's placements and IDs
+                    // Text and transport edits leave placements and IDs unchanged. They
                     // stay fixed for the lifetime of this workbench.
                     let groups = history.document().score_timeline();
-                    let score = cx.new(|cx| Timeline::new(preview.clone(), groups, cx));
+                    let score =
+                        cx.new(|cx| Timeline::new(preview.clone(), groups, player.clone(), cx));
                     cx.subscribe_in(&score, window, |this, _, event: &PickScore, window, cx| {
                         let Playback::Project(preview) = &this.playback else {
                             return;
@@ -163,6 +180,15 @@ impl Workbench {
                                 cx,
                             )
                         });
+                    })
+                    .detach();
+                    cx.subscribe_in(&score, window, |this, _, event: &SetRange, window, cx| {
+                        let label = if event.0.range.end < 0. {
+                            "Set render start"
+                        } else {
+                            "Set render range"
+                        };
+                        this.project_command(Command::Transport(&event.0, label), window, cx);
                     })
                     .detach();
                     center.push(pane("Score", score, cx));
@@ -239,20 +265,6 @@ impl Workbench {
                 }
             }
         };
-        let player = cx.new(|cx| {
-            cx.on_app_quit(|this: &mut Player, cx| {
-                this.stop();
-                let jobs = this.generation.clone();
-                cx.background_executor().spawn(async move {
-                    // Wait for cancellation cleanup within GPUI's quit budget.
-                    // The helper also watches its parent in case of abrupt exit.
-                    drop(jobs.lock());
-                })
-            })
-            .detach();
-            Player::default()
-        });
-        cx.observe(&player, |_, _, cx| cx.notify()).detach();
         let output = cx.new(|cx| {
             cx.observe(&player, |_, _, cx| cx.notify()).detach();
             Output(player.clone())
@@ -515,6 +527,12 @@ impl Workbench {
                     ));
                 }
             }
+            menu = this.transport_menu(
+                menu,
+                cx,
+                &shell,
+                window.viewport_size().width / window.rem_size(),
+            );
             if include_file_menu {
                 menu = files::entries(menu, this.project_controls(cx).is_some()).separator();
             }
@@ -600,10 +618,17 @@ impl Workbench {
                     .map_err(|_| "Java worker interrupted".to_string())?;
                 blue_host::compile(&document, false, &options)
             });
+            let looping = preview
+                .read(cx)
+                .transport
+                .as_ref()
+                .is_some_and(|t| t.patch.range.looping);
             cx.spawn_in(window, async move |shell, cx| {
                 let result = worker.await;
                 _ = shell.update_in(cx, |shell, window, cx| {
-                    shell.finish_java(&token, result, window, cx, Player::start);
+                    shell.finish_java(&token, result, window, cx, |player, csd, dir, cx| {
+                        player.start_project(csd, dir, looping, cx)
+                    });
                 });
             })
             .detach();
@@ -624,7 +649,11 @@ impl Workbench {
                         let preview = preview.read(cx);
                         if let Some(csd) = preview.csd.clone() {
                             let dir = preview.directory().map(PathBuf::from);
-                            player.start(&csd, dir.as_deref(), cx);
+                            let looping = preview
+                                .transport
+                                .as_ref()
+                                .is_some_and(|t| t.patch.range.looping);
+                            player.start_project(&csd, dir.as_deref(), looping, cx);
                         }
                     }
                 }
@@ -665,74 +694,26 @@ impl Render for Workbench {
         self.reflow(window, cx);
         let project = self.project_controls(cx);
         let available = window.viewport_size().width / window.rem_size();
-        let compact = available < if project.is_some() { 69. } else { 41. };
-        let narrow = available < 14.;
+        let compact = available
+            < match &self.playback {
+                Playback::Project(p) if p.read(cx).history.is_some() => {
+                    if cfg!(target_os = "macos") { 69. } else { 73. }
+                }
+                Playback::Project(_) => 64.,
+                _ => 41.,
+            };
+        let narrow = available < 24.;
         // macOS already presents File in the system menu bar.
         let window_file_menu = !cfg!(target_os = "macos");
-        let file_button = window_file_menu && available >= 18.;
-        let editable = project.is_some();
-        let player = self.player.read(cx);
-        let (play_label, stop_label, blocked) = match &self.playback {
-            Playback::SourceOnly(_) => ("Play CSD", "Stop CSD", true),
-            Playback::Editor(..) => ("Play CSD", "Stop CSD", false),
-            Playback::Project(preview) => (
-                if preview.read(cx).java_enabled() {
-                    "Run Java and play"
+        let file_button = window_file_menu
+            && available
+                >= if matches!(self.playback, Playback::Project(_)) {
+                    27.
                 } else {
-                    "Play project"
-                },
-                "Stop project",
-                preview.read(cx).csd.is_none() && !preview.read(cx).java_enabled(),
-            ),
-        };
-        let play = if player.active() {
-            stop_label
-        } else {
-            play_label
-        };
-        let audio = div()
-            .flex()
-            .gap_2()
-            .items_center()
-            .child(
-                div().debug_selector(|| "blue-play".into()).child(
-                    Button::new("play-csd")
-                        .primary()
-                        .disabled(blocked)
-                        .icon(Icon::new(if player.active() {
-                            IconName::Square
-                        } else {
-                            IconName::Play
-                        }))
-                        .accessibility_label(play)
-                        .when(!compact, |b| b.label(play))
-                        .tooltip(if matches!(self.playback, Playback::SourceOnly(_)) {
-                            "Open a CSD or Blue project to play"
-                        } else if matches!(&self.playback, Playback::Project(p) if p.read(cx).java_enabled()) {
-                            "Play runs Java scripts with your permissions. Press again to stop."
-                        } else if cfg!(target_os = "macos") {
-                            "Run or stop CSD playback (⌘R)"
-                        } else {
-                            "Run or stop CSD playback (Ctrl+R)"
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_csd(window, cx))),
-                ),
-            )
-            .when(!compact, |el| {
-                el.child(
-                    Button::new("engine-log")
-                        .ghost()
-                        .label(if blocked {
-                            "Unavailable".into()
-                        } else if player.failed {
-                            "Failed · Output".into()
-                        } else {
-                            player.status()
-                        })
-                        .tooltip("Show blue-engine output")
-                        .on_click(cx.listener(|this, _, window, cx| this.show_output(window, cx))),
-                )
-            });
+                    18.
+                };
+        let editable = project.is_some();
+        let audio = self.audio_controls(available, compact, cx);
         let toggles = div()
             .flex()
             .items_center()
@@ -782,6 +763,7 @@ impl Render for Workbench {
                 this.project_command(Command::Apply, window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleCsd, window, cx| this.toggle_csd(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::ToggleFollow, _, cx| this.toggle_follow(cx)))
             .size_full()
             .flex()
             .flex_col()
@@ -811,20 +793,32 @@ impl Render for Workbench {
                         el.child(
                             div()
                                 .flex()
-                                .gap_2()
+                                .gap_1()
                                 .items_center()
-                                .child(project.status)
-                                .children(project.buttons.into_iter().map(
-                                    |(label, cmd, enabled, tip)| {
-                                        Button::new(label)
-                                            .label(label)
-                                            .tooltip(tip)
-                                            .disabled(!enabled)
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.project_command(cmd, window, cx)
-                                            }))
-                                    },
-                                )),
+                                .child(div().mr_1().text_size(rems(0.8125)).child(project.status))
+                                .children(
+                                    project
+                                        .buttons
+                                        .into_iter()
+                                        .zip([
+                                            IconName::Check,
+                                            IconName::X,
+                                            IconName::Undo2,
+                                            IconName::Redo2,
+                                            IconName::Save,
+                                        ])
+                                        .map(|((label, cmd, enabled, tip), icon)| {
+                                            control(label, icon)
+                                                .when(label != "Save", |b| b.ghost())
+                                                .tooltip(tip)
+                                                .disabled(!enabled)
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        this.project_command(cmd, window, cx)
+                                                    },
+                                                ))
+                                        }),
+                                ),
                         )
                     })
                     .when_some(
@@ -882,6 +876,10 @@ mod orchestra_test;
 #[cfg(test)]
 #[path = "score_editor_test.rs"]
 mod score_editor_test;
+
+#[cfg(test)]
+#[path = "transport_test.rs"]
+mod transport_test;
 
 #[cfg(test)]
 #[path = "zoom_test.rs"]
