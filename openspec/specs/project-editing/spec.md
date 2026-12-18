@@ -167,3 +167,17 @@ Native Rust and WebAssembly SHALL expose revision-bound render range and loop ed
 - **WHEN** a user changes the range or loop, saves, undoes and redoes
 - **THEN** the saved XML restores the selected values and history restores identity, dirty state and the corresponding generated result
 - **AND** each committed change or history traversal cancels any active playback or generation
+
+### Requirement: Stable project target identity
+
+The document SHALL keep a placed object's identity across sibling reorder and undo. New copies MUST receive fresh identities. Saving SHALL exclude editing identities.
+
+#### Scenario: Repeated names
+
+- **WHEN** two same-name objects trade positions and the second target receives a text change
+- **THEN** only the originally addressed object changes and the timeline agrees with the target list
+
+#### Scenario: Detached subtree
+
+- **WHEN** a subtree is copied, removed and restored
+- **THEN** the copy has independent descendant identities and undo restores the detached keys without recycling them on a new branch

@@ -50,11 +50,19 @@ fn duplicate_labels_and_disabled_assignments_are_independent() {
     assert_eq!(voices[0].arrangement_id, voices[1].arrangement_id);
     assert!(voices[0].enabled && !voices[1].enabled);
     assert_ne!(voices[0].id, voices[1].id);
+    let key = doc.assignment_key(&voices[1].id).unwrap();
+    assert_eq!(key.to_opaque_id(), voices[1].id);
+    assert_ne!(doc.assignment_key(&voices[0].id).unwrap(), key);
+    assert!(doc.assignment_key(&doc.score_targets()[0].id).is_none());
     doc.edit(change(&voices[1].id)).unwrap();
     let after = doc.instrument_targets();
     assert_eq!(after[0], voices[0]);
     assert_eq!(after[1].text.as_deref(), Some(BODY));
     assert!(!after[1].enabled);
+    assert_eq!(doc.assignment_key(&after[1].id), Some(key));
+    let canonical = doc.project().unwrap().save_xml();
+    let reopened = load(&canonical);
+    assert!(reopened.assignment_key(&after[1].id).is_none());
 }
 
 #[test]

@@ -22,10 +22,15 @@ pub use resource::{
     read_resource_xml,
 };
 mod score;
-pub use score::timeline::{TimelineGroup, TimelineLayer, TimelineObject};
+pub use score::timeline::{
+    KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup, TimelineLayer,
+    TimelineObject,
+};
 mod tables;
 pub use tables::TableNumbers;
 mod editing;
+use editing::identity::IdentityIndex;
+pub use editing::identity::{AssignmentKey, GroupKey, LayerKey, PlacementKey};
 pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
 mod timing;
 mod transport;
@@ -80,6 +85,7 @@ pub struct LoadReport {
 pub struct ProjectDocument {
     current: Option<BlueData>,
     document: String,
+    identities: IdentityIndex,
     revision: u32,
     // Recovery may still inspect or save the previous project after a rejected
     // replacement. Playback must target a successfully loaded document.
@@ -91,14 +97,19 @@ impl ProjectDocument {
     /// namespace per load (e.g. a UUID). Only missing parameter IDs use it.
     pub fn load_xml(&mut self, xml: &str, label: &str, id_prefix: &str) -> LoadReport {
         let mut issues = vec![];
-        let candidate = BlueData::read(xml, id_prefix, &mut issues);
+        let candidate = BlueData::read(xml, id_prefix, &mut issues).and_then(|project| {
+            let identities = IdentityIndex::build(&project).map_err(identity_issue)?;
+            let document = editing::document_id(id_prefix).map_err(identity_issue)?;
+            Ok((project, identities, document))
+        });
         let ok = candidate.is_ok();
         self.load_failed = !ok;
         match candidate {
-            Ok(value) => {
-                self.document = editing::document_id(id_prefix);
+            Ok((project, identities, document)) => {
+                self.document = document;
+                self.identities = identities;
                 self.revision = 0;
-                self.current = Some(value);
+                self.current = Some(project);
             }
             Err(issue) => issues.push(*issue),
         }
@@ -118,6 +129,20 @@ impl ProjectDocument {
     pub fn project(&self) -> Option<&BlueData> {
         self.current.as_ref()
     }
+}
+
+fn identity_issue(message: &'static str) -> Box<Issue> {
+    Box::new(Issue {
+        code: "identity".into(),
+        severity: "error",
+        path: "/blueData".into(),
+        member: None,
+        value: None,
+        message: message.into(),
+        recovery: "Reopen the project in a fresh application session.".into(),
+        line: None,
+        column: None,
+    })
 }
 
 /// An absent field leaves that value unchanged.

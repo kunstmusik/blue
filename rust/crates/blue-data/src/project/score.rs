@@ -5,6 +5,7 @@ mod generators;
 mod group;
 mod jmask;
 mod machine;
+pub(super) mod nodes;
 pub(super) mod timeline;
 mod tracker;
 use super::{bsb::Line, xml::Issue};
@@ -292,7 +293,8 @@ impl Score {
             .unwrap_or_default()
     }
 
-    pub(super) fn phrase_mut(&mut self, index: usize) -> Option<&mut String> {
+    #[cfg(test)]
+    fn phrase_mut(&mut self, index: usize) -> Option<&mut String> {
         self.groups
             .iter_mut()
             .flat_map(Group::objects_mut)
@@ -430,6 +432,7 @@ impl Object {
         }
     }
 
+    #[cfg(test)]
     fn phrases_mut(&mut self) -> Box<dyn Iterator<Item = &mut String> + '_> {
         match &mut self.content {
             Content::Generic(t) => Box::new(std::iter::once(t)),

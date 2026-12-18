@@ -1,14 +1,24 @@
-//! Session identities never enter BlueData or XML. Only text changes are
-//! supported, so depth-first ordinals stay stable until document replacement.
+//! Session identities never enter BlueData or XML.
+pub(super) mod identity;
 use super::instrument::GENERIC;
 use super::{ProjectDocument, ProjectEdit, valid_text};
+use identity::{AssignmentKey, Kind, NodeId};
 use serde::{Deserialize, Serialize};
+use std::ops::ControlFlow;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub(super) fn document_id(prefix: &str) -> String {
+pub(super) fn document_id(prefix: &str) -> Result<String, &'static str> {
     // Also distinguish repeated loads with the same host seed in this runtime.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    format!("{}:{prefix}", NEXT.fetch_add(1, Ordering::Relaxed))
+    // The rustup toolchain used for WebAssembly predates AtomicUsize::try_update.
+    #[allow(deprecated)]
+    let sequence = NEXT
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+            next.checked_add(1)
+        })
+        .map_err(|_| "Project document identity exhausted")?;
+    Ok(format!("{sequence}:{prefix}"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -59,8 +69,14 @@ impl<'de> Deserialize<'de> for InstrumentEdit {
     }
 }
 
-fn instrument_id(document: &str, index: usize) -> String {
-    format!("instrument:{document}:{index}")
+fn instrument_id(document: &str, key: NodeId) -> String {
+    format!("instrument:{document}:{}", key.0)
+}
+
+fn target_key(document: &str, id: &str) -> Option<NodeId> {
+    let (doc, number) = id.rsplit_once(':')?;
+    let key: u64 = number.parse().ok()?;
+    (doc == document && key.to_string() == number).then_some(NodeId(key))
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
@@ -84,8 +100,15 @@ impl ProjectDocument {
         self.revision
     }
 
-    pub(super) fn target_id(&self, index: usize) -> String {
-        format!("{}:{index}", self.document)
+    pub(super) fn target_id(&self, key: NodeId) -> String {
+        format!("{}:{}", self.document, key.0)
+    }
+
+    /// Resolve an instrument target in the current document.
+    pub fn assignment_key(&self, target: &str) -> Option<AssignmentKey> {
+        let key = target_key(&self.document, target.strip_prefix("instrument:")?)?;
+        self.identities.assignment_slot(key)?;
+        Some(AssignmentKey::new(&Arc::from(self.document.as_str()), key))
     }
 
     pub fn instrument_targets(&self) -> Vec<InstrumentTarget> {
@@ -95,11 +118,11 @@ impl ProjectDocument {
         project
             .assignment
             .iter()
-            .enumerate()
-            .map(|(index, assignment)| {
+            .zip(self.identities.assignments())
+            .map(|(assignment, &key)| {
                 let voice = &assignment.instrument;
                 InstrumentTarget {
-                    id: instrument_id(&self.document, index),
+                    id: instrument_id(&self.document, key),
                     arrangement_id: assignment.id.clone(),
                     name: voice.name.clone(),
                     kind: voice.kind,
@@ -114,16 +137,32 @@ impl ProjectDocument {
         let Some(project) = &self.current else {
             return vec![];
         };
-        project
-            .score
-            .phrases()
-            .enumerate()
-            .map(|(index, (name, text))| ScoreTarget {
-                id: self.target_id(index),
-                name: name.into(),
-                text: text.into(),
-            })
-            .collect()
+        let mut targets = vec![];
+        let _: ControlFlow<()> = project.score.visit_keyed_nodes(&self.identities, |node| {
+            if let Some((name, text)) = node.node.phrase() {
+                targets.push(ScoreTarget {
+                    id: self.target_id(node.key),
+                    name: name.into(),
+                    text: text.into(),
+                });
+            }
+            ControlFlow::Continue(())
+        });
+        targets
+    }
+
+    fn first_score_target(&self) -> Option<String> {
+        let project = self.current.as_ref()?;
+        match project.score.visit_keyed_nodes(&self.identities, |node| {
+            if node.node.phrase().is_some() {
+                ControlFlow::Break(node.key)
+            } else {
+                ControlFlow::Continue(())
+            }
+        }) {
+            ControlFlow::Break(key) => Some(self.target_id(key)),
+            ControlFlow::Continue(()) => None,
+        }
     }
 
     /// Capture the base revision when opening a draft.
@@ -138,7 +177,10 @@ impl ProjectDocument {
 
     /// Compatibility operation for the first GenericScore.
     pub fn edit(&mut self, edit: ProjectEdit) -> Result<ProjectEdit, &'static str> {
-        let target = edit.score_text.as_ref().map(|_| self.target_id(0));
+        let target = edit
+            .score_text
+            .as_ref()
+            .and_then(|_| self.first_score_target());
         self.apply_patch(self.patch(target, edit))
             .map(|inverse| inverse.edit)
     }
@@ -168,12 +210,15 @@ impl ProjectDocument {
         }
         let project = self.current.as_mut().ok_or("No project loaded")?;
         let instrument = if let Some(change) = &mut edit.instrument {
-            let index = change
+            let key = change
                 .target
-                .rsplit_once(':')
-                .and_then(|(_, n)| n.parse::<usize>().ok())
-                .filter(|&index| instrument_id(&self.document, index) == change.target)
+                .strip_prefix("instrument:")
+                .and_then(|target| target_key(&self.document, target))
                 .ok_or("Invalid instrument target")?;
+            let index = self
+                .identities
+                .assignment_slot(key)
+                .ok_or("Missing GenericInstrument target")?;
             let assignment = project
                 .assignment
                 .iter_mut()
@@ -185,16 +230,14 @@ impl ProjectDocument {
             None
         };
         if let Some(id) = &patch.target {
-            let index = id
-                .rsplit_once(':')
-                .and_then(|(doc, n)| {
-                    let index = n.parse::<usize>().ok()?;
-                    (doc == self.document && index.to_string() == n).then_some(index)
-                })
-                .ok_or("Invalid GenericScore target")?;
+            let key = target_key(&self.document, id).ok_or("Invalid GenericScore target")?;
+            let path = self
+                .identities
+                .score_path(key, Kind::Placement)
+                .ok_or("Missing GenericScore target")?;
             let text = project
                 .score
-                .phrase_mut(index)
+                .keyed_phrase_mut(&path)
                 .ok_or("Missing GenericScore target")?;
             if let Some(value) = &mut edit.score_text {
                 std::mem::swap(text, value);

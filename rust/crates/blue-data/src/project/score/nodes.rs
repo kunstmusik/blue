@@ -1,0 +1,181 @@
+//! Shared topology for identity allocation, projections and target resolution.
+use super::{Content, Group, Object, Score, SoundLayer, patterns::Row};
+use crate::project::editing::identity::{IdentityIndex, Kind, NodeId};
+use std::ops::ControlFlow;
+
+#[derive(Clone, Copy)]
+pub(in crate::project) struct ScoreNode<'a>(pub(super) ScoreNodeKind<'a>);
+
+#[derive(Clone, Copy)]
+pub(super) enum ScoreNodeKind<'a> {
+    Group(&'a Group),
+    Layer(&'a SoundLayer),
+    Pattern(&'a Row),
+    Placement(&'a Object),
+}
+
+impl<'a> ScoreNode<'a> {
+    pub(in crate::project) fn kind(self) -> Kind {
+        match self.0 {
+            ScoreNodeKind::Group(_) => Kind::Group,
+            ScoreNodeKind::Layer(_) | ScoreNodeKind::Pattern(_) => Kind::Layer,
+            ScoreNodeKind::Placement(_) => Kind::Placement,
+        }
+    }
+
+    pub(in crate::project) fn child_count(self) -> usize {
+        match self.0 {
+            ScoreNodeKind::Group(Group::Patterns(patterns)) => patterns.rows.len(),
+            ScoreNodeKind::Layer(layer) => layer.objects.len(),
+            ScoreNodeKind::Pattern(_) => 1,
+            _ => self.layers().len(),
+        }
+    }
+
+    pub(in crate::project) fn children(self) -> impl ExactSizeIterator<Item = Self> {
+        (0..self.child_count()).map(move |slot| self.child(slot).unwrap())
+    }
+
+    fn child(self, slot: usize) -> Option<Self> {
+        match self.0 {
+            ScoreNodeKind::Group(Group::Patterns(patterns)) => {
+                patterns.rows.get(slot).map(ScoreNodeKind::Pattern)
+            }
+            ScoreNodeKind::Layer(layer) => layer.objects.get(slot).map(ScoreNodeKind::Placement),
+            ScoreNodeKind::Pattern(row) => {
+                (slot == 0).then_some(ScoreNodeKind::Placement(&row.object))
+            }
+            _ => self.layers().get(slot).map(ScoreNodeKind::Layer),
+        }
+        .map(Self)
+    }
+
+    fn layers(self) -> &'a [SoundLayer] {
+        let object = match self.0 {
+            ScoreNodeKind::Group(Group::Tracks { layers, .. }) => return layers,
+            ScoreNodeKind::Group(Group::Poly(object)) => object.as_ref(),
+            ScoreNodeKind::Placement(object) => object,
+            _ => return &[],
+        };
+        match &object.content {
+            Content::Poly(poly) => &poly.layers,
+            _ => &[],
+        }
+    }
+
+    pub(in crate::project) fn phrase(self) -> Option<(&'a str, &'a str)> {
+        let ScoreNodeKind::Placement(object) = self.0 else {
+            return None;
+        };
+        match &object.content {
+            Content::Generic(text) => Some((&object.basic.name, text)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::project) struct KeyedNode<'a> {
+    pub(in crate::project) node: ScoreNode<'a>,
+    pub(in crate::project) key: NodeId,
+    index: &'a IdentityIndex,
+}
+
+impl<'a> KeyedNode<'a> {
+    pub(in crate::project) fn children(self) -> impl Iterator<Item = Self> {
+        self.node
+            .children()
+            .zip(self.index.children(self.key))
+            .map(move |(node, &key)| Self {
+                node,
+                key,
+                index: self.index,
+            })
+    }
+
+    fn visit<B>(self, visitor: &mut impl FnMut(Self) -> ControlFlow<B>) -> ControlFlow<B> {
+        visitor(self)?;
+        for child in self.children() {
+            child.visit(visitor)?;
+        }
+        ControlFlow::Continue(())
+    }
+}
+
+impl Score {
+    pub(in crate::project) fn group_nodes(&self) -> impl ExactSizeIterator<Item = ScoreNode<'_>> {
+        self.groups
+            .iter()
+            .map(|group| ScoreNode(ScoreNodeKind::Group(group)))
+    }
+
+    pub(in crate::project) fn keyed_groups<'a>(
+        &'a self,
+        index: &'a IdentityIndex,
+    ) -> impl Iterator<Item = KeyedNode<'a>> {
+        self.group_nodes()
+            .zip(index.groups())
+            .map(move |(node, &key)| KeyedNode { node, key, index })
+    }
+
+    pub(in crate::project) fn visit_keyed_nodes<'a, B>(
+        &'a self,
+        index: &'a IdentityIndex,
+        mut visitor: impl FnMut(KeyedNode<'a>) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
+        for group in self.keyed_groups(index) {
+            group.visit(&mut visitor)?;
+        }
+        ControlFlow::Continue(())
+    }
+
+    pub(in crate::project) fn keyed_phrase_mut(&mut self, path: &[usize]) -> Option<&mut String> {
+        let ScoreNodeMut::Placement(object) = self.node_mut(path)? else {
+            return None;
+        };
+        match &mut object.content {
+            Content::Generic(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn node_mut(&mut self, path: &[usize]) -> Option<ScoreNodeMut<'_>> {
+        let (&group, path) = path.split_first()?;
+        let mut node = ScoreNodeMut::Group(self.groups.get_mut(group)?);
+        for &slot in path {
+            node = node.child(slot)?;
+        }
+        Some(node)
+    }
+}
+
+enum ScoreNodeMut<'a> {
+    Group(&'a mut Group),
+    Layer(&'a mut SoundLayer),
+    Pattern(&'a mut Row),
+    Placement(&'a mut Object),
+}
+
+impl<'a> ScoreNodeMut<'a> {
+    fn child(self, slot: usize) -> Option<Self> {
+        let object = match self {
+            Self::Group(Group::Patterns(patterns)) => {
+                return patterns.rows.get_mut(slot).map(Self::Pattern);
+            }
+            Self::Group(Group::Tracks { layers, .. }) => {
+                return layers.get_mut(slot).map(Self::Layer);
+            }
+            Self::Layer(layer) => return layer.objects.get_mut(slot).map(Self::Placement),
+            Self::Pattern(row) => return (slot == 0).then_some(Self::Placement(&mut row.object)),
+            Self::Group(Group::Poly(object)) => object.as_mut(),
+            Self::Placement(object) => object,
+        };
+        match &mut object.content {
+            Content::Poly(poly) => poly.layers.get_mut(slot).map(Self::Layer),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

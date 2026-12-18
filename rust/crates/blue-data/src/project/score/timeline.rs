@@ -1,7 +1,10 @@
 //! Detached authored geometry. Nested rows keep their own local beat origin.
 use super::super::ProjectDocument;
-use super::{Content, Group, Object, SoundLayer};
+use super::Group;
+use super::nodes::{KeyedNode, ScoreNodeKind};
+use crate::project::{GroupKey, LayerKey, PlacementKey};
 use serde::Serialize;
+use std::sync::Arc;
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -33,89 +36,150 @@ pub struct TimelineObject {
     pub layers: Vec<TimelineLayer>,
 }
 
+/// Document-local view for native editors. Keys survive changes to score order.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyedTimelineGroup {
+    pub key: GroupKey,
+    pub name: String,
+    pub kind: &'static str,
+    pub layers: Vec<KeyedTimelineLayer>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyedTimelineLayer {
+    pub key: LayerKey,
+    pub name: String,
+    pub muted: bool,
+    pub solo: bool,
+    pub audio_clip_count: usize,
+    pub objects: Vec<KeyedTimelineObject>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyedTimelineObject {
+    pub key: PlacementKey,
+    pub name: String,
+    pub kind: &'static str,
+    pub start_beat: f64,
+    pub duration_beats: f64,
+    pub color: i32,
+    pub target: Option<String>,
+    pub layers: Vec<KeyedTimelineLayer>,
+}
+
 impl ProjectDocument {
-    /// Visit GenericScores in the same depth-first order as Score::phrases.
-    pub fn score_timeline(&self) -> Vec<TimelineGroup> {
+    pub fn keyed_score_timeline(&self) -> Vec<KeyedTimelineGroup> {
         let Some(project) = &self.current else {
             return vec![];
         };
-        let mut ids = (0..).map(|index| self.target_id(index));
+        let document = Arc::from(self.document.as_str());
         project
             .score
-            .groups
-            .iter()
-            .map(|group| match group {
-                Group::Poly(root) => TimelineGroup {
-                    name: root.basic.name.clone(),
-                    kind: "poly",
-                    layers: root.timeline_layers(&mut ids),
-                },
-                Group::Tracks { name, layers, .. } => TimelineGroup {
-                    name: name.clone(),
-                    kind: "tracks",
-                    layers: timeline_layers(layers, &mut ids),
-                },
-                Group::Patterns(patterns) => TimelineGroup {
-                    name: patterns.name.clone(),
-                    kind: "patterns",
-                    layers: patterns
-                        .rows
-                        .iter()
-                        .map(|row| TimelineLayer {
-                            name: row.name.clone(),
-                            muted: row.muted,
-                            solo: row.solo,
-                            audio_clip_count: 0,
-                            objects: vec![row.object.timeline_object(&mut ids)],
-                        })
-                        .collect(),
-                },
-            })
+            .keyed_groups(&self.identities)
+            .map(|node| self.timeline_group(&document, node))
             .collect()
     }
-}
 
-fn timeline_layers(
-    layers: &[SoundLayer],
-    ids: &mut impl Iterator<Item = String>,
-) -> Vec<TimelineLayer> {
-    layers
-        .iter()
-        .map(|layer| TimelineLayer {
-            name: layer.name.clone(),
-            muted: layer.muted,
-            solo: layer.solo,
-            audio_clip_count: layer.audio.len(),
-            objects: layer
-                .objects
-                .iter()
-                .map(|object| object.timeline_object(ids))
+    /// The legacy projection omits container and placement keys. Its editable
+    /// text target IDs come from the same walk as the native view.
+    pub fn score_timeline(&self) -> Vec<TimelineGroup> {
+        self.keyed_score_timeline()
+            .into_iter()
+            .map(Into::into)
+            .collect()
+    }
+
+    fn timeline_group(&self, document: &Arc<str>, node: KeyedNode<'_>) -> KeyedTimelineGroup {
+        let (name, kind) = match node.node.0 {
+            ScoreNodeKind::Group(Group::Poly(root)) => (&root.basic.name, "poly"),
+            ScoreNodeKind::Group(Group::Tracks { name, .. }) => (name, "tracks"),
+            ScoreNodeKind::Group(Group::Patterns(patterns)) => (&patterns.name, "patterns"),
+            _ => unreachable!("a score root is a group"),
+        };
+        KeyedTimelineGroup {
+            key: GroupKey::new(document, node.key),
+            name: name.clone(),
+            kind,
+            layers: node
+                .children()
+                .map(|child| self.timeline_layer(document, child))
                 .collect(),
-        })
-        .collect()
-}
-
-impl Object {
-    fn timeline_layers(&self, ids: &mut impl Iterator<Item = String>) -> Vec<TimelineLayer> {
-        match &self.content {
-            Content::Poly(poly) => timeline_layers(&poly.layers, ids),
-            _ => vec![],
         }
     }
 
-    fn timeline_object(&self, ids: &mut impl Iterator<Item = String>) -> TimelineObject {
-        TimelineObject {
-            name: self.basic.name.clone(),
-            kind: self.kind(),
-            start_beat: self.basic.start.beats,
-            duration_beats: self.basic.duration.beats,
-            color: self.basic.background_color,
-            target: if matches!(self.content, Content::Generic(_)) {
-                ids.next()
-            } else {
-                None
-            },
-            layers: self.timeline_layers(ids),
+    fn timeline_layer(&self, document: &Arc<str>, node: KeyedNode<'_>) -> KeyedTimelineLayer {
+        let (name, muted, solo, audio_clip_count) = match node.node.0 {
+            ScoreNodeKind::Layer(layer) => {
+                (&layer.name, layer.muted, layer.solo, layer.audio.len())
+            }
+            ScoreNodeKind::Pattern(row) => (&row.name, row.muted, row.solo, 0),
+            _ => unreachable!("a container's child is a layer or pattern row"),
+        };
+        KeyedTimelineLayer {
+            key: LayerKey::new(document, node.key),
+            name: name.clone(),
+            muted,
+            solo,
+            audio_clip_count,
+            objects: node
+                .children()
+                .map(|child| self.timeline_object(document, child))
+                .collect(),
+        }
+    }
+
+    fn timeline_object(&self, document: &Arc<str>, node: KeyedNode<'_>) -> KeyedTimelineObject {
+        let ScoreNodeKind::Placement(object) = node.node.0 else {
+            unreachable!("a row's child is a placement");
+        };
+        KeyedTimelineObject {
+            key: PlacementKey::new(document, node.key),
+            name: object.basic.name.clone(),
+            kind: object.kind(),
+            start_beat: object.basic.start.beats,
+            duration_beats: object.basic.duration.beats,
+            color: object.basic.background_color,
+            target: node.node.phrase().map(|_| self.target_id(node.key)),
+            layers: node
+                .children()
+                .map(|child| self.timeline_layer(document, child))
+                .collect(),
+        }
+    }
+}
+
+impl From<KeyedTimelineGroup> for TimelineGroup {
+    fn from(group: KeyedTimelineGroup) -> Self {
+        Self {
+            name: group.name,
+            kind: group.kind,
+            layers: group.layers.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<KeyedTimelineLayer> for TimelineLayer {
+    fn from(layer: KeyedTimelineLayer) -> Self {
+        Self {
+            name: layer.name,
+            muted: layer.muted,
+            solo: layer.solo,
+            audio_clip_count: layer.audio_clip_count,
+            objects: layer.objects.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+impl From<KeyedTimelineObject> for TimelineObject {
+    fn from(object: KeyedTimelineObject) -> Self {
+        Self {
+            name: object.name,
+            kind: object.kind,
+            start_beat: object.start_beat,
+            duration_beats: object.duration_beats,
+            color: object.color,
+            target: object.target,
+            layers: object.layers.into_iter().map(Into::into).collect(),
         }
     }
 }

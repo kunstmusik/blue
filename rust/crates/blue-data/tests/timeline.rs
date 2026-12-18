@@ -90,6 +90,15 @@ fn tracks_and_pattern_sources_preserve_authored_rows() {
     assert_eq!(row.objects.len(), 1);
     assert_eq!(row.objects[0].start_beat, 3.);
     assert_eq!(row.objects[0].target.as_ref(), Some(&targets[3].id));
+
+    let keyed = doc.keyed_score_timeline();
+    let track = &keyed[1].layers[1];
+    let pattern = &keyed[2].layers[0];
+    assert_ne!(track.key, pattern.key);
+    assert_eq!(track.audio_clip_count, 1);
+    assert_eq!(pattern.objects.len(), 1);
+    assert_eq!(pattern.objects[0].target.as_ref(), Some(&targets[3].id));
+    assert_ne!(track.objects[1].key, pattern.objects[0].key);
 }
 
 #[test]
@@ -115,4 +124,82 @@ fn score_end_includes_audio_and_triggered_patterns_only() {
         assert_eq!(t.score_end, end);
         assert_eq!(t.next_marker(), Some(end));
     }
+}
+
+#[test]
+fn native_keys_stay_out_of_xml_and_the_legacy_timeline_shape() {
+    use blue_data::project::TimelineGroup;
+
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(XML, "original.blue", "same:seed").ok);
+    let initial = doc.keyed_score_timeline();
+    let group = &initial[0];
+    let layer = &group.layers[0];
+    let original = &layer.objects[0];
+    let nested = &layer.objects[1].layers[0].objects[0];
+    assert_eq!(original.name, nested.name);
+    assert_ne!(original.key, nested.key);
+    assert_eq!(doc.clone().keyed_score_timeline(), initial);
+    assert_eq!(
+        doc.score_timeline(),
+        initial
+            .clone()
+            .into_iter()
+            .map(TimelineGroup::from)
+            .collect::<Vec<_>>()
+    );
+    let json = serde_json::to_value(doc.score_timeline()).unwrap();
+    assert_eq!(
+        json[0]["layers"][0]["objects"][0],
+        serde_json::json!({
+            "name": original.name,
+            "kind": original.kind,
+            "startBeat": original.start_beat,
+            "durationBeats": original.duration_beats,
+            "color": original.color,
+            "target": original.target,
+            "layers": [],
+        })
+    );
+    assert!(json[0].get("key").is_none());
+    assert!(json[0]["layers"][0].get("key").is_none());
+    let before = doc.project().unwrap().save_xml();
+    for id in [
+        group.key.to_opaque_id(),
+        layer.key.to_opaque_id(),
+        original.key.to_opaque_id(),
+    ] {
+        assert!(!before.contains(&id));
+    }
+    assert!(!doc.load_xml("<invalid>", "invalid.blue", "same:seed").ok);
+    assert_eq!(doc.keyed_score_timeline(), initial);
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+    assert!(doc.to_csd().is_err());
+
+    assert!(doc.load_xml(&before, "reopened.blue", "same:seed").ok);
+    let reopened = doc.keyed_score_timeline();
+    assert_ne!(reopened[0].key, group.key);
+    assert_ne!(reopened[0].layers[0].key, layer.key);
+    assert_ne!(reopened[0].layers[0].objects[0].key, original.key);
+    assert_eq!(doc.project().unwrap().save_xml(), before);
+}
+
+#[test]
+fn equal_legacy_patch_values_still_advance_revision() {
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(XML, "original.blue", "seed").ok);
+    let target = doc.score_targets().remove(0);
+    let patch = doc.patch(
+        Some(target.id),
+        ProjectEdit {
+            score_text: Some(target.text),
+            ..Default::default()
+        },
+    );
+    let xml = doc.project().unwrap().save_xml();
+    let inverse = doc.apply_patch(patch.clone()).unwrap();
+    assert_eq!(inverse.revision, 1);
+    assert_eq!(inverse.edit, patch.edit);
+    assert_eq!(doc.project().unwrap().save_xml(), xml);
+    assert!(doc.apply_patch(patch).is_err());
 }
