@@ -916,6 +916,182 @@ test(
 );
 
 test(
+  'generated Node bindings resize one PianoRoll note through raw WASM and wrapper',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    // Raw WASM binding returns a boolean change flag and preserves state on rejection/no-op.
+    const raw = new bindings.Project();
+    try {
+      assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-resize')).ok);
+      const [rawTarget] = JSON.parse(raw.pianoRollTargets());
+      const { document: rawDoc, revision: rawRev } = JSON.parse(raw.patch(undefined, '{}'));
+      const rawXml = raw.saveXml();
+      assert.equal(
+        raw.applyPianoRoll(
+          JSON.stringify({
+            document: rawDoc,
+            revision: rawRev,
+            target: rawTarget.id,
+            op: { type: 'resizeNote', index: 0, start: 0, duration: 4 },
+          }),
+        ),
+        false,
+      );
+      assert.equal(raw.revision(), rawRev);
+      assert.equal(raw.saveXml(), rawXml);
+      assert.equal(
+        raw.applyPianoRoll(
+          JSON.stringify({
+            document: rawDoc,
+            revision: rawRev,
+            target: rawTarget.id,
+            op: { type: 'resizeNote', index: 0, start: 0, duration: 3 },
+          }),
+        ),
+        true,
+      );
+      assert.equal(raw.revision(), rawRev + 1);
+      assert.throws(
+        () =>
+          raw.applyPianoRoll(
+            JSON.stringify({
+              document: rawDoc,
+              revision: rawRev,
+              target: rawTarget.id,
+              op: { type: 'resizeNote', index: 0, start: 1, duration: 2 },
+            }),
+          ),
+        /stale/i,
+      );
+      assert.throws(
+        () =>
+          raw.applyPianoRoll(
+            JSON.stringify({
+              document: rawDoc,
+              revision: rawRev + 1,
+              target: rawTarget.id,
+              op: { type: 'resizeNote', index: 0, start: 0, duration: 0 },
+            }),
+          ),
+        /positive and advance past start/i,
+      );
+    } finally {
+      raw.free();
+    }
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-resize').ok);
+    const targets = doc.pianoRollTargets();
+    const [{ id: target }] = targets;
+    const initial = targets.map(({ id }) => doc.pianoRoll(id));
+    const { document, revision } = doc.patch(null, {});
+    const patch = { document, revision, target };
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const unchanged = doc.compile();
+    assert.equal(
+      doc.applyPianoRoll({ ...patch, op: { type: 'resizeNote', index: 0, start: 0, duration: 4 } }),
+      false,
+    );
+    for (const op of [
+      ['resizeNote', 0, 0, 3],
+      { type: 'resizeNote', index: 0, start: 0, duration: 3, octave: 8 },
+      { type: 'moveNote', index: 0, start: 0, octave: 8, scaleDegree: 0, duration: 3 },
+      { type: 'resizeNote', index: 0, start: 0 },
+      { type: 'resizeNote', index: 0, start: 0, duration: 3, extra: true },
+      { type: 'restore' },
+      { type: 'restoreSpan', index: 0, start: 0, duration: 3 },
+      { type: 'restorePosition', index: 0, start: 0, octave: 8, scaleDegree: 0 },
+    ]) {
+      assert.throws(() => doc.applyPianoRoll({ ...patch, op }));
+    }
+    assert.throws(
+      () =>
+        doc.applyPianoRoll({
+          ...patch,
+          op: { type: 'resizeNote', index: 11, start: 0, duration: 3 },
+        }),
+      /Piano roll note index outside the authored list/,
+    );
+    for (const op of [
+      { type: 'resizeNote', index: 0, start: 1e308, duration: 1e308 },
+      { type: 'resizeNote', index: 0, start: 0, duration: 0 },
+      { type: 'resizeNote', index: 0, start: 0, duration: -1 },
+      { type: 'resizeNote', index: 0, start: 1e16, duration: 1 },
+    ]) {
+      const expected =
+        op.start === 1e308
+          ? /Piano roll note start and end must be finite/
+          : /Piano roll note duration must be positive and advance past start/;
+      assert.throws(() => doc.applyPianoRoll({ ...patch, op }), expected);
+    }
+    assert.equal(await unchanged, originalCsd);
+    assert.equal(doc.saveXml(), before);
+    assert.equal(doc.revision(), revision);
+
+    const pendingFirst = doc.compile();
+    const first = { ...patch, op: { type: 'resizeNote', index: 0, start: 0, duration: 3 } };
+    assert.equal(doc.applyPianoRoll(first), true);
+    await assert.rejects(pendingFirst, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.throws(() => doc.applyPianoRoll(first), /stale/i);
+
+    const pendingNoop = doc.compile();
+    assert.equal(
+      doc.applyPianoRoll({
+        document,
+        revision: revision + 1,
+        target,
+        op: { type: 'resizeNote', index: 0, start: 0, duration: 3 },
+      }),
+      false,
+    );
+    const firstCsd = await pendingNoop;
+    assert.notEqual(firstCsd, originalCsd);
+
+    const pendingSecond = doc.compile();
+    const second = {
+      document,
+      revision: revision + 1,
+      target,
+      op: { type: 'resizeNote', index: 0, start: 1, duration: 2 },
+    };
+    assert.equal(doc.applyPianoRoll(second), true);
+    await assert.rejects(pendingSecond, aborted);
+    assert.equal(doc.revision(), revision + 2);
+    const expected = structuredClone(initial);
+    expected[0].notes[0] = { start: 1, duration: 2, octave: 8, scaleDegree: 0 };
+    assert.deepEqual(
+      targets.map(({ id }) => doc.pianoRoll(id)),
+      expected,
+    );
+    const saved = doc.saveXml();
+    const secondCsd = await doc.compile();
+    const secondDisk = await doc.compile({ disk: true });
+    assert.ok(doc.load(saved, 'pianoRoll.blue', 'wrapper-resize-reloaded').ok);
+    const reopened = doc.pianoRollTargets();
+    assert.deepEqual(
+      reopened.map(({ id }) => doc.pianoRoll(id)),
+      expected.map((roll, index) => ({ ...roll, id: reopened[index].id })),
+    );
+    assert.throws(() => doc.applyPianoRoll(second), /wrong document/i);
+    assert.equal(await doc.compile(), secondCsd);
+    assert.equal(await doc.compile({ disk: true }), secondDisk);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

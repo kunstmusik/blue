@@ -2,15 +2,118 @@
 //! checked while the original buffer and placement are still current.
 use super::{
     Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
-    Workbench, files, pane,
+    Workbench, files,
     pattern_editor::{PatternEditor, PatternTextRequest},
-    piano_roll::{NoteMoveRequest, PianoRollEditor},
+    piano_roll::{NoteEditRequest, PianoRollEditor},
 };
 use blue_data::project::PatternGridPatch;
 use gpui_kit::{
-    component::dock::{DockPlacement, PaneRef, PanelId},
+    component::dock::{DockArea, DockPlacement, NodeId, PaneNode, PaneRef, PanelId},
     *,
 };
+
+const REGIONS: [DockPlacement; 4] = [
+    DockPlacement::Center,
+    DockPlacement::Left,
+    DockPlacement::Right,
+    DockPlacement::Bottom,
+];
+
+fn visible_tab(area: &DockArea, panel: PanelId) -> Option<(DockPlacement, NodeId)> {
+    REGIONS.into_iter().find_map(|placement| {
+        if placement != DockPlacement::Center && !area.is_dock_open(placement) {
+            return None;
+        }
+        let tree = area.layout(placement)?;
+        let node = tree.find_panel_node(panel)?;
+        if area.is_zoomed() && area.zoomed_group() != Some(node) {
+            return None;
+        }
+        let PaneRef::Tabs { panels, active_ix } = tree.find_node(node)?.kind() else {
+            return None;
+        };
+        (panels.get(active_ix) == Some(&panel)).then_some((placement, node))
+    })
+}
+
+pub(super) struct ScorePanelDock {
+    area: WeakEntity<DockArea>,
+    id: PanelId,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct ScorePanelGeometry {
+    placement: DockPlacement,
+    group: NodeId,
+    zoomed: bool,
+    docks: [Option<Pixels>; 3],
+    splits: Vec<SplitGeometry>,
+}
+
+#[derive(Clone, PartialEq)]
+struct SplitGeometry {
+    id: NodeId,
+    axis: Axis,
+    slots: Vec<(NodeId, Option<Pixels>)>,
+}
+
+// Only ancestors of the editor can change its position inside the region.
+fn find_splits(node: &PaneNode, group: NodeId, splits: &mut Vec<SplitGeometry>) -> bool {
+    if node.id() == group {
+        return true;
+    }
+    if let PaneRef::Split {
+        axis,
+        children,
+        sizes,
+    } = node.kind()
+        && children
+            .iter()
+            .any(|child| find_splits(child, group, splits))
+    {
+        splits.push(SplitGeometry {
+            id: node.id(),
+            axis,
+            slots: children
+                .iter()
+                .map(PaneNode::id)
+                .zip(sizes.iter().copied())
+                .collect(),
+        });
+        return true;
+    }
+    false
+}
+
+impl ScorePanelDock {
+    pub(super) fn geometry(&self, cx: &App) -> Option<ScorePanelGeometry> {
+        let area = self.area.upgrade()?;
+        let area = area.read(cx);
+        let (placement, group) = visible_tab(area, self.id)?;
+        let zoomed = area.is_zoomed();
+        let mut docks = [None; 3];
+        let mut splits = Vec::new();
+        if !zoomed {
+            // The side docks span the full height. The bottom dock shares
+            // the width left over by both sides and the height with center.
+            for (i, region) in REGIONS[1..].iter().copied().enumerate() {
+                let affects_editor = region == placement
+                    || matches!(placement, DockPlacement::Center | DockPlacement::Bottom);
+                if affects_editor && area.is_dock_open(region) {
+                    docks[i] = area.dock_size(region);
+                }
+            }
+            find_splits(area.layout(placement)?.root(), group, &mut splits);
+        }
+        Some(ScorePanelGeometry {
+            placement,
+            group,
+            zoomed,
+            docks,
+            splits,
+        })
+    }
+}
 
 pub(super) struct ScorePanel {
     pub(super) id: PanelId,
@@ -21,24 +124,33 @@ pub(super) struct ScorePanel {
 impl ScorePanel {
     pub(super) fn install(
         project: &Entity<ProjectEditor>,
+        area: &Entity<DockArea>,
         bottom: &mut Vec<Entity<Pane>>,
         subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
         cx: &mut Context<Workbench>,
     ) -> Self {
         let pattern = cx.new(|cx| PatternEditor::new(project.clone(), window, cx));
-        let piano_roll = cx.new(|cx| PianoRollEditor::new(project.clone(), window, cx));
+        let tab = cx.reserve_entity();
+        let id = tab.entity_id().into();
+        let dock = ScorePanelDock {
+            area: area.downgrade(),
+            id,
+        };
+        let piano_roll = cx.new(|cx| PianoRollEditor::new(project.clone(), dock, window, cx));
         let editor =
             cx.new(|cx| ScoreEditor::new(project.clone(), pattern.clone(), piano_roll.clone(), cx));
-        let tab = pane("Score Object Editor", editor, PaneFocus::TrackContainer, cx);
-        let id = tab.entity_id().into();
+        let tab = cx.insert_entity(tab, |cx| {
+            Pane::new("Score Object Editor", editor, PaneFocus::TrackContainer, cx)
+        });
         subscriptions.push(cx.subscribe_in(
             &piano_roll,
             window,
-            |this, view, request: &NoteMoveRequest, window, cx| {
-                if this.score_panel_visible(cx)
-                    && let Some(patch) = view.read(cx).current_move(request, cx)
-                {
+            |this, view, request: &NoteEditRequest, window, cx| {
+                let owns_window = Workbench::owns_window(window, cx);
+                if let Some(patch) = view.update(cx, |editor, cx| {
+                    editor.take_request(request, owns_window, window, cx)
+                }) {
                     this.project_command(ProjectOperation::PianoRoll(patch).into(), window, cx);
                 }
             },
@@ -131,26 +243,21 @@ impl Workbench {
         self.project_panels.as_ref()?.score_editor.as_ref()
     }
 
-    // PaneActivity arrives after the layout mutation. Check the live tab
-    // before publishing a queued request, even when the user moved its pane.
-    fn score_panel_visible(&self, cx: &App) -> bool {
-        let Some(panel) = self.score_panel() else {
-            return false;
-        };
-        let area = self.area.read(cx);
-        self.groups.iter().any(|(placement, _)| {
-            if (*placement == DockPlacement::Center || area.is_dock_open(*placement))
-                && let Some(tree) = area.layout(*placement)
-                && let Some(node) = tree.find_panel_node(panel.id)
-                && area.zoomed_group().is_none_or(|group| group == node)
-                && let Some(PaneRef::Tabs { panels, active_ix }) =
-                    tree.find_node(node).map(|n| n.kind())
-            {
-                panels.get(active_ix) == Some(&panel.id)
+    pub(super) fn score_panel_visible(&self, cx: &App) -> bool {
+        self.score_panel()
+            .is_some_and(|panel| visible_tab(self.area.read(cx), panel.id).is_some())
+    }
+
+    pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
+        if let Some(panel) = self.score_panel() {
+            if !self.score_panel_visible(cx) {
+                panel.cancel_preview(cx);
             } else {
-                false
+                panel
+                    .piano_roll
+                    .update(cx, |editor, cx| editor.cancel_if_dock_changed(cx));
             }
-        })
+        }
     }
 
     pub(super) fn guard_score_editors(&self, cx: &mut App) {

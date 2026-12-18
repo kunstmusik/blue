@@ -241,3 +241,20 @@ The shared [score traversal](../../../rust/crates/blue-data/src/project/score/no
 Independent review uncovered two compiler discrepancies. The [piano roll compiler](../../../rust/crates/blue-data/src/project/score/piano.rs) preserves the terminal degree in PCH when a negative transposition wraps exactly, and computes an exact integral octave power before taking its reciprocal where representable. Compared 752 moves on each of native Rust and Node WASM against live TypeScript after the fixes. Both CSD profiles matched for all pitches on the example scale, two transposed PCH sweeps and a MIDI sweep. The permanent differential tests cover both regressions on all three targets.
 
 On native Rust, Node WASM and Chromium WASM, `pnpm rust:verify` passed 334 XML, 209 CSD, 202 playback and Blue Live pairs, 30 runtime pairs, 114 resource and 14 host CSD cases per target. All 24 JS wrapper tests passed. The 134 paths and 77 distinct examples still load. Without external hosts, 46 paths and 27 distinct projects generate CSD. The desktop suite passed 256 tests with three ignored, plus a separate offline engine check. Formatting, Clippy with and without the zoom probe, bundle notices, workspace tests, lint, governance, license inventories and strict OpenSpec checks passed. No audible, physical hardware or speed acceptance claim.
+
+## Phase 28 piano roll note resizing
+
+At the Phase 28 baseline `ae130ebaa`, the [placed piano roll fixture](../../../examples/soundObjects/pianoRoll.blue) uses a 13-degree scale. The first placement starts at beat 5 and fits eight local beats into six score beats. The [live TypeScript comparison](../../../rust/parity/piano-roll27.mjs) checks all three rolls, diagnostics, canonical XML and complete realtime and disk CSD, including reload after each trim. The generated mixer parameter ID normalization is unchanged.
+
+| Edit to note 8.00 | Local start, duration | Score start, duration | Changed events per profile |
+| ----------------- | --------------------- | --------------------- | -------------------------- |
+| Original          | 0, 4                  | 5, 3                  | 0                          |
+| Trim right        | 0, 3                  | 5, 2.25               | 1                          |
+| Then trim left    | 1, 2                  | 5.75, 1.5             | 1                          |
+| Extend original   | 0, 12                 | 5, 6                  | 11                         |
+
+Independent review found that successful resizes all targeted index 0. A separate case now trims index 1 and checks the 784.87674 Hz event. The extension case checks all 11 event changes independently of the full reference comparison. The placement duration stays at six beats, so the second chord moves from beat 8 to 7 and the other notes last two beats. No fixture, example hash or generation baseline changed.
+
+[Native tests](../../../rust/crates/blue-data/tests/piano_roll.rs) cover exact inverse replay, nested fields and overrides, restoring a historical zero duration, saving and reloading a start of −0.25 with duration 1/64, and rejecting malformed, stale, nonfinite and collapsed edits. [JS tests](../../../rust/js/index.test.mjs) cover the raw WASM call and wrapper. Only a committed change cancels pending compilation. [Desktop verification](../desktop-workbench/evidence.md#phase-28-piano-roll-note-resizing) covers history across saves, branching, failed publication and playback invalidation.
+
+All nine native piano roll tests passed. The focused `placed PianoRoll` run passed nine XML and nine CSD comparisons per target, including six placed-roll cases and three prerequisites. In `pnpm rust:verify`, native Rust, Node WASM and Chromium WASM each passed 69 timing, 338 XML, 213 CSD, 202 playback and Blue Live pairs, 30 runtime pairs, 114 standalone resource and 14 host CSD checks. All 25 JS tests passed. Original and canonical reloads still accept 134/134 paths (77/77 distinct projects). Without external hosts, 46 paths (27 distinct projects) generate both CSD profiles.

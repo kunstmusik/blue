@@ -3,7 +3,7 @@ use blue_data::project::{PianoNoteProjection, PianoRollProjection};
 use gpui_kit::*;
 use std::{cell::Cell, ops::Range, rc::Rc};
 
-use crate::style::scale;
+use crate::{style::scale, zoom::preferences::Level};
 
 pub(super) const PITCH_WIDTH: f32 = 72.;
 pub(super) const SCROLLBAR_WIDTH: f32 = 10.;
@@ -11,6 +11,25 @@ const MIDI_ROWS: i64 = 128;
 const OCTAVES: i64 = 16;
 const MIDDLE_OCTAVE: i64 = 8;
 const SCROLLBAR_EXTENT: f64 = 16_777_216.;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum NotePart {
+    Left,
+    Body,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ResizeEdge {
+    Left,
+    Right,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct NoteHit {
+    pub(super) index: usize,
+    pub(super) part: NotePart,
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Scroll {
@@ -123,6 +142,7 @@ pub(super) struct Space {
     pub(super) domain: Domain,
     pub(super) beat_px: f64,
     pub(super) row_px: f64,
+    zoom_percent: f64,
 }
 
 impl Space {
@@ -134,10 +154,16 @@ impl Space {
         scroll: Scroll,
         center: bool,
     ) -> Self {
-        let factor = f64::from(scale(rem));
-        let beat_px = domain.beat_width * factor;
-        let row_px = domain.row_height * factor;
-        let track = px(SCROLLBAR_WIDTH) * scale(rem);
+        let factor = scale(rem);
+        let percent = f64::from(factor) * 100.;
+        // Recover the integer app zoom before it can move an exact snap or hit boundary.
+        // Keep the measured scale when the theme uses a different baseline rem.
+        let zoom_percent = Level::new(percent.round() as u16)
+            .filter(|level| level.factor() == factor)
+            .map_or(percent, |level| f64::from(level.percent()));
+        let beat_px = scaled_length(domain.beat_width, zoom_percent);
+        let row_px = scaled_length(domain.row_height, zoom_percent);
+        let track = px(scaled_length(f64::from(SCROLLBAR_WIDTH), zoom_percent) as f32);
         let mut usable = bounds.size;
         let content_width = domain.end * beat_px;
         let content_height = domain.rows as f64 * row_px;
@@ -162,6 +188,7 @@ impl Space {
             domain,
             beat_px,
             row_px,
+            zoom_percent,
         };
         if center {
             let span = space.row_span();
@@ -170,6 +197,10 @@ impl Space {
         }
         space.scroll = space.clamped_scroll(space.scroll);
         space
+    }
+
+    fn scaled(self, length: f64) -> f64 {
+        scaled_length(length, self.zoom_percent)
     }
 
     fn beat_span(self) -> f64 {
@@ -223,6 +254,11 @@ impl Space {
         (pixels(self.grid.size.width), pixels(self.grid.size.height))
     }
 
+    #[cfg(test)]
+    pub(super) fn extent_end(self) -> f64 {
+        self.domain.end
+    }
+
     pub(super) fn visible_grid(self) -> Bounds<Pixels> {
         let height = pixels(self.grid.size.height)
             .min(self.y(self.domain.rows))
@@ -255,7 +291,7 @@ impl Space {
         let span = pixels(clip.size.height) / self.row_px;
         self.scroll.row = reveal(self.scroll.row + row_offset, span, row, row + 1.) - row_offset;
 
-        let min_width = f64::from(scale(self.rem)) * 4. / self.beat_px;
+        let min_width = self.scaled(4.) / self.beat_px;
         let beat_offset = pixels(clip.left() - self.bounds.left()) / self.beat_px;
         let span = pixels(clip.size.width) / self.beat_px;
         let start = note.start;
@@ -268,36 +304,90 @@ impl Space {
     fn note_coords(self, note: &PianoNoteProjection) -> Option<(f64, f64, f64)> {
         let row = self.domain.row(note)?;
         let left = self.x(note.start);
-        let scale = f64::from(scale(self.rem));
-        let right = (self.x(note.start + note.duration) - scale).max(left + 4. * scale);
+        let right =
+            (self.x(note.start + note.duration) - self.scaled(1.)).max(left + self.scaled(4.));
         Some((left, self.y(row), right))
     }
 
     /// The painted rectangle intersects the viewport before converting to GPUI pixels.
     pub(super) fn visible_note(self, note: &PianoNoteProjection) -> Option<Bounds<Pixels>> {
         let (left, top, right) = self.note_coords(note)?;
-        let inset = f64::from(scale(self.rem)).min(self.row_px / 4.);
+        let inset = self.scaled(1.).min(self.row_px / 4.);
         self.clipped_bounds(left, top + inset, right, top + self.row_px - inset)
     }
 
     #[cfg(test)]
     pub(super) fn note_bounds(self, note: &PianoNoteProjection) -> Option<Bounds<Pixels>> {
         let (left, top, right) = self.note_coords(note)?;
-        let inset = f64::from(scale(self.rem)).min(self.row_px / 4.);
+        let inset = self.scaled(1.).min(self.row_px / 4.);
         Some(self.rect(left, top + inset, right, top + self.row_px - inset))
     }
 
-    pub(super) fn hit_note(self, point: Point<Pixels>, note: &PianoNoteProjection) -> bool {
-        let Some(row) = self.domain.row(note) else {
-            return false;
-        };
-        let scale = f64::from(scale(self.rem));
+    fn hit_horizontal(self, note: &PianoNoteProjection) -> (f64, f64) {
         let left = self.x(note.start);
-        let top = self.y(row);
-        let right = self.x(note.start + note.duration).max(left + 4. * scale);
-        let local_x = pixels(point.x - self.bounds.left());
-        let local_y = pixels(point.y - self.bounds.top());
-        local_x >= left && local_x <= right && local_y >= top && local_y < top + self.row_px
+        let width = (note.duration * self.beat_px).max(self.scaled(4.));
+        (left, width)
+    }
+
+    fn absolute_x(self, x: f64) -> Pixels {
+        self.bounds.left() + px(x as f32)
+    }
+
+    fn row_boundary(self, row: i64) -> Pixels {
+        self.bounds.top() + px(self.y(row) as f32)
+    }
+
+    #[cfg(test)]
+    pub(super) fn note_hit_bounds(self, note: &PianoNoteProjection) -> Option<Bounds<Pixels>> {
+        let row = self.domain.row(note)?;
+        let (left, width) = self.hit_horizontal(note);
+        let origin = point(self.absolute_x(left), self.row_boundary(row));
+        Some(Bounds::new(
+            origin,
+            size(
+                self.absolute_x(left + width) - origin.x,
+                self.row_boundary(row + 1) - origin.y,
+            ),
+        ))
+    }
+
+    pub(super) fn hit_note_at(
+        self,
+        point: Point<Pixels>,
+        notes: &[PianoNoteProjection],
+    ) -> Option<NoteHit> {
+        if !self.contains_grid(point) {
+            return None;
+        }
+        notes.iter().enumerate().rev().find_map(|(index, note)| {
+            self.hit_note_part(point, note)
+                .map(|part| NoteHit { index, part })
+        })
+    }
+
+    fn hit_note_part(self, point: Point<Pixels>, note: &PianoNoteProjection) -> Option<NotePart> {
+        let row = self.domain.row(note)?;
+        let (left, width) = self.hit_horizontal(note);
+        let right = left + width;
+        if !left.is_finite() || !right.is_finite() {
+            return None;
+        }
+        // Use the same rounded pixel coordinates as the grid and pointer events.
+        if point.x < self.absolute_x(left)
+            || point.x > self.absolute_x(right)
+            || point.y < self.row_boundary(row)
+            || point.y >= self.row_boundary(row + 1)
+        {
+            return None;
+        }
+        let edge = self.scaled(5.).min(width / 3.);
+        if point.x < self.absolute_x(left + edge) {
+            Some(NotePart::Left)
+        } else if point.x > self.absolute_x(right - edge) {
+            Some(NotePart::Right)
+        } else {
+            Some(NotePart::Body)
+        }
     }
 
     pub(super) fn clipped_bounds(
@@ -331,17 +421,123 @@ impl Space {
 
     pub(super) fn drag_beat(self, x: Pixels) -> f64 {
         let beat = self.beat_at(x);
-        self.domain.snap.map_or(beat, |step| {
-            let steps = beat / step;
-            let floor = steps.floor();
-            // Match Math.round at negative half steps as well.
-            let rounded = if steps - floor >= 0.5 {
-                floor + 1.
-            } else {
-                floor
+        self.domain.snap.map_or(beat, |step| round_snap(beat, step))
+    }
+
+    fn resize_displacement(
+        self,
+        edge: ResizeEdge,
+        anchor: f64,
+        press_x: Pixels,
+        pointer_x: Pixels,
+    ) -> f64 {
+        let press = pixels(press_x);
+        let pointer = pixels(pointer_x);
+        let delta = pointer - press;
+        if self.zoom_percent == 100. {
+            return delta / self.domain.beat_width;
+        }
+        // Remove zoom in pixel units first so exact pixel offsets stay exact.
+        let raw = (delta * 100. / self.zoom_percent) / self.domain.beat_width;
+        if let Some(step) = self.domain.snap {
+            let edge_beat = anchor + raw;
+            // Right resize advances past the snapped beat and left resize changes at the half step.
+            let boundary_beat = match edge {
+                ResizeEdge::Right => round_snap(edge_beat, step),
+                ResizeEdge::Left => ((edge_beat / step).floor() + 0.5) * step,
             };
-            rounded * step
-        })
+            let boundary = boundary_beat - anchor;
+            let unzoomed = boundary * self.domain.beat_width;
+            let projected = press + self.scaled(unzoomed);
+            // An exact unzoomed offset can land between two GPUI pixels at zoom.
+            // Recover it only at the pointer coordinate GPUI can represent.
+            if unzoomed == f64::from(unzoomed as f32)
+                && projected != pointer
+                && px(projected as f32) == pointer_x
+            {
+                return boundary;
+            }
+        }
+        raw
+    }
+
+    pub(super) fn resize_note(
+        self,
+        note: &PianoNoteProjection,
+        edge: ResizeEdge,
+        press_x: Pixels,
+        pointer_x: Pixels,
+    ) -> Option<(f64, f64)> {
+        let start = note.start;
+        let duration = note.duration;
+        if pointer_x == press_x {
+            return Some((start, duration));
+        }
+        let end = start + duration;
+        let min_duration = 5. / self.domain.beat_width;
+        let anchor = match edge {
+            ResizeEdge::Right => end,
+            ResizeEdge::Left => start,
+        };
+        let raw = self.resize_displacement(edge, anchor, press_x, pointer_x);
+        if raw == 0. {
+            return Some((start, duration));
+        }
+        if !start.is_finite()
+            || !duration.is_finite()
+            || !end.is_finite()
+            || !min_duration.is_finite()
+            || !raw.is_finite()
+        {
+            return None;
+        }
+        // Keep Electron's arithmetic order so floating-point snap ties match.
+        let next = match edge {
+            ResizeEdge::Right => {
+                let mut adjust = raw.max(-duration + min_duration);
+                if let Some(step) = self.domain.snap {
+                    let snapped = round_snap(end + adjust, step) - end;
+                    adjust = if snapped < adjust {
+                        snapped + step
+                    } else {
+                        snapped
+                    };
+                }
+                (start, min_duration.max(duration + adjust))
+            }
+            ResizeEdge::Left => {
+                if end < min_duration {
+                    return Some((start, duration));
+                }
+                let limit = duration - min_duration;
+                let mut adjust = raw.max(-start).min(limit);
+                if let Some(step) = self.domain.snap {
+                    let snapped = round_snap(start + adjust, step) - start;
+                    adjust = if snapped > limit {
+                        snapped - step
+                    } else {
+                        snapped
+                    };
+                }
+                let next_start = (start + adjust).max(0.);
+                if next_start == start && duration >= min_duration {
+                    return Some((start, duration));
+                }
+                (next_start, min_duration.max(end - next_start))
+            }
+        };
+        if next == (start, duration) {
+            return Some(next);
+        }
+        if !next.0.is_finite()
+            || !next.1.is_finite()
+            || next.1 <= 0.
+            || !(next.0 + next.1).is_finite()
+            || next.0 + next.1 <= next.0
+        {
+            return None;
+        }
+        Some(next)
     }
 
     pub(super) fn displaced_pitch(self, note: &PianoNoteProjection, delta: i64) -> (i64, i64) {
@@ -358,6 +554,22 @@ impl Space {
         }
         (next / self.domain.degrees, next % self.domain.degrees)
     }
+}
+
+fn scaled_length(length: f64, zoom_percent: f64) -> f64 {
+    length * zoom_percent / 100.
+}
+
+fn round_snap(value: f64, step: f64) -> f64 {
+    let steps = value / step;
+    let floor = steps.floor();
+    // Match Math.round at negative half steps as well.
+    let rounded = if steps - floor >= 0.5 {
+        floor + 1.
+    } else {
+        floor
+    };
+    rounded * step
 }
 
 fn reveal(offset: f64, span: f64, start: f64, end: f64) -> f64 {

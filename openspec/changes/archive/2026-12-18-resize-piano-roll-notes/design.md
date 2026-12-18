@@ -2,7 +2,7 @@
 
 ## Context
 
-Phase 27 at `403d05801` already resolves placed rolls, projects ordered notes, moves one note and owns history and playback invalidation. Use the [same example and test surfaces](../../specs/project-editing/evidence.md#phase-27-piano-roll-note-movement). The [proposal](proposal.md) and the [document](specs/project-editing/spec.md) and [desktop](specs/desktop-workbench/spec.md) scenarios define scope.
+Phase 27 at `403d05801` already resolves placed rolls, projects ordered notes, moves one note and owns history and playback invalidation. Use the [same example and test surfaces](../../../specs/project-editing/evidence.md#phase-27-piano-roll-note-movement). The [proposal](proposal.md) and the [document](specs/project-editing/spec.md) and [desktop](specs/desktop-workbench/spec.md) scenarios define scope.
 
 ## Goals / Non-Goals
 
@@ -83,10 +83,14 @@ Electron can settle the last preview on release or history commands. Recompute a
 - The example scales eight local beats into six. In the captured trims other notes still end at 8. Live TypeScript confirmed exactly one replaced event per trim in each profile, retaining instrument 1 and trailing fields `261.62558 261.62558 80 0 1`. Assert that separately. For a separate edit of the original note to `(0, 12)`, the live reference retimes all 11 events in the roll in both profiles. The first duration becomes 6 and the sibling at frequency `784.87674` lasts 2 beats from beat 5. Canonical reload preserved both profiles. Give this case its own expectation for a change, independent of the harness's single-event `replaces` assertion.
 - The public Rust enum gains a variant. Check every exhaustive match, including the desktop's currently irrefutable move binding and the native and browser test drivers. Preserve Phase 27 move, tuning and stale-request regressions.
 
+## Implementation review
+
+The gesture keeps its original edge and requires drag input before release. At fractional app zoom, the editor uses the exact zoom percentage and checks whether a snap boundary projects back to the same pointer coordinate. This prevents a full extra beat at exact boundaries without treating adjacent positions as ties. The editor keeps its cancellation guards through delivery. The workbench also checks visibility synchronously on a tab switch because a switch away and back can coalesce before repaint. See [desktop results](../../../specs/desktop-workbench/evidence.md#phase-28-piano-roll-note-resizing) and [portable results](../../../specs/project-editing/evidence.md#phase-28-piano-roll-note-resizing).
+
 ## Migration Plan
 
 Ship the operation, declarations and consumers together. Roll back those changes together if necessary. Existing note fields store both times, so saved projects require no conversion and runtime keys stay out of XML.
 
 ## Constitution and license review
 
-Original work in the existing GPL-3.0-or-later Rust, GPUI and parity scopes. Use Electron as a behavioral reference and the MIT Blue data package as a live reference. Preserve `rust/LICENSE-blue-data-MIT` and existing notices. Read the example in place and use disposable copies for save tests. No new dependencies, embedded material, assets or packaging changes. Recheck both locked inventories per [licensing guidance](../../../LICENSING.md). No XML migration, new host access, foreign callbacks, embedded script execution or device audio.
+Original work in the existing GPL-3.0-or-later Rust, GPUI and parity scopes. Use Electron as a behavioral reference and the MIT Blue data package as a live reference. Preserve `rust/LICENSE-blue-data-MIT` and existing notices. Read the example in place and use disposable copies for save tests. No new dependencies, embedded material, assets or packaging changes. Recheck both locked inventories per [licensing guidance](../../../../LICENSING.md). No XML migration, new host access, foreign callbacks, embedded script execution or device audio.

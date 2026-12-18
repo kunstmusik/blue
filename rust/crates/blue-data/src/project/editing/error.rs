@@ -56,6 +56,7 @@ pub enum EditError {
     UnsupportedPianoRollTarget,
     PianoNoteIndex,
     InvalidPianoNoteTime,
+    InvalidPianoNoteDuration,
     InvalidPianoNotePitch,
     MarkerIndex,
     InvalidMarkerName,
@@ -126,6 +127,9 @@ impl fmt::Display for EditError {
             Self::UnsupportedPianoRollTarget => "Target is not an editable placed PianoRoll",
             Self::PianoNoteIndex => "Piano roll note index outside the authored list",
             Self::InvalidPianoNoteTime => "Piano roll note start and end must be finite",
+            Self::InvalidPianoNoteDuration => {
+                "Piano roll note duration must be positive and advance past start"
+            }
             Self::InvalidPianoNotePitch => "Piano roll note pitch outside the authored grid",
             Self::MarkerIndex => "Marker index outside the authored list",
             Self::InvalidMarkerName => "Marker name contains an invalid XML character",

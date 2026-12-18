@@ -170,12 +170,40 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'moveNote', index: 0, start, octave, scaleDegree },
       });
       if (changed) throw new Error('Reapplying the same note coordinates changed the project');
+      const resized: boolean = project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        op: { type: 'resizeNote', index: 0, start, duration: note.duration },
+      });
+      if (resized) throw new Error('Reapplying the same note span changed the project');
       project.applyPianoRoll({
         document,
         revision,
         target,
         // @ts-expect-error moveNote takes individual named coordinates
         op: { type: 'moveNote', index: 0, coordinates: [start, octave, scaleDegree] },
+      });
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error resizeNote requires a duration
+        op: { type: 'resizeNote', index: 0, start },
+      });
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error resizeNote does not accept pitch fields
+        op: { type: 'resizeNote', index: 0, start, duration: note.duration, octave },
+      });
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error history restore variants are private
+        op: { type: 'restoreSpan', index: 0, start, duration: note.duration },
       });
     }
     const { document, revision, snapValue } = project.markerState();

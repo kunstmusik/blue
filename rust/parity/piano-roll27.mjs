@@ -47,6 +47,44 @@ export function pianoRollCases({ add }) {
       },
     ],
   });
+
+  const resize = (start, duration) => ({ type: 'resizeNote', index: 0, start, duration });
+  const originalEvent = noteLine('5.0', '261.62558');
+  const firstTrimEvent = 'i1\t5.0\t2.25\t261.62558\t261.62558\t80\t0\t1';
+  const secondTrimEvent = 'i1\t5.75\t1.5\t261.62558\t261.62558\t80\t0\t1';
+  add('placed PianoRoll note first trim', xml, {
+    pianoRollSteps: [{ op: resize(0, 3), replaces: [originalEvent, firstTrimEvent] }],
+  });
+  add('placed PianoRoll resize second note', xml, {
+    pianoRollSteps: [
+      {
+        op: { ...resize(0, 3), index: 1 },
+        replaces: [noteLine('5.0', '784.87674'), 'i1\t5.0\t2.25\t784.87674\t784.87674\t80\t0\t1'],
+      },
+    ],
+  });
+  add('placed PianoRoll note resize', xml, {
+    pianoRollSteps: [
+      { op: { ...resize(0, 3), index: 11 }, invalid: 'index' },
+      { op: resize(1e308, 1e308), invalid: 'time' },
+      { op: resize(0, 0), invalid: 'duration' },
+      { op: resize(0, -1), invalid: 'duration' },
+      { op: resize(1e16, 1), invalid: 'duration' },
+      { op: resize(0, 4) },
+      { op: resize(0, 3), replaces: [originalEvent, firstTrimEvent] },
+      { op: resize(0, 3) },
+      { op: resize(1, 2), replaces: [firstTrimEvent, secondTrimEvent] },
+      { op: resize(1, 2) },
+    ],
+  });
+  add('placed PianoRoll note extension', xml, {
+    pianoRollSteps: [
+      {
+        op: resize(0, 12),
+        extendsRoll: true,
+      },
+    ],
+  });
 }
 
 function pianoRolls(project) {
@@ -111,16 +149,21 @@ export function pianoRollReference(name, xml, edits) {
   assert.equal(before.rolls[0].degrees, 13);
   assert.deepEqual(before.rolls[0].notes[0], { start: 0, duration: 4, octave: 8, scaleDegree: 0 });
   let previous = before;
-  const steps = edits.map(({ op, invalid, replaces }) => {
+  const steps = edits.map(({ op, invalid, replaces, extendsRoll }) => {
     if (!invalid) {
       const note = roll.getNotes()[op.index];
-      note.setStart(op.start);
-      note.setOctave(op.octave);
-      note.setScaleDegree(op.scaleDegree);
+      if (op.type === 'resizeNote') {
+        note.setStart(op.start);
+        note.setDuration(op.duration);
+      } else {
+        note.setStart(op.start);
+        note.setOctave(op.octave);
+        note.setScaleDegree(op.scaleDegree);
+      }
     }
     const snapshot = capture(project);
     const changed = snapshot.xml !== previous.xml;
-    assert.equal(changed, Boolean(replaces));
+    assert.equal(changed, Boolean(replaces || extendsRoll));
     if (replaces) {
       const [oldEvent, movedEvent] = replaces;
       for (const profile of ['toCSD', 'toDiskCSD']) {
@@ -129,6 +172,23 @@ export function pianoRollReference(name, xml, edits) {
         assert.ok(!lines.includes(movedEvent));
         const expected = lines.map((line) => (line === oldEvent ? movedEvent : line)).sort();
         assert.deepEqual(snapshot.csd[profile].split('\n').sort(), expected);
+      }
+    } else if (extendsRoll) {
+      // The local extent changes from 8 to 12. The placement still spans beats
+      // 5–11, so the second chord now starts at 7 and the siblings last 2 beats.
+      for (const profile of ['toCSD', 'toDiskCSD']) {
+        let retimed = 0;
+        const expected = previous.csd[profile].split('\n').map((line) => {
+          if (!/^i1\t(5|8)\.0\t3\t/.test(line)) return line;
+          retimed++;
+          if (line === 'i1\t5.0\t3\t261.62558\t261.62558\t80\t0\t1')
+            return 'i1\t5.0\t6\t261.62558\t261.62558\t80\t0\t1';
+          return line
+            .replace(/^i1\t8\.0\t3\t/, 'i1\t7.0\t2\t')
+            .replace(/^i1\t5\.0\t3\t/, 'i1\t5.0\t2\t');
+        });
+        assert.equal(retimed, 11, profile);
+        assert.deepEqual(snapshot.csd[profile].split('\n').sort(), expected.sort(), profile);
       }
     } else {
       assert.deepEqual(snapshot, previous);

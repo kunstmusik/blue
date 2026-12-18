@@ -1,6 +1,11 @@
 use super::*;
-use crate::{project::PianoRollBinding, workbench::piano_roll::PianoRollEditor};
-use gpui::{MouseButton::Left, Pixels, Point};
+use crate::{
+    project::PianoRollBinding,
+    workbench::piano_roll::{NoteEditRequest, PianoRollEditor},
+};
+use gpui::{
+    CursorStyle, MouseButton::Left, MouseExitEvent, Pixels, Point, ScrollDelta, ScrollEvent,
+};
 use std::{path::Path, rc::Rc, sync::atomic::Ordering};
 
 const GRID: &str = "piano-roll-grid";
@@ -10,6 +15,21 @@ fn fixture() -> String {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/soundObjects/pianoRoll.blue"),
     )
     .unwrap()
+}
+
+fn setup_active(
+    cx: &mut TestAppContext,
+    xml: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
+    let (dir, shell, project, mut view) = setup(cx, xml);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    (dir, shell, project, view)
 }
 
 fn editor(shell: &Entity<Workbench>, cx: &App) -> Entity<PianoRollEditor> {
@@ -42,9 +62,34 @@ fn release(view: &mut VisualTestContext, to: Point<Pixels>) {
     view.run_until_parked();
 }
 
+fn defer_edit(view: &mut VisualTestContext, roll: &Entity<PianoRollEditor>) -> NoteEditRequest {
+    view.update(|window, cx| {
+        let request = roll.update(cx, |e, _| e.defer_gesture_for_test());
+        assert!(roll.read(cx).request_is_current(&request, window, cx));
+        request
+    })
+}
+
+fn emit_edit(
+    view: &mut VisualTestContext,
+    roll: &Entity<PianoRollEditor>,
+    request: NoteEditRequest,
+) {
+    view.update(|_, cx| roll.update(cx, |_, cx| cx.emit(request)));
+    view.run_until_parked();
+}
+
+fn focus_roll(view: &mut VisualTestContext, roll: &Entity<PianoRollEditor>) {
+    view.update(|window, cx| {
+        let focus = roll.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+    });
+    view.run_until_parked();
+}
+
 #[gpui::test]
 fn a_note_move_uses_the_roll_scale_and_publishes_once(cx: &mut TestAppContext) {
-    let (dir, shell, project, mut view) = setup(cx, &fixture());
+    let (dir, shell, project, mut view) = setup_active(cx, &fixture());
     click(&mut view, FIRST);
     assert!(view.debug_bounds("score-properties-name").is_some());
     let roll = cx.read(|cx| editor(&shell, cx));
@@ -108,7 +153,7 @@ fn a_note_move_uses_the_roll_scale_and_publishes_once(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn stale_and_cancelled_note_drags_cannot_consume_redo(cx: &mut TestAppContext) {
-    let (_dir, shell, project, mut view) = setup(cx, &fixture());
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let bound = |cx: &App| binding(&project, cx);
@@ -144,77 +189,57 @@ fn stale_and_cancelled_note_drags_cannot_consume_redo(cx: &mut TestAppContext) {
 fn a_click_selects_without_snapping_and_a_delayed_patch_cannot_target_a_sibling(
     cx: &mut TestAppContext,
 ) {
-    let (_dir, shell, project, mut view) = setup(cx, &fixture());
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
     click(&mut view, FIRST);
     let first = cx.read(|cx| binding(&project, cx));
     let roll = cx.read(|cx| editor(&shell, cx));
-    let note = view.update(|_, cx| roll.read(cx).note_bounds(0).unwrap());
+    let note = cx.read(|cx| roll.read(cx).note_bounds(0).unwrap());
     view.simulate_click(note.center(), Modifiers::default());
     view.run_until_parked();
     assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
     assert_eq!(cx.read(|cx| binding(&project, cx)), first);
-    let request = |cx: &App| {
-        roll.read(cx)
-            .move_request(blue_data::project::PianoRollEdit::MoveNote {
-                index: 0,
-                start: 1.,
-                octave: 8,
-                scale_degree: 1,
-            })
-            .unwrap()
-    };
+
     click(&mut view, FIRST);
     assert!(Rc::ptr_eq(&first, &cx.read(|cx| binding(&project, cx))));
-    let sibling_request = cx.read(request);
-    let roundtrip_request = cx.read(request);
+    drag(&mut view, &roll);
+    let sibling_request = defer_edit(&mut view, &roll);
     click(&mut view, SECOND);
     let second = cx.read(|cx| binding(&project, cx));
     assert_ne!(first.roll.id, second.roll.id);
     assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), None);
-    view.update(|_, cx| roll.update(cx, |_, cx| cx.emit(sibling_request)));
-    view.run_until_parked();
+    emit_edit(&mut view, &roll, sibling_request);
     assert_eq!(cx.read(|cx| binding(&project, cx)), second);
+
     click(&mut view, FIRST);
-    view.simulate_click(note.center(), Modifiers::default());
-    view.run_until_parked();
-    view.update(|_, cx| roll.update(cx, |_, cx| cx.emit(roundtrip_request)));
-    view.run_until_parked();
+    drag(&mut view, &roll);
+    let roundtrip_request = defer_edit(&mut view, &roll);
+    click(&mut view, SECOND);
+    click(&mut view, FIRST);
+    focus_roll(&mut view, &roll);
+    emit_edit(&mut view, &roll, roundtrip_request);
     assert_eq!(cx.read(|cx| binding(&project, cx)), first);
 
+    drag(&mut view, &roll);
+    let earlier_press = defer_edit(&mut view, &roll);
     let other_note = cx.read(|cx| roll.read(cx).note_bounds(2).unwrap());
-    let earlier_press = cx.read(request);
     view.simulate_click(other_note.center(), Modifiers::default());
     view.run_until_parked();
     assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(2));
     view.simulate_click(note.center(), Modifiers::default());
     view.run_until_parked();
-    view.update(|_, cx| roll.update(cx, |_, cx| cx.emit(earlier_press)));
-    view.run_until_parked();
+    emit_edit(&mut view, &roll, earlier_press);
     assert_eq!(cx.read(|cx| binding(&project, cx)), first);
-
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]
 fn switching_to_output_invalidates_a_move_in_the_same_event_turn(cx: &mut TestAppContext) {
-    let (_dir, shell, project, mut view) = setup(cx, &fixture());
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let first = cx.read(|cx| binding(&project, cx));
-    let note = cx.read(|cx| roll.read(cx).note_bounds(0).unwrap());
-    view.simulate_click(note.center(), Modifiers::default());
-    view.run_until_parked();
-    let queued = cx.read(|cx| {
-        roll.read(cx)
-            .move_request(blue_data::project::PianoRollEdit::MoveNote {
-                index: 0,
-                start: 1.,
-                octave: 8,
-                scale_degree: 1,
-            })
-            .unwrap()
-    });
-    assert!(cx.read(|cx| roll.read(cx).current_move(&queued, cx).is_some()));
+    drag(&mut view, &roll);
+    let queued = defer_edit(&mut view, &roll);
     view.update(|window, cx| {
         shell.update(cx, |s, cx| s.show_output(window, cx));
         roll.update(cx, |_, cx| cx.emit(queued));
@@ -227,7 +252,7 @@ fn switching_to_output_invalidates_a_move_in_the_same_event_turn(cx: &mut TestAp
 
 #[gpui::test]
 fn pending_properties_block_note_moves_and_dock_changes_cancel_previews(cx: &mut TestAppContext) {
-    let (_dir, shell, project, mut view) = setup(cx, &fixture());
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let bound = |cx: &App| binding(&project, cx);
@@ -296,7 +321,7 @@ fn release_below_the_last_pitch_cancels_the_note_move(cx: &mut TestAppContext) {
     let start = scale + xml[scale..].find("<ratios>").unwrap();
     let end = start + xml[start..].find("</ratios>").unwrap();
     xml.replace_range(start..end, "<ratios><ratio>1</ratio>");
-    let (_dir, shell, project, mut view) = setup(cx, &xml);
+    let (_dir, shell, project, mut view) = setup_active(cx, &xml);
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let original = cx.read(|cx| binding(&project, cx));
@@ -318,4 +343,631 @@ fn release_below_the_last_pitch_cancels_the_note_move(cx: &mut TestAppContext) {
         cx.read(|cx| project.read(cx).history().unwrap().redo_label()),
         Some("Move Piano Roll Note")
     );
+}
+
+fn edge_drag(
+    view: &mut VisualTestContext,
+    roll: &Entity<PianoRollEditor>,
+    index: usize,
+    left_edge: bool,
+    dx: f32,
+) -> Point<Pixels> {
+    let note = view.update(|_, cx| roll.read(cx).note_hit_bounds(index).unwrap());
+    let from = if left_edge {
+        point(note.left() + px(2.), note.center().y)
+    } else {
+        point(note.right() - px(3.), note.center().y)
+    };
+    let to = from + point(px(dx), px(0.));
+    let grid = view.debug_bounds(GRID).unwrap();
+    assert!(
+        grid.contains(&from) && grid.contains(&to),
+        "{grid:?} {note:?} {from:?} {to:?}"
+    );
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.run_until_parked();
+    view.simulate_mouse_down(from, Left, mods);
+    view.simulate_mouse_move(to, Left, mods);
+    view.run_until_parked();
+    to
+}
+
+#[gpui::test]
+fn resizing_both_edges_tracks_cursor_preview_save_history_branching_and_failed_publish(
+    cx: &mut TestAppContext,
+) {
+    let (dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let bound = |cx: &App| binding(&project, cx);
+    let get_csd = |cx: &App| project.read(cx).csd().unwrap();
+    let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
+    let original = cx.read(bound);
+    let original_csd = cx.read(get_csd);
+    let original_extent = cx.read(|cx| roll.read(cx).extent_end().unwrap());
+    let note_hit = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap());
+
+    // Hover cursor matches edge vs body and stays absent during a body move.
+    let mods = Modifiers::default();
+    let right_edge = point(note_hit.right() - px(3.), note_hit.center().y);
+    let left_edge = point(note_hit.left() + px(2.), note_hit.center().y);
+    let body = note_hit.center();
+    view.simulate_mouse_move(right_edge, None, mods);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).cursor_style()),
+        Some(CursorStyle::ResizeLeftRight)
+    );
+    view.simulate_mouse_move(body, None, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| roll.read(cx).cursor_style()), None);
+    view.simulate_mouse_move(left_edge, None, mods);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).cursor_style()),
+        Some(CursorStyle::ResizeLeftRight)
+    );
+    // Body move keeps resize cursor off.
+    let moved_to = drag(&mut view, &roll);
+    assert_eq!(cx.read(|cx| roll.read(cx).cursor_style()), None);
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    release(&mut view, moved_to);
+    assert_eq!(cx.read(bound), original);
+
+    // No new controls beyond existing Notes header and read-only details/ruler.
+    assert!(view.debug_bounds("piano-roll-time-ruler").is_some());
+    assert!(view.debug_bounds("piano-roll-pitch-header").is_some());
+
+    // First trim: preview at -128px (duration 2), release at -64px (duration 3).
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let preview_at = edge_drag(&mut view, &roll, 0, false, -128.);
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).cursor_style()),
+        Some(CursorStyle::ResizeLeftRight)
+    );
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+    assert_eq!(cx.read(|cx| roll.read(cx).preview_note(0)), Some((0., 2.)));
+    let order = cx.read(|cx| roll.read(cx).paint_order().unwrap());
+    assert_eq!(order.len(), original.roll.notes.len());
+    assert_eq!(order.last().copied(), Some(0));
+    assert_eq!(order.iter().filter(|&&i| i == 0).count(), 1);
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).extent_end().unwrap()),
+        original_extent
+    );
+    assert!(!token.load(Ordering::Acquire));
+    assert_eq!(cx.read(bound), original);
+    assert!(!cx.read(dirty));
+    // Release at a different final pointer position from the last preview.
+    let final_right = preview_at + point(px(64.), px(0.));
+    view.simulate_mouse_move(preview_at, Left, mods);
+    release(&mut view, final_right);
+    let after_first = cx.read(bound);
+    let first_csd = cx.read(get_csd);
+    let mut expected_first = original.roll.clone();
+    expected_first.notes[0].duration = 3.;
+    assert_eq!(after_first.roll, expected_first);
+    assert_eq!(after_first.revision, original.revision + 1);
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+    assert!(cx.read(dirty));
+    assert!(token.load(Ordering::Acquire));
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().undo_label()),
+        Some("Resize Piano Roll Note")
+    );
+    assert!(first_csd.contains("i1\t5.0\t2.25\t261.62558\t261.62558\t80\t0\t1"));
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+
+    // Save between trims and verify reopened disposable copy matches first trim.
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(!cx.read(dirty));
+    let reopened_first = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let first_doc = reopened_first.history().unwrap().document();
+    let first_targets = first_doc.piano_roll_targets();
+    assert_eq!(
+        first_doc.piano_roll(&first_targets[0].id).unwrap().notes,
+        expected_first.notes
+    );
+    assert_eq!(reopened_first.csd(), Some(first_csd.clone()));
+
+    // Second trim: left edge dragged +64px from (0, 3) to (1, 2).
+    let token2 = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    let left_to = edge_drag(&mut view, &roll, 0, true, 64.);
+    assert_eq!(cx.read(|cx| roll.read(cx).preview_note(0)), Some((1., 2.)));
+    assert!(!token2.load(Ordering::Acquire));
+    assert!(!cx.read(dirty));
+    release(&mut view, left_to);
+    let after_second = cx.read(bound);
+    let second_csd = cx.read(get_csd);
+    let mut expected_second = expected_first.clone();
+    expected_second.notes[0].start = 1.;
+    expected_second.notes[0].duration = 2.;
+    assert_eq!(after_second.roll, expected_second);
+    assert_eq!(after_second.revision, original.revision + 2);
+    assert!(cx.read(dirty));
+    assert!(token2.load(Ordering::Acquire));
+    assert!(second_csd.contains("i1\t5.75\t1.5\t261.62558\t261.62558\t80\t0\t1"));
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+
+    // Failed publication leaves disk file, dirty flag and undo/redo intact.
+    let path = dir.path().join("score.blue");
+    let external = std::fs::read_to_string(&path).unwrap() + "\n<!-- external -->\n";
+    std::fs::write(&path, &external).unwrap();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), external);
+    assert!(cx.read(dirty));
+    assert_eq!(cx.read(bound).roll, expected_second);
+
+    // Undo/redo across the saved state.
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, expected_first);
+    assert_eq!(cx.read(get_csd), first_csd);
+    assert!(!cx.read(dirty));
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, original.roll);
+    assert_eq!(cx.read(get_csd), original_csd);
+    assert!(cx.read(dirty));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, expected_first);
+    assert!(!cx.read(dirty));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, expected_second);
+    assert!(cx.read(dirty));
+
+    // Undo second trim and branch with a new edit: redo clears, revision advances.
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let branch_to = edge_drag(&mut view, &roll, 0, false, 64.);
+    release(&mut view, branch_to);
+    let branched = cx.read(bound);
+    assert_eq!(branched.roll.notes[0].duration, 4.);
+    assert!(branched.revision > after_second.revision);
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().redo_label()),
+        None
+    );
+}
+
+#[gpui::test]
+fn resize_keeps_preview_extent_frozen_until_commit(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let original_extent = cx.read(|cx| roll.read(cx).extent_end().unwrap());
+    let note_hit = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap());
+    let from = point(note_hit.right() - px(3.), note_hit.center().y);
+    // Drag past the initial 8-beat note range while keeping inside the visible grid.
+    let grid = view.debug_bounds(GRID).unwrap();
+    let to = point((grid.right() - px(24.)).min(from.x + px(512.)), from.y);
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, Left, mods);
+    view.simulate_mouse_move(to, Left, mods);
+    view.run_until_parked();
+    let preview = cx.read(|cx| roll.read(cx).preview_note(0).unwrap());
+    assert!(preview.1 > 8., "{preview:?}");
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).extent_end().unwrap()),
+        original_extent
+    );
+    release(&mut view, to);
+    assert!(cx.read(|cx| roll.read(cx).extent_end().unwrap()) > original_extent);
+    assert_eq!(
+        cx.read(|cx| binding(&project, cx)).roll.notes[0].duration,
+        preview.1
+    );
+}
+
+#[gpui::test]
+fn read_only_and_pending_drafts_block_resize_and_preserve_cursor_policy(cx: &mut TestAppContext) {
+    // Read-only project opens without an editable score editor.
+    let (_dir, _ro_shell, mut ro_view) = crate::test_support::open_score(cx, &fixture(), false);
+    assert!(ro_view.debug_bounds(FIRST).is_none());
+    assert!(ro_view.debug_bounds(GRID).is_none());
+
+    // Pending project draft makes the PianoRoll read-only (selection allowed, no resize).
+    let (_dir, ro_shell, ro_project, mut ro_view) = setup_active(cx, &fixture());
+    click(&mut ro_view, FIRST);
+    ro_view.update(|window, cx| {
+        let details = ro_shell.read(cx).groups[1].1[0].entity_id().into();
+        let area = ro_shell.read(cx).area.clone();
+        area.update(cx, |area, cx| area.select_panel(details, window, cx));
+    });
+    ro_view.run_until_parked();
+    replace_field(&mut ro_view, "project-title", "Draft Title");
+    let ro_roll = cx.read(|cx| editor(&ro_shell, cx));
+    let ro_initial = cx.read(|cx| binding(&ro_project, cx));
+    assert!(cx.read(|cx| !ro_project.read(cx).can_set_range(cx)));
+    let ro_hit = cx.read(|cx| ro_roll.read(cx).note_hit_bounds(0).unwrap());
+    let edge = point(ro_hit.right() - px(3.), ro_hit.center().y);
+    ro_view.simulate_mouse_move(edge, None, Modifiers::default());
+    ro_view.run_until_parked();
+    assert_eq!(cx.read(|cx| ro_roll.read(cx).cursor_style()), None);
+    let ro_to = edge_drag(&mut ro_view, &ro_roll, 0, false, -64.);
+    release(&mut ro_view, ro_to);
+    assert_eq!(cx.read(|cx| ro_roll.read(cx).selected_note()), Some(0));
+    assert_eq!(cx.read(|cx| binding(&ro_project, cx)), ro_initial);
+
+    // Pending property draft blocks resize cursor and gesture start.
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let initial = cx.read(|cx| binding(&project, cx));
+    replace_field(&mut view, "score-properties-duration", "0");
+    let hit = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap());
+    view.simulate_mouse_move(
+        point(hit.right() - px(3.), hit.center().y),
+        None,
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| roll.read(cx).cursor_style()), None);
+    let to = edge_drag(&mut view, &roll, 0, false, -64.);
+    release(&mut view, to);
+    assert_eq!(cx.read(|cx| binding(&project, cx)), initial);
+}
+
+#[gpui::test]
+fn cancelled_and_stale_resizes_preserve_redo_and_selection(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let bound = |cx: &App| binding(&project, cx);
+    let original = cx.read(bound);
+
+    // Seed redo with one committed resize followed by Undo.
+    let first_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    release(&mut view, first_to);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let undone = cx.read(bound);
+    assert_eq!(undone.roll, original.roll);
+    let assert_redo = |cx: &App| {
+        assert_eq!(
+            project.read(cx).history().unwrap().redo_label(),
+            Some("Resize Piano Roll Note")
+        );
+    };
+    let mods = Modifiers::default();
+
+    // 1. Escape consumes keystroke and cancels active preview.
+    let esc_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    let consumed = view.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx)
+    });
+    view.run_until_parked();
+    assert!(consumed);
+    release(&mut view, esc_to);
+    assert_eq!(cx.read(bound), undone);
+    assert_eq!(cx.read(|cx| roll.read(cx).cursor_style()), None);
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+
+    // 2. Release outside visible grid.
+    let _out_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    release(&mut view, point(px(3.), px(3.)));
+    assert_eq!(cx.read(bound), undone);
+
+    // 3. Lost button during drag.
+    let lost_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.simulate_mouse_move(lost_to, None, mods);
+    view.run_until_parked();
+    release(&mut view, lost_to);
+    assert_eq!(cx.read(bound), undone);
+
+    // 4. MouseExit cancels preview.
+    let exit_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.simulate_event(MouseExitEvent {
+        position: exit_to,
+        pressed_button: Some(Left),
+        modifiers: mods,
+    });
+    view.run_until_parked();
+    release(&mut view, exit_to);
+    assert_eq!(cx.read(bound), undone);
+
+    // 5. Focus blur and restore cancels active gesture.
+    let blur_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        let focus = roll.read(cx).focus_handle().clone();
+        window.focus(&focus, cx);
+    });
+    view.run_until_parked();
+    release(&mut view, blur_to);
+    assert_eq!(cx.read(bound), undone);
+
+    // 6. Window deactivation and reactivation cancels active gesture.
+    let deact_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.deactivate_window();
+    view.run_until_parked();
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    release(&mut view, deact_to);
+    assert_eq!(cx.read(bound), undone);
+
+    // 7. No-op (vertical-only motion and return to press x) leaves redo intact.
+    let note_hit = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap());
+    let from = point(note_hit.right() - px(3.), note_hit.center().y);
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, Left, mods);
+    release(&mut view, from + point(px(1.), px(0.)));
+    assert_eq!(cx.read(bound), undone);
+    view.simulate_mouse_down(from, Left, mods);
+    view.simulate_mouse_move(from + point(px(0.), px(-15.)), Left, mods);
+    view.run_until_parked();
+    release(&mut view, from + point(px(0.), px(-15.)));
+    assert_eq!(cx.read(bound), undone);
+    let back_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.simulate_mouse_move(back_to + point(px(64.), px(0.)), Left, mods);
+    view.run_until_parked();
+    release(&mut view, back_to + point(px(64.), px(0.)));
+    assert_eq!(cx.read(bound), undone);
+
+    // 8. Zoom and viewport resize before release cancel preview.
+    let zoom_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.dispatch_action(zoom::ZoomIn);
+    view.run_until_parked();
+    release(&mut view, zoom_to);
+    assert_eq!(cx.read(bound), undone);
+    view.dispatch_action(zoom::ActualSize);
+    view.run_until_parked();
+
+    let resize_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.simulate_resize(size(px(1100.), px(700.)));
+    view.run_until_parked();
+    release(&mut view, resize_to);
+    assert_eq!(cx.read(bound), undone);
+    cx.read(assert_redo);
+}
+
+#[gpui::test]
+fn pending_resizes_are_cancelled_by_focus_activation_escape_and_pane_round_trips(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let bound = |cx: &App| binding(&project, cx);
+    let original = cx.read(bound);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let pending_blur = defer_edit(&mut view, &roll);
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    focus_roll(&mut view, &roll);
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    emit_edit(&mut view, &roll, pending_blur);
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let pending_deact = defer_edit(&mut view, &roll);
+    view.deactivate_window();
+    view.run_until_parked();
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    emit_edit(&mut view, &roll, pending_deact);
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let pending_escape = defer_edit(&mut view, &roll);
+    let pending_consumed = view.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx)
+    });
+    view.run_until_parked();
+    assert!(pending_consumed);
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    emit_edit(&mut view, &roll, pending_escape);
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let same_turn = defer_edit(&mut view, &roll);
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.show_output(window, cx);
+            shell.show_panel(shell.score_panel().unwrap().id, window, cx);
+        });
+        roll.update(cx, |_, cx| cx.emit(same_turn));
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds(GRID).is_some());
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued_roundtrip = defer_edit(&mut view, &roll);
+    view.update(|window, cx| shell.update(cx, |s, cx| s.show_output(window, cx)));
+    view.run_until_parked();
+    assert!(view.debug_bounds(GRID).is_none());
+    view.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            s.show_panel(s.score_panel().unwrap().id, window, cx);
+        })
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds(GRID).is_some());
+    focus_roll(&mut view, &roll);
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    emit_edit(&mut view, &roll, queued_roundtrip);
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued_vp = defer_edit(&mut view, &roll);
+    view.simulate_resize(size(px(1020.), px(680.)));
+    emit_edit(&mut view, &roll, queued_vp);
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued_tab = defer_edit(&mut view, &roll);
+    view.update(|window, cx| {
+        shell.update(cx, |s, cx| s.show_output(window, cx));
+        roll.update(cx, |_, cx| cx.emit(queued_tab));
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(bound), original);
+}
+
+#[gpui::test]
+fn pending_resizes_recheck_live_dock_geometry_before_repaint(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let (area, editor_id) = cx.read(|cx| {
+        let s = shell.read(cx);
+        (s.area.clone(), s.score_panel().unwrap().id)
+    });
+    let bound = |cx: &App| binding(&project, cx);
+    let original = cx.read(bound);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued = defer_edit(&mut view, &roll);
+    view.update(|window, cx| {
+        let note_before = roll.read(cx).note_bounds(0);
+        area.update(cx, |area, cx| {
+            let size = area.dock_size(DockPlacement::Bottom).unwrap() + px(40.);
+            area.set_dock_size(DockPlacement::Bottom, size, window, cx);
+        });
+        assert!(shell.read(cx).score_panel_visible(cx));
+        assert_eq!(roll.read(cx).note_bounds(0), note_before);
+        assert!(!roll.read(cx).request_is_current(&queued, window, cx));
+        roll.update(cx, |_, cx| cx.emit(queued));
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued = defer_edit(&mut view, &roll);
+    view.update(|window, cx| {
+        let note_before = roll.read(cx).note_bounds(0);
+        area.update(cx, |area, cx| {
+            let group = area
+                .layout(DockPlacement::Bottom)
+                .unwrap()
+                .find_panel_node(editor_id)
+                .unwrap();
+            area.set_zoomed_in(group, window, cx);
+        });
+        assert!(shell.read(cx).score_panel_visible(cx));
+        assert_eq!(roll.read(cx).note_bounds(0), note_before);
+        assert!(!roll.read(cx).request_is_current(&queued, window, cx));
+        roll.update(cx, |_, cx| cx.emit(queued));
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(bound), original);
+
+    view.update(|window, cx| area.update(cx, |area, cx| area.set_zoomed_out(window, cx)));
+    view.run_until_parked();
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued = defer_edit(&mut view, &roll);
+    view.update(|_, cx| area.update(cx, |area, cx| area.set_version(Some(2), cx)));
+    view.run_until_parked();
+    assert!(cx.read(|cx| roll.read(cx).has_pending()));
+    view.update(|window, cx| {
+        assert!(roll.read(cx).request_is_current(&queued, window, cx));
+        roll.update(cx, |_, cx| {
+            cx.emit(queued.clone());
+            cx.emit(queued);
+        });
+    });
+    view.run_until_parked();
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    let after = cx.read(bound);
+    assert_eq!(after.revision, original.revision + 1);
+    assert_eq!(after.roll.notes[0].duration, 3.);
+
+    // Taking a matching request twice yields one patch even before a revision change.
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued = defer_edit(&mut view, &roll);
+    view.update(|window, cx| {
+        roll.update(cx, |editor, cx| {
+            assert!(editor.take_request(&queued, true, window, cx).is_some());
+            assert!(editor.take_request(&queued, true, window, cx).is_none());
+        })
+    });
+    assert_eq!(cx.read(bound), after);
+}
+
+#[gpui::test]
+fn wheel_save_and_redo_cancel_resizes(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let bound = |cx: &App| binding(&project, cx);
+    let original = cx.read(bound);
+    let wheel = |view: &mut VisualTestContext, position, dy| {
+        view.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(dy))),
+            ..ScrollEvent::default()
+        });
+        view.run_until_parked();
+    };
+
+    let drag_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    wheel(&mut view, drag_to, -15.);
+    assert!(cx.read(|cx| roll.read(cx).preview_note(0)).is_none());
+    release(&mut view, drag_to);
+    assert_eq!(cx.read(bound), original);
+
+    let drag_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued_wheel = defer_edit(&mut view, &roll);
+    wheel(&mut view, drag_to, 15.);
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    emit_edit(&mut view, &roll, queued_wheel);
+    assert_eq!(cx.read(bound), original);
+
+    let drag_to = edge_drag(&mut view, &roll, 0, false, -64.);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(cx.read(|cx| roll.read(cx).preview_note(0)).is_none());
+    release(&mut view, drag_to);
+    assert_eq!(cx.read(bound), original);
+
+    edge_drag(&mut view, &roll, 0, false, -64.);
+    let queued_save = defer_edit(&mut view, &roll);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    emit_edit(&mut view, &roll, queued_save);
+    assert_eq!(cx.read(bound), original);
+
+    let to = edge_drag(&mut view, &roll, 0, false, -64.);
+    release(&mut view, to);
+    let edited = cx.read(bound);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, original.roll);
+
+    let drag_to = edge_drag(&mut view, &roll, 0, false, -128.);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert!(cx.read(|cx| roll.read(cx).preview_note(0)).is_none());
+    let redone = cx.read(bound);
+    assert_eq!(redone.roll, edited.roll);
+    release(&mut view, drag_to);
+    assert_eq!(cx.read(bound), redone);
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, original.roll);
+    edge_drag(&mut view, &roll, 0, false, -128.);
+    let queued_redo = defer_edit(&mut view, &roll);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    let redone = cx.read(bound);
+    assert_eq!(redone.roll, edited.roll);
+    emit_edit(&mut view, &roll, queued_redo);
+    assert_eq!(cx.read(bound), redone);
 }

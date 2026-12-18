@@ -1,4 +1,4 @@
-//! Detached piano roll projections and reversible moves in authored note order.
+//! Detached piano roll projections and reversible note edits in authored order.
 use super::{
     super::{Content, nodes::ScoreNodeMut},
     Event, Piano,
@@ -58,12 +58,19 @@ pub enum PianoRollEdit {
         octave: i64,
         scale_degree: i64,
     },
+    /// Resize one note by setting its start and duration in roll-local beats.
+    ResizeNote {
+        index: usize,
+        start: f64,
+        duration: f64,
+    },
 }
 
 impl PianoRollEdit {
     pub fn label(&self) -> &'static str {
         match self {
             Self::MoveNote { .. } => "Move Piano Roll Note",
+            Self::ResizeNote { .. } => "Resize Piano Roll Note",
         }
     }
 }
@@ -89,9 +96,13 @@ pub(in crate::project) struct PianoRollAction(Action);
 #[derive(Clone, Debug)]
 enum Action {
     Edit(PianoRollEdit),
-    Restore {
+    RestorePosition {
         index: usize,
         position: NotePosition,
+    },
+    RestoreSpan {
+        index: usize,
+        span: NoteSpan,
     },
 }
 
@@ -114,6 +125,21 @@ impl From<&Event> for NotePosition {
             start: note.start,
             octave: note.octave,
             degree: note.degree,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NoteSpan {
+    start: f64,
+    duration: f64,
+}
+
+impl From<&Event> for NoteSpan {
+    fn from(note: &Event) -> Self {
+        Self {
+            start: note.start,
+            duration: note.duration,
         }
     }
 }
@@ -207,7 +233,7 @@ impl ProjectDocument {
         let Content::Piano(piano) = &mut object.content else {
             return Err(EditError::UnsupportedPianoRollTarget);
         };
-        let (index, position) = match action.0 {
+        match action.0 {
             Action::Edit(PianoRollEdit::MoveNote {
                 index,
                 start,
@@ -221,27 +247,87 @@ impl ProjectDocument {
                 };
                 let note = piano.events.get(index).ok_or(EditError::PianoNoteIndex)?;
                 validate_move(piano, note, position)?;
-                (index, position)
+                swap_position(piano, index, position, action)
             }
-            Action::Restore { index, position } => (index, position),
-        };
-        let event = piano
-            .events
-            .get_mut(index)
-            .ok_or(EditError::PianoNoteIndex)?;
-        let previous = NotePosition::from(&*event);
-        if position == previous {
-            return Ok(None);
+            Action::RestorePosition { index, position } => {
+                swap_position(piano, index, position, action)
+            }
+            Action::Edit(PianoRollEdit::ResizeNote {
+                index,
+                start,
+                duration,
+            }) => {
+                let span = NoteSpan { start, duration };
+                let note = piano.events.get(index).ok_or(EditError::PianoNoteIndex)?;
+                if span == NoteSpan::from(note) {
+                    return Ok(None);
+                }
+                validate_resize(span)?;
+                swap_span(piano, index, span, action)
+            }
+            Action::RestoreSpan { index, span } => swap_span(piano, index, span, action),
         }
-        event.start = position.start;
-        event.octave = position.octave;
-        event.degree = position.degree;
-        action.0 = Action::Restore {
-            index,
-            position: previous,
-        };
-        Ok(Some(ChangeKind::PianoRoll))
     }
+}
+
+fn swap_position(
+    piano: &mut Piano,
+    index: usize,
+    position: NotePosition,
+    action: &mut PianoRollAction,
+) -> Result<Option<ChangeKind>, EditError> {
+    let event = piano
+        .events
+        .get_mut(index)
+        .ok_or(EditError::PianoNoteIndex)?;
+    let previous = NotePosition::from(&*event);
+    if position == previous {
+        return Ok(None);
+    }
+    event.start = position.start;
+    event.octave = position.octave;
+    event.degree = position.degree;
+    action.0 = Action::RestorePosition {
+        index,
+        position: previous,
+    };
+    Ok(Some(ChangeKind::PianoRoll))
+}
+
+fn swap_span(
+    piano: &mut Piano,
+    index: usize,
+    span: NoteSpan,
+    action: &mut PianoRollAction,
+) -> Result<Option<ChangeKind>, EditError> {
+    let event = piano
+        .events
+        .get_mut(index)
+        .ok_or(EditError::PianoNoteIndex)?;
+    let previous = NoteSpan::from(&*event);
+    if span == previous {
+        return Ok(None);
+    }
+    event.start = span.start;
+    event.duration = span.duration;
+    action.0 = Action::RestoreSpan {
+        index,
+        span: previous,
+    };
+    Ok(Some(ChangeKind::PianoRoll))
+}
+
+fn validate_resize(span: NoteSpan) -> Result<(), EditError> {
+    if !span.start.is_finite()
+        || !span.duration.is_finite()
+        || !(span.start + span.duration).is_finite()
+    {
+        return Err(EditError::InvalidPianoNoteTime);
+    }
+    if span.duration <= 0. || span.start + span.duration <= span.start {
+        return Err(EditError::InvalidPianoNoteDuration);
+    }
+    Ok(())
 }
 
 fn validate_move(piano: &Piano, note: &Event, position: NotePosition) -> Result<(), EditError> {

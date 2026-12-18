@@ -1,6 +1,6 @@
 //! Visible beat, pitch and note styling from Blue's Electron piano roll.
 use super::{
-    Position,
+    Preview,
     geometry::{PITCH_WIDTH, Space},
 };
 use crate::style::{palette, unit};
@@ -116,7 +116,7 @@ pub(super) fn paint(
     space: Space,
     roll: &PianoRollProjection,
     selection: Option<usize>,
-    preview: Option<(usize, Position)>,
+    preview: Option<(usize, Preview)>,
     window: &mut Window,
 ) {
     let (width, height) = space.ends();
@@ -184,24 +184,42 @@ pub(super) fn paint(
             {
                 window.paint_quad(fill(bounds, rgb(palette::CANVAS).opacity(0.35)));
             }
-            for (index, note) in roll.notes.iter().enumerate() {
-                if !preview.is_some_and(|(moving, _)| index == moving) {
-                    paint_note(space, note, selection == Some(index), window);
+            for (index, update) in ordered_notes(&roll.notes, preview) {
+                let note = &roll.notes[index];
+                match update {
+                    None => paint_note(space, note, selection == Some(index), window),
+                    Some(Preview::Move(position)) => {
+                        let updated = PianoNoteProjection {
+                            start: position.start,
+                            octave: position.octave,
+                            scale_degree: position.scale_degree,
+                            ..note.clone()
+                        };
+                        paint_note(space, &updated, true, window);
+                    }
+                    Some(Preview::Resize { start, duration }) => {
+                        let updated = PianoNoteProjection {
+                            start,
+                            duration,
+                            ..note.clone()
+                        };
+                        paint_note(space, &updated, true, window);
+                    }
                 }
-            }
-            if let Some((index, position)) = preview
-                && let Some(note) = roll.notes.get(index)
-            {
-                let moved = PianoNoteProjection {
-                    start: position.start,
-                    octave: position.octave,
-                    scale_degree: position.scale_degree,
-                    ..note.clone()
-                };
-                paint_note(space, &moved, true, window);
             }
         },
     );
+}
+
+pub(super) fn ordered_notes(
+    notes: &[PianoNoteProjection],
+    preview: Option<(usize, Preview)>,
+) -> impl Iterator<Item = (usize, Option<Preview>)> {
+    let preview = preview.filter(|(index, _)| *index < notes.len());
+    (0..notes.len())
+        .filter(move |&index| preview.is_none_or(|(moving, _)| index != moving))
+        .map(|index| (index, None))
+        .chain(preview.map(|(index, next)| (index, Some(next))))
 }
 
 fn paint_note(space: Space, note: &PianoNoteProjection, selected: bool, window: &mut Window) {

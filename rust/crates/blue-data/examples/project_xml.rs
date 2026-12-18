@@ -93,14 +93,16 @@ enum InvalidPatternGridEdit {
 #[derive(Deserialize)]
 struct PianoRollStep {
     op: PianoRollEdit,
-    invalid: Option<InvalidPianoRollMove>,
+    invalid: Option<InvalidPianoRollEdit>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum InvalidPianoRollMove {
+enum InvalidPianoRollEdit {
     Index,
     Pitch,
+    Time,
+    Duration,
 }
 
 #[derive(Deserialize)]
@@ -474,8 +476,10 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
         let change = match invalid {
             Some(invalid) => {
                 let expected = match invalid {
-                    InvalidPianoRollMove::Index => EditError::PianoNoteIndex,
-                    InvalidPianoRollMove::Pitch => EditError::InvalidPianoNotePitch,
+                    InvalidPianoRollEdit::Index => EditError::PianoNoteIndex,
+                    InvalidPianoRollEdit::Pitch => EditError::InvalidPianoNotePitch,
+                    InvalidPianoRollEdit::Time => EditError::InvalidPianoNoteTime,
+                    InvalidPianoRollEdit::Duration => EditError::InvalidPianoNoteDuration,
                 };
                 assert_eq!(result.unwrap_err(), expected);
                 None

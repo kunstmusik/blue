@@ -92,12 +92,23 @@ fn pane(
     focus_policy: PaneFocus,
     cx: &mut App,
 ) -> Entity<Pane> {
-    cx.new(|cx| Pane {
-        title,
-        content: view.into(),
-        focus: cx.focus_handle(),
-        focus_policy,
-    })
+    cx.new(|cx| Pane::new(title, view, focus_policy, cx))
+}
+
+impl Pane {
+    fn new(
+        title: &'static str,
+        view: impl Into<AnyView>,
+        focus_policy: PaneFocus,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            title,
+            content: view.into(),
+            focus: cx.focus_handle(),
+            focus_policy,
+        }
+    }
 }
 
 enum Playback {
@@ -298,6 +309,7 @@ impl Workbench {
                     center.push(pane("Orchestra", orchestra, PaneFocus::TrackContainer, cx));
                     score_editor = Some(ScorePanel::install(
                         &preview,
+                        &area,
                         &mut bottom,
                         &mut subscriptions,
                         window,
@@ -376,6 +388,10 @@ impl Workbench {
             (DockPlacement::Bottom, bottom),
         ];
         subscriptions.extend([
+            cx.observe(&area, |this, _, cx| this.score_panel_layout_changed(cx)),
+            cx.subscribe(&area, |this, _, _: &DockEvent, cx| {
+                this.score_panel_layout_changed(cx);
+            }),
             cx.observe_window_bounds(window, Self::geometry_changed),
             cx.observe_global_in::<Theme>(window, Self::geometry_changed),
             cx.on_focus_lost(window, |this, window, cx| {
@@ -454,6 +470,9 @@ impl Workbench {
     // Keep each view alive across moves and resets, including its local undo stack.
     fn layout(&mut self, window: &mut Window, cx: &mut App) {
         // Replacing the dock tree doesn't send deactivation to the old tab.
+        if let Some(panel) = self.score_panel() {
+            panel.cancel_preview(cx);
+        }
         if let Some(inspector) = self
             .project_panels
             .as_mut()
@@ -941,6 +960,9 @@ impl Workbench {
             }
             area.select_panel(panel, window, cx);
         });
+        // Dock notifications can coalesce if another tab is selected and
+        // restored before the next frame. Invalidate the hidden edit now.
+        self.score_panel_layout_changed(cx);
     }
 }
 

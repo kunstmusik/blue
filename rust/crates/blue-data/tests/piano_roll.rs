@@ -31,6 +31,14 @@ fn move_note(index: usize, start: f64, octave: i64, scale_degree: i64) -> PianoR
     }
 }
 
+fn resize_note(index: usize, start: f64, duration: f64) -> PianoRollEdit {
+    PianoRollEdit::ResizeNote {
+        index,
+        start,
+        duration,
+    }
+}
+
 fn operation(doc: &ProjectDocument, target: &str, op: PianoRollEdit) -> ProjectOperation {
     ProjectOperation::PianoRoll(doc.piano_roll_patch(target.into(), op))
 }
@@ -327,15 +335,297 @@ fn wire_shape_is_strictly_named() {
     );
     for bad in [
         json!(["moveNote", 0, 0.5, 9, 1]),
+        json!(["resizeNote", 0, 0, 3]),
         json!({ "type": "restore", "index": 0, "start": 0.5, "octave": 9, "scaleDegree": 1 }),
+        json!({ "type": "restorePosition", "index": 0, "start": 0.5, "octave": 9, "scaleDegree": 1 }),
+        json!({ "type": "restoreSpan", "index": 0, "start": 0, "duration": 3 }),
         json!({ "type": "moveNote", "index": -1, "start": 0.5, "octave": 9, "scaleDegree": 1 }),
         json!({ "type": "moveNote", "index": 0, "start": 0.5, "octave": 9, "scale_degree": 1 }),
         json!({ "type": "moveNote", "index": 0, "start": 0.5, "octave": 9, "scaleDegree": 1, "duration": 4 }),
+        json!({ "type": "resizeNote", "index": -1, "start": 0, "duration": 3 }),
+        json!({ "type": "resizeNote", "index": 0, "start": 0 }),
+        json!({ "type": "resizeNote", "index": 0, "duration": 3 }),
+        json!({ "type": "resizeNote", "index": 0, "start": 0, "duration": 3, "octave": 8 }),
+        json!({ "type": "resizeNote", "index": 0, "start": 0, "duration": 3, "scaleDegree": 0 }),
+        json!({ "type": "resizeNote", "index": 0, "start": 0, "duration": 3, "extra": true }),
     ] {
         let mut rejected = value.clone();
         rejected["op"] = bad;
         assert!(serde_json::from_value::<PianoRollPatch>(rejected).is_err());
     }
+    let resize_patch = doc.piano_roll_patch(
+        value["target"].as_str().unwrap().into(),
+        resize_note(0, 0., 3.),
+    );
+    let resize_value = serde_json::to_value(&resize_patch).unwrap();
+    assert_eq!(
+        resize_value["op"],
+        json!({ "type": "resizeNote", "index": 0, "start": 0.0, "duration": 3.0 })
+    );
+    assert_eq!(
+        serde_json::from_value::<PianoRollPatch>(resize_value).unwrap(),
+        resize_patch
+    );
+}
+
+#[test]
+fn resizes_one_note_from_both_edges_and_replays_exact_xml_and_csd() {
+    let mut doc = load(EXAMPLE);
+    let targets = doc.piano_roll_targets();
+    let [first, second, third] = targets.as_slice() else {
+        panic!("expected three same-name placements")
+    };
+    let id = &first.id;
+    let other_rolls = [&second.id, &third.id].map(|id| doc.piano_roll(id).unwrap());
+    let timeline = doc.keyed_score_timeline();
+    let properties = doc.object_properties(id).unwrap();
+    let before = doc.piano_roll(id).unwrap();
+    let before_xml = xml(&doc);
+    let before_csd = csd(&doc);
+    let before_state = doc.history_state();
+    let before_revision = doc.revision();
+
+    let trim_right = resize_note(0, 0., 3.);
+    assert_eq!(trim_right.label(), "Resize Piano Roll Note");
+    let first_change = doc
+        .submit(operation(&doc, id, trim_right))
+        .unwrap()
+        .unwrap();
+    assert_eq!(first_change.kind, ChangeKind::PianoRoll);
+    assert_eq!(doc.revision(), before_revision + 1);
+    let after_right_state = doc.history_state();
+    let after_right_xml = xml(&doc);
+    let after_right_csd = csd(&doc);
+    let mut expected_right = before.clone();
+    expected_right.notes[0].duration = 3.;
+    assert_eq!(doc.piano_roll(id).unwrap(), expected_right);
+    assert_eq!(
+        [&second.id, &third.id].map(|id| doc.piano_roll(id).unwrap()),
+        other_rolls
+    );
+    assert_eq!(doc.piano_roll_targets(), targets);
+    assert_eq!(doc.keyed_score_timeline(), timeline);
+    assert_eq!(doc.object_properties(id).unwrap(), properties);
+
+    let first_note = before_xml.find("<pianoNote>").unwrap();
+    let first_end = first_note + before_xml[first_note..].find("</pianoNote>").unwrap();
+    let mut expected_right_xml = before_xml.clone();
+    expected_right_xml.replace_range(
+        first_note..first_end,
+        &before_xml[first_note..first_end]
+            .replace("<duration>4</duration>", "<duration>3</duration>"),
+    );
+    assert_eq!(after_right_xml, expected_right_xml);
+    let old_event = "i1\t5.0\t3\t261.62558\t261.62558\t80\t0\t1";
+    let right_event = "i1\t5.0\t2.25\t261.62558\t261.62558\t80\t0\t1";
+    let left_event = "i1\t5.75\t1.5\t261.62558\t261.62558\t80\t0\t1";
+    for (prev, next) in before_csd.iter().zip(&after_right_csd) {
+        assert_eq!(prev.lines().filter(|line| *line == old_event).count(), 1);
+        let mut expected_lines: Vec<_> = prev
+            .lines()
+            .map(|line| if line == old_event { right_event } else { line })
+            .collect();
+        expected_lines.sort_unstable();
+        let mut actual: Vec<_> = next.lines().collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected_lines);
+    }
+    let reopened_right = load(&after_right_xml);
+    assert_eq!(xml(&reopened_right), after_right_xml);
+    assert_eq!(csd(&reopened_right), after_right_csd);
+
+    let second_change = doc
+        .submit(operation(&doc, id, resize_note(0, 1., 2.)))
+        .unwrap()
+        .unwrap();
+    assert_eq!(second_change.kind, ChangeKind::PianoRoll);
+    assert_eq!(doc.revision(), before_revision + 2);
+    let after_left_state = doc.history_state();
+    let after_left_xml = xml(&doc);
+    let after_left_csd = csd(&doc);
+    let mut expected_left = expected_right.clone();
+    expected_left.notes[0].start = 1.;
+    expected_left.notes[0].duration = 2.;
+    assert_eq!(doc.piano_roll(id).unwrap(), expected_left);
+    for (prev, next) in after_right_csd.iter().zip(&after_left_csd) {
+        assert_eq!(prev.lines().filter(|line| *line == right_event).count(), 1);
+        let mut expected_lines: Vec<_> = prev
+            .lines()
+            .map(|line| {
+                if line == right_event {
+                    left_event
+                } else {
+                    line
+                }
+            })
+            .collect();
+        expected_lines.sort_unstable();
+        let mut actual: Vec<_> = next.lines().collect();
+        actual.sort_unstable();
+        assert_eq!(actual, expected_lines);
+    }
+    let reopened_left = load(&after_left_xml);
+    assert_eq!(xml(&reopened_left), after_left_xml);
+    assert_eq!(csd(&reopened_left), after_left_csd);
+
+    let redo_left = doc.replay(&second_change.inverse).unwrap();
+    assert_eq!(doc.history_state(), after_right_state);
+    assert_eq!(doc.piano_roll(id).unwrap(), expected_right);
+    assert_eq!(xml(&doc), after_right_xml);
+    assert_eq!(csd(&doc), after_right_csd);
+    let redo_right = doc.replay(&first_change.inverse).unwrap();
+    assert_eq!(doc.history_state(), before_state);
+    assert_eq!(doc.piano_roll(id).unwrap(), before);
+    assert_eq!(xml(&doc), before_xml);
+    assert_eq!(csd(&doc), before_csd);
+    doc.replay(&redo_right.inverse).unwrap();
+    assert_eq!(doc.history_state(), after_right_state);
+    assert_eq!(xml(&doc), after_right_xml);
+    doc.replay(&redo_left.inverse).unwrap();
+    assert_eq!(doc.history_state(), after_left_state);
+    assert_eq!(xml(&doc), after_left_xml);
+    assert_eq!(csd(&doc), after_left_csd);
+}
+
+#[test]
+fn resize_preserves_nested_fields_historical_zero_signed_short_spans_and_rejects_atomically() {
+    let source = append_to_nested_layer(CUSTOM)
+        .replace("<start>-1.25</start>", "<start>0.25</start>")
+        .replace("<duration>1.5</duration>", "<duration>0</duration>");
+    let mut doc = load(&source);
+    let target = doc.piano_roll_targets().remove(0).id;
+    let initial = doc.piano_roll(&target).unwrap();
+    assert_eq!(initial.pixel_second, 64);
+    assert_eq!(
+        (initial.notes[0].start, initial.notes[0].duration),
+        (0.25, 0.)
+    );
+    let initial_xml = xml(&doc);
+    let initial_rev = doc.revision();
+    let initial_state = doc.history_state();
+
+    // Exact repeat of a loaded zero duration is a no-op.
+    assert!(
+        doc.submit(operation(&doc, &target, resize_note(0, 0.25, 0.)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(doc.revision(), initial_rev);
+    assert_eq!(doc.history_state(), initial_state);
+    assert_eq!(xml(&doc), initial_xml);
+
+    // Resize away from zero, then verify undo restores the exact historical zero.
+    let short_cmd = operation(&doc, &target, resize_note(0, -0.25, 1. / 64.));
+    let short_change = doc.submit(short_cmd.clone()).unwrap().unwrap();
+    let short_xml = xml(&doc);
+    assert!(short_xml.contains("<field name=\"AMP\" val=\"0.25\"/>"));
+    assert!(short_xml.contains(
+        "<noteTemplate>i2 &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;AMP&gt;</noteTemplate>"
+    ));
+    let reopened_short = load(&short_xml);
+    let reopened_id = reopened_short.piano_roll_targets().remove(0).id;
+    let reopened_note = &reopened_short.piano_roll(&reopened_id).unwrap().notes[0];
+    assert_eq!(
+        (reopened_note.start, reopened_note.duration),
+        (-0.25, 1. / 64.)
+    );
+    assert_eq!(xml(&reopened_short), short_xml);
+
+    let redo_short = doc.replay(&short_change.inverse).unwrap();
+    assert_eq!(doc.piano_roll(&target).unwrap(), initial);
+    assert_eq!(xml(&doc), initial_xml);
+    assert_eq!(doc.history_state(), initial_state);
+
+    let rev = doc.revision();
+    let state = doc.history_state();
+    assert_eq!(doc.submit(short_cmd).unwrap_err(), EditError::StaleRevision);
+
+    // Wrong document, invalid/missing targets, and bad indices/times/durations.
+    let other_doc = load(EXAMPLE);
+    let mut wrong_doc = doc.piano_roll_patch(target.clone(), resize_note(0, 0., 1.));
+    wrong_doc.document = other_doc
+        .piano_roll_patch(
+            other_doc.piano_roll_targets()[0].id.clone(),
+            resize_note(0, 0., 1.),
+        )
+        .document;
+    assert_eq!(
+        doc.submit(ProjectOperation::PianoRoll(wrong_doc))
+            .unwrap_err(),
+        EditError::WrongDocument
+    );
+    assert_eq!(
+        doc.submit(operation(&doc, "PianoRoll", resize_note(0, 0., 1.)))
+            .unwrap_err(),
+        EditError::InvalidPianoRollTarget
+    );
+    let (doc_part, _) = target.rsplit_once(':').unwrap();
+    let missing = format!("{doc_part}:{}", u64::MAX);
+    assert_eq!(
+        doc.submit(operation(&doc, &missing, resize_note(0, 0., 1.)))
+            .unwrap_err(),
+        EditError::MissingPianoRollTarget
+    );
+    let timeline = doc.keyed_score_timeline();
+    let poly_key = timeline[0].layers[0].objects[0].key.to_opaque_id();
+    assert_eq!(
+        doc.submit(operation(&doc, &poly_key, resize_note(0, 0., 1.)))
+            .unwrap_err(),
+        EditError::UnsupportedPianoRollTarget
+    );
+    for (op, expected) in [
+        (resize_note(1, 0., 1.), EditError::PianoNoteIndex),
+        (
+            resize_note(0, f64::NAN, 1.),
+            EditError::InvalidPianoNoteTime,
+        ),
+        (
+            resize_note(0, f64::INFINITY, 1.),
+            EditError::InvalidPianoNoteTime,
+        ),
+        (
+            resize_note(0, f64::NEG_INFINITY, 1.),
+            EditError::InvalidPianoNoteTime,
+        ),
+        (
+            resize_note(0, 0., f64::NAN),
+            EditError::InvalidPianoNoteTime,
+        ),
+        (
+            resize_note(0, 0., f64::INFINITY),
+            EditError::InvalidPianoNoteTime,
+        ),
+        (
+            resize_note(0, 1e308, 1e308),
+            EditError::InvalidPianoNoteTime,
+        ),
+        (resize_note(0, 0., 0.), EditError::InvalidPianoNoteDuration),
+        (resize_note(0, 0., -1.), EditError::InvalidPianoNoteDuration),
+        (
+            resize_note(0, 1e16, 1.),
+            EditError::InvalidPianoNoteDuration,
+        ),
+    ] {
+        assert_eq!(
+            doc.submit(operation(&doc, &target, op)).unwrap_err(),
+            expected
+        );
+    }
+    assert_eq!(doc.revision(), rev);
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(doc.piano_roll(&target).unwrap(), initial);
+    assert_eq!(xml(&doc), initial_xml);
+
+    // Exact repeat and redo remain intact after every rejection and no-op.
+    assert!(
+        doc.submit(operation(&doc, &target, resize_note(0, 0.25, 0.)))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(doc.revision(), rev);
+    assert_eq!(doc.history_state(), state);
+    doc.replay(&redo_short.inverse).unwrap();
+    assert_eq!(xml(&doc), short_xml);
 }
 
 #[test]

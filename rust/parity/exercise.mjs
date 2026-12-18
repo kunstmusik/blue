@@ -334,6 +334,8 @@ function exercisePianoRoll(handle, edits) {
   const messages = {
     index: 'Piano roll note index outside the authored list',
     pitch: 'Piano roll note pitch outside the authored grid',
+    time: 'Piano roll note start and end must be finite',
+    duration: 'Piano roll note duration must be positive and advance past start',
   };
   let lastPatch;
   const steps = edits.map(({ op, invalid }) => {
