@@ -53,7 +53,7 @@ in the document. See the [font checks and remaining BSB work](../../openspec/spe
 
 Launch without a path to start **Untitled**. The starter has one editable five-note
 score and a quiet sine instrument. Nothing plays until you choose **Play project**.
-Edit notes in **Project details** and the instrument in **Orchestra**.
+Edit notes in **Score Object Editor** and the instrument in **Orchestra**.
 Apply changes and play again.
 The starter scales its score to four beats. Changing a single note's duration
 can change its share of the phrase while the overall length stays fixed.
@@ -112,7 +112,8 @@ pnpm rust:ui --edit-project "$project_dir/study.blue"
 For editable projects, the central **Score** tab shows sound objects by layer.
 Overlapping objects stack within their layer so each can be picked separately.
 Open a PolyObject to see its local beats. **Back** returns to its parent.
-Click a GenericScore block to reveal **Project details** and edit that score.
+Click a GenericScore block to select the matching row in **Project details**
+and focus its text in **Score Object Editor**.
 The **−** and **+** controls change timeline magnification from 1× to 32×.
 Scroll to see later beats or other layers. These controls leave the saved
 project and app zoom alone. **Generated CSD** remains a separate tab.
@@ -124,6 +125,17 @@ GenericScores support inspection only. Placement and duration cannot be changed 
 
 Edit **Title** or select a numbered **GenericScore** in **Project details**.
 Rows follow document order, including nested scores.
+
+### Edit score code
+
+**Score Object Editor** opens below the timeline, beside **Output**. The
+header shows the selected object's number and name. Long lines scroll
+horizontally to keep Csound note columns aligned. Select the block or its
+row again to reveal the editor after hiding or moving its tab. It is
+available when the editable project has a GenericScore.
+
+Apply or Save keeps the selection in the score. Use project undo to go
+back across a committed change. Local text undo covers the current draft.
 
 ### Edit an instrument
 
