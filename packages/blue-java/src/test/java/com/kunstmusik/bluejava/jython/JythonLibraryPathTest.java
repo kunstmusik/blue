@@ -32,6 +32,17 @@ class JythonLibraryPathTest {
     }
 
     @Test
+    void importsFromUnicodePackagedRoot() throws Exception {
+        Path packaged = tempDir.resolve("音楽/pythonLib");
+        Path blue = Files.createDirectories(packaged.resolve("blue"));
+        Files.writeString(blue.resolve("blue_unicode_probe.py"), "value = 42");
+        var session = new JythonSession(packaged.toString(), null);
+        session.initialize();
+        assertEquals("42", session.evalWithOutput(
+                "import blue_unicode_probe\nresult = blue_unicode_probe.value", null, "result").value());
+    }
+
+    @Test
     void failsWhenPackagedBlueDirectoryIsMissing() {
         Path packagedRoot = tempDir.resolve("missing/pythonLib");
         JythonEvaluationException ex = assertThrows(

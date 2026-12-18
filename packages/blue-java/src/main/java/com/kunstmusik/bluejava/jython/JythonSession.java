@@ -38,7 +38,7 @@ public final class JythonSession {
         Options.dont_write_bytecode = true;
         PySystemState systemState = new PySystemState();
         for (String libraryPath : resolvedLibraryPaths) {
-            systemState.path.append(Py.newString(libraryPath));
+            systemState.path.append(Py.fileSystemEncode(libraryPath));
         }
 
         InteractiveInterpreter initializedInterpreter = new InteractiveInterpreter(null, systemState);

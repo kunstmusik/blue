@@ -1,5 +1,6 @@
 package com.kunstmusik.bluejava.transport;
 
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.kunstmusik.bluejava.cli.RuntimeOptions;
 import com.kunstmusik.bluejava.clojure.ClojureLibraryLoader;
@@ -20,7 +21,13 @@ import org.zeromq.SocketType;
 import org.zeromq.ZContext;
 import org.zeromq.ZMQ;
 
+import java.io.BufferedInputStream;
 import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.PrintStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.util.Arrays;
@@ -75,12 +82,61 @@ public final class JeroMqRuntimeServer {
         }
     }
 
+    static final int MAX_FRAME_BYTES = 8 * 1024 * 1024;
+
+    public void runStdio(InputStream requests, PrintStream replies) throws IOException {
+        BufferedInputStream input = new BufferedInputStream(requests);
+        byte[] frame = new byte[MAX_FRAME_BYTES];
+        int length = 0;
+        while (running) {
+            int next = input.read();
+            if (next == -1) {
+                if (length != 0) {
+                    throw new IOException("Truncated runtime request");
+                }
+                return;
+            }
+            if (next != '\n') {
+                if (length == frame.length) {
+                    throw new IOException("Runtime request exceeds 8 MiB");
+                }
+                frame[length++] = (byte) next;
+                continue;
+            }
+
+            RuntimeResponseEnvelope<?> response = handleRequest(Arrays.copyOf(frame, length));
+            length = 0;
+            byte[] bytes = objectMapper.writeValueAsBytes(response);
+            if (bytes.length > MAX_FRAME_BYTES) {
+                throw new IOException("Runtime response exceeds 8 MiB");
+            }
+            replies.write(bytes);
+            replies.write('\n');
+            if (replies.checkError()) { // Flush and detect a disconnected parent.
+                throw new IOException("Runtime reply pipe closed");
+            }
+        }
+    }
+
     private RuntimeResponseEnvelope<?> handleRequest(byte[] requestBytes) {
         long startedAt = System.nanoTime();
         RuntimeRequestEnvelope request;
 
         try {
-            request = objectMapper.readValue(requestBytes, RuntimeRequestEnvelope.class);
+            if (options.isStdio()) {
+                String json = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(requestBytes)).toString();
+                var envelope = objectMapper.reader()
+                        .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+                        .with(DeserializationFeature.FAIL_ON_READING_DUP_TREE_KEY)
+                        .readTree(json);
+                var id = envelope.path("id");
+                if (!id.isTextual() || id.textValue().isBlank()) {
+                    throw new IllegalArgumentException("Expected a nonempty string request ID");
+                }
+                request = objectMapper.treeToValue(envelope, RuntimeRequestEnvelope.class);
+            } else {
+                request = objectMapper.readValue(requestBytes, RuntimeRequestEnvelope.class);
+            }
         } catch (Exception ex) {
             return RuntimeResponseEnvelope.error(
                     null,
@@ -232,7 +288,7 @@ public final class JeroMqRuntimeServer {
         try {
             jythonLibraryPaths = jythonSession.initialize();
             jythonReady = true;
-        } catch (JythonEvaluationException ignored) {
+        } catch (JythonEvaluationException | java.nio.file.InvalidPathException ignored) {
             // Preserve the Clojure session even when Jython assets are unavailable.
         }
 

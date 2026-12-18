@@ -55,3 +55,7 @@ Electron main owns process lifecycle, Java probing, project-directory CWD setup,
 - Jython evaluation supports generic scripts, score objects, Python ObjectBuilder, PythonInstrument, and PythonProcessor note-list mutation using one persistent interpreter per project session.
 - Electron main passes both the packaged `pythonLib` root and the user `pythonLib` root so Java Blue import ordering is preserved.
 - Stable helper error codes for Jython are `JYTHON_LIBRARY_PATH_ERROR`, `JYTHON_IMPORT_ERROR`, `JYTHON_SYNTAX_ERROR`, and `JYTHON_EVALUATION_ERROR`.
+
+## Native host transport
+
+Use `java -jar blue-java.jar --stdio --parent-pid PID --auth-token TOKEN` for a private child process with no TCP endpoints. Pass the launching process ID to detect reparenting during startup. The helper watches its parent and halts if it exits during execution. Send one UTF-8 JSON request per LF using the existing envelope with a nonempty string ID and matching authToken. Each response uses the same framing. The 8 MiB limit excludes LF. Oversized frames and truncated requests terminate the connection. Close stdin between frames or send `runtime.shutdown` to finish. Drain stderr separately for JVM diagnostics and direct console writes. Run only trusted code since the helper has the user's privileges.
