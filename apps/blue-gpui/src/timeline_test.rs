@@ -9,7 +9,7 @@ use crate::{
 };
 use gpui_kit::{
     self as gpui, App, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext,
-    component::dock::DockPlacement, px, size,
+    component::dock::DockPlacement, point, px, size,
 };
 
 const TARGETS: &str = include_str!("../../../rust/crates/blue-data/tests/targets.blue");
@@ -49,6 +49,11 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
     view.simulate_click(bounds.center(), Modifiers::default());
     view.run_until_parked();
+}
+
+fn ruler_point(view: &mut VisualTestContext, x: f32) -> gpui::Point<gpui::Pixels> {
+    let ruler = view.debug_bounds("timeline-ruler").unwrap();
+    point(ruler.left() + px(x), ruler.center().y)
 }
 
 fn edit(view: &mut VisualTestContext, p: &Entity<Preview>, text: &'static str) {
@@ -160,6 +165,8 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
     });
     let width = |v: &mut VisualTestContext| v.debug_bounds(FIRST).unwrap().size.width;
     let initial = width(&mut view);
+    assert_eq!(initial, px(200.));
+    assert!(view.debug_bounds("timeline-secondary-row").is_none());
     click(&mut view, "timeline-in");
     assert_eq!(width(&mut view), initial * 2.);
     assert_eq!(cx.read(zoom::percent), 100);
@@ -197,6 +204,32 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
     view.update(|window, cx| shell.update(cx, |s, cx| s.layout(window, cx)));
     view.run_until_parked();
     assert!(view.debug_bounds("timeline-back").is_some());
+}
+
+#[gpui::test]
+fn capped_zoom_does_not_change_the_axis_twice(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen("<score>", "<renderEndTime>60</renderEndTime><score>", 1);
+    let (_dir, shell, _, mut view) = setup(cx, &xml);
+    let initial = view.debug_bounds(FIRST).unwrap().size.width;
+    assert_eq!(initial, px(200.));
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+
+    // Navigating out of a locally magnified nested view must respect the
+    // root's lower cap. The root has to fit its explicit render end.
+    click(&mut view, SECOND);
+    for _ in 0..MAX_ZOOM {
+        click(&mut view, "timeline-in");
+    }
+    click(&mut view, "timeline-back");
+    let last = view.debug_bounds(FIRST).unwrap();
+    assert!(last.size.width > initial * 8.);
+    assert!(view.debug_bounds("timeline-ruler").unwrap().size.width <= px(65_600.));
+    assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 4);
+    click(&mut view, "timeline-in");
+    assert_eq!(view.debug_bounds(FIRST).unwrap(), last);
+    assert_eq!(cx.read(|cx| timeline.read(cx).zoom), 4);
+    click(&mut view, "timeline-out");
+    assert_eq!(view.debug_bounds(FIRST).unwrap().size.width, initial * 8.);
 }
 
 #[gpui::test]
@@ -241,6 +274,27 @@ fn ruler_is_bounded_for_negative_and_large_authored_positions() {
             assert!(left >= 0. && width > 0. && left + width <= axis.width());
         }
     }
+}
+
+#[test]
+fn coarse_grid_keeps_project_scale_without_exceeding_the_canvas_cap() {
+    let xml = TARGETS.replacen(
+        "<score>",
+        "<score><timeState><zoomIterations>-96</zoomIterations></timeState>",
+        1,
+    );
+    let mut doc = blue_data::project::ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "score.blue", "score").ok);
+    let transport = doc.transport().unwrap();
+    let mut groups = doc.score_timeline();
+    let layer = &mut groups[0].layers[0];
+    layer.objects[0].start_beat = 5240.;
+    layer.objects[0].duration_beats = 1.;
+    let axis = Axis::new(std::iter::once(&*layer), 0, Some(&transport));
+    assert_eq!(axis.pixels_per_beat(), 12.5);
+    assert_eq!(axis.width() * 16., 65_600.);
+    let (left, width) = axis.bounds(&layer.objects[0]);
+    assert!((left + width) * 16. < 65_600.);
 }
 
 #[gpui::test]
@@ -332,9 +386,7 @@ fn distant_beat_stays_aligned_at_fractional_app_zoom(cx: &mut TestAppContext) {
             .ok()
             .unwrap();
         timeline.update(cx, |timeline, cx| {
-            timeline
-                .scroll
-                .set_offset(gpui::point(px(-16_850.), px(0.)));
+            timeline.scroll.set_offset(point(px(-26_200.), px(0.)));
             cx.notify();
         });
     });
@@ -368,8 +420,8 @@ fn ruler_previews_then_commits_once_or_cancels(cx: &mut TestAppContext) {
     let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
     let preview = |cx: &App| shell.read(cx).preview_range(cx);
     let before = cx.read(patch);
-    let a = view.debug_bounds("timeline-tick-1").unwrap().center();
-    let b = view.debug_bounds("timeline-tick-3").unwrap().center();
+    let a = ruler_point(&mut view, 150.);
+    let b = ruler_point(&mut view, 350.);
     let mods = Modifiers {
         shift: true,
         ..Default::default()
@@ -411,10 +463,200 @@ fn ruler_previews_then_commits_once_or_cancels(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn app_zoom_cancels_the_active_selection_without_editing(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
+    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let preview = |cx: &App| shell.read(cx).preview_range(cx);
+    let before = cx.read(patch);
+    let a = ruler_point(&mut view, 100.);
+    let b = ruler_point(&mut view, 300.);
+    let mods = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    view.simulate_mouse_down(a, Left, mods);
+    view.simulate_mouse_move(b, Left, mods);
+    assert!(cx.read(preview).is_some());
+    view.dispatch_action(zoom::ZoomIn);
+    view.run_until_parked();
+    assert_eq!(cx.read(preview), None);
+    view.simulate_mouse_up(b, Left, mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(patch), before);
+    assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn secondary_ruler_is_passive_and_range_and_playhead_skip_it(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let xml = TARGETS
+        .replacen(
+            "<score>",
+            r#"<score><timeState version="2"><timeDisplay>BBT</timeDisplay><secondaryTimeDisplay>TIME</secondaryTimeDisplay><secondaryRulerEnabled>true</secondaryRulerEnabled></timeState>"#,
+            1,
+        )
+        .replacen("<csoundBeats>4</csoundBeats>", "<csoundBeats>11</csoundBeats>", 1)
+        .replace(
+            "      </soundLayer>\n    </soundObject>",
+            r#"      <soundObject type="blue.soundObject.GenericScore"><startTime>10</startTime><subjectiveDuration>1</subjectiveDuration><score>i1 0 1 660 0.2</score></soundObject></soundLayer>
+    </soundObject>"#,
+        );
+    let (_dir, shell, p, mut view) = setup(cx, &xml);
+    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let before = cx.read(patch);
+    let primary = view.debug_bounds("timeline-ruler").unwrap();
+    let secondary = view.debug_bounds("timeline-secondary-row").unwrap();
+    assert_eq!(primary.size.height, px(20.));
+    assert_eq!(secondary.size.height, px(20.));
+    assert_eq!(primary.bottom(), secondary.top());
+    assert_eq!(
+        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().score_end),
+        11.
+    );
+    for (music, time, distance) in [
+        ("timeline-tick-0", "timeline-secondary-tick-0", 0.),
+        ("timeline-tick-1", "timeline-secondary-tick-1", 100.),
+        ("timeline-tick-4", "timeline-secondary-tick-4", 400.),
+    ] {
+        let music = view.debug_bounds(music).unwrap();
+        let time = view.debug_bounds(time).unwrap();
+        assert_eq!(music.left(), primary.left() + px(distance));
+        assert_eq!(time.left(), music.left());
+    }
+    let clip = view.debug_bounds(FIRST).unwrap();
+    assert_eq!(clip.left(), primary.left());
+    assert_eq!(clip.size.width, px(200.));
+    let mods = Modifiers {
+        shift: true,
+        ..Default::default()
+    };
+    let a = ruler_point(&mut view, 100.);
+    let b = ruler_point(&mut view, 300.);
+    view.simulate_mouse_down(a, Left, mods);
+    view.simulate_mouse_move(b, Left, mods);
+    view.simulate_mouse_up(b, Left, mods);
+    view.run_until_parked();
+    let after = cx.read(patch);
+    assert_eq!((after.range.start, after.range.end), (1., 3.));
+    assert_eq!(after.revision, before.revision + 1);
+    let primary_range = view.debug_bounds("timeline-primary-range").unwrap();
+    let score_range = view.debug_bounds("timeline-score-range").unwrap();
+    assert_eq!(primary_range.left(), a.x);
+    assert_eq!(score_range.left(), a.x);
+    assert_eq!(primary_range.size.width, px(200.));
+    assert_eq!(score_range.size.width, px(200.));
+    assert_eq!(primary_range.bottom(), secondary.top());
+    assert_eq!(score_range.top(), secondary.bottom());
+
+    view.simulate_click(point(b.x, secondary.center().y), mods);
+    view.run_until_parked();
+    assert_eq!(cx.read(patch), after);
+    view.dispatch_action(crate::UndoProject);
+    assert_eq!(cx.read(patch).range, before.range);
+    assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    assert_eq!(cx.read(patch).range, after.range);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    view.update(|_, cx| {
+        player.update(cx, |p, cx| {
+            p.set_test_elapsed(Some(1.));
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    let primary_head = view.debug_bounds("timeline-primary-playhead").unwrap();
+    let score_head = view.debug_bounds("timeline-score-playhead").unwrap();
+    assert_eq!(primary_head.left(), a.x + px(100.));
+    assert_eq!(score_head.left(), primary_head.left());
+    assert_eq!(primary_head.bottom(), secondary.top());
+    assert_eq!(score_head.top(), secondary.bottom());
+
+    click(&mut view, SECOND);
+    assert!(view.debug_bounds("timeline-secondary-row").is_none());
+    assert!(view.debug_bounds("timeline-primary-playhead").is_none());
+    assert!(view.debug_bounds("timeline-ruler").is_none());
+}
+
+#[gpui::test]
+fn padded_grid_cells_do_not_change_time_tick_spacing(cx: &mut TestAppContext) {
+    let xml = TARGETS
+        .replacen(
+            "<score>",
+            "<score><timeState><timeDisplay>TIME</timeDisplay></timeState>",
+            1,
+        )
+        .replace(
+            "      </soundLayer>\n    </soundObject>",
+            r#"      <soundObject type="blue.soundObject.GenericScore"><startTime>83</startTime><subjectiveDuration>1</subjectiveDuration><score>i1 0 1 660 0.2</score></soundObject></soundLayer>
+    </soundObject>"#,
+        );
+    let (_dir, _, p, mut view) = setup(cx, &xml);
+    assert_eq!(
+        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().score_end),
+        84.
+    );
+    let origin = view.debug_bounds("timeline-tick-0").unwrap();
+    let one_second = view.debug_bounds("timeline-tick-1").unwrap();
+    assert_eq!(one_second.left() - origin.left(), px(100.));
+}
+
+#[gpui::test]
+fn clock_ticks_at_high_project_magnification_use_the_drawable_horizon(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<score>",
+        "<score><timeState><timeDisplay>TIME</timeDisplay><zoomIterations>192</zoomIterations></timeState>",
+        1,
+    );
+    let (_dir, _, _, mut view) = setup(cx, &xml);
+    let ruler = view.debug_bounds("timeline-ruler").unwrap();
+    let origin = view.debug_bounds("timeline-tick-0").unwrap();
+    let first = view.debug_bounds("timeline-tick-1").unwrap();
+    assert_eq!(ruler.size.width, px(65_600.));
+    assert_eq!(view.debug_bounds(FIRST).unwrap().size.width, px(12_800.));
+    assert_eq!(first.left() - origin.left(), px(128.));
+    assert!(view.debug_bounds("timeline-tick-512").unwrap().left() < ruler.right());
+    assert!(view.debug_bounds("timeline-tick-513").is_none());
+}
+
+#[gpui::test]
+fn range_extending_past_the_score_keeps_the_axis_in_place(cx: &mut TestAppContext) {
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
+    let timeline = magnified(&shell, &mut view);
+    let scroll = cx.read(|cx| timeline.read(cx).scroll.clone());
+    view.update(|_, cx| {
+        timeline.update(cx, |_, cx| {
+            scroll.set_offset(point(px(-28_500.), px(0.)));
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    let old = view.debug_bounds(FIRST).unwrap();
+    let position = ruler_point(&mut view, 9. * 3200.);
+    view.simulate_click(
+        position,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().patch.range.start),
+        9.
+    );
+    assert_eq!(view.debug_bounds(FIRST).unwrap(), old);
+    assert_eq!(
+        view.debug_bounds("timeline-start").unwrap().left(),
+        position.x
+    );
+}
+
+#[gpui::test]
 fn root_snap_uses_project_tempo_and_shift_bypasses_it(cx: &mut TestAppContext) {
     let xml=TARGETS.replacen("<score>",r#"<score><timeState><snapEnabled>true</snapEnabled><snapValue>ONE_SECOND</snapValue></timeState><timeContext><tempoMap><enabled>true</enabled><beatTempoPair beat="0" tempo="120"/></tempoMap></timeContext>"#,1);
     let (_dir, _shell, p, mut view) = setup(cx, &xml);
-    let pos = view.debug_bounds("timeline-tick-1").unwrap().center();
+    let pos = ruler_point(&mut view, 150.);
     let start = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.range.start;
     view.simulate_click(pos, Modifiers::default());
     view.run_until_parked();
@@ -431,6 +673,32 @@ fn root_snap_uses_project_tempo_and_shift_bypasses_it(cx: &mut TestAppContext) {
     click(&mut view, SECOND);
     assert!(view.debug_bounds("timeline-ruler").is_none());
     assert!(view.debug_bounds("timeline-start").is_none());
+}
+
+#[gpui::test]
+fn bar_snap_aligns_the_selection_with_the_authored_measure(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<score>",
+        r#"<score><timeState version="2"><timeDisplay>BBT</timeDisplay><snapEnabled>true</snapEnabled><snapValue>BAR</snapValue></timeState>
+        <timeContext><meterMap>
+            <measureMeterPair><measureNumber>1</measureNumber>
+                <meter><numBeats>3</numBeats><beatLength>4</beatLength></meter>
+            </measureMeterPair>
+        </meterMap></timeContext>"#,
+        1,
+    );
+    let (_dir, _, p, mut view) = setup(cx, &xml);
+    let point = ruler_point(&mut view, 280.);
+    view.simulate_click(point, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().patch.range.start),
+        3.
+    );
+    assert_eq!(
+        view.debug_bounds("timeline-start").unwrap().left(),
+        view.debug_bounds("timeline-tick-3").unwrap().left()
+    );
 }
 
 fn magnified(shell: &Entity<Workbench>, view: &mut VisualTestContext) -> Entity<super::Timeline> {
@@ -580,8 +848,8 @@ fn drag_scrolls_both_edges_without_moving_anchor(cx: &mut TestAppContext) {
         } else {
             after.range.end
         };
-        assert!((fixed - f64::from((anchor.x - ruler.left()) / px(2048.))).abs() < 0.001);
-        assert!(after.range.end - after.range.start > f64::from(bounds.size.width / px(2048.)));
+        assert!((fixed - f64::from((anchor.x - ruler.left()) / px(3200.))).abs() < 0.001);
+        assert!(after.range.end - after.range.start > f64::from(bounds.size.width / px(3200.)));
     }
 }
 
@@ -620,8 +888,22 @@ fn playback_extends_past_last_tick_and_follow_is_optional(cx: &mut TestAppContex
     assert!(scroll.bounds().contains(&head.center()));
     assert!((head.left() - view.debug_bounds("timeline-tick-320").unwrap().left()).abs() <= px(1.));
 
-    // A long Global Score note still has the correct cue past 1024
-    // minimum-size ticks at 32×. Only the display interval changes.
+    view.update(|_, cx| {
+        let elapsed = p.read(cx).transport.as_ref().unwrap().seconds_at(20.);
+        player.update(cx, |p, cx| {
+            p.set_test_elapsed(Some(elapsed));
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    let ruler = view.debug_bounds("timeline-ruler").unwrap();
+    let head = view.debug_bounds("timeline-playhead").unwrap();
+    assert!(head.right() < ruler.right());
+    assert!(scroll.bounds().contains(&head.center()));
+    assert!((head.left() - ruler.left() - px(64_000.)).abs() <= px(1.));
+
+    // A long Global Score note still has the correct cue after the local
+    // magnification hits the maximum canvas width.
     view.update(|_, cx| {
         let elapsed = p.read(cx).transport.as_ref().unwrap().seconds_at(60.);
         player.update(cx, |p, cx| {
@@ -636,8 +918,10 @@ fn playback_extends_past_last_tick_and_follow_is_optional(cx: &mut TestAppContex
         "{head:?} {:?}",
         scroll.bounds()
     );
-    assert!((head.left() - view.debug_bounds("timeline-tick-960").unwrap().left()).abs() <= px(1.));
-    assert!(view.debug_bounds("timeline-tick-1025").is_none());
+    assert!((head.left() - view.debug_bounds("timeline-tick-480").unwrap().left()).abs() <= px(1.));
+    let ruler = view.debug_bounds("timeline-ruler").unwrap();
+    assert!(ruler.size.width <= px(65_600.));
+    assert!((head.left() - ruler.left() - px(48_000.)).abs() <= px(1.));
 }
 
 #[gpui::test]
@@ -649,7 +933,7 @@ fn auto_snap_uses_local_magnification(cx: &mut TestAppContext) {
     );
     let (_dir, shell, p, mut view) = setup(cx, &xml);
     let _timeline = magnified(&shell, &mut view);
-    let pos = view.debug_bounds("timeline-tick-1").unwrap().center();
+    let pos = ruler_point(&mut view, 150.);
     let start = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.range.start;
     view.simulate_click(pos, Modifiers::default());
     view.run_until_parked();

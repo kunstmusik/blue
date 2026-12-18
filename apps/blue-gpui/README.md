@@ -115,9 +115,11 @@ Overlapping objects stack within their layer so each can be picked separately.
 Open a PolyObject to see its local beats. **Back** returns to its parent.
 Click a GenericScore block to select the matching row in **Project details**
 and focus its text in **Score Object Editor**.
-The **−** and **+** controls change timeline magnification from 1× to 32×.
-Scroll to see later beats or other layers. These controls leave the saved
-project and app zoom alone. **Generated CSD** remains a separate tab.
+The root timeline uses the project's horizontal scale, normally 100 logical
+pixels per beat. Very long scores and negative start positions use a bounded
+scale. The **−** and **+** controls adjust local magnification. Scroll to see
+later beats or other layers. These controls leave the saved project and app
+zoom alone. **Generated CSD** remains a separate tab.
 
 The score shows source material. Pattern rows display their source objects,
 and tracks report audio clip counts. Playback transformations, pattern triggers,
@@ -129,7 +131,12 @@ Rows follow document order, including nested scores.
 
 ### Audition a passage
 
-In an editable project, click the **Beats** ruler above the root score to set
+The root score shows the project's primary ruler and an optional second ruler.
+You can compare beats and measures with clock time, seconds, samples or SMPTE
+timecode. The second row is for reading only. Ruler configuration is read
+from the project. Editing the configuration in GPUI is still pending.
+
+In an editable project, click the primary ruler above the root score to set
 the green start line and clear the end. Drag in either direction to select a
 passage. The gold line marks the end. Hold Shift to bypass project snapping.
 At high timeline magnification, hold the pointer near either edge of the
