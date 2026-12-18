@@ -1,5 +1,5 @@
 use super::{ProjectDocument, timing::TimeState};
-use crate::time::{Curve, TempoMap, TempoPoint, TimeContext, TimeInput, TimePosition};
+use crate::time::{Curve, MeterChange, TempoMap, TempoPoint, TimeContext, TimeInput, TimePosition};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -86,6 +86,26 @@ impl Transport {
         self.state.displays()
     }
 
+    /// Whether the second project ruler is enabled.
+    pub fn secondary_ruler_enabled(&self) -> bool {
+        self.state.secondary_ruler_enabled()
+    }
+
+    /// Authored pixels per beat, bounded to the desktop ruler's zoom limits.
+    pub fn ruler_pixels_per_beat(&self) -> f64 {
+        self.state.pixels_per_beat().clamp(1., 10000.)
+    }
+
+    /// Meter changes ordered by bar, with their start positions in Csound beats.
+    pub fn ruler_meters(&self) -> &[(MeterChange, f64)] {
+        self.context.meter_starts()
+    }
+
+    /// The project's configured SMPTE rate, such as 29.97.
+    pub fn smpte_frame_rate(&self) -> f64 {
+        self.state.smpte_frame_rate()
+    }
+
     pub fn sample_rate(&self) -> f64 {
         self.display_sample_rate
     }
@@ -101,6 +121,11 @@ impl Transport {
     /// Project ruler time excludes Global Score statements and render-only tempo points.
     pub fn project_seconds_at(&self, beat: f64) -> f64 {
         self.context.tempo.beats_to_seconds(beat)
+    }
+
+    /// Converts seconds on the project ruler clock to Csound beats.
+    pub fn project_beat_at(&self, seconds: f64) -> f64 {
+        self.context.tempo.seconds_to_beats(seconds)
     }
 
     /// Render clock seconds, including any synthesized initial tempo.
@@ -131,6 +156,15 @@ impl Transport {
     /// Local timeline pixels per beat before application and display zoom.
     pub fn snap_beat_at_scale(&self, beat: f64, pixels_per_beat: f64) -> f64 {
         let beat = beat.max(0.);
+        if self.state.snap_uses_frames() {
+            return crate::time::nearest_smpte_frame_seconds(
+                self.project_seconds_at(beat),
+                self.smpte_frame_rate(),
+            )
+            .map(|seconds| self.project_beat_at(seconds))
+            .filter(|beat| beat.is_finite())
+            .unwrap_or(beat);
+        }
         let Some(step) = self.state.snap_step(
             self.context.sample_rate,
             60. / self.context.tempo.grid_bpm(beat),
@@ -138,6 +172,11 @@ impl Transport {
         ) else {
             return beat;
         };
+        if self.state.snap_uses_meter() && beat.is_finite() {
+            return self
+                .context
+                .snap_to_meter(beat, (step < 4.).then_some(step));
+        }
         let result = (beat / step).round() * step;
         if result.is_finite() && step > 0. {
             result
@@ -251,5 +290,220 @@ impl ProjectDocument {
         std::mem::swap(&mut range.looping, &mut p.loop_rendering);
         self.revision = patch.revision;
         Ok(patch)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProjectDocument, Transport};
+
+    const MIXED_METER: &str = r#"<timeContext><meterMap>
+    <measureMeterPair><measureNumber>1</measureNumber>
+        <meter><numBeats>3</numBeats><beatLength>4</beatLength></meter>
+    </measureMeterPair>
+    <measureMeterPair><measureNumber>3</measureNumber>
+        <meter><numBeats>5</numBeats><beatLength>8</beatLength></meter>
+    </measureMeterPair>
+    <measureMeterPair><measureNumber>6</measureNumber>
+        <meter><numBeats>7</numBeats><beatLength>16</beatLength></meter>
+    </measureMeterPair>
+</meterMap></timeContext>"#;
+
+    fn transport(timing: &str, before_score: &str) -> Transport {
+        let xml = include_str!("../../tests/targets.blue").replacen(
+            "<score>",
+            &format!("{before_score}<score>{timing}"),
+            1,
+        );
+        let mut document = ProjectDocument::default();
+        let report = document.load_xml(&xml, "ruler.blue", "ruler");
+        assert!(report.ok, "{report:?}");
+        document.transport().unwrap()
+    }
+
+    #[test]
+    fn ruler_uses_project_display_settings() {
+        let default = transport("", "");
+        assert_eq!(default.ruler_formats(), ["BEATS", "TIME"]);
+        assert!(!default.secondary_ruler_enabled());
+        assert_eq!(default.ruler_pixels_per_beat(), 100.);
+        assert_eq!(default.smpte_frame_rate(), 24.);
+
+        let enabled = transport(
+            r#"<timeState version="2">
+                <timeDisplay>BBT</timeDisplay>
+                <secondaryTimeDisplay>SMPTE</secondaryTimeDisplay>
+                <secondaryRulerEnabled>true</secondaryRulerEnabled>
+                <zoomIterations>32</zoomIterations>
+                <smpteFrameRate>29.97</smpteFrameRate>
+                <smpteDropFrame>true</smpteDropFrame>
+            </timeState>"#,
+            "",
+        );
+        assert_eq!(enabled.ruler_formats(), ["BBT", "SMPTE"]);
+        assert!(enabled.secondary_ruler_enabled());
+        assert_eq!(enabled.ruler_pixels_per_beat(), 200.);
+        assert_eq!(enabled.smpte_frame_rate(), 29.97);
+        assert_eq!(enabled.smpte_at(60.06).as_deref(), Some("00:01:00;02"));
+
+        let context_rate = transport(
+            "<timeContext><smpteFrameRate>59.94</smpteFrameRate></timeContext>",
+            "",
+        );
+        assert_eq!(context_rate.smpte_frame_rate(), 59.94);
+    }
+
+    #[test]
+    fn ruler_clamps_authored_zoom() {
+        for (iterations, expected) in [(-90_000, 1.), (-32, 50.), (90_000, 10000.)] {
+            let view = transport(
+                &format!("<timeState><zoomIterations>{iterations}</zoomIterations></timeState>"),
+                "",
+            );
+            assert_eq!(view.ruler_pixels_per_beat(), expected);
+        }
+    }
+
+    #[test]
+    fn ruler_meters_share_the_musical_position_context() {
+        let view = transport(MIXED_METER, "");
+        let meters = view.ruler_meters();
+        let expected = [(1, 3, 4, 0.), (3, 5, 8, 6.), (6, 7, 16, 13.5)];
+        assert_eq!(meters.len(), expected.len());
+        for (&(meter, start), expected) in meters.iter().zip(expected) {
+            assert_eq!(
+                (meter.bar, meter.numerator, meter.denominator, start),
+                expected
+            );
+            assert_eq!(view.musical_position(start).unwrap().bbt, (meter.bar, 1, 0));
+        }
+    }
+
+    fn snap_transport(value: &str) -> Transport {
+        transport(
+            &format!(
+                "<timeState><snapEnabled>true</snapEnabled><snapValue>{value}</snapValue></timeState>{MIXED_METER}"
+            ),
+            "",
+        )
+    }
+
+    #[test]
+    fn ruler_snap_bar_uses_nearest_measure_boundary() {
+        let view = snap_transport("BAR");
+        for (beat, expected) in [
+            (1.5, 0.),
+            (1.5001, 3.),
+            (3., 3.),
+            (5.91, 6.),
+            (7.25, 6.),
+            (7.26, 8.5),
+            (13.5, 13.5),
+        ] {
+            assert_eq!(view.snap_beat(beat), expected, "beat {beat}");
+        }
+    }
+
+    #[test]
+    fn ruler_snap_auto_anchors_subdivisions_to_each_measure() {
+        let view = snap_transport("AUTO");
+        for (scale, cases) in [
+            (
+                100.,
+                &[
+                    (13.375, 13.5),
+                    (15.25, 15.25),
+                    (15.5, 15.25),
+                    (15.625, 15.75),
+                ][..],
+            ),
+            (
+                20.,
+                &[(3.9, 3.), (4., 3.), (4.1, 5.), (5.75, 6.), (10.7, 10.5)],
+            ),
+            (10., &[(4.5, 3.), (4.85, 6.), (7.25, 6.)]),
+        ] {
+            for &(beat, expected) in cases {
+                assert_eq!(
+                    view.snap_beat_at_scale(beat, scale),
+                    expected,
+                    "beat {beat} at {scale} px/beat"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ruler_snap_frame_rounds_on_the_project_clock() {
+        let view = snap_transport_with_tempo(
+            r#"<tempoPoint beat="0" tempo="60" curve="LINEAR"/>
+               <tempoPoint beat="4" tempo="120"/>"#,
+        );
+        let one_second_beat = view.project_beat_at(1.);
+        assert_eq!(view.snap_beat(one_second_beat), one_second_beat);
+        assert_eq!(view.snap_beat(view.project_beat_at(1.019)), one_second_beat);
+        assert_eq!(
+            view.snap_beat(view.project_beat_at(1.023)),
+            view.project_beat_at(25. / 24.)
+        );
+
+        for invalid in [f64::MAX, f64::INFINITY] {
+            assert_eq!(view.snap_beat(invalid), invalid);
+        }
+        let late = snap_transport_with_tempo(r#"<tempoPoint beat="2" tempo="120"/>"#);
+        assert_eq!(late.snap_beat(0.51), 0.51);
+    }
+
+    fn snap_transport_with_tempo(points: &str) -> Transport {
+        transport(
+            &format!(
+                "<timeState><snapEnabled>true</snapEnabled><snapValue>FRAME</snapValue></timeState>\
+                 <timeContext><tempoMap><enabled>true</enabled>{points}</tempoMap></timeContext>"
+            ),
+            "",
+        )
+    }
+
+    #[test]
+    fn ruler_snap_frame_uses_the_fractional_physical_rate() {
+        let view = transport(
+            r#"<timeState version="2">
+                <snapEnabled>true</snapEnabled><snapValue>FRAME</snapValue>
+                <smpteFrameRate>29.97</smpteFrameRate><smpteDropFrame>true</smpteDropFrame>
+            </timeState>"#,
+            "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco>",
+        );
+        let nearest = 1800. * 1001. / 30000.;
+        assert_eq!(view.snap_beat(1799.6 * 1001. / 30000.), nearest);
+        assert_eq!(view.smpte_at(nearest).as_deref(), Some("00:01:00;02"));
+    }
+
+    #[test]
+    fn ruler_inverts_project_tempo_with_a_late_first_point() {
+        let view = transport(
+            r#"<timeContext><tempoMap><enabled>true</enabled>
+                <tempoPoint beat="2" tempo="60" curve="LINEAR"/>
+                <tempoPoint beat="6" tempo="120"/>
+            </tempoMap></timeContext>"#,
+            "",
+        );
+        assert_eq!(view.beat_at(0.), 0.);
+        assert_eq!(view.seconds_at(0.), 0.);
+        for (beat, seconds) in [(0., -2.25), (2., 0.), (4., 1.75), (6., 3.), (8., 4.)] {
+            assert_eq!(view.project_seconds_at(beat), seconds);
+            assert!((view.project_beat_at(seconds) - beat).abs() < 1e-12);
+        }
+    }
+
+    #[test]
+    fn ruler_ignores_global_score_tempo() {
+        let view = transport(
+            "",
+            "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco>",
+        );
+        assert_eq!(view.seconds_at(4.), 2.);
+        assert_eq!(view.beat_at(2.), 4.);
+        assert_eq!(view.project_seconds_at(4.), 4.);
+        assert_eq!(view.project_beat_at(2.), 2.);
     }
 }

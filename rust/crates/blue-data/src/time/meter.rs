@@ -57,6 +57,56 @@ impl MeterMap {
         Ok(Self(entries))
     }
 
+    pub(super) fn entries(&self) -> &[(MeterChange, f64)] {
+        &self.0
+    }
+
+    /// Snaps a nonnegative finite beat to a measure boundary or a subdivision
+    /// anchored at the start of its measure. Ties choose the earlier point.
+    pub(super) fn snap_nearest(&self, beat: f64, subdivision: Option<f64>) -> f64 {
+        // Match the tolerance used by the Electron score's snap-grid-utils.ts.
+        const EPSILON: f64 = 1e-9;
+        let threshold = (beat - EPSILON).max(0.);
+        let index = self.0.partition_point(|(_, start)| *start <= threshold) - 1;
+        let (meter, origin) = self.0[index];
+        let next_change = self.0.get(index + 1);
+        let last_measure = next_change.map_or(f64::INFINITY, |(next, _)| {
+            f64::from(next.bar - meter.bar - 1)
+        });
+        let length = meter.length();
+        let measure = ((threshold - origin) / length).floor().min(last_measure);
+        let start = origin + measure * length;
+        if !start.is_finite() {
+            return beat;
+        }
+        if start >= threshold {
+            return start;
+        }
+        let end = (origin + (measure + 1.) * length)
+            .min(next_change.map_or(f64::INFINITY, |(_, start)| *start));
+
+        let (previous, next) = if let Some(step) = subdivision {
+            let next_index = ((threshold - start) / step).ceil().max(1.);
+            // The measure boundary replaces any subdivision within its tolerance.
+            let last_index = ((end - EPSILON - start) / step).ceil() - 1.;
+            let previous_index = (next_index - 1.).min(last_index).max(0.);
+            let previous = start + previous_index * step;
+            let next = if next_index <= last_index {
+                start + next_index * step
+            } else {
+                end
+            };
+            (previous, next)
+        } else {
+            (start, end)
+        };
+        if (beat - previous).abs() <= (next - beat).abs() {
+            previous
+        } else {
+            next
+        }
+    }
+
     pub fn at_beat(&self, beats: f64) -> Result<MusicalPosition, &'static str> {
         if !beats.is_finite() || beats < 0.0 {
             return Err("expected a nonnegative beat");

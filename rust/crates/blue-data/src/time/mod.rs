@@ -7,6 +7,7 @@ mod tempo;
 pub use meter::{MeterChange, MusicalPosition};
 use serde::{Deserialize, Serialize};
 pub use smpte::format_smpte;
+pub(crate) use smpte::nearest_smpte_frame_seconds;
 pub use tempo::{Curve, TempoMap, TempoPoint};
 
 const MAX_FRAME: i64 = (1_i64 << 53) - 1;
@@ -92,6 +93,14 @@ impl TimeContext {
             meters: meter::MeterMap::new(settings.meters)?,
             tempo: TempoMap::new(settings.enabled, settings.points)?,
         })
+    }
+
+    pub(crate) fn meter_starts(&self) -> &[(MeterChange, f64)] {
+        self.meters.entries()
+    }
+
+    pub(crate) fn snap_to_meter(&self, beat: f64, subdivision: Option<f64>) -> f64 {
+        self.meters.snap_nearest(beat, subdivision)
     }
 
     /// Formats a nonnegative beat position in the active meter. Rounding

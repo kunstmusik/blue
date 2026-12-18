@@ -484,6 +484,14 @@ impl TimeState {
         [self.time_display, self.secondary_display]
     }
 
+    pub(super) fn secondary_ruler_enabled(&self) -> bool {
+        self.secondary_enabled
+    }
+
+    pub(super) fn smpte_frame_rate(&self) -> f64 {
+        self.frame_rate
+    }
+
     pub(super) fn smpte_rate(&self) -> String {
         let suffix = if self.drop_frame { "df" } else { "" };
         format!("{}{suffix}", self.frame_rate)
@@ -694,6 +702,14 @@ impl TimeState {
         100. * 2f64.powf(self.zoom as f64 / 32.)
     }
 
+    pub(super) fn snap_uses_frames(&self) -> bool {
+        self.snap_enabled && self.snap_value == "FRAME"
+    }
+
+    pub(super) fn snap_uses_meter(&self) -> bool {
+        matches!(self.snap_value, "BAR" | "AUTO")
+    }
+
     pub(super) fn snap_step(
         &self,
         sample_rate: f64,
@@ -719,14 +735,6 @@ impl TimeState {
             "TEN_MS" => 0.01 / seconds_per_beat,
             "ONE_MS" => 0.001 / seconds_per_beat,
             "SAMPLE" => 1. / sample_rate / seconds_per_beat,
-            "FRAME" => {
-                (match self.frame_rate {
-                    23.976 => 1001. / 24000.,
-                    29.97 => 1001. / 30000.,
-                    59.94 => 1001. / 60000.,
-                    rate => 1. / rate,
-                }) / seconds_per_beat
-            }
             "AUTO" => {
                 let target = 60. / pixels_per_beat;
                 [4., 2., 1., 0.5, 0.25, 0.125]

@@ -6,6 +6,25 @@
 // Match the TypeScript bound, which keeps frame indices multiplied by 1001 exact.
 const MAX_FRAME: u64 = ((1_u64 << f64::MANTISSA_DIGITS) - 1) / 1001;
 
+fn physical_rate(rate: f64) -> (f64, f64) {
+    match rate {
+        23.976 => (24_000., 1001.),
+        29.97 => (30_000., 1001.),
+        59.94 => (60_000., 1001.),
+        _ => (rate, 1.),
+    }
+}
+
+/// Finds the nearest physical frame for an already validated project rate.
+pub(crate) fn nearest_smpte_frame_seconds(seconds: f64, rate: f64) -> Option<f64> {
+    if !seconds.is_finite() || seconds < 0. {
+        return None;
+    }
+    let (numerator, denominator) = physical_rate(rate);
+    let frame = (seconds * numerator / denominator).round();
+    (frame <= MAX_FRAME as f64).then(|| frame * denominator / numerator)
+}
+
 /// Formats elapsed seconds as SMPTE timecode with unwrapped hours.
 ///
 /// Non-drop rates are `23.976`, `24`, `25`, `29.97`, `30`, `50`, `59.94`, and
@@ -19,23 +38,24 @@ const MAX_FRAME: u64 = ((1_u64 << f64::MANTISSA_DIGITS) - 1) / 1001;
 /// Returns an error for unsupported rate tokens, negative or non-finite seconds,
 /// or frame indices above 8,998,201,053,687.
 pub fn format_smpte(seconds: f64, rate: &str) -> Result<String, &'static str> {
-    let (nominal, numerator, denominator, omitted_per_minute): (u64, f64, f64, u64) = match rate {
-        "23.976" => (24, 24_000.0, 1001.0, 0),
-        "24" => (24, 24.0, 1.0, 0),
-        "25" => (25, 25.0, 1.0, 0),
-        "29.97" => (30, 30_000.0, 1001.0, 0),
-        "29.97df" => (30, 30_000.0, 1001.0, 2),
-        "30" => (30, 30.0, 1.0, 0),
-        "50" => (50, 50.0, 1.0, 0),
-        "59.94" => (60, 60_000.0, 1001.0, 0),
-        "59.94df" => (60, 60_000.0, 1001.0, 4),
-        "60" => (60, 60.0, 1.0, 0),
+    let (nominal, rate, omitted_per_minute): (u64, f64, u64) = match rate {
+        "23.976" => (24, 23.976, 0),
+        "24" => (24, 24., 0),
+        "25" => (25, 25., 0),
+        "29.97" => (30, 29.97, 0),
+        "29.97df" => (30, 29.97, 2),
+        "30" => (30, 30., 0),
+        "50" => (50, 50., 0),
+        "59.94" => (60, 59.94, 0),
+        "59.94df" => (60, 59.94, 4),
+        "60" => (60, 60., 0),
         _ => return Err("Unsupported SMPTE rate"),
     };
     if !seconds.is_finite() || seconds < 0.0 {
         return Err("SMPTE seconds must be finite and nonnegative");
     }
 
+    let (numerator, denominator) = physical_rate(rate);
     let coordinate = seconds * numerator / denominator;
     let nearest = coordinate.round();
     let tolerance = 8.0 * f64::EPSILON * coordinate.max(1.0);
