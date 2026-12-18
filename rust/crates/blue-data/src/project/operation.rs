@@ -39,6 +39,7 @@ impl Eq for HistoryState {}
 pub enum ProjectOperation {
     Text(ProjectPatch),
     Transport(TransportPatch),
+    Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
 }
 
@@ -51,6 +52,7 @@ pub enum ChangeKind {
     },
     Transport,
     Marker,
+    Placement,
 }
 
 #[derive(Debug)]
@@ -92,6 +94,7 @@ impl ProjectOperation {
         match self {
             Self::Text(p) => (&p.document, p.revision),
             Self::Marker(p) => (&p.document, p.revision),
+            Self::Placement(p) => (&p.document, p.revision),
             Self::Transport(p) => (&p.document, p.revision),
         }
     }
@@ -202,6 +205,7 @@ impl ProjectDocument {
         let change = match operation {
             ProjectOperation::Text(p) => self.swap_text(p)?,
             ProjectOperation::Marker(p) => self.swap_marker(p)?,
+            ProjectOperation::Placement(p) => self.swap_placement(p)?,
             ProjectOperation::Transport(p) => self.swap_transport(p, matches!(mode, Mode::Wire))?,
         };
         if change.is_some() || matches!(mode, Mode::Wire) {

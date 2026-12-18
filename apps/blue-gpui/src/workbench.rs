@@ -5,7 +5,7 @@ mod orchestra;
 use orchestra::Orchestra;
 #[path = "timeline.rs"]
 mod timeline;
-use timeline::{PickScore, SetMarker, SetRange, Timeline};
+use timeline::{PickScore, SetMarker, SetPlacement, SetRange, Timeline};
 #[path = "transport.rs"]
 pub(crate) mod transport;
 
@@ -180,9 +180,7 @@ impl Workbench {
                 let mut timeline_pane = None;
                 let mut score_editor = None;
                 if let Some(history) = preview.read(cx).history() {
-                    // Text and transport edits leave placements and IDs unchanged. They
-                    // stay fixed for the lifetime of this workbench.
-                    let groups = history.document().score_timeline();
+                    let groups = history.document().keyed_score_timeline();
                     let score =
                         cx.new(|cx| Timeline::new(preview.clone(), groups, player.clone(), cx));
                     cx.subscribe_in(&score, window, |this, _, event: &PickScore, window, cx| {
@@ -222,6 +220,22 @@ impl Workbench {
                         let edit = ProjectOperation::Marker(event.0.clone());
                         this.project_command(Command::Operation(&edit, label), window, cx);
                     })
+                    .detach();
+                    cx.subscribe_in(
+                        &score,
+                        window,
+                        |this, _, event: &SetPlacement, window, cx| {
+                            use blue_data::project::{PlacementEdit, ProjectOperation};
+                            let label = match &event.0.op {
+                                PlacementEdit::Move { .. } => "Move Score Object",
+                                PlacementEdit::ResizeLeft { .. }
+                                | PlacementEdit::ResizeRight { .. } => "Resize Score Object",
+                                PlacementEdit::Restore(_) => return,
+                            };
+                            let edit = ProjectOperation::Placement(event.0.clone());
+                            this.project_command(Command::Operation(&edit, label), window, cx);
+                        },
+                    )
                     .detach();
                     cx.observe(&score, |_, _, cx| cx.notify()).detach();
                     timeline = Some(score.clone());

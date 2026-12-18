@@ -85,6 +85,17 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("Cancel");
     view.run_until_parked();
+    view.update(|window, cx| {
+        assert!(
+            p.read(cx)
+                .draft
+                .as_ref()
+                .unwrap()
+                .score
+                .focus_handle(cx)
+                .is_focused(window)
+        );
+    });
     cx.read(|cx| {
         assert_eq!(selected(cx), targets[0].id);
         let p = p.read(cx);
@@ -236,7 +247,7 @@ fn generation_failure_leaves_the_score_available_for_repair(cx: &mut TestAppCont
 #[test]
 fn ruler_is_bounded_for_negative_and_large_authored_positions() {
     let p = Preview::untitled();
-    let mut groups = p.history().unwrap().document().score_timeline();
+    let mut groups = p.history().unwrap().document().keyed_score_timeline();
     let layer = &mut groups[0].layers[0];
     for (start, duration) in [
         (-2.5, 4.),
@@ -273,7 +284,7 @@ fn coarse_grid_keeps_project_scale_without_exceeding_the_canvas_cap() {
     let mut doc = blue_data::project::ProjectDocument::default();
     assert!(doc.load_xml(&xml, "score.blue", "score").ok);
     let transport = doc.transport().unwrap();
-    let mut groups = doc.score_timeline();
+    let mut groups = doc.keyed_score_timeline();
     let layer = &mut groups[0].layers[0];
     layer.objects[0].start_beat = 5240.;
     layer.objects[0].duration_beats = 1.;
@@ -1355,3 +1366,6 @@ fn project_undo_settles_and_reverses_the_first_inline_marker_edit(cx: &mut TestA
         "New name"
     );
 }
+
+#[path = "timeline/placement_test.rs"]
+mod placement_tests;

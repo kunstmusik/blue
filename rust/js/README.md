@@ -35,7 +35,9 @@ Capture the revision when a draft starts with `const draft = project.patch(targe
 
 Use `markerState()` to read markers in authored order with their `sourceIndex`, resolved beat, and the project’s snap and marker-row settings. A retained position that cannot be resolved has a null beat. Pass the snapshot’s `document` and `revision` with an `op` to `applyMarker()`. Refresh the snapshot after any document change before starting another edit. The method returns true for a committed change and cancels pending compilation. An identical edit returns false. A rejection throws. Both leave the revision and pending compilation intact.
 
-The caller owns persistence and playback. The text APIs return revision-bound inverses for caller-owned history. Marker operations return a change flag.
+Use `applyPlacement({ document, revision, target, op })` to move or resize a GenericScore. Read its opaque target from `scoreTimeline()` or `scoreTargets()` and obtain the document and revision from `patch(target, {})` when the edit begins. Pass local Csound beats as `{ type: 'move', start }`, `{ type: 'resizeLeft', start }` or `{ type: 'resizeRight', end }`. A move preserves the authored duration. A resize anchors the opposite edge and retains the authored timing units. A committed change returns true and cancels pending compilation. An identical edit returns false, and a rejection throws. Both preserve the revision and pending compilation.
+
+The caller owns persistence and playback. The text APIs return revision-bound inverses for caller-owned history. Marker and placement operations return a change flag.
 
 ## Optional execution
 

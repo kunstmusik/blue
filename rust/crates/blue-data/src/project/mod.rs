@@ -24,6 +24,7 @@ pub use resource::{
     read_resource_xml,
 };
 mod score;
+pub use score::placement::{PlacementEdit, PlacementPatch};
 pub use score::timeline::{
     KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup, TimelineLayer,
     TimelineObject,

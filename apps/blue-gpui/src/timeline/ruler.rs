@@ -235,6 +235,7 @@ impl Timeline {
                         return;
                     }
                     s.cancel(cx);
+                    s.cancel_placement(cx);
                     s.marker_activity = None;
                     let Some(anchor) = s.hit(axis, e.position.x, e.modifiers.shift, w, cx) else {
                         return;

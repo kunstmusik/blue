@@ -27,7 +27,10 @@ pub enum Command<'a> {
     Discard,
 }
 
-struct ScoreFocused(usize);
+pub(crate) struct ScoreChanged;
+impl EventEmitter<ScoreChanged> for ProjectEditor {}
+
+pub(crate) struct ScoreFocused(usize);
 
 impl EventEmitter<ScoreFocused> for ProjectEditor {}
 
@@ -199,10 +202,16 @@ impl ProjectEditor {
             }
             Err(error) => self.message = format!("Save failed: {error}"),
         }
-        if outcome.committed || retargeted {
+        if matches!(
+            outcome.change,
+            Some(blue_data::project::ChangeKind::Placement)
+        ) {
+            cx.emit(ScoreChanged);
+        }
+        if outcome.change.is_some() || retargeted {
             self.identify(window);
             self.reset_draft(window, cx);
         }
-        outcome.committed || retargeted
+        outcome.change.is_some() || retargeted
     }
 }

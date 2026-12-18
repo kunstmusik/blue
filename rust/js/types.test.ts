@@ -13,6 +13,21 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     for (const { id, text } of project.scoreTargets()) {
       const patch = project.patch(id, { scoreText: text });
       if (patch.revision === project.revision()) project.applyPatch(patch);
+      const { document, revision } = project.patch(id, {});
+      const changed: boolean = project.applyPlacement({
+        document,
+        revision,
+        target: id,
+        op: { type: 'resizeRight', end: 4.5 },
+      });
+      if (changed && project.revision() === revision) throw new Error('Expected a new revision');
+      project.applyPlacement({
+        document,
+        revision,
+        target: id,
+        // @ts-expect-error a left resize requires a local start beat
+        op: { type: 'resizeLeft', end: 2 },
+      });
     }
     for (const { id, text } of project.instrumentTargets()) {
       if (text !== null) project.patch(null, { instrument: { target: id, text } });

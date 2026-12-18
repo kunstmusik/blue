@@ -102,6 +102,12 @@ export class BlueProject {
     return changed;
   }
 
+  applyPlacement(patch) {
+    const changed = this.#current().applyPlacement(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

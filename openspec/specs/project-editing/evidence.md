@@ -83,3 +83,36 @@ The Electron baseline at `8c5fb47b6` uses [ScorePanel](../../../packages/blue-ap
 [Timeline](../../../apps/blue-gpui/src/timeline/markers.rs) owns a transient marker gesture, bound to the current document, revision, authored source index and axis. Release commits once. Escape, interrupted capture, zoom and a superseding command discard stale movement. The first click away from a name finishes the rename. Save, Save As, undo, close and quit settle an inline name before acting. A pending project draft blocks marker edits. The Rust document retains unresolvable markers in the original list. Only resolved ones have timeline positions.
 
 The [marker fixture](../../../rust/parity/markers18.mjs) exercises all grid values, marker edits and canonical reload against live TypeScript XML and realtime and disk generation on native Rust, Node and Chromium WASM. The [model tests](../../../rust/crates/blue-data/tests/markers.rs) verify exact typed undo and rejection. [Desktop tests](../../../apps/blue-gpui/src/timeline_test.rs) cover gestures, rename and save, interrupted edits, playback invalidation and history. Ran `pnpm rust:verify` and `pnpm rust:ui:test` with the locked desktop builds, both Clippy configurations, zoom restart probe and offline repeat check.
+
+## Phase 19 move and resize
+
+Compared the Phase 18 starter fixture again at 1200 logical pixels, dark theme,
+100% zoom and 2× scale. Electron's [ScoreObjectBar](../../../packages/blue-app/src/renderer/components/workbench/panels/score/bar-renderers/ScoreObjectBar.tsx) and [palette](../../../packages/blue-app/src/renderer/components/workbench/panels/score/bar-renderers/color-utils.ts)
+define the label, bevel, gradient and selected colors. Both direct frame captures
+show the four-beat gray phrase at x=212–612 in a 22-pixel row with its label at
+x=218. GPUI uses the same authored color before a selection, and keeps type
+and duration in the tooltip. The existing dock, tab height, native font rendering
+and local zoom buttons differ. Layer control buttons are still outside scope.
+
+[Timeline](../../../apps/blue-gpui/src/timeline/placement.rs) owns one press and
+its focus, window and Escape subscriptions. Passing five logical pixels starts
+a local preview. Layout packs overlaps from the preview, including when a resize
+covers a sibling. Release in the viewport can submit one operation. A changed
+document, navigation, zoom, lost focus, missed button or interrupted capture
+discards stale geometry. A blocked press preserves draft focus. The session
+invalidates playback and the keyed timeline refreshes on a committed edit or
+history travel. Nested pattern sources remain outside the gesture path.
+
+[Parity](../../../rust/parity/placement19.mjs) uses live TypeScript time
+converters and project XML, timeline and realtime and disk CSD outputs, including
+a reload, on native Rust, Node and Chromium WASM. It exercises an equal-name
+sibling. The Rust model retains the placement slot on move and computes duration
+from the resolved left edge to preserve the opposite edge within time precision.
+Electron's move patch can append to the layer and its resize handler uses the
+pointer start before rounding. These intentional differences protect ordering
+and authored geometry. [Native tests](../../../rust/crates/blue-data/tests/placement.rs)
+also cover ramped clocks, musical rounding, mixed tracks and exact undo.
+[GPUI tests](../../../apps/blue-gpui/src/timeline/placement_test.rs) cover both
+grips, nesting, interruption, overlap, a pending draft and extension beyond
+beat 654. Verification uses `pnpm rust:verify`, `pnpm rust:ui:test`, both
+desktop Clippy builds, the restart probe and an offline playback loop.

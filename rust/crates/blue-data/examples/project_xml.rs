@@ -1,7 +1,7 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 use blue_data::project::{
-    InstrumentEdit, MarkerEdit, MarkerPatch, MarkerState, ProjectDocument, ProjectEdit,
-    ProjectOperation,
+    InstrumentEdit, MarkerEdit, MarkerPatch, MarkerState, PlacementEdit, ProjectDocument,
+    ProjectEdit, ProjectOperation,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -34,6 +34,8 @@ struct Case {
     requires_host: bool,
     #[serde(rename = "markerEdits")]
     marker_edits: Option<Vec<MarkerEdit>>,
+    #[serde(rename = "placementEdits")]
+    placement_edits: Option<Vec<PlacementEdit>>,
 }
 
 fn assert_blocked(doc: &ProjectDocument) {
@@ -90,6 +92,10 @@ fn marker_contents(state: &MarkerState) -> Value {
     value
 }
 
+fn timeline(doc: &ProjectDocument) -> Value {
+    json!({"groups": doc.score_timeline(), "targets": doc.score_targets()})
+}
+
 fn exercise_markers(
     doc: &mut ProjectDocument,
     edits: Vec<MarkerEdit>,
@@ -131,6 +137,42 @@ fn exercise_markers(
     json!({ "before": before, "steps": steps, "csd": csd, "reopened": reopened })
 }
 
+fn exercise_placements(
+    doc: &mut ProjectDocument,
+    edits: Vec<PlacementEdit>,
+    diagnostics: &Value,
+    name: &str,
+) -> Value {
+    let targets = doc.score_targets();
+    let target = &targets[1].id;
+    let steps: Vec<_> = edits
+        .into_iter()
+        .map(|op| {
+            let revision = doc.revision();
+            let patch = doc.placement_patch(target.clone(), op);
+            let changed = doc
+                .submit(ProjectOperation::Placement(patch))
+                .unwrap()
+                .is_some();
+            assert_eq!(doc.revision(), revision + u32::from(changed));
+            assert_eq!(doc.score_targets(), targets);
+            json!({
+                "changed": changed,
+                "xml": doc.project().unwrap().save_xml(),
+                "csd": compile_pair(doc, false, false, false),
+                "timeline": timeline(doc),
+            })
+        })
+        .collect();
+    let saved = doc.project().unwrap().save_xml();
+    assert_eq!(&reload(doc, &saved, name), diagnostics);
+    let reopened = json!({
+        "csd": compile_pair(doc, false, false, false),
+        "timeline": timeline(doc),
+    });
+    json!({ "steps": steps, "reopened": reopened })
+}
+
 fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     let previous = doc.project().map(|p| p.save_xml());
     let report = doc.load_xml(&case.xml, &case.name, &case.prefix);
@@ -146,9 +188,7 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     let project = doc.project().unwrap();
     let before = project.save_xml();
-    let timeline = case
-        .timeline
-        .then(|| json!({"groups": doc.score_timeline(), "targets": doc.score_targets()}));
+    let projection = case.timeline.then(|| timeline(doc));
     let tables = project.table_numbers().take(4).collect::<Vec<_>>();
     if case.requires_host {
         assert!(doc.to_csd().is_err());
@@ -231,10 +271,13 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     let mut result = json!({
         "instruments": instruments, "updated": instruments.as_ref().map(|_| doc.instrument_targets()),
         "report": report, "csd": csd, "before": before, "edited": edited,
-        "view": reloaded.view(), "reopen": reopen, "tables": tables, "timeline": timeline
+        "view": reloaded.view(), "reopen": reopen, "tables": tables, "timeline": projection
     });
     if let Some(edits) = case.marker_edits {
         result["markers"] = exercise_markers(doc, edits, csd.last().unwrap(), &reopen, &case.name);
+    }
+    if let Some(edits) = case.placement_edits {
+        result["placements"] = exercise_placements(doc, edits, &reopen, &case.name);
     }
     result
 }

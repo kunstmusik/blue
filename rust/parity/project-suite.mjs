@@ -9,6 +9,7 @@ import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
 import { markerCases, markerReference } from './markers18.mjs';
+import { placementCases, placementReference } from './placement19.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
@@ -193,6 +194,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       requiresHost = false,
       compile = reject || requiresHost ? undefined : 'both',
       markerEdits,
+      placementEdits,
     } = {},
   ) {
     if (
@@ -224,6 +226,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       runtime,
       requiresHost,
       markerEdits,
+      placementEdits,
     });
     const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
     if (report.ok) {
@@ -302,6 +305,15 @@ export function projectSuite(matches, prefixes = new Map()) {
         if (markerEdits) {
           result.markers = markerReference(saved, markerEdits, after, (text) =>
             load(text, result.reopen),
+          );
+        }
+        if (placementEdits) {
+          result.placements = placementReference(
+            saved,
+            placementEdits,
+            after,
+            (text) => load(text, result.reopen),
+            timelineReference,
           );
         }
         if (instrumentText !== undefined) {
@@ -631,6 +643,7 @@ add(
 for (const [category, suites] of Object.entries({
   project: [projectCases4, markerCases],
   score: [
+    placementCases,
     scoreCases,
     processorCases7,
     objectCases,
@@ -708,6 +721,22 @@ function verifyProjects(host, results, cases, expected) {
     assert.equal(result.edited, reference.edited, label + ' edited XML');
     assert.deepEqual(result.view, reference.view, label + ' after Rust reload');
     assert.deepEqual(result.markers, reference.markers, label + ' marker edits and reopen');
+    if (reference.placements) {
+      const actual = result.placements;
+      const expected = reference.placements;
+      assert.equal(actual.steps.length, expected.steps.length, label + ' placement edits');
+      function verifyPlacement(actual, expected, step) {
+        const { timeline, ...fields } = actual;
+        const { timeline: expectedTimeline, ...expectedFields } = expected;
+        const stepLabel = label + ' placement ' + step;
+        assert.deepEqual(fields, expectedFields, stepLabel);
+        verifyTimeline(timeline, expectedTimeline, stepLabel);
+      }
+      for (const [i, step] of actual.steps.entries()) {
+        verifyPlacement(step, expected.steps[i], i);
+      }
+      verifyPlacement(actual.reopened, expected.reopened, 'reopen');
+    }
     const fromRust = load(result.edited, reference.reopen);
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');

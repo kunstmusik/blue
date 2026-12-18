@@ -97,7 +97,7 @@ impl ProjectHistory {
                 (false, true, false) => "Edit GenericScore text",
                 (false, false, false) => unreachable!("no-op edits have no inverse"),
             },
-            ChangeKind::Transport | ChangeKind::Marker => label,
+            ChangeKind::Transport | ChangeKind::Marker | ChangeKind::Placement => label,
         };
         self.undo.push(Step {
             inverse: change.inverse,

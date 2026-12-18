@@ -136,7 +136,7 @@ zoom alone. **Generated CSD** remains a separate tab.
 The score shows source material. Pattern rows display their source objects,
 and tracks report audio clip counts. Playback transformations, pattern triggers,
 automation and audio waveforms are outside this view. Objects other than
-GenericScores support inspection only. Placement and duration cannot be changed here.
+GenericScores support inspection only.
 
 Edit **Title** or select a numbered **GenericScore** in **Project details**.
 Rows follow document order, including nested scores.
@@ -194,6 +194,17 @@ value. Hold Shift during a move to bypass snapping. Time and sample grids use
 the initial tempo. Frame snapping follows the project clock. Marker edits,
 row visibility and grid changes are saved in the project and support undo.
 Apply or discard a pending project draft before editing the timeline.
+
+### Move or resize a phrase
+
+Drag a GenericScore horizontally to move it in its layer. Drag its left or right
+edge to resize it. Hold **Shift** to bypass the snap grid. The phrase still uses
+the time precision saved in the project. Open a PolyObject to edit its local
+layers. Hover over a bar to inspect its type, start and duration.
+
+Release inside the score to apply one undoable edit. **Escape** cancels the
+preview. Apply or discard a pending text draft before dragging. Pattern sources,
+including their children, do not support placement edits.
 
 ### Edit score code
 

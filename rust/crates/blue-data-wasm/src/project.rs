@@ -77,6 +77,13 @@ impl Project {
         Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
     }
 
+    /// Move or resize a GenericScore using local beats and its opaque target ID.
+    #[wasm_bindgen(js_name=applyPlacement)]
+    pub fn apply_placement(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::Placement(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
+    }
+
     pub fn revision(&self) -> u32 {
         self.0.revision()
     }

@@ -9,6 +9,7 @@ export interface ProjectBindings {
     applyTransport(input: string): string;
     markerState(): string;
     applyMarker(input: string): boolean;
+    applyPlacement(input: string): boolean;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -73,6 +74,18 @@ export interface MarkerPatch {
   document: string;
   revision: number;
   op: MarkerEdit;
+}
+
+export type PlacementEdit =
+  | { type: 'move'; start: number }
+  | { type: 'resizeLeft'; start: number }
+  | { type: 'resizeRight'; end: number };
+
+export interface PlacementPatch {
+  document: string;
+  revision: number;
+  target: string;
+  op: PlacementEdit;
 }
 
 export interface LoadReport {
@@ -199,6 +212,7 @@ export class BlueProject {
   applyTransport(patch: TransportPatch): TransportPatch;
   markerState(): MarkerState;
   applyMarker(patch: MarkerPatch): boolean;
+  applyPlacement(patch: PlacementPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

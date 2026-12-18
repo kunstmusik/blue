@@ -151,6 +151,49 @@ function exerciseMarkers(handle, edits, priorCsd, reload) {
   return { before, steps, csd, reopened };
 }
 
+function readTimeline(handle) {
+  return {
+    groups: JSON.parse(handle.scoreTimeline()),
+    targets: JSON.parse(handle.scoreTargets()),
+  };
+}
+
+function exercisePlacements(handle, edits, reload) {
+  const save = () => handle.saveXml();
+  const apply = (patch) => handle.applyPlacement(JSON.stringify(patch));
+  const targets = handle.scoreTargets();
+  const { id: target } = JSON.parse(targets)[1];
+  const { document, revision } = JSON.parse(handle.patch(target, '{}'));
+  const original = save();
+  expectError(() => apply({ document, revision, target, op: { type: 'restore' } }));
+  expectError(() => apply({ document, revision, target, op: ['move', 1] }));
+  expectError(() => apply({ document, revision, target, op: { type: 'move', start: -1 } }));
+  if (save() !== original || handle.revision() !== revision)
+    throw new Error('Rejected placement patch changed the project');
+
+  const steps = edits.map((op) => {
+    const revision = handle.revision();
+    const patch = { document, revision, target, op };
+    const changed = apply(patch);
+    const xml = save();
+    if (changed) expectError(() => apply(patch));
+    if (handle.revision() !== revision + Number(changed) || handle.scoreTargets() !== targets)
+      throw new Error('Wrong placement revision or target');
+    if (save() !== xml) throw new Error('Stale placement patch changed the project');
+    return {
+      xml,
+      changed,
+      csd: compilePair(handle, save),
+      timeline: readTimeline(handle),
+    };
+  });
+  reload(save());
+  return {
+    steps,
+    reopened: { csd: compilePair(handle, save), timeline: readTimeline(handle) },
+  };
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }) {
   const handle = new Project();
   const independent = new Project();
@@ -191,6 +234,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         nested,
         timeline,
         markerEdits,
+        placementEdits,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -223,12 +267,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
           }
         }
         const before = save();
-        const projection = timeline
-          ? {
-              groups: JSON.parse(handle.scoreTimeline()),
-              targets: JSON.parse(handle.scoreTargets()),
-            }
-          : null;
+        const projection = timeline ? readTimeline(handle) : null;
         const tables = tableNumbers();
         if (requiresHost) {
           expectError(() => handle.toCSD());
@@ -323,6 +362,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
           view: JSON.parse(handle.inspect()),
         };
         if (markerEdits) result.markers = exerciseMarkers(handle, markerEdits, csd.at(-1), reload);
+        if (placementEdits) result.placements = exercisePlacements(handle, placementEdits, reload);
         return result;
       },
     );

@@ -11,7 +11,7 @@ mod tracker;
 use super::{bsb::Line, xml::Issue};
 mod patterns;
 mod piano;
-mod placement;
+pub(super) mod placement;
 use group::Group;
 mod processors;
 mod render;

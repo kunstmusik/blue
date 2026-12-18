@@ -17,6 +17,18 @@ function fixture(t) {
     edit(input) {
       return input;
     }
+    applyPlacement(input) {
+      const patch = JSON.parse(input);
+      const { start } = patch.op;
+      assert.deepEqual(patch, {
+        document: 'doc',
+        revision: 0,
+        target: 'phrase',
+        op: { type: 'move', start },
+      });
+      if (start < 0) throw new Error('Invalid start');
+      return start !== 0;
+    }
     compileStep(disk, json) {
       assert.equal(freed, 0);
       const replies = JSON.parse(json);
@@ -63,6 +75,25 @@ test('synchronous session replays replies and cleans up before delivery', async 
   assert.deepEqual(calls, [[], [reply]]);
   assert.equal(disposed, 1);
   assert.equal(await doc.compile({ disk: true }), 'disk');
+});
+
+test('placement changes cancel compilation and rejected or identical edits preserve it', async (t) => {
+  const { doc } = fixture(t);
+  const move = (start) =>
+    doc.applyPlacement({
+      document: 'doc',
+      revision: 0,
+      target: 'phrase',
+      op: { type: 'move', start },
+    });
+  const unchanged = doc.compile();
+  assert.equal(move(0), false);
+  assert.throws(() => move(-1), /invalid start/i);
+  assert.equal(await unchanged, 'realtime');
+
+  const pending = doc.compile();
+  assert.equal(move(1.5), true);
+  await assert.rejects(pending, aborted);
 });
 
 for (const action of ['edit', 'replace', 'reject load', 'supersede', 'abort', 'close']) {

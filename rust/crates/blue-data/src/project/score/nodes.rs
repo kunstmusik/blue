@@ -139,6 +139,45 @@ impl Score {
         }
     }
 
+    pub(super) fn generic_placement(
+        &self,
+        path: &[usize],
+    ) -> Result<&super::SoundObjectFields, &'static str> {
+        let missing = "Missing GenericScore target";
+        let (&slot, rest) = path.split_first().ok_or(missing)?;
+        let group = self.groups.get(slot).ok_or(missing)?;
+        if matches!(group, Group::Patterns(_)) {
+            return Err("Pattern sources do not support placement edits");
+        }
+        let mut node = ScoreNode(ScoreNodeKind::Group(group));
+        for &slot in rest {
+            node = node.child(slot).ok_or(missing)?;
+        }
+        match node.0 {
+            ScoreNodeKind::Placement(object) if matches!(object.content, Content::Generic(_)) => {
+                Ok(&object.basic)
+            }
+            _ => Err(missing),
+        }
+    }
+
+    pub(super) fn generic_placement_mut(
+        &mut self,
+        path: &[usize],
+    ) -> Result<&mut super::SoundObjectFields, &'static str> {
+        let group = path.first().and_then(|&slot| self.groups.get(slot));
+        if matches!(group, Some(Group::Patterns(_))) {
+            return Err("Pattern sources do not support placement edits");
+        }
+        let Some(ScoreNodeMut::Placement(object)) = self.node_mut(path) else {
+            return Err("Missing GenericScore target");
+        };
+        if !matches!(object.content, Content::Generic(_)) {
+            return Err("Missing GenericScore target");
+        }
+        Ok(&mut object.basic)
+    }
+
     fn node_mut(&mut self, path: &[usize]) -> Option<ScoreNodeMut<'_>> {
         let (&group, path) = path.split_first()?;
         let mut node = ScoreNodeMut::Group(self.groups.get_mut(group)?);

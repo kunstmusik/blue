@@ -73,7 +73,7 @@ fn instrument_id(document: &str, key: NodeId) -> String {
     format!("instrument:{document}:{}", key.0)
 }
 
-fn target_key(document: &str, id: &str) -> Option<NodeId> {
+pub(super) fn target_key(document: &str, id: &str) -> Option<NodeId> {
     let (doc, number) = id.rsplit_once(':')?;
     let key: u64 = number.parse().ok()?;
     (doc == document && key.to_string() == number).then_some(NodeId(key))

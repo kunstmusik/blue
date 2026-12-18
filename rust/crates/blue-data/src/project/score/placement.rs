@@ -1,4 +1,7 @@
 //! Authored SoundObject placement, legacy aliases and cached beat resolution.
+mod edit;
+pub use edit::{PlacementEdit, PlacementPatch};
+
 use super::super::coordinate;
 use super::{Chain, Element, Result, Writer};
 use crate::time::{TimeContext, TimeDuration, TimeInput, TimePosition, TimeValue};
@@ -123,7 +126,7 @@ impl TimeBehavior {
 
 // The immutable timing map belongs to this loaded score. Keep the original
 // coordinate for XML and cache its resolved beat value for all render passes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Coordinate {
     authored: TimeValue,
     pub(super) beats: f64,
@@ -138,6 +141,16 @@ impl Coordinate {
     }
     fn read(field: &Element, duration: bool, context: &TimeContext) -> Result<Self> {
         let authored = coordinate::read(field, duration)?;
+        Self::from_authored(authored, duration, context).map_err(|msg| {
+            field.issue("value", None, None, msg, "Correct the authored coordinate.")
+        })
+    }
+
+    fn from_authored(
+        authored: TimeValue,
+        duration: bool,
+        context: &TimeContext,
+    ) -> std::result::Result<Self, &'static str> {
         if let TimeValue::Beats(beats) = authored {
             return Ok(Self::beats(beats));
         }
@@ -146,12 +159,7 @@ impl Coordinate {
         } else {
             TimeInput::Position(TimePosition(authored))
         };
-        let beats = context
-            .resolve(input, None)
-            .map_err(|msg| {
-                field.issue("value", None, None, msg, "Correct the authored coordinate.")
-            })?
-            .beats;
+        let beats = context.resolve(input, None)?.beats;
         Ok(Self { authored, beats })
     }
 }

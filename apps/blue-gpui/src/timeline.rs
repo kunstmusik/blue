@@ -1,25 +1,34 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
+#[path = "timeline/bar.rs"]
+mod bar;
 #[path = "timeline/marker_controls.rs"]
 mod marker_controls;
 #[path = "timeline/markers.rs"]
 mod markers;
 #[path = "timeline/marks.rs"]
 mod marks;
+#[path = "timeline/placement.rs"]
+mod placement;
 #[path = "timeline/ruler.rs"]
 mod ruler;
 use crate::{engine::Player, project::Preview};
 use blue_data::project::{MarkerEdit, MarkerPatch, MarkerState, Transport, TransportPatch};
 use markers::MarkerActivity;
+pub(super) use placement::SetPlacement;
+use placement::{PlacementGesture, PlacementHit};
 use ruler::Gesture;
 pub(super) struct SetRange(pub TransportPatch);
 impl EventEmitter<SetRange> for Timeline {}
 pub(super) struct SetMarker(pub MarkerPatch);
 impl EventEmitter<SetMarker> for Timeline {}
 
-use blue_data::project::{TimelineGroup, TimelineLayer, TimelineObject};
+use blue_data::project::{
+    KeyedTimelineGroup as TimelineGroup, KeyedTimelineLayer as TimelineLayer,
+    KeyedTimelineObject as TimelineObject, PlacementKey,
+};
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable,
+        Disableable,
         button::{Button, ButtonVariants},
         tooltip::Tooltip,
     },
@@ -33,7 +42,7 @@ const MAX_TICKS: usize = 1024;
 const MAX_AXIS_WIDTH: f32 = (MAX_TICKS + 1) as f32 * FIT_TICK;
 const MAX_CUE_X: f32 = MAX_AXIS_WIDTH - 4. / 16.;
 const RULER_HEIGHT: f32 = 20. / 16.;
-const ROW: f32 = 3.625;
+const ROW: f32 = 22. / 16.;
 const MAX_ZOOM: u8 = 5;
 
 // The beat interval grows with the score. Even extreme coordinates must
@@ -164,19 +173,29 @@ impl Axis {
             .clamp(-f64::MAX, f64::MAX)
     }
 
+    #[cfg(test)]
     fn bounds(self, item: &TimelineObject) -> (f32, f32) {
-        let left = self.x(item.start_beat);
+        self.bounds_at(item.start_beat, item.duration_beats)
+    }
+
+    fn bounds_at(self, start: f64, duration: f64) -> (f32, f32) {
+        let left = self.x(start);
         // Give very short and zero-duration objects a visible marker.
-        let width = (item.duration_beats / self.interval * f64::from(self.spacing)) as f32;
-        (left, width.clamp(0.5, self.width() - left))
+        let width = (duration / self.interval * f64::from(self.spacing)) as f32;
+        (left, width.max(0.5).min(self.width() - left))
     }
 
     // Pack painted extents, including minimum-width markers, into temporary
     // lanes. The same layer can contain several objects at exactly one beat.
-    fn lanes(self, objects: &[TimelineObject]) -> (Vec<usize>, usize) {
+    fn lanes(
+        self,
+        objects: &[TimelineObject],
+        geometry: impl Fn(&TimelineObject) -> (f64, f64),
+    ) -> (Vec<usize>, usize) {
         let mut edges = Vec::with_capacity(objects.len() * 2);
         for (index, o) in objects.iter().enumerate() {
-            let (left, width) = self.bounds(o);
+            let (start, duration) = geometry(o);
+            let (left, width) = self.bounds_at(start, duration);
             edges.push((left, true, index));
             edges.push((left + width, false, index));
         }
@@ -223,13 +242,16 @@ pub(super) struct Timeline {
     pub(super) follow_playhead: bool,
     project: Entity<Preview>,
     groups: Vec<TimelineGroup>,
-    path: Vec<Location>,
+    path: Vec<PlacementKey>,
     zoom: u8,
     scroll: ScrollHandle,
     player: Entity<Player>,
     gesture: Option<Gesture>,
     marker_activity: Option<MarkerActivity>,
     marker_focus: FocusHandle,
+    placement: Option<PlacementGesture>,
+    placement_focus: FocusHandle,
+    show_selection: bool,
     last_start: Option<f64>,
     reveal_zero: bool,
     focus: FocusHandle,
@@ -238,6 +260,7 @@ pub(super) struct Timeline {
 struct Section<'a> {
     name: &'a str,
     kind: &'a str,
+    placement_enabled: bool,
     layers: &'a [TimelineLayer],
 }
 
@@ -248,6 +271,26 @@ impl Timeline {
         player: Entity<Player>,
         cx: &mut Context<Self>,
     ) -> Self {
+        cx.subscribe(
+            &project,
+            |this, project, _: &crate::project::ScoreChanged, cx| {
+                let Some(history) = project.read(cx).history() else {
+                    return;
+                };
+                this.groups = history.document().keyed_score_timeline();
+                let depth = this.resolve_path().1;
+                this.path.truncate(depth);
+                this.cancel_placement(cx);
+                cx.notify();
+            },
+        )
+        .detach();
+        // The editor initially preloads a draft without a canvas selection.
+        cx.subscribe(&project, |this, _, _: &crate::project::ScoreFocused, cx| {
+            this.show_selection = true;
+            cx.notify();
+        })
+        .detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
         cx.observe(&player, |_, _, cx| cx.notify()).detach();
         Self {
@@ -256,6 +299,9 @@ impl Timeline {
             gesture: None,
             marker_activity: None,
             marker_focus: cx.focus_handle(),
+            placement: None,
+            placement_focus: cx.focus_handle(),
+            show_selection: false,
             last_start: None,
             reveal_zero: false,
             focus: cx.focus_handle(),
@@ -267,25 +313,51 @@ impl Timeline {
         }
     }
 
+    // Local view positions change when a sibling is removed. Follow the
+    // container keys and fall back to the nearest surviving ancestor.
+    fn resolve_path(&self) -> (Option<Section<'_>>, usize) {
+        let mut parent: Option<Section<'_>> = None;
+        for (depth, key) in self.path.iter().enumerate() {
+            let found = match &parent {
+                None => self.groups.iter().find_map(|g| {
+                    g.layers
+                        .iter()
+                        .flat_map(|l| &l.objects)
+                        .find(|o| &o.key == key)
+                        .map(|object| (object, g.kind != "patterns"))
+                }),
+                Some(section) => section
+                    .layers
+                    .iter()
+                    .flat_map(|l| &l.objects)
+                    .find(|o| &o.key == key)
+                    .map(|object| (object, section.placement_enabled)),
+            };
+            let Some((object, placement_enabled)) = found else {
+                return (parent, depth);
+            };
+            parent = Some(Section {
+                name: &object.name,
+                kind: "nested",
+                placement_enabled,
+                layers: &object.layers,
+            });
+        }
+        (parent, self.path.len())
+    }
     fn sections(&self) -> Vec<Section<'_>> {
-        let mut sections: Vec<_> = self
-            .groups
+        if let (Some(section), _) = self.resolve_path() {
+            return vec![section];
+        }
+        self.groups
             .iter()
             .map(|g| Section {
+                placement_enabled: g.kind != "patterns",
                 name: &g.name,
                 kind: g.kind,
                 layers: &g.layers,
             })
-            .collect();
-        for &Location(g, l, i) in &self.path {
-            let object = &sections[g].layers[l].objects[i];
-            sections = vec![Section {
-                name: &object.name,
-                kind: "nested",
-                layers: &object.layers,
-            }];
-        }
-        sections
+            .collect()
     }
 
     pub(super) fn reveal_start(&mut self, cx: &mut Context<Self>) {
@@ -295,9 +367,10 @@ impl Timeline {
         }
     }
 
-    fn navigate(&mut self, location: Option<Location>, cx: &mut Context<Self>) {
+    fn navigate(&mut self, location: Option<PlacementKey>, cx: &mut Context<Self>) {
         self.gesture = None;
         self.marker_activity = None;
+        self.cancel_placement(cx);
         self.reveal_zero = false;
         if let Some(location) = location {
             self.path.push(location);
@@ -347,13 +420,22 @@ impl Timeline {
         lane: usize,
         item: &TimelineObject,
         axis: Axis,
+        placement_enabled: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let Location(g, l, i) = location;
-        let (left, width) = axis.bounds(item);
+        let (start, duration) = self.placement_bounds(item);
+        let (left, width) = axis.bounds_at(start, duration);
+        let placement_target = item
+            .target
+            .clone()
+            .filter(|_| placement_enabled && self.project.read(cx).transport().is_some());
+        let placement_available = placement_target.is_some();
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
-        let selected = item.target.is_some()
+        let key = item.key.clone();
+        let selected = self.show_selection
+            && item.target.is_some()
             && self.project.read(cx).selected_score() == item.target.as_deref();
         let target = item.target.clone();
         let name = if item.name.is_empty() {
@@ -370,64 +452,40 @@ impl Timeline {
         };
         let tip = format!(
             "{name} · {kind}\nStart {} · {} beats\n{action}",
-            item.start_beat, item.duration_beats
+            start, duration
         );
-        let tint = rgb((item.color as u32) & 0x00ff_ffff);
-        let selected_edge = cx.theme().primary;
         div()
             .id(("object", i))
             .block_mouse_except_scroll()
             .debug_selector(move || format!("timeline-block-{g}-{l}-{i}"))
             .absolute()
             .left(rems(left))
-            .top(rems(ROW * lane as f32 + 0.25))
+            .top(rems(ROW * lane as f32))
             .w(rems(width))
-            .h(rems(ROW - 0.5))
+            .h(rems(ROW - 1. / 16.))
             .overflow_hidden()
-            .rounded(rems(0.25))
-            .border_1()
-            .border_color(if selected {
-                selected_edge
-            } else {
-                rgb(0x3d5074).into()
-            })
-            .bg(if selected {
-                rgb(0x203e6a)
-            } else {
-                rgb(0x172b49)
-            })
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(rems(0.3125))
-                    .bg(tint),
-            )
-            .child(
-                div()
-                    .pl(rems(0.625))
-                    .pr_1()
-                    .pt(rems(0.25))
-                    .child(
-                        div()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{}{name}", if nested { "›  " } else { "" })),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_color(rgb(0xb8c9e0))
-                            .text_size(rems(0.75))
-                            .child(format!("{kind}  ·  {} beats", item.duration_beats)),
-                    ),
-            )
+            .child(bar::paint(
+                item.color,
+                selected,
+                format!("{}{name}", if nested { "›  " } else { "" }),
+            ))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-            .when(nested || target.is_some(), |el| {
+            .when_some(placement_target, |el, target| {
+                self.placement_input(
+                    el,
+                    PlacementHit {
+                        target,
+                        axis,
+                        left,
+                        width,
+                        start,
+                        duration,
+                    },
+                    cx,
+                )
+            })
+            .when(!placement_available && (nested || target.is_some()), |el| {
                 el.cursor_pointer()
-                    .hover(|style| style.border_color(selected_edge))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if this.settle_marker_rename_on_click(window, cx) {
@@ -436,7 +494,7 @@ impl Timeline {
                         if let Some(id) = &target {
                             cx.emit(PickScore(id.clone()));
                         } else {
-                            this.navigate(Some(location), cx);
+                            this.navigate(Some(key.clone()), cx);
                         }
                     }))
             })
@@ -448,9 +506,10 @@ impl Timeline {
         l: usize,
         layer: &TimelineLayer,
         axis: Axis,
+        placement_enabled: bool,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (lanes, count) = axis.lanes(&layer.objects);
+        let (lanes, count) = axis.lanes(&layer.objects, |item| self.placement_bounds(item));
         let mut flags = Vec::new();
         if layer.muted {
             flags.push("Muted".to_string());
@@ -472,21 +531,43 @@ impl Timeline {
             .h(rems(ROW * count as f32))
             .flex_none()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(rgb(0x2a2a2a))
             .child(
                 div()
+                    .flex()
+                    .items_center()
                     .w(rems(axis.header))
                     .flex_none()
-                    .px_2()
-                    .py_2()
-                    .bg(rgb(0x151f36))
-                    .child(div().truncate().child(name))
+                    .pr(rems(12. / 16.))
+                    .text_size(rems(12. / 16.))
+                    .line_height(rems(1.))
+                    .bg(rgb(0x101828))
                     .child(
                         div()
-                            .text_size(rems(0.75))
-                            .text_color(rgb(0xfac875))
-                            .truncate()
-                            .child(flags.join("  ")),
+                            .flex()
+                            .items_center()
+                            .h_full()
+                            .flex_1()
+                            .min_w_0()
+                            .bg(rgb(0x16213e))
+                            .px_2()
+                            .gap_1()
+                            .font_weight(if cfg!(target_os = "macos") {
+                                FontWeight::LIGHT
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .text_color(rgb(0xdce4f0))
+                            .child(div().truncate().flex_1().child(name))
+                            .when(!flags.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(rems(11. / 16.))
+                                        .truncate()
+                                        .text_color(rgb(0x9daac2))
+                                        .child(flags.join("  ")),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -494,11 +575,7 @@ impl Timeline {
                     .relative()
                     .w(rems(axis.width()))
                     .h_full()
-                    .bg(if l.is_multiple_of(2) {
-                        rgb(0x10192a)
-                    } else {
-                        rgb(0x0e1626)
-                    })
+                    .bg(rgb(0x0d0d1a))
                     .children((0..=axis.ticks).map(|i| {
                         // Fixed one-pixel grid lines are separators only.
                         div()
@@ -507,13 +584,18 @@ impl Timeline {
                             .bottom_0()
                             .left(rems(i as f32 * axis.spacing))
                             .w(px(1.))
-                            .bg(cx.theme().border)
+                            .bg(rgb(0x404040))
                     }))
-                    .children(
-                        layer.objects.iter().enumerate().map(|(i, item)| {
-                            self.block(Location(g, l, i), lanes[i], item, axis, cx)
-                        }),
-                    ),
+                    .children(layer.objects.iter().enumerate().map(|(i, item)| {
+                        self.block(
+                            Location(g, l, i),
+                            lanes[i],
+                            item,
+                            axis,
+                            placement_enabled,
+                            cx,
+                        )
+                    })),
             )
     }
 
@@ -542,7 +624,13 @@ impl Timeline {
                     .compact()
                     .min_w_0()
                     .size(rems(22. / 16.))
-                    .label(label)
+                    .p_0()
+                    .child(
+                        div()
+                            .text_size(rems(14. / 16.))
+                            .line_height(rems(1.))
+                            .child(label),
+                    )
                     .accessibility_label(name)
                     .tooltip(name)
                     .disabled(disabled)
@@ -552,6 +640,7 @@ impl Timeline {
                         }
                         this.gesture = None;
                         this.marker_activity = None;
+                        this.cancel_placement(cx);
                         this.zoom = if increase {
                             (this.zoom + 1).min(MAX_ZOOM)
                         } else {
@@ -587,6 +676,7 @@ impl Timeline {
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.invalidate_placement(window, cx);
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
         let transport = project.transport().filter(|_| !nested);
@@ -615,7 +705,10 @@ impl Render for Timeline {
         let reveal = start.filter(|_| self.last_start != start);
         let cue = self.reveal_zero.then_some(0.);
         let viewport_ready = viewport_rem > 0.;
-        let can_reveal = self.gesture.is_none() && self.marker_activity.is_none() && viewport_ready;
+        let can_reveal = self.gesture.is_none()
+            && self.marker_activity.is_none()
+            && self.placement.is_none()
+            && viewport_ready;
         if can_reveal {
             self.reveal_zero = false;
         }
@@ -632,6 +725,7 @@ impl Render for Timeline {
                 .marker_activity
                 .as_ref()
                 .and_then(MarkerActivity::drag_axis))
+            .or_else(|| self.placement_axis())
             .unwrap_or_else(|| {
                 self.axis(
                     sections.iter().flat_map(|s| s.layers),
@@ -663,32 +757,37 @@ impl Render for Timeline {
                 "nested" => "PolyObject",
                 _ => "Sound layers",
             };
+            let show_group = sections.len() > 1
+                || match section.kind {
+                    "nested" => false,
+                    "poly" => !matches!(section.name, "" | "SoundObject Layer Group"),
+                    _ => true,
+                };
             body = body.child(
                 div()
                     .id(("group", g))
-                    .child(
-                        div()
-                            .bg(rgb(0x1c2a45))
-                            .py_1()
-                            .px_2()
-                            .truncate()
-                            .text_color(rgb(0xc1d6f6))
-                            .child(if section.name.is_empty() {
-                                label.to_owned()
-                            } else {
-                                format!("{label}  ·  {}", section.name)
-                            }),
-                    )
+                    .when(show_group, |el| {
+                        el.child(
+                            div()
+                                .bg(rgb(0x16213e))
+                                .text_size(rems(12. / 16.))
+                                .line_height(rems(ROW))
+                                .px_2()
+                                .truncate()
+                                .text_color(rgb(0xdce4f0))
+                                .child(if section.name.is_empty() {
+                                    label.to_owned()
+                                } else {
+                                    format!("{label}  ·  {}", section.name)
+                                }),
+                        )
+                    })
                     .when(section.layers.is_empty(), |el| {
                         el.child(div().p_3().child("No layers in this group."))
                     })
-                    .children(
-                        section
-                            .layers
-                            .iter()
-                            .enumerate()
-                            .map(|(l, layer)| self.layer(g, l, layer, axis, cx)),
-                    ),
+                    .children(section.layers.iter().enumerate().map(|(l, layer)| {
+                        self.layer(g, l, layer, axis, section.placement_enabled, cx)
+                    })),
             );
         }
         if let Some(t) = transport {
@@ -714,6 +813,7 @@ impl Render for Timeline {
         let timeline = cx.weak_entity();
         let scroll = self.scroll.clone();
         div()
+            .track_focus(&self.placement_focus)
             .size_full()
             .flex()
             .flex_col()
@@ -785,6 +885,7 @@ impl Render for Timeline {
                     .overflow_scroll()
                     .track_scroll(&self.scroll)
                     .child(body)
+                    .child(self.placement_pointer_events(cx))
                     .child(
                         canvas(
                             move |_, window, cx| {

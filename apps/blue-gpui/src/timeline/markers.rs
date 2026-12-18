@@ -175,6 +175,7 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_placement(cx);
         if self.settle_marker_rename_on_click(window, cx) {
             return;
         }

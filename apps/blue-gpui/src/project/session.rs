@@ -45,7 +45,7 @@ pub(super) enum Publication {
 }
 
 pub(super) struct Outcome {
-    pub(super) committed: bool,
+    pub(super) change: Option<ChangeKind>,
     pub(super) publication: io::Result<Publication>,
 }
 
@@ -279,7 +279,7 @@ impl ProjectSession {
             self.refresh(change);
         }
         Ok(Outcome {
-            committed,
+            change,
             publication,
         })
     }
@@ -367,7 +367,7 @@ mod tests {
                 fs::write(&file, "external").unwrap();
             })
             .unwrap();
-        assert!(outcome.committed);
+        assert!(outcome.change.is_some());
         assert_eq!(
             outcome.publication.unwrap_err().to_string(),
             "Project changed on disk. Save cancelled."
@@ -388,16 +388,28 @@ mod tests {
                 panic!("unchanged edit")
             })
             .unwrap();
-        assert!(!outcome.committed);
+        assert!(outcome.change.is_none());
         assert_eq!(outcome.publication.unwrap(), Publication::Saved);
         assert_eq!(fs::read_to_string(&file).unwrap(), xml(&session));
         assert!(!session.history().unwrap().dirty());
         assert_eq!(base(&session).revision, after_commit.revision);
 
-        assert!(session.execute(Edit::Undo, None, || {}).unwrap().committed);
+        assert!(
+            session
+                .execute(Edit::Undo, None, || {})
+                .unwrap()
+                .change
+                .is_some()
+        );
         assert_eq!(current_title(&base(&session)), current_title(&original));
         assert!(session.history().unwrap().dirty());
-        assert!(session.execute(Edit::Redo, None, || {}).unwrap().committed);
+        assert!(
+            session
+                .execute(Edit::Redo, None, || {})
+                .unwrap()
+                .change
+                .is_some()
+        );
         assert!(!session.history().unwrap().dirty());
         assert_eq!(base(&session).target, original.target);
     }
@@ -417,7 +429,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(result.publication.unwrap(), Publication::Retargeted);
-        assert!(!result.committed);
+        assert!(result.change.is_none());
         assert_eq!(stops, 1);
         assert_eq!(fs::read_to_string(&file).unwrap(), xml(&session));
         assert_eq!(session.path(), Some(file.as_path()));
@@ -461,7 +473,7 @@ mod tests {
                 panic!("failed path-only change must not invalidate playback");
             })
             .unwrap();
-        assert!(!result.committed);
+        assert!(result.change.is_none());
         assert_eq!(
             result.publication.unwrap_err().kind(),
             io::ErrorKind::AlreadyExists
@@ -480,7 +492,7 @@ mod tests {
                 assert!(copy.is_file());
             })
             .unwrap();
-        assert!(!result.committed);
+        assert!(result.change.is_none());
         assert_eq!(result.publication.unwrap(), Publication::Retargeted);
         assert_eq!(stops, 1);
         assert_eq!(session.path(), Some(copy.as_path()));
@@ -490,9 +502,9 @@ mod tests {
         assert!(!session.history().unwrap().dirty());
         assert_eq!(base(&session).revision, first.revision);
         for (away, back) in [(Edit::Undo, Edit::Redo), (Edit::Redo, Edit::Undo)] {
-            assert!(session.execute(away, None, || {}).unwrap().committed);
+            assert!(session.execute(away, None, || {}).unwrap().change.is_some());
             assert!(session.history().unwrap().dirty());
-            assert!(session.execute(back, None, || {}).unwrap().committed);
+            assert!(session.execute(back, None, || {}).unwrap().change.is_some());
             assert!(!session.history().unwrap().dirty());
             let restored = base(&session);
             assert_eq!(restored.document, first.document);
