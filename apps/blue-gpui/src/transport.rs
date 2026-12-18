@@ -102,8 +102,8 @@ impl Cue {
     const NAVIGATION: [Self; 3] = [Self::Previous, Self::Next, Self::Rewind];
     const MODES: [Self; 2] = [Self::Follow, Self::Loop];
 
-    fn button(self) -> (&'static str, &'static str, Glyph) {
-        match self {
+    fn button(self, selected: bool, cx: &App) -> (&'static str, &'static str, Button) {
+        let (id, name, glyph) = match self {
             Self::Previous => (
                 "blue-previous",
                 "Previous marker",
@@ -121,7 +121,12 @@ impl Cue {
             ),
             Self::Follow => ("blue-follow", "Follow playback", Glyph::Follow),
             Self::Loop => ("blue-loop", "Loop playback", Glyph::Icon(IconName::Repeat)),
-        }
+        };
+        let button = icon_button(name, glyph, selected, cx)
+            .when(matches!(self, Self::Follow | Self::Loop), |b| {
+                b.toggled(selected)
+            });
+        (id, name, button)
     }
 
     fn selected(self, p: &Preview) -> bool {
@@ -210,9 +215,9 @@ impl Workbench {
     }
 
     fn cue_button(cue: Cue, project: Option<&Preview>, cx: &Context<Self>) -> Div {
-        let (id, name, glyph) = cue.button();
         let selected = project.is_some_and(|p| cue.selected(p));
         let enabled = project.is_some_and(|p| cue.enabled(p, cx));
+        let (id, name, button) = cue.button(selected, cx);
         let tip = if cue == Cue::Follow {
             if cfg!(target_os = "macos") {
                 "Follow playback (⌘⇧F)"
@@ -224,10 +229,7 @@ impl Workbench {
         } else {
             name
         };
-        let button = icon_button(name, glyph, selected, cx)
-            .when(matches!(cue, Cue::Follow | Cue::Loop), |b| {
-                b.toggled(selected)
-            })
+        let button = button
             .tooltip(tip)
             .on_click(cx.listener(move |s, _, window, cx| s.cue(cue, window, cx)));
         control(id, button, enabled)
@@ -260,27 +262,18 @@ impl Workbench {
             },
         ));
 
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(unit(if layout.width < 186. { 2. } else { 6. }))
-            .when(layout.width >= 312., |row| {
-                row.children(Cue::NAVIGATION.map(|c| Self::cue_button(c, project, cx)))
-            })
-            .child(
-                control("blue-play", play, !blocked && !active)
-                    .when(layout.width < 186., |b| b.mr(unit(4.))),
-            )
-            .child(control("blue-stop", stop, active))
-            .when(layout.width >= 160., |row| {
-                row.children(Cue::MODES.map(|c| Self::cue_button(c, project, cx)))
-            })
-            .when(layout.width >= 354., |row| {
-                let audio = icon_button("Project Audio", Glyph::Icon(IconName::Power), false, cx)
-                    .tooltip("Project Audio requires a shared engine session");
-                row.child(control("blue-audio", audio, false))
-            })
+        let audio = (layout.width >= 354.).then(|| {
+            let audio = icon_button("Project Audio", Glyph::Icon(IconName::Power), false, cx)
+                .tooltip("Project Audio requires a shared engine session");
+            control("blue-audio", audio, false)
+        });
+        control_row(
+            layout,
+            |cue| Self::cue_button(cue, project, cx),
+            control("blue-play", play, !blocked && !active),
+            control("blue-stop", stop, active),
+            audio,
+        )
     }
 
     pub(super) fn transport_bar(&self, layout: Layout, cx: &Context<Self>) -> Div {
@@ -289,52 +282,95 @@ impl Workbench {
             _ => None,
         };
         let controls = self.controls(layout, project, cx);
-        let cards = || {
-            display::cards(
-                layout,
-                project.and_then(|p| p.transport.as_ref()),
-                self.preview_range(cx),
-                self.player.read(cx).elapsed(),
-                cx,
+        let cards = display::cards(
+            layout,
+            project.and_then(|p| p.transport.as_ref()),
+            self.preview_range(cx),
+            self.player.read(cx).elapsed(),
+            cx,
+        );
+        bar(layout, controls, cards, cx)
+    }
+}
+
+pub(crate) fn welcome_bar(window: &Window, cx: &App) -> Div {
+    let layout = Layout::new(window);
+    let play = icon_button("Play", Glyph::Icon(IconName::Play), false, cx);
+    let stop = icon_button("Stop playback", Glyph::Stop, false, cx);
+    let controls = control_row(
+        layout,
+        |cue| {
+            // Follow is on by default, including in Electron's inactive toolbar.
+            let (id, _, button) = cue.button(cue == Cue::Follow, cx);
+            control(id, button, false)
+        },
+        control("blue-play", play, false),
+        control("blue-stop", stop, false),
+        None,
+    );
+    bar(layout, controls, display::welcome_cards(layout, cx), cx)
+}
+
+fn control_row(
+    layout: Layout,
+    cue: impl Fn(Cue) -> Div,
+    play: Div,
+    stop: Div,
+    audio: Option<Div>,
+) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(unit(if layout.width < 186. { 2. } else { 6. }))
+        .when(layout.width >= 312., |row| {
+            row.children(Cue::NAVIGATION.map(&cue))
+        })
+        .child(play.when(layout.width < 186., |b| b.mr(unit(4.))))
+        .child(stop)
+        .when(layout.width >= 160., |row| {
+            row.children(Cue::MODES.map(&cue))
+        })
+        .when_some(audio, |row, audio| row.child(audio))
+}
+
+fn bar(layout: Layout, controls: Div, cards: impl IntoElement, cx: &App) -> Div {
+    let bar = div()
+        .debug_selector(|| "blue-toolbar".into())
+        .w_full()
+        .h(unit(layout.height()))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(unit(layout.spacing()))
+        .px(unit(layout.horizontal_padding()))
+        .py(unit(layout.spacing()))
+        .bg(rgb(SURFACE))
+        .border_b_1()
+        .border_color(rgb(BORDER));
+    if layout.single_row() {
+        // Equal tracks on both sides of the readouts, regardless of which
+        // engine capabilities are available in the left and right groups.
+        let side = || div().flex().min_w_0().flex_1().items_center();
+        bar.child(side().child(controls))
+            .child(cards)
+            .child(side().justify_end().child(live(cx)))
+    } else {
+        bar.flex_col()
+            .child(cards)
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .w_full()
+                    .justify_between()
+                    .child(controls)
+                    .when(layout.width >= 700., |row| row.child(live(cx))),
             )
-        };
-        let bar = div()
-            .debug_selector(|| "blue-toolbar".into())
-            .w_full()
-            .h(unit(layout.height()))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(unit(layout.spacing()))
-            .px(unit(layout.horizontal_padding()))
-            .py(unit(layout.spacing()))
-            .bg(rgb(SURFACE))
-            .border_b_1()
-            .border_color(rgb(BORDER));
-        if layout.single_row() {
-            // Equal tracks on both sides of the readouts, regardless of which
-            // engine capabilities are available in the left and right groups.
-            let side = || div().flex().min_w_0().flex_1().items_center();
-            bar.child(side().child(controls))
-                .child(cards())
-                .child(side().justify_end().child(live(cx)))
-        } else {
-            bar.flex_col()
-                .child(cards())
-                .child(
-                    div()
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .w_full()
-                        .justify_between()
-                        .child(controls)
-                        .when(layout.width >= 700., |row| row.child(live(cx))),
-                )
-                .when(layout.live_row(), |bar| {
-                    bar.child(div().flex().w_full().justify_end().child(live(cx)))
-                })
-        }
+            .when(layout.live_row(), |bar| {
+                bar.child(div().flex().w_full().justify_end().child(live(cx)))
+            })
     }
 }
 

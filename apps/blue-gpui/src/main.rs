@@ -8,6 +8,8 @@ mod macos;
 mod menus;
 mod panels;
 mod project;
+mod recents;
+mod welcome;
 mod workbench;
 mod zoom;
 #[cfg(feature = "zoom-probe")]
@@ -18,7 +20,10 @@ use gpui_kit::{
     component::{Theme, ThemeMode},
     *,
 };
-use std::path::{Path, PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 use workbench::Workbench;
 
 gpui::actions!(
@@ -158,7 +163,7 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
     })
 }
 
-fn parse_input(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Input> {
+fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Input> {
     let usage = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -200,6 +205,14 @@ fn parse_input(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::R
     )))
 }
 
+fn startup_input(args: impl Iterator<Item = OsString>) -> std::io::Result<Option<Input>> {
+    let mut args = args.peekable();
+    if args.peek().is_none() {
+        return Ok(None);
+    }
+    parse_input(args).map(Some)
+}
+
 fn configure(cx: &mut App) {
     gpui::init(cx);
     csound::register();
@@ -227,7 +240,10 @@ fn configure(cx: &mut App) {
     bind_actions(cx);
 }
 
-fn open_workbench(input: Input, cx: &mut App) {
+fn open_app_window<V: Render>(
+    cx: &mut App,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+) {
     let options = WindowOptions {
         titlebar: Some(TitlebarOptions::default()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
@@ -238,12 +254,18 @@ fn open_workbench(input: Input, cx: &mut App) {
         ..Default::default()
     };
     gpui::open_window(options, cx, move |window, cx| {
-        let workbench = cx.new(|cx| Workbench::new(input, window, cx));
+        let view = build(window, cx);
         #[cfg(target_os = "macos")]
         macos::guard(Some(cx.to_async()));
-        workbench
+        view
     })
     .detach_and_log_err(cx);
+}
+
+fn open_workbench(input: Input, cx: &mut App) {
+    open_app_window(cx, move |window, cx| {
+        cx.new(|cx| Workbench::new(input, window, cx))
+    });
 }
 
 fn main() -> std::io::Result<()> {
@@ -253,12 +275,13 @@ fn main() -> std::io::Result<()> {
     if zoom_probe::run_if_requested()? {
         return Ok(());
     }
-    let input = parse_input(std::env::args_os().skip(1))?;
+    let input = startup_input(std::env::args_os().skip(1))?;
     gpui::application()
         .with_assets(assets::AllAssets)
         .run(move |cx| {
             configure(cx);
             zoom::install(cx, Some(zoom::preferences::Preferences::open()));
+            recents::install(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     #[cfg(target_os = "macos")]
@@ -267,7 +290,12 @@ fn main() -> std::io::Result<()> {
                 }
             })
             .detach();
-            open_workbench(input, cx);
+            match input {
+                Some(input) => open_workbench(input, cx),
+                None => open_app_window(cx, |window, cx| {
+                    cx.new(|cx| welcome::Welcome::new(window, cx))
+                }),
+            }
             cx.activate(true);
         });
     Ok(())

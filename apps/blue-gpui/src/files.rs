@@ -1,8 +1,7 @@
-//! Native menus and pickers belong to the originating workbench. No Open
-//! operation replaces an existing session or inherits its execution options.
+//! Native menus, project paths and file pickers shared by document and welcome windows.
 use super::{Command, Input, Playback, Preview, Workbench};
 use gpui_kit::*;
-use std::path::PathBuf;
+use std::{future::Future, path::PathBuf};
 
 fn items() -> [MenuItem; 8] {
     [
@@ -21,7 +20,7 @@ pub(crate) fn menu() -> Menu {
     Menu::new("File").items(items())
 }
 
-fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, String> {
+pub(crate) fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, String> {
     if path.file_name().is_none() || !path.is_absolute() {
         return Err("Choose a project file.".into());
     }
@@ -37,7 +36,27 @@ fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub(super) fn alert(message: &str, window: &mut Window, cx: &mut App) {
+pub(crate) fn pick_project(
+    cx: &App,
+) -> impl Future<Output = Result<Option<PathBuf>, String>> + 'static {
+    let selection = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Open for Editing".into()),
+    });
+    async move {
+        selection
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+            .and_then(|mut paths| paths.pop())
+            .map(|path| project_path(path, false))
+            .transpose()
+    }
+}
+
+pub(crate) fn alert(message: &str, window: &mut Window, cx: &mut App) {
     drop(window.prompt(
         PromptLevel::Warning,
         "Blue project",
@@ -64,10 +83,12 @@ impl Workbench {
                     let Ok(root) = root.downcast::<component::Root>() else {
                         return;
                     };
-                    let Ok(shell) = root.read(cx).view().clone().downcast::<Workbench>() else {
-                        return;
-                    };
-                    shell.update(cx, |s, cx| s.close(window, cx));
+                    let view = root.read(cx).view().clone();
+                    if let Ok(shell) = view.clone().downcast::<Workbench>() {
+                        shell.update(cx, |s, cx| s.close(window, cx));
+                    } else if view.downcast::<crate::welcome::Welcome>().is_ok() {
+                        window.remove_window();
+                    }
                 });
             }
         });
@@ -93,23 +114,9 @@ impl Workbench {
             return;
         }
         self.picking = true;
-        let selection = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("Open for Editing".into()),
-        });
+        let selection = pick_project(cx);
         cx.spawn_in(window, async move |shell, cx| {
-            let result = selection
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|result| result.map_err(|e| e.to_string()))
-                .and_then(|selection| {
-                    selection
-                        .and_then(|mut paths| paths.pop())
-                        .map(|path| project_path(path, false))
-                        .transpose()
-                });
+            let result = selection.await;
             _ = shell.update_in(cx, |shell, window, cx| {
                 shell.picking = false;
                 match result {

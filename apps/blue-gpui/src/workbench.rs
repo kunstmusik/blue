@@ -7,7 +7,7 @@ use orchestra::Orchestra;
 mod timeline;
 use timeline::{PickScore, SetRange, Timeline};
 #[path = "transport.rs"]
-mod transport;
+pub(crate) mod transport;
 
 use crate::{
     Input, ToggleCsd,
@@ -159,6 +159,11 @@ impl Workbench {
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window);
+                if preview.history.is_some()
+                    && let Some(path) = preview.path.as_deref()
+                {
+                    crate::recents::record(path, cx);
+                }
                 let preview = cx.new(|cx| {
                     let mut preview = *preview;
                     preview.reset_draft(window, cx);

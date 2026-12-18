@@ -14,15 +14,6 @@ pub(super) fn cards(
     elapsed: Option<f64>,
     cx: &App,
 ) -> impl IntoElement + use<> {
-    let wide = layout.width >= 1360.;
-    let pair = layout.width >= 354.;
-    let compact_width = if pair {
-        (layout.width - 36.) / 2.
-    } else {
-        layout.width - 2. * layout.horizontal_padding()
-    };
-    let play_width = if wide { 236. } else { compact_width.min(192.) };
-    let selection_width = if wide { 256. } else { play_width };
     let (playhead, selection, tip) = if let Some(t) = project {
         // Use the same transient interval the timeline is currently painting.
         let range = preview.unwrap_or(t.patch.range);
@@ -38,6 +29,36 @@ pub(super) fn cards(
             None,
         )
     };
+    render_cards(layout, playhead, selection, tip, cx)
+}
+
+pub(super) fn welcome_cards(layout: Layout, cx: &App) -> impl IntoElement + use<> {
+    // Electron's initial transport display uses beats and Time at the origin.
+    render_cards(
+        layout,
+        ["0.00".into(), format::clock(0.)],
+        std::array::from_fn(|_| "—".into()),
+        None,
+        cx,
+    )
+}
+
+fn render_cards(
+    layout: Layout,
+    playhead: [String; 2],
+    selection: [String; 3],
+    tip: Option<String>,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let wide = layout.width >= 1360.;
+    let pair = layout.width >= 354.;
+    let compact_width = if pair {
+        (layout.width - 36.) / 2.
+    } else {
+        layout.width - 2. * layout.horizontal_padding()
+    };
+    let play_width = if wide { 236. } else { compact_width.min(192.) };
+    let selection_width = if wide { 256. } else { play_width };
     let selection_label = format!(
         "Selection start {}, end {}, length {}",
         selection[0], selection[1], selection[2]

@@ -62,7 +62,15 @@ impl Preview {
         Self::with_runtime(path, edit, None)
     }
     pub fn with_runtime(path: PathBuf, edit: bool, jar: Option<PathBuf>) -> Self {
-        let xml = std::fs::read_to_string(&path);
+        let xml = std::fs::metadata(&path).and_then(|metadata| {
+            if !metadata.is_file() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "Expected a regular project file",
+                ));
+            }
+            std::fs::read_to_string(&path)
+        });
         Self::from_xml(Some(path), xml, edit, jar)
     }
 
@@ -281,6 +289,11 @@ impl Preview {
                 if changed {
                     stop(cx);
                 }
+                let publishes = match cmd {
+                    Command::Save => h.dirty(),
+                    Command::SaveAs(_) => true,
+                    _ => false,
+                };
                 let save = match cmd {
                     Command::Save => self
                         .path
@@ -298,6 +311,9 @@ impl Preview {
                             self.fields[0].1 = path.display().to_string();
                             self.java = None;
                             moved = true;
+                        }
+                        if publishes && let Some(path) = self.path.as_deref() {
+                            crate::recents::record(path, cx);
                         }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {

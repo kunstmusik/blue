@@ -3,18 +3,46 @@ use super::{
     Playback, Preview, Workbench,
     zoom_test::{init, open},
 };
-use crate::Input;
+use crate::{Input, recents, welcome::Welcome};
 use gpui_kit::{
-    self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, component::Root,
+    self as gpui, AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext,
+    component::Root,
 };
-use std::fs;
+use std::{fs, path::Path};
 
 const START: &str = include_str!("../samples/Untitled.blue");
+
+fn install_recents(cx: &mut TestAppContext, path: &Path) {
+    cx.update(|cx| recents::install_at(path.to_owned(), cx));
+}
 
 fn launch(cx: &mut TestAppContext) -> (Entity<Preview>, VisualTestContext) {
     init(cx);
     let (shell, view) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
     (project(cx, &shell), view)
+}
+
+fn open_welcome(cx: &mut TestAppContext) -> VisualTestContext {
+    let handle = cx.open_window(gpui::size(gpui::px(1200.), gpui::px(800.)), |window, cx| {
+        let welcome = cx.new(|cx| Welcome::new(window, cx));
+        Root::new(welcome, window, cx)
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view
+}
+
+fn workbench(view: &mut VisualTestContext) -> Entity<Workbench> {
+    view.update(|window, cx| {
+        let root = window.root::<Root>().flatten().unwrap();
+        root.read(cx)
+            .view()
+            .clone()
+            .downcast::<Workbench>()
+            .ok()
+            .unwrap()
+    })
 }
 
 fn project(cx: &TestAppContext, shell: &Entity<Workbench>) -> Entity<Preview> {
@@ -51,6 +79,8 @@ fn key(view: &mut VisualTestContext, suffix: &str) {
 fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let (project, mut view) = launch(cx);
+    install_recents(cx, &dir.path().join("recents"));
+    assert!(cx.read(|cx| recents::paths(cx).is_empty()));
     assert!(view.window_title().unwrap().contains("Untitled"));
     assert_eq!(view.document_path(), None);
     cx.read(|cx| {
@@ -70,6 +100,7 @@ fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContex
     view.run_until_parked();
     let file = dir.path().join("First study.blue");
     assert_eq!(view.document_path().as_ref(), Some(&file));
+    cx.read(|cx| assert_eq!(recents::paths(cx), std::slice::from_ref(&file)));
     assert!(view.window_title().unwrap().contains("First study.blue"));
     let saved = fs::read_to_string(&file).unwrap();
     let check = |dirty: bool| {
@@ -87,10 +118,20 @@ fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContex
     view.dispatch_action(crate::RedoProject);
     check(false);
     assert!(Preview::load(file.clone()).csd.unwrap().contains("523.25"));
+    let newer = dir.path().join("newer.blue");
+    fs::write(&newer, START).unwrap();
+    open(cx, Input::from(Preview::open(newer.clone(), true)));
+    cx.read(|cx| assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]));
+
+    key(&mut view, "s");
+    assert!(!cx.did_prompt_for_new_path());
+    cx.read(|cx| assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]));
+
     edit(&mut view, &project, "i1 0 3 330");
     key(&mut view, "s");
     assert!(!cx.did_prompt_for_new_path());
-    assert!(fs::read_to_string(file).unwrap().contains("i1 0 3 330"));
+    assert!(fs::read_to_string(&file).unwrap().contains("i1 0 3 330"));
+    cx.read(|cx| assert_eq!(recents::paths(cx), [file, newer]));
 }
 
 #[gpui::test]
@@ -130,6 +171,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     init(cx);
     let dir = tempfile::tempdir().unwrap();
     let dest = tempfile::tempdir().unwrap();
+    install_recents(cx, &dir.path().join("recents"));
     let file = dir.path().join("original.blue");
     fs::write(&file, START).unwrap();
     let input = Input::from(Preview::with_runtime(
@@ -139,6 +181,10 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     ));
     let (shell, mut view) = open(cx, input);
     let p = project(cx, &shell);
+    let newer = dir.path().join("newer.blue");
+    fs::write(&newer, START).unwrap();
+    open(cx, Input::from(Preview::open(newer.clone(), true)));
+    cx.read(|cx| assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]));
     edit(&mut view, &p, "i1 0 2 600");
     key(&mut view, "shift-s");
     cx.simulate_new_path_selection(|dir| {
@@ -150,6 +196,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     cx.simulate_prompt_answer("OK");
     assert_eq!(view.document_path(), Some(file.clone()));
     let token = view.update(|_, cx| {
+        assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]);
         assert!(p.read(cx).java_enabled());
         assert!(p.read(cx).history.as_ref().unwrap().dirty());
         shell.read(cx).player.clone().update(cx, |s, _| s.prepare())
@@ -160,9 +207,10 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     view.run_until_parked();
     assert!(token.load(std::sync::atomic::Ordering::Acquire));
     assert_eq!(view.document_path(), Some(copy.clone()));
-    assert_eq!(fs::read_to_string(file).unwrap(), START);
-    assert!(fs::read_to_string(copy).unwrap().contains("i1 0 2 600"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), START);
+    assert!(fs::read_to_string(&copy).unwrap().contains("i1 0 2 600"));
     cx.read(|cx| {
+        assert_eq!(recents::paths(cx), [copy, newer, file]);
         let p = p.read(cx);
         assert!(!p.java_enabled());
         assert_eq!(p.directory(), Some(dest.path()));
@@ -365,4 +413,112 @@ fn quit_cannot_drop_another_windows_memory_only_source(cx: &mut TestAppContext) 
     cx.simulate_prompt_answer("Discard");
     view.run_until_parked();
     assert!(cx.read(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
+    cx: &mut TestAppContext,
+) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let storage = dir.path().join("recents");
+    install_recents(cx, &storage);
+    let file = dir.path().join("trusted.blue");
+    let bad = dir.path().join("unsupported.blue");
+    let source = dir.path().join("standalone.csd");
+    let jar = dir.path().join("unused.jar");
+    fs::write(&file, START).unwrap();
+    fs::write(&bad, "<not-blue/>").unwrap();
+    fs::write(&source, crate::csound::STARTER).unwrap();
+
+    let start = |flags: &[&str], path: &Path| {
+        crate::startup_input(
+            flags
+                .iter()
+                .map(std::ffi::OsString::from)
+                .chain([path.as_os_str().to_owned()]),
+        )
+        .unwrap()
+        .unwrap()
+    };
+    let (readonly, mut view) = open(cx, start(&[], &file));
+    let p = project(cx, &readonly);
+    cx.read(|cx| {
+        let p = p.read(cx);
+        assert!(p.history.is_none());
+        assert!(!p.java_enabled());
+        assert!(p.csd.is_some());
+    });
+    assert_eq!(view.document_path().as_deref(), Some(file.as_path()));
+    let (source_shell, _) = open(cx, start(&[], &source));
+    let (invalid_shell, _) = open(cx, start(&["--edit-project"], &bad));
+    cx.read(|cx| {
+        assert!(matches!(
+            source_shell.read(cx).playback,
+            Playback::Editor(..)
+        ));
+        let Playback::Project(invalid) = &invalid_shell.read(cx).playback else {
+            panic!()
+        };
+        assert!(invalid.read(cx).history.is_none());
+        assert!(recents::paths(cx).is_empty());
+    });
+    assert!(!storage.exists());
+
+    let cli = |edit: bool| {
+        let edit_flag = edit.then(|| std::ffi::OsString::from("--edit-project"));
+        crate::startup_input(edit_flag.into_iter().chain([
+            "--java-jar".into(),
+            jar.as_os_str().to_owned(),
+            file.as_os_str().to_owned(),
+        ]))
+        .unwrap()
+        .unwrap()
+    };
+    let (trusted_readonly, _) = open(cx, cli(false));
+    let readonly = project(cx, &trusted_readonly);
+    cx.read(|cx| {
+        assert!(readonly.read(cx).java_enabled());
+        assert!(readonly.read(cx).history.is_none());
+        assert!(recents::paths(cx).is_empty());
+    });
+
+    let (trusted, _) = open(cx, cli(true));
+    let trusted_project = project(cx, &trusted);
+    cx.read(|cx| {
+        assert!(trusted_project.read(cx).java_enabled());
+        assert!(trusted_project.read(cx).history.is_some());
+        assert_eq!(recents::paths(cx), std::slice::from_ref(&file));
+    });
+
+    let mut welcome = open_welcome(cx);
+    let bounds = welcome.debug_bounds("welcome-recent-0").unwrap();
+    welcome.simulate_click(bounds.center(), Modifiers::default());
+    welcome.run_until_parked();
+    let reopened = workbench(&mut welcome);
+    let reopened_project = project(cx, &reopened);
+    assert_ne!(reopened_project, trusted_project);
+    cx.read(|cx| {
+        assert!(trusted_project.read(cx).java_enabled());
+        assert!(!reopened_project.read(cx).java_enabled());
+        assert!(reopened_project.read(cx).history.is_some());
+        assert!(!reopened.read(cx).player.read(cx).active());
+        assert_eq!(recents::paths(cx), [file]);
+    });
+}
+
+#[gpui::test]
+fn quit_from_welcome_closes_it_and_respects_other_windows_drafts(cx: &mut TestAppContext) {
+    let (p, mut editor) = launch(cx);
+    edit(&mut editor, &p, "i1 0 2 523.25");
+    let mut welcome = open_welcome(cx);
+    key(&mut welcome, "q");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    editor.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 1);
+        assert!(p.read(cx).pending(cx));
+    });
+    assert!(editor.window_title().unwrap().contains("Untitled"));
 }
