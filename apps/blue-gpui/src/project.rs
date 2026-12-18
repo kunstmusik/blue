@@ -318,10 +318,7 @@ impl Render for Preview {
         let row_height = rems(2.).to_pixels(window.rem_size());
         let scroll = self.scroll.clone();
         let revealed = self.revealed.clone();
-        let fields = self
-            .draft
-            .as_ref()
-            .map(|d| [d.title.clone(), d.score.clone()]);
+        let title = self.draft.as_ref().map(|d| d.title.clone());
         div()
             .id("project-details")
             .debug_selector(|| "project-details".into())
@@ -339,7 +336,7 @@ impl Render for Preview {
                                 .h(rems(3.5)),
                         ),
                     )
-                    .child("GENERICSCORE")
+                    .child("GENERIC SCORES")
                     .child(
                         div()
                             .id("score-list")
@@ -369,26 +366,12 @@ impl Render for Preview {
                                         window.prevent_default()
                                     })
                                     .on_click(cx.listener(move |p, _, window, cx| {
-                                        p.request_switch(
-                                            Target::Score(id.clone()),
-                                            false,
-                                            window,
-                                            cx,
-                                        )
+                                        p.request_switch(Target::Score(id.clone()), window, cx)
                                     }))
                             })),
                     )
                     .when(self.targets.is_empty(), |el| {
                         el.child("No GenericScore to edit.")
-                    })
-                    .when(!self.targets.is_empty(), |el| {
-                        el.child(
-                            div().debug_selector(|| "project-score".into()).child(
-                                Editor::new(&draft.score)
-                                    .aria_label("Selected GenericScore")
-                                    .h(rems(10.)),
-                            ),
-                        )
                     })
                     .child(div().text_color(rgb(0xfac875)).child(self.message.clone()))
                     .child(if self.java_enabled() {
@@ -426,11 +409,7 @@ impl Render for Preview {
             // The editor scrolls its own text. Reveal the caret in the outer
             // form only on navigation or reflow so manual scrolling still works.
             .on_prepaint(move |_, window, cx| {
-                let Some(field) = fields
-                    .into_iter()
-                    .flatten()
-                    .find(|e| e.focus_handle(cx).is_focused(window))
-                else {
+                let Some(field) = title.filter(|e| e.focus_handle(cx).is_focused(window)) else {
                     revealed.set(None);
                     return;
                 };
@@ -506,9 +485,9 @@ mod tests {
     };
 
     #[gpui::test]
-    fn constrained_project_reveals_the_focused_caret_after_reflow(cx: &mut TestAppContext) {
+    fn constrained_project_reveals_the_title_caret_after_reflow(cx: &mut TestAppContext) {
         cx.update(gpui::init);
-        let mut editors = None;
+        let mut editor = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let project = cx.new(|cx| {
                 let mut preview = Preview::open(
@@ -518,14 +497,14 @@ mod tests {
                 );
                 preview.reset_draft(window, cx);
                 let draft = preview.draft.as_ref().unwrap();
-                editors = Some((draft.title.clone(), draft.score.clone()));
+                editor = Some(draft.title.clone());
                 preview
             });
             Root::new(project, window, cx)
         });
-        let (title, score) = editors.unwrap();
+        let field = editor.unwrap();
         cx.simulate_resize(size(px(450.), px(230.)));
-        for (field, factor) in [(&score, 1.), (&score, 3.), (&title, 3.), (&score, 0.5)] {
+        for factor in [1., 3., 0.5] {
             cx.update(|window, cx| {
                 Theme::update(cx, |theme| {
                     theme.font_size = px(16. * factor);

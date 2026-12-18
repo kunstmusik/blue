@@ -11,7 +11,7 @@ use crate::{
     Input, ToggleCsd,
     editor::Source,
     engine::Player,
-    panels::{Output, Syntax},
+    panels::{Output, ScoreEditor, Syntax},
     project::{Command, Preview, Unavailable},
 };
 use gpui_kit::{
@@ -67,6 +67,7 @@ impl Render for Pane {
             .when(
                 self.content.entity_type() == std::any::TypeId::of::<Unavailable>()
                     || self.content.entity_type() == std::any::TypeId::of::<Timeline>()
+                    || self.content.entity_type() == std::any::TypeId::of::<ScoreEditor>()
                     || self.content.entity_type() == std::any::TypeId::of::<Orchestra>(),
                 |el| el.track_focus(&self.focus),
             )
@@ -158,7 +159,6 @@ impl Workbench {
                         preview.update(cx, |p, cx| {
                             p.request_switch(
                                 crate::project::Target::Score(event.0.clone()),
-                                true,
                                 window,
                                 cx,
                             )
@@ -168,18 +168,28 @@ impl Workbench {
                     center.push(pane("Score", score, cx));
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
                     center.push(pane("Orchestra", orchestra, cx));
+                    let score_panel = preview.read(cx).selected_score().is_some().then(|| {
+                        let editor = cx.new(|cx| ScoreEditor::new(preview.clone(), cx));
+                        let editor = pane("Score Object Editor", editor, cx);
+                        let id = PanelId::from(editor.entity_id());
+                        bottom.push(editor);
+                        id
+                    });
                     cx.subscribe_in(
                         &preview,
                         window,
-                        |this, preview, event: &crate::project::Selection, window, cx| {
+                        move |this, preview, event: &crate::project::Selection, window, cx| {
                             if event.apply {
                                 this.project_command(Command::Apply, window, cx);
                                 if preview.read(cx).pending(cx) {
                                     return;
                                 }
                             }
-                            if event.reveal_score {
+                            if matches!(event.target, crate::project::Target::Score(_))
+                                && let Some(editor) = score_panel
+                            {
                                 this.show_panel(this.groups[1].1[0].entity_id().into(), window, cx);
+                                this.show_panel(editor, window, cx);
                             }
                             preview.update(cx, |p, cx| p.accept_selection(event, window, cx));
                         },
@@ -256,7 +266,7 @@ impl Workbench {
             (DockPlacement::Bottom, bottom),
         ];
         let mut this = Self {
-            extents: Self::default_extents(&playback),
+            extents: Self::default_extents(&playback, cx),
             geometry: None,
             area,
             groups,
@@ -303,20 +313,20 @@ impl Workbench {
                 }
             }
         });
-        self.extents = Self::default_extents(&self.playback);
+        self.extents = Self::default_extents(&self.playback, cx);
         self.geometry = None;
         self.reflow(window, cx);
     }
 
-    fn default_extents(playback: &Playback) -> [DockExtent; 2] {
+    fn default_extents(playback: &Playback, cx: &App) -> [DockExtent; 2] {
         [
             DockExtent::new(DockPlacement::Right, 310.),
             DockExtent::new(
                 DockPlacement::Bottom,
-                if matches!(playback, Playback::Project(_)) {
-                    175.
-                } else {
-                    275.
+                match playback {
+                    Playback::Project(p) if p.read(cx).selected_score().is_some() => 245.,
+                    Playback::Project(_) => 175.,
+                    _ => 275.,
                 },
             ),
         ]
@@ -865,6 +875,10 @@ mod files_test;
 #[cfg(test)]
 #[path = "orchestra_test.rs"]
 mod orchestra_test;
+
+#[cfg(test)]
+#[path = "score_editor_test.rs"]
+mod score_editor_test;
 
 #[cfg(test)]
 #[path = "zoom_test.rs"]

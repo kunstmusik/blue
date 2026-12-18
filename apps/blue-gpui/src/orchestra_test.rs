@@ -203,6 +203,7 @@ fn switch_answers_are_bound_to_the_current_body_and_protect_scripts(cx: &mut Tes
     cx.simulate_prompt_answer("Discard");
     view.run_until_parked();
     assert!(view.debug_bounds("instrument-body").is_none());
+    assert!(view.debug_bounds("instrument-info").is_some());
     cx.read(|cx| {
         let preview = p.read(cx);
         assert_eq!(
@@ -320,4 +321,23 @@ fn applying_and_saving_keep_the_instrument_selection(cx: &mut TestAppContext) {
             assert_eq!(body.read(cx).selections(), vec![(5..10, false)]);
         });
     }
+}
+
+#[gpui::test]
+fn project_without_assignments_shows_orchestra_guidance(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("none.blue");
+    let mut xml = XML.to_owned();
+    xml.replace_range(
+        xml.find("<arrangement>").unwrap()
+            ..xml.find("</arrangement>").unwrap() + "</arrangement>".len(),
+        "<arrangement/>",
+    );
+    fs::write(&file, xml).unwrap();
+    let (shell, mut view) = open(cx, Input::from(Preview::open(file, true)));
+    show(&mut view, &shell);
+    assert!(view.debug_bounds("instrument-info").is_some());
+    assert!(view.debug_bounds("instrument-body").is_none());
+    assert!(view.debug_bounds("instrument-0").is_none());
 }

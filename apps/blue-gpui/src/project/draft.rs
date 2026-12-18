@@ -25,9 +25,8 @@ pub(crate) enum Target {
 }
 
 pub(crate) struct Selection {
-    target: Target,
+    pub target: Target,
     pub apply: bool,
-    pub reveal_score: bool,
 }
 impl EventEmitter<Selection> for Preview {}
 
@@ -38,6 +37,51 @@ pub(crate) struct Draft {
     pub(crate) score: Entity<EditorState>,
     pub(crate) body: Option<Entity<EditorState>>,
     instrument_id: Option<String>,
+}
+
+fn code_buffer(text: &str, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
+    cx.new(|cx| {
+        EditorState::new(window, cx)
+            .language(crate::csound::LANGUAGE)
+            .line_number(true)
+            .indent_guides(true)
+            .folding(true)
+            .soft_wrap(false)
+            .tab_size(TabSize {
+                tab_size: 4,
+                hard_tabs: false,
+            })
+            .default_value(text.to_owned())
+    })
+}
+
+fn score_buffer(
+    previous: Option<&Draft>,
+    score_id: Option<&str>,
+    original: &str,
+    window: &mut Window,
+    cx: &mut App,
+) -> Entity<EditorState> {
+    // A committed score must release the old draft handle. Carry the
+    // visible selection and scroll forward only for that same phrase.
+    let current = previous.filter(|d| {
+        d.base.target.as_deref() == score_id && d.score.read(cx).value().as_ref() == original
+    });
+    match current {
+        Some(d) if d.base.edit.score_text.as_deref() == Some(original) => d.score.clone(),
+        Some(d) => {
+            let old = d.score.read(cx);
+            let selection = old.selections();
+            let offset = old.scroll_offset();
+            let editor = code_buffer(original, window, cx);
+            editor.update(cx, |e, cx| {
+                e.set_selections(selection, cx);
+                e.set_scroll_offset(offset, cx);
+            });
+            editor
+        }
+        None => code_buffer(original, window, cx),
+    }
 }
 
 impl Preview {
@@ -84,33 +128,22 @@ impl Preview {
             })
         });
         let title_text = h.document().project().unwrap().view().title;
-        let mut make =
-            |value: &str| cx.new(|cx| EditorState::new(window, cx).default_value(value.to_owned()));
-        let title = make(title_text);
-        let score = make(original);
+        let title = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .line_number(false)
+                .folding(false)
+                .indent_guides(false)
+                .default_value(title_text.to_owned())
+        });
+        let previous = self.draft.as_deref();
+        let score = score_buffer(previous, score_id, original, window, cx);
         let body = instrument_edit.as_ref().map(|i| {
-            // Keep the cursor, scroll and local undo stack across Apply and Save.
-            // Even identical text must not carry editor state to a different voice.
-            if let Some(previous) = &self.draft
-                && previous.instrument_id == instrument_id
-                && let Some(body) = &previous.body
-                && body.read(cx).value().as_ref() == i.text
-            {
-                return body.clone();
-            }
-            cx.new(|cx| {
-                EditorState::new(window, cx)
-                    .language(crate::csound::LANGUAGE)
-                    .line_number(true)
-                    .indent_guides(true)
-                    .folding(true)
-                    .soft_wrap(false)
-                    .tab_size(TabSize {
-                        tab_size: 4,
-                        hard_tabs: false,
-                    })
-                    .default_value(i.text.clone())
-            })
+            previous
+                .filter(|d| d.instrument_id == instrument_id)
+                .and_then(|d| d.body.as_ref())
+                .filter(|e| e.read(cx).value().as_ref() == i.text)
+                .cloned()
+                .unwrap_or_else(|| code_buffer(&i.text, window, cx))
         });
         if let Some(previous) = &self.draft {
             let focus = if previous.title.focus_handle(cx).is_focused(window) {
@@ -190,12 +223,17 @@ impl Preview {
         self.draft.as_ref()?.base.target.as_deref()
     }
 
-    pub(crate) fn focus_score(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn selected_phrase(&self) -> Option<(usize, &super::ScoreTarget)> {
+        let id = self.selected_score()?;
+        self.targets
+            .iter()
+            .enumerate()
+            .find(|(_, target)| target.id == id)
+    }
+
+    fn focus_score(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.draft
-            && let Some(index) = self
-                .targets
-                .iter()
-                .position(|t| Some(t.id.as_str()) == self.selected_score())
+            && let Some((index, _)) = self.selected_phrase()
         {
             self.revealed.set(None);
             self.score_scroll.scroll_to_item(index);
@@ -222,11 +260,9 @@ impl Preview {
         if !self.matches_target(&selection.target) {
             self.build_draft(Some(&selection.target), window, cx);
         }
-        if selection.reveal_score {
+        if matches!(selection.target, Target::Score(_)) {
             self.focus_score(window, cx);
-        } else if matches!(selection.target, Target::Instrument(_))
-            && let Some(body) = self.draft.as_ref().and_then(|d| d.body.as_ref())
-        {
+        } else if let Some(body) = self.draft.as_ref().and_then(|d| d.body.as_ref()) {
             body.update(cx, |editor, cx| editor.focus(window, cx));
         }
     }
@@ -234,7 +270,6 @@ impl Preview {
     pub(crate) fn request_switch(
         &mut self,
         target: Target,
-        reveal_score: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -245,7 +280,6 @@ impl Preview {
         let selection = Selection {
             target,
             apply: false,
-            reveal_score,
         };
         if same || !self.pending(cx) {
             cx.emit(selection);
