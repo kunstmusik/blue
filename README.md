@@ -17,14 +17,16 @@ the reference for historical projects and resources. Its source is preserved on 
 ## Run the Rust app
 
 With stable Rust and the [GPUI prerequisites](apps/blue-gpui/README.md#run),
-open the editor or the small supported project from the repository root.
+launch the welcome screen or open a small project from the repository root.
 
 ```sh
 cargo run --locked --manifest-path apps/blue-gpui/Cargo.toml
 pnpm rust:ui skills/blue-projects/assets/example.blue
 ```
 
-Blue projects open read-only. Use a disposable copy for [opt-in editing](apps/blue-gpui/README.md#preview-and-edit-blue-projects).
+Use the welcome screen to create a project, open a `.blue` file, or return
+to a recent project. A command-line project path opens read-only unless you pass
+`--edit-project`. Use a disposable copy when [testing edits](apps/blue-gpui/README.md#preview-and-edit-blue-projects).
 Playback uses the existing Blue Engine and Csound 7. For the portable
 library, follow the [Rust and WASM setup](rust/README.md#run-from-the-repository-root).
 The desktop and portable workspaces build independently.

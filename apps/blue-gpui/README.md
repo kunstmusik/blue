@@ -48,8 +48,20 @@ in the document. See the [font checks and remaining BSB work](../../openspec/spe
 
 ## Work with projects
 
-Launch without a path to start **Untitled**. The starter has one editable five-note
-score and a quiet sine instrument. Nothing plays until you choose **Play**.
+Launch without a path to see the welcome screen. Choose **New Project**,
+**Open a .blue Project**, or a name under **Recent Files**. The project opens
+for editing in the same window. Opening a project here leaves Java disabled.
+Cancelling the picker or choosing an unreadable file leaves the screen open.
+
+**Recent Files** appears after the first successful editable open or save.
+It shows up to ten distinct project paths, newest first. Move over a row and
+choose **×** to remove it from the list. The file stays on disk. Read-only
+previews, Csound files and unnamed projects stay out of this list.
+The desktop stores paths in `blue-gpui/recent-projects` in the same
+configuration directory as [app zoom](#app-zoom). Electron has its own list.
+
+**New Project** starts **Untitled** with an editable five-note score and
+a quiet sine instrument. Nothing plays until you choose **Play**.
 Edit notes in **Score Object Editor** and the instrument in **Orchestra**.
 Apply changes and play again.
 The starter scales its score to four beats. Changing a single note's duration
@@ -66,7 +78,7 @@ can change its share of the phrase while the overall length stays fixed.
 On macOS, use **File** in the system menu bar. On Windows and Linux, use
 **File** in the menu row above the transport. In very narrow windows the
 row collapses to **Menu**.
-New and Open each create a separate window.
+From an open document, New and Open each create a separate window.
 Opening a positional `.blue` path from the command line remains read-only unless you add
 `--edit-project`. The File menu opens projects for editing with Java disabled.
 
@@ -326,7 +338,7 @@ The app uses the following components.
 - [GPUI Kit 1.0.0](https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a870f)
   and [GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0), Apache-2.0.
   Kit's bundled icons have separate [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
-- [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for CSD snapshots, staged project saves, zoom preferences and isolated probes.
+- [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for CSD snapshots, staged project saves, zoom and recent file preferences, and isolated probes.
 - [Blue Engine](../../native/blue-engine/README.md), built separately from
   MIT source. The local Mac bundle stages the executable under Contents/MacOS.
   See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)
