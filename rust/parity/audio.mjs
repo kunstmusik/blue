@@ -153,6 +153,52 @@ try {
       assert.ok(render('js-' + host, csd).equals(samples), 'Scripted PCM ' + host);
     }
     console.log('Shared JavaScript session', samples.length / 4, 'frames');
+
+    // Exercise the actual helper only when explicitly selected. These programs
+    // implement the same deterministic score as our JavaScript reference.
+    const jar = process.env.BLUE_JAVA_JAR;
+    if (jar) {
+      const instrument = String.raw`instrument = ('ifreq = p4\n'
+    'iamp = p5 * 1\n'
+    'aenv linseg 0, 0.01, 1, p3 - 0.02, 1, 0.01, 0\n'
+    'aout poscil aenv * iamp, ifreq\n'
+    'outs aout, aout')`;
+      for (const [language, code] of [
+        [
+          'Python',
+          `count = globals().get('count', 0) + 1
+score = 'i1 0 %d %d 0.2' % (blueDuration, 220 * count)`,
+        ],
+        [
+          'Clojure',
+          `(defonce plays (atom 0))
+(swap! plays inc)
+(def score (str "i1 0 2 " (* 220 @plays) " 0.2"))`,
+        ],
+      ]) {
+        const tag = language.toLowerCase() + 'Code';
+        const xml = scripted
+          .replace('JavaScriptInstrument', 'PythonInstrument')
+          .replace(
+            /<instrumentText>[\s\S]*?<\/instrumentText>/,
+            '<instrumentText>' + instrument + '</instrumentText>',
+          )
+          .replace('JavaScriptObject', language + 'Object')
+          .replace(
+            /<javaScriptCode>[\s\S]*?<\/javaScriptCode>/,
+            '<' + tag + '>' + code + '</' + tag + '>',
+          );
+        const file = join(dir, language + '.blue');
+        writeFileSync(file, xml);
+        const csd = execFileSync(executable, ['--java-jar', jar, '--disk', file], {
+          encoding: 'utf8',
+          timeout: 60_000,
+        });
+        assert.equal(csd, disk, language + ' CSD');
+        assert.ok(render(language, csd).equals(samples), language + ' PCM');
+        console.log(language, samples.length / 4, 'frames');
+      }
+    }
   } finally {
     doc.close();
   }

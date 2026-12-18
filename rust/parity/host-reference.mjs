@@ -12,13 +12,15 @@ export const executable = fileURLToPath(
   ),
 );
 
-export async function expected(xml, disk) {
+export async function expected(xml, disk, runtime) {
   await reference.initializeJavaScriptRuntime();
   const project = reference.readProjectXml(xml).value;
   const session = new reference.JavaScriptSession();
   try {
-    await project.processOnLoadAsync(session);
-    return await (disk ? project.toDiskCSDAsync(session) : project.toCSDAsync(session));
+    await project.processOnLoadAsync(session, runtime);
+    return await (disk
+      ? project.toDiskCSDAsync(session, runtime)
+      : project.toCSDAsync(session, runtime));
   } finally {
     session.dispose();
   }

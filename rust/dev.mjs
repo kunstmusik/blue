@@ -110,6 +110,7 @@ switch (task) {
       'rust/js/types.test.ts',
     );
     cargo('build', '-p', 'blue-host');
+    cargo('build', '-p', 'blue-data', '--example', 'java_replay');
     run(node, 'rust/parity/host.mjs');
     break;
   }

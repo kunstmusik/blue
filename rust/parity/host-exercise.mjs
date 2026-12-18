@@ -12,7 +12,7 @@ async function expectFailure(promise, pattern) {
 }
 
 // Exercise both generated packages, including the asynchronous JS boundary.
-export async function exercise(bindings, quickjs, { fixtures, failure, loop }) {
+export async function exercise(bindings, quickjs, { fixtures, failure, loop, java }) {
   const project = new BlueProject(bindings);
   const load = (xml) => {
     const report = project.load(xml, 'host.blue', 'host');
@@ -53,6 +53,43 @@ export async function exercise(bindings, quickjs, { fixtures, failure, loop }) {
         if (saved !== project.saveXml()) throw new Error('Compilation changed XML');
         results.push({ csd, log });
       }
+    }
+    for (const { xml, disk, replies } of java) {
+      load(xml);
+      const saved = project.saveXml();
+      const log = [];
+      const replay = (responses) => () => ({
+        async resolve(request) {
+          log.push(request);
+          return responses[log.length - 1];
+        },
+        dispose() {
+          log.push('disposed');
+        },
+      });
+      const openSession = replay(replies);
+      if (replies.some((reply) => reply.kind === 'notes')) {
+        await expectFailure(project.compile({ disk, openSession }), /PythonProcessor/);
+        if (log.some((request) => request !== 'disposed'))
+          throw new Error('Processor preflight dispatched a host request');
+        log.length = 0;
+        const invalid = replay(
+          replies.map((reply) =>
+            reply.kind === 'notes'
+              ? { kind: 'notes', notes: [{ ...reply.notes[0], pfields: ['1'] }] }
+              : reply,
+          ),
+        );
+        await expectFailure(
+          project.compile({ disk, openSession: invalid, pythonProcessor: true }),
+          /Invalid returned note/,
+        );
+        if (log.at(-1) !== 'disposed') throw new Error('Failed session leaked');
+        log.length = 0;
+      }
+      const csd = await project.compile({ disk, openSession, pythonProcessor: true });
+      if (saved !== project.saveXml()) throw new Error('Java replay changed XML');
+      results.push({ csd, log });
     }
     return results;
   } finally {

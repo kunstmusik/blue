@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { audioCase } from './audio-host.mjs';
+import { javaCases, replayNative } from './java-host.mjs';
 import { exercise } from './host-exercise.mjs';
 import { scripted, executable, expected } from './host-reference.mjs';
 
@@ -102,8 +103,11 @@ try {
       cases.push({ csd, log: [...log, 'disposed'] });
     }
   }
+  const java = await javaCases();
+  replayNative(java);
+  for (const { csd, requests } of java) cases.push({ csd, log: [...requests, 'disposed'] });
   console.log('Native Rust passed', cases.length, 'host CSD comparisons');
-  const input = { fixtures, failure, loop };
+  const input = { fixtures, failure, loop, java };
   const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
   const module = await data('quickjs-emscripten').getQuickJS();
   assert.deepEqual(await exercise(bindings, module, input), cases);
