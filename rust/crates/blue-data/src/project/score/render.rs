@@ -35,67 +35,19 @@ fn numeric(text: &str) -> Option<f64> {
 }
 
 fn valid_instrument(instrument: &str) -> bool {
+    let instrument = instrument.strip_prefix('-').unwrap_or(instrument);
     instrument.starts_with(|c: char| c.is_ascii_digit())
         && !instrument.contains(['e', 'E'])
         && numeric(instrument).is_some_and(|n| n >= 1.0)
 }
 
-fn parse(text: &str) -> Result<Vec<Note>, CompileError> {
-    let mut notes: Vec<Note> = Vec::new();
-    for (index, line) in text.split('\n').enumerate() {
-        let line = line.split_once(';').map_or(line, |(head, _)| head);
-        let line = line.split_once("//").map_or(line, |(head, _)| head).trim();
-        if line.is_empty() {
-            continue;
-        }
-        let invalid = || {
-            CompileError::new(
-                PATH,
-                format!(
-                    "Expected an i event with positive instrument number, start, duration and optional numeric p-fields on line {}.",
-                    index + 1
-                ),
-            )
-        };
-        let mut tokens = line
-            .strip_prefix('i')
-            .ok_or_else(invalid)?
-            .split_whitespace();
-        let instrument = tokens.next().ok_or_else(invalid)?;
-        if !valid_instrument(instrument) {
-            return Err(invalid());
-        }
-        let p2 = tokens.next().ok_or_else(invalid)?;
-        let start = numeric(p2).ok_or_else(invalid)?;
-        let p3 = tokens.next().ok_or_else(invalid)?;
-        let duration = numeric(p3).ok_or_else(invalid)?;
-        let mut fields: Vec<_> = tokens.map(str::to_owned).collect();
-        if fields.iter().any(|token| numeric(token).is_none()) {
-            return Err(invalid());
-        }
-        // Csound implicitly carries trailing p-fields across adjacent
-        // occurrences of the same integer instrument, even with different ties.
-        if let Some(previous) = notes.last()
-            && instrument_id(&previous.instrument) == instrument_id(instrument)
-            && fields.len() < previous.fields.len()
-        {
-            fields.extend_from_slice(&previous.fields[fields.len()..]);
-        }
-        notes.push(Note {
-            instrument: instrument.into(),
-            p2: Some(p2.into()),
-            p3: p3.into(),
-            start,
-            duration: duration.abs(),
-            tied: duration < 0.0,
-            fields,
-        });
-    }
-    Ok(notes)
-}
+#[path = "events.rs"]
+mod events;
+use events::FieldBudget;
 
 fn instrument_id(instrument: &str) -> &str {
     instrument
+        .trim_start_matches('-')
         .split('.')
         .next()
         .unwrap()
@@ -167,12 +119,17 @@ impl Chain {
         Ok(())
     }
 
-    fn apply(&self, notes: &mut Vec<Note>, session: &mut Session<'_>) -> Result<(), CompileError> {
+    fn apply(
+        &self,
+        notes: &mut Vec<Note>,
+        generation: &mut Generation<'_, '_>,
+    ) -> Result<(), CompileError> {
+        let session = &mut *generation.session;
         for p in &self.0 {
             let (field, op) = match p {
                 Processor::Field { field, op } => (*field, op),
                 Processor::Python(code) => {
-                    render_host::process_notes(session, code, notes)?;
+                    render_host::process_notes(session, code, notes, &mut generation.fields)?;
                     continue;
                 }
                 Processor::Tune(_, Tuning::External { .. }) => {
@@ -245,23 +202,30 @@ impl Chain {
                 }
             };
             for n in &mut *notes {
-                let old = match field {
-                    1 => numeric(&n.instrument),
-                    2 => Some(n.start),
-                    3 => numeric(&n.p3),
-                    i => n.fields.get(i - 4).and_then(|s| numeric(s)),
-                }
-                .ok_or_else(|| CompileError::new(PATH, format!("Missing p-field {}.", field)))?;
+                let old = || {
+                    match field {
+                        1 => numeric(&n.instrument),
+                        2 => Some(n.start),
+                        3 => numeric(&n.p3),
+                        i => n.fields.get(i - 4).and_then(|s| numeric(s)),
+                    }
+                    .ok_or_else(|| {
+                        CompileError::new(PATH, format!("Missing or nonnumeric p-field {}.", field))
+                    })
+                };
                 let text = match op {
-                    Op::PitchAdd(v) => pitch_class(finite(midi_pitch(old)? + *v as f64)?),
+                    Op::PitchAdd(v) => pitch_class(finite(midi_pitch(old()?)? + *v as f64)?),
                     Op::PitchInvert(v) => {
                         let axis = midi_pitch(*v)?;
-                        pitch_class(finite(axis + (axis - midi_pitch(old)?))?)
+                        pitch_class(finite(axis + (axis - midi_pitch(old()?)?))?)
                     }
-                    Op::Add(v) => number(finite(old + v)?),
-                    Op::Multiply(v) => number(finite(old * v)?),
-                    Op::Invert(v) => number(finite(v - (old - v))?),
-                    Op::Equals(v) => v.clone(),
+                    Op::Add(v) => number(finite(old()? + v)?),
+                    Op::Multiply(v) => number(finite(old()? * v)?),
+                    Op::Invert(v) => number(finite(v - (old()? - v))?),
+                    Op::Equals(v) => {
+                        generation.fields.charge(1, v.len())?;
+                        v.clone()
+                    }
                 };
                 let value = numeric(&text)
                     .ok_or_else(|| CompileError::new(PATH, "Invalid processor value."))?;
@@ -273,9 +237,17 @@ impl Chain {
                     }
                     3 => {
                         n.duration = value.abs();
-                        n.p3 = text;
+                        // Equals sets the cached duration only. A later processor
+                        // still sees the prior p3, including its tie sign.
+                        if !matches!(op, Op::Equals(_)) {
+                            n.p3 = text;
+                        }
                     }
-                    i => n.fields[i - 4] = text,
+                    i => {
+                        *n.fields.get_mut(i - 4).ok_or_else(|| {
+                            CompileError::new(PATH, format!("Missing p-field {i}."))
+                        })? = text
+                    }
                 }
             }
         }
@@ -291,9 +263,13 @@ use std::borrow::Cow;
 // belongs to one compilation, including repeated occurrences of a template.
 #[path = "render_host.rs"]
 mod render_host;
+#[path = "render_lines.rs"]
+mod render_lines;
 use crate::project::host::Session;
 struct Generation<'a, 'h> {
     session: &'a mut Session<'h>,
+    lines: render_lines::LineResources,
+    fields: FieldBudget,
     stereo: bool,
     beat_origin: f64,
 
@@ -339,7 +315,7 @@ impl Score {
         start: f64,
         end: f64,
         mixer_enabled: bool,
-        arrangement: Option<&mut Cow<'_, Arrangement>>,
+        resources: Option<(&mut Cow<'_, Arrangement>, crate::project::TableNumbers)>,
         session: &mut Session<'_>,
         count: u32,
     ) -> Result<RenderedNotes, CompileError> {
@@ -353,6 +329,7 @@ impl Score {
             Group::Tracks { layers, .. } => !audio && layers.iter().any(|l| l.solo),
         });
         let mut notes = vec![];
+        let (arrangement, tables) = resources.unzip();
         let next = arrangement.as_ref().and_then(|arr| {
             arr.iter()
                 .filter(|a| a.enabled)
@@ -368,6 +345,8 @@ impl Score {
             stereo: count == 2 && !mixer_enabled,
             next,
             private: vec![],
+            lines: render_lines::LineResources::new(tables),
+            fields: FieldBudget::new(),
         };
         for group in &self.groups {
             match group {
@@ -379,6 +358,26 @@ impl Score {
                         if row.muted || (solo && !row.solo) {
                             continue;
                         }
+                        if !row.steps.contains('1') {
+                            continue;
+                        }
+                        if let Some(lines) = self.line_source(&row.object)? {
+                            let length = row.object.basic.duration.beats;
+                            for (i, step) in row.steps.bytes().enumerate() {
+                                let at = i as f64 * p.length as f64;
+                                if step != b'1'
+                                    || at + length <= start
+                                    || (end > start && at >= end)
+                                {
+                                    continue;
+                                }
+                                let mut placed =
+                                    generation.render_lines(lines, at, length, start, end)?;
+                                rebase(&mut placed, start)?;
+                                append(&mut local, placed)?;
+                            }
+                            continue;
+                        }
                         // Java and TypeScript zero the source offset. Apply this
                         // only to a render-local object, preserving authored XML.
                         let mut source = row.object.clone();
@@ -388,14 +387,14 @@ impl Score {
                             if step != b'1' {
                                 continue;
                             }
-                            let mut placed = events.clone();
+                            let mut placed = generation.fields.copy(&events)?;
                             for n in &mut placed {
                                 n.set_start(finite(n.start + i as f64 * p.length as f64)?);
                             }
                             append(&mut local, placed)?;
                         }
                     }
-                    p.chain.apply(&mut local, generation.session)?;
+                    p.chain.apply(&mut local, &mut generation)?;
                     append(&mut notes, local)?;
                 }
                 Group::Poly(o) => {
@@ -415,8 +414,11 @@ impl Score {
                 }
             }
         }
-        self.chain.apply(&mut notes, generation.session)?;
-        let mut output = RenderedNotes::default();
+        self.chain.apply(&mut notes, &mut generation)?;
+        let mut output = RenderedNotes {
+            generated_tables: generation.lines.tables,
+            ..Default::default()
+        };
         for note in notes {
             output.duration = output.duration.max(finite(note.start + note.duration)?);
             let sign = if note.tied { "-" } else { "" };
@@ -457,6 +459,13 @@ impl Score {
             let pos = child.basic.start.beats;
             let duration = child.basic.duration.beats;
             if finite(pos + duration)? <= start || (end > start && pos >= end) {
+                continue;
+            }
+            if let Some(lines) = self.line_source(child)? {
+                append(
+                    &mut local,
+                    generation.render_lines(lines, pos, duration, start, end)?,
+                )?;
                 continue;
             }
             let child_start = finite(start - pos)?.max(0.);
@@ -536,7 +545,7 @@ impl Score {
         if layer.id.is_some() {
             rebase(&mut local, start)?;
         }
-        layer.chain.apply(&mut local, generation.session)?;
+        layer.chain.apply(&mut local, generation)?;
         Ok(local)
     }
 
@@ -555,13 +564,16 @@ impl Score {
         let timing = &object.basic;
         let mut length_override = None;
         if !matches!(&object.content, Content::Machine(m) if m.output == "AUDIO")
-            && !matches!(&object.content, Content::Audio { .. } | Content::Comment(_))
+            && !matches!(
+                &object.content,
+                Content::Audio { .. } | Content::Comment(_) | Content::Lines(_)
+            )
         {
             timing.chain.check_dependencies(generation.session)?;
         }
         let mut machine_id = None;
         let mut notes = match &object.content {
-            Content::Generic(t) => parse(t)?,
+            Content::Generic(t) => generation.fields.parse(t)?,
             Content::Script { .. } | Content::External { .. }
                 if generation.session.callback.is_none() =>
             {
@@ -570,27 +582,58 @@ impl Score {
                     format!("{} requires an external score runtime.", object.kind()),
                 ));
             }
-            Content::Script { field, code, .. } => parse(&generation.session.script(
-                PATH,
-                render_host::language(field),
-                "score",
-                code,
-                timing.duration.beats,
-                None,
-            )?)?,
-            Content::External { text, command, .. } => parse(&generation.session.script(
-                PATH,
-                "external",
-                "score",
-                text,
-                timing.duration.beats,
-                Some(command),
-            )?)?,
-            Content::JMask(m) => parse(&m.generate(timing.duration.beats, MAX_REPEAT_EVENTS)?)?,
-            Content::Lines(_) | Content::Tracker(_) => {
+            Content::Script { field, code, .. } => {
+                generation.fields.parse(&generation.session.script(
+                    PATH,
+                    render_host::language(field),
+                    "score",
+                    code,
+                    timing.duration.beats,
+                    None,
+                )?)?
+            }
+            Content::External { text, command, .. } => {
+                generation.fields.parse(&generation.session.script(
+                    PATH,
+                    "external",
+                    "score",
+                    text,
+                    timing.duration.beats,
+                    Some(command),
+                )?)?
+            }
+            Content::JMask(m) => generation
+                .fields
+                .parse(&m.generate(timing.duration.beats, MAX_REPEAT_EVENTS)?)?,
+            Content::Tracker(tracker) => {
+                let (rows, steps) = tracker.generate(MAX_REPEAT_EVENTS)?;
+                length_override = Some(steps);
+                let mut events = Vec::with_capacity(rows.len());
+                for row in rows {
+                    // Each expanded template is one independent tracker note.
+                    // Implicit carry cannot cross row or track boundaries.
+                    let invalid = |message: &str| {
+                        CompileError::new(
+                            "/blueData/score/soundObject/trackList/track/trackerNotes",
+                            format!("Tracker track {}, step {}: {message}", row.track, row.step),
+                        )
+                    };
+                    let mut batch = generation
+                        .fields
+                        .parse(&row.text)
+                        .map_err(|e| invalid(&e.message))?;
+                    if batch.len() != 1 {
+                        return Err(invalid("Expected one numeric event per tracker row."));
+                    }
+                    events.push(batch.pop().unwrap());
+                }
+                events
+            }
+            // Layers and pattern steps render lines in placement coordinates.
+            Content::Lines(_) => {
                 return Err(CompileError::new(
                     PATH,
-                    format!("{} generation is not supported.", object.kind()),
+                    "LineObject requires a timeline placement.",
                 ));
             }
             Content::Machine(m) if m.template.requires_string_channels() => {
@@ -621,48 +664,27 @@ impl Score {
             }
             Content::Machine(m) => {
                 let source = m.score(generation.session, timing.duration.beats)?;
-                if !source.contains("<MACHINE_ID>") {
-                    parse(&source)?
-                } else {
-                    let mut expanded = String::new();
-                    for line in source.lines() {
-                        let target = line
-                            .trim_start()
-                            .strip_prefix('i')
-                            .and_then(|s| s.split_whitespace().next());
-                        if let Some(suffix) = target.and_then(|s| s.strip_prefix("<MACHINE_ID>")) {
-                            if m.output != "BOTH"
-                                || !(suffix.is_empty()
-                                    || suffix.strip_prefix('.').is_some_and(|digits| {
-                                        !digits.is_empty()
-                                            && digits.bytes().all(|b| b.is_ascii_digit())
-                                    }))
-                            {
-                                return Err(CompileError::new(
-                                    PATH,
-                                    "Invalid Machine self target.",
-                                ));
-                            }
-                            if machine_id.is_none() {
-                                machine_id = Some(generation.reserve(&m.template)?);
-                            }
-                            expanded.push_str(&line.replacen(
-                                "<MACHINE_ID>",
-                                machine_id.as_deref().unwrap(),
-                                1,
-                            ));
-                        } else {
-                            expanded.push_str(line);
+                // Resolve self targets only after Blue applies carry to the
+                // literal tokens. Distinct fractional self targets are separate.
+                let mut notes = generation.fields.parse_score(&source, m.output == "BOTH")?;
+                for note in &mut notes {
+                    if note.instrument.contains("<MACHINE_ID>") {
+                        if machine_id.is_none() {
+                            machine_id = Some(generation.reserve(&m.template)?);
                         }
-                        expanded.push('\n');
+                        note.instrument = note.instrument.replacen(
+                            "<MACHINE_ID>",
+                            machine_id.as_deref().unwrap(),
+                            1,
+                        );
                     }
-                    parse(&expanded)?
                 }
+                notes
             }
             Content::Piano(p) => {
                 let mut events = vec![];
                 for line in p.lines() {
-                    append(&mut events, parse(&line?)?)?;
+                    append(&mut events, generation.fields.parse(&line?)?)?;
                 }
                 events.sort_by(|a, b| a.start.total_cmp(&b.start));
                 events
@@ -716,10 +738,10 @@ impl Score {
                     if row.muted || (solo && !row.solo) || !row.steps.contains('1') {
                         continue;
                     }
-                    let source = parse(&row.score)?;
+                    let source = generation.fields.parse(&row.score)?;
                     for (i, step) in row.steps.bytes().enumerate() {
                         if step == b'1' {
-                            let mut placed = source.clone();
+                            let mut placed = generation.fields.copy(&source)?;
                             for n in &mut placed {
                                 n.set_start(finite(
                                     n.start + i as f64 * (1. / grid.subdivisions as f64),
@@ -732,6 +754,12 @@ impl Score {
                 notes
             }
             Content::Poly(group) => {
+                if start < 0.
+                    || (timing.behavior != TimeBehavior::None && (start > 0. || end > start))
+                {
+                    let mut left = MAX_REPEAT_EVENTS;
+                    self.check_nested_lines(object, &mut left)?;
+                }
                 let origin = generation.beat_origin;
                 generation.beat_origin = finite(origin + timing.start.beats)?;
                 let solo = global_solo.unwrap_or_else(|| group.has_solo());
@@ -747,7 +775,7 @@ impl Score {
                 notes
             }
         };
-        timing.chain.apply(&mut notes, generation.session)?;
+        timing.chain.apply(&mut notes, generation)?;
         if let Some(id) = machine_id
             && timing.behavior != TimeBehavior::None
             && notes.iter().any(|n| instrument_id(&n.instrument) == id)
@@ -758,7 +786,7 @@ impl Score {
                 "Machine private envelope requires a positive source span.",
             ));
         }
-        transform(&mut notes, timing, length_override)?;
+        transform(&mut notes, timing, length_override, &mut generation.fields)?;
         if matches!(object.content, Content::Poly(_)) && end > start {
             notes.retain(|n| n.start <= end);
         }
@@ -797,6 +825,7 @@ fn transform(
     notes: &mut Vec<Note>,
     timing: &SoundObjectFields,
     length_override: Option<f64>,
+    fields: &mut FieldBudget,
 ) -> Result<(), CompileError> {
     if notes.is_empty() {
         return Ok(());
@@ -819,6 +848,7 @@ fn transform(
             .unwrap_or(length);
         let mut result = vec![];
         repeat(notes, timing, period, |n, start, duration| {
+            fields.placement(n)?;
             result.push(Note {
                 p2: None,
                 start,
@@ -927,10 +957,10 @@ mod tests {
     fn rejects_invalid_or_unsupported_events_without_partial_output() {
         for line in [
             "i1 0",
-            "i1 + 1",
+            "i1 + +",
             "i1 0 NaN",
             "i1 0 1 2e400",
-            "i1 0 1 [4]",
+            "i1 0 1 [4/0]",
             "f1 0 4",
             "i1 0 1e308 5\ni1 1e308 1e308",
         ] {

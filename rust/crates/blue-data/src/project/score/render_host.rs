@@ -65,7 +65,7 @@ impl Score {
         // placements may be muted or outside the requested render window.
         let dependencies = parent.and_then(|_| object.basic.chain.check_dependencies(session));
         match &object.content {
-            Content::Instance(id) => {
+            Content::Instance(id) if id != "null" => {
                 if let Some((_, target)) = self.library.iter().find(|(key, _)| key == id) {
                     self.load_object(target, session, budget, dependencies)?;
                 }
@@ -147,6 +147,7 @@ pub(super) fn process_notes(
     session: &mut Session<'_>,
     code: &str,
     notes: &mut Vec<Note>,
+    budget: &mut FieldBudget,
 ) -> Result<(), CompileError> {
     use crate::project::{HostNote, HostReply, HostRequest};
     let error = |message: String| CompileError::new(PATH, format!("PythonProcessor: {message}"));
@@ -189,6 +190,10 @@ pub(super) fn process_notes(
     // trailing fields from another note after reordering or deleting events.
     for (index, note) in output.into_iter().enumerate() {
         let invalid = || error(format!("Invalid returned note {}.", index + 1));
+        budget.charge(
+            note.pfields.len(),
+            note.pfields.iter().map(String::len).sum(),
+        )?;
         let mut fields = note.pfields.into_iter();
         let instrument = fields
             .next()
@@ -199,7 +204,7 @@ pub(super) fn process_notes(
         let p3 = fields.next().ok_or_else(invalid)?;
         let duration = note.subjective_duration;
         if numeric(&p3).is_none()
-            || fields.as_slice().iter().any(|p| numeric(p).is_none())
+            || !fields.as_slice().iter().all(|p| events::valid_field(p))
             || duration < 0.
             || !(start + duration).is_finite()
         {

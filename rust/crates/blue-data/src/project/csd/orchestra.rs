@@ -97,10 +97,7 @@ pub(super) fn render(
             continue;
         }
         let id = assignment.id.as_str();
-        let number = id
-            .parse::<u32>()
-            .ok()
-            .filter(|&n| n > 0 && n < u32::MAX && !id.starts_with('+'));
+        let number = assignment.number();
         let named = id.starts_with(|c: char| c.is_ascii_alphabetic())
             && id.chars().all(|c| c == '_' || c.is_ascii_alphanumeric());
         if number.is_none() && !named {
@@ -127,11 +124,6 @@ pub(super) fn render(
         if mixer.enabled && id == "BlueMixer" {
             return Err(CompileError::new(PATH, "Reserved mixer instrument name."));
         }
-        let literal = number.map_or_else(|| format!("\"{id}\""), |n| n.to_string());
-        let expand = |text: &str| {
-            text.replace("<INSTR_ID>", &literal)
-                .replace("<INSTR_NAME>", id)
-        };
         for p in source.parameters() {
             let control = &p.automation;
             let symbol = format!("gk_blue_auto{}", orc.parameter_base);
@@ -159,10 +151,10 @@ pub(super) fn render(
             );
         }
         if !source.global_sco.is_empty() {
-            scores.push(expand(&source.global_sco));
+            scores.push(assignment.expand_target(&source.global_sco));
         }
         if !source.global_orc.is_empty() {
-            globals.push(expand(&source.global_orc));
+            globals.push(assignment.expand_target(&source.global_orc));
         }
         orc.add_always(id, &source.always_on, mixer, count)?;
         let generated;
@@ -185,7 +177,7 @@ pub(super) fn render(
             &source.text
         };
         if !body.is_empty() {
-            let text = routing::rewrite(&expand(body), id, mixer, count)?;
+            let text = routing::rewrite(&assignment.expand_target(body), id, mixer, count)?;
             let mut block = instrument(id, &source.name, &text);
             if shared {
                 if mixer.enabled {

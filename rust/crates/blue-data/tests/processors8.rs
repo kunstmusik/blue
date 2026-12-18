@@ -128,3 +128,25 @@ fn unsupported_processor_prevents_on_load_requests_on_its_branch() {
         assert_eq!(error.message, "PythonProcessor requires a Python host.");
     }
 }
+
+#[test]
+fn identity_processor_preserves_turnoff_and_literal_macro_fields() {
+    let xml = include_str!("../../../../skills/blue-projects/assets/example.blue").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        r#"<timeBehavior>2</timeBehavior>
+        <noteProcessorChain>
+          <noteProcessor type="blue.noteProcessor.PythonProcessor"><code>pass</code></noteProcessor>
+        </noteProcessorChain><score>i-1 0 0.01 $VELO.</score>"#,
+    );
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(&xml, "processor.blue", "test").ok);
+    let csd = doc
+        .compile_with_host_options(false, true, &mut |request| {
+            let HostRequest::PythonProcessor { notes, .. } = request else {
+                panic!()
+            };
+            Ok(HostReply::Notes { notes })
+        })
+        .unwrap();
+    assert!(csd.contains("i-1\t0.0\t0.01\t$VELO."), "{csd}");
+}

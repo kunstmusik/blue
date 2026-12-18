@@ -59,6 +59,7 @@ enum MuteSoloMode {
 #[derive(Debug, Default)]
 pub(super) struct RenderedNotes {
     pub(super) lines: Vec<String>,
+    pub(super) generated_tables: String,
     pub(super) duration: f64,
 }
 

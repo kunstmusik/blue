@@ -130,11 +130,12 @@ impl BlueData {
         let timeline = if profile == Profile::Live {
             None
         } else {
+            let tables = self.timeline_table_numbers(&arrangement);
             Some(self.score.render_timeline(
                 start,
                 end,
                 self.mixer.enabled,
-                Some(&mut arrangement),
+                Some((&mut arrangement, tables)),
                 session,
                 count,
             )?)
@@ -157,7 +158,9 @@ impl BlueData {
             false,
         )?;
         let opcodes = opcode_section(&opcodes, &instruments.effect_opcodes);
-        let (score, prelude) = if let Some(notes) = timeline {
+        let mut generated_tables = String::new();
+        let (score, prelude) = if let Some(mut notes) = timeline {
+            generated_tables = std::mem::take(&mut notes.generated_tables);
             (
                 self.timeline_score(&mut instruments, start, end, profile, notes)?,
                 &instruments.prelude,
@@ -195,6 +198,12 @@ impl BlueData {
         }
         output.push_str("</CsInstruments>\n\n<CsScore>\n\n");
         output.push_str(&self.tables);
+        if !generated_tables.is_empty() {
+            if !self.tables.is_empty() {
+                output.push('\n');
+            }
+            output.push_str(&generated_tables);
+        }
         output.push_str("\n\n");
         output.push_str(&score);
         output.push_str("\n\n</CsScore>\n\n</CsoundSynthesizer>");

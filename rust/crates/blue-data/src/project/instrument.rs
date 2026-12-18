@@ -59,6 +59,21 @@ pub(super) struct Assignment {
 }
 
 impl Assignment {
+    pub(super) fn number(&self) -> Option<u32> {
+        self.id
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0 && n < u32::MAX && !self.id.starts_with('+'))
+    }
+
+    pub(super) fn expand_target(&self, text: &str) -> String {
+        let literal = self
+            .number()
+            .map_or_else(|| format!("\"{}\"", self.id), |n| n.to_string());
+        text.replace("<INSTR_ID>", &literal)
+            .replace("<INSTR_NAME>", &self.id)
+    }
+
     fn read(node: &Element, warnings: &mut Vec<Issue>, prefix: &str) -> Result<Self> {
         if let Some(value) = node.attr("instrumentId") {
             return Err(node.issue(

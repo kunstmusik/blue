@@ -704,6 +704,16 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lines.blue");
     std::fs::write(&path, &xml).unwrap();
+    let ready = Preview::open(path.clone(), true);
+    assert!(
+        ready
+            .csd
+            .as_deref()
+            .is_some_and(|csd| csd.contains("gkgain"))
+    );
+    // A render error must not disable history or saving the rest of the project.
+    let xml = xml.replace("name=\"gain\"", "name=\"bad name\"");
+    std::fs::write(&path, &xml).unwrap();
     let (shell, cx) = open_input(cx, crate::Input::Project(Preview::open(path.clone(), true)));
     cx.run_until_parked();
     let preview = cx.update(|_, cx| {
@@ -716,7 +726,7 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
         let p = preview.read(cx);
         assert!(p.csd.is_none());
         assert!(
-            p.diagnostics.join(" ").contains("LineObject"),
+            p.diagnostics.join(" ").contains("control variable"),
             "{:?}",
             p.diagnostics
         );

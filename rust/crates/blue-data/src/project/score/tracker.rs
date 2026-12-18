@@ -374,3 +374,198 @@ impl Note {
         w.close("trackerNote");
     }
 }
+
+// Expansion order and defaults follow @blue/data sound-objects/tracker (MIT).
+use crate::project::CompileError;
+type Generated<T> = std::result::Result<T, CompileError>;
+
+fn invalid(message: &str) -> CompileError {
+    CompileError::new(
+        "/blueData/score/soundObject/soundLayer/soundObject/trackList",
+        message,
+    )
+}
+
+// Charge all template scans and growth before allocating. Cell values can
+// contain later placeholders, so even a single row can expand exponentially.
+fn substitute(text: &mut String, key: &str, value: &str, remaining: &mut usize) -> Generated<()> {
+    let limit = || invalid("Tracker template expansion exceeds the work limit.");
+    *remaining = remaining
+        .checked_sub(text.len() + key.len())
+        .ok_or_else(limit)?;
+    let count = text.matches(key).count();
+    if count != 0 {
+        let bytes = count.checked_mul(value.len()).ok_or_else(limit)?;
+        *remaining = remaining.checked_sub(bytes).ok_or_else(limit)?;
+        *text = text.replace(key, value);
+    }
+    Ok(())
+}
+
+impl Column {
+    fn output(&self, cell: &str) -> Generated<String> {
+        let value = if cell.trim().is_empty() {
+            match self.kind {
+                ColumnType::Pitch | ColumnType::BluePitch => "8.00".to_owned(),
+                ColumnType::Midi => "60".to_owned(),
+                ColumnType::Text => String::new(),
+                ColumnType::Numeric => number(if self.integer {
+                    self.max.floor()
+                } else {
+                    self.max
+                }),
+            }
+        } else {
+            cell.to_owned()
+        };
+        if !matches!(self.kind, ColumnType::BluePitch) || !self.frequency {
+            return Ok(value);
+        }
+        let bad = || invalid("Invalid tracker scale pitch or non-finite frequency.");
+        let (octave, degree) = value.trim().split_once('.').ok_or_else(bad)?;
+        let degree = degree.parse::<i64>().map_err(|_| bad())?;
+        let count = self.scale.ratios.len() as i64;
+        // TypeScript's negative wrap indexes past the last ratio for
+        // exact negative octaves. Diagnose its non-finite result.
+        if degree < 0 && degree % count == 0 {
+            return Err(bad());
+        }
+        let exponent = octave
+            .parse::<i64>()
+            .map_err(|_| bad())?
+            .checked_add(degree.div_euclid(count))
+            .and_then(|oct| oct.checked_sub(8))
+            .ok_or_else(bad)?;
+        let ratio = self.scale.ratios[degree.rem_euclid(count) as usize];
+        let frequency = self.scale.octave.powf(exponent as f64) * self.scale.base * ratio;
+        if !frequency.is_finite() || frequency <= 0. {
+            return Err(bad());
+        }
+        Ok(number(frequency))
+    }
+}
+
+impl Note {
+    fn boundary(&self) -> bool {
+        self.off || self.cells.iter().any(|cell| !cell.is_empty())
+    }
+}
+
+pub(super) struct TrackerRow {
+    pub(super) track: usize,
+    pub(super) step: usize,
+    pub(super) text: String,
+}
+
+impl Tracker {
+    pub(super) fn generate(&self, budget: usize) -> Generated<(Vec<TrackerRow>, f64)> {
+        let mut events = Vec::new();
+        let mut remaining = 64 * 1024 * 1024;
+        let speed = self.steps_per_beat as f64;
+        for (track_index, track) in self.grid.tracks.iter().enumerate() {
+            let mut template = track.template.clone();
+            let id = &track.instrument;
+            let instrument = if id.trim().parse::<f64>().is_ok() {
+                id.clone()
+            } else {
+                format!("\"{id}\"")
+            };
+            substitute(&mut template, "<INSTR_ID>", &instrument, &mut remaining)?;
+            substitute(&mut template, "<INSTR_NAME>", id, &mut remaining)?;
+            let mut boundaries = track
+                .notes
+                .iter()
+                .enumerate()
+                .filter(|(_, n)| n.boundary())
+                .peekable();
+            while let Some((start, note)) = boundaries.next() {
+                if note.off {
+                    continue;
+                }
+                if events.len() >= budget {
+                    return Err(invalid("Tracker exceeds the event limit."));
+                }
+                let track_number = track_index + 1;
+                let step = start + 1;
+                let position = |mut error: CompileError| {
+                    error.message = format!(
+                        "Tracker track {track_number}, step {step}: {}",
+                        error.message
+                    );
+                    error
+                };
+                let end = boundaries.peek().map_or(track.notes.len(), |(i, _)| *i);
+                let duration = (end - start) as f64 / speed;
+                let mut event = template.clone();
+                substitute(
+                    &mut event,
+                    "<START>",
+                    &number(start as f64 / speed),
+                    &mut remaining,
+                )
+                .map_err(position)?;
+                substitute(
+                    &mut event,
+                    "<DUR>",
+                    &number(if note.tied { -duration } else { duration }),
+                    &mut remaining,
+                )
+                .map_err(position)?;
+                for (index, column) in track.columns.iter().enumerate() {
+                    let cell = note.cells.get(index).map_or("", String::as_str);
+                    substitute(
+                        &mut event,
+                        &format!("<{}>", column.name),
+                        &column.output(cell).map_err(position)?,
+                        &mut remaining,
+                    )
+                    .map_err(position)?;
+                }
+                // Tracker rows are single notes, not score blocks. Do not let
+                // a comment or newline hide the remaining fields from parsing.
+                if event.trim().contains(['\n', '\r', ';'])
+                    || event.contains("//")
+                    || event.contains("/*")
+                {
+                    return Err(position(invalid(
+                        "Expected one uncommented numeric tracker event.",
+                    )));
+                }
+                events.push(TrackerRow {
+                    track: track_number,
+                    step,
+                    text: event,
+                });
+            }
+        }
+        // Time behavior uses the complete grid, even with silent trailing rows.
+        Ok((events, self.grid.steps as f64))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extreme_octaves_fail_before_integer_overflow() {
+        // XML restricts octave and degree to i32. Exercise the wider conversion directly.
+        let column = Column {
+            name: "pitch".into(),
+            min: 0.,
+            max: 0.,
+            kind: ColumnType::BluePitch,
+            integer: false,
+            ranged: false,
+            scale: Scale::default(),
+            frequency: true,
+        };
+        for pitch in [
+            format!("{}.12", i64::MAX),
+            format!("{}.0", i64::MIN),
+            format!("{}.-1", i64::MIN),
+        ] {
+            assert!(column.output(&pitch).is_err(), "{pitch}");
+        }
+    }
+}
