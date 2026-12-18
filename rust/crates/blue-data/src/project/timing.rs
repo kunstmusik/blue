@@ -480,6 +480,15 @@ impl Default for TimeState {
 }
 
 impl TimeState {
+    pub(super) fn displays(&self) -> [&'static str; 2] {
+        [self.time_display, self.secondary_display]
+    }
+
+    pub(super) fn smpte_rate(&self) -> String {
+        let suffix = if self.drop_frame { "df" } else { "" };
+        format!("{}{suffix}", self.frame_rate)
+    }
+
     pub(super) fn read(node: Option<&Element>) -> Result<Self> {
         let Some(node) = node else {
             return Ok(Self::default());

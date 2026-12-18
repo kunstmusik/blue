@@ -76,10 +76,34 @@ pub struct Transport {
     context: Arc<TimeContext>,
     #[serde(skip)]
     state: TimeState,
+    #[serde(skip)]
+    display_sample_rate: f64,
 }
 
 impl Transport {
-    /// Absolute project seconds, including time before the render start.
+    /// Primary and secondary ruler units in display order.
+    pub fn ruler_formats(&self) -> [&'static str; 2] {
+        self.state.displays()
+    }
+
+    pub fn sample_rate(&self) -> f64 {
+        self.display_sample_rate
+    }
+
+    pub fn smpte_at(&self, seconds: f64) -> Option<String> {
+        crate::time::format_smpte(seconds, &self.state.smpte_rate()).ok()
+    }
+
+    pub fn musical_position(&self, beat: f64) -> Option<crate::time::MusicalPosition> {
+        self.context.musical_position(beat).ok()
+    }
+
+    /// Project ruler time excludes Global Score statements and render-only tempo points.
+    pub fn project_seconds_at(&self, beat: f64) -> f64 {
+        self.context.tempo.beats_to_seconds(beat)
+    }
+
+    /// Render clock seconds, including any synthesized initial tempo.
     pub fn seconds_at(&self, beat: f64) -> f64 {
         self.clock().beats_to_seconds(beat)
     }
@@ -186,6 +210,16 @@ impl ProjectDocument {
             score_end: p.score.end_beat(),
             context,
             state: p.score.timing.state.clone(),
+            // The toolbar reads the numeric project property independently of
+            // the integral sample rate used for score coordinates.
+            display_sample_rate: p
+                .properties
+                .sample_rate
+                .trim()
+                .parse::<f64>()
+                .ok()
+                .filter(|rate| rate.is_finite() && *rate > 0.)
+                .unwrap_or(44100.),
         })
     }
 
