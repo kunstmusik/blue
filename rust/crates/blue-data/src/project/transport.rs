@@ -262,16 +262,11 @@ impl ProjectDocument {
         })
     }
 
-    pub fn apply_transport(
+    pub(super) fn swap_transport(
         &mut self,
-        mut patch: TransportPatch,
-    ) -> Result<TransportPatch, &'static str> {
-        if patch.document != self.document {
-            return Err("Wrong document");
-        }
-        if patch.revision != self.revision {
-            return Err("Stale project revision");
-        }
+        patch: &mut TransportPatch,
+        wire: bool,
+    ) -> Result<Option<super::ChangeKind>, &'static str> {
         let range = &mut patch.range;
         if !range.start.is_finite()
             || range.start < 0.
@@ -280,16 +275,20 @@ impl ProjectDocument {
         {
             return Err("Invalid render range");
         }
-        patch.revision = self
-            .revision
-            .checked_add(1)
-            .ok_or("Project revision exhausted")?;
+
         let p = self.current.as_mut().ok_or("No project loaded")?;
+        // Raw wire inverses preserve even the sign bit of a zero boundary.
+        if !wire
+            && range.start == p.render_start
+            && range.end == p.render_end
+            && range.looping == p.loop_rendering
+        {
+            return Ok(None);
+        }
         std::mem::swap(&mut range.start, &mut p.render_start);
         std::mem::swap(&mut range.end, &mut p.render_end);
         std::mem::swap(&mut range.looping, &mut p.loop_rendering);
-        self.revision = patch.revision;
-        Ok(patch)
+        Ok(Some(super::ChangeKind::Transport))
     }
 }
 

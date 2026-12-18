@@ -29,9 +29,11 @@ pub use score::timeline::{
 mod tables;
 pub use tables::TableNumbers;
 mod editing;
+mod operation;
 use editing::identity::IdentityIndex;
 pub use editing::identity::{AssignmentKey, GroupKey, LayerKey, PlacementKey};
 pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
+pub use operation::{ChangeKind, HistoryState, ProjectChange, ProjectOperation, UndoRecord};
 mod timing;
 mod transport;
 pub use transport::{RenderRange, Transport, TransportPatch};
@@ -86,6 +88,8 @@ pub struct ProjectDocument {
     current: Option<BlueData>,
     document: String,
     identities: IdentityIndex,
+    history_state: HistoryState,
+    next_redo: Option<HistoryState>,
     revision: u32,
     // Recovery may still inspect or save the previous project after a rejected
     // replacement. Playback must target a successfully loaded document.
@@ -108,6 +112,8 @@ impl ProjectDocument {
             Ok((project, identities, document)) => {
                 self.document = document;
                 self.identities = identities;
+                self.history_state = HistoryState::default();
+                self.next_redo = None;
                 self.revision = 0;
                 self.current = Some(project);
             }

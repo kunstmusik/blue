@@ -185,19 +185,10 @@ impl ProjectDocument {
             .map(|inverse| inverse.edit)
     }
 
-    /// Returns the inverse at the new revision. Only the owner of a linear
-    /// undo stack may refresh older inverses after intervening undos.
-    pub fn apply_patch(&mut self, mut patch: ProjectPatch) -> Result<ProjectPatch, &'static str> {
-        if patch.document != self.document {
-            return Err("Wrong document");
-        }
-        if patch.revision != self.revision {
-            return Err("Stale project revision");
-        }
-        let revision = self
-            .revision
-            .checked_add(1)
-            .ok_or("Project revision exhausted")?;
+    pub(super) fn swap_text(
+        &mut self,
+        patch: &mut ProjectPatch,
+    ) -> Result<Option<super::ChangeKind>, &'static str> {
         let edit = &mut patch.edit;
         if edit.title.as_deref().is_some_and(|s| !valid_text(s))
             || edit.score_text.as_deref().is_some_and(|s| !valid_text(s))
@@ -229,7 +220,7 @@ impl ProjectDocument {
         } else {
             None
         };
-        if let Some(id) = &patch.target {
+        let score = if let Some(id) = &patch.target {
             let key = target_key(&self.document, id).ok_or("Invalid GenericScore target")?;
             let path = self
                 .identities
@@ -239,20 +230,32 @@ impl ProjectDocument {
                 .score
                 .keyed_phrase_mut(&path)
                 .ok_or("Missing GenericScore target")?;
-            if let Some(value) = &mut edit.score_text {
-                std::mem::swap(text, value);
-            }
+
+            edit.score_text.as_mut().map(|value| (text, value))
         } else if edit.score_text.is_some() {
             return Err("Missing GenericScore target");
+        } else {
+            None
+        };
+        fn swap((current, proposed): (&mut String, &mut String)) -> bool {
+            if current == proposed {
+                return false;
+            }
+            std::mem::swap(current, proposed);
+            true
         }
-        if let Some((text, value)) = instrument {
-            std::mem::swap(text, value);
-        }
-        if let Some(value) = &mut edit.title {
-            std::mem::swap(&mut project.properties.title, value);
-        }
-        self.revision = revision;
-        patch.revision = revision;
-        Ok(patch)
+        let title = edit
+            .title
+            .as_mut()
+            .is_some_and(|value| swap((&mut project.properties.title, value)));
+        let score = score.is_some_and(swap);
+        let instrument = instrument.is_some_and(swap);
+        Ok(
+            (title || score || instrument).then_some(super::ChangeKind::Text {
+                title,
+                score,
+                instrument,
+            }),
+        )
     }
 }

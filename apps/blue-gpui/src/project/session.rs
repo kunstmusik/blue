@@ -1,7 +1,8 @@
 use super::file::ProjectFile;
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    InstrumentTarget, ProjectDocument, ProjectPatch, ScoreTarget, Transport, TransportPatch,
+    ChangeKind, InstrumentTarget, ProjectDocument, ProjectPatch, ScoreTarget, Transport,
+    TransportPatch,
 };
 use std::{
     io,
@@ -146,7 +147,7 @@ impl ProjectSession {
         } else {
             Project::ReadOnly(Box::new(document))
         };
-        session.refresh();
+        session.refresh(None);
         session
     }
 
@@ -202,18 +203,32 @@ impl ProjectSession {
         }
     }
 
-    fn refresh(&mut self) {
+    fn refresh(&mut self, change: Option<ChangeKind>) {
         let document = self.document().unwrap();
         let transport = document.transport();
-        let targets = document.score_targets();
-        let instruments = document.instrument_targets();
+        // A text change affects only the corresponding editor lists. Every
+        // transport snapshot carries a revision, including after undo.
+        let targets = matches!(change, None | Some(ChangeKind::Text { score: true, .. }))
+            .then(|| document.score_targets());
+        let instruments = matches!(
+            change,
+            None | Some(ChangeKind::Text {
+                instrument: true,
+                ..
+            })
+        )
+        .then(|| document.instrument_targets());
         let generated = self
             .java
             .is_none()
             .then(|| document.to_csd().map(Arc::from).map_err(|e| e.to_string()));
         self.transport = transport;
-        self.targets = targets;
-        self.instruments = instruments;
+        if let Some(targets) = targets {
+            self.targets = targets;
+        }
+        if let Some(instruments) = instruments {
+            self.instruments = instruments;
+        }
         self.replace_generation(generated);
     }
 
@@ -226,7 +241,7 @@ impl ProjectSession {
         let Project::Editable(history) = &mut self.project else {
             return Err("Project is read only");
         };
-        let committed = match edit {
+        let change = match edit {
             Edit::Text {
                 base,
                 title,
@@ -237,6 +252,7 @@ impl ProjectSession {
             Edit::Undo => history.travel(false),
             Edit::Redo => history.travel(true),
         }?;
+        let committed = change.is_some();
         if committed {
             self.replace_generation(None);
             stop();
@@ -254,7 +270,7 @@ impl ProjectSession {
             }
         }
         if committed || retargeted {
-            self.refresh();
+            self.refresh(change);
         }
         Ok(Outcome {
             committed,

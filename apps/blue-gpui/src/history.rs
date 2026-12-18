@@ -1,41 +1,27 @@
 use blue_data::project::{
-    InstrumentEdit, ProjectDocument, ProjectEdit, ProjectPatch, TransportPatch,
+    ChangeKind, HistoryState, InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation,
+    ProjectPatch, TransportPatch, UndoRecord,
 };
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct StateId(u64);
-
-enum Patch {
-    Text(ProjectPatch),
-    Transport(TransportPatch),
-}
-
 struct Step {
-    patch: Patch,
+    inverse: UndoRecord,
     label: &'static str,
-    destination: StateId,
 }
 
-// Inverse patches always target this one loaded document. Revisited states
-// retain their IDs, while a branch never reuses the abandoned save point.
 pub struct ProjectHistory {
     document: ProjectDocument,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    current: StateId,
-    next: u64,
-    saved: StateId,
+    saved: HistoryState,
 }
 
 impl ProjectHistory {
     pub fn new(document: ProjectDocument) -> Self {
         Self {
+            saved: document.history_state(),
             document,
             undo: vec![],
             redo: vec![],
-            current: StateId(0),
-            next: 1,
-            saved: StateId(0),
         }
     }
 
@@ -43,7 +29,7 @@ impl ProjectHistory {
         &self.document
     }
     pub fn dirty(&self) -> bool {
-        self.current != self.saved
+        self.state() != self.saved
     }
     pub fn undo_label(&self) -> Option<&'static str> {
         self.undo.last().map(|s| s.label)
@@ -58,102 +44,92 @@ impl ProjectHistory {
         title: String,
         score: String,
         body: Option<String>,
-    ) -> Result<bool, &'static str> {
+    ) -> Result<Option<ChangeKind>, &'static str> {
         let instrument = match (&base.edit.instrument, body) {
-            (Some(old), Some(text)) if old.text != text => Some(InstrumentEdit {
+            (Some(old), Some(text)) => Some(InstrumentEdit {
                 target: old.target.clone(),
                 text,
             }),
-            (None, None) | (Some(_), Some(_)) => None,
+            (None, None) => None,
             _ => return Err("Instrument draft does not match its target"),
         };
-        let mut patch = base.clone();
-        patch.edit = ProjectEdit {
-            title: (base.edit.title.as_ref() != Some(&title)).then_some(title),
-            score_text: (base.edit.score_text.as_ref() != Some(&score)).then_some(score),
-            instrument,
+        let patch = ProjectPatch {
+            document: base.document.clone(),
+            revision: base.revision,
+            target: base.target.clone(),
+            edit: ProjectEdit {
+                title: Some(title),
+                score_text: (base.target.is_some() || !score.is_empty()).then_some(score),
+                instrument,
+            },
         };
-        let label = match (
-            patch.edit.title.is_some(),
-            patch.edit.score_text.is_some(),
-            patch.edit.instrument.is_some(),
-        ) {
-            (false, false, true) => "Edit GenericInstrument body",
-            (false, true, true) => "Edit score and instrument",
-            (true, false, true) => "Edit project title and instrument",
-            (true, true, true) => "Edit project title, score and instrument",
-            (true, true, false) => "Edit project title and score",
-            (true, false, false) => "Rename project",
-            (false, true, false) => "Edit GenericScore text",
-            (false, false, false) => return Ok(false),
-        };
-        let inverse = self.document.apply_patch(patch)?;
-        self.record(Patch::Text(inverse), label);
-        Ok(true)
+        self.perform(ProjectOperation::Text(patch), "Edit project")
     }
 
     pub fn set_transport(
         &mut self,
         patch: &TransportPatch,
         label: &'static str,
-    ) -> Result<bool, &'static str> {
-        if self.document.transport().is_some_and(|t| t.patch == *patch) {
-            return Ok(false);
-        }
-        let inverse = self.document.apply_transport(patch.clone())?;
-        self.record(Patch::Transport(inverse), label);
-        Ok(true)
+    ) -> Result<Option<ChangeKind>, &'static str> {
+        self.perform(ProjectOperation::Transport(patch.clone()), label)
     }
 
-    fn record(&mut self, patch: Patch, label: &'static str) {
+    pub(crate) fn perform(
+        &mut self,
+        operation: ProjectOperation,
+        label: &'static str,
+    ) -> Result<Option<ChangeKind>, &'static str> {
+        let Some(change) = self.document.submit(operation)? else {
+            return Ok(None);
+        };
+        let label = match change.kind {
+            ChangeKind::Text {
+                title,
+                score,
+                instrument,
+            } => match (title, score, instrument) {
+                (false, false, true) => "Edit GenericInstrument body",
+                (false, true, true) => "Edit score and instrument",
+                (true, false, true) => "Edit project title and instrument",
+                (true, true, true) => "Edit project title, score and instrument",
+                (true, true, false) => "Edit project title and score",
+                (true, false, false) => "Rename project",
+                (false, true, false) => "Edit GenericScore text",
+                (false, false, false) => unreachable!("no-op edits have no inverse"),
+            },
+            ChangeKind::Transport => label,
+        };
         self.undo.push(Step {
-            patch,
+            inverse: change.inverse,
             label,
-            destination: self.current,
         });
         self.redo.clear();
-        self.current = StateId(self.next);
-        self.next += 1;
+        Ok(Some(change.kind))
     }
 
-    pub fn travel(&mut self, redo: bool) -> Result<bool, &'static str> {
+    pub fn travel(&mut self, redo: bool) -> Result<Option<ChangeKind>, &'static str> {
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {
             (&mut self.undo, &mut self.redo)
         };
         let Some(step) = from.last() else {
-            return Ok(false);
+            return Ok(None);
         };
-        // Only trusted inverses follow the linear history across revisions.
-        let revision = self.document.revision();
-        let inverse = match &step.patch {
-            Patch::Text(p) => Patch::Text(self.document.apply_patch(ProjectPatch {
-                revision,
-                ..p.clone()
-            })?),
-            Patch::Transport(p) => {
-                Patch::Transport(self.document.apply_transport(TransportPatch {
-                    revision,
-                    ..p.clone()
-                })?)
-            }
-        };
+        let change = self.document.replay(&step.inverse)?;
         to.push(Step {
-            patch: inverse,
+            inverse: change.inverse,
             label: step.label,
-            destination: self.current,
         });
-        self.current = step.destination;
         from.pop();
-        Ok(true)
+        Ok(Some(change.kind))
     }
 
-    pub(crate) fn state(&self) -> StateId {
-        self.current
+    pub(crate) fn state(&self) -> HistoryState {
+        self.document.history_state()
     }
 
-    pub(crate) fn mark_saved(&mut self, state: StateId) {
+    pub(crate) fn mark_saved(&mut self, state: HistoryState) {
         self.saved = state;
     }
 }
@@ -214,6 +190,7 @@ mod tests {
         assert!(
             h.commit(&base(&h), "New".into(), "i1 0 2 660 0.25".into(), None)
                 .unwrap()
+                .is_some()
         );
         assert_eq!(h.undo_label(), Some("Edit project title and score"));
         assert!(h.dirty());
@@ -237,6 +214,6 @@ mod tests {
         h.commit(&base(&h), "Branch".into(), score, None).unwrap();
         assert_eq!(h.undo_label(), Some("Rename project"));
         assert!(h.dirty());
-        assert!(!h.travel(true).unwrap());
+        assert!(h.travel(true).unwrap().is_none());
     }
 }

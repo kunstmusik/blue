@@ -67,3 +67,11 @@ The [keyed walk](../../../rust/crates/blue-data/src/project/score/nodes.rs) supp
 The [native tests](../../../rust/crates/blue-data/src/project/score/nodes/tests.rs) swap equal-name GenericScore siblings and use the pre-swap second key to edit just that phrase. Separate fixtures check nesting, removal and restoration, duplication of descendants, key exhaustion and changing instrument numbers. These use private structural fixtures. Public structural commands are a separate change.
 
 `pnpm rust:verify` checked native Rust, Node and Chromium WASM against the existing TypeScript references. All 134 paths (77 distinct originals) loaded both directly and after canonical reload. Full realtime and disk generation matched the per-project manifest for 27 distinct successes and the pinned first diagnostic for the other 50. Each backend passed the 14 host comparisons.
+
+## Phase 17.75 typed operations and undo
+
+[ProjectOperation](../../../rust/crates/blue-data/src/project/operation.rs) validates the target and revision before publishing a change. An accepted combined edit produces one inverse. The session refreshes affected text lists, advances the transport snapshot and invalidates the old generated result. A validated no-op leaves playback, redo and the revision alone. Earlier raw text and transport bindings retain their revision behavior, including the exact inverse for signed zero.
+
+A history state identifies a revisitable savepoint independently of the increasing public revision. Every undo issues a new private redo ticket and records the next ticket in its inverse. A new edit clears the ticket. Returning to the fork cannot restore an abandoned branch. The existing JS contract exposes no trusted replay capability.
+
+[Transaction tests](../../../rust/crates/blue-data/tests/operations.rs) cover partial validation failure, divergent clones, multi-step undo and redo, retained inverses across a branch and the legacy patch contract. Ran `pnpm rust:verify`, `pnpm rust:ui:test`, both desktop Clippy variants, the bundle, zoom restart probe and the offline repeat/stop test. The TypeScript reference and example outcomes were unchanged.
