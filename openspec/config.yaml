@@ -20,6 +20,7 @@ rules:
     - Use the Constitution and license review section from openspec/delivery.md. Include sources, applicable terms, affected inventories and distribution checks.
     - Use Electron UI reference for visible work. Capture the running Electron baseline before implementation. Otherwise explain the absence of visible changes under UI scope.
     - Identify state owners, invalid input, failure recovery and cancellation as applicable.
+    - For Rust or GPUI, apply the affected scoped guidance to the design. Identify where validation, rendering, publication and foreign callbacks run when those boundaries change.
     - For Rust parity, cite Electron source and justify each intentional difference.
     - For Java compatibility work, record Java revisions, historical forms and the live TypeScript comparison.
   specs:
@@ -28,7 +29,7 @@ rules:
   tasks:
     - Name owners and files. Include the numbered Delivery checklist from openspec/delivery.md with Checks, Licensing, Review, Evidence and, for visible ports, Visual.
     - For GPUI ports, inspect Electron source and screenshots, then verify theme, layout and styling against GPUI screenshots at matched width, scale, zoom and state before delivery.
-    - Include failure paths and applicable parity, history, license and release checks.
+    - Include failure paths and applicable parity, history, license and release checks. Use the lowest test seam that can distinguish each changed outcome.
 operations:
   apply:
     guidance:

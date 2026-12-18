@@ -8,6 +8,12 @@
 
 A draft captures `document`, `revision`, `target` and its initial text before input begins. Applying a valid patch returns an inverse at the new revision. Invalid XML text, unknown IDs, a different load or an old revision fail before changing any field. The first-score convenience call resolves through the same path. [JS](../../../rust/js/README.md) returns detached data, invalidates pending compilation on success and preserves it on rejection. The desktop history owner passes a trusted inverse to [replay](../../../rust/crates/blue-data/src/project/operation.rs). The document checks the history state before travel. Never rebase an incoming patch to bypass validation.
 
+## Typed command rejection and history
+
+Native callers can distinguish [edit errors](../../../rust/crates/blue-data/src/project/editing/error.rs) without comparing display strings. Public commands carry user intent and semantic labels. [Undo records](../../../rust/crates/blue-data/src/project/operation.rs) keep restoration private. The owning history checks the document before the expected history state. A foreign record and an obsolete branch produce distinct errors. Transport uses the same operation path as the other durable commands.
+
+At the [development review](../rust-development/evidence.md#rust-editing-and-desktop-review), the [operation tests](../../../rust/crates/blue-data/tests/operations.rs) and [target tests](../../../rust/crates/blue-data/tests/targets.rs) covered refusal without mutation, replay, undo and redo. The [JS tests](../../../rust/js/index.test.mjs) cover the named-field contract. Undocumented positional arrays for text edits and their envelopes now fail. The documented payloads and error messages remain compatible. Rejection preserves revision, XML and pending generation.
+
 ## Desktop session
 
 [ProjectSession](../../../apps/blue-gpui/src/project/session.rs) coordinates the loaded project, history, generation and [ProjectFile](../../../apps/blue-gpui/src/project/file.rs) publication. [ProjectDetails](../../../apps/blue-gpui/src/project/details.rs) renders the inspector. See the [current ownership map](../../../docs/modularization.md#rust-and-gpui-ownership).

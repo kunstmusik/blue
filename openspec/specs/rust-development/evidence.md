@@ -1,5 +1,15 @@
 # Rust development evidence
 
+## Rust editing and desktop review
+
+On 2026-12-18 the review of `8a9571755` was checked against `9073705b5`. The [Rust](../../../rust/AGENTS.md) and [desktop](../../../apps/blue-gpui/AGENTS.md) instructions and [delivery guide](../../delivery.md) now identify where each decision belongs and how to test it. Ordinary module directories replaced 27 path overrides. The isolated layout change passed 175 desktop tests.
+
+Independent review exposed positional [text edits](../project-editing/evidence.md#typed-command-rejection-and-history), misclassified foreign history records, a lost disk refresh on recent-list failure, blocking shutdown and late prompts targeting replacement windows. The fixes and focused regressions are part of the [integrated workbench checks](../desktop-workbench/evidence.md#workbench-lifecycle-and-recent-publication).
+
+- `pnpm rust:verify` passed with live TypeScript comparisons across native Rust, Node WASM and Chromium WASM. Each passed 321 XML, 196 CSD, 195 playback and Blue Live pairs, 30 runtime pairs, 114 standalone resources and 14 host CSD comparisons. All 134 example paths (77 distinct originals) loaded before and after canonical reload. Portable generation stayed at 27 of 77 distinct projects (46 paths).
+- `pnpm rust:ui:test` passed 190 tests with three opt-in tests skipped. Formatting, locked Clippy with warnings denied both with and without `zoom-probe`, the locked build, macOS bundle and packaged notice checks passed. The offline repeat and stop test passed separately with silent Csound.
+- `pnpm test`, `pnpm lint`, `pnpm test:governance` and `pnpm spec:check` passed. Lint reported 127 warnings and no errors. `pnpm rust:licenses` matched 34 portable and 871 GPUI declarations. This is original GPL-3.0-or-later work in the existing component scopes. No new dependencies, bundled material or distribution changes.
+
 ## Phase 20.5 development workflow
 
 On 2026-12-18 the [delivery workflow](../../delivery.md) and [roadmap](../../roadmap.md) were checked against the Rust checkout at `8a9571755` plus the Phase 20.5 changes. The [ownership map](../../../docs/modularization.md#rust-and-gpui-ownership) identifies the document, history, project session, publication and playback boundaries. Standing guidance names responsibilities and verification independently of the assistant used.

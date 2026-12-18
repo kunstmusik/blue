@@ -19,6 +19,8 @@ Add `## Constitution and license review` to the design. Recheck the principles a
 
 Identify file owners and independent checks before parallel work. Integrate before adversarial review. Reviewers should try stale input, failure and cancellation, undo across savepoints, XML retention, platform gaps and any new license obligations. Resolve issues and rerun checks. Record findings and any unavailable checks. A self-review must be labeled and cannot stand in for an independent review before a phase commit.
 
+For Rust and GPUI, include the affected boundaries in the existing Checks and Review items. Use [Rust guidance](../rust/AGENTS.md) for typed rejection, wire compatibility and inverse replay. Use [desktop guidance](../apps/blue-gpui/AGENTS.md) for render updates, zoom, input ownership, file ordering and callback failure. Reuse focused tests that exercise the contract. For new behavior, add coverage where a regression would first become observable. Use deterministic competing events or work counts for scheduling and render checks.
+
 Add a final section to `tasks.md` following this example. Keep the labels and em dash, adapt the numbers and commands, and omit Visual only for a nonvisual change. Always name the actual affected evidence file. Check off work as it is verified.
 
 ```md
