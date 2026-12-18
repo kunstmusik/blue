@@ -128,6 +128,36 @@ GenericScores support inspection only. Placement and duration cannot be changed 
 Edit **Title** or select a numbered **GenericScore** in **Project details**.
 Rows follow document order, including nested scores.
 
+### Audition a passage
+
+In an editable project, click the **Beats** ruler above the root score to set
+the green start line and clear the end. Drag in either direction to select a
+passage. The gold line marks the end. Hold Shift to bypass project snapping.
+At high timeline magnification, hold the pointer near either edge of the
+visible ruler while dragging to scroll. Escape cancels the gesture. Nested
+PolyObjects show local beats and leave the project range alone.
+
+The top row has previous marker, next marker, rewind, Play, Stop, Follow
+and Loop. Marker navigation falls back to the beginning and end of the score.
+Rewind clears the selection and returns to beat zero. When space is tight,
+use **More actions** for hidden controls and timing details.
+
+- **Play** starts the committed range. **Stop** also cancels pending generation.
+  Cmd+R on macOS or Ctrl+R elsewhere toggles playback.
+- **Follow** keeps the red playhead in view. Toggle it with Cmd+Shift+F or
+  Ctrl+Shift+F. This setting belongs to the window.
+- **Loop** repeats the generated CSD until you stop. Each pass starts a new
+  performance, so there can be a gap. Java generation runs once per Play.
+- The display shows the current beat and project clock, plus start, end
+  and length in beats. A dash indicates an open end. Hover over the readout
+  for the detailed values.
+
+Apply or discard draft text before changing the range or Loop. These changes
+are undoable, stop current playback and become part of the saved project.
+Rebuild Blue Engine for the playback clock and repeat support. An older engine
+can play once but may report no progress. Csound reports processed audio
+blocks, so audible output can lag the display by the device buffer.
+
 ### Edit score code
 
 **Score Object Editor** opens below the timeline, beside **Output**. The
@@ -202,8 +232,9 @@ Blue Engine respects `LIBCSOUND_PATH` for Csound discovery.
 
 Only play trusted files. Csound runs options and opcodes with your
 permissions. Opening a file leaves audio stopped. Choose **Play project**
-or **Play CSD**, or press Cmd+R on macOS or Ctrl+R elsewhere. Repeat to
-stop. Click the playback status to show the last 32 KiB of diagnostics.
+or **Play CSD**, or press Cmd+R on macOS or Ctrl+R elsewhere. Press the same
+shortcut or choose **Stop** to end playback. Click the terminal icon beside
+the time display or open **Output** for the last 32 KiB of diagnostics.
 
 Each run starts a child process with a temporary CSD snapshot and `-odac`.
 Edits to the CSD buffer take effect on the next run. The working directory
@@ -212,6 +243,13 @@ may resolve in the system temporary directory. The player owns the child,
 monitor and snapshot. Stopping cancels monitoring before terminating and
 reaping the child. Completion, failure and teardown release the snapshot.
 Each run has its own log.
+
+To test a real loop without opening an audio device, set `BLUE_ENGINE_PATH`
+to the newly built executable and run this from `apps/blue-gpui`.
+
+```sh
+cargo test --locked offline_project_repeats_one_snapshot_and_stops -- --ignored
+```
 
 ## Local macOS bundle
 
