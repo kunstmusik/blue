@@ -13,6 +13,7 @@ impl Render for Output {
             .p_3()
             .child(
                 div()
+                    .debug_selector(|| "output-status".into())
                     .text_color(if player.failed {
                         rgb(0xf87171)
                     } else {
@@ -20,7 +21,13 @@ impl Render for Output {
                     })
                     .child(format!("blue-engine  /  {}", player.status())),
             )
-            .child(div().py_2().text_size(px(12.)).child(player.messages()))
+            .child(
+                div()
+                    .debug_selector(|| "output-messages".into())
+                    .py_2()
+                    .text_size(cx.theme().mono_font_size * (12. / 13.))
+                    .child(player.messages()),
+            )
             .bg(rgb(0x0d0d1a))
             .font_family(cx.theme().mono_font_family.clone())
     }
@@ -33,6 +40,8 @@ impl Render for Syntax {
         let source = self.0.read(cx);
         let (label, color) = source.status();
         div()
+            .id("syntax-details")
+            .overflow_y_scroll()
             .size_full()
             .p_3()
             .bg(rgb(0x0d0d1a))

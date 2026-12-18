@@ -11,6 +11,7 @@ use gpui_kit::{
         ActiveTheme, Disableable, Icon,
         button::{Button, ButtonVariants},
         dock::*,
+        menu::{DropdownMenu, PopupMenuItem},
     },
     prelude::FluentBuilder,
     *,
@@ -53,7 +54,7 @@ impl Render for Pane {
         div()
             .size_full()
             .overflow_hidden()
-            .text_size(px(13.))
+            .text_size(rems(13. / 16.))
             .when(
                 self.content.entity_type() == std::any::TypeId::of::<Unavailable>(),
                 |el| el.track_focus(&self.focus),
@@ -76,7 +77,40 @@ enum Playback {
     Project(Entity<Preview>),
 }
 
+const TOOLBAR_HEIGHT_REM: f32 = 65. / 16.;
+const DOCK_CONTROLS: [(&str, IconName, DockPlacement); 2] = [
+    ("Bottom dock", IconName::PanelBottom, DockPlacement::Bottom),
+    ("Right dock", IconName::PanelRight, DockPlacement::Right),
+];
+
+struct ProjectControls {
+    status: &'static str,
+    buttons: [(&'static str, Command, bool, &'static str); 5],
+}
+
+// The kit stores absolute dock sizes. Keep the desired extent separate from
+// its constrained projection, so a round trip never scales a rounded result.
+struct DockExtent {
+    placement: DockPlacement,
+    desired: Pixels,
+    resized_at: Option<f32>,
+    applied: Option<Pixels>,
+}
+
+impl DockExtent {
+    fn new(placement: DockPlacement, desired: f32) -> Self {
+        Self {
+            placement,
+            desired: px(desired),
+            resized_at: None,
+            applied: None,
+        }
+    }
+}
+
 pub struct Workbench {
+    extents: [DockExtent; 2],
+    geometry: Option<(Size<Pixels>, f32)>,
     area: Entity<DockArea>,
     groups: [(DockPlacement, Vec<Entity<Pane>>); 3],
     playback: Playback,
@@ -197,7 +231,9 @@ impl Workbench {
             (DockPlacement::Right, right),
             (DockPlacement::Bottom, bottom),
         ];
-        let this = Self {
+        let mut this = Self {
+            extents: Self::default_extents(&playback),
+            geometry: None,
             area,
             groups,
             playback,
@@ -209,7 +245,7 @@ impl Workbench {
     }
 
     // Keep each view alive across moves and resets, including its local undo stack.
-    fn layout(&self, window: &mut Window, cx: &mut App) {
+    fn layout(&mut self, window: &mut Window, cx: &mut App) {
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             for (placement, group) in &self.groups {
@@ -223,22 +259,68 @@ impl Workbench {
                 }
                 area.set_dock(*placement, tabs, window, cx);
             }
-            let bottom = if matches!(self.playback, Playback::Project(_)) {
-                175.
-            } else {
-                275.
-            };
-            for (placement, size) in [
-                (DockPlacement::Right, 310.),
-                (DockPlacement::Bottom, bottom),
-            ] {
-                if !area.has_dock(placement) {
+            for (placement, _) in &self.groups[1..] {
+                if area.has_dock(*placement) && !area.is_dock_open(*placement) {
+                    area.toggle_dock(*placement, window, cx);
+                }
+            }
+        });
+        self.extents = Self::default_extents(&self.playback);
+        self.geometry = None;
+        self.reflow(window, cx);
+    }
+
+    fn default_extents(playback: &Playback) -> [DockExtent; 2] {
+        [
+            DockExtent::new(DockPlacement::Right, 310.),
+            DockExtent::new(
+                DockPlacement::Bottom,
+                if matches!(playback, Playback::Project(_)) {
+                    175.
+                } else {
+                    275.
+                },
+            ),
+        ]
+    }
+
+    fn reflow(&mut self, window: &mut Window, cx: &mut App) {
+        let viewport = window.viewport_size();
+        let scale = window.rem_size() / px(16.);
+        let previous = self.geometry.replace((viewport, scale));
+        if previous == self.geometry {
+            return;
+        }
+        let old_scale = previous.map_or(scale, |(_, factor)| factor);
+        self.area.update(cx, |area, cx| {
+            let height = (viewport.height - window.rem_size() * TOOLBAR_HEIGHT_REM).max(px(0.));
+            // Kit's unscaled minimum is 100px. Reserve space for the editor
+            // during edge drags too, without consuming a small viewport.
+            let reserve = |available: Pixels| (px(100.) * scale).min(available * 0.5);
+            area.set_center_min_size(size(reserve(viewport.width), reserve(height)), cx);
+            for extent in &mut self.extents {
+                let placement = extent.placement;
+                let Some(actual) = area.dock_size(placement) else {
                     continue;
+                };
+                if extent.applied.is_some_and(|last| last != actual) {
+                    // A user resize since the last projection becomes the new baseline.
+                    extent.desired = actual;
+                    extent.resized_at = Some(old_scale);
                 }
-                area.set_dock_size(placement, px(size), window, cx);
-                if !area.is_dock_open(placement) {
-                    area.toggle_dock(placement, window, cx);
-                }
+                let available = if placement == DockPlacement::Right {
+                    viewport.width
+                } else {
+                    height
+                };
+                // Default docks share the viewport evenly under pressure.
+                // Preserve larger user drags and restore exact sizes at their original scale.
+                let projected = match extent.resized_at {
+                    Some(at) => (extent.desired * (scale / at)).min(available - reserve(available)),
+                    None => (extent.desired * scale).min(available * 0.5),
+                };
+                area.set_dock_size(placement, projected, window, cx);
+                extent.applied = area.dock_size(placement);
             }
         });
     }
@@ -292,7 +374,7 @@ impl Workbench {
         cx.notify();
     }
 
-    fn project_controls(&self, cx: &Context<Self>) -> Option<Div> {
+    fn project_controls(&self, cx: &App) -> Option<ProjectControls> {
         let Playback::Project(preview) = &self.playback else {
             return None;
         };
@@ -321,28 +403,63 @@ impl Workbench {
                 "Apply and save project",
             ),
         ];
-        Some(
-            div()
-                .flex()
-                .gap_2()
-                .items_center()
-                .child(if pending {
-                    "Draft"
-                } else if h.dirty() {
-                    "Unsaved"
-                } else {
-                    "Saved"
-                })
-                .children(buttons.into_iter().map(|(label, cmd, enabled, tip)| {
-                    Button::new(label)
-                        .label(label)
-                        .tooltip(tip)
-                        .disabled(!enabled)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.project_command(cmd, window, cx)
-                        }))
-                })),
-        )
+        Some(ProjectControls {
+            status: if pending {
+                "Draft"
+            } else if h.dirty() {
+                "Unsaved"
+            } else {
+                "Saved"
+            },
+            buttons,
+        })
+    }
+
+    fn overflow(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let shell = cx.weak_entity();
+        control("More actions", IconName::Ellipsis).dropdown_menu(move |menu, window, cx| {
+            let Some(entity) = shell.upgrade() else {
+                return menu;
+            };
+            let this = entity.read(cx);
+            let mut menu = menu
+                .scrollable(true)
+                .max_w(window.viewport_size().width * 0.95)
+                .max_h(window.viewport_size().height * 0.6);
+            if let Some(project) = this.project_controls(cx) {
+                menu = menu.item(PopupMenuItem::label(project.status));
+                for (label, cmd, enabled, _) in project.buttons {
+                    let shell = shell.clone();
+                    menu = menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
+                        move |_, window, cx| {
+                            _ = shell.update(cx, |s, cx| s.project_command(cmd, window, cx));
+                        },
+                    ));
+                }
+            }
+            let output = shell.clone();
+            menu = menu.item(
+                PopupMenuItem::new(format!("Output · {}", this.player.read(cx).status())).on_click(
+                    move |_, window, cx| {
+                        _ = output.update(cx, |s, cx| s.show_output(window, cx));
+                    },
+                ),
+            );
+            for (title, _, placement) in DOCK_CONTROLS {
+                if this.area.read(cx).has_dock(placement) {
+                    let area = this.area.downgrade();
+                    menu = menu.item(PopupMenuItem::new(title).on_click(move |_, window, cx| {
+                        _ = area.update(cx, |a, cx| a.toggle_dock(placement, window, cx));
+                    }));
+                }
+            }
+            let reset = shell.clone();
+            menu.item(
+                PopupMenuItem::new("Reset layout").on_click(move |_, window, cx| {
+                    _ = reset.update(cx, |s, cx| s.layout(window, cx));
+                }),
+            )
+        })
     }
 
     fn toggle_csd(&mut self, cx: &mut Context<Self>) {
@@ -394,7 +511,12 @@ fn control(name: &'static str, icon: IconName) -> Button {
 }
 
 impl Render for Workbench {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.reflow(window, cx);
+        let project = self.project_controls(cx);
+        let available = window.viewport_size().width / window.rem_size();
+        let compact = available < if project.is_some() { 64. } else { 36. };
+        let narrow = available < 14.;
         let player = self.player.read(cx);
         let (play_label, stop_label, blocked) = match &self.playback {
             Playback::SourceOnly => ("Play CSD", "Stop CSD", true),
@@ -405,67 +527,72 @@ impl Render for Workbench {
                 preview.read(cx).csd.is_none(),
             ),
         };
+        let play = if player.active() {
+            stop_label
+        } else {
+            play_label
+        };
         let audio = div()
             .flex()
             .gap_2()
             .items_center()
             .child(
-                Button::new("play-csd")
-                    .primary()
-                    .disabled(blocked)
-                    .icon(Icon::new(if player.active() {
-                        IconName::Square
-                    } else {
-                        IconName::Play
-                    }))
-                    .label(if player.active() {
-                        stop_label
-                    } else {
-                        play_label
-                    })
-                    .tooltip(if matches!(self.playback, Playback::SourceOnly) {
-                        "Open a CSD or Blue project to play"
-                    } else if cfg!(target_os = "macos") {
-                        "Run or stop CSD playback (⌘R)"
-                    } else {
-                        "Run or stop CSD playback (Ctrl+R)"
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_csd(cx))),
+                div().debug_selector(|| "blue-play".into()).child(
+                    Button::new("play-csd")
+                        .primary()
+                        .disabled(blocked)
+                        .icon(Icon::new(if player.active() {
+                            IconName::Square
+                        } else {
+                            IconName::Play
+                        }))
+                        .accessibility_label(play)
+                        .when(!compact, |b| b.label(play))
+                        .tooltip(if matches!(self.playback, Playback::SourceOnly) {
+                            "Open a CSD or Blue project to play"
+                        } else if cfg!(target_os = "macos") {
+                            "Run or stop CSD playback (⌘R)"
+                        } else {
+                            "Run or stop CSD playback (Ctrl+R)"
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_csd(cx))),
+                ),
             )
-            .child(
-                Button::new("engine-log")
-                    .ghost()
-                    .label(if blocked {
-                        "Unavailable".into()
-                    } else if player.failed {
-                        "Failed · Output".into()
-                    } else {
-                        player.status()
-                    })
-                    .tooltip("Show blue-engine output")
-                    .on_click(cx.listener(|this, _, window, cx| this.show_output(window, cx))),
-            );
+            .when(!compact, |el| {
+                el.child(
+                    Button::new("engine-log")
+                        .ghost()
+                        .label(if blocked {
+                            "Unavailable".into()
+                        } else if player.failed {
+                            "Failed · Output".into()
+                        } else {
+                            player.status()
+                        })
+                        .tooltip("Show blue-engine output")
+                        .on_click(cx.listener(|this, _, window, cx| this.show_output(window, cx))),
+                )
+            });
         let toggles = div()
             .flex()
             .items_center()
             .gap_2()
             .children(
-                [
-                    ("Bottom dock", IconName::PanelBottom, DockPlacement::Bottom),
-                    ("Right dock", IconName::PanelRight, DockPlacement::Right),
-                ]
-                .into_iter()
-                .filter(|(_, _, placement)| self.area.read(cx).has_dock(*placement))
-                .map(|(title, icon, placement)| {
-                    control(title, icon).on_click(cx.listener(move |this, _, window, cx| {
-                        this.area
-                            .update(cx, |area, cx| area.toggle_dock(placement, window, cx));
-                    }))
-                }),
+                DOCK_CONTROLS
+                    .into_iter()
+                    .filter(|(_, _, placement)| self.area.read(cx).has_dock(*placement))
+                    .map(|(title, icon, placement)| {
+                        control(title, icon).on_click(cx.listener(move |this, _, window, cx| {
+                            this.area
+                                .update(cx, |area, cx| area.toggle_dock(placement, window, cx));
+                        }))
+                    }),
             )
             .child(
-                control("Reset layout", IconName::RotateCcw)
-                    .on_click(cx.listener(|this, _, window, cx| this.layout(window, cx))),
+                div().debug_selector(|| "blue-reset-layout".into()).child(
+                    control("Reset layout", IconName::RotateCcw)
+                        .on_click(cx.listener(|this, _, window, cx| this.layout(window, cx))),
+                ),
             );
         div()
             .on_action(cx.listener(|this, _: &crate::Quit, window, cx| {
@@ -500,16 +627,38 @@ impl Render for Workbench {
                     .items_center()
                     .justify_between()
                     .flex_none()
-                    .h(px(65.))
-                    .px_3()
+                    .debug_selector(|| "blue-toolbar".into())
+                    .h(rems(TOOLBAR_HEIGHT_REM))
+                    .px(if narrow { rems(0.25) } else { rems(0.75) })
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .bg(rgb(0x16213e))
                     .child(audio)
-                    .children(self.project_controls(cx))
+                    .when_some(project.filter(|_| !compact), |el, project| {
+                        el.child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .items_center()
+                                .child(project.status)
+                                .children(project.buttons.into_iter().map(
+                                    |(label, cmd, enabled, tip)| {
+                                        Button::new(label)
+                                            .label(label)
+                                            .tooltip(tip)
+                                            .disabled(!enabled)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.project_command(cmd, window, cx)
+                                            }))
+                                    },
+                                )),
+                        )
+                    })
                     .when_some(
                         match &self.playback {
-                            Playback::Project(preview) if preview.read(cx).history.is_none() => {
+                            Playback::Project(preview)
+                                if !compact && preview.read(cx).history.is_none() =>
+                            {
                                 preview.read(cx).path.file_name()
                             }
                             _ => None,
@@ -523,7 +672,19 @@ impl Render for Workbench {
                             )
                         },
                     )
-                    .child(toggles),
+                    .child(
+                        div()
+                            .debug_selector(|| "blue-view".into())
+                            .child(crate::zoom::view_menu(narrow, cx)),
+                    )
+                    .when(compact, |el| {
+                        el.child(
+                            div()
+                                .debug_selector(|| "blue-more".into())
+                                .child(self.overflow(cx)),
+                        )
+                    })
+                    .when(!compact, |el| el.child(toggles)),
             )
             .child(div().min_h_0().flex_1().child(self.area.clone()))
     }
@@ -532,3 +693,7 @@ impl Render for Workbench {
 #[cfg(test)]
 #[path = "docking_test.rs"]
 mod docking_test;
+
+#[cfg(test)]
+#[path = "zoom_test.rs"]
+mod zoom_test;

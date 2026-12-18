@@ -16,6 +16,6 @@ An exploratory unversioned label with an explicit font surfaced a separate gap. 
 
 ## Verification and future editor work
 
-`pnpm rust:ui:test` checks that changing the proportional family preserves the UI and monospace baselines. The macOS test resolves four distinct faces using GPUI's Apple text backend and checks advance scaling from 12 to 24. Bundle checks verified the icon, license, notice and executable by byte comparison.
+`pnpm rust:ui:test` checks that changing the proportional family preserves the UI and monospace baselines. The macOS test resolves four distinct Roboto faces and an unavailable family through GPUI's Apple text backend. It verifies authored size 6, scaled advances, raster bounds, nonempty glyphs and character hit targets at all 26 [app zoom levels](../../changes/add-app-zoom/evidence.md). Bundle checks verified the icon, license, notice and executable by byte comparison.
 
 Before accepting a BSB editor, compare measured text with painted bounds, selection and hit targets for labels, knob captions, groups and dropdowns. Cover missing families, small sizes, bold italic, multiline text, local magnification and app zoom. Use [the Electron geometry tests](../../../packages/blue-app/src/renderer/browser/bsb-geometry.browser.test.tsx) and Java behavior as references. Font loading alone does not establish widget layout parity.

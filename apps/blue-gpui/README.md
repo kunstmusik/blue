@@ -24,6 +24,24 @@ cargo run --locked -- ../../skills/blue-projects/assets/example.blue
 cargo run --locked -- --edit-project /path/to/study.blue
 ```
 
+## App zoom
+
+Choose **View** in the menu bar or the workbench toolbar. On macOS use
+**Cmd +**, **Cmd −** and **Cmd 0** for Zoom In, Zoom Out and Actual Size.
+Use **Ctrl** on other platforms. Each step changes the zoom by ten percentage
+points, from 50% to 300%. Actual Size returns to 100%.
+
+The toolbar always shows the percentage. When space is tight, click the
+percentage for View and the ellipsis for project commands, Output, dock
+toggles and Reset layout. Project and playback shortcuts keep working.
+App zoom leaves project data, local magnification and undo history alone.
+
+Blue stores the percentage separately from Electron in `blue-gpui/zoom-percent`
+under the user's configuration directory. On macOS this is
+`~/Library/Application Support`, on Windows `%APPDATA%` and elsewhere
+`$XDG_CONFIG_HOME` or `~/.config`. Missing or invalid values start at 100%.
+A failed save prints a diagnostic and keeps the selected zoom for this session.
+
 ## Fonts and project text
 
 Blue loads the original Java Blue Roboto family into GPUI before opening
@@ -137,6 +155,17 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo build --locked
 ```
 
+For [zoom checks](../../openspec/changes/add-app-zoom/evidence.md), the
+optional probe launches two real workbenches per process using temporary
+preferences. The first command checks startup geometry and persistence.
+The second also measures redraws and requires an awake, unlocked desktop
+with both windows visible. Each command runs a seed launch and 100 restarts.
+
+```sh
+cargo run --locked --features zoom-probe -- --check-zoom-restarts 100
+cargo run --locked --features zoom-probe -- --measure-zoom 100
+```
+
 The opt-in tests play the sine project and a quiet raw CSD on the default
 audio device, stop a second run, and check diagnostics for an invalid edit.
 Run them sequentially. The example uses the engine staged by `macos.sh`.
@@ -159,7 +188,7 @@ The app uses the following components.
 - [GPUI Kit 1.0.0](https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a870f)
   and [GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0), Apache-2.0.
   Kit's bundled icons have separate [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
-- [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for scoped CSD snapshots and staged project saves.
+- [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for CSD snapshots, staged project saves, zoom preferences and isolated probes.
 - [Blue Engine](../../native/blue-engine/README.md), built separately from
   MIT source. The local Mac bundle stages the executable under Contents/MacOS.
   See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)

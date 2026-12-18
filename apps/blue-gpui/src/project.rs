@@ -1,10 +1,13 @@
 use crate::history::ProjectHistory;
 use blue_data::project::{ProjectDocument, ProjectEdit, ProjectPatch, ScoreTarget};
+use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{component::ActiveTheme, *};
 use std::{
+    cell::Cell,
     path::PathBuf,
+    rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -27,11 +30,15 @@ pub(crate) struct Draft {
     pub(crate) score: Entity<EditorState>,
 }
 
+type CaretLocation = (EntityId, usize, Size<Pixels>, Pixels);
+
 // Only the CSD generated from committed content can reach the player.
 pub struct Preview {
     pub path: PathBuf,
     pub history: Option<Box<ProjectHistory>>,
     pub(crate) draft: Option<Box<Draft>>,
+    scroll: ScrollHandle,
+    revealed: Rc<Cell<Option<CaretLocation>>>,
     warnings: usize,
     message: String,
     prompting: bool,
@@ -50,6 +57,8 @@ impl Preview {
         let mut preview = Self {
             history: None,
             draft: None,
+            scroll: Default::default(),
+            revealed: Default::default(),
             warnings: 0,
             message: String::new(),
             prompting: false,
@@ -348,8 +357,16 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The painted div owns its hitbox. Resolve row height just once per layout.
         let row_height = rems(2.).to_pixels(window.rem_size());
+        let scroll = self.scroll.clone();
+        let revealed = self.revealed.clone();
+        let fields = self
+            .draft
+            .as_ref()
+            .map(|d| [d.title.clone(), d.score.clone()]);
         div()
             .id("project-details")
+            .debug_selector(|| "project-details".into())
+            .track_scroll(&self.scroll)
             .size_full()
             .overflow_y_scroll()
             .p_3()
@@ -357,9 +374,11 @@ impl Render for Preview {
                 div()
                     .child("TITLE")
                     .child(
-                        Editor::new(&draft.title)
-                            .aria_label("Project title")
-                            .h(rems(3.5)),
+                        div().debug_selector(|| "project-title".into()).child(
+                            Editor::new(&draft.title)
+                                .aria_label("Project title")
+                                .h(rems(3.5)),
+                        ),
                     )
                     .child("GENERICSCORE")
                     .child(
@@ -398,9 +417,11 @@ impl Render for Preview {
                     })
                     .when(!self.targets.is_empty(), |el| {
                         el.child(
-                            Editor::new(&draft.score)
-                                .aria_label("Selected GenericScore")
-                                .h(rems(10.)),
+                            div().debug_selector(|| "project-score".into()).child(
+                                Editor::new(&draft.score)
+                                    .aria_label("Selected GenericScore")
+                                    .h(rems(10.)),
+                            ),
                         )
                     })
                     .child(div().text_color(rgb(0xfac875)).child(self.message.clone()))
@@ -417,7 +438,7 @@ impl Render for Preview {
                             .pb_3()
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(rems(11. / 16.))
                                     .text_color(cx.theme().muted_foreground)
                                     .child(*label),
                             )
@@ -434,6 +455,46 @@ impl Render for Preview {
                     })
                     .child(message.clone())
             }))
+            // The editor scrolls its own text. Reveal the caret in the outer
+            // form only on navigation or reflow so manual scrolling still works.
+            .on_prepaint(move |_, window, cx| {
+                let Some(field) = fields
+                    .into_iter()
+                    .flatten()
+                    .find(|e| e.focus_handle(cx).is_focused(window))
+                else {
+                    revealed.set(None);
+                    return;
+                };
+                let state = field.read(cx);
+                let Some(layout) = state.prepaint_caret_geometry() else {
+                    return;
+                };
+                let viewport = scroll.bounds();
+                let key = (
+                    field.entity_id(),
+                    state.cursor(),
+                    viewport.size,
+                    window.rem_size(),
+                );
+                if revealed.replace(Some(key)) == Some(key) {
+                    return;
+                }
+                let caret = layout.cursor_bounds();
+                let margin = rems(0.25).to_pixels(window.rem_size());
+                let delta = if caret.top() < viewport.top() {
+                    viewport.top() - caret.top() + margin
+                } else if caret.bottom() > viewport.bottom() {
+                    viewport.bottom() - caret.bottom() - margin
+                } else {
+                    return;
+                };
+                let mut offset = scroll.offset();
+                offset.y += delta;
+                scroll.set_offset(offset);
+                let view = window.current_view();
+                cx.defer(move |cx| cx.notify(view));
+            })
     }
 }
 
@@ -449,7 +510,7 @@ impl Render for Unavailable {
             .bg(rgb(0x0d0d1a))
             .child(
                 div()
-                    .text_size(px(16.))
+                    .text_size(rems(1.))
                     .text_color(rgb(0xf87171))
                     .child("Project playback unavailable"),
             )
@@ -460,5 +521,60 @@ impl Render for Unavailable {
                     .iter()
                     .map(|message| div().pt_3().child(message.clone())),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{PathBuf, Preview};
+    use gpui_kit::{
+        self as gpui, AppContext, Focusable, TestAppContext,
+        component::{Root, Theme},
+        px, size,
+    };
+
+    #[gpui::test]
+    fn constrained_project_reveals_the_focused_caret_after_reflow(cx: &mut TestAppContext) {
+        cx.update(gpui::init);
+        let mut editors = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let project = cx.new(|cx| {
+                let mut preview = Preview::open(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../rust/crates/blue-data/tests/targets.blue"),
+                    true,
+                );
+                preview.reset_draft(window, cx);
+                let draft = preview.draft.as_ref().unwrap();
+                editors = Some((draft.title.clone(), draft.score.clone()));
+                preview
+            });
+            Root::new(project, window, cx)
+        });
+        let (title, score) = editors.unwrap();
+        cx.simulate_resize(size(px(450.), px(230.)));
+        for (field, factor) in [(&score, 1.), (&score, 3.), (&title, 3.), (&score, 0.5)] {
+            cx.update(|window, cx| {
+                Theme::update(cx, |theme| {
+                    theme.font_size = px(16. * factor);
+                    theme.mono_font_size = px(13. * factor);
+                });
+                field.update(cx, |editor, cx| editor.focus(window, cx));
+            });
+            cx.run_until_parked();
+            let viewport = cx.debug_bounds("project-details").unwrap();
+            cx.update(|window, cx| {
+                assert!(field.focus_handle(cx).is_focused(window));
+                let caret = field
+                    .read(cx)
+                    .prepaint_caret_geometry()
+                    .unwrap()
+                    .cursor_bounds();
+                assert!(
+                    caret.top() >= viewport.top() && caret.bottom() <= viewport.bottom(),
+                    "caret {caret:?} outside {viewport:?} at {factor}"
+                );
+            });
+        }
     }
 }

@@ -2,7 +2,7 @@ use crate::csound;
 use gpui_kit::{
     component::{
         ActiveTheme,
-        input::{Editor, EditorState, InputEvent, TabSize},
+        input::{Editor, EditorState, GutterStyle, InputEvent, TabSize},
     },
     *,
 };
@@ -89,14 +89,21 @@ impl Render for Source {
             .flex_col()
             .size_full()
             .child(
-                div().flex_1().min_h_0().overflow_hidden().child(
-                    Editor::new(&self.editor)
-                        .readonly(self.readonly)
-                        .aria_label("Csound source")
-                        .bordered(false)
-                        .h(relative(1.))
-                        .text_size(px(14.)),
-                ),
+                div()
+                    .debug_selector(|| "source-editor".into())
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_hidden()
+                    .child(
+                        Editor::new(&self.editor)
+                            .readonly(self.readonly)
+                            .aria_label("Csound source")
+                            .bordered(false)
+                            .h(relative(1.))
+                            // Keep the source editor's 14px default relative to Kit's 13px mono baseline.
+                            .gutter_style(GutterStyle::default().with_gap(rems(6. / 16.)))
+                            .text_size(theme.mono_font_size * (14. / 13.)),
+                    ),
             )
             .child(
                 div()
@@ -105,14 +112,16 @@ impl Render for Source {
                     .justify_between()
                     .flex_none()
                     .px_3()
-                    .h(px(27.))
-                    .text_size(px(12.))
+                    .id("source-status")
+                    .debug_selector(|| "source-status".into())
+                    .h(rems(27. / 16.))
+                    .text_size(rems(0.75))
                     .bg(rgb(0x10192a))
                     .border_t_1()
                     .border_color(theme.border)
                     .text_color(theme.muted_foreground)
                     .whitespace_nowrap()
-                    .overflow_hidden()
+                    .overflow_x_scroll()
                     .child(
                         div()
                             .flex()

@@ -4,7 +4,7 @@ Blue users need to enlarge the whole workbench without changing a composition or
 
 ## What Changes
 
-- Defer implementation to Phase 6.5, after the Phase 6 sizing convention and before production editors. Phase 6 introduces no zoom controls or preference.
+- Extend the Phase 6 sizing convention across the workbench in Phase 6.5, before production editors.
 - Add one persistent application scale, View commands and keyboard equivalents. Require usable geometry at every supported scale across Blue windows.
 
 ## Capabilities
@@ -15,4 +15,4 @@ Blue users need to enlarge the whole workbench without changing a composition or
 
 ## Impact
 
-Standalone Rust shell, window roots, preferences and UI tests in `apps/blue-gpui/`. No project format, engine or dependency changes. This proposal adds original documentation only under the repository license.
+Standalone Rust shell, window roots, preferences and UI tests in `apps/blue-gpui/`. No project format, engine or dependency changes. The implementation and tests use original code under the repository license. See the [verification record](evidence.md).

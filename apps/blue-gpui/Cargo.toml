@@ -5,6 +5,9 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 publish = false
 
+[features]
+zoom-probe = []
+
 [dependencies]
 blue-data = { path = "../../rust/crates/blue-data" }
 tempfile = "3.27"

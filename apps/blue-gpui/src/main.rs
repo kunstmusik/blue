@@ -6,6 +6,9 @@ mod history;
 mod panels;
 mod project;
 mod workbench;
+mod zoom;
+#[cfg(feature = "zoom-probe")]
+mod zoom_probe;
 
 use gpui_kit::{
     self as gpui,
@@ -105,39 +108,53 @@ fn parse_input(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::R
     )))
 }
 
+fn configure(cx: &mut App) {
+    gpui::init(cx);
+    csound::register();
+    Theme::change(ThemeMode::Dark, None, cx);
+    fonts::install(cx);
+    Theme::update(cx, |t| {
+        t.background = rgb(0x1a1a2e).into();
+        t.foreground = rgb(0xdbe2ef).into();
+        t.muted_foreground = rgb(0x9aa8c2).into();
+        t.border = rgb(0x273c5e).into();
+        t.primary = rgb(0x6b9ee8).into();
+        t.tab_bar = rgb(0x10192a).into();
+        t.tab = t.tab_bar;
+        t.tab_active = rgb(0x203556).into();
+        t.tab_active_foreground = rgb(0xeef4ff).into();
+        t.tab_foreground = rgb(0x9aa8c2).into();
+        t.button = rgb(0x172b49).into();
+        t.button_hover = rgb(0x29466d).into();
+        t.button_foreground = t.foreground;
+        let style = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
+        style.editor_background = Some(rgb(0x0d0d1a).into());
+        style.editor_active_line = Some(rgb(0x141d33).into());
+        style.editor_gutter_background = style.editor_background;
+    });
+    bind_playback(cx);
+}
+
 fn main() -> std::io::Result<()> {
+    #[cfg(feature = "zoom-probe")]
+    if zoom_probe::run_if_requested()? {
+        return Ok(());
+    }
     let input = parse_input(std::env::args_os().skip(1))?;
     gpui::application()
         .with_assets(assets::AllAssets)
         .run(move |cx| {
-            gpui::init(cx);
-            csound::register();
-            Theme::change(ThemeMode::Dark, None, cx);
-            fonts::install(cx);
-            Theme::update(cx, |t| {
-                t.background = rgb(0x1a1a2e).into();
-                t.foreground = rgb(0xdbe2ef).into();
-                t.muted_foreground = rgb(0x9aa8c2).into();
-                t.border = rgb(0x273c5e).into();
-                t.primary = rgb(0x6b9ee8).into();
-                t.tab_bar = rgb(0x10192a).into();
-                t.tab = t.tab_bar;
-                t.tab_active = rgb(0x203556).into();
-                t.tab_active_foreground = rgb(0xeef4ff).into();
-                t.tab_foreground = rgb(0x9aa8c2).into();
-                t.button = rgb(0x172b49).into();
-                t.button_hover = rgb(0x29466d).into();
-                t.button_foreground = t.foreground;
-                let style = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
-                style.editor_background = Some(rgb(0x0d0d1a).into());
-                style.editor_active_line = Some(rgb(0x141d33).into());
-                style.editor_gutter_background = style.editor_background;
-            });
-            bind_playback(cx);
+            configure(cx);
+            zoom::install(cx, Some(zoom::preferences::Preferences::open()));
             if !matches!(&input,Input::Project(p) if p.history.is_some()) {
                 cx.on_action(|_: &Quit, cx| cx.quit());
             }
-            cx.on_window_closed(|cx, _| cx.quit()).detach();
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
                     title: Some("Blue  ·  GPUI  —  Csound".into()),
