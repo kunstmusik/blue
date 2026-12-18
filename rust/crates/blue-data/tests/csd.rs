@@ -18,6 +18,7 @@ fn sine_profiles_follow_edits_without_mutating_xml() {
     assert!(original.contains("\ni1\t0.0\t2\t440\t0.2\ne\n"));
     let undo = doc
         .edit(ProjectEdit {
+            instrument: None,
             title: Some("Rust & Blue".into()),
             score_text: Some("i1 0 2 660 0.25".into()),
         })
@@ -52,6 +53,7 @@ fn failed_replacement_blocks_compilation_until_successful_reload() {
     assert_eq!(doc.to_csd().unwrap(), original);
     let undo = doc
         .edit(ProjectEdit {
+            instrument: None,
             title: None,
             score_text: Some("i1 0 1 440 0.2\ni1 0".into()),
         })

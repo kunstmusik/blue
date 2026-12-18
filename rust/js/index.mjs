@@ -70,6 +70,10 @@ export class BlueProject {
     return JSON.parse(this.#current().inspect());
   }
 
+  instrumentTargets() {
+    return JSON.parse(this.#current().instrumentTargets());
+  }
+
   scoreTargets() {
     return JSON.parse(this.#current().scoreTargets());
   }

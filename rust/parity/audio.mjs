@@ -29,6 +29,7 @@ const cases = [
   'address second nested score',
   'tracker tones with line gain',
   'automated Machine tone',
+  'address second assigned instrument',
 ].map((name) => {
   const fixture = projectCases.find((c) => c.name === name);
   assert.ok(fixture?.compile, name);
@@ -85,7 +86,7 @@ function render(file, csd) {
 }
 
 try {
-  const peaks = cases.map(({ xml, prefix, name, nested, edit }, i) => {
+  const peaks = cases.map(({ xml, prefix, name, nested, edit, instrumentText }, i) => {
     const model = readProjectXml(xml).value;
     const expected = model.toDiskCSD();
     const project = new Project();
@@ -116,6 +117,26 @@ try {
           assert.ok(render('nested-edited-' + target, csd).equals(edited), target + ' edited PCM');
         }
         console.log('Edited nested phrase matches across engines, first two seconds unchanged');
+      }
+      if (instrumentText !== undefined) {
+        model.getProjectProperties().title = edit.title;
+        model.getScore()[0][0][0].setScoreText(edit.scoreText);
+        model.getArrangement().getInstrument(1).setText(instrumentText);
+        const target = JSON.parse(project.instrumentTargets())[1].id;
+        project.edit(JSON.stringify({ ...edit, instrument: { target, text: instrumentText } }));
+        const edited = render('instrument-edited-ts', model.toDiskCSD());
+        assert.ok(edited.some((byte) => byte !== 0) && !edited.equals(reference));
+        for (const [target, csd] of [
+          ['native', native[i].csd[2].toDiskCSD],
+          ['wasm', project.toDiskCSD()],
+        ]) {
+          assert.equal(csd, model.toDiskCSD());
+          assert.ok(
+            render('instrument-edited-' + target, csd).equals(edited),
+            target + ' instrument PCM',
+          );
+        }
+        console.log('Edited second instrument and score match across engines');
       }
       let peak = 0;
       for (let j = 0; j < reference.length; j += 2)

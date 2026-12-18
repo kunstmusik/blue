@@ -282,7 +282,22 @@ test(
     assert.equal(first.name, second.name);
     second.text = 'detached';
     assert.equal(doc.scoreTargets()[1].text, 'i1 0 2 550 0.2');
-    const patch = doc.patch(second.id, { scoreText: 'i1 0 2 880 0.2' });
+    const [instrument] = doc.instrumentTargets();
+    assert.deepEqual(instrument, {
+      id: instrument.id,
+      arrangementId: '1',
+      name: 'Sine',
+      kind: 'blue.orchestra.GenericInstrument',
+      enabled: true,
+      text: doc.inspect().instrumentText,
+    });
+    const text = instrument.text.replace('ifreq = p4', 'ifreq = p4 * 2');
+    instrument.text = 'detached';
+    assert.equal(doc.instrumentTargets()[0].text, doc.inspect().instrumentText);
+    const patch = doc.patch(second.id, {
+      scoreText: 'i1 0 2 880 0.2',
+      instrument: { target: instrument.id, text },
+    });
     const pending = doc.compile();
     const undo = doc.applyPatch(patch);
     await assert.rejects(pending, aborted);
@@ -292,6 +307,8 @@ test(
     assert.throws(() => doc.applyPatch(patch), /stale/i);
     const editedCsd = await current;
     const editedXml = doc.saveXml();
+    assert.equal(doc.instrumentTargets()[0].text, text);
+    assert.ok(editedCsd.includes('ifreq = p4 * 2'));
     assert.match(editedCsd, /880/);
     assert.doesNotMatch(editedCsd, /550/);
     const redo = doc.applyPatch(undo);
@@ -303,6 +320,38 @@ test(
     assert.equal(doc.saveXml(), editedXml);
     assert.ok(doc.load(xml, 'targets.blue', 'test').ok);
     assert.throws(() => doc.applyPatch(patch), /wrong document/i);
+    const rejectBody = (target, reason) => {
+      const before = doc.saveXml();
+      const revision = doc.revision();
+      assert.throws(
+        () => doc.applyPatch(doc.patch(null, { title: 'Rejected', instrument: { target, text } })),
+        reason,
+      );
+      assert.equal(doc.saveXml(), before);
+      assert.equal(doc.revision(), revision);
+    };
+    rejectBody(instrument.id, /invalid instrument target/i);
+    const stillCurrent = doc.compile();
+    const malformed = { title: 'Rejected', instrument: [doc.instrumentTargets()[0].id, text] };
+    assert.throws(() => doc.edit(malformed), /instrument edit object/i);
+    assert.throws(() => doc.patch(null, malformed), /instrument edit object/i);
+    assert.equal(doc.revision(), 0);
+    assert.equal(doc.saveXml(), initialXml);
+    assert.equal(await stillCurrent, initialCsd);
+    const compiling = doc.compile();
+    const inverse = doc.edit({ instrument: { target: doc.instrumentTargets()[0].id, text } });
+    await assert.rejects(compiling, aborted);
+    assert.equal(doc.inspect().instrumentText, text);
+    doc.edit(inverse);
+    assert.equal(doc.saveXml(), initialXml);
+    const script = xml.replace(
+      'blue.orchestra.GenericInstrument',
+      'blue.orchestra.PythonInstrument',
+    );
+    assert.ok(doc.load(script, 'script.blue', 'script').ok);
+    const [readOnly] = doc.instrumentTargets();
+    assert.equal(readOnly.text, null);
+    rejectBody(readOnly.id, /missing GenericInstrument target/i);
   },
 );
 

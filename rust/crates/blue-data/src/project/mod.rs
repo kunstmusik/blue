@@ -26,7 +26,7 @@ pub use score::timeline::{TimelineGroup, TimelineLayer, TimelineObject};
 mod tables;
 pub use tables::TableNumbers;
 mod editing;
-pub use editing::{ProjectPatch, ScoreTarget};
+pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
 mod timing;
 mod xml;
 
@@ -124,6 +124,8 @@ impl ProjectDocument {
 pub struct ProjectEdit {
     pub title: Option<String>,
     pub score_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument: Option<InstrumentEdit>,
 }
 
 /// Read-only projection of the first assigned voice and editable score phrase.

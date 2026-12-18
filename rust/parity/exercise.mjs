@@ -137,7 +137,19 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
     }
     expectBlocked(handle);
     const results = cases.map(
-      ({ name, xml, prefix, edit, compile, playback, runtime, requiresHost, nested, timeline }) => {
+      ({
+        name,
+        xml,
+        prefix,
+        edit,
+        instrumentText,
+        compile,
+        playback,
+        runtime,
+        requiresHost,
+        nested,
+        timeline,
+      }) => {
         const profiles = (p) => ({
           ...(playback && {
             realtimePlayback: JSON.parse(p.toRealtimePlaybackCSD()),
@@ -192,7 +204,13 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         expectError(() => handle.edit('{"unknown":1}'));
         if (handle.saveXml() !== before) throw new Error('Rejected edit changed project');
         const apply = (patch) => (nested ? handle.applyPatch(patch) : handle.edit(patch));
-        const update = JSON.stringify(edit);
+        const instruments =
+          instrumentText === undefined ? null : JSON.parse(handle.instrumentTargets());
+        const update = JSON.stringify(
+          instruments
+            ? { ...edit, instrument: { target: instruments[1].id, text: instrumentText } }
+            : edit,
+        );
         const id = nested && JSON.parse(handle.scoreTargets())[1].id;
         const patch = nested ? handle.patch(id, update) : update;
         const undo = apply(patch);
@@ -202,18 +220,21 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         const redo = apply(undo);
         if (handle.saveXml() !== before) throw new Error('Undo failed');
         if (
-          nested &&
+          (nested || instruments) &&
           JSON.stringify(compilePair(handle, save, false, profiles)) !== JSON.stringify(csd[0])
         )
           throw new Error('Undo CSD mismatch');
         apply(redo);
+        if (nested && JSON.parse(handle.scoreTargets())[1].id !== id)
+          throw new Error('Redo score target mismatch');
         if (
-          nested &&
-          (JSON.parse(handle.scoreTargets())[1].id !== id ||
-            JSON.stringify(compilePair(handle, save, false, profiles)) !== JSON.stringify(csd[2]))
+          (nested || instruments) &&
+          JSON.stringify(compilePair(handle, save, false, profiles)) !== JSON.stringify(csd[2])
         )
-          throw new Error('Redo target or CSD mismatch');
+          throw new Error('Redo CSD mismatch');
         if (handle.saveXml() !== edited) throw new Error('Redo failed');
+        if (instruments && JSON.parse(handle.instrumentTargets())[1].id !== instruments[1].id)
+          throw new Error('Redo instrument target mismatch');
         reload(edited);
         if (compile) csd.push(compilePair(handle, save, compile === 'invalidEdit', profiles));
         if (tableNumbers().some((n, i) => n !== tables[i]))
@@ -225,6 +246,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
           csd,
           tables,
           reopen,
+          instruments,
+          updated: instruments && JSON.parse(handle.instrumentTargets()),
           timeline: projection,
           view: JSON.parse(handle.inspect()),
         };

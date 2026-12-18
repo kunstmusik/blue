@@ -25,6 +25,8 @@ try {
 }
 ```
 
+Use `instrumentTargets()` for detached snapshots in arrangement order. Each entry reports the assignment’s `arrangementId` and `enabled` flag, the instrument name and class, and an opaque document-local `id`. Only GenericInstrument entries have editable, non-null `text`. Pass the opaque ID in `project.patch(null, { instrument: { target: id, text } })`. To edit a score in the same transaction, supply its target instead of `null` and include `scoreText` alongside `instrument`. Apply with `applyPatch()` and keep the returned inverse for undo. Refresh IDs after reloading.
+
 Use `scoreTimeline()` for a detached snapshot of groups, layers and objects. Each object's `kind` is its fully qualified type and `color` is a signed 32-bit integer. Nested PolyObject layers use local beats. Track layers report audio clip counts and pattern layers show each source once. Only GenericScores have a non-null `target`. Match it to a `scoreTargets()` ID for text or pass it to `patch()`. Refresh the snapshot after a successful load.
 
 Supply a fresh ID prefix per load. A failed replacement preserves the last good XML for inspection and recovery. Load valid XML again before compiling. Keep the original input for fallback. `inspect()` and `edit()` retain their first-phrase behavior. The first assignment fields `arrangementId` and `instrumentText` are null if there are no instruments. A title edit works even when `scoreTargets()` is empty. Use `scoreTargets()` for detached snapshots of all timeline GenericScores in depth-first order, including nested PolyObjects. Select by opaque `id` even when names repeat. A successful load replaces the IDs.

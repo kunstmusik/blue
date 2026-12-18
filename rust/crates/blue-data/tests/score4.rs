@@ -57,6 +57,7 @@ fn missing_edit_target_leaves_title_unchanged() {
     let before = d.project().unwrap().save_xml();
     assert!(
         d.edit(ProjectEdit {
+            instrument: None,
             title: Some("new".into()),
             score_text: Some(String::new())
         })

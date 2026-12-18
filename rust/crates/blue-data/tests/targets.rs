@@ -9,6 +9,7 @@ fn loaded() -> ProjectDocument {
 }
 fn edit() -> ProjectEdit {
     ProjectEdit {
+        instrument: None,
         title: Some("Changed".into()),
         score_text: Some("i1 0 2 777 0.2".into()),
     }

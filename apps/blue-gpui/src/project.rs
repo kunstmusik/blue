@@ -281,6 +281,7 @@ impl Preview {
         let base = h.document().patch(
             id.map(str::to_owned),
             ProjectEdit {
+                instrument: None,
                 title: Some(view.title.into()),
                 score_text: Some(text.to_owned()),
             },

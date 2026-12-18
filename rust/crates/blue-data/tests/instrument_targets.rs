@@ -1,0 +1,112 @@
+use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit};
+
+const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+const BODY: &str = "outs 0, 0\n\t; <&>\r\n  ";
+
+fn load(xml: &str) -> ProjectDocument {
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(xml, "sine.blue", "same:seed");
+    assert!(report.ok, "{report:?}");
+    doc
+}
+
+fn change(target: &str) -> ProjectEdit {
+    ProjectEdit {
+        instrument: Some(InstrumentEdit {
+            target: target.into(),
+            text: BODY.into(),
+        }),
+        title: Some("Edited".into()),
+        score_text: Some("i1 0 1".into()),
+    }
+}
+
+#[test]
+fn combined_edit_round_trips_and_regenerates() {
+    let mut doc = load(SINE);
+    let original = doc.project().unwrap().save_xml();
+    let voice = doc.instrument_targets().remove(0);
+    let undo = doc.edit(change(&voice.id)).unwrap();
+    assert_eq!(undo.instrument.as_ref().unwrap().text, voice.text.unwrap());
+    let edited = doc.project().unwrap().save_xml();
+    assert!(doc.to_csd().unwrap().contains("instr 1\t;Sine\nouts 0, 0"));
+    let mut copy = load(&edited);
+    assert_eq!(copy.instrument_targets()[0].text.as_deref(), Some(BODY));
+    assert!(copy.edit(change(&voice.id)).is_err());
+    let redo = doc.edit(undo).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), original);
+    doc.edit(redo).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), edited);
+}
+
+#[test]
+fn duplicate_labels_and_disabled_assignments_are_independent() {
+    let extra = r#"<instrumentAssignment arrangementId="1" isEnabled="false">
+    <instrument type="blue.orchestra.GenericInstrument"><name>Sine</name></instrument>
+    </instrumentAssignment></arrangement>"#;
+    let mut doc = load(&SINE.replace("</arrangement>", extra));
+    let voices = doc.instrument_targets();
+    assert_eq!(voices[0].name, voices[1].name);
+    assert_eq!(voices[0].arrangement_id, voices[1].arrangement_id);
+    assert!(voices[0].enabled && !voices[1].enabled);
+    assert_ne!(voices[0].id, voices[1].id);
+    doc.edit(change(&voices[1].id)).unwrap();
+    let after = doc.instrument_targets();
+    assert_eq!(after[0], voices[0]);
+    assert_eq!(after[1].text.as_deref(), Some(BODY));
+    assert!(!after[1].enabled);
+}
+
+#[test]
+fn invalid_combined_edits_leave_all_fields_untouched() {
+    let mut doc = load(SINE);
+    let original = doc.project().unwrap().save_xml();
+    let id = &doc.instrument_targets()[0].id;
+    let score = &doc.score_targets()[0].id;
+    for bad in [score.clone(), format!("{id}0"), format!("{id}9")] {
+        assert!(doc.edit(change(&bad)).is_err());
+    }
+    let mut invalid = change(id);
+    invalid.instrument.as_mut().unwrap().text.push('\0');
+    assert!(doc.edit(invalid).is_err());
+    let wrong_score = doc.patch(Some(id.clone()), change(id));
+    assert!(doc.apply_patch(wrong_score).is_err());
+    assert_eq!(doc.revision(), 0);
+    assert_eq!(doc.project().unwrap().save_xml(), original);
+    let stale = doc.patch(Some(score.clone()), change(id));
+    doc.edit(change(id)).unwrap();
+    assert!(doc.apply_patch(stale).is_err());
+}
+
+#[test]
+fn script_bodies_are_read_only() {
+    let mut doc = load(&SINE.replace("GenericInstrument", "PythonInstrument"));
+    let original = doc.project().unwrap().save_xml();
+    let voice = &doc.instrument_targets()[0];
+    assert_eq!(voice.kind, "blue.orchestra.PythonInstrument");
+    assert_eq!(voice.text, None);
+    assert!(doc.edit(change(&voice.id)).is_err());
+    assert_eq!(doc.project().unwrap().save_xml(), original);
+}
+
+#[test]
+fn optional_edit_preserves_the_existing_wire_format() {
+    let old = serde_json::json!({"title": null, "scoreText": "i1 0 1"});
+    let edit: ProjectEdit = serde_json::from_value(old.clone()).unwrap();
+    assert_eq!(serde_json::to_value(edit).unwrap(), old);
+    assert!(
+        serde_json::from_value::<ProjectEdit>(serde_json::json!({
+            "instrument": {"target": "id", "text": "", "enabled": false}
+        }))
+        .is_err()
+    );
+    for invalid in [
+        r#"{"instrument":["id","body"]}"#,
+        r#"{"instrument":{"target":"id","text":"a","text":"b"}}"#,
+        r#"{"instrument":{"target":"id"}}"#,
+    ] {
+        assert!(serde_json::from_str::<ProjectEdit>(invalid).is_err());
+    }
+    let voice = serde_json::to_value(&load(SINE).instrument_targets()[0]).unwrap();
+    assert_eq!(voice["arrangementId"], "1");
+}

@@ -14,6 +14,11 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       const patch = project.patch(id, { scoreText: text });
       if (patch.revision === project.revision()) project.applyPatch(patch);
     }
+    for (const { id, text } of project.instrumentTargets()) {
+      if (text !== null) project.patch(null, { instrument: { target: id, text } });
+      // @ts-expect-error an instrument edit requires a target
+      project.patch(null, { instrument: { text: '' } });
+    }
     const csd: string = await project.compile({ openSession: async () => host });
     // @ts-expect-error title must be text
     project.edit({ title: 12 });

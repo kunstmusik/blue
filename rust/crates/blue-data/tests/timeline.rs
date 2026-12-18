@@ -19,6 +19,7 @@ fn nested_targets_are_document_local() {
     let patch = doc.patch(
         inner.target.clone(),
         ProjectEdit {
+            instrument: None,
             title: None,
             score_text: Some("changed".into()),
         },

@@ -19,6 +19,7 @@ fn independent_edits_round_trip_and_reverse_without_changing_ids() {
     let initial = save(&first);
     let mut doc = first.clone();
     let edit = ProjectEdit {
+        instrument: None,
         title: Some("Rust & Blue".into()),
         score_text: Some("\ti1 0 2 660 0.25 ; <note>\r\n  ".into()),
     };
@@ -96,6 +97,7 @@ fn failed_reads_and_edits_are_atomic() {
         assert_eq!(save(&doc), initial);
     }
     let invalid = ProjectEdit {
+        instrument: None,
         title: Some("would change".into()),
         score_text: Some("nul\0".into()),
     };

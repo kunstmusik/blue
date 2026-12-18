@@ -4,6 +4,17 @@ export function orchestraCases({ add, canonical, sparse, rejectSubset }) {
   const assignment = (id, family = 'Generic', enabled = true) =>
     `<instrumentAssignment arrangementId="${id}" isEnabled="${enabled}"><instrument type="blue.orchestra.${family}Instrument"><name>Voice</name><globalOrc>gi&lt;INSTR_NAME&gt; init 1</globalOrc><globalSco>; voice &lt;INSTR_NAME&gt;</globalSco><instrumentText>; &lt;INSTR_ID&gt;</instrumentText></instrument></instrumentAssignment>`;
   add(
+    'address second assigned instrument',
+    append(canonical, assignment(7) + assignment('JS', 'JavaScript', false)).replace(
+      '<name>Sine</name>',
+      '<name>Voice</name>',
+    ),
+    {
+      change: { title: 'Orchestra', scoreText: 'i7 0 2 660 0.25' },
+      instrumentText: '; edited voice & <INSTR_ID>\naTone oscili p5, p4\nouts aTone, aTone',
+    },
+  );
+  add(
     'ordered assignments and disabled maximum',
     append(
       canonical,

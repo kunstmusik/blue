@@ -7,7 +7,7 @@ use super::opcode::OpcodeList;
 use super::xml::{Element, Issue, Result, Writer};
 pub(super) use library::resolve_library;
 
-const GENERIC: &str = "blue.orchestra.GenericInstrument";
+pub(super) const GENERIC: &str = "blue.orchestra.GenericInstrument";
 
 const PYTHON: &str = "blue.orchestra.PythonInstrument";
 const JS: &str = "blue.orchestra.JavaScriptInstrument";
@@ -163,7 +163,7 @@ struct Builder {
 
 #[derive(Clone, Debug)]
 pub(super) struct GenericInstrument {
-    kind: &'static str,
+    pub(super) kind: &'static str,
     enabled: bool,
     pub(super) name: String,
     comment: String,

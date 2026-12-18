@@ -24,6 +24,7 @@ const {
   readProjectXml,
   AudioClip,
   GenericScore,
+  GenericInstrument,
   PolyObject,
   TrackLayerGroup,
   PatternsLayerGroup,
@@ -34,6 +35,19 @@ const sparse = readFileSync(
   'utf8',
 );
 const edit = { title: 'Rust & Blue', scoreText: 'i1 0 2 660 0.25' };
+
+function instrumentReference(project) {
+  return project
+    .getArrangement()
+    .getArrangement()
+    .map(({ arrangementId, instr, enabled }) => ({
+      arrangementId,
+      enabled,
+      name: instr.getName(),
+      kind: instr.saveAsXML().getAttribute('type'),
+      text: instr instanceof GenericInstrument ? instr.getText() : null,
+    }));
+}
 
 function timelineReference(score) {
   const context = score.getTimeContext();
@@ -170,6 +184,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       reject = false,
       nested = false,
       timeline = false,
+      instrumentText,
       change = edit,
       missingId,
       missingLiveId = false,
@@ -199,6 +214,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       xml,
       prefix,
       edit: change,
+      instrumentText,
       nested,
       timeline,
       compile: compile || null,
@@ -260,6 +276,12 @@ export function projectSuite(matches, prefixes = new Map()) {
         assert.equal(target.getName(), layer[0].getName());
         assert.notEqual(target.getScoreText(), layer[0].getScoreText());
       }
+      if (instrumentText !== undefined) {
+        result.instruments = instrumentReference(p);
+        assert.equal(result.instruments[0].name, result.instruments[1].name);
+        p.getArrangement().getInstrument(1).setText(instrumentText);
+        result.updated = instrumentReference(p);
+      }
       target.setScoreText(change.scoreText);
       result.edited = p.saveToString();
       result.view = inspect(p);
@@ -274,6 +296,12 @@ export function projectSuite(matches, prefixes = new Map()) {
           name,
         );
         result.csd.push(after, after);
+        if (instrumentText !== undefined) {
+          for (const csd of [after.toCSD, after.toDiskCSD]) {
+            assert.match(csd, /aTone oscili p5, p4/);
+            assert.match(csd, /^i7\t0\.0\t2\t660\t0\.25$/m);
+          }
+        }
         if (nested) {
           for (const csd of [after.toCSD, after.toDiskCSD]) {
             assert.match(csd, /^i1\t0\.0\t2\t440\t0\.2$/m);
@@ -650,6 +678,21 @@ function verifyProjects(host, results, cases, expected) {
     assert.deepEqual(comparable(result.report, label), comparable(reference.report, label), label);
     if (!result.report.ok) continue;
     assert.deepEqual(result.reopen, reference.reopen, label + ' canonical diagnostics');
+    if (reference.instruments) {
+      for (const key of ['instruments', 'updated']) {
+        const ids = result[key].map(({ id }) => id);
+        assert.ok(
+          ids.every((id) => typeof id === 'string' && id.length),
+          label,
+        );
+        assert.equal(new Set(ids).size, ids.length, label);
+        assert.deepEqual(
+          result[key].map(({ id: _id, ...fields }) => fields),
+          reference[key],
+          label,
+        );
+      }
+    }
     if (reference.timeline) verifyTimeline(result.timeline, reference.timeline, label);
     assert.deepEqual(result.tables, reference.tables, label + ' table reservations');
     assert.deepEqual(result.csd, reference.csd, label + ' initial, edited and reloaded CSD');

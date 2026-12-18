@@ -3,6 +3,7 @@ export interface ProjectBindings {
     loadXml(xml: string, label: string, idPrefix: string): string;
     inspect(): string;
     scoreTimeline(): string;
+    instrumentTargets(): string;
     scoreTargets(): string;
     revision(): number;
     patch(target: string | null, input: string): string;
@@ -38,6 +39,15 @@ export interface ProjectView {
   instrumentText: string | null;
   arrangementId: string | null;
   parameterIds: [string, string, string, string, string];
+}
+
+export interface InstrumentTarget {
+  id: string;
+  arrangementId: string;
+  name: string;
+  kind: string;
+  enabled: boolean;
+  text: string | null;
 }
 
 export interface ScoreTarget {
@@ -80,6 +90,7 @@ export interface ProjectPatch {
 export interface ProjectEdit {
   title?: string | null;
   scoreText?: string | null;
+  instrument?: { target: string; text: string } | null;
 }
 
 export interface HostNote {
@@ -122,6 +133,7 @@ export class BlueProject {
   load(xml: string, label: string, idPrefix: string): LoadReport;
   inspect(): ProjectView;
   scoreTimeline(): TimelineGroup[];
+  instrumentTargets(): InstrumentTarget[];
   scoreTargets(): ScoreTarget[];
   revision(): number;
   patch(target: string | null, change: ProjectEdit): ProjectPatch;

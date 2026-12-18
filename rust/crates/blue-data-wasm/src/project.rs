@@ -28,6 +28,12 @@ impl Project {
         Ok(serde_json::to_string(&self.current()?.view())?)
     }
 
+    #[wasm_bindgen(js_name=instrumentTargets)]
+    pub fn instrument_targets(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.instrument_targets())?)
+    }
+
     #[wasm_bindgen(js_name=scoreTargets)]
     pub fn score_targets(&self) -> Result<String, JsError> {
         self.current()?;

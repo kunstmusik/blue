@@ -1,5 +1,5 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
-use blue_data::project::{ProjectDocument, ProjectEdit};
+use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -16,6 +16,8 @@ struct Case {
     xml: String,
     prefix: String,
     edit: ProjectEdit,
+    #[serde(rename = "instrumentText")]
+    instrument_text: Option<String>,
     #[serde(default)]
     nested: bool,
     #[serde(default)]
@@ -108,15 +110,24 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         csd.push(compile_pair(doc, false, case.playback, case.runtime));
         issues
     });
+    let mut edit = case.edit;
+    let instruments = case.instrument_text.map(|text| {
+        let targets = doc.instrument_targets();
+        edit.instrument = Some(InstrumentEdit {
+            target: targets[1].id.clone(),
+            text,
+        });
+        targets
+    });
     let copy = doc.clone();
     let id = case.nested.then(|| doc.score_targets()[1].id.clone());
     let inverse = if let Some(target) = &id {
-        let patch = doc.patch(Some(target.clone()), case.edit);
+        let patch = doc.patch(Some(target.clone()), edit);
         let inverse = doc.apply_patch(patch.clone()).unwrap();
         assert!(doc.apply_patch(patch).is_err());
         inverse
     } else {
-        let undo = doc.edit(case.edit).unwrap();
+        let undo = doc.edit(edit).unwrap();
         let target = undo
             .score_text
             .as_ref()
@@ -134,7 +145,7 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     let redo = doc.apply_patch(inverse).unwrap();
     assert_eq!(doc.project().unwrap().save_xml(), before, "undo");
-    if case.nested {
+    if case.nested || instruments.is_some() {
         assert_eq!(
             compile_pair(doc, false, case.playback, case.runtime),
             csd[0]
@@ -144,10 +155,15 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     assert_eq!(doc.project().unwrap().save_xml(), edited, "redo");
     if let Some(target) = id {
         assert_eq!(doc.score_targets()[1].id, target);
+    }
+    if case.nested || instruments.is_some() {
         assert_eq!(
             compile_pair(doc, false, case.playback, case.runtime),
             csd[2]
         );
+    }
+    if let Some(targets) = &instruments {
+        assert_eq!(doc.instrument_targets()[1].id, targets[1].id);
     }
     let reopen = reload(doc, &edited, &case.name);
     if let Some(issues) = first_reload {
@@ -159,6 +175,7 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     let reloaded = doc.project().unwrap();
     assert!(reloaded.table_numbers().take(4).eq(tables.iter().copied()));
     json!({
+        "instruments": instruments, "updated": instruments.as_ref().map(|_| doc.instrument_targets()),
         "report": report, "csd": csd, "before": before, "edited": edited,
         "view": reloaded.view(), "reopen": reopen, "tables": tables, "timeline": timeline
     })

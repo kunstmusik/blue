@@ -51,6 +51,7 @@ let mut doc = ProjectDocument::default();
 let report = doc.load_xml(xml, "sine.blue", fresh_id_prefix);
 assert!(report.ok, "{:?}", report.diagnostics);
 let undo = doc.edit(ProjectEdit {
+    instrument: None,
     title: Some("Rust & Blue".into()),
     score_text: Some("i1 0 2 660 0.25".into()),
 }).unwrap();

@@ -57,6 +57,7 @@ impl ProjectHistory {
     ) -> Result<bool, &'static str> {
         let mut patch = base.clone();
         patch.edit = ProjectEdit {
+            instrument: None,
             title: (base.edit.title.as_ref() != Some(&title)).then_some(title),
             score_text: (base.edit.score_text.as_ref() != Some(&score)).then_some(score),
         };
@@ -161,6 +162,7 @@ mod tests {
         doc.patch(
             Some(score.id),
             ProjectEdit {
+                instrument: None,
                 title: Some(doc.project().unwrap().view().title.into()),
                 score_text: Some(score.text),
             },
