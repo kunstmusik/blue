@@ -19,6 +19,17 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       // @ts-expect-error an instrument edit requires a target
       project.patch(null, { instrument: { text: '' } });
     }
+    const { document, revision, snapValue } = project.markerState();
+    const changed: boolean = project.applyMarker({
+      document,
+      revision,
+      op: { type: 'setSnapValue', value: snapValue },
+    });
+    if (changed) throw new Error('Reapplying the same snap value changed the project');
+    // @ts-expect-error moving a marker needs its authored index and new beat
+    project.applyMarker({ document, revision, op: { type: 'move', sourceIndex: 0 } });
+    // @ts-expect-error snap values must come from the named catalog
+    project.applyMarker({ document, revision, op: { type: 'setSnapValue', value: 'custom' } });
     const csd: string = await project.compile({ openSession: async () => host });
     // @ts-expect-error title must be text
     project.edit({ title: 12 });

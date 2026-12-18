@@ -5,7 +5,7 @@ mod orchestra;
 use orchestra::Orchestra;
 #[path = "timeline.rs"]
 mod timeline;
-use timeline::{PickScore, SetRange, Timeline};
+use timeline::{PickScore, SetMarker, SetRange, Timeline};
 #[path = "transport.rs"]
 pub(crate) mod transport;
 
@@ -205,6 +205,22 @@ impl Workbench {
                             "Set render range"
                         };
                         this.project_command(Command::Transport(&event.0, label), window, cx);
+                    })
+                    .detach();
+                    cx.subscribe_in(&score, window, |this, _, event: &SetMarker, window, cx| {
+                        use blue_data::project::{MarkerEdit, ProjectOperation};
+                        let label = match &event.0.op {
+                            MarkerEdit::Add { .. } => "Add Marker",
+                            MarkerEdit::Move { .. } => "Move Marker",
+                            MarkerEdit::Rename { .. } => "Rename Marker",
+                            MarkerEdit::Remove { .. } => "Remove Marker",
+                            MarkerEdit::SetSnapEnabled { .. } => "Toggle Snap",
+                            MarkerEdit::SetSnapValue { .. } => "Change Snap Value",
+                            MarkerEdit::SetMarkersVisible { .. } => "Toggle Markers",
+                            MarkerEdit::Restore(_) => return,
+                        };
+                        let edit = ProjectOperation::Marker(event.0.clone());
+                        this.project_command(Command::Operation(&edit, label), window, cx);
                     })
                     .detach();
                     cx.observe(&score, |_, _, cx| cx.notify()).detach();
@@ -464,6 +480,22 @@ impl Workbench {
         project.update(cx, |p, cx| p.accept_selection(selection, window, cx));
     }
 
+    // Take a snapshot outside Timeline's update so the document command can
+    // complete synchronously before a pending save, history move or close.
+    fn settle_marker_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(timeline) = self.timeline.clone() else {
+            return true;
+        };
+        if let Some(patch) = timeline.read(cx).marker_rename_patch(cx) {
+            let edit = blue_data::project::ProjectOperation::Marker(patch);
+            if !self.run_project_command(Command::Operation(&edit, "Rename Marker"), window, cx) {
+                return false;
+            }
+        }
+        timeline.update(cx, |t, cx| t.finish_marker_rename(window, cx));
+        true
+    }
+
     fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
         let Playback::Project(preview) = &self.playback else {
             return;
@@ -477,6 +509,30 @@ impl Workbench {
                 return;
             }
         }
+        if matches!(
+            cmd,
+            Command::Save
+                | Command::SaveAs(_)
+                | Command::Undo
+                | Command::Redo
+                | Command::Apply
+                | Command::Discard
+        ) && !self.settle_marker_rename(window, cx)
+        {
+            return;
+        }
+        self.run_project_command(cmd, window, cx);
+    }
+
+    fn run_project_command(
+        &mut self,
+        cmd: Command<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Playback::Project(preview) = &self.playback else {
+            return false;
+        };
         let changed = preview.update(cx, |p, cx| {
             p.command(
                 cmd,
@@ -493,8 +549,11 @@ impl Workbench {
                 cx,
             )
         });
-        if matches!(cmd, Command::Apply | Command::Save | Command::SaveAs(_))
-            && !preview.read(cx).message.is_empty()
+        let success = preview.read(cx).message.is_empty();
+        if matches!(
+            cmd,
+            Command::Apply | Command::Save | Command::SaveAs(_) | Command::Operation(..)
+        ) && !success
         {
             let message = preview.read(cx).message.clone();
             files::alert(&message, window, cx);
@@ -503,6 +562,7 @@ impl Workbench {
             self.update_project_pane(window, cx);
         }
         cx.notify();
+        success
     }
 
     fn update_project_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -564,6 +624,11 @@ impl Workbench {
     }
 
     fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_playing = self.player.read(cx).active();
+        if !self.settle_marker_rename(window, cx) || (was_playing && !self.player.read(cx).active())
+        {
+            return;
+        }
         if !self.player.read(cx).active()
             && let Playback::Project(preview) = &self.playback
             && let Some((config, document)) = preview.read(cx).java_snapshot()
@@ -661,7 +726,12 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
-        let can_undo = !pending && history.is_some_and(|h| h.undo_label().is_some());
+        let marker_renaming = self
+            .timeline
+            .as_ref()
+            .is_some_and(|timeline| timeline.read(cx).marker_renaming());
+        let can_undo =
+            !pending && (marker_renaming || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());
         let checks = crate::menus::PlaybackChecks {
             follow: self.follow(cx),

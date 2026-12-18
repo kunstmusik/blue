@@ -7,6 +7,8 @@ export interface ProjectBindings {
     scoreTargets(): string;
     transport(): string;
     applyTransport(input: string): string;
+    markerState(): string;
+    applyMarker(input: string): boolean;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -23,6 +25,54 @@ export interface TransportPatch {
   document: string;
   revision: number;
   range: { start: number; end: number; looping: boolean };
+}
+
+export type MarkerSnapValue =
+  | 'BAR'
+  | 'HALF'
+  | 'BEAT'
+  | 'EIGHTH'
+  | 'SIXTEENTH'
+  | 'THIRTY_SECOND'
+  | 'SIXTY_FOURTH'
+  | 'QUARTER_TRIPLET'
+  | 'EIGHTH_TRIPLET'
+  | 'SIXTEENTH_TRIPLET'
+  | 'ONE_SECOND'
+  | 'HUNDRED_MS'
+  | 'TEN_MS'
+  | 'ONE_MS'
+  | 'FRAME'
+  | 'SAMPLE'
+  | 'AUTO';
+
+export interface MarkerState {
+  document: string;
+  revision: number;
+  markers: {
+    sourceIndex: number;
+    name: string;
+    /** Null when a retained historical position cannot be resolved. */
+    beat: number | null;
+  }[];
+  snapEnabled: boolean;
+  snapValue: MarkerSnapValue;
+  markersVisible: boolean;
+}
+
+export type MarkerEdit =
+  | { type: 'add'; beat: number; name?: string }
+  | { type: 'move'; sourceIndex: number; beat: number }
+  | { type: 'rename'; sourceIndex: number; name: string }
+  | { type: 'remove'; sourceIndex: number }
+  | { type: 'setSnapEnabled'; enabled: boolean }
+  | { type: 'setSnapValue'; value: MarkerSnapValue }
+  | { type: 'setMarkersVisible'; visible: boolean };
+
+export interface MarkerPatch {
+  document: string;
+  revision: number;
+  op: MarkerEdit;
 }
 
 export interface LoadReport {
@@ -147,6 +197,8 @@ export class BlueProject {
   patch(target: string | null, change: ProjectEdit): ProjectPatch;
   transport(): { patch: TransportPatch; markers: [string, number][]; scoreEnd: number };
   applyTransport(patch: TransportPatch): TransportPatch;
+  markerState(): MarkerState;
+  applyMarker(patch: MarkerPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

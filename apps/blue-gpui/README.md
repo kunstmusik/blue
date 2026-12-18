@@ -181,6 +181,20 @@ Rebuild Blue Engine for the playback clock and repeat support. An older engine
 can play once but may report no progress. Csound reports processed audio
 blocks, so audible output can lag the display by the device buffer.
 
+### Mark a passage and set the grid
+
+On the root score, use **Ruler → Markers** to show the marker row.
+Shift-click in that row to add a cue. Drag a flag to move it, double-click
+its name to rename it, or right-click it to remove it. Enter accepts a name
+and Escape cancels. Clicking away accepts the name before another gesture.
+A plain click on the empty marker row sets the render start.
+
+Use **Snap** to switch the grid on or off. The adjacent arrow selects a grid
+value. Hold Shift during a move to bypass snapping. Time and sample grids use
+the initial tempo. Frame snapping follows the project clock. Marker edits,
+row visibility and grid changes are saved in the project and support undo.
+Apply or discard a pending project draft before editing the timeline.
+
 ### Edit score code
 
 **Score Object Editor** opens below the timeline, beside **Output**. The

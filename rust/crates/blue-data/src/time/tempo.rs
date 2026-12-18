@@ -71,27 +71,6 @@ impl Segment {
 }
 
 impl TempoMap {
-    // Blue's snap grid interpolates BPM directly. Csound playback instead
-    // integrates the changing duration of a beat in Segment::seconds_at.
-    pub(crate) fn grid_bpm(&self, beat: f64) -> f64 {
-        if !self.enabled {
-            return DEFAULT_BPM;
-        }
-        let index = self
-            .segments
-            .partition_point(|s| s.point.beat <= beat)
-            .saturating_sub(1);
-        let point = self.segments[index].point;
-        if point.curve == Curve::Linear
-            && beat > point.beat
-            && let Some(next) = self.segments.get(index + 1)
-        {
-            let t = (beat - point.beat) / (next.point.beat - point.beat);
-            return point.bpm + t * (next.point.bpm - point.bpm);
-        }
-        point.bpm
-    }
-
     /// Builds a conversion map from resolved tempo points.
     ///
     /// Points are sorted by beat. At coincident beats, the last supplied point takes

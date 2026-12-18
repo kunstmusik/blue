@@ -1,8 +1,8 @@
 use super::file::ProjectFile;
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    ChangeKind, InstrumentTarget, ProjectDocument, ProjectPatch, ScoreTarget, Transport,
-    TransportPatch,
+    ChangeKind, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ProjectPatch,
+    ScoreTarget, Transport, TransportPatch,
 };
 use std::{
     io,
@@ -26,6 +26,7 @@ pub(super) enum Edit<'a> {
         score: String,
         body: Option<String>,
     },
+    Operation(&'a ProjectOperation, &'static str),
     Transport(&'a TransportPatch, &'static str),
     Undo,
     Redo,
@@ -53,6 +54,7 @@ pub(super) struct ProjectSession {
     file: ProjectFile,
     java: Option<blue_host::JavaConfig>,
     pub(super) transport: Option<Transport>,
+    pub(super) markers: Option<MarkerState>,
     pub(super) targets: Vec<ScoreTarget>,
     pub(super) instruments: Vec<InstrumentTarget>,
     pub(super) diagnostics: Vec<String>,
@@ -86,6 +88,7 @@ impl ProjectSession {
             file,
             java: None,
             transport: None,
+            markers: None,
             targets: vec![],
             instruments: vec![],
             diagnostics: vec![],
@@ -206,6 +209,7 @@ impl ProjectSession {
     fn refresh(&mut self, change: Option<ChangeKind>) {
         let document = self.document().unwrap();
         let transport = document.transport();
+        let markers = document.marker_state();
         // A text change affects only the corresponding editor lists. Every
         // transport snapshot carries a revision, including after undo.
         let targets = matches!(change, None | Some(ChangeKind::Text { score: true, .. }))
@@ -223,6 +227,7 @@ impl ProjectSession {
             .is_none()
             .then(|| document.to_csd().map(Arc::from).map_err(|e| e.to_string()));
         self.transport = transport;
+        self.markers = markers;
         if let Some(targets) = targets {
             self.targets = targets;
         }
@@ -249,6 +254,7 @@ impl ProjectSession {
                 body,
             } => history.commit(base, title, score, body),
             Edit::Transport(patch, label) => history.set_transport(patch, label),
+            Edit::Operation(operation, label) => history.perform(operation.clone(), label),
             Edit::Undo => history.travel(false),
             Edit::Redo => history.travel(true),
         }?;

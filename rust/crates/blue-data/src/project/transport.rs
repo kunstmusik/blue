@@ -19,25 +19,7 @@ pub struct TransportPatch {
     pub range: RenderRange,
 }
 
-// Serde also accepts positional arrays for derived structs. A transport
-// mutation must name every field, including those inside the range.
-fn object<'de, D, T>(d: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    struct Named<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
-        type Value = T;
-        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("a transport object with named fields")
-        }
-        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
-            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
-        }
-    }
-    d.deserialize_map(Named(std::marker::PhantomData))
-}
+use super::operation::named;
 
 impl<'de> Deserialize<'de> for TransportPatch {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -46,14 +28,14 @@ impl<'de> Deserialize<'de> for TransportPatch {
         struct Fields {
             document: String,
             revision: u32,
-            #[serde(deserialize_with = "object")]
+            #[serde(deserialize_with = "named")]
             range: RenderRange,
         }
         let Fields {
             document,
             revision,
             range,
-        } = object(d)?;
+        } = named(d)?;
         Ok(Self {
             document,
             revision,
@@ -78,6 +60,8 @@ pub struct Transport {
     state: TimeState,
     #[serde(skip)]
     display_sample_rate: f64,
+    #[serde(skip)]
+    initial_tempo: f64,
 }
 
 impl Transport {
@@ -167,7 +151,7 @@ impl Transport {
         }
         let Some(step) = self.state.snap_step(
             self.context.sample_rate,
-            60. / self.context.tempo.grid_bpm(beat),
+            60. / self.initial_tempo,
             pixels_per_beat,
         ) else {
             return beat;
@@ -234,6 +218,7 @@ impl ProjectDocument {
             _ => None,
         };
         Some(Transport {
+            initial_tempo: p.score.timing.initial_tempo(),
             relative_tempo: points.is_empty() && render_clock.is_some(),
             render_clock,
             patch: TransportPatch {

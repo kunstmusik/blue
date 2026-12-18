@@ -52,6 +52,12 @@ impl ScoreTiming {
         })
     }
 
+    /// Electron's score panel uses the first authored point for its time
+    /// and sample grid, even when playback ignores the map.
+    pub(super) fn initial_tempo(&self) -> f64 {
+        self.tempo.points.first().unwrap_or(&DEFAULT_TEMPO).bpm
+    }
+
     /// Disabled maps contribute neither a tempo statement nor a render clock.
     pub(super) fn active_tempos(&self) -> &[TempoPoint] {
         if self.tempo.enabled {
@@ -448,14 +454,14 @@ pub(super) const DISPLAYS: &[&str] = &[
 pub(super) struct TimeState {
     historical_ruler: Option<i32>,
     zoom: i64,
-    snap_enabled: bool,
-    snap_value: &'static str,
+    pub(super) snap_enabled: bool,
+    pub(super) snap_value: &'static str,
     time_display: &'static str,
     secondary_display: &'static str,
     secondary_enabled: bool,
     tempo_visible: bool,
     meter_visible: bool,
-    markers_visible: bool,
+    pub(super) markers_visible: bool,
     frame_rate: f64,
     drop_frame: bool,
 }
@@ -745,4 +751,74 @@ impl TimeState {
             _ => return None,
         })
     }
+}
+
+pub(super) fn time_base(time: crate::time::TimeValue) -> &'static str {
+    use crate::time::TimeValue;
+    match time {
+        TimeValue::Beats(_) => "BEATS",
+        TimeValue::Bbt(..) => "BBT",
+        TimeValue::Bbst(..) => "BBST",
+        TimeValue::Bbf(..) => "BBF",
+        TimeValue::Time(..) => "TIME",
+        TimeValue::Seconds(_) => "SECONDS",
+        TimeValue::Frame(_) => "FRAME",
+    }
+}
+
+// Electron chooses the primary display for add and the existing time base
+// for move. SMPTE is a display of clock time, not a serialized marker base.
+pub(super) fn time_for_beat(
+    beat: f64,
+    base: &str,
+    context: &crate::time::TimeContext,
+) -> std::result::Result<crate::time::TimeValue, &'static str> {
+    use crate::time::{TimeInput, TimePosition, TimeValue};
+    const INVALID: &str = "Invalid project position";
+    if !beat.is_finite() || beat < 0. {
+        return Err(INVALID);
+    }
+    let resolved = context
+        .resolve(
+            TimeInput::Position(TimePosition(TimeValue::Beats(beat))),
+            None,
+        )
+        .map_err(|_| INVALID)?;
+    let time = match base {
+        "BBT" => {
+            let (bar, beat, tick) = context.musical_position(beat)?.bbt;
+            TimeValue::Bbt(bar, beat, tick)
+        }
+        "BBST" => {
+            let (bar, beat, sixteenth, tick) = context.musical_position(beat)?.bbst;
+            TimeValue::Bbst(bar, beat, sixteenth, tick)
+        }
+        "BBF" => {
+            let (bar, beat, fraction) = context.musical_position(beat)?.bbf;
+            TimeValue::Bbf(bar, beat, fraction)
+        }
+        "TIME" | "SMPTE" => {
+            let total_ms = (resolved.seconds * 1000.).round();
+            if total_ms < 0. || total_ms / 3_600_000. >= f64::from(u32::MAX) + 1. {
+                return Err(INVALID);
+            }
+            let total_ms = total_ms as u64;
+            TimeValue::Time(
+                (total_ms / 3_600_000) as u32,
+                (total_ms / 60_000 % 60) as u32,
+                (total_ms / 1000 % 60) as u32,
+                (total_ms % 1000) as u32,
+            )
+        }
+        "SECONDS" => TimeValue::Seconds(resolved.seconds),
+        "FRAME" => TimeValue::Frame(resolved.frames.try_into().map_err(|_| INVALID)?),
+        _ => TimeValue::Beats(beat),
+    };
+    if context
+        .resolve(TimeInput::Position(TimePosition(time)), None)
+        .is_err()
+    {
+        return Err(INVALID);
+    }
+    Ok(time)
 }

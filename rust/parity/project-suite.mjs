@@ -8,6 +8,7 @@ import { processorCases7 } from './processors7.mjs';
 import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
+import { markerCases, markerReference } from './markers18.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
@@ -191,6 +192,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       legacyX7,
       requiresHost = false,
       compile = reject || requiresHost ? undefined : 'both',
+      markerEdits,
     } = {},
   ) {
     if (
@@ -221,6 +223,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       playback,
       runtime,
       requiresHost,
+      markerEdits,
     });
     const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
     if (report.ok) {
@@ -296,6 +299,11 @@ export function projectSuite(matches, prefixes = new Map()) {
           name,
         );
         result.csd.push(after, after);
+        if (markerEdits) {
+          result.markers = markerReference(saved, markerEdits, after, (text) =>
+            load(text, result.reopen),
+          );
+        }
         if (instrumentText !== undefined) {
           for (const csd of [after.toCSD, after.toDiskCSD]) {
             assert.match(csd, /aTone oscili p5, p4/);
@@ -621,7 +629,7 @@ add(
   { nested: true, timeline: true },
 );
 for (const [category, suites] of Object.entries({
-  project: [projectCases4],
+  project: [projectCases4, markerCases],
   score: [
     scoreCases,
     processorCases7,
@@ -699,6 +707,7 @@ function verifyProjects(host, results, cases, expected) {
     assert.equal(result.before, reference.before, label + ' initial XML');
     assert.equal(result.edited, reference.edited, label + ' edited XML');
     assert.deepEqual(result.view, reference.view, label + ' after Rust reload');
+    assert.deepEqual(result.markers, reference.markers, label + ' marker edits and reopen');
     const fromRust = load(result.edited, reference.reopen);
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');

@@ -178,7 +178,7 @@ fn with_timing(global: &str, timing: &str) -> ProjectDocument {
 }
 
 #[test]
-fn grid_uses_bpm_but_playback_integrates_beat_duration() {
+fn score_grid_uses_initial_bpm_but_playback_integrates_beat_duration() {
     let mut doc = with_timing(
         "",
         r#"
@@ -189,7 +189,10 @@ fn grid_uses_bpm_but_playback_integrates_beat_duration() {
         </tempoMap></timeContext>"#,
     );
     let t = doc.transport().unwrap();
-    assert_eq!(t.snap_beat(2.), 1.5);
+    // ScorePanel passes the first BPM to both the marker and ruler rows.
+    // Interpolating the BPM at the cursor would put this at 1.5 beats.
+    assert_eq!(t.snap_beat(2.), 2.);
+    assert_eq!(t.snap_beat_at_scale(2.4, 100.), 2.);
     assert_eq!(t.seconds_at(2.), 1.75);
     assert_eq!(t.playhead(1.75), 2.);
     let mut patch = t.patch;
@@ -201,6 +204,18 @@ fn grid_uses_bpm_but_playback_integrates_beat_duration() {
     patch.range.end = -1.;
     doc.apply_transport(patch).unwrap();
     assert_eq!(equal, doc.to_csd().unwrap());
+}
+
+#[test]
+fn score_grid_keeps_the_authored_first_tempo_when_playback_ignores_the_map() {
+    let doc = with_timing(
+        "",
+        r#"<timeState><snapEnabled>true</snapEnabled><snapValue>ONE_SECOND</snapValue></timeState>
+    <timeContext><tempoMap><enabled>false</enabled><tempoPoint beat="0" tempo="120"/></tempoMap></timeContext>"#,
+    );
+    let transport = doc.transport().unwrap();
+    assert_eq!(transport.snap_beat(1.), 2.);
+    assert_eq!(transport.seconds_at(1.), 1.);
 }
 
 #[test]

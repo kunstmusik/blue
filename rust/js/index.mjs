@@ -92,6 +92,16 @@ export class BlueProject {
     return JSON.parse(inverse);
   }
 
+  markerState() {
+    return JSON.parse(this.#current().markerState());
+  }
+
+  applyMarker(patch) {
+    const changed = this.#current().applyMarker(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

@@ -94,7 +94,10 @@ impl Workbench {
         });
     }
 
-    pub(super) fn should_close(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.settle_marker_rename(window, cx) {
+            return false;
+        }
         match &self.playback {
             Playback::Project(p) => p.update(cx, |p, cx| p.should_close(window, cx)),
             Playback::Editor(s, _) | Playback::SourceOnly(s) => {
@@ -103,7 +106,7 @@ impl Workbench {
         }
     }
 
-    pub(super) fn close(&self, window: &mut Window, cx: &mut App) {
+    pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.should_close(window, cx) {
             window.remove_window();
         }
@@ -136,6 +139,10 @@ impl Workbench {
             return;
         };
         if self.picking || project.read(cx).history().is_none() {
+            return;
+        }
+        let project = project.clone();
+        if !self.settle_marker_rename(window, cx) {
             return;
         }
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {

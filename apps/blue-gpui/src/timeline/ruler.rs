@@ -44,19 +44,22 @@ impl Timeline {
         {
             return None;
         }
-        let beat = axis
-            .beat(
-                ((x - self.scroll.bounds().left() - self.scroll.offset().x) / window.rem_size()
-                    - axis.header)
-                    .min(MAX_CUE_X),
-            )
-            .max(0.);
+        let beat = self.pointer_beat(axis, x, window);
         let value = if shift {
             beat
         } else {
             t.snap_beat_at_scale(beat, axis.pixels_per_beat())
         };
         value.is_finite().then_some(value.max(0.))
+    }
+
+    pub(super) fn pointer_beat(&self, axis: Axis, x: Pixels, window: &Window) -> f64 {
+        axis.beat(
+            ((x - self.scroll.bounds().left() - self.scroll.offset().x) / window.rem_size()
+                - axis.header)
+                .min(MAX_CUE_X),
+        )
+        .max(0.)
     }
 
     fn preview(
@@ -228,7 +231,11 @@ impl Timeline {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                    if s.settle_marker_rename_on_click(w, cx) {
+                        return;
+                    }
                     s.cancel(cx);
+                    s.marker_activity = None;
                     let Some(anchor) = s.hit(axis, e.position.x, e.modifiers.shift, w, cx) else {
                         return;
                     };
@@ -317,12 +324,13 @@ impl Timeline {
         t: &Transport,
         pointer: Option<f64>,
         secondary: bool,
+        markers_visible: bool,
     ) -> Vec<Div> {
         let range = self.gesture.as_ref().map_or(t.patch.range, |g| g.preview);
         let at = |beat| {
             div()
                 .absolute()
-                .top_0()
+                .top(rems(if markers_visible { RULER_HEIGHT } else { 0. }))
                 .left(rems(axis.header + axis.x(beat)))
         };
         let split = |primary: Div, score: Div| {
@@ -362,9 +370,6 @@ impl Timeline {
                     )),
             );
             marks.push(line(range.end, rgb(0xfdc700)).debug_selector(|| "timeline-end".into()));
-        }
-        for (_, beat) in &t.markers {
-            marks.push(at(*beat).h(rems(0.5)).w(rems(0.25)).bg(rgb(0xf59e0b)));
         }
         marks.push(line(range.start, rgb(0x05df72)).debug_selector(|| "timeline-start".into()));
         if let Some(beat) = pointer.filter(|b| b.is_finite() && *b >= 0.) {

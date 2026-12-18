@@ -195,3 +195,22 @@ One desktop command SHALL form one reversible transaction. The document MUST rej
 
 - **WHEN** a saved text edit is followed by a transport change and an undo
 - **THEN** the saved state is clean again at a newer revision and a patch based on the old revision is rejected
+
+### Requirement: Project markers and snap controls
+
+The score SHALL support adding, moving, renaming and removing project markers and setting snap enablement, snap value and marker visibility. A committed change MUST survive XML reload and reverse as one desktop history entry.
+
+#### Scenario: Drag one marker
+
+- **WHEN** a composer releases a marker after multiple pointer moves
+- **THEN** only that marker moves and undo restores its original authored time
+
+#### Scenario: Cancel a drag
+
+- **WHEN** a gesture loses its editing context or is cancelled
+- **THEN** the canonical project and the history remain unchanged
+
+#### Scenario: Choose a grid
+
+- **WHEN** the composer enables snapping and selects a grid value
+- **THEN** the ruler uses that grid and the project retains both settings

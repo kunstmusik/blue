@@ -2,7 +2,26 @@
 //! Public wire patches carry a revision. Only an opaque inverse can revisit
 //! its previous history state, and only from its exact successor.
 use super::{ProjectDocument, ProjectPatch, TransportPatch};
+use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
+
+// Reject positional arrays even for fields that Serde would normally
+// deserialize from either a sequence or a map.
+pub(super) fn named<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
+    struct Named<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("an object with named fields")
+        }
+
+        fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Named(std::marker::PhantomData))
+}
 
 /// Clones of the same snapshot share a token. Even an identical edit on a
 /// different branch gets a fresh token. None of these tokens enter the XML.
@@ -20,6 +39,7 @@ impl Eq for HistoryState {}
 pub enum ProjectOperation {
     Text(ProjectPatch),
     Transport(TransportPatch),
+    Marker(super::MarkerPatch),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -30,6 +50,7 @@ pub enum ChangeKind {
         instrument: bool,
     },
     Transport,
+    Marker,
 }
 
 #[derive(Debug)]
@@ -70,6 +91,7 @@ impl ProjectOperation {
     fn base(&self) -> (&str, u32) {
         match self {
             Self::Text(p) => (&p.document, p.revision),
+            Self::Marker(p) => (&p.document, p.revision),
             Self::Transport(p) => (&p.document, p.revision),
         }
     }
@@ -179,6 +201,7 @@ impl ProjectDocument {
             .ok_or("Project revision exhausted")?;
         let change = match operation {
             ProjectOperation::Text(p) => self.swap_text(p)?,
+            ProjectOperation::Marker(p) => self.swap_marker(p)?,
             ProjectOperation::Transport(p) => self.swap_transport(p, matches!(mode, Mode::Wire))?,
         };
         if change.is_some() || matches!(mode, Mode::Wire) {

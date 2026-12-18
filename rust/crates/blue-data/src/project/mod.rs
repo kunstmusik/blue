@@ -10,6 +10,8 @@ mod format;
 mod host;
 pub use host::{CompileHost, HostNote, HostReply, HostRequest};
 mod instrument;
+mod markers;
+pub use markers::{MARKER_SNAP_VALUES, MarkerEdit, MarkerPatch, MarkerSnapshot, MarkerState};
 mod metadata;
 mod midi;
 mod migration;

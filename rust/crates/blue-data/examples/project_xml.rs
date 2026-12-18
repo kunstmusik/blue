@@ -1,5 +1,8 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
-use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit};
+use blue_data::project::{
+    InstrumentEdit, MarkerEdit, MarkerPatch, MarkerState, ProjectDocument, ProjectEdit,
+    ProjectOperation,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -29,6 +32,8 @@ struct Case {
     runtime: bool,
     #[serde(default, rename = "requiresHost")]
     requires_host: bool,
+    #[serde(rename = "markerEdits")]
+    marker_edits: Option<Vec<MarkerEdit>>,
 }
 
 fn assert_blocked(doc: &ProjectDocument) {
@@ -75,6 +80,55 @@ fn reload(doc: &mut ProjectDocument, xml: &str, name: &str) -> Value {
     let project = doc.project().unwrap();
     assert_eq!(xml, project.save_xml(), "unstable save for {}", name);
     json!(reload.diagnostics)
+}
+
+fn marker_contents(state: &MarkerState) -> Value {
+    let mut value = json!(state);
+    let fields = value.as_object_mut().unwrap();
+    fields.remove("document");
+    fields.remove("revision");
+    value
+}
+
+fn exercise_markers(
+    doc: &mut ProjectDocument,
+    edits: Vec<MarkerEdit>,
+    prior_csd: &Value,
+    diagnostics: &Value,
+    name: &str,
+) -> Value {
+    let mut state = doc.marker_state().unwrap();
+    let before = marker_contents(&state);
+    let mut steps = Vec::new();
+    for op in edits {
+        let patch = MarkerPatch {
+            document: state.document.clone(),
+            revision: state.revision,
+            op,
+        };
+        let changed = doc
+            .submit(ProjectOperation::Marker(patch))
+            .unwrap()
+            .is_some();
+        let next = doc.marker_state().unwrap();
+        assert_eq!(next.document, state.document);
+        assert_eq!(next.revision, state.revision + u32::from(changed));
+        state = next;
+        steps.push(json!({
+            "changed": changed,
+            "state": marker_contents(&state),
+            "xml": doc.project().unwrap().save_xml(),
+        }));
+    }
+    let csd = compile_pair(doc, false, false, false);
+    assert_eq!(csd["toCSD"], prior_csd["toCSD"]);
+    assert_eq!(csd["toDiskCSD"], prior_csd["toDiskCSD"]);
+    let xml = doc.project().unwrap().save_xml();
+    assert_eq!(&reload(doc, &xml, name), diagnostics);
+    let reopened = marker_contents(&doc.marker_state().unwrap());
+    assert_eq!(reopened, marker_contents(&state));
+    assert_eq!(compile_pair(doc, false, false, false), csd);
+    json!({ "before": before, "steps": steps, "csd": csd, "reopened": reopened })
 }
 
 fn run(doc: &mut ProjectDocument, case: Case) -> Value {
@@ -174,11 +228,15 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     let reloaded = doc.project().unwrap();
     assert!(reloaded.table_numbers().take(4).eq(tables.iter().copied()));
-    json!({
+    let mut result = json!({
         "instruments": instruments, "updated": instruments.as_ref().map(|_| doc.instrument_targets()),
         "report": report, "csd": csd, "before": before, "edited": edited,
         "view": reloaded.view(), "reopen": reopen, "tables": tables, "timeline": timeline
-    })
+    });
+    if let Some(edits) = case.marker_edits {
+        result["markers"] = exercise_markers(doc, edits, csd.last().unwrap(), &reopen, &case.name);
+    }
+    result
 }
 
 fn main() -> Result<(), serde_json::Error> {

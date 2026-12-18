@@ -197,6 +197,66 @@ test('failure paths release owned sessions and allow subsequent compilation', as
 
 const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
 test(
+  'marker changes cancel compilation and rejected or identical edits preserve it',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.throws(() => doc.markerState(), /no project loaded/i);
+    const xml = readFileSync(
+      new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'example.blue', 'markers').ok);
+    const initial = doc.markerState();
+    const { document, revision } = initial;
+    const before = doc.saveXml();
+    const csd = await doc.compile();
+    const unchanged = doc.compile();
+    assert.equal(
+      doc.applyMarker({
+        document,
+        revision,
+        op: { type: 'setSnapValue', value: initial.snapValue },
+      }),
+      false,
+    );
+    assert.throws(
+      () => doc.applyMarker({ document, revision, op: { type: 'remove', sourceIndex: 0 } }),
+      /outside the authored list/i,
+    );
+    assert.deepEqual(doc.markerState(), initial);
+    assert.equal(doc.saveXml(), before);
+    assert.equal(await unchanged, csd);
+
+    const pending = doc.compile();
+    const add = { document, revision, op: { type: 'add', beat: 2, name: 'Cue' } };
+    assert.equal(doc.applyMarker(add), true);
+    await assert.rejects(pending, aborted);
+    const after = doc.markerState();
+    assert.equal(after.revision, revision + 1);
+    assert.deepEqual(after.markers, [{ sourceIndex: 0, name: 'Cue', beat: 2 }]);
+    after.markers[0].name = 'detached';
+    assert.equal(doc.markerState().markers[0].name, 'Cue');
+
+    const current = doc.compile();
+    assert.throws(() => doc.applyMarker(add), /stale/i);
+    assert.equal(await current, csd);
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'example.blue', 'markers-reloaded').ok);
+    assert.deepEqual(doc.markerState().markers, [{ sourceIndex: 0, name: 'Cue', beat: 2 }]);
+    assert.equal(doc.saveXml(), saved);
+    assert.throws(() => doc.applyMarker(add), /wrong document/i);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

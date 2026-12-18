@@ -170,6 +170,9 @@ impl Workbench {
     }
 
     pub(super) fn cue(&mut self, cue: Cue, window: &mut Window, cx: &mut Context<Self>) {
+        if cue != Cue::Follow && !self.settle_marker_rename(window, cx) {
+            return;
+        }
         let Playback::Project(project) = &self.playback else {
             return;
         };

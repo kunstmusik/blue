@@ -110,6 +110,47 @@ function expectBlocked(handle) {
   expectError(() => handle.toRuntimeScoreCSD(true));
 }
 
+function exerciseMarkers(handle, edits, priorCsd, reload) {
+  const save = () => handle.saveXml();
+  const read = () => JSON.parse(handle.markerState());
+  const contents = ({ document: _document, revision: _revision, ...value }) => value;
+  const apply = (patch) => handle.applyMarker(JSON.stringify(patch));
+  const initial = read();
+  const before = contents(initial);
+  const { document } = initial;
+  let { revision } = initial;
+  const originalXml = save();
+  expectError(() => apply({ document, revision, op: { type: 'restore', sourceIndex: 0 } }));
+  expectError(() => apply([document, revision, { type: 'remove', sourceIndex: 0 }]));
+  expectError(() => apply({ document, revision, op: ['remove', 0] }));
+  if (save() !== originalXml) throw new Error('Rejected marker patch changed the project');
+  const steps = edits.map((op) => {
+    const patch = { document, revision, op };
+    const changed = apply(patch);
+    const next = read();
+    if (next.document !== document || next.revision !== revision + Number(changed))
+      throw new Error('Wrong marker revision');
+    const xml = save();
+    if (changed) {
+      expectError(() => apply(patch));
+      if (save() !== xml || handle.revision() !== next.revision)
+        throw new Error('Stale marker patch changed the project');
+    }
+    revision = next.revision;
+    return { changed, state: contents(next), xml };
+  });
+  const csd = compilePair(handle, save);
+  if (csd.toCSD !== priorCsd.toCSD || csd.toDiskCSD !== priorCsd.toDiskCSD)
+    throw new Error('Marker edits changed the CSD');
+  reload(save());
+  const reopened = contents(read());
+  if (JSON.stringify(reopened) !== JSON.stringify(steps.at(-1).state))
+    throw new Error('Marker state changed on reload');
+  if (JSON.stringify(compilePair(handle, save)) !== JSON.stringify(csd))
+    throw new Error('Marker CSD changed on reload');
+  return { before, steps, csd, reopened };
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }) {
   const handle = new Project();
   const independent = new Project();
@@ -149,6 +190,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         requiresHost,
         nested,
         timeline,
+        markerEdits,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -268,7 +310,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (compile) csd.push(compilePair(handle, save, compile === 'invalidEdit', profiles));
         if (tableNumbers().some((n, i) => n !== tables[i]))
           throw new Error('Unstable table reservations for ' + name);
-        return {
+        const result = {
           report,
           before,
           edited,
@@ -280,6 +322,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
           timeline: projection,
           view: JSON.parse(handle.inspect()),
         };
+        if (markerEdits) result.markers = exerciseMarkers(handle, markerEdits, csd.at(-1), reload);
+        return result;
       },
     );
     if (independent.saveXml() !== canonical) throw new Error('Projects interfered');

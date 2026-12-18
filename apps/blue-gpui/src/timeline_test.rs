@@ -959,3 +959,399 @@ fn first_layout_reveals_late_start(cx: &mut TestAppContext) {
             .contains(&view.debug_bounds("timeline-start").unwrap().center())
     );
 }
+
+fn marker_point(view: &mut VisualTestContext, x: f32) -> gpui::Point<gpui::Pixels> {
+    let row = view.debug_bounds("timeline-marker-row").unwrap();
+    point(row.left() + px(x), row.center().y)
+}
+
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    control: false,
+    alt: false,
+    platform: false,
+    function: false,
+};
+
+#[gpui::test]
+fn marker_create_and_move_commit_once_and_keep_authored_identity(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let xml = TARGETS.replacen(
+        "<score>",
+        "<score><timeState><snapEnabled>true</snapEnabled><snapValue>BEAT</snapValue></timeState>",
+        1,
+    );
+    let (_dir, _, p, mut view) = setup(cx, &xml);
+    let state = |cx: &App| p.read(cx).marker_state().unwrap().clone();
+    let initial = cx.read(state);
+    let row = view.debug_bounds("timeline-marker-row").unwrap();
+    let ruler = view.debug_bounds("timeline-ruler").unwrap();
+    assert_eq!(row.bottom(), ruler.top());
+    assert_eq!(row.size.height, px(20.));
+    assert_eq!(row.left(), ruler.left());
+    let start = marker_point(&mut view, 135.);
+    let end = marker_point(&mut view, 217.);
+    view.simulate_mouse_move(start, None, SHIFT);
+    view.simulate_mouse_down(start, Left, SHIFT);
+    view.run_until_parked();
+    assert_eq!(
+        view.debug_bounds("timeline-marker-0").unwrap().left(),
+        row.left() + px(100.)
+    );
+    assert_eq!(cx.read(state), initial);
+    view.simulate_mouse_move(end, Left, SHIFT);
+    view.run_until_parked();
+    assert_eq!(
+        view.debug_bounds("timeline-marker-0").unwrap().left(),
+        end.x
+    );
+    view.simulate_mouse_up(end, Left, SHIFT);
+    view.run_until_parked();
+    let added = cx.read(state);
+    assert_eq!(added.revision, initial.revision + 1);
+    assert_eq!(added.markers[0].source_index, 0);
+    assert!((added.markers[0].beat.unwrap() - 2.17).abs() < 0.001);
+
+    let point = view.debug_bounds("timeline-marker-0").unwrap().center();
+    view.simulate_mouse_move(point, None, Modifiers::default());
+    view.simulate_mouse_down(point, Left, Modifiers::default());
+    view.simulate_mouse_move(
+        point + gpui::point(px(120.), px(0.)),
+        Left,
+        Modifiers::default(),
+    );
+    let released = point + gpui::point(px(195.), px(0.));
+    view.simulate_mouse_move(released, Left, Modifiers::default());
+    assert_eq!(cx.read(state), added);
+    view.simulate_mouse_up(released, Left, Modifiers::default());
+    view.run_until_parked();
+    let moved = cx.read(state);
+    assert_eq!(
+        cx.read(|cx| p.read(cx).history().unwrap().undo_label()),
+        Some("Move Marker")
+    );
+    assert_eq!(moved.revision, added.revision + 1);
+    assert_eq!(moved.markers[0].source_index, 0);
+    assert_eq!(moved.markers[0].beat, Some(4.));
+    view.dispatch_action(crate::UndoProject);
+    assert_eq!(cx.read(state).markers, added.markers);
+    view.dispatch_action(crate::UndoProject);
+    assert_eq!(cx.read(state).markers, initial.markers);
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    view.dispatch_action(crate::RedoProject);
+    assert_eq!(cx.read(state).markers, moved.markers);
+
+    // History may run while the marker row still holds mouse focus. An old
+    // release cannot move the restored position in the newer revision.
+    view.run_until_parked();
+    let point = view.debug_bounds("timeline-marker-0").unwrap().center();
+    view.simulate_mouse_move(point, None, Modifiers::default());
+    view.simulate_mouse_down(point, Left, Modifiers::default());
+    let released = point + gpui::point(px(50.), px(0.));
+    view.simulate_mouse_move(released, Left, Modifiers::default());
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let undone = cx.read(state);
+    assert_eq!(undone.markers, added.markers);
+    view.simulate_mouse_up(released, Left, Modifiers::default());
+    assert_eq!(cx.read(state), undone);
+}
+
+#[gpui::test]
+fn marker_drag_cancels_on_escape_zoom_or_outside_release(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Left;
+    let (_dir, _, p, mut view) = setup(cx, TARGETS);
+    let state = |cx: &App| p.read(cx).marker_state().unwrap().clone();
+    let before = cx.read(state);
+    for case in ["escape", "zoom", "outside"] {
+        let start = marker_point(&mut view, 100.);
+        let end = marker_point(&mut view, 250.);
+        view.simulate_mouse_move(start, None, SHIFT);
+        view.simulate_mouse_down(start, Left, SHIFT);
+        view.simulate_mouse_move(end, Left, SHIFT);
+        view.run_until_parked();
+        assert!(view.debug_bounds("timeline-marker-0").is_some());
+        let release = match case {
+            "escape" => {
+                view.simulate_keystrokes("escape");
+                end
+            }
+            "zoom" => {
+                view.dispatch_action(zoom::ZoomIn);
+                view.run_until_parked();
+                marker_point(&mut view, 250.)
+            }
+            _ => ruler_point(&mut view, 250.),
+        };
+        view.simulate_mouse_up(release, Left, SHIFT);
+        view.run_until_parked();
+        assert!(view.debug_bounds("timeline-marker-0").is_none(), "{case}");
+        assert_eq!(cx.read(state), before, "{case}");
+        assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+    }
+}
+
+fn double_click_marker(view: &mut VisualTestContext) {
+    use gpui::{MouseButton::Left, MouseDownEvent, MouseUpEvent};
+    let position = view.debug_bounds("timeline-marker-0").unwrap().center();
+    let modifiers = Modifiers::default();
+    view.simulate_click(position, modifiers);
+    view.simulate_event(MouseDownEvent {
+        button: Left,
+        position,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    view.simulate_event(MouseUpEvent {
+        button: Left,
+        position,
+        modifiers,
+        click_count: 2,
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("timeline-marker-name").is_some());
+}
+
+#[gpui::test]
+fn rename_and_remove_marker_with_inline_text_and_context_menu(cx: &mut TestAppContext) {
+    use gpui::MouseButton::Right;
+    let (_dir, _, p, mut view) = setup(cx, TARGETS);
+    let at = marker_point(&mut view, 200.);
+    view.simulate_click(at, SHIFT);
+    view.run_until_parked();
+    let state = |cx: &App| p.read(cx).marker_state().unwrap().clone();
+    let before = cx.read(state);
+    let select_all = if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    };
+    for (name, key) in [("Unused", "escape"), ("Verse", "enter")] {
+        double_click_marker(&mut view);
+        view.simulate_keystrokes(select_all);
+        view.simulate_input(name);
+        assert_eq!(cx.read(state), before);
+        view.simulate_keystrokes(key);
+        view.run_until_parked();
+        assert!(view.debug_bounds("timeline-marker-name").is_none());
+    }
+    let renamed = cx.read(state);
+    assert_eq!(renamed.markers[0].name, "Verse");
+    assert_eq!(renamed.markers[0].beat, before.markers[0].beat);
+    assert_eq!(renamed.revision, before.revision + 1);
+    let point = view.debug_bounds("timeline-marker-0").unwrap().center();
+    view.simulate_mouse_move(point, None, Modifiers::default());
+    view.simulate_mouse_down(point, Right, Modifiers::default());
+    view.simulate_mouse_up(point, Right, Modifiers::default());
+    view.run_until_parked();
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    assert!(cx.read(state).markers.is_empty());
+    view.dispatch_action(crate::UndoProject);
+    assert_eq!(cx.read(state).markers, renamed.markers);
+}
+
+#[gpui::test]
+fn snap_controls_update_ruler_grid_and_hide_the_marker_row(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen(
+        "<score>",
+        "<score><timeState><snapEnabled>false</snapEnabled><snapValue>BEAT</snapValue></timeState>",
+        1,
+    );
+    let (_dir, _, p, mut view) = setup(cx, &xml);
+    let state = |cx: &App| p.read(cx).marker_state().unwrap().clone();
+    click(&mut view, "timeline-snap-toggle");
+    assert!(cx.read(state).snap_enabled);
+    let position = ruler_point(&mut view, 151.);
+    view.simulate_click(position, Modifiers::default());
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| p.read(cx).transport().unwrap().patch.range.start),
+        2.
+    );
+
+    click(&mut view, "timeline-snap-menu");
+    view.simulate_keystrokes("up enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(state).snap_value, "AUTO");
+
+    click(&mut view, "timeline-ruler-menu");
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    assert!(!cx.read(state).markers_visible);
+    assert!(view.debug_bounds("timeline-marker-row").is_none());
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(cx.read(state).markers_visible);
+    assert!(view.debug_bounds("timeline-marker-row").is_some());
+}
+
+fn marker_fixture() -> String {
+    TARGETS.replacen(
+        "<score>",
+        "<markersList><marker name=\"Opening\" time=\"1\"/><marker name=\"Ending\" time=\"3\"/></markersList><score>",
+        1,
+    )
+}
+
+fn type_marker_name(view: &mut VisualTestContext, name: &str) {
+    double_click_marker(view);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input(name);
+    view.run_until_parked();
+}
+
+fn marker_project_key(view: &mut VisualTestContext, key: &str) {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    view.simulate_keystrokes(&format!("{modifier}-{key}"));
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn clicking_a_timeline_target_settles_a_marker_rename_before_the_next_gesture(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, _, p, mut view) = setup(cx, &marker_fixture());
+    let state = |cx: &App| {
+        let p = p.read(cx);
+        (
+            p.marker_state().unwrap().clone(),
+            p.transport().unwrap().patch.range,
+        )
+    };
+    for (name, target) in [
+        ("Prelude", "empty row"),
+        ("Verse", "flag"),
+        ("Intro", "ruler"),
+    ] {
+        let before = cx.read(state);
+        type_marker_name(&mut view, name);
+        let position = match target {
+            "empty row" => marker_point(&mut view, 500.),
+            "flag" => view.debug_bounds("timeline-marker-1").unwrap().center(),
+            _ => ruler_point(&mut view, 450.),
+        };
+        view.simulate_click(position, Modifiers::default());
+        view.run_until_parked();
+        let after = cx.read(state);
+        assert_eq!(after.0.markers[0].name, name, "{target}");
+        assert_eq!(after.0.markers[1], before.0.markers[1]);
+        assert_eq!(after.0.revision, before.0.revision + 1);
+        assert_eq!(after.1, before.1, "{target}");
+        assert!(view.debug_bounds("timeline-marker-name").is_none());
+    }
+}
+
+#[gpui::test]
+fn save_and_save_as_publish_the_active_marker_name(cx: &mut TestAppContext) {
+    let (dir, shell, p, mut view) = setup(cx, &marker_fixture());
+    let original = dir.path().join("score.blue");
+    let copy = dir.path().join("copy.blue");
+    let disk_name = |path: &std::path::Path| {
+        Preview::open(path.to_owned(), true)
+            .marker_state()
+            .unwrap()
+            .markers[0]
+            .name
+            .clone()
+    };
+    let token = view.update(|_, cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |player, _| player.prepare())
+    });
+    type_marker_name(&mut view, "Saved on shortcut");
+    assert_eq!(disk_name(&original), "Opening");
+    marker_project_key(&mut view, "s");
+    assert_eq!(disk_name(&original), "Saved on shortcut");
+    assert!(token.load(std::sync::atomic::Ordering::Acquire));
+    cx.read(|cx| {
+        let history = p.read(cx).history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(history.undo_label(), Some("Rename Marker"));
+    });
+
+    type_marker_name(&mut view, "Saved to copy");
+    marker_project_key(&mut view, "shift-s");
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    view.run_until_parked();
+    assert_eq!(disk_name(&original), "Saved on shortcut");
+    assert_eq!(disk_name(&copy), "Saved to copy");
+    assert_eq!(view.document_path(), Some(copy));
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn clean_project_close_and_quit_guard_an_active_marker_rename(cx: &mut TestAppContext) {
+    let (dir, _, p, mut view) = setup(cx, &marker_fixture());
+    let file = dir.path().join("score.blue");
+    for (name, close) in [
+        ("Close shortcut", "w"),
+        ("Window close", "native"),
+        ("Quit action", "q"),
+    ] {
+        assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+        type_marker_name(&mut view, name);
+        if close == "native" {
+            assert!(!view.simulate_close());
+            view.run_until_parked();
+        } else {
+            marker_project_key(&mut view, close);
+        }
+        assert!(
+            cx.pending_prompt()
+                .unwrap()
+                .0
+                .contains("Discard unsaved project changes")
+        );
+        cx.simulate_prompt_answer("Cancel");
+        view.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+        cx.read(|cx| {
+            let p = p.read(cx);
+            assert_eq!(p.marker_state().unwrap().markers[0].name, name);
+            assert!(p.history().unwrap().dirty());
+        });
+        assert_ne!(
+            Preview::open(file.clone(), true)
+                .marker_state()
+                .unwrap()
+                .markers[0]
+                .name,
+            name
+        );
+        marker_project_key(&mut view, "s");
+    }
+}
+
+#[gpui::test]
+fn project_undo_settles_and_reverses_the_first_inline_marker_edit(cx: &mut TestAppContext) {
+    let (_dir, _, p, mut view) = setup(cx, &marker_fixture());
+    type_marker_name(&mut view, "New name");
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let p = p.read(cx);
+        assert_eq!(p.marker_state().unwrap().markers[0].name, "Opening");
+        let history = p.history().unwrap();
+        assert!(!history.dirty());
+        assert_eq!(history.redo_label(), Some("Rename Marker"));
+    });
+    view.dispatch_action(crate::RedoProject);
+    assert_eq!(
+        cx.read(|cx| p.read(cx).marker_state().unwrap().markers[0].name.clone()),
+        "New name"
+    );
+}

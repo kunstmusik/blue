@@ -33,7 +33,9 @@ Supply a fresh ID prefix per load. A failed replacement preserves the last good 
 
 Capture the revision when a draft starts with `const draft = project.patch(target.id, { scoreText: target.text })`. Update `draft.edit.scoreText` locally, then commit with `const undo = project.applyPatch(draft)`. Use a null target for title-only changes. A successful patch cancels outstanding compilation and returns an inverse for the new revision. Rejected patches preserve pending compilation and document state. Apply the inverse to redo or undo at its expected revision. For a linear history stack, refresh the revision of the next trusted inverse after each undo or redo with `inverse.revision = project.revision()`. Never refresh a pending draft. Clear history on replacement and discard the redo stack after a new commit.
 
-The caller owns undo history, persistence and playback. Disk mode generates text without writing a file.
+Use `markerState()` to read markers in authored order with their `sourceIndex`, resolved beat, and the project’s snap and marker-row settings. A retained position that cannot be resolved has a null beat. Pass the snapshot’s `document` and `revision` with an `op` to `applyMarker()`. Refresh the snapshot after any document change before starting another edit. The method returns true for a committed change and cancels pending compilation. An identical edit returns false. A rejection throws. Both leave the revision and pending compilation intact.
+
+The caller owns persistence and playback. The text APIs return revision-bound inverses for caller-owned history. Marker operations return a change flag.
 
 ## Optional execution
 

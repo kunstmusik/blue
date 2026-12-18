@@ -5,7 +5,8 @@ mod session;
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    InstrumentTarget, ProjectDocument, ScoreTarget, Transport, TransportPatch,
+    InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ScoreTarget, Transport,
+    TransportPatch,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::Draft;
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 #[derive(Clone, Copy)]
 pub enum Command<'a> {
     Apply,
+    Operation(&'a ProjectOperation, &'static str),
     Transport(&'a TransportPatch, &'static str),
     Undo,
     Redo,
@@ -82,6 +84,10 @@ impl ProjectEditor {
         self.session.transport.as_ref()
     }
 
+    pub(crate) fn marker_state(&self) -> Option<&MarkerState> {
+        self.session.markers.as_ref()
+    }
+
     pub(crate) fn instruments(&self) -> &[InstrumentTarget] {
         &self.session.instruments
     }
@@ -135,7 +141,8 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(cmd, Command::Transport(..)) && !self.can_set_range(cx) {
+        if matches!(cmd, Command::Transport(..) | Command::Operation(..)) && !self.can_set_range(cx)
+        {
             return false;
         }
         let Some(draft) = &self.draft else {
@@ -153,6 +160,7 @@ impl ProjectEditor {
             return false;
         }
         let edit = match cmd {
+            Command::Operation(operation, label) => Edit::Operation(operation, label),
             Command::Transport(patch, label) => Edit::Transport(patch, label),
             Command::Undo => Edit::Undo,
             Command::Redo => Edit::Redo,

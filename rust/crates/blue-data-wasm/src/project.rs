@@ -1,5 +1,5 @@
 //! A JS caller owns one handle per open document and frees it on close.
-use blue_data::project::{BlueData, ProjectDocument};
+use blue_data::project::{BlueData, ProjectDocument, ProjectOperation};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -58,6 +58,23 @@ impl Project {
             .apply_transport(serde_json::from_str(patch)?)
             .map_err(JsError::new)?;
         Ok(serde_json::to_string(&inverse)?)
+    }
+
+    /// Return a detached JSON marker and snap snapshot for the current revision.
+    #[wasm_bindgen(js_name=markerState)]
+    pub fn marker_state(&self) -> Result<String, JsError> {
+        let state = self
+            .0
+            .marker_state()
+            .ok_or_else(|| JsError::new("No project loaded"))?;
+        Ok(serde_json::to_string(&state)?)
+    }
+
+    /// Submit a revision-bound marker patch. Return whether it changed the project.
+    #[wasm_bindgen(js_name=applyMarker)]
+    pub fn apply_marker(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::Marker(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
     }
 
     pub fn revision(&self) -> u32 {

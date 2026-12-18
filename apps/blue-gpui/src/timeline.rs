@@ -1,13 +1,20 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
+#[path = "timeline/marker_controls.rs"]
+mod marker_controls;
+#[path = "timeline/markers.rs"]
+mod markers;
 #[path = "timeline/marks.rs"]
 mod marks;
 #[path = "timeline/ruler.rs"]
 mod ruler;
 use crate::{engine::Player, project::Preview};
-use blue_data::project::{Transport, TransportPatch};
+use blue_data::project::{MarkerEdit, MarkerPatch, MarkerState, Transport, TransportPatch};
+use markers::MarkerActivity;
 use ruler::Gesture;
 pub(super) struct SetRange(pub TransportPatch);
 impl EventEmitter<SetRange> for Timeline {}
+pub(super) struct SetMarker(pub MarkerPatch);
+impl EventEmitter<SetMarker> for Timeline {}
 
 use blue_data::project::{TimelineGroup, TimelineLayer, TimelineObject};
 use gpui_kit::{
@@ -221,6 +228,8 @@ pub(super) struct Timeline {
     scroll: ScrollHandle,
     player: Entity<Player>,
     gesture: Option<Gesture>,
+    marker_activity: Option<MarkerActivity>,
+    marker_focus: FocusHandle,
     last_start: Option<f64>,
     reveal_zero: bool,
     focus: FocusHandle,
@@ -245,6 +254,8 @@ impl Timeline {
             player,
             follow_playhead: true,
             gesture: None,
+            marker_activity: None,
+            marker_focus: cx.focus_handle(),
             last_start: None,
             reveal_zero: false,
             focus: cx.focus_handle(),
@@ -286,6 +297,7 @@ impl Timeline {
 
     fn navigate(&mut self, location: Option<Location>, cx: &mut Context<Self>) {
         self.gesture = None;
+        self.marker_activity = None;
         self.reveal_zero = false;
         if let Some(location) = location {
             self.path.push(location);
@@ -417,7 +429,10 @@ impl Timeline {
                 el.cursor_pointer()
                     .hover(|style| style.border_color(selected_edge))
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.settle_marker_rename_on_click(window, cx) {
+                            return;
+                        }
                         if let Some(id) = &target {
                             cx.emit(PickScore(id.clone()));
                         } else {
@@ -524,12 +539,19 @@ impl Timeline {
             .child(
                 Button::new(name)
                     .ghost()
+                    .compact()
+                    .min_w_0()
+                    .size(rems(22. / 16.))
                     .label(label)
                     .accessibility_label(name)
                     .tooltip(name)
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
+                        if this.settle_marker_rename_on_click(window, cx) {
+                            return;
+                        }
                         this.gesture = None;
+                        this.marker_activity = None;
                         this.zoom = if increase {
                             (this.zoom + 1).min(MAX_ZOOM)
                         } else {
@@ -569,6 +591,8 @@ impl Render for Timeline {
         let project = self.project.read(cx);
         let transport = project.transport().filter(|_| !nested);
         let editable = transport.is_some() && project.can_set_range(cx);
+        let marker_state = project.marker_state().filter(|_| !nested);
+        let markers_visible = marker_state.is_some_and(|state| state.markers_visible);
         let viewport_rem = self.scroll.bounds().size.width / window.rem_size();
         let header = Self::header_width(viewport_rem);
         let invalidated = self.gesture.as_ref().is_some_and(|g| {
@@ -580,11 +604,18 @@ impl Render for Timeline {
         if invalidated {
             self.gesture = None;
         }
+        let marker_invalidated = self
+            .marker_activity
+            .as_ref()
+            .is_some_and(|g| !editable || !g.is_current(marker_state, window.rem_size(), header));
+        if marker_invalidated {
+            self.marker_activity = None;
+        }
         let start = transport.map(|t| t.patch.range.start);
         let reveal = start.filter(|_| self.last_start != start);
         let cue = self.reveal_zero.then_some(0.);
         let viewport_ready = viewport_rem > 0.;
-        let can_reveal = self.gesture.is_none() && viewport_ready;
+        let can_reveal = self.gesture.is_none() && self.marker_activity.is_none() && viewport_ready;
         if can_reveal {
             self.reveal_zero = false;
         }
@@ -593,17 +624,22 @@ impl Render for Timeline {
         }
         let sections = self.sections();
         let pointer = transport.and_then(|t| self.player.read(cx).elapsed().map(|e| t.playhead(e)));
-        let axis = self.gesture.as_ref().map_or_else(
-            || {
+        let axis = self
+            .gesture
+            .as_ref()
+            .map(|g| g.axis)
+            .or(self
+                .marker_activity
+                .as_ref()
+                .and_then(MarkerActivity::drag_axis))
+            .unwrap_or_else(|| {
                 self.axis(
                     sections.iter().flat_map(|s| s.layers),
                     transport,
                     pointer,
                     viewport_rem,
                 )
-            },
-            |gesture| gesture.axis,
-        );
+            });
         let secondary = transport.is_some_and(Transport::secondary_ruler_enabled);
         if can_reveal
             && let Some(beat) = cue.or(pointer.filter(|_| self.follow_playhead)).or(reveal)
@@ -613,6 +649,9 @@ impl Render for Timeline {
         let mut body = div()
             .w(rems(axis.header + axis.width()))
             .flex_none()
+            .when_some(marker_state.filter(|_| markers_visible), |body, state| {
+                body.child(self.marker_row(axis, state, editable, cx))
+            })
             .child(self.time_row(axis, transport, false, editable, cx));
         if secondary {
             body = body.child(self.time_row(axis, transport, true, false, cx));
@@ -653,11 +692,16 @@ impl Render for Timeline {
             );
         }
         if let Some(t) = transport {
-            body = body
-                .relative()
-                .children(self.overlay(axis, t, pointer, secondary));
+            body = body.relative().children(self.overlay(
+                axis,
+                t,
+                pointer,
+                secondary,
+                markers_visible,
+            ));
         }
-        if invalidated {
+        let marker_controls = marker_state.map(|state| self.marker_controls(state, editable, cx));
+        if invalidated || marker_invalidated {
             cx.notify();
         }
         let score_name = if nested {
@@ -680,33 +724,54 @@ impl Render for Timeline {
                     .flex_none()
                     .items_center()
                     .gap_1()
-                    .p_1()
-                    .bg(rgb(0x151f36))
+                    .px_2()
+                    .h(rems(28. / 16.))
+                    .text_size(rems(12. / 16.))
+                    .line_height(rems(1.))
+                    .bg(rgb(0x16213e))
+                    .border_b_1()
+                    .border_color(rgba(0x0f346066))
                     .when(nested, |el| {
                         el.child(
                             div().debug_selector(|| "timeline-back".into()).child(
                                 Button::new("timeline-back")
                                     .label("Back")
                                     .ghost()
+                                    .compact()
+                                    .h(rems(22. / 16.))
                                     .on_click(cx.listener(|s, _, _, cx| s.navigate(None, cx))),
                             ),
                         )
                     })
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .px_1()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(score_name),
+                        div().flex_1().min_w_0().truncate().child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .rounded(rems(3. / 16.))
+                                        .px_2()
+                                        .py(rems(2. / 16.))
+                                        .bg(rgba(0x6b9ee833))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("Score"),
+                                )
+                                .child(div().truncate().child(if nested {
+                                    score_name
+                                } else {
+                                    "Root".into()
+                                })),
+                        ),
                     )
                     .child(self.zoom_button(axis, false, cx))
                     .child(div().text_size(rems(0.75)).child(format!(
                         "{}×",
                         (f64::from(1 << self.zoom).min(axis.max_zoom_factor) * 100.).round() / 100.
                     )))
-                    .child(self.zoom_button(axis, true, cx)),
+                    .child(self.zoom_button(axis, true, cx))
+                    .children(marker_controls),
             )
             .when(empty, |el| {
                 el.child(div().p_3().child("This score has no layer groups."))
