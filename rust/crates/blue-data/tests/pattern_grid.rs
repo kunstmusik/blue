@@ -262,6 +262,198 @@ fn discovers_nested_and_track_patterns_and_rejects_pattern_layer_group_sources()
 }
 
 #[test]
+fn row_text_round_trips_and_only_score_changes_generated_notes() {
+    let mut document = load(EXAMPLE);
+    let targets = document.pattern_grid_targets();
+    let id = &targets[0].id;
+    let timeline = document.keyed_score_timeline();
+    let original = document.pattern_grid(id).unwrap();
+    let original_state = document.history_state();
+    let original_xml = xml(&document);
+    let original_csd = csd(&document);
+
+    let name = " \tCaisse <Claire> & café  ";
+    let rename = operation(
+        &document,
+        id,
+        PatternGridEdit::SetRowName {
+            row: 0,
+            name: name.into(),
+        },
+    );
+    let renamed = document.submit(rename).unwrap().unwrap();
+    assert_eq!(renamed.kind, ChangeKind::PatternGrid);
+    let mut expected = original.clone();
+    expected.rows[0].name = name.into();
+    assert_eq!(document.pattern_grid(id).unwrap(), expected);
+    assert_eq!(csd(&document), original_csd);
+    let renamed_state = document.history_state();
+    assert_ne!(renamed_state, original_state);
+    let renamed_xml = xml(&document);
+
+    let score = " \ti1 0 .25 90  \r\n\ti1 .125 .125 63 ; <pulse> & echo\n\n  ";
+    let rescore = operation(
+        &document,
+        id,
+        PatternGridEdit::SetRowScore {
+            row: 0,
+            score: score.into(),
+        },
+    );
+    let rescored = document.submit(rescore).unwrap().unwrap();
+    assert_eq!(rescored.kind, ChangeKind::PatternGrid);
+    expected.rows[0].score = score.into();
+    assert_eq!(document.pattern_grid(id).unwrap(), expected);
+    assert_eq!(document.pattern_grid_targets(), targets);
+    assert_eq!(document.keyed_score_timeline(), timeline);
+    let rescored_state = document.history_state();
+    assert_ne!(rescored_state, renamed_state);
+    let rescored_xml = xml(&document);
+    assert!(
+        rescored_xml.contains("<patternName> \tCaisse &lt;Claire&gt; &amp; café  </patternName>")
+    );
+    assert!(rescored_xml.contains("<patternScore> \ti1 0 .25 90  &#13;\n\ti1 .125 .125 63 ; &lt;pulse&gt; &amp; echo\n\n  </patternScore>"));
+    let rescored_csd = csd(&document);
+    for (before, after) in original_csd.iter().zip(&rescored_csd) {
+        let added_snare = |line: &str| {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            matches!(fields.as_slice(), ["i1", _, duration, "63"]
+                if duration.parse::<f64>() == Ok(0.125))
+        };
+        assert_eq!(after.lines().filter(|line| added_snare(line)).count(), 5);
+        assert!(
+            after
+                .lines()
+                .filter(|line| !added_snare(line))
+                .eq(before.lines())
+        );
+    }
+
+    let reloaded = load(&rescored_xml);
+    let reloaded_id = &reloaded.pattern_grid_targets()[0].id;
+    assert_ne!(reloaded_id, id);
+    assert_eq!(
+        reloaded.pattern_grid(reloaded_id).unwrap().rows,
+        expected.rows
+    );
+    assert_eq!(xml(&reloaded), rescored_xml);
+    assert_eq!(csd(&reloaded), rescored_csd);
+
+    let redo_score = document.replay(&rescored.inverse).unwrap();
+    assert_eq!(document.history_state(), renamed_state);
+    assert_eq!(xml(&document), renamed_xml);
+    assert_eq!(csd(&document), original_csd);
+    let redo_name = document.replay(&renamed.inverse).unwrap();
+    assert_eq!(document.history_state(), original_state);
+    assert_eq!(document.pattern_grid(id).unwrap(), original);
+    assert_eq!(xml(&document), original_xml);
+
+    document.replay(&redo_name.inverse).unwrap();
+    assert_eq!(document.history_state(), renamed_state);
+    assert_eq!(xml(&document), renamed_xml);
+    document.replay(&redo_score.inverse).unwrap();
+    assert_eq!(document.history_state(), rescored_state);
+    assert_eq!(document.pattern_grid(id).unwrap(), expected);
+    assert_eq!(xml(&document), rescored_xml);
+    assert_eq!(csd(&document), rescored_csd);
+}
+
+#[test]
+fn malformed_score_is_editable_and_rejected_row_text_does_not_clear_redo() {
+    let mut document = load(EXAMPLE);
+    let id = document.pattern_grid_targets().remove(0).id;
+    let original = document.pattern_grid(&id).unwrap();
+    let original_xml = xml(&document);
+    let original_csd = csd(&document);
+    let bad_score = " \n\ti1 missing-start .25 90 ";
+    let bad_edit = operation(
+        &document,
+        &id,
+        PatternGridEdit::SetRowScore {
+            row: 0,
+            score: bad_score.into(),
+        },
+    );
+    let change = document.submit(bad_edit.clone()).unwrap().unwrap();
+    assert_eq!(document.pattern_grid(&id).unwrap().rows[0].score, bad_score);
+    let bad_xml = xml(&document);
+    let bad_reload = load(&bad_xml);
+    assert_eq!(xml(&bad_reload), bad_xml);
+    for compile in [ProjectDocument::to_csd, ProjectDocument::to_disk_csd] {
+        let error = compile(&document).unwrap_err();
+        assert!(error.message.contains("on line 2"), "{error}");
+        assert_eq!(compile(&bad_reload).unwrap_err(), error);
+    }
+    let redo = document.replay(&change.inverse).unwrap();
+    assert_eq!(xml(&document), original_xml);
+    assert_eq!(csd(&document), original_csd);
+
+    let revision = document.revision();
+    let state = document.history_state();
+    assert_eq!(
+        document.submit(bad_edit).unwrap_err(),
+        EditError::StaleRevision
+    );
+    for (edit, error) in [
+        (
+            PatternGridEdit::SetRowName {
+                row: 0,
+                name: "bad\0name".into(),
+            },
+            EditError::InvalidProjectText,
+        ),
+        (
+            PatternGridEdit::SetRowScore {
+                row: 0,
+                score: "bad\u{b}score".into(),
+            },
+            EditError::InvalidProjectText,
+        ),
+        (
+            PatternGridEdit::SetRowName {
+                row: 3,
+                name: "new".into(),
+            },
+            EditError::PatternGridRow,
+        ),
+        (
+            PatternGridEdit::SetRowScore {
+                row: 3,
+                score: "".into(),
+            },
+            EditError::PatternGridRow,
+        ),
+    ] {
+        let command = operation(&document, &id, edit);
+        assert_eq!(document.submit(command).unwrap_err(), error);
+    }
+    let row = &original.rows[0];
+    for edit in [
+        PatternGridEdit::SetRowName {
+            row: 0,
+            name: row.name.clone(),
+        },
+        PatternGridEdit::SetRowScore {
+            row: 0,
+            score: row.score.clone(),
+        },
+    ] {
+        let command = operation(&document, &id, edit);
+        assert!(document.submit(command).unwrap().is_none());
+    }
+    assert_eq!(document.revision(), revision);
+    assert_eq!(document.history_state(), state);
+    assert_eq!(xml(&document), original_xml);
+    assert_eq!(document.pattern_grid(&id).unwrap(), original);
+
+    let undo = document.replay(&redo.inverse).unwrap();
+    assert_eq!(xml(&document), bad_xml);
+    assert!(document.to_csd().is_err());
+    document.replay(&undo.inverse).unwrap();
+    assert_eq!(csd(&document), original_csd);
+}
+
+#[test]
 fn grid_patch_uses_strict_named_wire_fields() {
     let document = load(EXAMPLE);
     let id = document.pattern_grid_targets().remove(0).id;
@@ -280,6 +472,11 @@ fn grid_patch_uses_strict_named_wire_fields() {
         json!({ "type": "setSteps", "cells": [{"row": 0, "step": 1, "value": true}], "enabled": true }),
         json!({ "type": "setSteps", "cells": [], "enabled": 1 }),
         json!({ "type": "setRowMute", "row": -1, "muted": true }),
+        json!({ "type": "setRowName", "row": 0, "name": false }),
+        json!({ "type": "setRowName", "row": 0, "name": "pulse", "score": "" }),
+        json!({ "type": "setRowScore", "row": 0 }),
+        json!({ "type": "setRowScore", "row": 0, "score": [] }),
+        json!(["setRowScore", 0, "i1 0 .25 90"]),
         json!({ "type": "restore", "row": 0, "muted": true }),
         json!(["setRowMute", 0, true]),
     ] {

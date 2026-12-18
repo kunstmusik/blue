@@ -506,7 +506,12 @@ impl ProjectEditor {
 
     // The window owns the prompt. Coalesce close requests and never apply an
     // answer to edits made after the prompt was opened.
-    pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    pub fn should_close(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        panels_unchanged: impl FnOnce(&App) -> bool + 'static,
+    ) -> bool {
         if self.prompt.is_some() {
             return false;
         }
@@ -531,6 +536,7 @@ impl ProjectEditor {
                         if p.finish_prompt(snapshot, cx)
                             && discard
                             && owner == crate::window_content_id(window, cx)
+                            && panels_unchanged(cx)
                         {
                             window.remove_window();
                         }

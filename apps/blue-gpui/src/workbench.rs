@@ -2,7 +2,9 @@ mod clipboard;
 mod inspector;
 pub(crate) mod pattern_editor;
 mod properties;
+mod score_panel;
 use inspector::{Inspector, PaneActivity};
+use score_panel::ScorePanel;
 pub(crate) mod files;
 mod orchestra;
 use crate::style::unit;
@@ -126,7 +128,7 @@ struct ProjectPanels {
     generated: Entity<Pane>,
     details: PanelId,
     inspector: Option<Inspector>,
-    score_editor: Option<PanelId>,
+    score_editor: Option<ScorePanel>,
 }
 
 pub struct Workbench {
@@ -292,28 +294,27 @@ impl Workbench {
                     center.push(tab);
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
                     center.push(pane("Orchestra", orchestra, PaneFocus::TrackContainer, cx));
-                    let editor = Self::score_editor_pane(&preview, &mut subscriptions, window, cx);
-                    score_editor = Some(editor.entity_id().into());
-                    bottom.push(editor);
+                    score_editor = Some(ScorePanel::install(
+                        &preview,
+                        &mut bottom,
+                        &mut subscriptions,
+                        window,
+                        cx,
+                    ));
                     subscriptions.push(cx.subscribe_in(
                         &preview,
                         window,
                         Self::select_project_target,
                     ));
                 }
-                subscriptions.push(
-                    cx.observe_in(&preview, window, |this, project, window, cx| {
-                        if Self::owns_window(window, cx) {
-                            this.refresh_inspector(window, cx);
-                            let p = project.read(cx);
-                            window.set_window_edited(
-                                p.pending(cx) || p.history().is_some_and(|h| h.dirty()),
-                            );
-                            this.sync_native_menu(window, cx);
-                            cx.notify();
-                        }
-                    }),
-                );
+                subscriptions.push(cx.observe_in(&preview, window, |this, _, window, cx| {
+                    if Self::owns_window(window, cx) {
+                        this.refresh_inspector(window, cx);
+                        this.update_edited(window, cx);
+                        this.sync_native_menu(window, cx);
+                        cx.notify();
+                    }
+                }));
                 let generated = cx.new(|cx| Self::project_pane(&preview, window, cx));
                 let first = timeline_pane.as_ref().unwrap_or(&generated);
                 window.focus(&Focusable::focus_handle(first, cx), cx);
@@ -580,43 +581,6 @@ impl Workbench {
         }
     }
 
-    fn score_editor_pane(
-        project: &Entity<ProjectEditor>,
-        subscriptions: &mut Vec<Subscription>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Entity<Pane> {
-        let pattern = cx.new(|cx| pattern_editor::PatternEditor::new(project.clone(), cx));
-        let editor = cx.new(|cx| ScoreEditor::new(project.clone(), pattern.clone(), cx));
-        let tab = pane("Score Object Editor", editor, PaneFocus::TrackContainer, cx);
-        subscriptions.push(cx.subscribe_in(
-            &pattern,
-            window,
-            |this, _, patch: &blue_data::project::PatternGridPatch, window, cx| {
-                if let Playback::Project(project) = &this.playback
-                    && project
-                        .read(cx)
-                        .inspected_pattern()
-                        .is_some_and(|b| b.matches(patch))
-                {
-                    this.project_command(
-                        ProjectOperation::PatternGrid(patch.clone()).into(),
-                        window,
-                        cx,
-                    );
-                }
-            },
-        ));
-        subscriptions.push(
-            cx.subscribe(&tab, move |_, _, activity: &PaneActivity, cx| {
-                if !activity.0 {
-                    pattern.update(cx, |p, cx| p.cancel(cx));
-                }
-            }),
-        );
-        tab
-    }
-
     fn select_project_target(
         &mut self,
         project: &Entity<ProjectEditor>,
@@ -627,7 +591,7 @@ impl Workbench {
         if !Self::owns_window(window, cx) || !project.read(cx).selection_is_current(selection, cx) {
             return;
         }
-        if !self.settle_properties(window, cx) {
+        if !self.settle_editor_drafts(window, cx) {
             return;
         }
         if selection.apply {
@@ -638,12 +602,12 @@ impl Workbench {
         }
         if matches!(selection.target, Target::Score(_))
             && let Some(panels) = &self.project_panels
-            && let Some(editor) = panels.score_editor
+            && let Some(editor) = &panels.score_editor
         {
             if !panels.inspector.as_ref().is_some_and(|i| i.active) {
                 self.show_panel(panels.details, window, cx);
             }
-            self.show_panel(editor, window, cx);
+            self.show_panel(editor.id, window, cx);
         }
         project.update(cx, |p, cx| {
             p.accept_selection(&selection.target, window, cx)
@@ -656,9 +620,12 @@ impl Workbench {
         {
             self.show_panel(inspector.id, window, cx);
             if project.read(cx).inspected_pattern().is_some()
-                && let Some(editor) = self.project_panels.as_ref().and_then(|p| p.score_editor)
+                && let Some(editor) = self
+                    .project_panels
+                    .as_ref()
+                    .and_then(|p| p.score_editor.as_ref())
             {
-                self.show_panel(editor, window, cx);
+                self.show_panel(editor.id, window, cx);
             }
             if let Some(timeline) = self.timeline.as_ref() {
                 window.focus(&timeline.read(cx).surface_focus(), cx);
@@ -669,7 +636,7 @@ impl Workbench {
     // Take a snapshot outside Timeline's update so the document command can
     // complete synchronously before a pending save, history move or close.
     fn settle_timeline_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.settle_properties(window, cx) {
+        if !self.settle_editor_drafts(window, cx) {
             return false;
         }
         let Some(timeline) = self.timeline.clone() else {
@@ -711,6 +678,11 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return;
         };
+        // Publishing new row text would drop the redo branch before we
+        // could replay it. Leave both intact for an explicit choice.
+        if matches!(cmd, Command::Redo) && self.pattern_draft(cx) {
+            return;
+        }
         // Publishing a property changes the revision. A previously prepared
         // gesture must then wait for a new press on the current geometry.
         if matches!(cmd, Command::Operation(ProjectOperation::PatternGrid(_), _))
@@ -719,8 +691,10 @@ impl Workbench {
             self.settle_timeline_edits(window, cx);
             return;
         }
-        if matches!(cmd, Command::Operation(..)) && self.property_draft(cx) {
-            self.settle_properties(window, cx);
+        if matches!(cmd, Command::Operation(..))
+            && (self.property_draft(cx) || self.pattern_draft(cx))
+        {
+            self.settle_editor_drafts(window, cx);
             return;
         }
         if matches!(cmd, Command::Save) {
@@ -966,10 +940,13 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
-        let inline_edit = self.property_draft(cx) || self.timeline_renaming(cx);
+        let inline_edit =
+            self.pattern_draft(cx) || self.property_draft(cx) || self.timeline_renaming(cx);
         let can_undo =
             !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
-        let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());
+        let can_redo = !pending
+            && !self.pattern_draft(cx)
+            && history.is_some_and(|h| h.redo_label().is_some());
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);
         div()
@@ -1014,7 +991,7 @@ impl Render for Workbench {
                 cx.listener(|this, _: &crate::ShowOutput, window, cx| this.show_output(window, cx)),
             )
             .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
-                if this.settle_properties(window, cx) {
+                if this.settle_editor_drafts(window, cx) {
                     this.layout(window, cx);
                 }
             }))
@@ -1028,6 +1005,9 @@ impl Render for Workbench {
             .when(area.has_dock(DockPlacement::Bottom), |el| {
                 el.on_action(
                     cx.listener(|this, _: &crate::ToggleBottomDock, window, cx| {
+                        if !this.settle_pattern(window, cx) {
+                            return;
+                        }
                         this.area.update(cx, |area, cx| {
                             area.toggle_dock(DockPlacement::Bottom, window, cx)
                         })

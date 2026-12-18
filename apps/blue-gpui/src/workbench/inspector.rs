@@ -38,7 +38,7 @@ impl Inspector {
                 if !activity.0 && this.property_draft(cx) && Workbench::owns_window(w, cx) {
                     // Kit switches tabs asynchronously. Finish the old field
                     // while its target is still the active binding.
-                    this.settle_properties(w, cx);
+                    this.settle_editor_drafts(w, cx);
                 }
                 if let Some(inspector) = this
                     .project_panels
@@ -48,19 +48,19 @@ impl Inspector {
                     inspector.active = activity.0;
                 }
                 this.refresh_inspector(w, cx);
+                this.guard_pattern_fields(cx);
             },
         ));
         subscriptions.push(cx.subscribe_in(
             &view,
             window,
             |this, _, op: &ProjectOperation, w, cx| {
-                if this.property_current(op, w, cx) {
-                    this.run_project_command(op.clone().into(), w, cx);
-                }
+                this.apply_property(op, w, cx);
             },
         ));
         subscriptions.push(cx.observe_in(&view, window, |this, _, window, cx| {
             if Workbench::owns_window(window, cx) {
+                this.guard_pattern_fields(cx);
                 this.sync_native_menu(window, cx);
                 cx.notify();
             }
@@ -109,6 +109,23 @@ impl Workbench {
     pub(super) fn property_draft(&self, cx: &App) -> bool {
         self.inspector()
             .is_some_and(|i| i.active && i.view.read(cx).has_draft())
+    }
+
+    pub(super) fn apply_property(
+        &mut self,
+        op: &ProjectOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Reject detached input before it can publish a newer row draft.
+        if !self.property_current(op, window, cx) {
+            return;
+        }
+        if self.pattern_draft(cx) {
+            self.settle_pattern(window, cx);
+            return;
+        }
+        self.run_project_command(op.clone().into(), window, cx);
     }
 
     pub(super) fn property_current(

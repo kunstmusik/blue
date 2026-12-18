@@ -18,8 +18,8 @@ impl Workbench {
         if !Self::owns_window(window, cx) || self.timeline.as_ref() != Some(source) {
             return;
         }
-        if self.property_draft(cx) {
-            self.settle_properties(window, cx);
+        if self.pattern_draft(cx) || self.property_draft(cx) {
+            self.settle_editor_drafts(window, cx);
             return;
         }
         let Playback::Project(project) = &self.playback else {

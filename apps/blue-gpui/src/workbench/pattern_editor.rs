@@ -1,6 +1,9 @@
 //! The bottom editor for direct PatternObject placements.
-//! Project history owns the data. The view holds only selection, scrolling and a paint preview.
+//! Project history owns the data. The view holds row selection, text drafts and a paint preview.
 mod grid;
+mod text;
+
+pub(crate) use text::PatternTextRequest;
 
 use crate::{
     project::{PatternBinding, ProjectEditor},
@@ -9,7 +12,7 @@ use crate::{
 use blue_data::project::{PatternCell, PatternGridEdit, PatternGridPatch};
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable,
+        Disableable,
         button::{Button, ButtonVariants},
     },
     prelude::FluentBuilder,
@@ -27,6 +30,9 @@ pub(crate) struct PatternEditor {
     viewport: Rc<Cell<Option<GridSpace>>>,
     focus: FocusHandle,
     gesture: Option<Paint>,
+    text: text::TextFields,
+    inspector_pending: bool,
+    _text_keys: Subscription,
 }
 
 impl EventEmitter<PatternGridPatch> for PatternEditor {}
@@ -62,23 +68,33 @@ fn same_binding(a: &PatternBinding, b: &PatternBinding) -> bool {
 }
 
 impl PatternEditor {
-    pub(crate) fn new(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&project, |s, _, cx| s.sync_project(cx)).detach();
-        let binding = project.read(cx).inspected_pattern();
-        let editable = binding.is_some() && project.read(cx).can_set_range(cx);
-        Self {
+    pub(crate) fn new(
+        project: Entity<ProjectEditor>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe_in(&project, window, |s, _, window, cx| {
+            s.sync_project(window, cx)
+        })
+        .detach();
+        let mut editor = Self {
             project,
-            binding,
-            editable,
+            binding: None,
+            editable: false,
             row: 0,
             scroll: Scroll::default(),
             viewport: Default::default(),
             focus: cx.focus_handle(),
             gesture: None,
-        }
+            text: text::TextFields::default(),
+            inspector_pending: false,
+            _text_keys: Self::watch_text_keys(window, cx),
+        };
+        editor.sync_project(window, cx);
+        editor
     }
 
-    fn sync_project(&mut self, cx: &mut Context<Self>) {
+    fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let next = project.inspected_pattern();
         let editable = next.is_some() && project.can_set_range(cx);
@@ -92,11 +108,11 @@ impl PatternEditor {
         if !changed && self.editable == editable {
             return;
         }
-        if changed
-            && !previous
-                .zip(next_ref)
-                .is_some_and(|(a, b)| same_target(a, b))
-        {
+        let same_placement = previous
+            .zip(next_ref)
+            .is_some_and(|(a, b)| same_target(a, b));
+        let previous_row = self.row;
+        if changed && !same_placement {
             self.row = 0;
             self.scroll = Scroll::default();
         }
@@ -105,6 +121,9 @@ impl PatternEditor {
         }
         self.binding = next;
         self.editable = editable;
+        if changed {
+            self.sync_text(same_placement && previous_row == self.row, window, cx);
+        }
         self.cancel(cx);
         cx.notify();
     }
@@ -187,6 +206,13 @@ impl PatternEditor {
             return;
         };
         window.focus(&self.focus, cx);
+        if self.has_draft(cx) {
+            // Settling a field can change the revision used for hit testing.
+            // Require a fresh press once its commit has been processed.
+            self.request_text_commit(cx);
+            cx.stop_propagation();
+            return;
+        }
         let view = cx.weak_entity();
         let own_window = window.window_handle();
         let escape = cx.intercept_keystrokes(move |event, window, cx| {
@@ -352,11 +378,40 @@ impl PatternEditor {
         let pattern = &binding.grid.rows[row];
         let muted = pattern.muted;
         let target = binding.clone();
-        let row_name = if pattern.name.is_empty() {
-            format!("Pattern {}", row + 1)
+        let row_name = self.row_name(row, &pattern.name, cx);
+        let accessible_name = if row_name.is_empty() {
+            format!("pattern {}", row + 1)
         } else {
-            pattern.name.clone()
+            row_name.clone()
         };
+        let selection = binding.clone();
+        let name = self.inline_name(row).map_or_else(
+            || {
+                Button::new(("pattern-row", row))
+                    .ghost()
+                    .compact()
+                    .size_full()
+                    .min_w_0()
+                    .px(unit(4.))
+                    .justify_start()
+                    .accessibility_label(format!("Select {accessible_name}"))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .w_full()
+                            .text_size(unit(13.))
+                            .text_color(rgb(0xe5e7eb))
+                            .truncate()
+                            .font_weight(FontWeight::NORMAL)
+                            .child(row_name.clone()),
+                    )
+                    .on_click(cx.listener(move |s, event: &ClickEvent, _, cx| {
+                        s.request_row(&selection, row, event.click_count() > 1, cx);
+                    }))
+                    .into_any_element()
+            },
+            |input| self.inline_name_input(input, cx).into_any_element(),
+        );
         div()
             .absolute()
             .left_0()
@@ -379,30 +434,7 @@ impl PatternEditor {
                     .flex_1()
                     .min_w_0()
                     .h_full()
-                    .child(
-                        Button::new(("pattern-row", row))
-                            .ghost()
-                            .compact()
-                            .size_full()
-                            .min_w_0()
-                            .px(unit(4.))
-                            .justify_start()
-                            .accessibility_label(format!("Select {row_name}"))
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .w_full()
-                                    .text_size(unit(13.))
-                                    .text_color(rgb(0xe5e7eb))
-                                    .truncate()
-                                    .font_weight(FontWeight::NORMAL)
-                                    .child(row_name.clone()),
-                            )
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.row = row;
-                                cx.notify();
-                            })),
-                    ),
+                    .child(name),
             )
             .child(
                 div()
@@ -434,7 +466,7 @@ impl PatternEditor {
                                     .disabled(!self.editable)
                                     .toggled(muted)
                                     .accessibility_label(format!(
-                                        "{} {row_name}",
+                                        "{} {accessible_name}",
                                         if muted { "Unmute" } else { "Mute" }
                                     ))
                                     .child(
@@ -505,68 +537,6 @@ impl PatternEditor {
                 "{} steps",
                 grid.beats.saturating_mul(grid.subdivisions)
             ))
-    }
-
-    fn score_preview(&self, binding: &PatternBinding, cx: &Context<Self>) -> Div {
-        let row = binding.grid.rows.get(self.row);
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .h(relative(0.34))
-            .min_h(unit(42.))
-            .max_h(unit(130.))
-            .border_t_1()
-            .border_color(rgb(palette::SURFACE_EDGE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(unit(8.))
-                    .h(unit(28.))
-                    .flex_none()
-                    .px(unit(12.))
-                    .border_b_1()
-                    .border_color(rgb(palette::SURFACE_EDGE))
-                    .child(
-                        div()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(palette::MUTED))
-                            .child("Pattern Score"),
-                    )
-                    .when_some(row, |header, row| {
-                        header.child(
-                            div()
-                                .min_w_0()
-                                .w(unit(112.))
-                                .px(unit(6.))
-                                .border_1()
-                                .border_color(rgb(palette::SURFACE_EDGE))
-                                .rounded(unit(4.))
-                                .truncate()
-                                .child(row.name.clone()),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .debug_selector(|| "pattern-row-score".into())
-                    .id(SharedString::from(format!(
-                        "pattern-row-score-{}-{}",
-                        binding.grid.id, self.row
-                    )))
-                    .overflow_scroll()
-                    .flex_1()
-                    .min_h_0()
-                    .px(unit(12.))
-                    .py(unit(4.))
-                    .bg(rgb(palette::BACKGROUND))
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .child(
-                        row.map_or("No pattern rows.", |row| row.score.as_str())
-                            .to_owned(),
-                    ),
-            )
     }
 }
 
@@ -682,7 +652,7 @@ impl Render for PatternEditor {
                     ),
             )
             .child(div().flex_none().h(unit(12.)).bg(rgb(palette::SIDEBAR)))
-            .child(self.score_preview(binding, cx));
+            .child(self.score_fields(window, cx));
         div().size_full().overflow_hidden().child(
             div()
                 .id(SharedString::from(format!(

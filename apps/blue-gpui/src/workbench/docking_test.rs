@@ -598,7 +598,7 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
             panic!()
         };
         let p = p.clone();
-        assert!(p.update(cx, |p, cx| p.should_close(window, cx)));
+        assert!(p.update(cx, |p, cx| p.should_close(window, cx, |_| true)));
         let score = p.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |state, cx| {
             state.set_value("i1 0 2 660 0.25", window, cx)
@@ -609,7 +609,9 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(crate::QUIT_KEY);
     cx.run_until_parked();
     assert!(cx.has_pending_prompt());
-    cx.update(|window, cx| assert!(!preview.update(cx, |p, cx| p.should_close(window, cx))));
+    cx.update(|window, cx| {
+        assert!(!preview.update(cx, |p, cx| p.should_close(window, cx, |_| true)))
+    });
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
     assert!(!cx.has_pending_prompt());
@@ -1037,7 +1039,7 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
             draft.set_value("i1 0 1 550 0.2", window, cx)
         });
         assert!(project.read(cx).pending(cx));
-        assert!(!project.update(cx, |p, cx| p.should_close(window, cx)));
+        assert!(!project.update(cx, |p, cx| p.should_close(window, cx, |_| true)));
         player.update(cx, |player, _| player.prepare())
     });
     cx.update(|window, cx| {

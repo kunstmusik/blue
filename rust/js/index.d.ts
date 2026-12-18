@@ -257,7 +257,9 @@ export interface PatternCell {
 
 export type PatternGridEdit =
   | { type: 'setSteps'; cells: readonly PatternCell[]; enabled: boolean }
-  | { type: 'setRowMute'; row: number; muted: boolean };
+  | { type: 'setRowMute'; row: number; muted: boolean }
+  | { type: 'setRowName'; row: number; name: string }
+  | { type: 'setRowScore'; row: number; score: string };
 
 export interface PatternGridPatch {
   document: string;

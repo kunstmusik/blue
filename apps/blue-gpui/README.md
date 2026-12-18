@@ -161,10 +161,13 @@ a filled step to erase them. Release over the grid to commit one undoable
 stroke. Escape or release outside the grid to cancel. Scroll to see other
 rows or beats. Shift-scroll moves horizontally.
 
-Select a row name to read its **Pattern Score**. Click **M** to mute or
-unmute just that row. Pattern layer group sources and library references
-are separate from placed patterns. Row text, beats and subdivisions are
-read-only in this first grid editor.
+Select a row to edit its **Pattern Score**. Change the name beside that
+label or double-click the row name. Return confirms a name and inserts a
+line break in the score. Escape cancels the current field. Switching rows
+or saving commits a valid edit. Click **M** to mute or unmute the row.
+
+Pattern layer group sources and library references are separate from
+placed patterns. The beat and subdivision counts are read-only.
 
 ### Audition a passage
 

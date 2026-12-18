@@ -264,6 +264,11 @@ function exercisePatternGrid(handle, edits) {
     return { grid, xml: save(), csd: compilePair(handle, save) };
   };
   const before = capture(target);
+  const rejectionMessages = {
+    row: 'Pattern row index outside the authored list',
+    step: 'Pattern step index outside the authored row',
+    text: 'Project text contains a character forbidden in XML 1.0',
+  };
   let lastPatch;
   const steps = edits.map(({ op, invalid }) => {
     const revision = handle.revision();
@@ -271,11 +276,7 @@ function exercisePatternGrid(handle, edits) {
     let changed = false;
     if (invalid) {
       const error = expectError(() => apply(patch));
-      const message =
-        invalid === 'row'
-          ? 'Pattern row index outside the authored list'
-          : 'Pattern step index outside the authored row';
-      if (error.message !== message) throw error;
+      if (error.message !== rejectionMessages[invalid]) throw error;
     } else {
       changed = apply(patch);
     }

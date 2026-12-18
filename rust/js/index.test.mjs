@@ -615,6 +615,94 @@ test(
 );
 
 test(
+  'generated Node bindings preserve exact PatternObject row text',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/patternObject.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'patternObject.blue', 'row-text').ok);
+    const targets = doc.patternGridTargets();
+    const [{ id: target }] = targets;
+    const initial = doc.patternGrid(target);
+    const expected = structuredClone(initial);
+    const { name, score } = initial.rows[0];
+    const { document, revision } = doc.patch(null, {});
+    const patch = { document, revision, target };
+    const rename = { type: 'setRowName', row: 0, name: '  Rim & <snare>  ' };
+    const rewrite = { type: 'setRowScore', row: 0, score: '  i1 0 .25 92\r\n\ti2 .125 .125 71\n' };
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const unchanged = doc.compile();
+    assert.equal(doc.applyPatternGrid({ ...patch, op: { ...rename, name } }), false);
+    assert.equal(doc.applyPatternGrid({ ...patch, op: { ...rewrite, score } }), false);
+    for (const op of [
+      ['setRowName', 0, rename.name],
+      { ...rename, name: null },
+      { ...rewrite, score: 7 },
+      { ...rename, score: rewrite.score },
+      { ...rewrite, restore: true },
+      { ...rewrite, row: 0.5 },
+      { type: 'setRowScore', row: 0 },
+    ]) {
+      assert.throws(() => doc.applyPatternGrid({ ...patch, op }));
+    }
+    for (const op of [rename, rewrite]) {
+      assert.throws(() => doc.applyPatternGrid({ ...patch, op: { ...op, row: 3 } }), /row index/i);
+    }
+    assert.throws(
+      () => doc.applyPatternGrid({ ...patch, op: { ...rename, name: 'invalid\0' } }),
+      /forbidden in XML 1\.0/i,
+    );
+    assert.throws(
+      () => doc.applyPatternGrid({ ...patch, op: { ...rewrite, score: 'invalid\0' } }),
+      /forbidden in XML 1\.0/i,
+    );
+    assert.equal(await unchanged, originalCsd);
+    assert.equal(doc.revision(), patch.revision);
+    assert.equal(doc.saveXml(), before);
+    assert.deepEqual(doc.patternGrid(target), initial);
+
+    const pendingRename = doc.compile();
+    const namePatch = { ...patch, op: rename };
+    assert.equal(doc.applyPatternGrid(namePatch), true);
+    await assert.rejects(pendingRename, aborted);
+    assert.throws(() => doc.applyPatternGrid(namePatch), /stale/i);
+    expected.rows[0].name = rename.name;
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.equal(doc.revision(), patch.revision + 1);
+    assert.equal(await doc.compile(), originalCsd);
+
+    const pendingScore = doc.compile();
+    const scorePatch = { ...patch, revision: doc.revision(), op: rewrite };
+    assert.equal(doc.applyPatternGrid(scorePatch), true);
+    await assert.rejects(pendingScore, aborted);
+    expected.rows[0].score = rewrite.score;
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.deepEqual(doc.patternGridTargets(), targets);
+    assert.equal(doc.revision(), patch.revision + 2);
+    assert.notEqual(await doc.compile(), originalCsd);
+
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'patternObject.blue', 'row-text-reloaded').ok);
+    const [{ id: reopened }] = doc.patternGridTargets();
+    assert.notEqual(reopened, target);
+    assert.deepEqual(doc.patternGrid(reopened), { ...expected, id: reopened });
+    assert.throws(() => doc.applyPatternGrid(scorePatch), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

@@ -295,7 +295,9 @@ fn first_phrase_reveals_editor_and_last_removal_reuses_its_panel(cx: &mut TestAp
                 .as_ref()
                 .unwrap()
                 .score_editor
-                .unwrap(),
+                .as_ref()
+                .unwrap()
+                .id,
             document.editable_score_layers()[0].id.clone(),
             project.read(cx).draft.as_ref().unwrap().score.clone(),
         )
@@ -353,7 +355,14 @@ fn first_phrase_reveals_editor_and_last_removal_reuses_its_panel(cx: &mut TestAp
     cx.read(|cx| {
         assert_eq!(project.read(cx).selected_score(), Some(first.id.as_str()));
         assert_eq!(
-            shell.read(cx).project_panels.as_ref().unwrap().score_editor,
+            shell
+                .read(cx)
+                .project_panels
+                .as_ref()
+                .unwrap()
+                .score_editor
+                .as_ref()
+                .map(|e| e.id),
             Some(panel)
         );
     });

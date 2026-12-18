@@ -150,3 +150,7 @@ See [object inspector checks](../project-editing/evidence.md#phase-23-score-obje
 ## Phase 24 PatternObject grids
 
 See [pattern editing](../project-editing/evidence.md#phase-24-patternobject-grids) for the matched grid layout, history and save checks, draft settlement, stale input, constrained zoom and playback invalidation.
+
+## Phase 25 pattern row text
+
+See [pattern text verification](../project-editing/evidence.md#phase-25-pattern-row-text) for the comparison with Electron, keyboard, history and file response tests.

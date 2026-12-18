@@ -67,14 +67,15 @@ struct ObjectPropertyStep {
 #[derive(Deserialize)]
 struct PatternGridStep {
     op: PatternGridEdit,
-    invalid: Option<InvalidPatternGridCell>,
+    invalid: Option<InvalidPatternGridEdit>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-enum InvalidPatternGridCell {
+enum InvalidPatternGridEdit {
     Row,
     Step,
+    Text,
 }
 
 #[derive(Deserialize)]
@@ -335,8 +336,9 @@ fn exercise_pattern_grid(
         let change = match invalid {
             Some(invalid) => {
                 let expected = match invalid {
-                    InvalidPatternGridCell::Row => EditError::PatternGridRow,
-                    InvalidPatternGridCell::Step => EditError::PatternGridStep,
+                    InvalidPatternGridEdit::Row => EditError::PatternGridRow,
+                    InvalidPatternGridEdit::Step => EditError::PatternGridStep,
+                    InvalidPatternGridEdit::Text => EditError::InvalidProjectText,
                 };
                 assert_eq!(result.unwrap_err(), expected);
                 None

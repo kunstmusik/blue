@@ -22,9 +22,27 @@ export function patternGridCases({ add }) {
       { op: { ...paint, cells: [] } },
       { op: { ...paint, cells: [cell, { row: 0, step: 16 }] }, invalid: 'step' },
       { op: { ...paint, cells: [cell, { row: 3, step: 1 }] }, invalid: 'row' },
+      { op: paint, changes: 'csd' },
       { op: paint },
-      { op: paint },
-      { op: { type: 'setRowMute', row: 0, muted: true } },
+      { op: { type: 'setRowMute', row: 0, muted: true }, changes: 'csd' },
+    ],
+  });
+  const rename = { type: 'setRowName', row: 0, name: '  Snare & <rim> 🎵  ' };
+  const rewrite = {
+    type: 'setRowScore',
+    row: 0,
+    score: '  i1 0 .25 91\n\ti2 .125 .125 73 ; accent & <echo>\n',
+  };
+  add('placed PatternObject row text edits', xml, {
+    patternGridSteps: [
+      { op: { ...rename, row: 3 }, invalid: 'row' },
+      { op: { ...rewrite, row: 3 }, invalid: 'row' },
+      { op: { ...rename, name: 'snare\u0000' }, invalid: 'text' },
+      { op: { ...rewrite, score: 'i1 0 .25 90\u0000' }, invalid: 'text' },
+      { op: rename, changes: 'xml' },
+      { op: rename },
+      { op: rewrite, changes: 'csd' },
+      { op: rewrite },
     ],
   });
 }
@@ -72,31 +90,42 @@ export function patternGridReference(name, xml, edits) {
   assert.equal(before.grid.rows[0].steps[1], '0');
   const object = pattern(project);
   let previous = before;
-  const steps = edits.map(({ op, invalid }) => {
+  const steps = edits.map(({ op, invalid, changes }) => {
     if (!invalid) {
-      if (op.type === 'setSteps') {
-        for (const { row, step } of op.cells) object.getPattern(row).values[step] = op.enabled;
-      } else {
-        object.getPattern(op.row).muted = op.muted;
+      switch (op.type) {
+        case 'setSteps':
+          for (const { row, step } of op.cells) object.getPattern(row).values[step] = op.enabled;
+          break;
+        case 'setRowMute':
+          object.getPattern(op.row).muted = op.muted;
+          break;
+        case 'setRowName':
+          object.getPattern(op.row).patternName = op.name;
+          break;
+        case 'setRowScore':
+          object.getPattern(op.row).patternScore = op.score;
+          break;
+        default:
+          assert.fail('Unknown PatternObject edit ' + op.type);
       }
     }
     const snapshot = capture(project);
     const changed = snapshot.xml !== previous.xml;
-    if (changed) {
-      assert.notEqual(snapshot.csd.toCSD, previous.csd.toCSD);
-      assert.notEqual(snapshot.csd.toDiskCSD, previous.csd.toDiskCSD);
-    } else {
-      assert.deepEqual(snapshot, previous);
+    assert.equal(changed, Boolean(changes));
+    for (const profile of ['toCSD', 'toDiskCSD']) {
+      assert.equal(snapshot.csd[profile] !== previous.csd[profile], changes === 'csd');
+      if (op.type === 'setRowScore' && changes === 'csd') {
+        assert.match(previous.csd[profile], /^i1\t29\.0\t0\.25\t90$/m);
+        assert.doesNotMatch(previous.csd[profile], /^i2\t29\.125\t0\.125\t73$/m);
+        assert.match(snapshot.csd[profile], /^i1\t29\.0\t0\.25\t91$/m);
+        assert.doesNotMatch(snapshot.csd[profile], /^i1\t29\.0\t0\.25\t90$/m);
+        assert.match(snapshot.csd[profile], /^i2\t29\.125\t0\.125\t73$/m);
+      }
     }
+    if (!changed) assert.deepEqual(snapshot, previous);
     previous = snapshot;
     return { changed, ...snapshot };
   });
-  assert.deepEqual(
-    steps.map(({ changed }) => changed),
-    [false, false, false, true, false, true],
-  );
-  assert.equal(previous.grid.rows[0].steps[1], '1');
-  assert.equal(previous.grid.rows[0].muted, true);
   const reloaded = readProjectXml(previous.xml, { kind: 'project', label: 'saved.blue' });
   assert.ok(reloaded.ok, JSON.stringify(reloaded.diagnostics));
   const reopened = capture(reloaded.value);

@@ -99,7 +99,18 @@ impl Workbench {
             return false;
         }
         match &self.playback {
-            Playback::Project(p) => p.update(cx, |p, cx| p.should_close(window, cx)),
+            Playback::Project(p) => {
+                // All inline fields were settled before the prompt. A later
+                // buffer replacement must not be discarded with that reply.
+                let owner = cx.weak_entity();
+                p.update(cx, |p, cx| {
+                    p.should_close(window, cx, move |cx| {
+                        owner
+                            .upgrade()
+                            .is_some_and(|w| !w.read(cx).pattern_draft(cx))
+                    })
+                })
+            }
             Playback::Editor(s, _) | Playback::SourceOnly(s) => {
                 s.update(cx, |s, cx| s.should_close(window, cx))
             }
@@ -176,7 +187,7 @@ impl Workbench {
                 }
                 match result {
                     Ok(None) => {}
-                    Ok(Some(path)) if current => {
+                    Ok(Some(path)) if current && !shell.pattern_draft(cx) => {
                         shell.project_command(Command::SaveAs(&path), window, cx)
                     }
                     Ok(Some(_)) => alert(

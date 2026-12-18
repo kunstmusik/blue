@@ -129,6 +129,13 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         ...patch,
         op: { type: 'setSteps', cells: [{ row: 0, step: 0 }], enabled: row.steps[0] === '1' },
       });
+      project.applyPatternGrid({ ...patch, op: { type: 'setRowName', row: 0, name: row.name } });
+      project.applyPatternGrid({ ...patch, op: { type: 'setRowScore', row: 0, score: row.score } });
+      project.applyPatternGrid({
+        ...patch,
+        // @ts-expect-error name and score are distinct operations
+        op: { type: 'setRowName', row: 0, score: row.score },
+      });
       project.applyPatternGrid({
         ...patch,
         // @ts-expect-error use named row and step fields

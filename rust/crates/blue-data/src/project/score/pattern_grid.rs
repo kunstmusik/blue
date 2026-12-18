@@ -1,4 +1,4 @@
-//! Grid views and reversible step edits for placed PatternObjects.
+//! Grid views and reversible row and step edits for placed PatternObjects.
 use super::{
     Content, Group,
     nodes::{ScoreNodeKind, ScoreNodeMut},
@@ -7,6 +7,7 @@ use crate::project::{
     ChangeKind, EditError, PlacementKey, ProjectDocument,
     editing::{identity::Kind, target_key},
     operation::{named, named_patch},
+    valid_text,
 };
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{ops::ControlFlow, sync::Arc};
@@ -68,6 +69,14 @@ pub enum PatternGridEdit {
         row: usize,
         muted: bool,
     },
+    SetRowName {
+        row: usize,
+        name: String,
+    },
+    SetRowScore {
+        row: usize,
+        score: String,
+    },
 }
 
 impl PatternGridEdit {
@@ -76,6 +85,8 @@ impl PatternGridEdit {
             Self::SetSteps { .. } => "Set Pattern Steps",
             Self::SetRowMute { muted: true, .. } => "Mute Pattern Row",
             Self::SetRowMute { muted: false, .. } => "Unmute Pattern Row",
+            Self::SetRowName { .. } => "Rename Pattern Row",
+            Self::SetRowScore { .. } => "Set Pattern Row Score",
         }
     }
 }
@@ -223,7 +234,31 @@ impl ProjectDocument {
                 }
                 std::mem::swap(&mut row.muted, muted);
             }
+            PatternGridEdit::SetRowName { row, name } => {
+                let row = grid.rows.get_mut(*row).ok_or(EditError::PatternGridRow)?;
+                return swap_row_text(&mut row.name, name);
+            }
+            PatternGridEdit::SetRowScore { row, score } => {
+                let row = grid.rows.get_mut(*row).ok_or(EditError::PatternGridRow)?;
+                // XML-safe source may be incomplete. The compiler reports
+                // score errors when generating notes for an active row.
+                return swap_row_text(&mut row.score, score);
+            }
         }
         Ok(Some(ChangeKind::PatternGrid))
     }
+}
+
+fn swap_row_text(
+    current: &mut String,
+    replacement: &mut String,
+) -> Result<Option<ChangeKind>, EditError> {
+    if !valid_text(replacement) {
+        return Err(EditError::InvalidProjectText);
+    }
+    if current == replacement {
+        return Ok(None);
+    }
+    std::mem::swap(current, replacement);
+    Ok(Some(ChangeKind::PatternGrid))
 }

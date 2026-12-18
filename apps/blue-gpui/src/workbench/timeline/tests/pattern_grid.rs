@@ -1,3 +1,4 @@
+mod text;
 use super::*;
 use gpui::MouseButton::Left;
 use std::sync::atomic::Ordering;
