@@ -1,8 +1,6 @@
 //! The workbench owns transport actions. Buttons and menus route to the same
 //! guarded document operations, even when high zoom moves controls off the bar.
-#[path = "transport/display.rs"]
 mod display;
-#[path = "transport/format.rs"]
 pub(super) mod format;
 use super::{Command, Playback, Preview, Workbench};
 use blue_data::project::{RenderRange, Transport};

@@ -311,7 +311,7 @@ fn zoom_cancels_a_tab_drag_and_preserves_maximization(cx: &mut TestAppContext) {
 fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext) {
     use crate::project::Command;
     init(cx);
-    const TARGETS: &str = include_str!("../../../rust/crates/blue-data/tests/targets.blue");
+    const TARGETS: &str = include_str!("../../../../rust/crates/blue-data/tests/targets.blue");
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("multi.blue");
     std::fs::write(&path, TARGETS).unwrap();

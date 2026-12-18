@@ -13,7 +13,7 @@ use gpui_kit::{
     px, size,
 };
 
-const TARGETS: &str = include_str!("../../../rust/crates/blue-data/tests/targets.blue");
+const TARGETS: &str = include_str!("../../../../rust/crates/blue-data/tests/targets.blue");
 const FIRST: &str = "timeline-block-0-0-0";
 
 fn setup(
@@ -492,7 +492,7 @@ fn identical_score_text_has_independent_editors(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn score_caret_stays_in_view_when_the_dock_is_constrained(cx: &mut TestAppContext) {
-    let (_dir, _shell, p, mut view) = setup(cx, include_str!("../samples/Untitled.blue"), true);
+    let (_dir, _shell, p, mut view) = setup(cx, include_str!("../../samples/Untitled.blue"), true);
     let editor = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().score.clone());
     let before = view.debug_bounds("project-score").unwrap();
     view.update(|window, cx| {
@@ -548,7 +548,7 @@ fn score_caret_stays_in_view_when_the_dock_is_constrained(cx: &mut TestAppContex
 
 #[gpui::test]
 fn picking_the_same_score_reveals_a_caret_resized_while_unfocused(cx: &mut TestAppContext) {
-    let (_dir, _shell, p, mut view) = setup(cx, include_str!("../samples/Untitled.blue"), true);
+    let (_dir, _shell, p, mut view) = setup(cx, include_str!("../../samples/Untitled.blue"), true);
     let editor = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().score.clone());
     let end = view.update(|window, cx| {
         editor.update(cx, |e, cx| {

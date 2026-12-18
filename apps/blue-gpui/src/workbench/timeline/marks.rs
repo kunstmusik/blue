@@ -297,5 +297,4 @@ fn smpte_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
 }
 
 #[cfg(test)]
-#[path = "marks_test.rs"]
 mod tests;

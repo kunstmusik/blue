@@ -56,7 +56,6 @@ fn valid_instrument(instrument: &str) -> bool {
         && numeric(instrument).is_some_and(|n| n >= 1.0)
 }
 
-#[path = "events.rs"]
 mod events;
 use events::FieldBudget;
 
@@ -276,9 +275,7 @@ use std::borrow::Cow;
 
 // Allocate private voices only as audible placements are visited. All state
 // belongs to one compilation, including repeated occurrences of a template.
-#[path = "render_host.rs"]
 mod render_host;
-#[path = "render_lines.rs"]
 mod render_lines;
 use crate::project::host::Session;
 struct Generation<'a, 'h> {

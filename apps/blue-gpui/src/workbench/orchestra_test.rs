@@ -9,7 +9,7 @@ use gpui_kit::{
 };
 use std::{fs, sync::atomic::Ordering};
 
-const XML: &str = include_str!("../samples/Untitled.blue");
+const XML: &str = include_str!("../../samples/Untitled.blue");
 const VOICES: &str = r#"<instrumentAssignment arrangementId="2" isEnabled="true">
     <instrument type="blue.orchestra.GenericInstrument"><name>Soft Sine</name>
       <instrumentText>aTone poscil 0.02, 220

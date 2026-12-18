@@ -96,13 +96,13 @@ impl Timeline {
         }
     }
 
-    pub(in super::super) fn marker_renaming(&self) -> bool {
+    pub(in crate::workbench) fn marker_renaming(&self) -> bool {
         self.marker_activity
             .as_ref()
             .is_some_and(MarkerActivity::is_rename)
     }
 
-    pub(in super::super) fn marker_rename_patch(&self, cx: &App) -> Option<MarkerPatch> {
+    pub(in crate::workbench) fn marker_rename_patch(&self, cx: &App) -> Option<MarkerPatch> {
         let g = self.marker_activity.as_ref()?;
         let MarkerMode::Rename { index, input, .. } = &g.mode else {
             return None;
@@ -127,7 +127,7 @@ impl Timeline {
         })
     }
 
-    pub(in super::super) fn finish_marker_rename(
+    pub(in crate::workbench) fn finish_marker_rename(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,

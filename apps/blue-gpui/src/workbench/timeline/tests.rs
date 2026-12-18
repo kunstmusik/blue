@@ -12,7 +12,7 @@ use gpui_kit::{
     component::dock::DockPlacement, point, px, size,
 };
 
-const TARGETS: &str = include_str!("../../../rust/crates/blue-data/tests/targets.blue");
+const TARGETS: &str = include_str!("../../../../../rust/crates/blue-data/tests/targets.blue");
 const FIRST: &str = "timeline-block-0-0-0";
 const SECOND: &str = "timeline-block-0-0-1";
 
@@ -1367,8 +1367,6 @@ fn project_undo_settles_and_reverses_the_first_inline_marker_edit(cx: &mut TestA
     );
 }
 
-#[path = "timeline/placement_test.rs"]
 mod placement_tests;
 
-#[path = "timeline/structure_test.rs"]
 mod structure_tests;

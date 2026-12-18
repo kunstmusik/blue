@@ -10,7 +10,7 @@ use gpui_kit::{
 };
 use std::{fs, path::Path};
 
-const START: &str = include_str!("../samples/Untitled.blue");
+const START: &str = include_str!("../../samples/Untitled.blue");
 
 fn install_recents(cx: &mut TestAppContext, path: &Path) {
     cx.update(|cx| recents::install_at(path.to_owned(), cx));

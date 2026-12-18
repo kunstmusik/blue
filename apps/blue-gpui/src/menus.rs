@@ -172,5 +172,4 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
 }
 
 #[cfg(test)]
-#[path = "menus_test.rs"]
 mod tests;

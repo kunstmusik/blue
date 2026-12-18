@@ -7,7 +7,7 @@ const EDGE: f32 = 5. / 16.;
 const DRAG_THRESHOLD: f32 = 5. / 16.;
 const MIN_DURATION: f64 = 0.25;
 
-pub(in super::super) struct SetPlacement(pub PlacementPatch);
+pub(in crate::workbench) struct SetPlacement(pub PlacementPatch);
 impl EventEmitter<SetPlacement> for Timeline {}
 
 #[derive(Clone, Copy)]

@@ -6,7 +6,7 @@ use blue_data::project::{StructureEdit, StructurePatch};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use std::{cell::Cell, rc::Rc};
 
-pub(in super::super) struct SetStructure(pub StructurePatch);
+pub(in crate::workbench) struct SetStructure(pub StructurePatch);
 impl EventEmitter<SetStructure> for Timeline {}
 
 #[derive(Clone)]

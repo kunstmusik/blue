@@ -1,12 +1,8 @@
-#[path = "files.rs"]
 pub(crate) mod files;
-#[path = "orchestra.rs"]
 mod orchestra;
 use orchestra::Orchestra;
-#[path = "timeline.rs"]
 mod timeline;
 use timeline::{PickScore, SetMarker, SetPlacement, SetRange, SetStructure, Timeline};
-#[path = "transport.rs"]
 pub(crate) mod transport;
 
 use crate::{
@@ -871,25 +867,19 @@ impl Render for Workbench {
 }
 
 #[cfg(test)]
-#[path = "docking_test.rs"]
 mod docking_test;
 
 #[cfg(test)]
-#[path = "files_test.rs"]
 mod files_test;
 
 #[cfg(test)]
-#[path = "orchestra_test.rs"]
 mod orchestra_test;
 
 #[cfg(test)]
-#[path = "score_editor_test.rs"]
 mod score_editor_test;
 
 #[cfg(test)]
-#[path = "transport_test.rs"]
 mod transport_test;
 
 #[cfg(test)]
-#[path = "zoom_test.rs"]
 mod zoom_test;

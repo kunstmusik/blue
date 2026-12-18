@@ -77,7 +77,7 @@ Run `pnpm rust:corpus` for native Rust and Node WASM. Add `--chromium` to includ
 
 - TypeScript must save, reload and make a history copy without drift. Native Rust must copy, save and reopen. WASM load reports, saves and reloads must agree with native results. TypeScript must read and write each Rust save unchanged.
 - Two independent TypeScript imports identify fresh parameter, widget, dropdown item, preset and Live IDs. The [comparison](../../../rust/parity/corpus-policy.mjs) aligns only those generated attributes. Authored IDs and all other XML must match exactly. Canonical input must re-save byte for byte.
-- A separate Node WASM check applied a title patch and its inverse on every distinct original, restoring the full saved XML in all 77. Twenty-nine projects exposed a timeline GenericScore and five had no assignments. A [headless GPUI test](../../../apps/blue-gpui/src/docking_test.rs) also changed a title with no instruments, no GenericScore and unavailable generation, exercised undo and redo, then saved and reopened the file. See the [separate generation probe](../csd-generation/evidence.md#bundled-project-generation) for playback limits.
+- A separate Node WASM check applied a title patch and its inverse on every distinct original, restoring the full saved XML in all 77. Twenty-nine projects exposed a timeline GenericScore and five had no assignments. A [headless GPUI test](../../../apps/blue-gpui/src/workbench/docking_test.rs) also changed a title with no instruments, no GenericScore and unavailable generation, exercised undo and redo, then saved and reopened the file. See the [separate generation probe](../csd-generation/evidence.md#bundled-project-generation) for playback limits.
 
 ### Compatibility beyond the first diagnostic
 

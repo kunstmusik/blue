@@ -19,7 +19,7 @@ pub(super) struct Gesture {
 }
 
 impl Timeline {
-    pub(in super::super) fn preview_range(&self, cx: &App) -> Option<RenderRange> {
+    pub(in crate::workbench) fn preview_range(&self, cx: &App) -> Option<RenderRange> {
         let g = self.gesture.as_ref()?;
         let project = self.project.read(cx);
         (project.can_set_range(cx) && project.transport()?.patch == g.base).then_some(g.preview)

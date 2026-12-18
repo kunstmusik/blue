@@ -12,7 +12,7 @@ Checked December 18, 2026 on macOS with the [locked GPUI app](../../../apps/blue
 
 ## Verified
 
-`pnpm rust:ui:test` ran 37 passing tests. Two opt-in audio device tests were skipped. The [GPUI tests](../../../apps/blue-gpui/src/zoom_test.rs) use the application configuration and real rendered roots with synthetic input.
+`pnpm rust:ui:test` ran 37 passing tests. Two opt-in audio device tests were skipped. The [GPUI tests](../../../apps/blue-gpui/src/workbench/zoom_test.rs) use the application configuration and real rendered roots with synthetic input.
 
 - All 26 levels, exact reset from each, endpoint no-ops, malformed values, repeated frames, an independent theme size change, two existing roots, a third opened at 300% and a simulated change to 2× display scale.
 - View menu order, action dispatch, shifted plus aliases including a combined key and character event, focused source and score input, compact menu navigation and reset at 480 by 510. The [project test](../../../apps/blue-gpui/src/project.rs) also checks caret visibility in a 450 by 230 panel.

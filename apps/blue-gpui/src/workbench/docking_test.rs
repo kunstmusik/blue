@@ -185,7 +185,7 @@ fn wait_for_exit(
     })
 }
 
-const SINE: &str = include_str!("../../../skills/blue-projects/assets/example.blue");
+const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
 
 fn project_input(xml: &str) -> (tempfile::TempDir, crate::Input) {
     let dir = tempfile::tempdir().unwrap();
@@ -641,7 +641,7 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
 }
 
-const TARGETS: &str = include_str!("../../../rust/crates/blue-data/tests/targets.blue");
+const TARGETS: &str = include_str!("../../../../rust/crates/blue-data/tests/targets.blue");
 
 #[gpui::test]
 fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppContext) {

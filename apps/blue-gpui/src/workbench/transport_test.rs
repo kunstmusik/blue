@@ -7,7 +7,7 @@ use crate::Input;
 use gpui_kit::{self as gpui, App, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::sync::atomic::Ordering;
 
-const XML: &str = include_str!("../samples/Untitled.blue");
+const XML: &str = include_str!("../../samples/Untitled.blue");
 
 fn setup(
     cx: &mut TestAppContext,

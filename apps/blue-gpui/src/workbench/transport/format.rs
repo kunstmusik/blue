@@ -104,7 +104,7 @@ mod tests {
     }
 
     fn configured_transport(settings: &str, global: &str, rate: &str) -> Transport {
-        let xml = include_str!("../../../../skills/blue-projects/assets/example.blue")
+        let xml = include_str!("../../../../../skills/blue-projects/assets/example.blue")
             .replacen(
                 "<score>",
                 &format!(

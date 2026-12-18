@@ -1,17 +1,10 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
-#[path = "timeline/bar.rs"]
 mod bar;
-#[path = "timeline/marker_controls.rs"]
 mod marker_controls;
-#[path = "timeline/markers.rs"]
 mod markers;
-#[path = "timeline/marks.rs"]
 mod marks;
-#[path = "timeline/placement.rs"]
 mod placement;
-#[path = "timeline/ruler.rs"]
 mod ruler;
-#[path = "timeline/structure.rs"]
 mod structure;
 use crate::{engine::Player, project::Preview};
 use blue_data::project::{MarkerEdit, MarkerPatch, MarkerState, Transport, TransportPatch};
@@ -956,5 +949,4 @@ impl Render for Timeline {
 }
 
 #[cfg(test)]
-#[path = "timeline_test.rs"]
 mod tests;
