@@ -6,6 +6,7 @@ mod group;
 mod jmask;
 mod machine;
 pub(super) mod nodes;
+pub(super) mod structure;
 pub(super) mod timeline;
 mod tracker;
 use super::{bsb::Line, xml::Issue};
@@ -27,6 +28,7 @@ use std::sync::Arc;
 
 const POLY_OBJECT: &str = "blue.soundObject.PolyObject";
 const GENERIC_SCORE: &str = "blue.soundObject.GenericScore";
+const DEFAULT_GENERIC_SCORE: &str = "i1 0 2 3 4 5";
 const PROCESSORS: &str = "noteProcessorChain";
 const BASIC_FIELDS: &[&str] = &[
     "name",
@@ -1094,5 +1096,8 @@ fn read_text(node: &Element) -> Result<String> {
             "Keep one consistent score text.",
         ));
     }
-    Ok(current.or(legacy).unwrap_or("i1 0 2 3 4 5").to_owned())
+    Ok(current
+        .or(legacy)
+        .unwrap_or(DEFAULT_GENERIC_SCORE)
+        .to_owned())
 }

@@ -29,6 +29,20 @@ function fixture(t) {
       if (start < 0) throw new Error('Invalid start');
       return start !== 0;
     }
+    editableScoreLayers() {
+      return JSON.stringify([{ id: 'layer', name: 'Phrases', path: [0, 1] }]);
+    }
+    applyStructure(input) {
+      const patch = JSON.parse(input);
+      const { start } = patch.op;
+      assert.deepEqual(patch, {
+        document: 'doc',
+        revision: 0,
+        op: { type: 'create', layer: 'layer', start },
+      });
+      if (start < 0) throw new Error('Invalid start');
+      return true;
+    }
     compileStep(disk, json) {
       assert.equal(freed, 0);
       const replies = JSON.parse(json);
@@ -93,6 +107,26 @@ test('placement changes cancel compilation and rejected or identical edits prese
 
   const pending = doc.compile();
   assert.equal(move(1.5), true);
+  await assert.rejects(pending, aborted);
+});
+
+test('structure uses detached layer targets and cancels compilation only on commit', async (t) => {
+  const { doc } = fixture(t);
+  const [layer] = doc.editableScoreLayers();
+  layer.path[1] = 3;
+  assert.deepEqual(doc.editableScoreLayers()[0].path, [0, 1]);
+  const create = (start) =>
+    doc.applyStructure({
+      document: 'doc',
+      revision: 0,
+      op: { type: 'create', layer: layer.id, start },
+    });
+  const current = doc.compile();
+  assert.throws(() => create(-1), /invalid start/i);
+  assert.equal(await current, 'realtime');
+
+  const pending = doc.compile();
+  assert.equal(create(2.5), true);
   await assert.rejects(pending, aborted);
 });
 

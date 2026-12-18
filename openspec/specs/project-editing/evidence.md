@@ -116,3 +116,52 @@ also cover ramped clocks, musical rounding, mixed tracks and exact undo.
 grips, nesting, interruption, overlap, a pending draft and extension beyond
 beat 654. Verification uses `pnpm rust:verify`, `pnpm rust:ui:test`, both
 desktop Clippy builds, the restart probe and an offline playback loop.
+
+## Phase 20 create, duplicate and remove
+
+The primary reference is Electron at `8c5fb47b6`. See [score menus](../../../packages/blue-app/src/renderer/components/workbench/panels/score/layer-groups/ScoreTimeCanvasContextMenus.tsx),
+[canvas](../../../packages/blue-app/src/renderer/components/workbench/panels/score/layer-groups/ScoreTimeCanvas.tsx)
+and [snap rules](../../../packages/blue-app/src/renderer/components/workbench/panels/score/snap-grid-utils.ts).
+Creation floors to the grid. Motion still uses nearest. The desktop offers
+one layer-local Duplicate in place of the full clipboard workflow. Remove is
+menu-only so text editing retains its keys. The right-click highlight is
+transient to preserve the previous editor and caret if dismissed.
+
+Reproduced with the starter score and Phase 18 rulers, shortening the melody
+to three beats and duplicating it once through the Node WASM bindings. Opened
+the resulting XML in both applications. Captured direct frames at 1200 logical
+pixels, 100% zoom and 2× display scale. The bars meet at x=512 and span x=212–812
+in both. Compared an object menu opened at (320, 198) in each renderer.
+The desktop uses Electron's dark menu and highlight colors, a white selected
+outline and a divider before Remove. The Kit menu fits its two implemented
+commands. Its spacing, font weight and the surrounding dock layout differ.
+
+[Timeline](../../../apps/blue-gpui/src/timeline/structure.rs) binds each menu
+to one document, revision, navigation path and viewport. Following pauses
+during the popup. Scroll, navigation, scale, lost trigger, a competing draft
+or stale revision invalidate its choices. [Draft reconciliation](../../../apps/blue-gpui/src/project/draft.rs)
+retains one dock panel, selects added and restored IDs, and detaches deleted
+buffers. Removing the selected phrase falls back to a surviving phrase or
+the non-writable empty state. Menu commands use the same history, generation
+invalidation and player stop path as other project edits.
+
+[Native tests](../../../rust/crates/blue-data/tests/structure.rs) check exact
+keys through history, abandoned branches, clip order and safe nesting.
+[Session tests](../../../apps/blue-gpui/src/project/session.rs) verify that a
+duplicate exceeding the node budget cannot overwrite the saved file.
+The same 90,000-processor case rejected WASM export until removal.
+The save guard checks XML syntax and reader limits. Semantic round trips are
+covered separately by [live TypeScript parity](../../../rust/parity/structure20.mjs)
+for creation, duplication, editing, removal and reload, including timeline,
+XML, realtime and disk CSD. [Menu tests](../../../apps/blue-gpui/src/timeline/structure_test.rs)
+and [editor tests](../../../apps/blue-gpui/src/score_editor_test.rs) cover
+pointer and keyboard selection, stale prompts, follow, focus, first and last
+phrases, history and file reopening.
+
+Ran `pnpm rust:verify`, `pnpm rust:ui:test`, both desktop Clippy builds, the
+macOS bundle, the zoom restart probe and the silent engine loop. Native, Node
+and Chromium WASM each passed 321 XML and 196 CSD cases. All 134 example paths
+loaded before and after canonicalization. The unchanged host-free generation
+manifest covers 27 successful distinct originals and 50 first diagnostics.
+Workspace tests and lint passed. Physical-device audio and controlled timing
+remain separate.

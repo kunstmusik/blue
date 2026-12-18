@@ -170,7 +170,11 @@ impl PlacementBounds {
     }
 }
 
-fn checked_end(start: f64, duration: f64, context: &TimeContext) -> Result<f64, &'static str> {
+pub(in crate::project::score) fn checked_end(
+    start: f64,
+    duration: f64,
+    context: &TimeContext,
+) -> Result<f64, &'static str> {
     let end = start + duration;
     if start < 0. || !start.is_finite() || !end.is_finite() || end <= start {
         return Err(INVALID_BOUNDS);
@@ -184,7 +188,7 @@ fn checked_end(start: f64, duration: f64, context: &TimeContext) -> Result<f64, 
     Ok(end)
 }
 
-fn coordinate_at(
+pub(in crate::project::score) fn coordinate_at(
     previous: Coordinate,
     beat: f64,
     duration: bool,

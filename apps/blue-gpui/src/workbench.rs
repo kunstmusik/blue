@@ -5,7 +5,7 @@ mod orchestra;
 use orchestra::Orchestra;
 #[path = "timeline.rs"]
 mod timeline;
-use timeline::{PickScore, SetMarker, SetPlacement, SetRange, Timeline};
+use timeline::{PickScore, SetMarker, SetPlacement, SetRange, SetStructure, Timeline};
 #[path = "transport.rs"]
 pub(crate) mod transport;
 
@@ -237,6 +237,22 @@ impl Workbench {
                         },
                     )
                     .detach();
+                    cx.subscribe_in(
+                        &score,
+                        window,
+                        |this, _, event: &SetStructure, window, cx| {
+                            use blue_data::project::{ProjectOperation, StructureEdit};
+                            let label = match &event.0.op {
+                                StructureEdit::Create { .. } => "Add GenericScore",
+                                StructureEdit::Duplicate { .. } => "Duplicate GenericScore",
+                                StructureEdit::Delete { .. } => "Delete GenericScore",
+                                StructureEdit::Restore(_) => return,
+                            };
+                            let edit = ProjectOperation::Structure(event.0.clone());
+                            this.project_command(Command::Operation(&edit, label), window, cx);
+                        },
+                    )
+                    .detach();
                     cx.observe(&score, |_, _, cx| cx.notify()).detach();
                     timeline = Some(score.clone());
                     let tab = pane("Score", score, cx);
@@ -244,13 +260,10 @@ impl Workbench {
                     center.push(tab);
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
                     center.push(pane("Orchestra", orchestra, cx));
-                    score_editor = preview.read(cx).selected_score().is_some().then(|| {
-                        let editor = cx.new(|cx| ScoreEditor::new(preview.clone(), cx));
-                        let editor = pane("Score Object Editor", editor, cx);
-                        let id = PanelId::from(editor.entity_id());
-                        bottom.push(editor);
-                        id
-                    });
+                    let editor = cx.new(|cx| ScoreEditor::new(preview.clone(), cx));
+                    let editor = pane("Score Object Editor", editor, cx);
+                    score_editor = Some(editor.entity_id().into());
+                    bottom.push(editor);
                     cx.subscribe_in(&preview, window, Self::select_project_target)
                         .detach();
                     cx.observe_in(&preview, window, |_, project, window, cx| {
@@ -383,7 +396,7 @@ impl Workbench {
             DockExtent::new(
                 DockPlacement::Bottom,
                 match playback {
-                    Playback::Project(p) if p.read(cx).selected_score().is_some() => 245.,
+                    Playback::Project(p) if p.read(cx).history().is_some() => 245.,
                     Playback::Project(_) => 175.,
                     _ => 275.,
                 },
@@ -475,7 +488,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !project.read(cx).selection_is_current(&selection.target) {
+        if !project.read(cx).selection_is_current(selection, cx) {
             return;
         }
         if selection.apply {
@@ -491,7 +504,9 @@ impl Workbench {
             self.show_panel(panels.details, window, cx);
             self.show_panel(editor, window, cx);
         }
-        project.update(cx, |p, cx| p.accept_selection(selection, window, cx));
+        project.update(cx, |p, cx| {
+            p.accept_selection(&selection.target, window, cx)
+        });
     }
 
     // Take a snapshot outside Timeline's update so the document command can

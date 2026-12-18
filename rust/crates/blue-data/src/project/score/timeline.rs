@@ -48,6 +48,7 @@ pub struct KeyedTimelineGroup {
 #[derive(Clone, Debug, PartialEq)]
 pub struct KeyedTimelineLayer {
     pub key: LayerKey,
+    pub accepts_new_phrase: bool,
     pub name: String,
     pub muted: bool,
     pub solo: bool,
@@ -117,6 +118,13 @@ impl ProjectDocument {
         };
         KeyedTimelineLayer {
             key: LayerKey::new(document, node.key),
+            accepts_new_phrase: self
+                .identities
+                .score_path(node.key, crate::project::editing::identity::Kind::Layer)
+                .is_some_and(|path| {
+                    self.project()
+                        .is_some_and(|p| p.score.accepts_new_phrase(&path))
+                }),
             name: name.clone(),
             muted,
             solo,

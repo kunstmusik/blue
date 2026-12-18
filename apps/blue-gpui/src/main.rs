@@ -224,6 +224,11 @@ fn configure(cx: &mut App) {
         t.muted_foreground = rgb(0x9aa8c2).into();
         t.border = rgb(0x273c5e).into();
         t.primary = rgb(0x6b9ee8).into();
+        t.popover = rgb(0x1e1e3a).into();
+        t.popover_foreground = rgb(0xeef4ff).into();
+        t.accent = rgba(0x5677b675).into();
+        t.tokens.accent = t.accent.into();
+        t.accent_foreground = rgb(0xffffff).into();
         t.tab_bar = rgb(0x10192a).into();
         t.tab = t.tab_bar;
         t.tab_active = rgb(0x203556).into();

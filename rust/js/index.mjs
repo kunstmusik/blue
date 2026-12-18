@@ -108,6 +108,16 @@ export class BlueProject {
     return changed;
   }
 
+  editableScoreLayers() {
+    return JSON.parse(this.#current().editableScoreLayers());
+  }
+
+  applyStructure(patch) {
+    const changed = this.#current().applyStructure(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

@@ -1,6 +1,9 @@
 //! The document owns these keys independently of its authored project data.
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use crate::project::{BlueData, score::nodes::ScoreNode};
 
@@ -36,6 +39,12 @@ document_key!(AssignmentKey, "instrument");
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) struct NodeId(pub(super) u64);
 
+impl NodeId {
+    pub(in crate::project) fn score_target_id(self, document: &str) -> String {
+        format!("{document}:{}", self.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::project) enum Kind {
     Group,
@@ -54,6 +63,7 @@ struct Node {
 
 /// A new or removed subtree owns its keys until attached. The allocation
 /// counter belongs to the live index and never travels with this payload.
+#[derive(Clone, Debug)]
 pub(in crate::project) struct DetachedKeys {
     id: NodeId,
     kind: Kind,
@@ -61,6 +71,10 @@ pub(in crate::project) struct DetachedKeys {
 }
 
 impl DetachedKeys {
+    pub(in crate::project) fn id(&self) -> NodeId {
+        self.id
+    }
+
     fn allocate(kind: Kind, next: &mut u64) -> Result<Self, &'static str> {
         let id = NodeId(*next);
         *next = next
@@ -84,11 +98,11 @@ impl DetachedKeys {
 }
 
 /// Ordered siblings and their reverse locators. Slots never leave the document.
-/// Only the live document may allocate keys. A clone is a snapshot of the
-/// same document and retains its logical keys.
+/// A clone retains its logical keys. The monotonic frontier is shared because
+/// snapshots of the same document can otherwise allocate colliding keys.
 #[derive(Clone, Debug, Default)]
 pub(in crate::project) struct IdentityIndex {
-    next: u64,
+    next: Arc<AtomicU64>,
     groups: Vec<NodeId>,
     assignments: Vec<NodeId>,
     nodes: HashMap<NodeId, Node>,
@@ -102,7 +116,7 @@ impl IdentityIndex {
             index.insert(None, index.groups.len(), branch);
         }
         for slot in 0..project.assignment.iter().len() {
-            let branch = DetachedKeys::allocate(Kind::Assignment, &mut index.next)?;
+            let branch = index.allocate(|next| DetachedKeys::allocate(Kind::Assignment, next))?;
             index.insert(None, slot, branch);
         }
         index.debug_validate(project);
@@ -110,13 +124,28 @@ impl IdentityIndex {
     }
 
     pub(in crate::project) fn allocate_score_branch(
-        &mut self,
+        &self,
         node: ScoreNode<'_>,
     ) -> Result<DetachedKeys, &'static str> {
-        let mut next = self.next;
-        let branch = DetachedKeys::score_node(node, &mut next)?;
-        self.next = next;
-        Ok(branch)
+        self.allocate(|next| DetachedKeys::score_node(node, next))
+    }
+
+    fn allocate(
+        &self,
+        build: impl Fn(&mut u64) -> Result<DetachedKeys, &'static str>,
+    ) -> Result<DetachedKeys, &'static str> {
+        let mut base = self.next.load(Ordering::Relaxed);
+        loop {
+            let mut next = base;
+            let branch = build(&mut next)?;
+            match self
+                .next
+                .compare_exchange_weak(base, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return Ok(branch),
+                Err(actual) => base = actual,
+            }
+        }
     }
 
     /// Publish the keys of a prepared splice after its model slot is validated.
@@ -178,7 +207,6 @@ impl IdentityIndex {
         }
     }
 
-    #[cfg(test)]
     pub(in crate::project) fn remove(&mut self, id: NodeId) -> Option<DetachedKeys> {
         let &Node {
             kind, parent, slot, ..
@@ -192,7 +220,6 @@ impl IdentityIndex {
         Some(self.detach(id))
     }
 
-    #[cfg(test)]
     fn detach(&mut self, id: NodeId) -> DetachedKeys {
         let node = self.nodes.remove(&id).unwrap();
         DetachedKeys {
@@ -216,6 +243,17 @@ impl IdentityIndex {
 
     pub(in crate::project) fn children(&self, key: NodeId) -> &[NodeId] {
         &self.nodes[&key].children
+    }
+
+    pub(in crate::project) fn contains(&self, key: NodeId) -> bool {
+        self.nodes.contains_key(&key)
+    }
+
+    pub(in crate::project) fn placement_slot(&self, key: NodeId) -> Option<(NodeId, usize)> {
+        let node = self.nodes.get(&key)?;
+        let parent = node.parent?;
+        (node.kind == Kind::Placement && self.nodes[&parent].kind == Kind::Layer)
+            .then_some((parent, node.slot))
     }
 
     pub(in crate::project) fn assignment_slot(&self, key: NodeId) -> Option<usize> {
@@ -286,7 +324,8 @@ impl IdentityIndex {
             assert!(node.children.is_empty());
         }
         assert_eq!(self.nodes.len(), seen.len());
-        assert!(seen.iter().all(|id| id.0 < self.next));
+        let frontier = self.next.load(Ordering::Relaxed);
+        assert!(seen.iter().all(|id| id.0 < frontier));
     }
 }
 
@@ -304,8 +343,8 @@ mod tests {
         );
         assert!(report.ok, "{report:?}");
         let project = doc.project().unwrap();
-        let mut index = IdentityIndex {
-            next: u64::MAX - 1,
+        let index = IdentityIndex {
+            next: Arc::new(AtomicU64::new(u64::MAX - 1)),
             ..IdentityIndex::default()
         };
         assert!(
@@ -313,7 +352,7 @@ mod tests {
                 .allocate_score_branch(project.score.group_nodes().next().unwrap())
                 .is_err()
         );
-        assert_eq!(index.next, u64::MAX - 1);
+        assert_eq!(index.next.load(Ordering::Relaxed), u64::MAX - 1);
         assert!(index.nodes.is_empty());
     }
 

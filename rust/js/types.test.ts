@@ -34,6 +34,22 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       // @ts-expect-error an instrument edit requires a target
       project.patch(null, { instrument: { text: '' } });
     }
+    for (const layer of project.editableScoreLayers()) {
+      const { document, revision } = project.patch(null, {});
+      const [groupIndex, layerIndex] = layer.path;
+      if (project.scoreTimeline()[groupIndex].layers[layerIndex].name === layer.name) {
+        const changed: boolean = project.applyStructure({
+          document,
+          revision,
+          op: { type: 'create', layer: layer.id, start: 0 },
+        });
+        if (changed && project.revision() === revision) throw new Error('Expected a new revision');
+      }
+      // @ts-expect-error creation requires a layer ID and start beat
+      project.applyStructure({ document, revision, op: { type: 'create', target: layer.id } });
+      // @ts-expect-error structural edits do not accept history-only operations
+      project.applyStructure({ document, revision, op: { type: 'restore', target: layer.id } });
+    }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({
       document,

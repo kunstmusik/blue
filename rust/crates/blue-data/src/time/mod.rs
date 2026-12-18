@@ -7,11 +7,16 @@ mod tempo;
 pub use meter::{MeterChange, MusicalPosition};
 use serde::{Deserialize, Serialize};
 pub use smpte::format_smpte;
-pub(crate) use smpte::nearest_smpte_frame_seconds;
+pub(crate) use smpte::snap_smpte_frame_seconds;
 pub use tempo::{Curve, TempoMap, TempoPoint};
 
 const MAX_FRAME: i64 = (1_i64 << 53) - 1;
 const PPQ: f64 = 960.0;
+
+pub(crate) enum SnapMode {
+    Nearest,
+    Floor,
+}
 
 /// Inputs to an immutable conversion context. Defaults to 44.1 kHz, 4/4 and
 /// disabled tempo (one beat per second). Later changes at the same bar win.
@@ -99,8 +104,8 @@ impl TimeContext {
         self.meters.entries()
     }
 
-    pub(crate) fn snap_to_meter(&self, beat: f64, subdivision: Option<f64>) -> f64 {
-        self.meters.snap_nearest(beat, subdivision)
+    pub(crate) fn snap_to_meter(&self, beat: f64, subdivision: Option<f64>, mode: SnapMode) -> f64 {
+        self.meters.snap(beat, subdivision, mode)
     }
 
     /// Formats a nonnegative beat position in the active meter. Rounding

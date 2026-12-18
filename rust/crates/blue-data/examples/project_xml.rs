@@ -1,7 +1,7 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 use blue_data::project::{
     InstrumentEdit, MarkerEdit, MarkerPatch, MarkerState, PlacementEdit, ProjectDocument,
-    ProjectEdit, ProjectOperation,
+    ProjectEdit, ProjectOperation, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -36,6 +36,8 @@ struct Case {
     marker_edits: Option<Vec<MarkerEdit>>,
     #[serde(rename = "placementEdits")]
     placement_edits: Option<Vec<PlacementEdit>>,
+    #[serde(rename = "structureStart")]
+    structure_start: Option<f64>,
 }
 
 fn assert_blocked(doc: &ProjectDocument) {
@@ -173,6 +175,93 @@ fn exercise_placements(
     json!({ "steps": steps, "reopened": reopened })
 }
 
+fn submit_structure(doc: &mut ProjectDocument, op: StructureEdit) {
+    let base = doc.patch(None, ProjectEdit::default());
+    let patch = StructurePatch {
+        document: base.document,
+        revision: base.revision,
+        op,
+    };
+    assert!(
+        doc.submit(ProjectOperation::Structure(patch))
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(doc.revision(), base.revision + 1);
+}
+
+fn structure_snapshot(doc: &ProjectDocument) -> Value {
+    json!({
+        "layers": doc.editable_score_layers(),
+        "xml": doc.project().unwrap().save_xml(),
+        "csd": compile_pair(doc, false, false, false),
+        "timeline": timeline(doc),
+    })
+}
+
+fn exercise_structure(
+    doc: &mut ProjectDocument,
+    start: f64,
+    diagnostics: &Value,
+    name: &str,
+) -> Value {
+    let layers = doc.editable_score_layers();
+    let layer = layers.iter().find(|layer| layer.path == [0, 1]).unwrap();
+    let original = doc.score_targets();
+    submit_structure(
+        doc,
+        StructureEdit::Create {
+            layer: layer.id.clone(),
+            start,
+        },
+    );
+    let with_source = doc.score_targets();
+    assert_eq!(&with_source[..1], original.as_slice());
+    let source = &with_source[1].id;
+    let created = structure_snapshot(doc);
+
+    submit_structure(
+        doc,
+        StructureEdit::Duplicate {
+            target: source.clone(),
+        },
+    );
+    let with_copy = doc.score_targets();
+    assert_eq!(&with_copy[..2], with_source.as_slice());
+    let copy = &with_copy[2].id;
+    assert_ne!(source, copy);
+    let duplicated = structure_snapshot(doc);
+
+    let patch = doc.patch(
+        Some(copy.clone()),
+        ProjectEdit {
+            score_text: Some("i1 0 2 550 0.2".into()),
+            ..ProjectEdit::default()
+        },
+    );
+    doc.apply_patch(patch).unwrap();
+    assert_eq!(&doc.score_targets()[..2], with_source.as_slice());
+    let edited = structure_snapshot(doc);
+
+    submit_structure(
+        doc,
+        StructureEdit::Delete {
+            target: source.clone(),
+        },
+    );
+    let remaining = doc.score_targets();
+    assert_eq!(&remaining[..1], original.as_slice());
+    assert_eq!(&remaining[1].id, copy);
+    let deleted = structure_snapshot(doc);
+    let saved = doc.project().unwrap().save_xml();
+    assert_eq!(&reload(doc, &saved, name), diagnostics);
+    let reopened = structure_snapshot(doc);
+    json!({
+        "created": created, "duplicated": duplicated, "edited": edited,
+        "deleted": deleted, "reopened": reopened,
+    })
+}
+
 fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     let previous = doc.project().map(|p| p.save_xml());
     let report = doc.load_xml(&case.xml, &case.name, &case.prefix);
@@ -278,6 +367,9 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     if let Some(edits) = case.placement_edits {
         result["placements"] = exercise_placements(doc, edits, &reopen, &case.name);
+    }
+    if let Some(start) = case.structure_start {
+        result["structure"] = exercise_structure(doc, start, &reopen, &case.name);
     }
     result
 }

@@ -206,14 +206,17 @@ impl ProjectSession {
         }
     }
 
-    fn refresh(&mut self, change: Option<ChangeKind>) {
+    fn refresh(&mut self, change: Option<&ChangeKind>) {
         let document = self.document().unwrap();
         let transport = document.transport();
         let markers = document.marker_state();
         // A text change affects only the corresponding editor lists. Every
         // transport snapshot carries a revision, including after undo.
-        let targets = matches!(change, None | Some(ChangeKind::Text { score: true, .. }))
-            .then(|| document.score_targets());
+        let targets = matches!(
+            change,
+            None | Some(ChangeKind::Text { score: true, .. } | ChangeKind::Structure(_))
+        )
+        .then(|| document.score_targets());
         let instruments = matches!(
             change,
             None | Some(ChangeKind::Text {
@@ -276,7 +279,7 @@ impl ProjectSession {
             }
         }
         if committed || retargeted {
-            self.refresh(change);
+            self.refresh(change.as_ref());
         }
         Ok(Outcome {
             change,
@@ -297,7 +300,12 @@ impl ProjectSession {
             }
         }
         let state = history.state();
-        let xml = history.document().project().unwrap().save_xml();
+        let xml = history
+            .document()
+            .project()
+            .unwrap()
+            .checked_save_xml()
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let publication = match save {
             Save::Existing => {
                 self.file.save(xml)?;
@@ -349,6 +357,48 @@ mod tests {
 
     fn xml(session: &ProjectSession) -> String {
         session.document().unwrap().project().unwrap().save_xml()
+    }
+
+    #[test]
+    fn oversized_duplicate_cannot_overwrite_the_last_reopenable_file() {
+        use blue_data::project::StructureEdit;
+        // One valid chain grows past the canonical XML node limit on duplication.
+        let chain =
+            r#"<noteProcessor type="blue.noteProcessor.RetrogradeProcessor"/>"#.repeat(90_000);
+        let source = SINE
+            .replace(
+                "<score>i1",
+                &format!("<noteProcessorChain>{chain}</noteProcessorChain><score>i1"),
+            )
+            .replace(
+                r#"<soundLayer name="Layer 1">"#,
+                r#"<soundLayer name="Layer 1" muted="true">"#,
+            );
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("large.blue");
+        fs::write(&file, &source).unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None);
+        let doc = session.document().unwrap();
+        assert!(doc.project().unwrap().checked_save_xml().is_ok());
+        let target = doc.score_targets()[0].id.clone();
+        let operation =
+            ProjectOperation::Structure(doc.structure_patch(StructureEdit::Duplicate { target }));
+        let outcome = session
+            .execute(
+                Edit::Operation(&operation, "Duplicate GenericScore"),
+                Some(Save::Existing),
+                || {},
+            )
+            .unwrap();
+        assert_eq!(
+            outcome.publication.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(session.history().unwrap().dirty());
+        assert_eq!(fs::read_to_string(&file).unwrap(), source);
+        session.execute(Edit::Undo, None, || {}).unwrap();
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(session.targets.len(), 1);
     }
 
     #[test]

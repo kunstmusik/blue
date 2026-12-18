@@ -39,11 +39,12 @@ impl Eq for HistoryState {}
 pub enum ProjectOperation {
     Text(ProjectPatch),
     Transport(TransportPatch),
+    Structure(super::StructurePatch),
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChangeKind {
     Text {
         title: bool,
@@ -53,6 +54,7 @@ pub enum ChangeKind {
     Transport,
     Marker,
     Placement,
+    Structure(super::StructureChange),
 }
 
 #[derive(Debug)]
@@ -95,6 +97,7 @@ impl ProjectOperation {
             Self::Text(p) => (&p.document, p.revision),
             Self::Marker(p) => (&p.document, p.revision),
             Self::Placement(p) => (&p.document, p.revision),
+            Self::Structure(p) => (&p.document, p.revision),
             Self::Transport(p) => (&p.document, p.revision),
         }
     }
@@ -147,15 +150,15 @@ impl ProjectDocument {
                 score,
                 instrument,
             },
-        ) = (&mut operation, kind)
+        ) = (&mut operation, &kind)
         {
-            if !title {
+            if !*title {
                 patch.edit.title = None;
             }
-            if !score {
+            if !*score {
                 patch.edit.score_text = None;
             }
-            if !instrument {
+            if !*instrument {
                 patch.edit.instrument = None;
             }
         }
@@ -206,6 +209,7 @@ impl ProjectDocument {
             ProjectOperation::Text(p) => self.swap_text(p)?,
             ProjectOperation::Marker(p) => self.swap_marker(p)?,
             ProjectOperation::Placement(p) => self.swap_placement(p)?,
+            ProjectOperation::Structure(p) => self.swap_structure(p)?,
             ProjectOperation::Transport(p) => self.swap_transport(p, matches!(mode, Mode::Wire))?,
         };
         if change.is_some() || matches!(mode, Mode::Wire) {

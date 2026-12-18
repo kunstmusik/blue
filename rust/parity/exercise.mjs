@@ -194,6 +194,67 @@ function exercisePlacements(handle, edits, reload) {
   };
 }
 
+function exerciseStructure(handle, start, reload) {
+  const save = () => handle.saveXml();
+  const readLayers = () => handle.editableScoreLayers();
+  const initialLayers = readLayers();
+  const layer = JSON.parse(initialLayers).find(({ path }) => path.join('/') === '0/1');
+  const snapshot = () => ({
+    layers: JSON.parse(readLayers()),
+    xml: save(),
+    csd: compilePair(handle, save),
+    timeline: readTimeline(handle),
+  });
+  const apply = (patch) => handle.applyStructure(JSON.stringify(patch));
+  const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
+  function submit(op) {
+    const revision = handle.revision();
+    const patch = { document, revision, op };
+    if (apply(patch) !== true) throw new Error('Structure did not change');
+    const xml = save();
+    expectError(() => apply(patch));
+    if (save() !== xml || handle.revision() !== revision + 1 || readLayers() !== initialLayers)
+      throw new Error('Wrong structure revision, layer or save');
+  }
+  const original = save();
+  const targets = () => JSON.parse(handle.scoreTargets());
+  const [neighbor] = targets();
+  const op = { type: 'create', layer: layer.id, start };
+  expectError(() => apply([document, revision, op]));
+  expectError(() => apply({ document, revision, op: ['create', layer.id, start] }));
+  expectError(() => apply({ document, revision, op, history: true }));
+  expectError(() => apply({ document, revision, op: { ...op, history: true } }));
+  expectError(() => apply({ document, revision, op: { type: 'restore', target: neighbor.id } }));
+  expectError(() => apply({ document, revision, op: { ...op, layer: neighbor.id } }));
+  if (save() !== original || handle.revision() !== revision)
+    throw new Error('Rejected structure patch changed the project');
+
+  submit(op);
+  const source = targets()[1];
+  const created = snapshot();
+  submit({ type: 'duplicate', target: source.id });
+  const copy = targets()[2];
+  if (copy.id === source.id || copy.text !== source.text)
+    throw new Error('Duplicate lost identity or source text');
+  const duplicated = snapshot();
+
+  handle.applyPatch(handle.patch(copy.id, JSON.stringify({ scoreText: 'i1 0 2 550 0.2' })));
+  const edited = snapshot();
+  submit({ type: 'delete', target: source.id });
+  const deleted = snapshot();
+  const [remainingNeighbor, remainingCopy] = targets();
+  if (remainingNeighbor.id !== neighbor.id || remainingCopy.id !== copy.id)
+    throw new Error('Deleting a phrase changed a surviving target');
+  const remainingRevision = handle.revision();
+  expectError(() =>
+    apply({ document, revision: remainingRevision, op: { type: 'delete', target: source.id } }),
+  );
+  if (save() !== deleted.xml || handle.revision() !== remainingRevision)
+    throw new Error('A deleted target still accepts edits');
+  reload(deleted.xml);
+  return { created, duplicated, edited, deleted, reopened: snapshot() };
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }) {
   const handle = new Project();
   const independent = new Project();
@@ -235,6 +296,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         timeline,
         markerEdits,
         placementEdits,
+        structureStart,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -363,6 +425,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         };
         if (markerEdits) result.markers = exerciseMarkers(handle, markerEdits, csd.at(-1), reload);
         if (placementEdits) result.placements = exercisePlacements(handle, placementEdits, reload);
+        if (structureStart !== undefined)
+          result.structure = exerciseStructure(handle, structureStart, reload);
         return result;
       },
     );

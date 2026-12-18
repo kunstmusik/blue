@@ -1369,3 +1369,6 @@ fn project_undo_settles_and_reverses_the_first_inline_marker_edit(cx: &mut TestA
 
 #[path = "timeline/placement_test.rs"]
 mod placement_tests;
+
+#[path = "timeline/structure_test.rs"]
+mod structure_tests;

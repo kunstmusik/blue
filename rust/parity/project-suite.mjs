@@ -10,6 +10,7 @@ import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
 import { markerCases, markerReference } from './markers18.mjs';
 import { placementCases, placementReference } from './placement19.mjs';
+import { structureCases, structureReference } from './structure20.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
@@ -195,6 +196,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       compile = reject || requiresHost ? undefined : 'both',
       markerEdits,
       placementEdits,
+      structureStart,
     } = {},
   ) {
     if (
@@ -227,6 +229,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       requiresHost,
       markerEdits,
       placementEdits,
+      structureStart,
     });
     const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
     if (report.ok) {
@@ -312,6 +315,14 @@ export function projectSuite(matches, prefixes = new Map()) {
             saved,
             placementEdits,
             after,
+            (text) => load(text, result.reopen),
+            timelineReference,
+          );
+        }
+        if (structureStart !== undefined) {
+          result.structure = structureReference(
+            saved,
+            structureStart,
             (text) => load(text, result.reopen),
             timelineReference,
           );
@@ -644,6 +655,7 @@ for (const [category, suites] of Object.entries({
   project: [projectCases4, markerCases],
   score: [
     placementCases,
+    structureCases,
     scoreCases,
     processorCases7,
     objectCases,
@@ -676,6 +688,27 @@ function comparable(report, label) {
       return details;
     }),
   };
+}
+
+function verifyStructure(actual, expected, label) {
+  for (const [name, reference] of Object.entries(expected)) {
+    const step = label + ' structure ' + name;
+    const { layers, timeline, xml, csd } = actual[name];
+    const ids = layers.map(({ id }) => id);
+    assert.ok(
+      ids.every((id) => typeof id === 'string' && id.length),
+      step,
+    );
+    assert.equal(new Set(ids).size, ids.length, step);
+    assert.deepEqual(
+      layers.map(({ id: _id, ...fields }) => fields),
+      reference.layers,
+      step,
+    );
+    assert.equal(xml, reference.xml, step);
+    assert.deepEqual(csd, reference.csd, step);
+    verifyTimeline(timeline, reference.timeline, step);
+  }
 }
 
 function verifyProjects(host, results, cases, expected) {
@@ -737,6 +770,7 @@ function verifyProjects(host, results, cases, expected) {
       }
       verifyPlacement(actual.reopened, expected.reopened, 'reopen');
     }
+    if (reference.structure) verifyStructure(result.structure, reference.structure, label);
     const fromRust = load(result.edited, reference.reopen);
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');

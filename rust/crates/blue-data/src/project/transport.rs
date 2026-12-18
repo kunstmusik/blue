@@ -1,5 +1,7 @@
 use super::{ProjectDocument, timing::TimeState};
-use crate::time::{Curve, MeterChange, TempoMap, TempoPoint, TimeContext, TimeInput, TimePosition};
+use crate::time::{
+    Curve, MeterChange, SnapMode, TempoMap, TempoPoint, TimeContext, TimeInput, TimePosition,
+};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -139,11 +141,21 @@ impl Transport {
 
     /// Local timeline pixels per beat before application and display zoom.
     pub fn snap_beat_at_scale(&self, beat: f64, pixels_per_beat: f64) -> f64 {
+        self.snap_at_scale(beat, pixels_per_beat, SnapMode::Nearest)
+    }
+
+    /// Snaps a new object's start to the preceding grid point at the local timeline scale.
+    pub fn snap_creation_beat_at_scale(&self, beat: f64, pixels_per_beat: f64) -> f64 {
+        self.snap_at_scale(beat, pixels_per_beat, SnapMode::Floor)
+    }
+
+    fn snap_at_scale(&self, beat: f64, pixels_per_beat: f64, mode: SnapMode) -> f64 {
         let beat = beat.max(0.);
         if self.state.snap_uses_frames() {
-            return crate::time::nearest_smpte_frame_seconds(
+            return crate::time::snap_smpte_frame_seconds(
                 self.project_seconds_at(beat),
                 self.smpte_frame_rate(),
+                mode,
             )
             .map(|seconds| self.project_beat_at(seconds))
             .filter(|beat| beat.is_finite())
@@ -159,9 +171,13 @@ impl Transport {
         if self.state.snap_uses_meter() && beat.is_finite() {
             return self
                 .context
-                .snap_to_meter(beat, (step < 4.).then_some(step));
+                .snap_to_meter(beat, (step < 4.).then_some(step), mode);
         }
-        let result = (beat / step).round() * step;
+        let coordinate = beat / step;
+        let result = match mode {
+            SnapMode::Nearest => coordinate.round(),
+            SnapMode::Floor => coordinate.floor(),
+        } * step;
         if result.is_finite() && step > 0. {
             result
         } else {
@@ -415,6 +431,68 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn creation_snap_floors_fixed_grid_when_enabled() {
+        let unsnapped = transport(
+            "<timeState><snapEnabled>false</snapEnabled><snapValue>BEAT</snapValue></timeState>",
+            "",
+        );
+        assert_eq!(unsnapped.snap_creation_beat_at_scale(2.75, 100.), 2.75);
+
+        let view = snap_transport("BEAT");
+        assert_eq!(view.snap_creation_beat_at_scale(-0.25, 100.), 0.);
+        assert_eq!(view.snap_creation_beat_at_scale(2.75, 100.), 2.);
+        assert_eq!(view.snap_creation_beat_at_scale(3., 100.), 3.);
+        assert_eq!(view.snap_beat_at_scale(2.75, 100.), 3.);
+    }
+
+    #[test]
+    fn creation_snap_floors_the_active_meter_grid() {
+        let bars = snap_transport("BAR");
+        assert_eq!(bars.snap_creation_beat_at_scale(5.91, 100.), 3.);
+        assert_eq!(bars.snap_creation_beat_at_scale(6., 100.), 6.);
+        assert_eq!(bars.snap_creation_beat_at_scale(6. - 5e-10, 100.), 6.);
+        assert_eq!(bars.snap_creation_beat_at_scale(8.4, 100.), 6.);
+
+        let auto = snap_transport("AUTO");
+        assert_eq!(auto.snap_creation_beat_at_scale(5.75, 10.), 3.);
+        assert_eq!(auto.snap_creation_beat_at_scale(5.75, 20.), 5.);
+        assert_eq!(auto.snap_creation_beat_at_scale(5.75, 100.), 5.5);
+        assert_eq!(auto.snap_creation_beat_at_scale(13.375, 100.), 13.);
+        assert_eq!(auto.snap_creation_beat_at_scale(14. - 5e-10, 100.), 14.);
+    }
+
+    #[test]
+    fn creation_snap_floors_smpte_frames_on_the_project_clock() {
+        let view = snap_transport_with_tempo(
+            r#"<tempoPoint beat="0" tempo="60" curve="LINEAR"/>
+               <tempoPoint beat="4" tempo="120"/>"#,
+        );
+        let beat = view.project_beat_at(1.023);
+        assert_eq!(
+            view.snap_creation_beat_at_scale(beat, 100.),
+            view.project_beat_at(1.)
+        );
+        assert_eq!(
+            view.snap_beat_at_scale(beat, 100.),
+            view.project_beat_at(25. / 24.)
+        );
+        let boundary = view.project_beat_at(25. / 24.);
+        assert_eq!(view.snap_creation_beat_at_scale(boundary, 100.), boundary);
+
+        let fractional = transport(
+            r#"<timeState version="2">
+                <snapEnabled>true</snapEnabled><snapValue>FRAME</snapValue>
+                <smpteFrameRate>29.97</smpteFrameRate><smpteDropFrame>true</smpteDropFrame>
+            </timeState>"#,
+            "",
+        );
+        assert_eq!(
+            fractional.snap_creation_beat_at_scale(1799.6 * 1001. / 30000., 100.),
+            1799. * 1001. / 30000.
+        );
     }
 
     #[test]

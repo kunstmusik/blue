@@ -1,3 +1,4 @@
+use super::SnapMode;
 use serde::{Deserialize, Serialize};
 
 /// One position rounded to ticks (960 per beat), sixteenths with ticks,
@@ -62,8 +63,8 @@ impl MeterMap {
     }
 
     /// Snaps a nonnegative finite beat to a measure boundary or a subdivision
-    /// anchored at the start of its measure. Ties choose the earlier point.
-    pub(super) fn snap_nearest(&self, beat: f64, subdivision: Option<f64>) -> f64 {
+    /// anchored at the start of its measure. Nearest ties choose the earlier point.
+    pub(super) fn snap(&self, beat: f64, subdivision: Option<f64>, mode: SnapMode) -> f64 {
         // Match the tolerance used by the Electron score's snap-grid-utils.ts.
         const EPSILON: f64 = 1e-9;
         let threshold = (beat - EPSILON).max(0.);
@@ -100,11 +101,11 @@ impl MeterMap {
         } else {
             (start, end)
         };
-        if (beat - previous).abs() <= (next - beat).abs() {
-            previous
-        } else {
-            next
-        }
+        let use_next = match mode {
+            SnapMode::Nearest => (beat - previous).abs() > (next - beat).abs(),
+            SnapMode::Floor => next <= beat + EPSILON,
+        };
+        if use_next { next } else { previous }
     }
 
     pub fn at_beat(&self, beats: f64) -> Result<MusicalPosition, &'static str> {

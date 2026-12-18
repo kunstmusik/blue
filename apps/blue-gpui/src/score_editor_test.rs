@@ -2,7 +2,11 @@ use super::{
     Playback, Workbench,
     zoom_test::{init, open},
 };
-use crate::{Input, project::Preview};
+use crate::{
+    Input,
+    project::{Command, Preview},
+};
+use blue_data::project::{ProjectDocument, ProjectOperation, StructureEdit};
 use gpui_kit::{
     self as gpui, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext,
     component::dock::{DockPlacement, InsertTarget, PanelId},
@@ -171,26 +175,253 @@ fn read_only_project_keeps_output_only(cx: &mut TestAppContext) {
     assert_output_only(&shell, &mut view);
 }
 
+fn document<'a>(project: &'a Entity<Preview>, cx: &'a gpui::App) -> &'a ProjectDocument {
+    project.read(cx).history().unwrap().document()
+}
+
+fn structure(
+    shell: &Entity<Workbench>,
+    project: &Entity<Preview>,
+    edit: StructureEdit,
+    label: &'static str,
+    view: &mut VisualTestContext,
+) {
+    view.update(|window, cx| {
+        let operation = ProjectOperation::Structure(document(project, cx).structure_patch(edit));
+        shell.update(cx, |shell, cx| {
+            shell.project_command(Command::Operation(&operation, label), window, cx);
+        });
+    });
+    view.run_until_parked();
+}
+
+fn history_command(shell: &Entity<Workbench>, command: Command<'_>, view: &mut VisualTestContext) {
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.project_command(command, window, cx));
+    });
+    view.run_until_parked();
+}
+
 #[gpui::test]
-fn project_without_generic_score_keeps_output_only(cx: &mut TestAppContext) {
+fn first_phrase_reveals_editor_and_last_removal_reuses_its_panel(cx: &mut TestAppContext) {
     let mut xml = TARGETS.to_owned();
     xml.replace_range(
         xml.find("<soundLayer ").unwrap()
             ..xml.rfind("</soundLayer>").unwrap() + "</soundLayer>".len(),
         "<soundLayer/>",
     );
-    let (_dir, shell, p, mut view) = setup(cx, &xml, true);
-    cx.read(|cx| {
-        assert!(
-            p.read(cx)
-                .history()
+    let (_dir, shell, project, mut view) = setup(cx, &xml, true);
+    let (panel, layer, empty) = cx.read(|cx| {
+        let document = document(&project, cx);
+        assert!(document.score_targets().is_empty());
+        (
+            shell
+                .read(cx)
+                .project_panels
+                .as_ref()
                 .unwrap()
-                .document()
-                .score_targets()
-                .is_empty()
+                .score_editor
+                .unwrap(),
+            document.editable_score_layers()[0].id.clone(),
+            project.read(cx).draft.as_ref().unwrap().score.clone(),
         )
     });
-    assert_output_only(&shell, &mut view);
+    assert!(view.debug_bounds("project-score-empty").is_some());
+    view.update(|window, cx| {
+        shell.read(cx).area.clone().update(cx, |area, cx| {
+            area.toggle_dock(DockPlacement::Bottom, window, cx);
+        });
+    });
+    view.run_until_parked();
+    structure(
+        &shell,
+        &project,
+        StructureEdit::Create { layer, start: 0.0 },
+        "Add GenericScore",
+        &mut view,
+    );
+    let first = cx.read(|cx| {
+        let project_state = project.read(cx);
+        let first = document(&project, cx).score_targets().remove(0);
+        assert_eq!(project_state.selected_score(), Some(first.id.as_str()));
+        assert_ne!(project_state.draft.as_ref().unwrap().score, empty);
+        assert_eq!(
+            project_state.history().unwrap().undo_label(),
+            Some("Add GenericScore")
+        );
+        first
+    });
+    assert_editor(&mut view, &project, &first.text);
+
+    history_command(&shell, Command::Undo, &mut view);
+    cx.read(|cx| {
+        assert!(project.read(cx).selected_score().is_none());
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+    assert!(view.debug_bounds("project-score-empty").is_some());
+
+    history_command(&shell, Command::Redo, &mut view);
+    assert_editor(&mut view, &project, &first.text);
+    cx.read(|cx| assert_eq!(project.read(cx).selected_score(), Some(first.id.as_str())));
+
+    structure(
+        &shell,
+        &project,
+        StructureEdit::Delete {
+            target: first.id.clone(),
+        },
+        "Delete GenericScore",
+        &mut view,
+    );
+    assert!(view.debug_bounds("project-score-empty").is_some());
+    history_command(&shell, Command::Undo, &mut view);
+    assert_editor(&mut view, &project, &first.text);
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).selected_score(), Some(first.id.as_str()));
+        assert_eq!(
+            shell.read(cx).project_panels.as_ref().unwrap().score_editor,
+            Some(panel)
+        );
+    });
+    history_command(&shell, Command::Redo, &mut view);
+    assert!(view.debug_bounds("project-score-empty").is_some());
+}
+
+#[gpui::test]
+fn removing_another_phrase_keeps_the_selected_nested_editor(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, TARGETS, true);
+    let targets = cx.read(|cx| document(&project, cx).score_targets());
+    click(&mut view, "score-1");
+    assert_editor(&mut view, &project, &targets[1].text);
+    let editor = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().score.clone());
+    structure(
+        &shell,
+        &project,
+        StructureEdit::Delete {
+            target: targets[0].id.clone(),
+        },
+        "Delete GenericScore",
+        &mut view,
+    );
+    assert_editor(&mut view, &project, &targets[1].text);
+    cx.read(|cx| {
+        assert_eq!(
+            project.read(cx).selected_score(),
+            Some(targets[1].id.as_str())
+        );
+        assert_eq!(project.read(cx).draft.as_ref().unwrap().score, editor);
+        assert!(project.read(cx).history().unwrap().dirty());
+    });
+
+    history_command(&shell, Command::Undo, &mut view);
+    assert_editor(&mut view, &project, &targets[0].text);
+    cx.read(|cx| {
+        assert_eq!(
+            project.read(cx).selected_score(),
+            Some(targets[0].id.as_str())
+        );
+        assert!(!project.read(cx).history().unwrap().dirty());
+    });
+    let removed = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().score.clone());
+    history_command(&shell, Command::Redo, &mut view);
+    assert_editor(&mut view, &project, &targets[1].text);
+    view.update(|window, cx| {
+        removed.update(cx, |editor, cx| editor.set_value("stale draft", window, cx));
+        assert_eq!(
+            project.read(cx).selected_score(),
+            Some(targets[1].id.as_str())
+        );
+        assert!(!project.read(cx).pending(cx));
+        assert_eq!(
+            document(&project, cx).score_targets()[0].text,
+            targets[1].text
+        );
+    });
+}
+
+#[gpui::test]
+fn duplicate_cannot_replace_a_draft_and_late_switch_cannot_apply_it(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, TARGETS, true);
+    let original = cx.read(|cx| document(&project, cx).score_targets().remove(0));
+    let duplicate = || StructureEdit::Duplicate {
+        target: original.id.clone(),
+    };
+    let score = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().score.clone());
+    view.update(|window, cx| {
+        score.update(cx, |editor, cx| {
+            editor.set_value("i1 0 2 660 0.2", window, cx)
+        });
+    });
+    structure(
+        &shell,
+        &project,
+        duplicate(),
+        "Duplicate GenericScore",
+        &mut view,
+    );
+    assert_editor_text_is_uncommitted(cx, &project, &original.id, &original.text);
+    click(&mut view, "score-1");
+    assert!(cx.has_pending_prompt());
+    view.update(|window, cx| {
+        score.update(cx, |editor, cx| {
+            editor.set_value("i1 0 2 770 0.2", window, cx)
+        });
+    });
+    cx.simulate_prompt_answer("Apply");
+    view.run_until_parked();
+    assert_editor_text_is_uncommitted(cx, &project, &original.id, &original.text);
+
+    history_command(&shell, Command::Discard, &mut view);
+    structure(
+        &shell,
+        &project,
+        duplicate(),
+        "Duplicate GenericScore",
+        &mut view,
+    );
+    assert_editor(&mut view, &project, &original.text);
+    let copy = cx.read(|cx| {
+        let target = project.read(cx).selected_score().unwrap().to_owned();
+        assert_ne!(target, original.id);
+        assert_eq!(document(&project, cx).score_targets().len(), 3);
+        target
+    });
+    view.update(|window, cx| {
+        let new_editor = project.read(cx).draft.as_ref().unwrap().score.clone();
+        new_editor.update(cx, |editor, cx| {
+            editor.set_value("i1 0 2 880 0.2", window, cx)
+        });
+    });
+    history_command(&shell, Command::Apply, &mut view);
+    cx.read(|cx| {
+        let targets = document(&project, cx).score_targets();
+        assert_eq!(targets[0].id, original.id);
+        assert_eq!(targets[0].text, original.text);
+        assert_eq!(
+            targets
+                .iter()
+                .find(|target| target.id == copy)
+                .unwrap()
+                .text,
+            "i1 0 2 880 0.2"
+        );
+    });
+}
+
+fn assert_editor_text_is_uncommitted(
+    cx: &TestAppContext,
+    project: &Entity<Preview>,
+    id: &str,
+    original: &str,
+) {
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).selected_score(), Some(id));
+        assert!(project.read(cx).pending(cx));
+        assert!(!project.read(cx).history().unwrap().dirty());
+        let targets = document(project, cx).score_targets();
+        assert_eq!(targets.len(), 2);
+        assert_eq!(targets[0].text, original);
+    });
 }
 
 #[gpui::test]

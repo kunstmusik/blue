@@ -161,12 +161,29 @@ impl Score {
         }
     }
 
+    pub(super) fn in_pattern_group(&self, path: &[usize]) -> bool {
+        let group = path.first().and_then(|&slot| self.groups.get(slot));
+        matches!(group, Some(Group::Patterns(_)))
+    }
+
+    pub(super) fn sound_layer_mut(
+        &mut self,
+        path: &[usize],
+    ) -> Result<&mut SoundLayer, &'static str> {
+        if self.in_pattern_group(path) {
+            return Err("Pattern sources do not support placement edits");
+        }
+        match self.node_mut(path) {
+            Some(ScoreNodeMut::Layer(layer)) => Ok(layer),
+            _ => Err("Missing editable score layer"),
+        }
+    }
+
     pub(super) fn generic_placement_mut(
         &mut self,
         path: &[usize],
     ) -> Result<&mut super::SoundObjectFields, &'static str> {
-        let group = path.first().and_then(|&slot| self.groups.get(slot));
-        if matches!(group, Some(Group::Patterns(_))) {
+        if self.in_pattern_group(path) {
             return Err("Pattern sources do not support placement edits");
         }
         let Some(ScoreNodeMut::Placement(object)) = self.node_mut(path) else {

@@ -53,6 +53,7 @@ pub(super) struct Element {
 
 // Whitespace and text count as nodes. The largest bundled canonical project
 // has 315,771. Limit aggregate path expansion as well as any single path.
+pub(super) const MAX_ELEMENT_DEPTH: u32 = 64;
 const MAX_NODES: u32 = 350_000;
 const MAX_PATH_BYTES: usize = 24 * 1024 * 1024;
 
@@ -94,7 +95,7 @@ impl Element {
         path_budget: &mut usize,
     ) -> Result<Self> {
         let mut element = Self::container(node.tag_name().name(), path);
-        if depth > 64 || element.path.len() > 4096 {
+        if depth > MAX_ELEMENT_DEPTH || element.path.len() > 4096 {
             return Err(element.unsupported("project nesting or element name length"));
         }
         *path_budget = path_budget.checked_sub(element.path.len()).ok_or_else(|| {

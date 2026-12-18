@@ -1,0 +1,250 @@
+use super::*;
+use gpui::{MouseButton::Right, Pixels, Point};
+
+fn right_click(view: &mut VisualTestContext, point: Point<Pixels>) {
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(point, None, mods);
+    view.simulate_mouse_down(point, Right, mods);
+    view.simulate_mouse_up(point, Right, mods);
+    view.run_until_parked();
+}
+
+fn choose(view: &mut VisualTestContext, keys: &str) {
+    view.simulate_keystrokes(keys);
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn create_first_phrase_at_a_snapped_pointer_and_restore_its_key(cx: &mut TestAppContext) {
+    let layer = TARGETS.find("<soundLayer ").unwrap();
+    let end = TARGETS.rfind("</soundLayer>").unwrap() + "</soundLayer>".len();
+    let xml = format!(
+        "{}<soundLayer name=\"Empty\" />{}",
+        &TARGETS[..layer],
+        &TARGETS[end..]
+    )
+    .replacen(
+        "<score>",
+        "<score><timeState><snapEnabled>true</snapEnabled><snapValue>BEAT</snapValue></timeState>",
+        1,
+    );
+    let (dir, _, p, mut view) = setup(cx, &xml);
+    let lane = view.debug_bounds("timeline-lane-0-0").unwrap();
+    let clicked = point(lane.left() + px(151.), lane.center().y);
+    right_click(&mut view, clicked);
+    choose(&mut view, "down enter enter");
+
+    let state = |cx: &App| {
+        let project = p.read(cx);
+        let history = project.history().unwrap();
+        (
+            history.document().keyed_score_timeline()[0].layers[0]
+                .objects
+                .clone(),
+            project.selected_score().map(str::to_owned),
+            history.dirty(),
+        )
+    };
+    let (created, selection, dirty) = cx.read(state);
+    assert!(dirty);
+    assert_eq!(created.len(), 1);
+    assert_eq!(created[0].name, "GenericScore");
+    assert_eq!((created[0].start_beat, created[0].duration_beats), (1., 4.));
+    assert_eq!(selection, created[0].target);
+    assert!(view.debug_bounds(FIRST).is_some());
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), (vec![], None, false));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(state), (created, selection, true));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reopened = Preview::open(dir.path().join("score.blue"), true);
+    let groups = reopened.history().unwrap().document().score_timeline();
+    assert_eq!(groups[0].layers[0].objects[0].start_beat, 1.);
+    assert_eq!(groups[0].layers[0].objects[0].name, "GenericScore");
+}
+
+#[gpui::test]
+fn object_menu_duplicates_and_deletes_the_clicked_phrase_by_key(cx: &mut TestAppContext) {
+    let (_dir, _, p, mut view) = setup(cx, TARGETS);
+    let targets = |cx: &App| p.read(cx).history().unwrap().document().score_targets();
+    let original = cx.read(targets);
+
+    // Open the nested view but leave the original (same-named) phrase selected.
+    // The menu must apply to the clicked placement using its own key.
+    click(&mut view, SECOND);
+    let inner = view.debug_bounds(FIRST).unwrap().center();
+    right_click(&mut view, inner);
+    choose(&mut view, "down enter");
+    let copied = cx.read(targets);
+    assert_eq!(copied.len(), original.len() + 1);
+    assert_eq!(&copied[..2], &original);
+    assert_eq!(copied[2].text, original[1].text);
+    assert_ne!(copied[2].id, original[1].id);
+    cx.read(|cx| assert_eq!(p.read(cx).selected_score(), Some(copied[2].id.as_str())));
+
+    let copy = view.debug_bounds(SECOND).unwrap().center();
+    right_click(&mut view, copy);
+    choose(&mut view, "down down enter");
+    assert_eq!(cx.read(targets), original);
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(targets), copied);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(targets), original);
+}
+
+#[gpui::test]
+fn score_menus_cancel_previews_and_preserve_pending_text(cx: &mut TestAppContext) {
+    use gpui::{MouseButton::Left, MouseDownEvent};
+    let (_dir, _, p, mut view) = setup(cx, TARGETS);
+    let revision = |cx: &App| p.read(cx).history().unwrap().document().revision();
+    let original = cx.read(revision);
+    let block = view.debug_bounds(FIRST).unwrap();
+    let from = block.center();
+    let to = point(from.x + px(100.), from.y);
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(from, None, mods);
+    view.simulate_mouse_down(from, Left, mods);
+    view.simulate_mouse_move(to, Left, mods);
+    view.run_until_parked();
+    let preview = view.debug_bounds(FIRST).unwrap();
+    assert_ne!(preview, block);
+    // Press right without simulating a preceding move that releases left.
+    view.simulate_event(MouseDownEvent {
+        button: Right,
+        position: preview.center(),
+        modifiers: mods,
+        click_count: 1,
+        first_mouse: false,
+    });
+    view.simulate_mouse_up(to, Left, mods);
+    view.run_until_parked();
+    choose(&mut view, "down enter");
+    assert_eq!(view.debug_bounds(FIRST).unwrap(), block);
+    assert_eq!(cx.read(revision), original);
+
+    edit(&mut view, &p, "i1 0 2 660 0.2");
+    right_click(&mut view, from);
+    choose(&mut view, "down down enter");
+    assert_eq!(cx.read(revision), original);
+    assert!(cx.read(|cx| p.read(cx).pending(cx)));
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn undo_invalidates_an_open_structure_menu(cx: &mut TestAppContext) {
+    let (_dir, _, p, mut view) = setup(cx, TARGETS);
+    let state = |cx: &App| {
+        let history = p.read(cx).history().unwrap();
+        (
+            history.document().revision(),
+            history.document().score_targets(),
+        )
+    };
+    let initial = cx.read(state);
+    edit(&mut view, &p, "i1 0 2 660 0.2");
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    let applied = cx.read(state);
+    assert!(applied.0 > initial.0);
+    assert_ne!(applied.1, initial.1);
+
+    let from = view.debug_bounds(FIRST).unwrap().center();
+    right_click(&mut view, from);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let undone = cx.read(state);
+    assert!(undone.0 > applied.0);
+    assert_eq!(undone.1, initial.1);
+    choose(&mut view, "down down enter");
+    assert_eq!(cx.read(state), undone);
+}
+
+#[gpui::test]
+fn context_menu_pauses_playhead_follow_until_dismissal(cx: &mut TestAppContext) {
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let (player, scroll, seconds) = cx.read(|cx| {
+        let t = timeline.read(cx);
+        (
+            t.player.clone(),
+            t.scroll.clone(),
+            p.read(cx).transport().unwrap().seconds_at(24.),
+        )
+    });
+    let block = view.debug_bounds(FIRST).unwrap();
+    right_click(&mut view, block.center());
+    assert!(cx.read(|cx| timeline.read(cx).structure_popup.is_some()));
+    view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.set_test_elapsed(Some(seconds));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(scroll.offset().x, px(0.));
+    assert_eq!(view.debug_bounds(FIRST).unwrap(), block);
+    choose(&mut view, "escape");
+    assert!(cx.read(|cx| timeline.read(cx).structure_popup.is_none()));
+    assert!(scroll.offset().x < px(0.));
+}
+
+#[gpui::test]
+fn scrolling_away_from_a_menu_revokes_it_even_after_scrolling_back(cx: &mut TestAppContext) {
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let block = view.debug_bounds(FIRST).unwrap();
+    right_click(&mut view, block.center());
+    for offset in [-600., 0.] {
+        view.update(|_, cx| {
+            timeline.update(cx, |t, cx| {
+                t.scroll.set_offset(point(px(offset), px(0.)));
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        assert!(cx.read(|cx| timeline.read(cx).structure_popup.is_none()));
+    }
+    choose(&mut view, "down enter");
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn clicking_duplicate_in_the_popup_updates_preview_and_invalidates_playback(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let source = cx.read(|cx| p.read(cx).csd().unwrap().to_owned());
+    view.update(|_, cx| {
+        player.update(cx, |player, cx| {
+            player.set_test_elapsed(Some(1.));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    let from = view.debug_bounds(FIRST).unwrap().center();
+    right_click(&mut view, from);
+    let choice = from + point(px(43.), px(17.));
+    view.simulate_mouse_move(choice, None, Modifiers::default());
+    view.simulate_click(choice, Modifiers::default());
+    view.run_until_parked();
+    cx.read(|cx| {
+        let project = p.read(cx);
+        assert_eq!(
+            project.history().unwrap().undo_label(),
+            Some("Duplicate GenericScore")
+        );
+        assert_ne!(project.csd().unwrap(), source);
+        assert_eq!(player.read(cx).elapsed(), None);
+    });
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_eq!(p.read(cx).csd().unwrap(), source));
+}

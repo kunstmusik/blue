@@ -1,18 +1,18 @@
 //! A single shared draft captures the selected score, assignment and title
 //! against the same document revision. All confirmations check the live buffers.
-use super::{ProjectEditor, ScoreFocused, ScoreTarget};
-use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectPatch};
+use super::{ProjectEditor, ScoreRevealed, ScoreTarget};
+use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectPatch, StructureChange};
 use gpui_kit::{
-    component::input::{EditorState, InputEvent, TabSize},
+    component::input::{EditorState, InputEvent, Rope, TabSize},
     *,
 };
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(PartialEq)]
 struct Values {
-    title: SharedString,
-    score: SharedString,
-    body: Option<SharedString>,
+    title: Rope,
+    score: Rope,
+    body: Option<Rope>,
 }
 
 pub(crate) struct EditSnapshot {
@@ -29,6 +29,8 @@ pub(crate) enum Target {
 pub(crate) struct Selection {
     pub target: Target,
     pub apply: bool,
+    revision: u64,
+    values: Option<Values>,
 }
 impl EventEmitter<Selection> for ProjectEditor {}
 
@@ -97,29 +99,30 @@ impl ProjectEditor {
 
     fn build_draft(&mut self, next: Option<&Target>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(h) = self.history() else { return };
-        let score_id = match next {
-            Some(Target::Score(id)) => Some(id.as_str()),
+        let target = match next {
+            Some(Target::Score(id)) => {
+                let Some(target) = self.session.targets.iter().find(|score| score.id == *id) else {
+                    return;
+                };
+                Some(target)
+            }
             _ => self
-                .selected_score()
-                .or_else(|| self.session.targets.first().map(|s| s.id.as_str())),
+                .selected_phrase()
+                .map(|(_, score)| score)
+                .or_else(|| self.session.targets.first()),
         };
+        let score_id = target.map(|score| score.id.as_str());
         let instrument_id = match next {
             Some(Target::Instrument(id)) => Some(id.as_str()),
             _ => self
                 .selected_instrument()
                 .or_else(|| self.instruments().first().map(|i| i.id.as_str())),
         };
-        let target = self
-            .session
-            .targets
-            .iter()
-            .find(|s| Some(s.id.as_str()) == score_id);
         let instrument = self
             .instruments()
             .iter()
             .find(|i| Some(i.id.as_str()) == instrument_id);
-        if score_id.is_some() != target.is_some() || instrument_id.is_some() != instrument.is_some()
-        {
+        if instrument_id.is_some() != instrument.is_some() {
             return;
         }
         let original = target.map_or("", |t| t.text.as_str());
@@ -160,7 +163,10 @@ impl ProjectEditor {
             let focus = if previous.title.focus_handle(cx).is_focused(window) {
                 Some(&title)
             } else if previous.score.focus_handle(cx).is_focused(window) {
-                Some(&score)
+                if target.is_none() {
+                    window.blur(cx);
+                }
+                target.map(|_| &score)
             } else if previous
                 .body
                 .as_ref()
@@ -254,9 +260,9 @@ impl ProjectEditor {
 
     fn focus_score(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.draft
-            && let Some((index, _)) = self.selected_phrase()
+            && self.selected_score().is_some()
         {
-            cx.emit(ScoreFocused(index));
+            cx.emit(ScoreRevealed);
             draft
                 .score
                 .update(cx, |editor, cx| editor.focus(window, cx));
@@ -271,7 +277,7 @@ impl ProjectEditor {
         }
     }
 
-    pub(crate) fn selection_is_current(&self, target: &Target) -> bool {
+    fn can_select(&self, target: &Target) -> bool {
         self.prompt.is_none()
             && self.draft.is_some()
             && match target {
@@ -283,19 +289,36 @@ impl ProjectEditor {
             }
     }
 
+    fn selection(&self, target: Target, cx: &App) -> Selection {
+        Selection {
+            target,
+            apply: false,
+            revision: self.revision,
+            values: self.draft_values(cx),
+        }
+    }
+
+    // An event can be delivered after another edit has changed the draft.
+    // Recheck its authority before Workbench applies text or reveals a pane.
+    pub(crate) fn selection_is_current(&self, selection: &Selection, cx: &App) -> bool {
+        self.can_select(&selection.target)
+            && selection.revision == self.revision
+            && selection.values == self.draft_values(cx)
+    }
+
     pub(crate) fn accept_selection(
         &mut self,
-        selection: &Selection,
+        target: &Target,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.selection_is_current(&selection.target) {
+        if !self.can_select(target) {
             return;
         }
-        if !self.matches_target(&selection.target) {
-            self.build_draft(Some(&selection.target), window, cx);
+        if !self.matches_target(target) {
+            self.build_draft(Some(target), window, cx);
         }
-        if matches!(selection.target, Target::Score(_)) {
+        if matches!(target, Target::Score(_)) {
             self.focus_score(window, cx);
         } else if let Some(body) = self.draft.as_ref().and_then(|d| d.body.as_ref()) {
             body.update(cx, |editor, cx| editor.focus(window, cx));
@@ -308,14 +331,11 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.selection_is_current(&target) {
+        if !self.can_select(&target) {
             return;
         }
         let same = self.matches_target(&target);
-        let selection = Selection {
-            target,
-            apply: false,
-        };
+        let selection = self.selection(target, cx);
         if same || !self.pending(cx) {
             cx.emit(selection);
             return;
@@ -358,13 +378,35 @@ impl ProjectEditor {
             .detach();
     }
 
+    pub(super) fn reconcile_structure(
+        &mut self,
+        change: &StructureChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match change {
+            StructureChange::Added { target } => {
+                let target = Target::Score(target.clone());
+                self.build_draft(Some(&target), window, cx);
+                cx.emit(self.selection(target, cx));
+            }
+            StructureChange::Removed { target } => {
+                let removed_selection = self.selected_score() == Some(target.as_str());
+                self.reset_draft(window, cx);
+                if removed_selection && self.selected_score().is_some() {
+                    cx.emit(ScoreRevealed);
+                }
+            }
+        }
+    }
+
     // Programmatic buffer replacements can bypass InputEvent::Change.
     fn draft_values(&self, cx: &App) -> Option<Values> {
         let draft = self.draft.as_ref()?;
         Some(Values {
-            title: draft.title.read(cx).value(),
-            score: draft.score.read(cx).value(),
-            body: draft.body.as_ref().map(|e| e.read(cx).value()),
+            title: draft.title.read(cx).text().clone(),
+            score: draft.score.read(cx).text().clone(),
+            body: draft.body.as_ref().map(|e| e.read(cx).text().clone()),
         })
     }
 
@@ -404,7 +446,7 @@ impl ProjectEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectEditor, Selection, Target};
+    use super::{ProjectEditor, Target};
     use crate::project::ProjectDetails;
     use gpui_kit::{self as gpui, AppContext, TestAppContext, component::Root};
     use std::path::PathBuf;
@@ -431,6 +473,7 @@ mod tests {
             let draft = project.read(cx).draft.as_ref().unwrap();
             let title = draft.title.clone();
             let old_score = draft.score.clone();
+            let body = draft.body.clone().unwrap();
             title.update(cx, |title, cx| {
                 title.focus(window, cx);
                 title.set_selected_range(1..4, cx);
@@ -438,14 +481,10 @@ mod tests {
 
             let target = project.read(cx).session.targets[1].id.clone();
             project.update(cx, |project, cx| {
-                project.accept_selection(
-                    &Selection {
-                        target: Target::Score(target.clone()),
-                        apply: false,
-                    },
-                    window,
-                    cx,
-                );
+                let selection = project.selection(Target::Score(target.clone()), cx);
+                assert!(project.selection_is_current(&selection, cx));
+                project.accept_selection(&selection.target, window, cx);
+                assert!(!project.selection_is_current(&selection, cx));
             });
 
             let project = project.read(cx);
@@ -453,6 +492,7 @@ mod tests {
             assert_eq!(project.selected_score(), Some(target.as_str()));
             assert_ne!(draft.score, old_score);
             assert_eq!(draft.title, title);
+            assert_eq!(draft.body.as_ref(), Some(&body));
             assert_eq!(title.read(cx).selections(), vec![(1..4, false)]);
             assert!(!project.pending(cx));
         });

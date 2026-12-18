@@ -10,6 +10,8 @@ export interface ProjectBindings {
     markerState(): string;
     applyMarker(input: string): boolean;
     applyPlacement(input: string): boolean;
+    editableScoreLayers(): string;
+    applyStructure(input: string): boolean;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -86,6 +88,24 @@ export interface PlacementPatch {
   revision: number;
   target: string;
   op: PlacementEdit;
+}
+
+export interface EditableScoreLayer {
+  id: string;
+  name: string;
+  /** Timeline indices in group, layer, then zero or more object/layer pairs. */
+  path: number[];
+}
+
+export type StructureEdit =
+  | { type: 'create'; layer: string; start: number }
+  | { type: 'duplicate'; target: string }
+  | { type: 'delete'; target: string };
+
+export interface StructurePatch {
+  document: string;
+  revision: number;
+  op: StructureEdit;
 }
 
 export interface LoadReport {
@@ -213,6 +233,8 @@ export class BlueProject {
   markerState(): MarkerState;
   applyMarker(patch: MarkerPatch): boolean;
   applyPlacement(patch: PlacementPatch): boolean;
+  editableScoreLayers(): EditableScoreLayer[];
+  applyStructure(patch: StructurePatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

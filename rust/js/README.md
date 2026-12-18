@@ -37,7 +37,11 @@ Use `markerState()` to read markers in authored order with their `sourceIndex`, 
 
 Use `applyPlacement({ document, revision, target, op })` to move or resize a GenericScore. Read its opaque target from `scoreTimeline()` or `scoreTargets()` and obtain the document and revision from `patch(target, {})` when the edit begins. Pass local Csound beats as `{ type: 'move', start }`, `{ type: 'resizeLeft', start }` or `{ type: 'resizeRight', end }`. A move preserves the authored duration. A resize anchors the opposite edge and retains the authored timing units. A committed change returns true and cancels pending compilation. An identical edit returns false, and a rejection throws. Both preserve the revision and pending compilation.
 
-The caller owns persistence and playback. The text APIs return revision-bound inverses for caller-owned history. Marker and placement operations return a change flag.
+Use `editableScoreLayers()` to find layers that accept new GenericScores, including empty layers. Each descriptor has an opaque `id` and a `path` of group and layer indices followed by object and layer pairs for nested layers. Get the current document and revision from `patch(null, {})` when starting the edit. Pass them to `applyStructure({ document, revision, op })` with `{ type: 'create', layer: id, start }` in local Csound beats. For `duplicate` and `delete`, pass the phrase's opaque `target` from `scoreTimeline()` or `scoreTargets()` instead of the layer ID. A duplicate is appended to the same layer and starts at the source's end. Refresh the projections after a committed change. A committed change returns true and cancels pending compilation. A rejection throws and preserves the revision and pending compilation.
+
+`saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
+
+The caller owns persistence and playback. The text APIs return revision-bound inverses for caller-owned history. Marker, placement and structure operations return a change flag.
 
 ## Optional execution
 

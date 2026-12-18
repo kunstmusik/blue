@@ -1,4 +1,4 @@
-use super::{Preview, ScoreFocused, Target};
+use super::{Preview, ScoreRevealed, Target};
 use gpui_kit::{
     base::ElementExt,
     component::{ActiveTheme, input::Editor},
@@ -21,9 +21,11 @@ impl ProjectDetails {
     pub(crate) fn new(project: Entity<Preview>, cx: &mut Context<Self>) -> Self {
         let subscriptions = [
             cx.observe(&project, |_, _, cx| cx.notify()),
-            cx.subscribe(&project, |view, _, event: &ScoreFocused, cx| {
+            cx.subscribe(&project, |view, project, _: &ScoreRevealed, cx| {
                 view.revealed.set(None);
-                view.score_scroll.scroll_to_item(event.0);
+                if let Some((index, _)) = project.read(cx).selected_phrase() {
+                    view.score_scroll.scroll_to_item(index);
+                }
                 cx.notify();
             }),
         ];
@@ -105,7 +107,7 @@ impl Render for ProjectDetails {
                                 let id = t.id.clone();
                                 let selected = draft.base.target.as_ref() == Some(&id);
                                 div()
-                                    .id(("score", i))
+                                    .id(id.clone())
                                     .debug_selector(|| format!("score-{i}"))
                                     .h(row_height)
                                     .line_height(row_height)

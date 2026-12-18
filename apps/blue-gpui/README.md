@@ -206,13 +206,28 @@ Release inside the score to apply one undoable edit. **Escape** cancels the
 preview. Apply or discard a pending text draft before dragging. Pattern sources,
 including their children, do not support placement edits.
 
+### Add, duplicate or remove a phrase
+
+Right-click an empty part of a sound layer or track and choose **Add SoundObject**
+→ **GenericScore**. With Snap enabled, a new phrase starts at the grid line at
+or before the pointer. It lasts four beats and inherits the layer color.
+
+Right-click a GenericScore and choose **Duplicate** to place an independent copy
+at its end in the same layer. Choose **Remove** to delete the clicked phrase.
+Undo restores the original phrase, position and identity. These commands work
+inside PolyObjects. Apply or discard pending text before opening the menu.
+Removing the last phrase leaves the editor empty until a phrase is added or restored.
+
+If an edit grows the project beyond the XML reader's limits, Save leaves the
+previous file intact. Undo the addition or reduce the score before retrying.
+
 ### Edit score code
 
 **Score Object Editor** opens below the timeline, beside **Output**. The
 header shows the selected object's number and name. Long lines scroll
 horizontally to keep Csound note columns aligned. Select the block or its
-row again to reveal the editor after hiding or moving its tab. It is
-available when the editable project has a GenericScore.
+row again to reveal the editor after hiding or moving its tab. The pane stays
+in its dock when the project has no phrases.
 
 Apply or Save keeps the selection in the score. Use project undo to go
 back across a committed change. Local text undo covers the current draft.

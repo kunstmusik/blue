@@ -82,7 +82,14 @@ impl Render for ScoreEditor {
         let selected = p.selected_phrase();
         let panel = div().size_full().flex().flex_col().bg(rgb(0x0d0d1a));
         let (Some(draft), Some((index, target))) = (&p.draft, selected) else {
-            return panel.child("No GenericScore selected.");
+            return panel
+                .debug_selector(|| "project-score-empty".into())
+                .items_center()
+                .justify_center()
+                .px_4()
+                .text_center()
+                .text_color(cx.theme().muted_foreground)
+                .child("No GenericScore selected.");
         };
         panel
             .child(

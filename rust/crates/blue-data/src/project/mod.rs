@@ -25,6 +25,7 @@ pub use resource::{
 };
 mod score;
 pub use score::placement::{PlacementEdit, PlacementPatch};
+pub use score::structure::{EditableScoreLayer, StructureChange, StructureEdit, StructurePatch};
 pub use score::timeline::{
     KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup, TimelineLayer,
     TimelineObject,
@@ -301,6 +302,17 @@ impl BlueData {
             arrangement_id: first.map(|a| a.id.as_str()),
             parameter_ids: self.mixer.ids(),
         }
+    }
+
+    /// Apply the reader's depth, node and path limits before publishing
+    /// canonical XML. Repeated duplication can grow a valid project beyond
+    /// those limits. Do this at the file boundary, never on a pointer move.
+    pub fn checked_save_xml(&self) -> std::result::Result<String, String> {
+        let xml = self.save_xml();
+        Element::parse(&xml).map_err(|issue| format!(
+            "Cannot reopen the edited project XML ({}). Undo the last change or reduce the score before saving.", issue.message
+        ))?;
+        Ok(xml)
     }
 
     /// Produce detached canonical XML in the TypeScript writer's section order.

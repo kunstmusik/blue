@@ -23,7 +23,7 @@ impl Project {
         )?)
     }
 
-    /// Return a detached JSON projection. Throws if no project has loaded.
+    /// Return a detached JSON projection. Throws if no project has loaded or if the XML exceeds reader limits.
     pub fn inspect(&self) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.current()?.view())?)
     }
@@ -81,6 +81,20 @@ impl Project {
     #[wasm_bindgen(js_name=applyPlacement)]
     pub fn apply_placement(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Placement(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
+    }
+
+    /// Return the JSON layer descriptors for layers that can create GenericScores.
+    #[wasm_bindgen(js_name=editableScoreLayers)]
+    pub fn editable_score_layers(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.editable_score_layers())?)
+    }
+
+    /// Create, duplicate or delete a GenericScore with a revision-bound patch.
+    #[wasm_bindgen(js_name=applyStructure)]
+    pub fn apply_structure(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::Structure(serde_json::from_str(patch)?);
         Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
     }
 
@@ -200,7 +214,9 @@ impl Project {
     /// Return a detached canonical XML string. Throws if no project has loaded.
     #[wasm_bindgen(js_name=saveXml)]
     pub fn save_xml(&self) -> Result<String, JsError> {
-        Ok(self.current()?.save_xml())
+        self.current()?
+            .checked_save_xml()
+            .map_err(|error| JsError::new(&error))
     }
 }
 

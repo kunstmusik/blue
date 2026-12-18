@@ -1,5 +1,5 @@
 //! Authored SoundObject placement, legacy aliases and cached beat resolution.
-mod edit;
+pub(super) mod edit;
 pub use edit::{PlacementEdit, PlacementPatch};
 
 use super::super::coordinate;

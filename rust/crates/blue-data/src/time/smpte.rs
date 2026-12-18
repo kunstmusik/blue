@@ -3,6 +3,8 @@
 // Derivation and reference vectors: specs/115-smpte-timecode/public-calculation-basis.md.
 // Boundary rounding follows packages/blue-data/src/time/smpte-timecode.ts.
 
+use super::SnapMode;
+
 // Match the TypeScript bound, which keeps frame indices multiplied by 1001 exact.
 const MAX_FRAME: u64 = ((1_u64 << f64::MANTISSA_DIGITS) - 1) / 1001;
 
@@ -15,13 +17,27 @@ fn physical_rate(rate: f64) -> (f64, f64) {
     }
 }
 
-/// Finds the nearest physical frame for an already validated project rate.
-pub(crate) fn nearest_smpte_frame_seconds(seconds: f64, rate: f64) -> Option<f64> {
+fn frame_floor(coordinate: f64) -> f64 {
+    let nearest = coordinate.round();
+    let tolerance = 8.0 * f64::EPSILON * coordinate.max(1.0);
+    if (coordinate - nearest).abs() <= tolerance {
+        nearest
+    } else {
+        coordinate.floor()
+    }
+}
+
+/// Finds a physical frame for an already validated project rate.
+pub(crate) fn snap_smpte_frame_seconds(seconds: f64, rate: f64, mode: SnapMode) -> Option<f64> {
     if !seconds.is_finite() || seconds < 0. {
         return None;
     }
     let (numerator, denominator) = physical_rate(rate);
-    let frame = (seconds * numerator / denominator).round();
+    let coordinate = seconds * numerator / denominator;
+    let frame = match mode {
+        SnapMode::Nearest => coordinate.round(),
+        SnapMode::Floor => frame_floor(coordinate),
+    };
     (frame <= MAX_FRAME as f64).then(|| frame * denominator / numerator)
 }
 
@@ -56,14 +72,7 @@ pub fn format_smpte(seconds: f64, rate: &str) -> Result<String, &'static str> {
     }
 
     let (numerator, denominator) = physical_rate(rate);
-    let coordinate = seconds * numerator / denominator;
-    let nearest = coordinate.round();
-    let tolerance = 8.0 * f64::EPSILON * coordinate.max(1.0);
-    let frame = if (coordinate - nearest).abs() <= tolerance {
-        nearest
-    } else {
-        coordinate.floor()
-    };
+    let frame = frame_floor(seconds * numerator / denominator);
     if frame > MAX_FRAME as f64 {
         return Err("SMPTE frame index is too large");
     }

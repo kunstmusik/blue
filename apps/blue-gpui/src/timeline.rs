@@ -11,12 +11,16 @@ mod marks;
 mod placement;
 #[path = "timeline/ruler.rs"]
 mod ruler;
+#[path = "timeline/structure.rs"]
+mod structure;
 use crate::{engine::Player, project::Preview};
 use blue_data::project::{MarkerEdit, MarkerPatch, MarkerState, Transport, TransportPatch};
 use markers::MarkerActivity;
 pub(super) use placement::SetPlacement;
 use placement::{PlacementGesture, PlacementHit};
 use ruler::Gesture;
+pub(super) use structure::SetStructure;
+use structure::StructureMenu;
 pub(super) struct SetRange(pub TransportPatch);
 impl EventEmitter<SetRange> for Timeline {}
 pub(super) struct SetMarker(pub MarkerPatch);
@@ -251,6 +255,8 @@ pub(super) struct Timeline {
     marker_focus: FocusHandle,
     placement: Option<PlacementGesture>,
     placement_focus: FocusHandle,
+    structure_generation: u64,
+    structure_popup: Option<structure::OpenMenu>,
     show_selection: bool,
     last_start: Option<f64>,
     reveal_zero: bool,
@@ -286,10 +292,13 @@ impl Timeline {
         )
         .detach();
         // The editor initially preloads a draft without a canvas selection.
-        cx.subscribe(&project, |this, _, _: &crate::project::ScoreFocused, cx| {
-            this.show_selection = true;
-            cx.notify();
-        })
+        cx.subscribe(
+            &project,
+            |this, _, _: &crate::project::ScoreRevealed, cx| {
+                this.show_selection = true;
+                cx.notify();
+            },
+        )
         .detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
         cx.observe(&player, |_, _, cx| cx.notify()).detach();
@@ -301,6 +310,8 @@ impl Timeline {
             marker_focus: cx.focus_handle(),
             placement: None,
             placement_focus: cx.focus_handle(),
+            structure_generation: 0,
+            structure_popup: None,
             show_selection: false,
             last_start: None,
             reveal_zero: false,
@@ -371,6 +382,7 @@ impl Timeline {
         self.gesture = None;
         self.marker_activity = None;
         self.cancel_placement(cx);
+        self.structure_generation += 1;
         self.reveal_zero = false;
         if let Some(location) = location {
             self.path.push(location);
@@ -422,7 +434,7 @@ impl Timeline {
         axis: Axis,
         placement_enabled: bool,
         cx: &Context<Self>,
-    ) -> impl IntoElement + use<> {
+    ) -> Stateful<Div> {
         let Location(g, l, i) = location;
         let (start, duration) = self.placement_bounds(item);
         let (left, width) = axis.bounds_at(start, duration);
@@ -434,9 +446,15 @@ impl Timeline {
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
         let key = item.key.clone();
-        let selected = self.show_selection
-            && item.target.is_some()
-            && self.project.read(cx).selected_score() == item.target.as_deref();
+        // Highlight the context target while the menu is open. Dismissing
+        // it without a choice must preserve the active editor and its caret.
+        let selected = item
+            .target
+            .as_deref()
+            .is_some_and(|id| match &self.structure_popup {
+                Some(menu) => menu.target.as_deref() == Some(id),
+                None => self.show_selection && self.project.read(cx).selected_score() == Some(id),
+            });
         let target = item.target.clone();
         let name = if item.name.is_empty() {
             kind
@@ -455,7 +473,7 @@ impl Timeline {
             start, duration
         );
         div()
-            .id(("object", i))
+            .id(SharedString::from(item.key.to_opaque_id()))
             .block_mouse_except_scroll()
             .debug_selector(move || format!("timeline-block-{g}-{l}-{i}"))
             .absolute()
@@ -510,6 +528,20 @@ impl Timeline {
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let (lanes, count) = axis.lanes(&layer.objects, |item| self.placement_bounds(item));
+        let scope = self.structure_scope(placement_enabled, axis, cx);
+        let layer_id = layer.key.to_opaque_id();
+        let blank = div()
+            .id(SharedString::from(layer_id.clone()))
+            .debug_selector(move || format!("timeline-lane-{g}-{l}"))
+            .absolute()
+            .inset_0();
+        let blank = if layer.accepts_new_phrase
+            && let Some(scope) = &scope
+        {
+            self.structure_menu(blank, scope, StructureMenu::Layer { layer: layer_id }, cx)
+        } else {
+            blank.into_any_element()
+        };
         let mut flags = Vec::new();
         if layer.muted {
             flags.push("Muted".to_string());
@@ -586,15 +618,27 @@ impl Timeline {
                             .w(px(1.))
                             .bg(rgb(0x404040))
                     }))
+                    .child(blank)
                     .children(layer.objects.iter().enumerate().map(|(i, item)| {
-                        self.block(
+                        let block = self.block(
                             Location(g, l, i),
                             lanes[i],
                             item,
                             axis,
                             placement_enabled,
                             cx,
-                        )
+                        );
+                        match (&scope, &item.target) {
+                            (Some(scope), Some(target)) => self.structure_menu(
+                                block,
+                                scope,
+                                StructureMenu::Object {
+                                    target: target.clone(),
+                                },
+                                cx,
+                            ),
+                            _ => block.into_any_element(),
+                        }
                     })),
             )
     }
@@ -677,6 +721,7 @@ impl Timeline {
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.invalidate_placement(window, cx);
+        let menu_axis = self.open_menu_axis(window, cx);
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
         let transport = project.transport().filter(|_| !nested);
@@ -708,6 +753,7 @@ impl Render for Timeline {
         let can_reveal = self.gesture.is_none()
             && self.marker_activity.is_none()
             && self.placement.is_none()
+            && menu_axis.is_none()
             && viewport_ready;
         if can_reveal {
             self.reveal_zero = false;
@@ -726,6 +772,7 @@ impl Render for Timeline {
                 .as_ref()
                 .and_then(MarkerActivity::drag_axis))
             .or_else(|| self.placement_axis())
+            .or(menu_axis)
             .unwrap_or_else(|| {
                 self.axis(
                     sections.iter().flat_map(|s| s.layers),

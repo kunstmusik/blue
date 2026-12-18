@@ -5,8 +5,8 @@ mod session;
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ScoreTarget, Transport,
-    TransportPatch,
+    ChangeKind, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ScoreTarget,
+    Transport, TransportPatch,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::Draft;
@@ -30,9 +30,9 @@ pub enum Command<'a> {
 pub(crate) struct ScoreChanged;
 impl EventEmitter<ScoreChanged> for ProjectEditor {}
 
-pub(crate) struct ScoreFocused(usize);
+pub(crate) struct ScoreRevealed;
 
-impl EventEmitter<ScoreFocused> for ProjectEditor {}
+impl EventEmitter<ScoreRevealed> for ProjectEditor {}
 
 pub struct ProjectEditor {
     session: ProjectSession,
@@ -203,15 +203,19 @@ impl ProjectEditor {
             Err(error) => self.message = format!("Save failed: {error}"),
         }
         if matches!(
-            outcome.change,
-            Some(blue_data::project::ChangeKind::Placement)
+            &outcome.change,
+            Some(ChangeKind::Placement | ChangeKind::Structure(_))
         ) {
             cx.emit(ScoreChanged);
         }
-        if outcome.change.is_some() || retargeted {
+        let changed = outcome.change.is_some();
+        if changed || retargeted {
             self.identify(window);
-            self.reset_draft(window, cx);
+            match &outcome.change {
+                Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),
+                _ => self.reset_draft(window, cx),
+            }
         }
-        outcome.change.is_some() || retargeted
+        changed || retargeted
     }
 }
