@@ -3,7 +3,7 @@ const expectError = (fn) => {
   try {
     fn();
   } catch (error) {
-    if (error instanceof Error && !(error instanceof WebAssembly.RuntimeError)) return;
+    if (error instanceof Error && !(error instanceof WebAssembly.RuntimeError)) return error;
     throw error;
   }
   throw new Error('Expected a binding error');
@@ -246,6 +246,61 @@ function exerciseLayers(handle, edits, reload) {
   });
   reload(save());
   return { before, steps, reopened: capture() };
+}
+
+function exercisePatternGrid(handle, edits) {
+  const save = () => handle.saveXml();
+  const { document } = JSON.parse(handle.patch(undefined, '{}'));
+  const targets = () => JSON.parse(handle.patternGridTargets());
+  const [{ id: target, name }, ...others] = targets();
+  if (name !== 'Pattern C' || others.length || !target)
+    throw new Error('Unexpected PatternObject targets');
+  if (JSON.parse(handle.scoreObjectProperties(target)).kind !== 'patternObject')
+    throw new Error('Missing common properties for PatternObject');
+  const apply = (patch) => handle.applyPatternGrid(JSON.stringify(patch));
+  const capture = (id) => {
+    const { id: reported, ...grid } = JSON.parse(handle.patternGrid(id));
+    if (reported !== id) throw new Error('PatternObject snapshot changed identity');
+    return { grid, xml: save(), csd: compilePair(handle, save) };
+  };
+  const before = capture(target);
+  let lastPatch;
+  const steps = edits.map(({ op, invalid }) => {
+    const revision = handle.revision();
+    const patch = { document, revision, target, op };
+    let changed = false;
+    if (invalid) {
+      const error = expectError(() => apply(patch));
+      const message =
+        invalid === 'row'
+          ? 'Pattern row index outside the authored list'
+          : 'Pattern step index outside the authored row';
+      if (error.message !== message) throw error;
+    } else {
+      changed = apply(patch);
+    }
+    if (changed) {
+      const stale = expectError(() => apply(patch));
+      if (!/stale/i.test(stale.message)) throw stale;
+    }
+    const next = targets();
+    if (next.length !== 1 || next[0].id !== target || next[0].name !== name)
+      throw new Error('PatternObject targets changed after editing the grid');
+    if (handle.revision() !== revision + Number(changed))
+      throw new Error('Wrong pattern grid revision');
+    lastPatch = patch;
+    return { changed, ...capture(target) };
+  });
+
+  const xml = save();
+  const report = JSON.parse(handle.loadXml(xml, 'saved.blue', 'reload'));
+  if (!report.ok || save() !== xml) throw new Error('PatternObject canonical reload failed');
+  const [{ id: reopenedId }] = targets();
+  if (reopenedId === target) throw new Error('PatternObject ID survived document replacement');
+  expectError(() => handle.patternGrid(target));
+  const foreign = expectError(() => apply(lastPatch));
+  if (!/wrong document/i.test(foreign.message)) throw foreign;
+  return { before, steps, reopened: capture(reopenedId), diagnostics: report.diagnostics };
 }
 
 function exerciseObjectProperties(handle, edits, reload) {
@@ -529,6 +584,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         layerSteps,
         selectionCase,
         objectPropertySteps,
+        patternGridSteps,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -548,6 +604,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
             throw new Error('Failed load changed project for ' + name);
           return { report };
         }
+        if (patternGridSteps)
+          return { report, patternGrid: exercisePatternGrid(handle, patternGridSteps) };
         let reopen;
         function reload(saved) {
           const status = JSON.parse(handle.loadXml(saved, 'saved.blue', 'reload'));

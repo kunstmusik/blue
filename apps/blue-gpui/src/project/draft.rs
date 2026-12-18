@@ -24,7 +24,7 @@ pub(crate) struct EditSnapshot {
 pub(crate) enum Target {
     Score(String),
     Scores(Vec<String>),
-    Group(blue_data::project::PlacementKey),
+    Object(blue_data::project::PlacementKey),
     Instrument(String),
 }
 
@@ -286,7 +286,7 @@ impl ProjectEditor {
     fn matches_target(&self, target: &Target) -> bool {
         match target {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
-            Target::Group(key) => self.inspected_group() == Some(key),
+            Target::Object(key) => self.inspected_object() == Some(key),
             Target::Scores(ids) => ids
                 .first()
                 .is_none_or(|id| self.selected_score() == Some(id.as_str())),
@@ -299,7 +299,7 @@ impl ProjectEditor {
             && self.draft.is_some()
             && match target {
                 Target::Score(id) => self.session.targets.iter().any(|score| score.id == *id),
-                Target::Group(key) => self
+                Target::Object(key) => self
                     .history()
                     .is_some_and(|h| h.document().object_properties(&key.to_opaque_id()).is_ok()),
                 Target::Scores(ids) => {
@@ -331,6 +331,22 @@ impl ProjectEditor {
             && selection.values == self.draft_values(cx)
     }
 
+    // Changing the visible layers clears the inspection, but never consumes
+    // a pending score text buffer. A prompt still owns its original scope.
+    pub(crate) fn clear_for_navigation(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.prompt.is_some() {
+            return false;
+        }
+        if !self.score_selection().is_empty() || self.inspected_object().is_some() {
+            self.accept_selection(&Target::Scores(Vec::new()), window, cx);
+        }
+        true
+    }
+
     pub(crate) fn accept_selection(
         &mut self,
         target: &Target,
@@ -340,20 +356,19 @@ impl ProjectEditor {
         if !self.can_select(target) {
             return;
         }
-        if let Target::Group(key) = target {
-            // No text editor belongs to the group. A confirmed discard
-            // still has to reset the open child buffer.
+        if let Target::Object(key) = target {
+            // Only a confirmed discard may reset the previous text buffer.
             if !self.matches_target(target) && self.pending(cx) {
                 self.reset_draft(window, cx);
             }
-            self.inspected_group = Some(key.clone());
+            self.inspection = self.inspect(key);
             self.session.selected.clear();
             self.revision += 1;
             cx.notify();
             return;
         }
         if matches!(target, Target::Scores(_) | Target::Score(_)) {
-            self.inspected_group = None;
+            self.inspection = None;
         }
         if let Target::Scores(ids) = target {
             // A marquee and Shift-click leave keyboard focus on the score.

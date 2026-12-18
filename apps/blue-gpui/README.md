@@ -142,7 +142,7 @@ Rows follow document order, including nested scores.
 
 ### Edit score object properties
 
-Click a placed GenericScore or PolyObject to inspect its **Score Object Properties**
+Click a placed GenericScore, PolyObject or PatternObject to inspect its **Score Object Properties**
 in the right dock. Double-click a group to work inside it. Change the name,
 start, duration, color or time behavior. The end follows the start and
 duration. The time display can show frames without changing the saved unit.
@@ -152,6 +152,19 @@ to clear the repeat point.
 Press Return or move focus to apply a valid value. Correct an incomplete
 entry before saving, or cancel it with Escape. **Undo** and **Redo** restore
 the saved timing units as well as the value. Stop always remains available.
+
+### Paint a PatternObject
+
+Click a placed PatternObject to open its grid in **Score Object Editor**.
+Click a step to toggle it. Drag from an empty step to add notes or from
+a filled step to erase them. Release over the grid to commit one undoable
+stroke. Escape or release outside the grid to cancel. Scroll to see other
+rows or beats. Shift-scroll moves horizontally.
+
+Select a row name to read its **Pattern Score**. Click **M** to mute or
+unmute just that row. Pattern layer group sources and library references
+are separate from placed patterns. Row text, beats and subdivisions are
+read-only in this first grid editor.
 
 ### Audition a passage
 

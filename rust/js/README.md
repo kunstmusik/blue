@@ -49,13 +49,15 @@ Use `copyScoreSelection(targets)` to capture a detached group of GenericScores f
 
 A committed selection operation returns `{ type, targets }` and cancels pending compilation. The result includes fresh IDs when `type` is `'added'` and existing IDs when it is `'moved'` or `'removed'`. A no-op returns null. A rejected batch throws and preserves the project and pending compilation. For cut, capture a clipboard and publish it to your UI after the remove succeeds.
 
-Use `scoreObjectPropertiesTargets()` to find placed GenericScores and PolyObjects, including nested items. Use the returned placement ID with `scoreObjectProperties(id)` to read a detached snapshot. Start, duration and repeat point report local beats and the authored unit. An absent repeat point is `null`.
+Use `scoreObjectPropertiesTargets()` to find placed GenericScores, PolyObjects and PatternObjects, including nested items. Use the returned placement ID with `scoreObjectProperties(id)` to read a detached snapshot. Start, duration and repeat point report local beats and the authored unit. An absent repeat point is `null`.
 
 Submit `applyScoreObjectProperties({ document, revision, target: id, op })` with the document and revision from `patch(null, {})`. Timing edits use local beats and the requested time base. `SMPTE` input is stored as `TIME`. In Repeat or Repeat Classic, enabling the repeat point uses the authored duration, and disabling it or entering zero clears it. A dormant repeat point survives a behavior change. A committed edit returns true and cancels pending compilation. An identical edit returns false, and a rejected edit throws. Both leave the revision and pending compilation intact.
 
+Use `patternGridTargets()` to find directly placed PatternObjects. `patternGrid(id)` returns a detached snapshot with the authored dimensions and rows. Each row includes its score, mute and solo flags and a string of `0` and `1` step values. Submit `applyPatternGrid({ document, revision, target: id, op })` with the document and revision from `patch(null, {})`. The `setSteps` edit sets one value for all supplied zero-based `{ row, step }` cells. The `setRowMute` edit sets one row's mute flag. Invalid coordinates reject the entire edit. Only a committed change advances the revision and cancels pending compilation.
+
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
-The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure, layer and score object property operations return a change flag.
+The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure, layer, score object property and pattern grid operations return a change flag.
 
 ## Interface limits
 

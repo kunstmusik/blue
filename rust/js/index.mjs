@@ -152,6 +152,20 @@ export class BlueProject {
     return changed;
   }
 
+  patternGrid(target) {
+    return JSON.parse(this.#current().patternGrid(target));
+  }
+
+  patternGridTargets() {
+    return JSON.parse(this.#current().patternGridTargets());
+  }
+
+  applyPatternGrid(patch) {
+    const changed = this.#current().applyPatternGrid(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

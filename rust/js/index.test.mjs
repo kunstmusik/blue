@@ -524,6 +524,97 @@ test(
 );
 
 test(
+  'PatternObject grid edits detach snapshots and cancel compilation only after a change',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.throws(() => doc.patternGridTargets(), /no project loaded/i);
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/patternObject.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'patternObject.blue', 'grid').ok);
+    const targets = doc.patternGridTargets();
+    assert.deepEqual(
+      targets.map(({ name }) => name),
+      ['Pattern C'],
+    );
+    const [{ id: target }] = targets;
+    assert.equal(doc.scoreObjectProperties(target).kind, 'patternObject');
+
+    const initial = doc.patternGrid(target);
+    const detached = doc.patternGrid(target);
+    detached.rows[0].steps = '1';
+    detached.rows[0].muted = true;
+    assert.deepEqual(doc.patternGrid(target), initial);
+
+    const { document, revision } = doc.patch(null, {});
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const unchanged = doc.compile();
+    const patch = { document, revision, target };
+    const op = { type: 'setSteps', cells: [{ row: 0, step: 1 }], enabled: true };
+    assert.equal(doc.applyPatternGrid({ ...patch, op: { ...op, cells: [] } }), false);
+    assert.equal(
+      doc.applyPatternGrid({ ...patch, op: { type: 'setRowMute', row: 0, muted: false } }),
+      false,
+    );
+    for (const invalid of [
+      [document, revision, target, op],
+      { ...patch, op: { ...op, cells: [[0, 1]] } },
+      { ...patch, op: { ...op, cells: [{ row: 0, step: 1, restore: true }] } },
+      { ...patch, op: { ...op, cells: [{ row: 0, step: -1 }] } },
+      { ...patch, op: { type: 'restore' } },
+      { ...patch, reason: 'history', op },
+    ]) {
+      assert.throws(() => doc.applyPatternGrid(invalid));
+    }
+    assert.throws(
+      () =>
+        doc.applyPatternGrid({
+          ...patch,
+          op: { ...op, cells: [...op.cells, { row: 0, step: 16 }] },
+        }),
+      /step index/i,
+    );
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+    assert.deepEqual(doc.patternGrid(target), initial);
+    assert.equal(await unchanged, originalCsd);
+
+    const pending = doc.compile();
+    const change = { ...patch, op };
+    assert.equal(doc.applyPatternGrid(change), true);
+    await assert.rejects(pending, aborted);
+    assert.deepEqual(doc.patternGridTargets(), targets);
+    const expected = structuredClone(initial);
+    expected.rows[0].steps = '01' + initial.rows[0].steps.slice(2);
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.throws(() => doc.applyPatternGrid(change), /stale/i);
+    assert.equal(doc.revision(), revision + 1);
+
+    const editedCsd = await doc.compile();
+    assert.notEqual(editedCsd, originalCsd);
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'patternObject.blue', 'grid-reloaded').ok);
+    const [{ id: reopened }] = doc.patternGridTargets();
+    assert.notEqual(reopened, target);
+    assert.deepEqual(doc.patternGrid(reopened), { ...expected, id: reopened });
+    assert.throws(() => doc.patternGrid(target));
+    assert.throws(() => doc.applyPatternGrid(change), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), editedCsd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

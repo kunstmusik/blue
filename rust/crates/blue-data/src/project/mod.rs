@@ -28,6 +28,10 @@ pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLaye
 pub use score::object_properties::{
     ObjectProperties, ObjectPropertiesKind, ObjectPropertiesPatch, ObjectPropertyEdit, ObjectTime,
 };
+pub use score::pattern_grid::{
+    PatternCell, PatternGridEdit, PatternGridPatch, PatternGridProjection, PatternGridTarget,
+    PatternRowProjection,
+};
 pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
 pub use score::selection::{
     ScoreClipboard, ScoreClipboardEntry, SelectionChange, SelectionEdit, SelectionMove,

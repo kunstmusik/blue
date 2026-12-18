@@ -1,6 +1,8 @@
 mod details;
 mod draft;
 mod file;
+mod inspection;
+pub(crate) use inspection::PatternBinding;
 mod session;
 
 use crate::history::ProjectHistory;
@@ -35,6 +37,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Layer(p) => p.op.label(),
             ProjectOperation::Placement(p) => p.op.label(),
             ProjectOperation::ObjectProperties(p) => p.op.label(),
+            ProjectOperation::PatternGrid(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
             ProjectOperation::Selection(p) => p.op.label(),
         };
@@ -56,7 +59,7 @@ impl EventEmitter<ScoreRevealed> for ProjectEditor {}
 pub struct ProjectEditor {
     session: ProjectSession,
     clipboard: Option<blue_data::project::ScoreClipboard>,
-    inspected_group: Option<blue_data::project::PlacementKey>,
+    inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
     pub(crate) message: String,
     prompt: Option<u64>,
@@ -69,7 +72,7 @@ impl ProjectEditor {
             session,
             draft: None,
             clipboard: None,
-            inspected_group: None,
+            inspection: None,
             message: String::new(),
             prompt: None,
             revision: 0,
@@ -151,14 +154,9 @@ impl ProjectEditor {
         self.session.generated(result);
     }
 
-    /// Groups have a placement identity but no GenericScore buffer.
-    pub(crate) fn inspected_group(&self) -> Option<&blue_data::project::PlacementKey> {
-        self.inspected_group.as_ref()
-    }
-
     pub(crate) fn inspected_placement(&self) -> Option<blue_data::project::PlacementKey> {
-        if let Some(group) = self.inspected_group() {
-            return Some(group.clone());
+        if let Some(key) = self.inspected_object() {
+            return Some(key.clone());
         }
         let [id] = self.score_selection() else {
             return None;
@@ -278,7 +276,9 @@ impl ProjectEditor {
                 outcome.change,
                 Some(ChangeKind::Structure(_) | ChangeKind::Selection(_) | ChangeKind::Placement)
             ) {
-                self.inspected_group = None;
+                self.inspection = None;
+            } else if changed {
+                self.refresh_pattern();
             }
             match &outcome.change {
                 Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),

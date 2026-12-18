@@ -238,8 +238,11 @@ impl Axis {
 
 pub(super) struct PickScore(pub String);
 impl EventEmitter<PickScore> for Timeline {}
-pub(super) struct InspectGroup(pub PlacementKey);
-impl EventEmitter<InspectGroup> for Timeline {}
+pub(super) struct InspectObject(pub PlacementKey);
+impl EventEmitter<InspectObject> for Timeline {}
+
+pub(super) struct Navigate(pub Option<PlacementKey>);
+impl EventEmitter<Navigate> for Timeline {}
 impl EventEmitter<SelectScores> for Timeline {}
 impl EventEmitter<ClipboardCommand> for Timeline {}
 impl EventEmitter<ProjectOperation> for Timeline {}
@@ -397,7 +400,7 @@ impl Timeline {
         }
     }
 
-    fn navigate(&mut self, location: Option<PlacementKey>, cx: &mut Context<Self>) {
+    pub(super) fn navigate(&mut self, location: Option<PlacementKey>, cx: &mut Context<Self>) {
         self.gesture = None;
         self.marker_activity = None;
         self.cancel_placement(cx);
@@ -405,11 +408,6 @@ impl Timeline {
         self.structure_generation += 1;
         self.reveal_zero = false;
         self.paste_point = None;
-        if !self.project.read(cx).score_selection().is_empty()
-            || self.project.read(cx).inspected_group().is_some()
-        {
-            cx.emit(SelectScores(vec![]));
-        }
         if let Some(location) = location {
             self.path.push(location);
         } else {
@@ -476,8 +474,9 @@ impl Timeline {
         let placement_available = placement_target.is_some();
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
+        let pattern = placement_enabled && kind == "PatternObject";
         let key = item.key.clone();
-        let selected = self.project.read(cx).inspected_group() == Some(&key)
+        let selected = self.project.read(cx).inspected_object() == Some(&key)
             || item
                 .target
                 .as_deref()
@@ -490,6 +489,8 @@ impl Timeline {
         };
         let action = if nested {
             "Inspect group · Double-click to open layers"
+        } else if pattern {
+            "Edit pattern"
         } else if target.is_some() {
             "Edit score"
         } else {
@@ -531,25 +532,28 @@ impl Timeline {
                     cx,
                 )
             })
-            .when(!placement_available && (nested || target.is_some()), |el| {
-                el.cursor_pointer().on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                        window.prevent_default();
-                        cx.stop_propagation();
-                        if this.settle_timeline_draft_on_press(window, cx) {
-                            return;
-                        }
-                        if let Some(id) = &target {
-                            cx.emit(PickScore(id.clone()));
-                        } else if e.click_count == 2 {
-                            this.navigate(Some(key.clone()), cx);
-                        } else if placement_enabled {
-                            cx.emit(InspectGroup(key.clone()));
-                        }
-                    }),
-                )
-            })
+            .when(
+                !placement_available && (nested || pattern || target.is_some()),
+                |el| {
+                    el.cursor_pointer().on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            if this.settle_timeline_draft_on_press(window, cx) {
+                                return;
+                            }
+                            if let Some(id) = &target {
+                                cx.emit(PickScore(id.clone()));
+                            } else if nested && e.click_count == 2 {
+                                cx.emit(Navigate(Some(key.clone())));
+                            } else if placement_enabled {
+                                cx.emit(InspectObject(key.clone()));
+                            }
+                        }),
+                    )
+                },
+            )
     }
 
     fn layer(
@@ -1015,7 +1019,7 @@ impl Render for Timeline {
                                     .ghost()
                                     .compact()
                                     .h(unit(22.))
-                                    .on_click(cx.listener(|s, _, _, cx| s.navigate(None, cx))),
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(None)))),
                             ),
                         )
                     })

@@ -130,7 +130,7 @@ Native Rust and WASM MUST provide document-local arrangement targets and reversi
 
 ### Requirement: Docked GenericScore editing
 
-When an editable project has a GenericScore, the workbench SHALL display a dockable Score Object Editor with the selected object's name and Csound text. It MUST keep score columns intact with horizontal scrolling and share one target-bound draft with project history. Read-only projects and projects without a GenericScore MUST NOT gain a writable score editor.
+When an editable project has a GenericScore, the workbench SHALL display a dockable Score Object Editor with the selected object's name and Csound text. It MUST keep score columns intact with horizontal scrolling and share one target-bound draft with project history. Read-only projects MUST NOT gain a writable score editor. Projects without a GenericScore MUST NOT gain writable GenericScore text. Other supported placed object families can use the same dock for their own editors.
 
 #### Scenario: Pick from timeline or list
 
@@ -334,3 +334,18 @@ Native and WASM documents SHALL expose revision-bound editable name, color, star
 
 - **WHEN** an edit has an invalid coordinate, unsupported target, wrong document or stale revision
 - **THEN** the document and retained history remain intact
+
+### Requirement: Reversible PatternObject steps and row mute
+
+Native and WASM documents SHALL expose revision-bound pattern steps, row mute and common object properties for directly placed PatternObjects on supported layers and tracks, including inside PolyObjects. A paint stroke SHALL be atomic and reversible.
+
+#### Scenario: Paint and reload an existing pattern
+
+- **WHEN** a composer enables steps or mutes a row in a placed pattern
+- **THEN** only the requested values change, XML reopens with the same rhythm and generated realtime and disk CSD agree with the reference
+- **AND** undo and redo restore each state with the same placement identity
+
+#### Scenario: Invalid or ineffective edits
+
+- **WHEN** a batch includes an invalid cell, stale revision, foreign or unsupported target, or only unchanged values
+- **THEN** the document and existing undo and redo state remain unchanged

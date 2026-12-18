@@ -1,6 +1,6 @@
 use super::*;
 use blue_data::project::KeyedTimelineLayer;
-use gpui::{MouseButton::Left, MouseDownEvent, MouseUpEvent, Pixels, Point};
+use gpui::{MouseButton::Left, Pixels, Point};
 
 const ROW: &str = "timeline-layer-0-0";
 const NAME: &str = "timeline-layer-name-0-0";
@@ -89,25 +89,6 @@ fn escape_and_history_changes_cancel_pending_resize(cx: &mut TestAppContext) {
     assert_eq!(cx.read(|cx| row(&project, cx)), original);
 }
 
-fn double_click_name(view: &mut VisualTestContext) {
-    let position = view.debug_bounds(NAME).unwrap().center();
-    let modifiers = Modifiers::default();
-    view.simulate_event(MouseDownEvent {
-        button: Left,
-        position,
-        modifiers,
-        click_count: 2,
-        first_mouse: false,
-    });
-    view.simulate_event(MouseUpEvent {
-        button: Left,
-        position,
-        modifiers,
-        click_count: 2,
-    });
-    view.run_until_parked();
-}
-
 #[gpui::test]
 fn rename_is_transient_until_enter_and_color_drafts_apply_only_on_confirmation(
     cx: &mut TestAppContext,
@@ -115,7 +96,7 @@ fn rename_is_transient_until_enter_and_color_drafts_apply_only_on_confirmation(
     let (_dir, _, project, mut view) = setup(cx, TARGETS);
     let original = cx.read(|cx| row(&project, cx));
     for (text, key) in [("discard this", "escape"), ("  Bass  ", "enter")] {
-        double_click_name(&mut view);
+        double_click(&mut view, NAME);
         view.simulate_input(text);
         assert_eq!(cx.read(|cx| row(&project, cx)), original);
         view.simulate_keystrokes(key);
@@ -255,7 +236,7 @@ fn bottom_scrolled_layer_can_shrink_at_fractional_app_zoom(cx: &mut TestAppConte
 fn save_settles_inline_layer_name_and_undo_leaves_saved_state_dirty(cx: &mut TestAppContext) {
     let (dir, _, project, mut view) = setup(cx, TARGETS);
     let original = cx.read(|cx| row(&project, cx));
-    double_click_name(&mut view);
+    double_click(&mut view, NAME);
     view.simulate_input("Saved Name");
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
@@ -277,7 +258,7 @@ fn save_settles_inline_layer_name_and_undo_leaves_saved_state_dirty(cx: &mut Tes
 fn first_inline_rename_can_be_undone_and_an_unreleased_slider_keeps_redo(cx: &mut TestAppContext) {
     let (_dir, _, project, mut view) = setup(cx, TARGETS);
     let before = cx.read(|cx| row(&project, cx));
-    double_click_name(&mut view);
+    double_click(&mut view, NAME);
     view.simulate_input("New name");
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();

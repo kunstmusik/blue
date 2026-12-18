@@ -1,4 +1,5 @@
 mod object_properties;
+mod pattern_grid;
 use super::{Axis, MAX_ZOOM, ProjectEditor};
 use crate::{
     workbench::{Playback, Workbench},
@@ -43,6 +44,10 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
 }
 
 fn open_group(view: &mut VisualTestContext, id: &'static str) {
+    double_click(view, id);
+}
+
+fn double_click(view: &mut VisualTestContext, id: &'static str) {
     let position = view.debug_bounds(id).unwrap().center();
     let modifiers = Modifiers::default();
     view.simulate_event(gpui::MouseDownEvent {

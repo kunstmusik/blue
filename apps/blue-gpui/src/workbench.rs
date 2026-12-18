@@ -1,5 +1,6 @@
 mod clipboard;
 mod inspector;
+pub(crate) mod pattern_editor;
 mod properties;
 use inspector::{Inspector, PaneActivity};
 pub(crate) mod files;
@@ -246,13 +247,26 @@ impl Workbench {
                     subscriptions.push(cx.subscribe_in(
                         &score,
                         window,
-                        |this, _, event: &timeline::InspectGroup, window, cx| {
+                        |this, _, event: &timeline::InspectObject, window, cx| {
                             if Self::owns_window(window, cx)
                                 && let Playback::Project(project) = &this.playback
                             {
                                 project.update(cx, |p, cx| {
-                                    p.request_switch(Target::Group(event.0.clone()), window, cx)
+                                    p.request_switch(Target::Object(event.0.clone()), window, cx)
                                 });
+                            }
+                        },
+                    ));
+                    subscriptions.push(cx.subscribe_in(
+                        &score,
+                        window,
+                        |this, score, event: &timeline::Navigate, window, cx| {
+                            if Self::owns_window(window, cx)
+                                && this.settle_timeline_edits(window, cx)
+                                && let Playback::Project(project) = &this.playback
+                                && project.update(cx, |p, cx| p.clear_for_navigation(window, cx))
+                            {
+                                score.update(cx, |s, cx| s.navigate(event.0.clone(), cx));
                             }
                         },
                     ));
@@ -278,8 +292,7 @@ impl Workbench {
                     center.push(tab);
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
                     center.push(pane("Orchestra", orchestra, PaneFocus::TrackContainer, cx));
-                    let editor = cx.new(|cx| ScoreEditor::new(preview.clone(), cx));
-                    let editor = pane("Score Object Editor", editor, PaneFocus::TrackContainer, cx);
+                    let editor = Self::score_editor_pane(&preview, &mut subscriptions, window, cx);
                     score_editor = Some(editor.entity_id().into());
                     bottom.push(editor);
                     subscriptions.push(cx.subscribe_in(
@@ -567,6 +580,43 @@ impl Workbench {
         }
     }
 
+    fn score_editor_pane(
+        project: &Entity<ProjectEditor>,
+        subscriptions: &mut Vec<Subscription>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<Pane> {
+        let pattern = cx.new(|cx| pattern_editor::PatternEditor::new(project.clone(), cx));
+        let editor = cx.new(|cx| ScoreEditor::new(project.clone(), pattern.clone(), cx));
+        let tab = pane("Score Object Editor", editor, PaneFocus::TrackContainer, cx);
+        subscriptions.push(cx.subscribe_in(
+            &pattern,
+            window,
+            |this, _, patch: &blue_data::project::PatternGridPatch, window, cx| {
+                if let Playback::Project(project) = &this.playback
+                    && project
+                        .read(cx)
+                        .inspected_pattern()
+                        .is_some_and(|b| b.matches(patch))
+                {
+                    this.project_command(
+                        ProjectOperation::PatternGrid(patch.clone()).into(),
+                        window,
+                        cx,
+                    );
+                }
+            },
+        ));
+        subscriptions.push(
+            cx.subscribe(&tab, move |_, _, activity: &PaneActivity, cx| {
+                if !activity.0 {
+                    pattern.update(cx, |p, cx| p.cancel(cx));
+                }
+            }),
+        );
+        tab
+    }
+
     fn select_project_target(
         &mut self,
         project: &Entity<ProjectEditor>,
@@ -598,13 +648,18 @@ impl Workbench {
         project.update(cx, |p, cx| {
             p.accept_selection(&selection.target, window, cx)
         });
-        if matches!(selection.target, Target::Group(_))
+        if matches!(selection.target, Target::Object(_))
             && let Some(inspector) = self
                 .project_panels
                 .as_ref()
                 .and_then(|p| p.inspector.as_ref())
         {
             self.show_panel(inspector.id, window, cx);
+            if project.read(cx).inspected_pattern().is_some()
+                && let Some(editor) = self.project_panels.as_ref().and_then(|p| p.score_editor)
+            {
+                self.show_panel(editor, window, cx);
+            }
             if let Some(timeline) = self.timeline.as_ref() {
                 window.focus(&timeline.read(cx).surface_focus(), cx);
             }
@@ -642,6 +697,13 @@ impl Workbench {
         true
     }
 
+    fn timeline_renaming(&self, cx: &App) -> bool {
+        self.timeline.as_ref().is_some_and(|timeline| {
+            let timeline = timeline.read(cx);
+            timeline.marker_renaming() || timeline.layer_renaming()
+        })
+    }
+
     fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
         if !Self::owns_window(window, cx) {
             return;
@@ -651,6 +713,12 @@ impl Workbench {
         };
         // Publishing a property changes the revision. A previously prepared
         // gesture must then wait for a new press on the current geometry.
+        if matches!(cmd, Command::Operation(ProjectOperation::PatternGrid(_), _))
+            && self.timeline_renaming(cx)
+        {
+            self.settle_timeline_edits(window, cx);
+            return;
+        }
         if matches!(cmd, Command::Operation(..)) && self.property_draft(cx) {
             self.settle_properties(window, cx);
             return;
@@ -898,11 +966,7 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
-        let inline_edit = self.property_draft(cx)
-            || self.timeline.as_ref().is_some_and(|timeline| {
-                let timeline = timeline.read(cx);
-                timeline.marker_renaming() || timeline.layer_renaming()
-            });
+        let inline_edit = self.property_draft(cx) || self.timeline_renaming(cx);
         let can_undo =
             !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());

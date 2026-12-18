@@ -8,6 +8,7 @@ pub(super) mod layers;
 mod machine;
 pub(super) mod nodes;
 pub(super) mod object_properties;
+pub(super) mod pattern_grid;
 pub(super) mod selection;
 pub(super) mod structure;
 pub(super) mod timeline;

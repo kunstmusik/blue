@@ -146,3 +146,7 @@ The [group editing evidence](../project-editing/evidence.md#phase-22-group-edits
 ## Phase 23 score object properties
 
 See [object inspector checks](../project-editing/evidence.md#phase-23-score-object-properties) for matched captures, editable properties, nested selection, stale focus and the playback cancellation regression.
+
+## Phase 24 PatternObject grids
+
+See [pattern editing](../project-editing/evidence.md#phase-24-patternobject-grids) for the matched grid layout, history and save checks, draft settlement, stale input, constrained zoom and playback invalidation.

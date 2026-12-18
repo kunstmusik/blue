@@ -114,6 +114,32 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'restore' },
       });
     }
+    for (const { id } of project.patternGridTargets()) {
+      const { document, revision } = project.patch(null, {});
+      const patch = { document, revision, target: id };
+      const { rows } = project.patternGrid(id);
+      const row = rows[0];
+      if (!row) continue;
+      const committed: boolean = project.applyPatternGrid({
+        ...patch,
+        op: { type: 'setRowMute', row: 0, muted: row.muted },
+      });
+      if (committed) throw new Error('Reapplying the same mute changed the project');
+      project.applyPatternGrid({
+        ...patch,
+        op: { type: 'setSteps', cells: [{ row: 0, step: 0 }], enabled: row.steps[0] === '1' },
+      });
+      project.applyPatternGrid({
+        ...patch,
+        // @ts-expect-error use named row and step fields
+        op: { type: 'setSteps', cells: [[0, 0]], enabled: true },
+      });
+      project.applyPatternGrid({
+        ...patch,
+        // @ts-expect-error grid edits cannot replay history
+        op: { type: 'restore' },
+      });
+    }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({
       document,

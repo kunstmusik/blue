@@ -19,6 +19,9 @@ export interface ProjectBindings {
     scoreObjectProperties(target: string): string;
     scoreObjectPropertiesTargets(): string;
     applyScoreObjectProperties(input: string): boolean;
+    patternGrid(target: string): string;
+    patternGridTargets(): string;
+    applyPatternGrid(input: string): boolean;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -194,7 +197,7 @@ export interface ScoreObjectProperties {
   /** Opaque placement identifier. */
   id: string;
   name: string;
-  kind: 'genericScore' | 'polyObject';
+  kind: 'genericScore' | 'polyObject' | 'patternObject';
   /** Opaque signed 32-bit ARGB. */
   backgroundColor: number;
   start: ScoreObjectTime;
@@ -221,6 +224,46 @@ export interface ScoreObjectPropertiesPatch {
   revision: number;
   target: string;
   op: ScoreObjectPropertyEdit;
+}
+
+export interface PatternGridTarget {
+  /** Opaque placement identifier. */
+  id: string;
+  name: string;
+}
+
+export interface PatternGridProjection {
+  id: string;
+  beats: number;
+  subdivisions: number;
+  rows: PatternRowProjection[];
+}
+
+export interface PatternRowProjection {
+  name: string;
+  score: string;
+  muted: boolean;
+  solo: boolean;
+  /** ASCII zeroes and ones in authored step order. */
+  steps: string;
+}
+
+export interface PatternCell {
+  /** Zero-based index in the pattern's rows. */
+  row: number;
+  /** Zero-based index in the row's steps. */
+  step: number;
+}
+
+export type PatternGridEdit =
+  | { type: 'setSteps'; cells: readonly PatternCell[]; enabled: boolean }
+  | { type: 'setRowMute'; row: number; muted: boolean };
+
+export interface PatternGridPatch {
+  document: string;
+  revision: number;
+  target: string;
+  op: PatternGridEdit;
 }
 
 export interface LoadReport {
@@ -357,6 +400,9 @@ export class BlueProject {
   scoreObjectProperties(target: string): ScoreObjectProperties;
   scoreObjectPropertiesTargets(): ScoreObjectProperties[];
   applyScoreObjectProperties(patch: ScoreObjectPropertiesPatch): boolean;
+  patternGrid(target: string): PatternGridProjection;
+  patternGridTargets(): PatternGridTarget[];
+  applyPatternGrid(patch: PatternGridPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

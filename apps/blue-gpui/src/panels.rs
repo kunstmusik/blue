@@ -1,4 +1,5 @@
 use crate::style::{palette, unit};
+use crate::workbench::pattern_editor::PatternEditor;
 use crate::{editor::Source, engine::Player, project::ProjectEditor};
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle};
@@ -99,16 +100,20 @@ impl Render for Syntax {
 pub struct ScoreEditor {
     project: Entity<ProjectEditor>,
     viewport: CodeViewport,
+    pattern: Entity<PatternEditor>,
 }
 
 impl ScoreEditor {
-    pub fn new(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&project, |_, _, _: &crate::project::DraftReplaced, cx| {
-            cx.notify()
-        })
-        .detach();
+    pub fn new(
+        project: Entity<ProjectEditor>,
+        pattern: Entity<PatternEditor>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // A pattern pick switches editors without replacing the text draft.
+        cx.observe(&project, |_, _, cx| cx.notify()).detach();
         Self {
             project,
+            pattern,
             viewport: Default::default(),
         }
     }
@@ -119,6 +124,9 @@ impl Render for ScoreEditor {
         let p = self.project.read(cx);
         let selected = p.selected_phrase();
         let panel = div().size_full().flex().flex_col().bg(rgb(palette::CANVAS));
+        if p.inspected_pattern().is_some() {
+            return panel.child(self.pattern.clone());
+        }
         let (Some(draft), Some((index, target))) = (&p.draft, selected) else {
             return panel
                 .debug_selector(|| "project-score-empty".into())

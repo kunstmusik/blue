@@ -150,6 +150,27 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Return a detached step and row snapshot for a placed PatternObject.
+    #[wasm_bindgen(js_name=patternGrid)]
+    pub fn pattern_grid(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.pattern_grid(target)?)?)
+    }
+
+    /// List placed PatternObjects in timeline order.
+    #[wasm_bindgen(js_name=patternGridTargets)]
+    pub fn pattern_grid_targets(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.pattern_grid_targets())?)
+    }
+
+    /// Apply a revision-bound grid edit. Return whether it changed the project.
+    #[wasm_bindgen(js_name=applyPatternGrid)]
+    pub fn apply_pattern_grid(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::PatternGrid(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     pub fn revision(&self) -> u32 {
         self.0.revision()
     }

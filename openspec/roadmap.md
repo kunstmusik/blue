@@ -4,13 +4,7 @@ Use [current capabilities](specs/) for behavior, [active changes](changes/) for 
 
 ## Starting point
 
-Through Phase 23, the workbench has separate project sessions, stable placement identities, reversible operations, markers and snap, and GenericScore creation, duplication, removal, movement and resizing. [Object properties](specs/project-editing/evidence.md#phase-23-score-object-properties) support placed GenericScores and PolyObjects, including nested timelines. [Group edits](specs/project-editing/evidence.md#phase-22-group-edits) support multiple selection, cross-layer moves and a per-window score clipboard. [Layer headers](specs/project-editing/evidence.md#phase-21-layer-controls) support names, colors, mute, solo and row height. See [project editing](specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) and [desktop evidence](specs/desktop-workbench/evidence.md). Electron is still the shipped app and the visual and behavioral reference.
-
-## Proposed sequence
-
-| Phase | Outcome                                     | Dependencies and first proof                                                                                                                                                                   |
-| ----- | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 24    | More object editors and generation coverage | Choose the next family from demonstrated composition needs and [generation gaps](specs/csd-generation/evidence.md#bundled-project-generation). Pair a real edit with native and WASM fixtures. |
+Through Phase 24, the workbench has separate project sessions, stable placement identities, reversible operations, markers and snap, and GenericScore creation, duplication, removal, movement and resizing. [PatternObject grids](specs/project-editing/evidence.md#phase-24-patternobject-grids) support step painting and row mute. [Object properties](specs/project-editing/evidence.md#phase-23-score-object-properties) support placed GenericScores and PolyObjects, including nested timelines. [Group edits](specs/project-editing/evidence.md#phase-22-group-edits) support multiple selection, cross-layer moves and a per-window score clipboard. [Layer headers](specs/project-editing/evidence.md#phase-21-layer-controls) support names, colors, mute, solo and row height. See [project editing](specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) and [desktop evidence](specs/desktop-workbench/evidence.md). Electron is still the shipped app and the visual and behavioral reference.
 
 ## Carry forward
 

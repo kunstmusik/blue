@@ -1,8 +1,9 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 use blue_data::project::{
     ChangeKind, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState,
-    ObjectPropertyEdit, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
-    SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
+    ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit, PlacementEdit, ProjectDocument,
+    ProjectEdit, ProjectOperation, SelectionChange, SelectionEdit, SelectionMove, StructureEdit,
+    StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -45,6 +46,8 @@ struct Case {
     selection_case: Option<SelectionCase>,
     #[serde(rename = "objectPropertySteps")]
     object_property_steps: Option<Vec<ObjectPropertyStep>>,
+    #[serde(rename = "patternGridSteps")]
+    pattern_grid_steps: Option<Vec<PatternGridStep>>,
 }
 
 #[derive(Deserialize)]
@@ -59,6 +62,19 @@ struct ObjectPropertyStep {
     index: usize,
     op: ObjectPropertyEdit,
     rejected: bool,
+}
+
+#[derive(Deserialize)]
+struct PatternGridStep {
+    op: PatternGridEdit,
+    invalid: Option<InvalidPatternGridCell>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum InvalidPatternGridCell {
+    Row,
+    Step,
 }
 
 #[derive(Deserialize)]
@@ -278,6 +294,95 @@ fn selection_snapshot(doc: &ProjectDocument) -> Value {
         "timeline": timeline(doc),
         "csd": compile_pair(doc, false, false, false),
     })
+}
+
+fn pattern_grid_snapshot(doc: &ProjectDocument, target: &str) -> Value {
+    let grid = doc.pattern_grid(target).unwrap();
+    assert_eq!(grid.id, target);
+    let mut grid = json!(grid);
+    grid.as_object_mut().unwrap().remove("id");
+    json!({
+        "grid": grid,
+        "xml": doc.project().unwrap().save_xml(),
+        "csd": compile_pair(doc, false, false, false),
+    })
+}
+
+fn exercise_pattern_grid(
+    doc: &mut ProjectDocument,
+    edits: Vec<PatternGridStep>,
+    name: &str,
+) -> Value {
+    let targets = doc.pattern_grid_targets();
+    let [target] = targets.as_slice() else {
+        panic!("Expected one editable PatternObject");
+    };
+    let id = &target.id;
+    assert_eq!(target.name, "Pattern C");
+    assert!(matches!(
+        doc.object_properties(id).unwrap().kind,
+        ObjectPropertiesKind::PatternObject
+    ));
+    let before = pattern_grid_snapshot(doc, id);
+    let mut previous = before.clone();
+    let mut last_patch = None;
+    let mut steps = Vec::new();
+    for PatternGridStep { op, invalid } in edits {
+        let patch = doc.pattern_grid_patch(id.clone(), op);
+        let revision = doc.revision();
+        let history = doc.history_state();
+        let result = doc.submit(ProjectOperation::PatternGrid(patch.clone()));
+        let change = match invalid {
+            Some(invalid) => {
+                let expected = match invalid {
+                    InvalidPatternGridCell::Row => EditError::PatternGridRow,
+                    InvalidPatternGridCell::Step => EditError::PatternGridStep,
+                };
+                assert_eq!(result.unwrap_err(), expected);
+                None
+            }
+            None => result.unwrap(),
+        };
+        let changed = change.is_some();
+        let mut snapshot = pattern_grid_snapshot(doc, id);
+        assert_eq!(doc.revision(), revision + u32::from(changed));
+        assert_eq!(snapshot["xml"] != previous["xml"], changed);
+        if let Some(change) = change {
+            assert!(matches!(change.kind, ChangeKind::PatternGrid));
+            assert!(matches!(
+                doc.submit(ProjectOperation::PatternGrid(patch.clone())),
+                Err(EditError::StaleRevision)
+            ));
+            let committed = doc.history_state();
+            let redo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(doc.history_state(), history);
+            assert_eq!(pattern_grid_snapshot(doc, id), previous);
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(doc.history_state(), committed);
+            assert_eq!(doc.revision(), revision + 3);
+            assert_eq!(pattern_grid_snapshot(doc, id), snapshot);
+        } else {
+            assert_eq!(doc.history_state(), history);
+            assert_eq!(snapshot, previous);
+        }
+        assert_eq!(doc.pattern_grid_targets()[0].id, *id);
+        previous = snapshot.clone();
+        snapshot["changed"] = json!(changed);
+        steps.push(snapshot);
+        last_patch = Some(patch);
+    }
+
+    let diagnostics = reload(doc, previous["xml"].as_str().unwrap(), name);
+    let reopened_id = doc.pattern_grid_targets().remove(0).id;
+    assert_ne!(&reopened_id, id);
+    assert!(doc.pattern_grid(id).is_err());
+    assert!(matches!(
+        doc.submit(ProjectOperation::PatternGrid(last_patch.unwrap())),
+        Err(EditError::WrongDocument)
+    ));
+    let reopened = pattern_grid_snapshot(doc, &reopened_id);
+    assert_eq!(reopened, previous);
+    json!({ "before": before, "steps": steps, "reopened": reopened, "diagnostics": diagnostics })
 }
 
 fn object_properties_snapshot(doc: &ProjectDocument) -> Value {
@@ -641,6 +746,12 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             case.name
         );
         return json!({"report":report});
+    }
+    if let Some(edits) = case.pattern_grid_steps {
+        return json!({
+            "report": report,
+            "patternGrid": exercise_pattern_grid(doc, edits, &case.name),
+        });
     }
     let project = doc.project().unwrap();
     let before = project.save_xml();

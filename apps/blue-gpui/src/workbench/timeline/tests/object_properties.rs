@@ -236,7 +236,7 @@ fn inspect_group_settles_the_previous_name_and_releases_text_focus(cx: &mut Test
             .clone()),
         "New title"
     );
-    assert!(cx.read(|cx| editor.read(cx).inspected_group().is_some()));
+    assert!(cx.read(|cx| editor.read(cx).inspected_object().is_some()));
     view.update(|window, cx| {
         assert!(!score.focus_handle(cx).is_focused(window));
         assert!(
@@ -252,5 +252,5 @@ fn inspect_group_settles_the_previous_name_and_releases_text_focus(cx: &mut Test
     });
     open_group(&mut view, SECOND);
     assert!(view.debug_bounds("timeline-back").is_some());
-    assert!(cx.read(|cx| editor.read(cx).inspected_group().is_none()));
+    assert!(cx.read(|cx| editor.read(cx).inspected_object().is_none()));
 }

@@ -2,7 +2,8 @@
 //! Public wire patches carry a revision. Only an opaque inverse can revisit
 //! its previous history state, and only from its exact successor.
 use super::{
-    EditError, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
+    EditError, PatternGridEdit, PatternGridPatch, ProjectDocument, ProjectEdit, ProjectPatch,
+    RenderRange, TransportPatch,
     markers::MarkerAction,
     score::{
         layers::LayerAction, object_properties::ObjectPropertiesAction, placement::PlacementAction,
@@ -81,6 +82,7 @@ pub enum ProjectOperation {
     Layer(super::LayerPatch),
     Selection(super::SelectionPatch),
     ObjectProperties(super::ObjectPropertiesPatch),
+    PatternGrid(PatternGridPatch),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -97,6 +99,7 @@ pub enum ChangeKind {
     Selection(super::SelectionChange),
     Layer,
     ObjectProperties,
+    PatternGrid,
 }
 
 #[derive(Debug)]
@@ -150,6 +153,10 @@ enum UndoOperation {
         target: String,
         action: ObjectPropertiesAction,
     },
+    PatternGrid {
+        target: String,
+        edit: PatternGridEdit,
+    },
 }
 
 impl ProjectOperation {
@@ -195,6 +202,14 @@ impl ProjectOperation {
                 UndoOperation::ObjectProperties {
                     target: patch.target,
                     action: ObjectPropertiesAction::Edit(patch.op),
+                },
+            ),
+            Self::PatternGrid(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::PatternGrid {
+                    target: patch.target,
+                    edit: patch.op,
                 },
             ),
             Self::Selection(patch) => (
@@ -268,6 +283,7 @@ impl ProjectDocument {
             UndoOperation::ObjectProperties { target, action } => {
                 self.swap_object_property(target, action)?
             }
+            UndoOperation::PatternGrid { target, edit } => self.swap_pattern_grid(target, edit)?,
         };
         let Some(kind) = kind else {
             return Ok(None);

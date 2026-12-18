@@ -8,7 +8,7 @@ pub(super) struct PatternGrid {
 }
 #[derive(Clone, Debug)]
 pub(super) struct Row {
-    name: String,
+    pub name: String,
     pub score: String,
     pub muted: bool,
     pub solo: bool,

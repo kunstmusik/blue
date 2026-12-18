@@ -23,6 +23,7 @@ use std::{mem, ops::ControlFlow, sync::Arc};
 pub enum ObjectPropertiesKind {
     GenericScore,
     PolyObject,
+    PatternObject,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -286,6 +287,7 @@ fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
     match object.content {
         Content::Generic(_) => Ok(ObjectPropertiesKind::GenericScore),
         Content::Poly(_) => Ok(ObjectPropertiesKind::PolyObject),
+        Content::Pattern(_) => Ok(ObjectPropertiesKind::PatternObject),
         _ => Err(EditError::UnsupportedObjectProperties),
     }
 }
