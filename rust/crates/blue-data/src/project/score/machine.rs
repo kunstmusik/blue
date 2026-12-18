@@ -1,7 +1,7 @@
 //! Machine is a TypeScript extension (MIT sound-objects/machine-xml.ts).
 //! Retain inactive script and template data. The timeline allocates private
 //! instruments for Audio placements and Both notes that target the Machine.
-use super::{Element, Result, Writer};
+use super::{Element, Issue, Result, Writer};
 
 use crate::project::instrument::GenericInstrument;
 
@@ -18,7 +18,7 @@ pub(super) struct Machine {
 }
 
 impl Machine {
-    pub fn read(node: &Element) -> Result<Self> {
+    pub fn read(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         let mode = node.required("outputMode")?;
         if !matches!(mode.text()?, "SCORE" | "AUDIO" | "BOTH") {
             return Err(mode.unsupported("Machine output mode"));
@@ -49,12 +49,7 @@ impl Machine {
                 "Rename the control or choose Audio or Score output.",
             ));
         }
-        let mut warnings = vec![];
-        let template = GenericInstrument::read(t, &mut warnings, "machine")?;
-        // This entry point cannot surface nested instrument warnings yet.
-        if let Some(warning) = warnings.into_iter().next() {
-            return Err(t.unsupported(&warning.message));
-        }
+        let template = GenericInstrument::read(t, warnings, "machine")?;
         let notes = score.required("noteText")?.text()?;
         Ok(Self {
             template,
@@ -65,6 +60,117 @@ impl Machine {
             notes: notes.into(),
             command: score.required("commandLine")?.text()?.into(),
             comment: node.required("comment")?.text()?.into(),
+        })
+    }
+    // Both historical classes normalize into a Machine after validating their
+    // concrete payload. Keep original paths on the copied template fields.
+    pub fn legacy(node: &Element, kind: &str, warnings: &mut Vec<Issue>) -> Result<Self> {
+        const BUILDER: &str = "blue.orchestra.BlueSynthBuilder";
+        let mut historical = Element::container("instrument", node.path.clone());
+        historical.attributes.push(("type".into(), BUILDER.into()));
+        // A newly constructed builder has a name. The generic BSB XML reader
+        // uses a different default for a missing name in an existing instrument.
+        let mut name = Element::container("name", node.path.clone());
+        name.content = "untitled".into();
+        historical.children.push(name);
+        // Machine starts with an empty preset group. Legacy Sound's plain-text
+        // adapter replaces that template with a fresh BSB (no preset group).
+        if node.one("presetGroup").is_none() && node.one("instrumentText").is_none() {
+            historical
+                .children
+                .push(Element::container("presetGroup", node.path.clone()));
+        }
+        if let Some(edit) = node.attr("editEnabled") {
+            historical
+                .attributes
+                .push(("editEnabled".into(), edit.into()));
+        }
+        for name in ["graphicInterface", "presetGroup", "instrumentText"] {
+            if let Some(field) = node.one(name) {
+                historical.children.push(field.clone());
+            }
+        }
+        let template = if let Some(current) = node.one("instrument") {
+            if current.attr("type") != Some(BUILDER) {
+                return Err(current.issue(
+                    "type",
+                    Some("@type"),
+                    None,
+                    "Expected BlueSynthBuilder instrument.",
+                    "Use the matching instrument type.",
+                ));
+            }
+            let template = GenericInstrument::read(current, warnings, "machine")?;
+            if let Some(old) = node.one("instrumentText") {
+                let previous = GenericInstrument::read(&historical, warnings, "machine")?;
+                let canonical = |t: &GenericInstrument| {
+                    let mut w = Writer::default();
+                    t.write(&mut w);
+                    w.finish()
+                };
+                if canonical(&previous) != canonical(&template) {
+                    return Err(old.issue(
+                        "conflict",
+                        None,
+                        None,
+                        "Competing Sound instrument representations.",
+                        "Keep one equivalent instrument representation.",
+                    ));
+                }
+            }
+            template
+        } else {
+            GenericInstrument::read(&historical, warnings, "machine")?
+        };
+        let old = node
+            .one("isExternal")
+            .map(Element::boolean)
+            .transpose()?
+            .map(|b| if b { "EXTERNAL" } else { "PYTHON" });
+        let language = if let Some(current) = node.one("languageType") {
+            let value = current.text()?.trim();
+            if !matches!(value, "PYTHON" | "EXTERNAL" | "JAVASCRIPT" | "CLOJURE") {
+                return Err(current.issue(
+                    "value",
+                    Some("#text"),
+                    Some(value),
+                    "Expected one of PYTHON, JAVASCRIPT, CLOJURE, EXTERNAL.",
+                    "Choose a supported enum value.",
+                ));
+            }
+            if old.is_some_and(|o| o != value) {
+                return Err(current.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Conflicting ObjectBuilder language representations.",
+                    "Keep one equivalent language setting.",
+                ));
+            }
+            value
+        } else {
+            old.unwrap_or("PYTHON")
+        };
+        if let Some(syntax) = node.one("syntaxType")
+            && syntax.text()? != "Python"
+        {
+            return Err(syntax.issue(
+                "value",
+                None,
+                Some(syntax.text()?),
+                "Unsupported historical editor syntax choice.",
+                "Convert this editor choice with a compatible historical editor.",
+            ));
+        }
+        Ok(Self {
+            template,
+            output: if kind == "Sound" { "AUDIO" } else { "SCORE" }.into(),
+            scripted: true,
+            language: language.into(),
+            code: node.string_or("code", "")?,
+            notes: String::new(),
+            command: node.string_or("commandLine", "")?,
+            comment: node.string_or("comment", "")?,
         })
     }
     pub fn score(

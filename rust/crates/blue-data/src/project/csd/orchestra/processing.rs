@@ -199,6 +199,9 @@ fn effect_udo(fx: &Effect, id: usize, width: usize, source: &str) -> Result<Stri
     if fx.opcodes != Default::default() {
         return Err(error("Effect-local UDOs are unsupported."));
     }
+    if fx.interface.requires_string_channels() {
+        return Err(error("Effect file selector requires a string channel."));
+    }
     let code = fx.interface.expand(source);
     let name = fx.name.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let comment = if name.is_empty() {

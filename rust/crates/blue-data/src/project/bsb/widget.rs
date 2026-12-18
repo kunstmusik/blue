@@ -1,7 +1,11 @@
+mod choices;
 mod label;
+mod lines;
 use super::{Element, Result, Writer};
 use crate::project::mixer::{Parameter, Resolution};
 use crate::project::xml::{double, number};
+use choices::Dropdown;
+use lines::Lines;
 use std::collections::HashSet;
 
 const PREFIX: &str = "blue.orchestra.blueSynthBuilder.BSB";
@@ -41,6 +45,12 @@ impl Font {
     }
 }
 
+fn dimension(n: &Element, key: &str, default: i64) -> Result<i64> {
+    Ok(n.one(key)
+        .map(|v| v.integer(1, i32::MAX.into()))
+        .transpose()?
+        .unwrap_or(default))
+}
 fn integer(node: &Element, name: &str, default: i64) -> Result<i64> {
     Ok(node
         .one(name)
@@ -89,6 +99,14 @@ enum Settings {
         font: Font,
         children: Vec<Widget>,
     },
+    Dropdown(Dropdown),
+    Channel(String),
+    File {
+        path: String,
+        width: i64,
+        channel: bool,
+    },
+    Lines(Lines),
     Label(String, Font),
     Text(String, i64),
     Number {
@@ -217,6 +235,26 @@ impl Widget {
                 "font",
                 "bsbObject",
             ],
+            "Dropdown" => &[
+                "automationAllowed",
+                "selectedIndex",
+                "fontSize",
+                "randomizable",
+                "bsbDropdownItemList",
+            ],
+            "SubChannelDropdown" => &["channelOutput"],
+            "FileSelector" => &["fileName", "textFieldWidth", "stringChannelEnabled"],
+            "LineObject" => &[
+                "canvasWidth",
+                "canvasHeight",
+                "xMax",
+                "relativeXValues",
+                "separatorType",
+                "commaSeparated",
+                "leadingZero",
+                "locked",
+                "lines",
+            ],
             "Label" => &["label", "font"],
             "TextField" => &["value", "textFieldWidth"],
             "Value" => &["automationAllowed", "minimum", "maximum", "defaultValue"],
@@ -258,7 +296,8 @@ impl Widget {
         fields.extend(extra);
         n.shape(&["type", "uniqueId", "version"], &fields, &["bsbObject"])?;
         if n.attr("version").is_some_and(|v| {
-            !matches!(v, "1" | "2") || !matches!(tag, "Label" | "HSlider" | "VSlider" | "Knob")
+            !matches!(v, "1" | "2")
+                || !matches!(tag, "Dropdown" | "Label" | "HSlider" | "VSlider" | "Knob")
         }) {
             return Err(n.unsupported("widget version"));
         }
@@ -280,16 +319,44 @@ impl Widget {
                     .map(|c| Self::read(c, ids, false))
                     .collect::<Result<Vec<_>>>()?,
             },
+            "Dropdown" => Settings::Dropdown(Dropdown::read(n)?),
+            "SubChannelDropdown" => {
+                let output = n.string_or("channelOutput", "")?;
+                Settings::Channel(if output.is_empty() {
+                    "Master".into()
+                } else {
+                    output
+                })
+            }
+            "FileSelector" => Settings::File {
+                path: n.string_or("fileName", "")?,
+                width: dimension(n, "textFieldWidth", 100)?,
+                channel: n.bool_or("stringChannelEnabled", false)?,
+            },
+            "LineObject" => Settings::Lines(Lines::read(n)?),
             "Label" => label::read(n)?,
             "TextField" => Settings::Text(
                 n.string_or("value", "")?,
                 integer(n, "textFieldWidth", 100)?,
             ),
-            "Value" => Settings::Number {
-                min: scalar(n, "minimum", 0.)?,
-                max: scalar(n, "maximum", 1.)?,
-                value: scalar(n, "defaultValue", 0.)?,
-            },
+            "Value" => {
+                let min = scalar(n, "minimum", 0.)?;
+                let max = scalar(n, "maximum", 1.)?;
+                if min > max {
+                    return Err(n.issue(
+                        "value",
+                        Some("minimum"),
+                        None,
+                        "Minimum exceeds maximum.",
+                        "Supply supported, unambiguous widget data.",
+                    ));
+                }
+                Settings::Number {
+                    min,
+                    max,
+                    value: scalar(n, "defaultValue", 0.)?,
+                }
+            }
             "HSlider" | "VSlider" | "Knob" => {
                 let min = scalar(n, "minimum", 0.)?;
                 let max = scalar(n, "maximum", 1.)?;
@@ -360,6 +427,13 @@ impl Widget {
             settings,
         })
     }
+    pub(super) fn requires_string_channels(&self) -> bool {
+        match &self.settings {
+            Settings::Group { children, .. } => children.iter().any(Self::requires_string_channels),
+            Settings::File { channel, .. } => *channel,
+            _ => false,
+        }
+    }
     pub(super) fn sync(&mut self, parameters: &mut Vec<Parameter>, prefix: &str) {
         if let Settings::Group { children, .. } = &mut self.settings {
             for c in children {
@@ -367,7 +441,9 @@ impl Widget {
             }
             return;
         }
-        if self.name.is_empty() {
+        // TypeScript trims parameter specs only. XML and compilation use the authored key.
+        let key = self.name.trim();
+        if key.is_empty() {
             return;
         }
         let (min, max, value, resolution) = match &self.settings {
@@ -390,14 +466,20 @@ impl Widget {
             Settings::Check { selected, .. } => {
                 (0., 1., f64::from(*selected), Resolution::default())
             }
+            Settings::Dropdown(d) => (
+                0.,
+                d.items.len().saturating_sub(1) as f64,
+                d.selected as f64,
+                Resolution::unit(),
+            ),
             _ => return,
         };
-        if let Some(p) = parameters.iter().find(|p| p.name == self.name) {
+        if let Some(p) = parameters.iter().find(|p| p.name == key) {
             self.automate |= p.automation.enabled;
         } else if self.automate {
             parameters.push(Parameter::from_control(
                 format!("{prefix}-parameter-{}", parameters.len()),
-                self.name.clone(),
+                key.to_owned(),
                 min,
                 max,
                 value,
@@ -416,19 +498,34 @@ impl Widget {
             Settings::Number { value, .. } | Settings::Dial { value, .. } => number(*value),
             Settings::Text(s, _) => s.clone(),
             Settings::Check { selected, .. } => u8::from(*selected).to_string(),
+            Settings::Dropdown(d) => d.value(self.automate),
+            Settings::Lines(lines) => {
+                lines.substitute(text, &self.name);
+                return;
+            }
+            Settings::File { path, .. } => path.replace('\\', "/").replace('"', r#"\""#),
+            Settings::Channel(channel) => channel.clone(),
             Settings::Label(..) => return,
         };
-        let replacement = parameters
-            .iter()
-            .position(|p| p.name == self.name)
-            .map_or(replacement, |i| format!("gk_blue_auto{}", base + i));
+        let replacement = if matches!(self.settings, Settings::File { .. } | Settings::Channel(..))
+        {
+            replacement
+        } else {
+            parameters
+                .iter()
+                .position(|p| p.name == self.name)
+                .map_or(replacement, |i| format!("gk_blue_auto{}", base + i))
+        };
         if !self.name.is_empty() {
             *text = text.replace(&format!("<{}>", self.name), &replacement);
         }
     }
     pub(super) fn write(&self, w: &mut Writer) {
         let mut attrs = vec![("type", self.kind.as_str())];
-        if matches!(self.settings, Settings::Label(..) | Settings::Dial { .. }) {
+        if matches!(
+            self.settings,
+            Settings::Dropdown(..) | Settings::Label(..) | Settings::Dial { .. }
+        ) {
             attrs.push(("version", "2"));
         }
         if let Some(id) = &self.id {
@@ -510,6 +607,18 @@ impl Widget {
                 w.leaf("label", label);
                 w.leaf("selected", selected);
                 w.leaf("randomizable", randomizable);
+            }
+            Settings::Dropdown(d) => d.write(w, self.automate),
+            Settings::Channel(channel) => w.leaf("channelOutput", channel),
+            Settings::Lines(lines) => lines.write(w),
+            Settings::File {
+                path,
+                width,
+                channel,
+            } => {
+                w.leaf("fileName", path);
+                w.leaf("textFieldWidth", width);
+                w.leaf("stringChannelEnabled", channel);
             }
             Settings::Text(value, width) => {
                 w.leaf("value", value);

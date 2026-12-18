@@ -1,4 +1,6 @@
 //! Graphic interfaces are shared by instruments, effects, and Machine templates.
+mod line;
+pub(super) use line::Line;
 mod preset;
 mod widget;
 use super::mixer::Parameter;
@@ -17,6 +19,9 @@ pub(super) struct Interface {
 }
 
 impl Interface {
+    pub(super) fn requires_string_channels(&self) -> bool {
+        self.root.requires_string_channels()
+    }
     pub(super) fn read(node: Option<&Element>, warnings: &mut Vec<Issue>) -> Result<Self> {
         let default = Element::container("graphicInterface", String::new());
         let supplied = node.is_some();

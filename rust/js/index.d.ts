@@ -34,8 +34,8 @@ export interface LoadReport {
 export interface ProjectView {
   title: string;
   scoreText: string;
-  instrumentText: string;
-  arrangementId: string;
+  instrumentText: string | null;
+  arrangementId: string | null;
   parameterIds: [string, string, string, string, string];
 }
 

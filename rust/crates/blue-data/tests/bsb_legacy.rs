@@ -104,7 +104,7 @@ fn invalid_widgets_and_unknown_naming_state_cannot_replace_a_project() {
     for malformed in [
         INTERFACE.replace("bsb-0", "root"),
         INTERFACE.replace("bsb-0", ""),
-        INTERFACE.replace("BSBTextField", "BSBDropdown"),
+        INTERFACE.replace("BSBTextField", "BSBUnknown"),
         INTERFACE.replace("bsbObj\"", "other\""),
         INTERFACE.replace("-1", "-2"),
         INTERFACE.replace("-1", "2147483648"),

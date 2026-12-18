@@ -39,7 +39,7 @@ fn independent_edits_round_trip_and_reverse_without_changing_ids() {
     let view = doc.project().unwrap().view();
     let original = first.project().unwrap().view();
     assert_eq!(view.parameter_ids, original.parameter_ids);
-    assert_eq!(view.arrangement_id, "1");
+    assert_eq!(view.arrangement_id, Some("1"));
     assert_eq!(view.instrument_text, original.instrument_text);
     assert_eq!(view.score_text, edit.score_text.unwrap());
 }

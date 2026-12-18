@@ -203,3 +203,39 @@ fn machine_and_external_sources() {
     assert_eq!(calls, ["javascript", "external"]);
     assert!(csd.contains("instr 2\t;Private"));
 }
+
+#[test]
+fn machine_checks_required_processors_before_requesting_a_script() {
+    let machine = r#"<soundObject type="Machine"><outputMode>BOTH</outputMode>
+        <instrument type="blue.orchestra.BlueSynthBuilder"><name>Private</name><instrumentText>outs 0, 0</instrumentText></instrument>
+        <scoreGeneration mode="SCRIPT" languageType="JAVASCRIPT"><code>source</code><noteText/><commandLine/></scoreGeneration>
+        <comment/></soundObject></soundLayer>"#;
+    for (processor, expected) in [
+        (
+            r#"<noteProcessor type="blue.noteProcessor.PythonProcessor"><code>missing</code></noteProcessor>"#,
+            "PythonProcessor",
+        ),
+        (
+            r#"<noteProcessor type="blue.noteProcessor.TuningProcessor"><scale>missing.scl</scale></noteProcessor>"#,
+            "TuningProcessor",
+        ),
+    ] {
+        let chain = format!("<noteProcessorChain>{processor}</noteProcessorChain><outputMode>");
+        let doc = load(&SINE.replace("</soundLayer>", &machine.replace("<outputMode>", &chain)));
+        let initial = doc.project().unwrap().save_xml();
+        let error = doc
+            .compile_with_host(false, &mut |_| panic!("unexpected host request"))
+            .unwrap_err();
+        assert!(error.message.contains(expected), "{error}");
+        assert_eq!(doc.project().unwrap().save_xml(), initial);
+    }
+    let doc = load(&SINE.replace("</soundLayer>", machine));
+    let error = doc
+        .compile_with_host(false, &mut |_| {
+            Ok(HostReply::Text {
+                text: "i<MACHINE_ID> 0 0".into(),
+            })
+        })
+        .unwrap_err();
+    assert!(error.message.contains("positive source span"), "{error}");
+}

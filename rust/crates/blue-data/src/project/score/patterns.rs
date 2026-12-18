@@ -20,7 +20,11 @@ pub(super) struct Row {
 }
 
 impl Patterns {
-    pub fn read(n: &Element, context: &super::TimeContext) -> Result<Self> {
+    pub fn read(
+        n: &Element,
+        context: &super::TimeContext,
+        warnings: &mut Vec<super::Issue>,
+    ) -> Result<Self> {
         n.shape(
             &["name"],
             &["patternBeatsLength", "patternLayers", PROCESSORS],
@@ -49,7 +53,7 @@ impl Patterns {
                 steps.truncate(size);
                 steps.extend(std::iter::repeat_n('0', size - steps.len()));
                 let object = if let Some(o) = layer.one("soundObject") {
-                    Object::read(o, false, false, context)?
+                    Object::read(o, false, false, context, warnings)?
                 } else {
                     Object::read(
                         &Element::parse(
@@ -58,6 +62,7 @@ impl Patterns {
                         false,
                         false,
                         context,
+                        warnings,
                     )?
                 };
                 rows.push(Row {

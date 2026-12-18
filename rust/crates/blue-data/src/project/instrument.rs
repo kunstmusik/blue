@@ -16,7 +16,6 @@ pub(super) struct Arrangement(Vec<Assignment>);
 impl Arrangement {
     pub fn read(node: &Element, warnings: &mut Vec<Issue>, id_prefix: &str) -> Result<Self> {
         node.shape(&[], &["instrumentAssignment"], &["instrumentAssignment"])?;
-        node.required("instrumentAssignment")?;
         Ok(Self(
             node.many("instrumentAssignment")
                 .enumerate()
@@ -40,23 +39,15 @@ impl Arrangement {
         self.0.iter_mut()
     }
     pub fn write(&self, w: &mut Writer) {
+        if self.0.is_empty() {
+            w.empty("arrangement", &[]);
+            return;
+        }
         w.open("arrangement", &[]);
         for item in self.iter() {
             item.write(w);
         }
         w.close("arrangement");
-    }
-}
-// The document editor projects the first instrument.
-impl std::ops::Deref for Arrangement {
-    type Target = Assignment;
-    fn deref(&self) -> &Self::Target {
-        &self.0[0]
-    }
-}
-impl std::ops::DerefMut for Arrangement {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0[0]
     }
 }
 
@@ -158,6 +149,11 @@ pub(super) struct GenericInstrument {
 }
 
 impl GenericInstrument {
+    pub(super) fn requires_string_channels(&self) -> bool {
+        self.builder
+            .as_ref()
+            .is_some_and(|b| b.interface.requires_string_channels())
+    }
     pub(super) fn parameters(&self) -> &[Parameter] {
         self.builder
             .as_ref()

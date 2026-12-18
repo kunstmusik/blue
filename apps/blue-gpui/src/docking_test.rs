@@ -685,3 +685,77 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
     assert_eq!(targets[0].text, "i1 0 2 440 0.2");
     assert_eq!(targets[1].text, "i1 0 2 660 0.2");
 }
+
+#[gpui::test]
+fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mut TestAppContext) {
+    use crate::project::{Command, Preview};
+    let before = SINE.split_once("<arrangement>").unwrap().0;
+    let after = SINE.split_once("</soundLayer>").unwrap().1;
+    let xml = format!(
+        r#"{before}<arrangement/><score><soundObject type="blue.soundObject.PolyObject">
+        <soundLayer><soundObject type="blue.soundObject.LineObject">
+        <line name="gain" min="0" max="1"><linePoint x="0" y="0.5"/></line>
+        </soundObject><parameterId>level</parameterId></soundLayer>{after}"#
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lines.blue");
+    std::fs::write(&path, &xml).unwrap();
+    let (shell, cx) = open_input(cx, crate::Input::Project(Preview::open(path.clone(), true)));
+    cx.run_until_parked();
+    let preview = cx.update(|_, cx| {
+        let super::Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.clone()
+    });
+    let state = |cx: &gpui::App| {
+        let p = preview.read(cx);
+        assert!(p.csd.is_none());
+        assert!(
+            p.diagnostics.join(" ").contains("LineObject"),
+            "{:?}",
+            p.diagnostics
+        );
+        let h = p.history.as_ref().unwrap();
+        assert!(h.document().score_targets().is_empty());
+        let data = h.document().project().unwrap();
+        assert!(data.view().arrangement_id.is_none() && data.view().instrument_text.is_none());
+        (data.save_xml(), h.dirty(), h.undo_label())
+    };
+    let title = cx.debug_bounds("project-title").unwrap();
+    cx.simulate_click(title.center(), Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    cx.simulate_input("New title");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let original = state(cx);
+        shell.update(cx, |s, cx| {
+            s.project_command(Command::Apply, window, cx);
+            let edited = state(cx);
+            assert!(edited.1);
+            assert_eq!(edited.2, Some("Rename project"));
+            assert_eq!(
+                edited.0,
+                original
+                    .0
+                    .replace("Blue Projects Skill Example", "New title")
+            );
+            s.project_command(Command::Undo, window, cx);
+            assert_eq!(state(cx), original);
+            s.project_command(Command::Redo, window, cx);
+            assert_eq!(state(cx), edited);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), xml);
+            s.project_command(Command::Save, window, cx);
+            assert!(!state(cx).1);
+            assert!(!s.player.read(cx).active());
+            let reopened = Preview::open(path.clone(), true);
+            let saved = reopened.history.unwrap();
+            assert_eq!(saved.document().project().unwrap().save_xml(), edited.0);
+        });
+    });
+}

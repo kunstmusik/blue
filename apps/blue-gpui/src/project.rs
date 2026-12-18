@@ -128,7 +128,10 @@ impl Preview {
         let view = document.project().unwrap().view();
         self.fields.extend([
             ("TITLE", view.title.to_owned()),
-            ("INSTRUMENT ASSIGNMENT", view.arrangement_id.to_owned()),
+            (
+                "INSTRUMENT ASSIGNMENT",
+                view.arrangement_id.unwrap_or("None").to_owned(),
+            ),
             ("SCORE", view.score_text.to_owned()),
         ]);
         match document.to_csd() {

@@ -63,9 +63,11 @@ and the project details dock when present. **Reset layout** keeps the editor buf
 
 ## Preview and edit Blue projects
 
-Opening a UTF-8 `.blue` file generates a read-only realtime CSD and
-shows compatibility warnings in **Project details**. Load and generation
-errors disable playback. Embedded scripts stay disabled in GPUI.
+Opening a UTF-8 `.blue` file shows compatibility warnings in **Project details**
+and tries to generate a read-only realtime CSD. A load or generation error
+disables playback. Embedded scripts stay disabled in GPUI. In edit mode a
+successfully loaded project still supports title edits, undo, redo and save
+when it has no instruments, no GenericScore or no playable CSD.
 Reopen the file to pick up external changes.
 
 Save replaces the opened file with canonical XML, which may include

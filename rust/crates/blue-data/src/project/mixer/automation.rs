@@ -237,8 +237,19 @@ impl ParameterDefault<'_> {
                 point.shape(&["x", "y"], &[], &[])?;
                 append(point.attr_number("x")?, point.attr_number("y")?)?;
             }
+            // Historical BSB parameters could repeat their control name on a
+            // right-bounded v2 Line. The parameter owns the binding. Blue 3
+            // stores only the curve, points and color of this nested Line.
+            let right_bound = line.attr("rightBound").is_some() && line.attr_bool("rightBound")?;
+            let historical =
+                self.field.is_empty() && right_bound && line.attr("version") == Some("2");
+            fixed_attr(line, "rightBound", !right_bound || historical)?;
             if let Some(name) = line.attr("name") {
-                fixed_attr(line, "name", name.is_empty())?;
+                fixed_attr(
+                    line,
+                    "name",
+                    name.is_empty() || (historical && name == self.name),
+                )?;
             }
             if line.attr("version").is_some() {
                 line.attr_int("version", 1, 2)?;
@@ -252,7 +263,6 @@ impl ParameterDefault<'_> {
                 let color = line.attr_int("color", i64::from(i32::MIN), i64::from(i32::MAX))?;
                 automation.color = Some(color);
             }
-            default_bool_attr(line, "rightBound")?;
             default_bool_attr(line, "endPointsLinked")?;
         }
         if parameter.attr("value").is_none() {

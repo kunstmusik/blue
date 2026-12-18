@@ -131,8 +131,9 @@ pub struct ProjectEdit {
 pub struct ProjectView<'a> {
     pub title: &'a str,
     pub score_text: &'a str,
-    pub instrument_text: &'a str,
-    pub arrangement_id: &'a str,
+    /// Both fields are absent for an empty arrangement.
+    pub instrument_text: Option<&'a str>,
+    pub arrangement_id: Option<&'a str>,
     /// Volume, Pan, Width, Dual Left, Dual Right.
     pub parameter_ids: [&'a str; 5],
 }
@@ -224,10 +225,11 @@ impl BlueData {
                 .ok()
                 .filter(|rate| *rate > 0)
                 .unwrap_or(44100),
+            warnings,
         )?;
         let clips = root
             .one("clips")
-            .map(|n| clips::Clips::read(n, &score))
+            .map(|n| clips::Clips::read(n, &score, warnings))
             .transpose()?;
         Ok(Self {
             properties,
@@ -252,11 +254,12 @@ impl BlueData {
     }
 
     pub fn view(&self) -> ProjectView<'_> {
+        let first = self.assignment.iter().next();
         ProjectView {
             title: &self.properties.title,
             score_text: self.score.text(),
-            instrument_text: &self.assignment.instrument.text,
-            arrangement_id: &self.assignment.id,
+            instrument_text: first.map(|a| a.instrument.text.as_str()),
+            arrangement_id: first.map(|a| a.id.as_str()),
             parameter_ids: self.mixer.ids(),
         }
     }

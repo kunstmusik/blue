@@ -153,7 +153,7 @@ impl Resource {
             }
             ResourceKind::SoundObject => {
                 super::timing::prepare_states(&mut node, warnings)?;
-                Payload::Sound(Box::new(Object::read_live(&node)?))
+                Payload::Sound(Box::new(Object::read_live(&node, warnings)?))
             }
             ResourceKind::Preset => Payload::Preset(Preset::read(&node)?),
             ResourceKind::Udo => Payload::Udo(Opcode::read(&node, warnings)?),

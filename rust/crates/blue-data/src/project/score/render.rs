@@ -2,7 +2,7 @@
 //! sound-objects/{note,generic-score,sound-layer,poly-object}.ts (MIT).
 use super::super::xml::number;
 use super::super::{CompileError, blue_number, java_double};
-use super::processors::{Chain, Op, Processor};
+use super::processors::{Chain, Op, Processor, Tuning};
 use super::{Content, Object, PolyObject, RenderedNotes, Score, SoundObjectFields, TimeBehavior};
 
 const PATH: &str = "/blueData/score/soundObject/soundLayer/soundObject/score";
@@ -120,10 +120,69 @@ fn pitch_class(value: f64) -> String {
 }
 
 impl Chain {
+    // Check processor dependencies before asking a host to generate any notes
+    // for this chain. Muted layers and inactive presets are never evaluated.
+    fn check_dependencies(&self) -> Result<(), CompileError> {
+        for processor in &self.0 {
+            match processor {
+                Processor::Python(_) => {
+                    return Err(CompileError::new(
+                        PATH,
+                        "PythonProcessor requires a Python host.",
+                    ));
+                }
+                Processor::Tune(_, Tuning::External { .. }) => {
+                    return Err(CompileError::new(
+                        PATH,
+                        "TuningProcessor requires an external scale resolver.",
+                    ));
+                }
+                Processor::Switch(a, b) if *a < 4 || *b < 4 => {
+                    return Err(CompileError::new(
+                        PATH,
+                        "SwitchProcessor cannot switch instrument or timing fields here.",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     fn apply(&self, notes: &mut Vec<Note>) -> Result<(), CompileError> {
         for p in &self.0 {
             let (field, op) = match p {
                 Processor::Field { field, op } => (*field, op),
+                Processor::Python(_) | Processor::Tune(_, Tuning::External { .. }) => {
+                    return self.check_dependencies();
+                }
+                Processor::Switch(a, b) => {
+                    if *a < 4 || *b < 4 {
+                        return self.check_dependencies();
+                    }
+                    for n in &mut *notes {
+                        // Both Java and TS reserve the last field in this processor.
+                        if *a.max(b) >= n.fields.len() + 3 {
+                            return Err(CompileError::new(
+                                PATH,
+                                "Missing SwitchProcessor p-field.",
+                            ));
+                        }
+                        n.fields.swap(a - 4, b - 4);
+                    }
+                    continue;
+                }
+                Processor::Tune(field, Tuning::Embedded(scale)) => {
+                    for n in &mut *notes {
+                        let pitch = n.fields.get_mut(field - 4).ok_or_else(|| {
+                            CompileError::new(PATH, "Missing TuningProcessor p-field.")
+                        })?;
+                        *pitch = number(Tuning::frequency(scale, pitch).ok_or_else(|| {
+                            CompileError::new(PATH, "Invalid TuningProcessor pitch.")
+                        })?);
+                    }
+                    continue;
+                }
                 Processor::SubList(start, end) => {
                     notes.truncate(*end);
                     notes.drain(..(start - 1).min(notes.len()));
@@ -258,6 +317,7 @@ impl Score {
     ) -> Result<RenderedNotes, CompileError> {
         finite(start)?;
         finite(end)?;
+        self.chain.check_dependencies()?;
         let audio = mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio);
         let solo = self.groups.iter().any(|g| match g {
             Group::Patterns(p) => p.rows.iter().any(|r| r.solo),
@@ -284,6 +344,7 @@ impl Score {
         for group in &self.groups {
             match group {
                 Group::Patterns(p) => {
+                    p.chain.check_dependencies()?;
                     let mut local = vec![];
                     let first = (start / p.length as f64).floor() as usize;
                     for row in &p.rows {
@@ -358,6 +419,7 @@ impl Score {
         end: f64,
         generation: &mut Generation<'_, '_>,
     ) -> Result<Vec<Note>, CompileError> {
+        layer.chain.check_dependencies()?;
         let mut local = vec![];
         let mut children: Vec<_> = layer.objects.iter().collect();
         if layer.id.is_none() {
@@ -462,6 +524,12 @@ impl Score {
             .ok_or_else(|| CompileError::new(PATH, "Too many object placements."))?;
         let timing = &object.basic;
         let mut length_override = None;
+        if !matches!(&object.content, Content::Machine(m) if m.output == "AUDIO")
+            && !matches!(&object.content, Content::Audio { .. } | Content::Comment(_))
+        {
+            timing.chain.check_dependencies()?;
+        }
+        let mut machine_id = None;
         let mut notes = match &object.content {
             Content::Generic(t) => parse(t)?,
             Content::Script { .. } | Content::External { .. } if generation.session.0.is_none() => {
@@ -487,6 +555,18 @@ impl Score {
                 Some(command),
             )?)?,
             Content::JMask(m) => parse(&m.generate(timing.duration.beats, MAX_REPEAT_EVENTS)?)?,
+            Content::Lines(_) | Content::Tracker(_) => {
+                return Err(CompileError::new(
+                    PATH,
+                    format!("{} generation is not supported.", object.kind()),
+                ));
+            }
+            Content::Machine(m) if m.template.requires_string_channels() => {
+                return Err(CompileError::new(
+                    PATH,
+                    "Machine generation requires unsupported string channels.",
+                ));
+            }
             Content::Machine(m) if m.output == "AUDIO" => {
                 let from = start.max(0.);
                 let until = if end > 0. {
@@ -510,7 +590,6 @@ impl Score {
                 if !source.contains("<MACHINE_ID>") {
                     parse(&source)?
                 } else {
-                    let mut id = None;
                     let mut expanded = String::new();
                     for line in source.lines() {
                         let target = line
@@ -530,12 +609,12 @@ impl Score {
                                     "Invalid Machine self target.",
                                 ));
                             }
-                            if id.is_none() {
-                                id = Some(generation.reserve(&m.template)?);
+                            if machine_id.is_none() {
+                                machine_id = Some(generation.reserve(&m.template)?);
                             }
                             expanded.push_str(&line.replacen(
                                 "<MACHINE_ID>",
-                                id.as_deref().unwrap(),
+                                machine_id.as_deref().unwrap(),
                                 1,
                             ));
                         } else {
@@ -632,6 +711,16 @@ impl Score {
             }
         };
         timing.chain.apply(&mut notes)?;
+        if let Some(id) = machine_id
+            && timing.behavior != TimeBehavior::None
+            && notes.iter().any(|n| instrument_id(&n.instrument) == id)
+            && !notes.iter().any(|n| n.start + n.duration > 0.)
+        {
+            return Err(CompileError::new(
+                PATH,
+                "Machine private envelope requires a positive source span.",
+            ));
+        }
         transform(&mut notes, timing, length_override)?;
         if matches!(object.content, Content::Poly(_)) && end > start {
             notes.retain(|n| n.start <= end);

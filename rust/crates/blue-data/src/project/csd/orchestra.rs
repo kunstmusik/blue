@@ -112,6 +112,12 @@ pub(super) fn render(
         orc.next_id = orc.next_id.max(u64::from(number.unwrap_or(0)) + 1);
 
         let source = &assignment.instrument;
+        if source.requires_string_channels() {
+            return Err(CompileError::new(
+                PATH,
+                "File selector requires a string channel.",
+            ));
+        }
         if source.scripted() {
             return Err(CompileError::new(
                 PATH,

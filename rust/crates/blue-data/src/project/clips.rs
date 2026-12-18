@@ -63,7 +63,7 @@ fn error(node: &Element, key: &str, value: &str, msg: &str) -> Box<Issue> {
 }
 
 impl Clips {
-    pub(super) fn read(node: &Element, score: &Score) -> Result<Self> {
+    pub(super) fn read(node: &Element, score: &Score, warnings: &mut Vec<Issue>) -> Result<Self> {
         node.shape(
             &["version", "launchQuantization", "launchMode"],
             &["scene"],
@@ -182,7 +182,7 @@ impl Clips {
                     Some(Clip {
                         id: id.into(),
                         mode: mode.into(),
-                        item: Item::read(payload, score)?,
+                        item: Item::read(payload, score, warnings)?,
                     })
                 };
                 cells.push(Cell {
@@ -255,7 +255,7 @@ impl Clips {
 }
 
 impl Item {
-    fn read(node: &Element, score: &Score) -> Result<Self> {
+    fn read(node: &Element, score: &Score, warnings: &mut Vec<Issue>) -> Result<Self> {
         let (item, (start, length)) = if node.name == "audioClip" {
             let audio = AudioClip::read(node)?;
             let bounds = audio
@@ -263,7 +263,7 @@ impl Item {
                 .map_err(|reason| node.unsupported(reason))?;
             (Self::Audio(Box::new(audio)), bounds)
         } else {
-            let object = score.read_clip(node)?;
+            let object = score.read_clip(node, warnings)?;
             let bounds = (object.start(), object.duration());
             (Self::Sound(Box::new(object)), bounds)
         };

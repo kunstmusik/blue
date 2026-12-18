@@ -22,6 +22,14 @@ impl Default for Resolution {
 }
 
 impl Resolution {
+    pub fn unit() -> Self {
+        Self {
+            text: "1".into(),
+            value: 1.,
+            units: 1,
+            scale: 0,
+        }
+    }
     pub fn read(node: &Element) -> Result<Self> {
         let mut text = String::from("-1");
         if node.attr("resolution").is_some() {

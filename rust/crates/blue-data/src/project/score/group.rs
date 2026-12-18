@@ -19,6 +19,7 @@ impl Group {
         node: &Element,
         ids: &mut HashSet<String>,
         context: &super::TimeContext,
+        warnings: &mut Vec<super::Issue>,
     ) -> Result<Self> {
         node.shape(
             &["name", "uniqueId"],
@@ -33,7 +34,7 @@ impl Group {
         if let Some(tracks) = node.one("tracks") {
             tracks.shape(&[], &["track"], &["track"])?;
             for track in &tracks.children {
-                let layer = SoundLayer::read(track, context)?;
+                let layer = SoundLayer::read(track, context, warnings)?;
                 let key = layer.id.as_ref().unwrap();
                 if key.trim().is_empty() || !ids.insert(key.clone()) {
                     return Err(track.unsupported("missing or duplicate track ID"));

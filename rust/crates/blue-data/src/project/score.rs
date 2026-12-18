@@ -5,6 +5,8 @@ mod generators;
 mod group;
 mod jmask;
 mod machine;
+mod tracker;
+use super::{bsb::Line, xml::Issue};
 mod patterns;
 mod piano;
 mod placement;
@@ -66,6 +68,7 @@ impl Score {
         library: Option<&Element>,
         presets: Option<&Element>,
         sample_rate: u32,
+        warnings: &mut Vec<Issue>,
     ) -> Result<Self> {
         node.shape(
             &["trackLayerMuteSoloMode"],
@@ -113,11 +116,15 @@ impl Score {
         for group in &node.children {
             match group.name.as_str() {
                 "soundObject" | "polyObject" => groups.push(Group::Poly(Box::new(Object::read(
-                    group, true, false, &context,
+                    group, true, false, &context, warnings,
                 )?))),
-                "trackLayerGroup" => groups.push(Group::read_tracks(group, &mut ids, &context)?),
+                "trackLayerGroup" => {
+                    groups.push(Group::read_tracks(group, &mut ids, &context, warnings)?)
+                }
                 "patternsLayerGroup" => {
-                    groups.push(Group::Patterns(patterns::Patterns::read(group, &context)?));
+                    groups.push(Group::Patterns(patterns::Patterns::read(
+                        group, &context, warnings,
+                    )?));
                 }
                 _ => {}
             }
@@ -126,7 +133,7 @@ impl Score {
             return Err(node.unsupported("score without layer groups"));
         }
         let mut historical_ids = HashMap::new();
-        let mut library = read_library(library, &context, &mut historical_ids)?;
+        let mut library = read_library(library, &context, &mut historical_ids, warnings)?;
         // Resolve by original ordinal only for entries lacking objRefId.
         // Persist the stable ID, so reordering a saved library is safe.
         if !historical_ids.is_empty() {
@@ -179,8 +186,8 @@ impl Score {
     pub(super) fn time_context(&self) -> &TimeContext {
         &self.context
     }
-    pub(super) fn read_clip(&self, node: &Element) -> Result<Object> {
-        let mut object = Object::read(node, false, false, self.time_context())?;
+    pub(super) fn read_clip(&self, node: &Element, warnings: &mut Vec<Issue>) -> Result<Object> {
+        let mut object = Object::read(node, false, false, self.time_context(), warnings)?;
         object.remap(&self.historical_ids);
         let index = self
             .library
@@ -270,6 +277,7 @@ fn read_library(
     node: Option<&Element>,
     context: &TimeContext,
     aliases: &mut HashMap<String, String>,
+    warnings: &mut Vec<Issue>,
 ) -> Result<Vec<(String, Object)>> {
     let Some(node) = node else { return Ok(vec![]) };
     node.shape(&[], &["soundObject"], &["soundObject"])?;
@@ -323,7 +331,7 @@ fn read_library(
                 aliases.insert(historical, fresh.clone());
                 fresh
             };
-            Ok((id, Object::read(n, false, true, context)?))
+            Ok((id, Object::read(n, false, true, context, warnings)?))
         })
         .collect()
 }
@@ -357,14 +365,16 @@ enum Content {
     },
     JMask(jmask::JMask),
     Piano(Box<piano::Piano>),
+    Lines(Vec<Line>),
+    Tracker(Box<tracker::Tracker>),
     Machine(Box<machine::Machine>),
 }
 impl Object {
-    pub(super) fn read_live(node: &Element) -> Result<Self> {
+    pub(super) fn read_live(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         // Live cells are not scheduled by the timeline. Preserve authored
         // coordinates even when the host has no active transport.
         let context = TimeContext::new(Default::default()).expect("valid default time context");
-        let object = Self::read(node, false, false, &context)?;
+        let object = Self::read(node, false, false, &context, warnings)?;
         object.validate_refs(node, &[], &HashMap::new(), &mut [], 0)?;
         Ok(object)
     }
@@ -468,7 +478,13 @@ impl Object {
         Ok(height)
     }
 
-    fn read(node: &Element, root: bool, library: bool, context: &TimeContext) -> Result<Self> {
+    fn read(
+        node: &Element,
+        root: bool,
+        library: bool,
+        context: &TimeContext,
+        warnings: &mut Vec<Issue>,
+    ) -> Result<Self> {
         let raw = node.attr("type").unwrap_or(if node.name == "polyObject" {
             "PolyObject"
         } else {
@@ -521,6 +537,31 @@ impl Object {
                 TimeBehavior::Scale,
                 &["seedUsed", "seed", "generationMode", "field"],
             ),
+            "LineObject" => (kind, TimeBehavior::Scale, &["line"]),
+            "TrackerObject" => (
+                "Tracker",
+                TimeBehavior::Repeat,
+                &["duration", "stepsPerBeat", "trackList", "tracks"],
+            ),
+            "Sound" => (
+                kind,
+                TimeBehavior::Scale,
+                &["instrument", "instrumentText", "comment"],
+            ),
+            "ObjectBuilder" => (
+                kind,
+                TimeBehavior::Scale,
+                &[
+                    "code",
+                    "commandLine",
+                    "graphicInterface",
+                    "presetGroup",
+                    "comment",
+                    "languageType",
+                    "isExternal",
+                    "syntaxType",
+                ],
+            ),
             "Machine" => (
                 kind,
                 TimeBehavior::Scale,
@@ -557,7 +598,14 @@ impl Object {
         if matches!(kind, "JavaScriptObject" | "PythonObject" | "ClojureObject") {
             attrs.push("onLoadProcessable");
         }
-        node.shape(&attrs, &fields, &["soundLayer", "pianoNote", "fieldDef"])?;
+        if kind == "ObjectBuilder" {
+            attrs.push("editEnabled");
+        }
+        node.shape(
+            &attrs,
+            &fields,
+            &["soundLayer", "pianoNote", "fieldDef", "line"],
+        )?;
         let mut basic = SoundObjectFields::read(
             node,
             name,
@@ -574,7 +622,7 @@ impl Object {
                 if node.bool_or("isRoot", false)? || root {
                     basic.behavior = TimeBehavior::None;
                 }
-                Content::Poly(PolyObject::read(node, context)?)
+                Content::Poly(PolyObject::read(node, context, warnings)?)
             }
             "GenericScore" => Content::Generic(read_text(node)?),
             "JavaScriptObject" | "PythonObject" | "ClojureObject" => {
@@ -615,7 +663,39 @@ impl Object {
                 post: node.string_or("csoundPostCode", "\touts\taChannel1, aChannel1")?,
             },
             "JMask" => Content::JMask(jmask::JMask::read(node)?),
-            "Machine" => Content::Machine(Box::new(machine::Machine::read(node)?)),
+            "LineObject" => {
+                let mut lines = vec![];
+                let mut names = HashSet::new();
+                for child in node.many("line") {
+                    let mut line = Line::read(child)?;
+                    if line.name.is_empty()
+                        || (child.attr("name").is_none() && child.attr("varName").is_none())
+                    {
+                        line.name = format!("line{}", lines.len());
+                    }
+                    if !names.insert(line.name.clone()) {
+                        return Err(child.issue(
+                            "conflict",
+                            Some("@name"),
+                            None,
+                            "Duplicate line name.",
+                            "Use distinct line names.",
+                        ));
+                    }
+                    lines.push(line);
+                }
+                Content::Lines(lines)
+            }
+            "TrackerObject" => {
+                if node.one("repeatPoint").is_none() {
+                    basic.repeat = Some(Coordinate::beats(16.0));
+                }
+                Content::Tracker(Box::new(tracker::Tracker::read(node, warnings)?))
+            }
+            "Sound" | "ObjectBuilder" => {
+                Content::Machine(Box::new(machine::Machine::legacy(node, kind, warnings)?))
+            }
+            "Machine" => Content::Machine(Box::new(machine::Machine::read(node, warnings)?)),
             "PianoRoll" => {
                 if node.one("repeatPoint").is_none() {
                     basic.repeat = Some(Coordinate::beats(4.));
@@ -644,6 +724,8 @@ impl Object {
             Content::Audio { .. } => "blue.soundObject.AudioFile",
             Content::Comment(_) => "blue.soundObject.Comment",
             Content::JMask(_) => "blue.soundObject.JMask",
+            Content::Lines(_) => "blue.soundObject.LineObject",
+            Content::Tracker(_) => "blue.soundObject.TrackerObject",
             Content::Machine(_) => "blue.soundObject.Machine",
             Content::Piano(_) => "blue.soundObject.PianoRoll",
             Content::Pattern(_) => "blue.soundObject.PatternObject",
@@ -690,6 +772,12 @@ impl Object {
             }
             Content::Comment(t) => w.leaf("commentText", t),
             Content::JMask(m) => m.write(w),
+            Content::Lines(lines) => {
+                for (index, line) in lines.iter().enumerate() {
+                    line.write(w, index);
+                }
+            }
+            Content::Tracker(t) => t.write(w),
             Content::Machine(m) => m.write(w),
             Content::Piano(p) => p.write(w),
             Content::Pattern(p) => p.write(w),
@@ -705,7 +793,7 @@ struct PolyObject {
 }
 
 impl PolyObject {
-    fn read(node: &Element, context: &TimeContext) -> Result<Self> {
+    fn read(node: &Element, context: &TimeContext, warnings: &mut Vec<Issue>) -> Result<Self> {
         let default = node.one("defaultHeightIndex");
         let child = default
             .map(|field| field.integer(0, i32::MAX.into()))
@@ -744,7 +832,7 @@ impl PolyObject {
         let time_state = TimeState::read(node.one("timeState"))?;
         let mut layers = Vec::new();
         for field in node.many("soundLayer") {
-            let mut layer = SoundLayer::read(field, context)?;
+            let mut layer = SoundLayer::read(field, context, warnings)?;
             if let Some(height) = shared {
                 if let Some(value) = field.attr("heightIndex")
                     && layer.height_index != height
@@ -811,12 +899,14 @@ struct SoundLayer {
     background_color: i64,
     chain: Chain,
     objects: Vec<Object>,
+    automation_ids: Vec<String>,
+    automation_selection: i64,
     // Track-only entries, each positioned by the number of preceding SoundObjects.
     audio: Vec<(usize, super::audio_clip::AudioClip)>,
 }
 
 impl SoundLayer {
-    fn read(node: &Element, context: &TimeContext) -> Result<Self> {
+    fn read(node: &Element, context: &TimeContext, warnings: &mut Vec<Issue>) -> Result<Self> {
         let mut attrs = vec![
             "name",
             "muted",
@@ -844,29 +934,43 @@ impl SoundLayer {
         let mut audio = vec![];
         for child in &node.children {
             match child.name.as_str() {
-                "soundObject" => objects.push(Object::read(child, false, false, context)?),
+                "soundObject" => {
+                    objects.push(Object::read(child, false, false, context, warnings)?)
+                }
                 "audioClip" => {
                     audio.push((objects.len(), super::audio_clip::AudioClip::read(child)?))
                 }
                 _ => {}
             }
         }
-        if let Some(parameter) = node.one("parameterId") {
-            return Err(parameter.unsupported("sound layer automation"));
+        let mut seen = HashSet::new();
+        let mut automation_ids = Vec::new();
+        for field in node.many("parameterId") {
+            let id = field.text()?;
+            if id.trim().is_empty() || !seen.insert(id) {
+                return Err(field.issue(
+                    "reference",
+                    None,
+                    Some(id),
+                    "Automation IDs must be nonempty and unique.",
+                    "Supply distinct parameter IDs.",
+                ));
+            }
+            automation_ids.push(id.to_owned());
         }
-        if let Some(selected) = node.attr("automationSelectedIndex")
-            && node.attr_int("automationSelectedIndex", -1, MAX_SAFE_INTEGER)? != -1
-        {
-            return Err(node.issue(
-                "value",
-                Some("@automationSelectedIndex"),
-                Some(selected),
-                "The layer has no automation parameters.",
-                "Use -1 when no automation parameter is selected.",
-            ));
-        }
+        // Layer automation stores display references. The actual curves live on
+        // their instrument or mixer parameters. Selection addresses the sorted list.
+        automation_ids.sort_by_cached_key(|id| id.to_lowercase());
+        let automation_selection = node
+            .attr("automationSelectedIndex")
+            .map(|_| node.attr_int("automationSelectedIndex", -1, MAX_SAFE_INTEGER))
+            .transpose()?
+            .unwrap_or(0)
+            .min(automation_ids.len() as i64 - 1);
 
         Ok(Self {
+            automation_ids,
+            automation_selection,
             id,
             name: node.attr("name").unwrap_or_default().to_owned(),
             muted: node
@@ -917,7 +1021,8 @@ impl SoundLayer {
         } else {
             "soundLayer"
         };
-        attrs.push(("automationSelectedIndex", "-1"));
+        let selected = self.automation_selection.to_string();
+        attrs.push(("automationSelectedIndex", &selected));
         writer.open(tag, &attrs);
         writer.leaf("backgroundColor", self.background_color);
         self.chain.write(writer);
@@ -930,6 +1035,9 @@ impl SoundLayer {
         }
         for (_, clip) in audio {
             clip.write(writer);
+        }
+        for id in &self.automation_ids {
+            writer.leaf("parameterId", id);
         }
         writer.close(tag);
     }

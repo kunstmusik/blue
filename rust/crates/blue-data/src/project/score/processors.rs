@@ -1,12 +1,17 @@
-//! Numeric p-field processors and named presets. Presets are templates, never applied implicitly.
+//! Note processors and named presets. Presets are templates, never applied implicitly.
+mod tuning;
 use super::super::xml::number;
 use super::{Element, PROCESSORS, Result, Writer};
+pub(super) use tuning::Tuning;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct Chain(pub Vec<Processor>);
 #[derive(Debug, Clone)]
 pub(super) enum Processor {
     Field { field: usize, op: Op },
+    Python(String),
+    Switch(usize, usize),
+    Tune(usize, Tuning),
     Retrograde,
     Rotate(i64),
     SubList(usize, usize),
@@ -37,6 +42,27 @@ impl Chain {
             };
             let kind = p.require_attr("type")?;
             match kind {
+                "blue.noteProcessor.PythonProcessor" | "PythonProcessor" => {
+                    p.shape(&["type"], &["code"], &[])?;
+                    processors.push(Processor::Python(p.string_or("code", "")?));
+                    continue;
+                }
+                "blue.noteProcessor.SwitchProcessor" | "SwitchProcessor" => {
+                    p.shape(&["type"], &["pfield1", "pfield2"], &[])?;
+                    processors.push(Processor::Switch(
+                        index("pfield1", 1, 4)? as usize,
+                        index("pfield2", 1, 5)? as usize,
+                    ));
+                    continue;
+                }
+                "blue.noteProcessor.TuningProcessor" | "TuningProcessor" => {
+                    p.shape(&["type"], &["pfield", "scale", "baseFrequency"], &[])?;
+                    processors.push(Processor::Tune(
+                        index("pfield", 4, 4)? as usize,
+                        Tuning::read(p)?,
+                    ));
+                    continue;
+                }
                 "blue.noteProcessor.RetrogradeProcessor" => {
                     p.shape(&["type"], &[], &[])?;
                     processors.push(Processor::Retrograde);
@@ -102,6 +128,35 @@ impl Chain {
         for p in &self.0 {
             let (field, op) = match p {
                 Processor::Field { field, op } => (field, op),
+                Processor::Python(code) => {
+                    w.open(
+                        "noteProcessor",
+                        &[("type", "blue.noteProcessor.PythonProcessor")],
+                    );
+                    w.leaf("code", code);
+                    w.close("noteProcessor");
+                    continue;
+                }
+                Processor::Switch(first, second) => {
+                    w.open(
+                        "noteProcessor",
+                        &[("type", "blue.noteProcessor.SwitchProcessor")],
+                    );
+                    w.leaf("pfield1", first);
+                    w.leaf("pfield2", second);
+                    w.close("noteProcessor");
+                    continue;
+                }
+                Processor::Tune(field, tuning) => {
+                    w.open(
+                        "noteProcessor",
+                        &[("type", "blue.noteProcessor.TuningProcessor")],
+                    );
+                    w.leaf("pfield", field);
+                    tuning.write(w);
+                    w.close("noteProcessor");
+                    continue;
+                }
                 Processor::Retrograde => {
                     w.empty(
                         "noteProcessor",

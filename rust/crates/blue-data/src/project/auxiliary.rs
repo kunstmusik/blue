@@ -72,7 +72,7 @@ impl LiveData {
         }
         let mut ids = HashSet::new();
         if let Some(bins) = node.one("liveObjectBins") {
-            live.bins = read_live_grid(bins, &mut ids)?;
+            live.bins = read_live_grid(bins, &mut ids, warnings)?;
         }
         if node.one("liveObject").is_some() {
             if live.bins.iter().flatten().any(Option::is_some) {
@@ -86,7 +86,7 @@ impl LiveData {
             }
             let legacy = node
                 .many("liveObject")
-                .map(|object| LiveObject::read(object, &mut ids).map(Some))
+                .map(|object| LiveObject::read(object, &mut ids, warnings).map(Some))
                 .collect::<Result<_>>()?;
             live.bins = vec![legacy];
         }
@@ -226,7 +226,7 @@ impl LiveData {
 }
 
 impl LiveObject {
-    fn read(node: &Element, ids: &mut HashSet<String>) -> Result<Self> {
+    fn read(node: &Element, ids: &mut HashSet<String>, warnings: &mut Vec<Issue>) -> Result<Self> {
         node.shape(
             &["uniqueId"],
             &["keyTrigger", "midiTrigger", "enabled", "soundObject"],
@@ -264,14 +264,18 @@ impl LiveObject {
             enabled: node.bool_or("enabled", false)?,
             sound: node
                 .one("soundObject")
-                .map(Object::read_live)
+                .map(|n| Object::read_live(n, warnings))
                 .transpose()?
                 .map(Box::new),
         })
     }
 }
 
-fn read_live_grid(node: &Element, ids: &mut HashSet<String>) -> Result<Grid> {
+fn read_live_grid(
+    node: &Element,
+    ids: &mut HashSet<String>,
+    warnings: &mut Vec<Issue>,
+) -> Result<Grid> {
     node.shape(&["columns", "rows"], &["bin"], &["bin"])?;
     let columns = node.attr_int("columns", 1, MAX_SAFE_INTEGER)?;
     let rows = node.attr_int("rows", 1, MAX_SAFE_INTEGER)?;
@@ -302,7 +306,7 @@ fn read_live_grid(node: &Element, ids: &mut HashSet<String>) -> Result<Grid> {
                 cell.shape(&[], &[], &[])?;
                 cells.push(None);
             } else {
-                cells.push(Some(LiveObject::read(cell, ids)?));
+                cells.push(Some(LiveObject::read(cell, ids, warnings)?));
             }
         }
         grid.push(cells);
