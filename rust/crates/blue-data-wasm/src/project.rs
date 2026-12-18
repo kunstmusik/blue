@@ -46,6 +46,20 @@ impl Project {
         Ok(serde_json::to_string(&self.0.score_timeline())?)
     }
 
+    pub fn transport(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.transport())?)
+    }
+
+    #[wasm_bindgen(js_name=applyTransport)]
+    pub fn apply_transport(&mut self, patch: &str) -> Result<String, JsError> {
+        let inverse = self
+            .0
+            .apply_transport(serde_json::from_str(patch)?)
+            .map_err(JsError::new)?;
+        Ok(serde_json::to_string(&inverse)?)
+    }
+
     pub fn revision(&self) -> u32 {
         self.0.revision()
     }

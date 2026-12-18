@@ -3,6 +3,7 @@
 mod orchestra;
 mod playback;
 mod tempo;
+pub(super) use playback::authored_tempo;
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,
     MixerGateBindings, PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
@@ -123,7 +124,15 @@ impl BlueData {
         let (start, end) = if profile == Profile::Disk && props.disk_entire {
             (0.0, -1.0)
         } else {
-            (self.render_start, self.render_end)
+            // Legacy equal endpoints denote an open range for both notes and tempo.
+            (
+                self.render_start,
+                if self.render_end > self.render_start {
+                    self.render_end
+                } else {
+                    -1.
+                },
+            )
         };
         let (header, count) = audio_header(props, profile)?;
         let mut arrangement = std::borrow::Cow::Borrowed(&self.assignment);

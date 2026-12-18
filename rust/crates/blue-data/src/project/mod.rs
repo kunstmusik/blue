@@ -28,6 +28,8 @@ pub use tables::TableNumbers;
 mod editing;
 pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
 mod timing;
+mod transport;
+pub use transport::{RenderRange, Transport, TransportPatch};
 mod xml;
 
 use auxiliary::LiveData;

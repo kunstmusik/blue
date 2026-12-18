@@ -297,28 +297,42 @@ impl BlueData {
 
 // Only an isolated numeric tempo table can override a project tempo map.
 pub(super) fn standalone_tempo(score: &str) -> bool {
-    let Some(table) = score.trim().strip_prefix('t') else {
-        return false;
-    };
+    parse_tempo(score, |_, _| {}).is_some()
+}
+
+// Only a single, fully numeric Csound tempo statement is unambiguous here.
+pub(in crate::project) fn authored_tempo(score: &str) -> Option<crate::time::TempoMap> {
+    use crate::time::{Curve, TempoMap, TempoPoint};
+    let mut points = Vec::new();
+    parse_tempo(score, |beat, bpm| {
+        points.push(TempoPoint {
+            beat,
+            bpm,
+            curve: Curve::Linear,
+        })
+    })?;
+    TempoMap::new(true, points).ok()
+}
+
+fn parse_tempo(score: &str, mut emit: impl FnMut(f64, f64)) -> Option<()> {
+    let table = score.trim().strip_prefix('t')?;
     if !table.starts_with([' ', '\t']) || table.contains(['\r', '\n']) {
-        return false;
+        return None;
     }
     let mut fields = table.split([' ', '\t']).filter(|s| !s.is_empty());
     let mut previous = None;
     while let Some(field) = fields.next() {
-        let Ok(beat) = field.parse::<f64>() else {
-            return false;
-        };
+        let beat = field.parse::<f64>().ok()?;
+        let bpm = fields.next()?.parse::<f64>().ok()?;
         if !beat.is_finite()
             || previous.map_or(beat != 0., |p| beat < p)
-            || !fields
-                .next()
-                .and_then(|s| s.parse::<f64>().ok())
-                .is_some_and(|v| v.is_finite() && v > 0.)
+            || !bpm.is_finite()
+            || bpm <= 0.
         {
-            return false;
+            return None;
         }
+        emit(beat, bpm);
         previous = Some(beat);
     }
-    previous.is_some()
+    previous.map(|_| ())
 }

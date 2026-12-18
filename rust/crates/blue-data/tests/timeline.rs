@@ -91,3 +91,28 @@ fn tracks_and_pattern_sources_preserve_authored_rows() {
     assert_eq!(row.objects[0].start_beat, 3.);
     assert_eq!(row.objects[0].target.as_ref(), Some(&targets[3].id));
 }
+
+#[test]
+fn score_end_includes_audio_and_triggered_patterns_only() {
+    let audio = r#"<trackLayerGroup uniqueId="tracks"><tracks><track uniqueId="clip">
+        <audioClip><audioFile>example.wav</audioFile><startTime>10</startTime><duration>2</duration></audioClip>
+    </track></tracks></trackLayerGroup>"#;
+    let pattern = r#"<patternsLayerGroup><patternBeatsLength>4</patternBeatsLength><patternLayers>
+        <patternLayer><soundObject type="blue.soundObject.GenericScore">
+            <startTime>52</startTime><subjectiveDuration>1</subjectiveDuration>
+        </soundObject><patternData>10001</patternData></patternLayer>
+    </patternLayers></patternsLayerGroup>"#;
+    for (extra, end) in [
+        (audio.to_owned(), 12.),
+        (pattern.replace("10001", "00000"), 4.),
+        (format!("{audio}{pattern}"), 17.),
+    ] {
+        let mut doc = ProjectDocument::default();
+        let xml = XML.replace("  </score>", &format!("{extra}</score>"));
+        let report = doc.load_xml(&xml, "end.blue", "end");
+        assert!(report.ok, "{report:?}");
+        let t = doc.transport().unwrap();
+        assert_eq!(t.score_end, end);
+        assert_eq!(t.next_marker(), Some(end));
+    }
+}

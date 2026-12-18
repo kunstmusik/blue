@@ -22,7 +22,7 @@ const DEFAULT_TEMPO: TempoPoint = TempoPoint {
 pub(super) struct ScoreTiming {
     tempo: TempoSettings,
     meter: Vec<MeterChange>,
-    state: TimeState,
+    pub(super) state: TimeState,
 }
 
 impl ScoreTiming {
@@ -677,4 +677,55 @@ pub(super) fn write_beats(writer: &mut Writer, name: &str, beats: f64) {
     writer.open(name, &[("type", "BEATS")]);
     writer.leaf("csoundBeats", number(beats));
     writer.close(name);
+}
+
+impl TimeState {
+    // Blue TimeBar rounds to a beat grid at the local tempo.
+    pub(super) fn pixels_per_beat(&self) -> f64 {
+        100. * 2f64.powf(self.zoom as f64 / 32.)
+    }
+
+    pub(super) fn snap_step(
+        &self,
+        sample_rate: f64,
+        seconds_per_beat: f64,
+        pixels_per_beat: f64,
+    ) -> Option<f64> {
+        if !self.snap_enabled {
+            return None;
+        }
+        Some(match self.snap_value {
+            "BAR" => 4.,
+            "HALF" => 2.,
+            "BEAT" => 1.,
+            "EIGHTH" => 0.5,
+            "SIXTEENTH" => 0.25,
+            "THIRTY_SECOND" => 0.125,
+            "SIXTY_FOURTH" => 0.0625,
+            "QUARTER_TRIPLET" => 1. / 3.,
+            "EIGHTH_TRIPLET" => 1. / 6.,
+            "SIXTEENTH_TRIPLET" => 1. / 12.,
+            "ONE_SECOND" => 1. / seconds_per_beat,
+            "HUNDRED_MS" => 0.1 / seconds_per_beat,
+            "TEN_MS" => 0.01 / seconds_per_beat,
+            "ONE_MS" => 0.001 / seconds_per_beat,
+            "SAMPLE" => 1. / sample_rate / seconds_per_beat,
+            "FRAME" => {
+                (match self.frame_rate {
+                    23.976 => 1001. / 24000.,
+                    29.97 => 1001. / 30000.,
+                    59.94 => 1001. / 60000.,
+                    rate => 1. / rate,
+                }) / seconds_per_beat
+            }
+            "AUTO" => {
+                let target = 60. / pixels_per_beat;
+                [4., 2., 1., 0.5, 0.25, 0.125]
+                    .into_iter()
+                    .find(|step| *step <= target)
+                    .unwrap_or(0.0625)
+            }
+            _ => return None,
+        })
+    }
 }

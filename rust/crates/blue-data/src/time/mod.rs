@@ -76,9 +76,9 @@ pub struct ResolvedTime {
 /// Validated, reusable timing maps. No host state is consulted during conversion.
 #[derive(Debug)]
 pub struct TimeContext {
-    sample_rate: f64,
+    pub(crate) sample_rate: f64,
     meters: meter::MeterMap,
-    tempo: TempoMap,
+    pub(crate) tempo: TempoMap,
 }
 
 impl TimeContext {

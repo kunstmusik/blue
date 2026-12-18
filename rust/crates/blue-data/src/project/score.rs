@@ -42,7 +42,7 @@ const BASIC_FIELDS: &[&str] = &[
 #[derive(Clone, Debug)]
 pub(super) struct Score {
     pub(super) timing: ScoreTiming,
-    context: Arc<TimeContext>,
+    pub(super) context: Arc<TimeContext>,
     mute_solo_mode: MuteSoloMode,
     groups: Vec<Group>,
     library: Vec<(String, Object)>,
@@ -65,6 +65,37 @@ pub(super) struct RenderedNotes {
 }
 
 impl Score {
+    pub(super) fn end_beat(&self) -> f64 {
+        let layer_end = |layer: &SoundLayer| {
+            let objects = layer.objects.iter().map(|o| o.start() + o.duration());
+            let clips = layer.audio.iter().filter_map(|(_, clip)| {
+                let (start, duration) = clip.bounds(self.time_context()).ok()?;
+                Some(start + duration)
+            });
+            objects.chain(clips).fold(0., f64::max)
+        };
+        self.groups
+            .iter()
+            .map(|group| match group {
+                Group::Poly(root) => match &root.content {
+                    Content::Poly(poly) => poly.layers.iter().map(layer_end).fold(0., f64::max),
+                    _ => root.start() + root.duration(),
+                },
+                Group::Tracks { layers, .. } => layers.iter().map(layer_end).fold(0., f64::max),
+                // Pattern sources are templates. Only placed steps occupy time.
+                Group::Patterns(p) => p
+                    .rows
+                    .iter()
+                    .filter_map(|r| {
+                        let last = r.steps.rfind('1')?;
+                        Some(last as f64 * p.length as f64 + r.object.duration())
+                    })
+                    .fold(0., f64::max),
+            })
+            .fold(0., f64::max)
+            .min(f64::MAX)
+    }
+
     pub(super) fn read(
         node: &Element,
         library: Option<&Element>,

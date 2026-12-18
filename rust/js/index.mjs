@@ -82,6 +82,16 @@ export class BlueProject {
     return JSON.parse(this.#current().scoreTimeline());
   }
 
+  transport() {
+    return JSON.parse(this.#current().transport());
+  }
+
+  applyTransport(patch) {
+    const inverse = this.#current().applyTransport(JSON.stringify(patch));
+    this.#active?.abort();
+    return JSON.parse(inverse);
+  }
+
   revision() {
     return this.#current().revision();
   }

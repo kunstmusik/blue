@@ -5,6 +5,8 @@ export interface ProjectBindings {
     scoreTimeline(): string;
     instrumentTargets(): string;
     scoreTargets(): string;
+    transport(): string;
+    applyTransport(input: string): string;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -15,6 +17,12 @@ export interface ProjectBindings {
     compileStep(disk: boolean, replies: string, pythonProcessor?: boolean): string;
     free(): void;
   };
+}
+
+export interface TransportPatch {
+  document: string;
+  revision: number;
+  range: { start: number; end: number; looping: boolean };
 }
 
 export interface LoadReport {
@@ -137,6 +145,8 @@ export class BlueProject {
   scoreTargets(): ScoreTarget[];
   revision(): number;
   patch(target: string | null, change: ProjectEdit): ProjectPatch;
+  transport(): { patch: TransportPatch; markers: [string, number][]; scoreEnd: number };
+  applyTransport(patch: TransportPatch): TransportPatch;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

@@ -203,6 +203,35 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         expectError(() => handle.edit(JSON.stringify({ title: 'rejected', scoreText: '\u0001' })));
         expectError(() => handle.edit('{"unknown":1}'));
         if (handle.saveXml() !== before) throw new Error('Rejected edit changed project');
+        if (nested) {
+          const { patch } = JSON.parse(handle.transport());
+          const change = (range) => handle.applyTransport(JSON.stringify({ ...patch, range }));
+          expectError(() => change({ start: 3, end: 1, looping: true }));
+          expectError(() => change([1, 3, true]));
+          expectError(() =>
+            handle.applyTransport(JSON.stringify([patch.document, patch.revision, [1, 3, true]])),
+          );
+          const range = { start: 1, end: 3, looping: true };
+          const inverse = change(range);
+          expectError(() => change(range));
+          if (JSON.stringify(JSON.parse(handle.transport()).patch.range) !== JSON.stringify(range))
+            throw new Error('Transport mismatch');
+          const copy = new Project();
+          try {
+            const selected = save();
+            if (
+              !JSON.parse(copy.loadXml(selected, 'selection.blue', 'selection')).ok ||
+              copy.saveXml() !== selected ||
+              (compile && copy.toCSD() !== handle.toCSD())
+            ) {
+              throw new Error('Transport changed on reload');
+            }
+          } finally {
+            copy.free();
+          }
+          handle.applyTransport(inverse);
+          if (save() !== before) throw new Error('Transport undo failed');
+        }
         const apply = (patch) => (nested ? handle.applyPatch(patch) : handle.edit(patch));
         const instruments =
           instrumentText === undefined ? null : JSON.parse(handle.instrumentTargets());

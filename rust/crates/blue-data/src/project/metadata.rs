@@ -6,7 +6,7 @@ use super::{
 use crate::time::TimeValue;
 
 #[derive(Clone, Debug, Default)]
-pub(super) struct Markers(Vec<(String, TimeValue)>);
+pub(super) struct Markers(pub(super) Vec<(String, TimeValue)>);
 
 impl Markers {
     pub(super) fn read(list: Option<&Element>) -> Result<Self> {

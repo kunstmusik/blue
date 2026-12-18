@@ -107,3 +107,135 @@ fn only_history_inverses_are_refreshed_for_chained_replay() {
     assert_eq!(save(&doc), final_xml);
     assert_eq!(doc.revision(), 6);
 }
+
+#[test]
+fn transport_is_atomic_and_reversible() {
+    use blue_data::project::RenderRange;
+    let mut doc = loaded();
+    let before = save(&doc);
+    let csd = doc.to_csd().unwrap();
+    let view = doc.transport().unwrap();
+    assert_eq!(view.snap_beat(1.2), 1.2);
+    assert_eq!(view.next_marker(), Some(4.));
+    assert_eq!(view.previous_marker(), None);
+    let mut patch = view.patch;
+    assert!(loaded().apply_transport(patch.clone()).is_err());
+    for (start, end) in [
+        (2., 1.),
+        (-1., 2.),
+        (f64::NAN, -1.),
+        (0., f64::INFINITY),
+        (0., -2.),
+    ] {
+        patch.range = RenderRange {
+            start,
+            end,
+            looping: true,
+        };
+        assert!(doc.apply_transport(patch.clone()).is_err());
+        assert_eq!(save(&doc), before);
+    }
+    patch.range = RenderRange {
+        start: 1.,
+        end: 3.,
+        looping: true,
+    };
+    let undo = doc.apply_transport(patch.clone()).unwrap();
+    assert!(doc.apply_transport(patch).is_err());
+    let edited = save(&doc);
+    assert_ne!(csd, doc.to_csd().unwrap());
+    assert_eq!(doc.transport().unwrap().previous_marker(), Some(0.));
+    let redo = doc.apply_transport(undo).unwrap();
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.to_csd().unwrap(), csd);
+    doc.apply_transport(redo).unwrap();
+    assert_eq!(save(&doc), edited);
+    let mut copy = loaded();
+    assert!(copy.load_xml(&edited, "edited", "reload").ok);
+    assert_eq!(save(&copy), edited);
+}
+
+#[test]
+fn transport_uses_project_clock_and_markers() {
+    let xml=XML.replacen("<score>",r#"<markersList><marker name="B" time="3"/><marker name="A" time="1"/></markersList><renderStartTime>2</renderStartTime><score><timeState><snapEnabled>true</snapEnabled><snapValue>ONE_SECOND</snapValue></timeState><timeContext><tempoMap><enabled>true</enabled><beatTempoPair beat="0" tempo="120"/></tempoMap></timeContext>"#,1);
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(&xml, "clock", "clock");
+    assert!(report.ok, "{report:?}");
+    let view = doc.transport().unwrap();
+    assert_eq!(view.seconds_at(4.), 2.);
+    assert_eq!(view.beat_at(2.), 4.);
+    assert_eq!(view.snap_beat(3.), 4.);
+    assert_eq!(view.previous_marker(), Some(1.));
+    assert_eq!(view.next_marker(), Some(3.));
+}
+
+fn with_timing(global: &str, timing: &str) -> ProjectDocument {
+    let xml = XML.replacen("<score>", &format!("{global}<score>{timing}"), 1);
+    let mut doc = ProjectDocument::default();
+    let report = doc.load_xml(&xml, "timing.blue", "timing");
+    assert!(report.ok, "{report:?}");
+    doc
+}
+
+#[test]
+fn grid_uses_bpm_but_playback_integrates_beat_duration() {
+    let mut doc = with_timing(
+        "",
+        r#"
+        <timeState><snapEnabled>true</snapEnabled><snapValue>ONE_SECOND</snapValue></timeState>
+        <timeContext><tempoMap><enabled>true</enabled>
+            <tempoPoint beat="0" tempo="60" curve="LINEAR"/>
+            <tempoPoint beat="4" tempo="120"/>
+        </tempoMap></timeContext>"#,
+    );
+    let t = doc.transport().unwrap();
+    assert_eq!(t.snap_beat(2.), 1.5);
+    assert_eq!(t.seconds_at(2.), 1.75);
+    assert_eq!(t.playhead(1.75), 2.);
+    let mut patch = t.patch;
+    patch.range.start = 1.;
+    patch.range.end = 1.;
+    doc.apply_transport(patch).unwrap();
+    let equal = doc.to_csd().unwrap();
+    let mut patch = doc.transport().unwrap().patch;
+    patch.range.end = -1.;
+    doc.apply_transport(patch).unwrap();
+    assert_eq!(equal, doc.to_csd().unwrap());
+}
+
+#[test]
+fn playhead_accounts_for_late_first_tempo_and_global_score() {
+    let late = with_timing(
+        "",
+        r#"<timeContext><tempoMap><enabled>true</enabled>
+        <tempoPoint beat="2" tempo="120" curve="LINEAR"/>
+        <tempoPoint beat="6" tempo="60"/>
+        </tempoMap></timeContext>"#,
+    );
+    let t = late.transport().unwrap();
+    assert_eq!(t.seconds_at(0.), 0.);
+    assert_eq!(t.playhead(1.), 2.);
+    let global = with_timing(
+        "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco>",
+        "",
+    );
+    assert!(global.to_csd().unwrap().contains("t 0 120"));
+    assert_eq!(global.transport().unwrap().playhead(1.), 2.);
+    let ramp = with_timing(
+        "<globalOrcSco><globalSco>t 0 60 4 120</globalSco></globalOrcSco><renderStartTime>1</renderStartTime>",
+        "",
+    );
+    assert_eq!(ramp.transport().unwrap().playhead(1.75), 3.);
+}
+
+#[test]
+fn transport_patch_requires_named_fields_at_both_levels() {
+    use blue_data::project::TransportPatch;
+    for invalid in [
+        r#"["id",0,{"start":1,"end":2,"looping":true}]"#,
+        r#"{"document":"id","revision":0,"range":[1,2,true]}"#,
+        r#"{"document":"id","revision":0,"range":{"start":1,"end":2,"end":3,"looping":true}}"#,
+    ] {
+        assert!(serde_json::from_str::<TransportPatch>(invalid).is_err());
+    }
+}
