@@ -1,7 +1,7 @@
 # Blue GPUI workbench
 
-Use Blue GPUI to edit Csound text, preview supported Blue projects, and
-play either through Blue Engine. Only `--edit-project` enables project saves.
+Use Blue GPUI to create and edit Blue projects, work on standalone Csound text,
+and play either through Blue Engine.
 See the [desktop workbench specification](../../openspec/specs/desktop-workbench/spec.md)
 and [Rust data library](../../rust/README.md) for supported behavior.
 
@@ -49,12 +49,38 @@ the first window. No system installation is required. Code and engine
 output keep the separate monospace font. Project-authored BSB fonts stay
 in the document. See the [font checks and remaining BSB work](../../openspec/specs/desktop-workbench/evidence.md).
 
+## Work with projects
+
+Launch without a path to start **Untitled**. The starter has one editable five-note
+score and a quiet sine instrument. Nothing plays until you choose **Play project**.
+Edit the notes in **Project details**, apply changes, and play again.
+The starter scales its score to four beats. Changing a single note's duration
+can change its share of the phrase while the overall length stays fixed.
+
+| File command     | macOS       | Windows and Linux |
+| ---------------- | ----------- | ----------------- |
+| New Project      | Cmd+N       | Ctrl+N            |
+| Open for Editing | Cmd+O       | Ctrl+O            |
+| Save             | Cmd+S       | Ctrl+S            |
+| Save As          | Cmd+Shift+S | Ctrl+Shift+S      |
+| Close Window     | Cmd+W       | Ctrl+W            |
+
+New and Open each create a separate window. In a narrow window look under **More actions**.
+Opening a positional `.blue` path from the command line remains read-only unless you add
+`--edit-project`. The File menu opens projects for editing with Java disabled.
+
+The first Save and **Save As** require an unused filename. Blue adds `.blue` if
+you omit the extension. After success, ordinary **Save** updates that file.
+Save As keeps undo history, stops playback and turns off any Java opt-in.
+It leaves external resources in place. Check relative paths when changing directories.
+If a saved file has changed outside Blue, use Save As to keep a separate copy.
+
 ## Edit Csound text
 
-Without a path, Blue opens Glass.csd as an editable starter. Supplying a
+Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play CSD** uses the CSD buffer.
 Standalone orchestra, score and other text files have syntax inspection
-with playback disabled. Source edits stay in memory and are lost on close.
+with playback disabled. Source edits stay in memory. Blue prompts before discarding them on close.
 
 Drag tabs to move or split groups. The toolbar toggles the bottom dock
 and the project details dock when present. **Reset layout** keeps the editor buffers and undo stacks.
@@ -197,6 +223,7 @@ Original Blue code and Csound examples use the repository's
 The app uses the following components.
 
 - [Roboto 2.137](assets/fonts/NOTICE.txt), Copyright 2011 Google Inc., [Apache-2.0](../../LICENSES/Apache-2.0.txt). All 12 faces come unmodified from [Java Blue](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-plaf/src/main/resources/blue/plaf/fonts).
+- [objc2 0.6.5](https://github.com/madsmtm/objc2/tree/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/crates/objc2), Mads Marquart and contributors, [MIT](assets/objc2-MIT.txt). The macOS delegate routes Dock Quit through the window guards. Keep the MIT notice in the bundle and recheck the delegate when updating GPUI.
 - [gpui_platform_apple 0.3.0](https://crates.io/crates/gpui_platform_apple/0.3.0), Apache-2.0, Copyright 2022–2025 Zed Industries, Inc. The native macOS font test uses the same Apple text backend as the app.
 - [blue-data](../../rust/README.md#provenance), the local GPL-3.0-or-later
   project reader and compiler with the [Blue MIT notice](../../rust/LICENSE-blue-data-MIT).
