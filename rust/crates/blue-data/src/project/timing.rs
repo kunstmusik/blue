@@ -772,35 +772,42 @@ pub(super) fn time_for_beat(
     beat: f64,
     base: &str,
     context: &crate::time::TimeContext,
-) -> std::result::Result<crate::time::TimeValue, &'static str> {
+) -> std::result::Result<crate::time::TimeValue, super::EditError> {
+    use super::EditError;
     use crate::time::{TimeInput, TimePosition, TimeValue};
-    const INVALID: &str = "Invalid project position";
     if !beat.is_finite() || beat < 0. {
-        return Err(INVALID);
+        return Err(EditError::InvalidProjectPosition);
     }
     let resolved = context
         .resolve(
             TimeInput::Position(TimePosition(TimeValue::Beats(beat))),
             None,
         )
-        .map_err(|_| INVALID)?;
+        .map_err(|_| EditError::InvalidProjectPosition)?;
+    // A finite nonnegative beat has already been validated, so only bar
+    // overflow can make the musical position unavailable here.
+    let musical_position = || {
+        context
+            .musical_position(beat)
+            .map_err(|_| EditError::MusicalBarOverflow)
+    };
     let time = match base {
         "BBT" => {
-            let (bar, beat, tick) = context.musical_position(beat)?.bbt;
+            let (bar, beat, tick) = musical_position()?.bbt;
             TimeValue::Bbt(bar, beat, tick)
         }
         "BBST" => {
-            let (bar, beat, sixteenth, tick) = context.musical_position(beat)?.bbst;
+            let (bar, beat, sixteenth, tick) = musical_position()?.bbst;
             TimeValue::Bbst(bar, beat, sixteenth, tick)
         }
         "BBF" => {
-            let (bar, beat, fraction) = context.musical_position(beat)?.bbf;
+            let (bar, beat, fraction) = musical_position()?.bbf;
             TimeValue::Bbf(bar, beat, fraction)
         }
         "TIME" | "SMPTE" => {
             let total_ms = (resolved.seconds * 1000.).round();
             if total_ms < 0. || total_ms / 3_600_000. >= f64::from(u32::MAX) + 1. {
-                return Err(INVALID);
+                return Err(EditError::InvalidProjectPosition);
             }
             let total_ms = total_ms as u64;
             TimeValue::Time(
@@ -811,14 +818,19 @@ pub(super) fn time_for_beat(
             )
         }
         "SECONDS" => TimeValue::Seconds(resolved.seconds),
-        "FRAME" => TimeValue::Frame(resolved.frames.try_into().map_err(|_| INVALID)?),
+        "FRAME" => TimeValue::Frame(
+            resolved
+                .frames
+                .try_into()
+                .map_err(|_| EditError::InvalidProjectPosition)?,
+        ),
         _ => TimeValue::Beats(beat),
     };
     if context
         .resolve(TimeInput::Position(TimePosition(time)), None)
         .is_err()
     {
-        return Err(INVALID);
+        return Err(EditError::InvalidProjectPosition);
     }
     Ok(time)
 }

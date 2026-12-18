@@ -1,14 +1,16 @@
 //! Session identities never enter BlueData or XML.
+pub(super) mod error;
 pub(super) mod identity;
 use super::instrument::GENERIC;
-use super::{ProjectDocument, ProjectEdit, valid_text};
+use super::operation::{named, named_patch, named_with_description};
+use super::{EditError, ProjectDocument, ProjectEdit, valid_text};
 use identity::{AssignmentKey, Kind, NodeId};
 use serde::{Deserialize, Serialize};
 use std::ops::ControlFlow;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-pub(super) fn document_id(prefix: &str) -> Result<String, &'static str> {
+pub(super) fn document_id(prefix: &str) -> Result<String, EditError> {
     // Also distinguish repeated loads with the same host seed in this runtime.
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     // The rustup toolchain used for WebAssembly predates AtomicUsize::try_update.
@@ -17,7 +19,7 @@ pub(super) fn document_id(prefix: &str) -> Result<String, &'static str> {
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
             next.checked_add(1)
         })
-        .map_err(|_| "Project document identity exhausted")?;
+        .map_err(|_| EditError::DocumentIdentityExhausted)?;
     Ok(format!("{sequence}:{prefix}"))
 }
 
@@ -42,30 +44,15 @@ pub struct InstrumentEdit {
 // name both fields so an array can never change a project or cancel a run.
 impl<'de> Deserialize<'de> for InstrumentEdit {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Object;
-        impl<'de> serde::de::Visitor<'de> for Object {
-            type Value = InstrumentEdit;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("an instrument edit object")
-            }
-
-            fn visit_map<M: serde::de::MapAccess<'de>>(
-                self,
-                map: M,
-            ) -> Result<Self::Value, M::Error> {
-                #[derive(Deserialize)]
-                #[serde(deny_unknown_fields)]
-                struct Fields {
-                    target: String,
-                    text: String,
-                }
-                let Fields { target, text } =
-                    Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
-                Ok(InstrumentEdit { target, text })
-            }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            target: String,
+            text: String,
         }
-        deserializer.deserialize_map(Object)
+        let Fields { target, text } =
+            named_with_description(deserializer, "an instrument edit object")?;
+        Ok(Self { target, text })
     }
 }
 
@@ -86,14 +73,42 @@ pub struct ScoreTarget {
     pub text: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
+// Both legacy edit() and revision-bound text patches require named fields.
+// An empty object remains a valid no-op.
+impl<'de> Deserialize<'de> for ProjectEdit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            title: Option<String>,
+            score_text: Option<String>,
+            instrument: Option<InstrumentEdit>,
+        }
+        let Fields {
+            title,
+            score_text,
+            instrument,
+        } = named(d)?;
+        Ok(Self {
+            title,
+            score_text,
+            instrument,
+        })
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct ProjectPatch {
     pub document: String,
     pub revision: u32,
     pub target: Option<String>,
     pub edit: ProjectEdit,
 }
+
+named_patch! { ProjectPatch {
+    target: Option<String>,
+    edit: ProjectEdit,
+} }
 
 impl ProjectDocument {
     pub fn revision(&self) -> u32 {
@@ -176,7 +191,7 @@ impl ProjectDocument {
     }
 
     /// Compatibility operation for the first GenericScore.
-    pub fn edit(&mut self, edit: ProjectEdit) -> Result<ProjectEdit, &'static str> {
+    pub fn edit(&mut self, edit: ProjectEdit) -> Result<ProjectEdit, EditError> {
         let target = edit
             .score_text
             .as_ref()
@@ -187,9 +202,9 @@ impl ProjectDocument {
 
     pub(super) fn swap_text(
         &mut self,
-        patch: &mut ProjectPatch,
-    ) -> Result<Option<super::ChangeKind>, &'static str> {
-        let edit = &mut patch.edit;
+        target: Option<&str>,
+        edit: &mut ProjectEdit,
+    ) -> Result<Option<super::ChangeKind>, EditError> {
         if edit.title.as_deref().is_some_and(|s| !valid_text(s))
             || edit.score_text.as_deref().is_some_and(|s| !valid_text(s))
             || edit
@@ -197,43 +212,43 @@ impl ProjectDocument {
                 .as_ref()
                 .is_some_and(|e| !valid_text(&e.text))
         {
-            return Err("Project text contains a character forbidden in XML 1.0");
+            return Err(EditError::InvalidProjectText);
         }
-        let project = self.current.as_mut().ok_or("No project loaded")?;
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         let instrument = if let Some(change) = &mut edit.instrument {
             let key = change
                 .target
                 .strip_prefix("instrument:")
                 .and_then(|target| target_key(&self.document, target))
-                .ok_or("Invalid instrument target")?;
+                .ok_or(EditError::InvalidInstrumentTarget)?;
             let index = self
                 .identities
                 .assignment_slot(key)
-                .ok_or("Missing GenericInstrument target")?;
+                .ok_or(EditError::MissingInstrumentTarget)?;
             let assignment = project
                 .assignment
                 .iter_mut()
                 .nth(index)
                 .filter(|a| a.instrument.kind == GENERIC)
-                .ok_or("Missing GenericInstrument target")?;
+                .ok_or(EditError::MissingInstrumentTarget)?;
             Some((&mut assignment.instrument.text, &mut change.text))
         } else {
             None
         };
-        let score = if let Some(id) = &patch.target {
-            let key = target_key(&self.document, id).ok_or("Invalid GenericScore target")?;
+        let score = if let Some(id) = target {
+            let key = target_key(&self.document, id).ok_or(EditError::InvalidScoreTarget)?;
             let path = self
                 .identities
                 .score_path(key, Kind::Placement)
-                .ok_or("Missing GenericScore target")?;
+                .ok_or(EditError::MissingScoreTarget)?;
             let text = project
                 .score
                 .keyed_phrase_mut(&path)
-                .ok_or("Missing GenericScore target")?;
+                .ok_or(EditError::MissingScoreTarget)?;
 
             edit.score_text.as_mut().map(|value| (text, value))
         } else if edit.score_text.is_some() {
-            return Err("Missing GenericScore target");
+            return Err(EditError::MissingScoreTarget);
         } else {
             None
         };

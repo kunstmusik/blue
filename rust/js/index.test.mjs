@@ -457,6 +457,16 @@ test(
     };
     rejectBody(instrument.id, /invalid instrument target/i);
     const stillCurrent = doc.compile();
+    const envelope = doc.patch(null, { title: 'Rejected' });
+    const positional = ['Rejected', null, null];
+    for (const submit of [
+      () => doc.edit(positional),
+      () => doc.patch(null, positional),
+      () => doc.applyPatch([envelope.document, envelope.revision, null, envelope.edit]),
+      () => doc.applyPatch({ ...envelope, edit: positional }),
+    ]) {
+      assert.throws(submit, /named fields/);
+    }
     const malformed = { title: 'Rejected', instrument: [doc.instrumentTargets()[0].id, text] };
     assert.throws(() => doc.edit(malformed), /instrument edit object/i);
     assert.throws(() => doc.patch(null, malformed), /instrument edit object/i);

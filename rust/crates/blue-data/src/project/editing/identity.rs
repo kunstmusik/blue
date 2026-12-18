@@ -1,4 +1,5 @@
 //! The document owns these keys independently of its authored project data.
+use crate::project::EditError;
 use std::collections::HashMap;
 use std::sync::{
     Arc,
@@ -75,11 +76,11 @@ impl DetachedKeys {
         self.id
     }
 
-    fn allocate(kind: Kind, next: &mut u64) -> Result<Self, &'static str> {
+    fn allocate(kind: Kind, next: &mut u64) -> Result<Self, EditError> {
         let id = NodeId(*next);
         *next = next
             .checked_add(1)
-            .ok_or("Project node identity exhausted")?;
+            .ok_or(EditError::NodeIdentityExhausted)?;
         Ok(Self {
             id,
             kind,
@@ -87,7 +88,7 @@ impl DetachedKeys {
         })
     }
 
-    fn score_node(node: ScoreNode<'_>, next: &mut u64) -> Result<Self, &'static str> {
+    fn score_node(node: ScoreNode<'_>, next: &mut u64) -> Result<Self, EditError> {
         let mut branch = Self::allocate(node.kind(), next)?;
         branch.children = node
             .children()
@@ -109,7 +110,7 @@ pub(in crate::project) struct IdentityIndex {
 }
 
 impl IdentityIndex {
-    pub(in crate::project) fn build(project: &BlueData) -> Result<Self, &'static str> {
+    pub(in crate::project) fn build(project: &BlueData) -> Result<Self, EditError> {
         let mut index = Self::default();
         for node in project.score.group_nodes() {
             let branch = index.allocate_score_branch(node)?;
@@ -126,14 +127,14 @@ impl IdentityIndex {
     pub(in crate::project) fn allocate_score_branch(
         &self,
         node: ScoreNode<'_>,
-    ) -> Result<DetachedKeys, &'static str> {
+    ) -> Result<DetachedKeys, EditError> {
         self.allocate(|next| DetachedKeys::score_node(node, next))
     }
 
     fn allocate(
         &self,
-        build: impl Fn(&mut u64) -> Result<DetachedKeys, &'static str>,
-    ) -> Result<DetachedKeys, &'static str> {
+        build: impl Fn(&mut u64) -> Result<DetachedKeys, EditError>,
+    ) -> Result<DetachedKeys, EditError> {
         let mut base = self.next.load(Ordering::Relaxed);
         loop {
             let mut next = base;

@@ -1,4 +1,4 @@
-use super::{ProjectDocument, timing::TimeState};
+use super::{EditError, ProjectDocument, timing::TimeState};
 use crate::time::{
     Curve, MeterChange, SnapMode, TempoMap, TempoPoint, TimeContext, TimeInput, TimePosition,
 };
@@ -21,30 +21,12 @@ pub struct TransportPatch {
     pub range: RenderRange,
 }
 
-use super::operation::named;
+use super::operation::{named, named_patch};
 
-impl<'de> Deserialize<'de> for TransportPatch {
-    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Fields {
-            document: String,
-            revision: u32,
-            #[serde(deserialize_with = "named")]
-            range: RenderRange,
-        }
-        let Fields {
-            document,
-            revision,
-            range,
-        } = named(d)?;
-        Ok(Self {
-            document,
-            revision,
-            range,
-        })
-    }
-}
+named_patch! { TransportPatch {
+    #[serde(deserialize_with = "named")]
+    range: RenderRange,
+} }
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Transport {
@@ -265,19 +247,18 @@ impl ProjectDocument {
 
     pub(super) fn swap_transport(
         &mut self,
-        patch: &mut TransportPatch,
+        range: &mut RenderRange,
         wire: bool,
-    ) -> Result<Option<super::ChangeKind>, &'static str> {
-        let range = &mut patch.range;
+    ) -> Result<Option<super::ChangeKind>, EditError> {
         if !range.start.is_finite()
             || range.start < 0.
             || !range.end.is_finite()
             || (range.end != -1. && range.end < range.start)
         {
-            return Err("Invalid render range");
+            return Err(EditError::InvalidRenderRange);
         }
 
-        let p = self.current.as_mut().ok_or("No project loaded")?;
+        let p = self.current.as_mut().ok_or(EditError::NoProject)?;
         // Raw wire inverses preserve even the sign bit of a zero boundary.
         if !wire
             && range.start == p.render_start

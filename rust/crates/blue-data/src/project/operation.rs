@@ -1,27 +1,60 @@
 //! Revision checks, publication and linear undo shared by document commands.
 //! Public wire patches carry a revision. Only an opaque inverse can revisit
 //! its previous history state, and only from its exact successor.
-use super::{ProjectDocument, ProjectPatch, TransportPatch};
+use super::{
+    EditError, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
+    markers::MarkerAction,
+    score::{placement::PlacementAction, structure::StructureAction},
+};
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
 
 // Reject positional arrays even for fields that Serde would normally
 // deserialize from either a sequence or a map.
 pub(super) fn named<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
-    struct Named<T>(std::marker::PhantomData<T>);
+    named_with_description(d, "an object with named fields")
+}
+
+pub(super) fn named_with_description<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+    description: &'static str,
+) -> Result<T, D::Error> {
+    struct Named<T>(&'static str, std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Named<T> {
         type Value = T;
 
         fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-            f.write_str("an object with named fields")
+            f.write_str(self.0)
         }
 
         fn visit_map<M: serde::de::MapAccess<'de>>(self, map: M) -> Result<T, M::Error> {
             T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
         }
     }
-    d.deserialize_map(Named(std::marker::PhantomData))
+    d.deserialize_map(Named(description, std::marker::PhantomData))
 }
+
+// Preserve the public patch types and their field order while keeping their
+// named-only, strict envelope checks in one place.
+macro_rules! named_patch {
+    ($patch:ident { $($(#[$attribute:meta])* $field:ident: $type:ty),+ $(,)? }) => {
+        impl<'de> Deserialize<'de> for $patch {
+            fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                #[serde(deny_unknown_fields)]
+                struct Fields {
+                    document: String,
+                    revision: u32,
+                    $($(#[$attribute])* $field: $type),+
+                }
+
+                let Fields { document, revision, $($field),+ } = named(d)?;
+                Ok(Self { document, revision, $($field),+ })
+            }
+        }
+    };
+}
+pub(super) use named_patch;
 
 /// Clones of the same snapshot share a token. Even an identical edit on a
 /// different branch gets a fresh token. None of these tokens enter the XML.
@@ -61,7 +94,8 @@ pub enum ChangeKind {
 pub struct UndoRecord {
     source: HistoryState,
     destination: HistoryState,
-    operation: ProjectOperation,
+    document: String,
+    operation: UndoOperation,
     direction: Direction,
 }
 
@@ -83,22 +117,57 @@ pub struct ProjectChange {
     pub inverse: UndoRecord,
 }
 
-#[derive(Clone, Copy)]
-enum Mode<'a> {
-    // Older bindings count every accepted patch, even an identical value.
-    Wire,
-    Command,
-    Travel(&'a UndoRecord),
+// Only these internal payloads can carry exact coordinates and detached
+// identities across history travel. Public commands never deserialize them.
+#[derive(Clone, Debug)]
+enum UndoOperation {
+    Text {
+        target: Option<String>,
+        edit: ProjectEdit,
+    },
+    Transport(RenderRange),
+    Structure(StructureAction),
+    Placement {
+        target: String,
+        action: PlacementAction,
+    },
+    Marker(MarkerAction),
 }
 
 impl ProjectOperation {
-    fn base(&self) -> (&str, u32) {
+    fn into_parts(self) -> (String, u32, UndoOperation) {
         match self {
-            Self::Text(p) => (&p.document, p.revision),
-            Self::Marker(p) => (&p.document, p.revision),
-            Self::Placement(p) => (&p.document, p.revision),
-            Self::Structure(p) => (&p.document, p.revision),
-            Self::Transport(p) => (&p.document, p.revision),
+            Self::Text(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Text {
+                    target: patch.target,
+                    edit: patch.edit,
+                },
+            ),
+            Self::Transport(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Transport(patch.range),
+            ),
+            Self::Marker(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Marker(MarkerAction::Edit(patch.op)),
+            ),
+            Self::Placement(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Placement {
+                    target: patch.target,
+                    action: PlacementAction::Edit(patch.op),
+                },
+            ),
+            Self::Structure(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Structure(StructureAction::Edit(patch.op)),
+            ),
         }
     }
 }
@@ -113,38 +182,57 @@ impl ProjectDocument {
     pub fn submit(
         &mut self,
         operation: ProjectOperation,
-    ) -> Result<Option<ProjectChange>, &'static str> {
-        self.transition(operation, Mode::Command)
+    ) -> Result<Option<ProjectChange>, EditError> {
+        let (document, revision, operation) = operation.into_parts();
+        let next = self.checked_revision(&document, Some(revision))?;
+        self.transition(document, next, operation, None)
     }
 
     /// Never refresh revisions on an incoming draft. A stored inverse carries
     /// the state that must be current for the next undo or redo.
-    pub fn replay(&mut self, record: &UndoRecord) -> Result<ProjectChange, &'static str> {
+    pub fn replay(&mut self, record: &UndoRecord) -> Result<ProjectChange, EditError> {
+        let next = self.checked_revision(&record.document, None)?;
         if self.history_state != record.source {
-            return Err("History step does not match the current state");
+            return Err(EditError::HistoryStateMismatch);
         }
         if let Direction::Redo { ticket, .. } = &record.direction
             && self.next_redo.as_ref() != Some(ticket)
         {
-            return Err("Redo is no longer available");
+            return Err(EditError::RedoUnavailable);
         }
-        self.transition(record.operation.clone(), Mode::Travel(record))?
-            .ok_or("History step has no changes")
+        self.transition(
+            record.document.clone(),
+            next,
+            record.operation.clone(),
+            Some(record),
+        )?
+        .ok_or(EditError::NoHistoryChange)
     }
 
+    // Each family resolves and validates before its first infallible swap.
+    // The swapped operation keeps the displaced values for the next step.
     fn transition(
         &mut self,
-        mut operation: ProjectOperation,
-        mode: Mode<'_>,
-    ) -> Result<Option<ProjectChange>, &'static str> {
-        let before = self.history_state();
-        let Some(kind) = self.publish(&mut operation, mode)? else {
+        document: String,
+        next: u32,
+        mut operation: UndoOperation,
+        travel: Option<&UndoRecord>,
+    ) -> Result<Option<ProjectChange>, EditError> {
+        let kind = match &mut operation {
+            UndoOperation::Text { target, edit } => self.swap_text(target.as_deref(), edit)?,
+            UndoOperation::Transport(range) => self.swap_transport(range, false)?,
+            UndoOperation::Marker(action) => self.swap_marker(action)?,
+            UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
+            UndoOperation::Structure(action) => self.swap_structure(action)?,
+        };
+        let Some(kind) = kind else {
             return Ok(None);
         };
+
         // Keep only displaced fields in a text inverse. The optional target
         // still identifies which score was validated for the original edit.
         if let (
-            ProjectOperation::Text(patch),
+            UndoOperation::Text { edit, .. },
             ChangeKind::Text {
                 title,
                 score,
@@ -153,98 +241,80 @@ impl ProjectDocument {
         ) = (&mut operation, &kind)
         {
             if !*title {
-                patch.edit.title = None;
+                edit.title = None;
             }
             if !*score {
-                patch.edit.score_text = None;
+                edit.score_text = None;
             }
             if !*instrument {
-                patch.edit.instrument = None;
+                edit.instrument = None;
             }
         }
-        let direction = match mode {
-            Mode::Travel(record) => match &record.direction {
-                Direction::Undo => {
-                    let ticket = HistoryState::default();
-                    let following = self.next_redo.replace(ticket.clone());
-                    Direction::Redo { ticket, following }
-                }
-                Direction::Redo { following, .. } => {
-                    self.next_redo = following.clone();
-                    Direction::Undo
-                }
-            },
-            _ => Direction::Undo,
-        };
+
+        let before = self.history_state();
+        let direction = self.publish_revision(next, travel);
         Ok(Some(ProjectChange {
             kind,
             inverse: UndoRecord {
                 source: self.history_state(),
                 destination: before,
                 direction,
+                document,
                 operation,
             },
         }))
     }
 
-    // Each family resolves and validates before its first infallible swap.
-    // The swapped operation contains the displaced values, ready for undo.
-    fn publish(
-        &mut self,
-        operation: &mut ProjectOperation,
-        mode: Mode<'_>,
-    ) -> Result<Option<ChangeKind>, &'static str> {
-        let (document, revision) = operation.base();
+    fn checked_revision(&self, document: &str, revision: Option<u32>) -> Result<u32, EditError> {
         if document != self.document {
-            return Err("Wrong document");
+            return Err(EditError::WrongDocument);
         }
-        if revision != self.revision && !matches!(mode, Mode::Travel(_)) {
-            return Err("Stale project revision");
+        if revision.is_some_and(|revision| revision != self.revision) {
+            return Err(EditError::StaleRevision);
         }
-        let next = self
-            .revision
+        self.revision
             .checked_add(1)
-            .ok_or("Project revision exhausted")?;
-        let change = match operation {
-            ProjectOperation::Text(p) => self.swap_text(p)?,
-            ProjectOperation::Marker(p) => self.swap_marker(p)?,
-            ProjectOperation::Placement(p) => self.swap_placement(p)?,
-            ProjectOperation::Structure(p) => self.swap_structure(p)?,
-            ProjectOperation::Transport(p) => self.swap_transport(p, matches!(mode, Mode::Wire))?,
-        };
-        if change.is_some() || matches!(mode, Mode::Wire) {
-            self.revision = next;
-            self.history_state = match mode {
-                Mode::Travel(record) => record.destination.clone(),
-                _ => {
-                    self.next_redo = None;
-                    HistoryState::default()
-                }
-            };
-        }
-        Ok(change)
+            .ok_or(EditError::RevisionExhausted)
     }
 
-    pub fn apply_patch(&mut self, patch: ProjectPatch) -> Result<ProjectPatch, &'static str> {
-        let mut operation = ProjectOperation::Text(patch);
-        self.publish(&mut operation, Mode::Wire)?;
-        let ProjectOperation::Text(mut inverse) = operation else {
-            unreachable!()
+    fn publish_revision(&mut self, next: u32, travel: Option<&UndoRecord>) -> Direction {
+        self.revision = next;
+        let Some(record) = travel else {
+            self.next_redo = None;
+            self.history_state = HistoryState::default();
+            return Direction::Undo;
         };
-        inverse.revision = self.revision;
-        Ok(inverse)
+        self.history_state = record.destination.clone();
+        match &record.direction {
+            Direction::Undo => {
+                let ticket = HistoryState::default();
+                let following = self.next_redo.replace(ticket.clone());
+                Direction::Redo { ticket, following }
+            }
+            Direction::Redo { following, .. } => {
+                self.next_redo = following.clone();
+                Direction::Undo
+            }
+        }
+    }
+
+    // Legacy wire calls count every accepted patch, even an identical value.
+    pub fn apply_patch(&mut self, mut patch: ProjectPatch) -> Result<ProjectPatch, EditError> {
+        let next = self.checked_revision(&patch.document, Some(patch.revision))?;
+        self.swap_text(patch.target.as_deref(), &mut patch.edit)?;
+        self.publish_revision(next, None);
+        patch.revision = self.revision;
+        Ok(patch)
     }
 
     pub fn apply_transport(
         &mut self,
-        patch: TransportPatch,
-    ) -> Result<TransportPatch, &'static str> {
-        let mut operation = ProjectOperation::Transport(patch);
-        self.publish(&mut operation, Mode::Wire)?;
-        let ProjectOperation::Transport(mut inverse) = operation else {
-            unreachable!()
-        };
-        inverse.revision = self.revision;
-        Ok(inverse)
+        mut patch: TransportPatch,
+    ) -> Result<TransportPatch, EditError> {
+        let next = self.checked_revision(&patch.document, Some(patch.revision))?;
+        self.swap_transport(&mut patch.range, true)?;
+        self.publish_revision(next, None);
+        patch.revision = self.revision;
+        Ok(patch)
     }
 }

@@ -6,7 +6,7 @@ mod session;
 use crate::history::ProjectHistory;
 use blue_data::project::{
     ChangeKind, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ScoreTarget,
-    Transport, TransportPatch,
+    Transport,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::Draft;
@@ -15,11 +15,9 @@ use gpui_kit::*;
 use session::{Edit, ProjectSession, Publication, Save};
 use std::path::{Path, PathBuf};
 
-#[derive(Clone, Copy)]
 pub enum Command<'a> {
     Apply,
-    Operation(&'a ProjectOperation, &'static str),
-    Transport(&'a TransportPatch, &'static str),
+    Operation(ProjectOperation, &'static str),
     Undo,
     Redo,
     Save,
@@ -144,8 +142,7 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(cmd, Command::Transport(..) | Command::Operation(..)) && !self.can_set_range(cx)
-        {
+        if matches!(cmd, Command::Operation(..)) && !self.can_set_range(cx) {
             return false;
         }
         let Some(draft) = &self.draft else {
@@ -162,9 +159,13 @@ impl ProjectEditor {
             self.message = "Apply or discard the draft first.".into();
             return false;
         }
+        let save = match cmd {
+            Command::Save => Some(Save::Existing),
+            Command::SaveAs(path) => Some(Save::New(path)),
+            _ => None,
+        };
         let edit = match cmd {
             Command::Operation(operation, label) => Edit::Operation(operation, label),
-            Command::Transport(patch, label) => Edit::Transport(patch, label),
             Command::Undo => Edit::Undo,
             Command::Redo => Edit::Redo,
             _ => Edit::Text {
@@ -177,15 +178,10 @@ impl ProjectEditor {
                     .map(|body| body.read(cx).value().to_string()),
             },
         };
-        let save = match cmd {
-            Command::Save => Some(Save::Existing),
-            Command::SaveAs(path) => Some(Save::New(path)),
-            _ => None,
-        };
         let outcome = match self.session.execute(edit, save, || stop(cx)) {
             Ok(outcome) => outcome,
             Err(error) => {
-                self.message = error.into();
+                self.message = error.to_string();
                 return false;
             }
         };

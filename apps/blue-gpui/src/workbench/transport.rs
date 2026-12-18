@@ -3,7 +3,7 @@
 mod display;
 pub(super) mod format;
 use super::{Command, Playback, Preview, Workbench};
-use blue_data::project::{RenderRange, Transport};
+use blue_data::project::{ProjectOperation, RenderRange, Transport};
 use gpui_kit::{
     assets::IconName,
     component::{
@@ -193,11 +193,16 @@ impl Workbench {
                 let project = project.clone();
                 patch.range.start = 0.;
                 patch.range.end = -1.;
-                self.project_command(Command::Transport(&patch, "Rewind to start"), window, cx);
+                let expected = patch.range;
+                self.project_command(
+                    Command::Operation(ProjectOperation::Transport(patch), "Rewind to start"),
+                    window,
+                    cx,
+                );
                 if project
                     .read(cx)
                     .transport()
-                    .is_some_and(|t| t.patch.range == patch.range)
+                    .is_some_and(|t| t.patch.range == expected)
                 {
                     self.reveal_start(cx);
                 }
@@ -220,7 +225,11 @@ impl Workbench {
                 label
             }
         };
-        self.project_command(Command::Transport(&patch, label), window, cx);
+        self.project_command(
+            Command::Operation(ProjectOperation::Transport(patch), label),
+            window,
+            cx,
+        );
     }
 
     fn cue_button(&self, cue: Cue, project: Option<&Preview>, cx: &Context<Self>) -> Div {

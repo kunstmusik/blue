@@ -1,5 +1,6 @@
 //! Authored SoundObject placement, legacy aliases and cached beat resolution.
 pub(super) mod edit;
+pub(in crate::project) use edit::PlacementAction;
 pub use edit::{PlacementEdit, PlacementPatch};
 
 use super::super::coordinate;

@@ -1,4 +1,4 @@
-use blue_data::project::{ProjectDocument, ProjectEdit};
+use blue_data::project::{EditError, ProjectDocument, ProjectEdit};
 
 const XML: &str = include_str!("targets.blue");
 fn loaded() -> ProjectDocument {
@@ -65,22 +65,34 @@ fn rejected_patches_leave_title_score_and_revision_untouched() {
     let current = doc.score_targets()[1].id.clone();
     let mut invalid = doc.patch(Some(current.clone()), edit());
     invalid.edit.score_text = Some("\0".into());
-    for patch in [
-        old,
-        invalid,
-        other.patch(Some(foreign.clone()), edit()),
-        doc.patch(Some(foreign), edit()),
-        doc.patch(Some(id), edit()),
-        doc.patch(None, edit()),
-        doc.patch(Some(format!("{current}0")), edit()),
+    for (patch, error) in [
+        (old, EditError::WrongDocument),
+        (invalid, EditError::InvalidProjectText),
+        (
+            other.patch(Some(foreign.clone()), edit()),
+            EditError::WrongDocument,
+        ),
+        (
+            doc.patch(Some(foreign), edit()),
+            EditError::InvalidScoreTarget,
+        ),
+        (doc.patch(Some(id), edit()), EditError::InvalidScoreTarget),
+        (doc.patch(None, edit()), EditError::MissingScoreTarget),
+        (
+            doc.patch(Some(format!("{current}0")), edit()),
+            EditError::MissingScoreTarget,
+        ),
     ] {
-        assert!(doc.apply_patch(patch).is_err());
+        assert_eq!(doc.apply_patch(patch).unwrap_err(), error);
         assert_eq!(save(&doc), before);
         assert_eq!(doc.revision(), 0);
     }
     let stale = doc.patch(Some(current), edit());
     doc.edit(edit()).unwrap();
-    assert!(doc.apply_patch(stale).is_err());
+    assert_eq!(
+        doc.apply_patch(stale).unwrap_err(),
+        EditError::StaleRevision
+    );
     assert_eq!(doc.score_targets()[1].text, "i1 0 2 550 0.2");
 }
 
@@ -100,7 +112,10 @@ fn only_history_inverses_are_refreshed_for_chained_replay() {
     undo_first.revision = doc.revision();
     let redo_first = doc.apply_patch(undo_first).unwrap();
     assert_eq!(save(&doc), original);
-    assert!(doc.apply_patch(stale).is_err());
+    assert_eq!(
+        doc.apply_patch(stale).unwrap_err(),
+        EditError::StaleRevision
+    );
     doc.apply_patch(redo_first).unwrap();
     redo_second.revision = doc.revision();
     doc.apply_patch(redo_second).unwrap();
@@ -253,4 +268,38 @@ fn transport_patch_requires_named_fields_at_both_levels() {
     ] {
         assert!(serde_json::from_str::<TransportPatch>(invalid).is_err());
     }
+}
+
+#[test]
+fn text_edits_and_patch_envelopes_require_named_fields() {
+    use blue_data::project::ProjectPatch;
+    for invalid in [
+        r#"["Title",null,null]"#,
+        r#"{"score_text":"bad"}"#,
+        r#"{"unknown":null}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ProjectEdit>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+    for invalid in [
+        r#"["doc",0,null,{"title":"Title"}]"#,
+        r#"{"document":"doc","revision":0,"edit":["Title",null,null]}"#,
+        r#"{"document":"doc","revision":0,"edit":{},"other":1}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<ProjectPatch>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
+    let patch: ProjectPatch =
+        serde_json::from_str(r#"{"document":"doc","revision":0,"edit":{"scoreText":"i1 0 1"}}"#)
+            .unwrap();
+    assert_eq!(patch.edit.score_text.as_deref(), Some("i1 0 1"));
+    assert_eq!(patch.target, None);
+    assert_eq!(
+        serde_json::from_str::<ProjectEdit>("{}").unwrap(),
+        ProjectEdit::default()
+    );
 }

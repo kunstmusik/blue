@@ -154,7 +154,14 @@ fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppConte
             p.prepare()
         });
         shell.update(cx, |s, cx| {
-            s.project_command(Command::Transport(&old, "Stale"), window, cx)
+            s.project_command(
+                Command::Operation(
+                    blue_data::project::ProjectOperation::Transport(old.clone()),
+                    "Stale",
+                ),
+                window,
+                cx,
+            )
         });
         assert_eq!(patch(cx), current);
         let editor = project.read(cx).draft.as_ref().unwrap().score.clone();

@@ -8,40 +8,42 @@ use super::{
     },
 };
 use crate::project::{
-    ChangeKind, LayerKey, ProjectDocument,
+    ChangeKind, EditError, LayerKey, ProjectDocument,
     editing::{
         identity::{DetachedKeys, IdentityIndex, Kind, NodeId},
         target_key,
     },
-    operation::named,
+    operation::{named, named_patch},
     xml::MAX_ELEMENT_DEPTH,
 };
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use std::{ops::ControlFlow, sync::Arc};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum StructureEdit {
-    Create {
-        layer: String,
-        start: f64,
-    },
-    Duplicate {
-        target: String,
-    },
-    Delete {
-        target: String,
-    },
-    #[doc(hidden)]
-    #[serde(skip)]
-    Restore(StructureRestore),
+    Create { layer: String, start: f64 },
+    Duplicate { target: String },
+    Delete { target: String },
+}
+
+impl StructureEdit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Create { .. } => "Add GenericScore",
+            Self::Duplicate { .. } => "Duplicate GenericScore",
+            Self::Delete { .. } => "Delete GenericScore",
+        }
+    }
 }
 
 /// Trusted history retains a detached placement with its exact coordinates,
 /// authored order, and identity. Cloning a history request shares this payload.
-#[doc(hidden)]
 #[derive(Clone, Debug)]
-pub struct StructureRestore(Arc<DetachedPlacement>);
+pub(in crate::project) enum StructureAction {
+    Edit(StructureEdit),
+    Restore(Arc<DetachedPlacement>),
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StructurePatch {
@@ -50,29 +52,10 @@ pub struct StructurePatch {
     pub op: StructureEdit,
 }
 
-impl<'de> Deserialize<'de> for StructurePatch {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Fields {
-            document: String,
-            revision: u32,
-            #[serde(deserialize_with = "named")]
-            op: StructureEdit,
-        }
-
-        let Fields {
-            document,
-            revision,
-            op,
-        } = named(d)?;
-        Ok(Self {
-            document,
-            revision,
-            op,
-        })
-    }
-}
+named_patch! { StructurePatch {
+    #[serde(deserialize_with = "named")]
+    op: StructureEdit,
+} }
 
 /// The exact text target to reveal or retire after publication or history travel.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -138,77 +121,79 @@ impl ProjectDocument {
 
     pub(in crate::project) fn swap_structure(
         &mut self,
-        patch: &mut StructurePatch,
-    ) -> Result<Option<ChangeKind>, &'static str> {
+        action: &mut StructureAction,
+    ) -> Result<Option<ChangeKind>, EditError> {
         let document = &self.document;
-        let project = self.current.as_mut().ok_or("No project loaded")?;
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
         let score = &mut project.score;
         let index = &mut self.identities;
         let context = score.context.clone();
-        let (inverse, change) = match &patch.op {
-            StructureEdit::Create { layer, start } => {
-                let layer_key = layer
-                    .strip_prefix("layer:")
-                    .and_then(|id| target_key(document, id))
-                    .ok_or("Invalid score layer target")?;
-                let path = index
-                    .score_path(layer_key, Kind::Layer)
-                    .ok_or("Missing editable score layer")?;
-                if !score.accepts_new_phrase(&path) {
-                    return Err("Layer does not support new phrases within project XML limits");
+        let (inverse, change) = match action {
+            StructureAction::Edit(edit) => match edit {
+                StructureEdit::Create { layer, start } => {
+                    let layer_key = layer
+                        .strip_prefix("layer:")
+                        .and_then(|id| target_key(document, id))
+                        .ok_or(EditError::InvalidLayerTarget)?;
+                    let path = index
+                        .score_path(layer_key, Kind::Layer)
+                        .ok_or(EditError::MissingLayerTarget)?;
+                    if !score.accepts_new_phrase(&path) {
+                        return Err(EditError::LayerXmlLimit);
+                    }
+                    let layer = score.sound_layer_mut(&path)?;
+                    checked_end(*start, 4., &context)?;
+                    let object = Object {
+                        basic: SoundObjectFields {
+                            name: "GenericScore".into(),
+                            start: Coordinate::beats(*start),
+                            duration: Coordinate::beats(4.),
+                            background_color: layer.background_color as i32,
+                            behavior: TimeBehavior::Scale,
+                            repeat: None,
+                            chain: Default::default(),
+                        },
+                        content: Content::Generic(DEFAULT_GENERIC_SCORE.into()),
+                    };
+                    added(document, append(layer, index, layer_key, object)?)
                 }
-                let layer = score.sound_layer_mut(&path)?;
-                checked_end(*start, 4., &context)?;
-                let object = Object {
-                    basic: SoundObjectFields {
-                        name: "GenericScore".into(),
-                        start: Coordinate::beats(*start),
-                        duration: Coordinate::beats(4.),
-                        background_color: layer.background_color as i32,
-                        behavior: TimeBehavior::Scale,
-                        repeat: None,
-                        chain: Default::default(),
-                    },
-                    content: Content::Generic(DEFAULT_GENERIC_SCORE.into()),
-                };
-                added(document, append(layer, index, layer_key, object)?)
-            }
-            StructureEdit::Duplicate { target } => {
-                let (_, layer_key, slot) = locate(index, document, target)?;
-                let layer = edit_layer(score, index, layer_key)?;
-                let source = generic_at(layer, slot)?;
-                let end = checked_end(source.start(), source.duration(), &context)?;
-                let start = coordinate_at(source.basic.start, end, false, &context)?;
-                checked_end(start.beats, source.duration(), &context)?;
-                let mut copy = source.clone();
-                copy.basic.start = start;
-                added(document, append(layer, index, layer_key, copy)?)
-            }
-            StructureEdit::Delete { target } => {
-                let (key, layer_key, slot) = locate(index, document, target)?;
-                let layer = edit_layer(score, index, layer_key)?;
-                generic_at(layer, slot)?;
-                let (position, object) = layer.remove_placement(slot);
-                let keys = index.remove(key).expect("validated placement key");
-                let restore = StructureRestore(Arc::new(DetachedPlacement {
-                    layer: layer_key,
-                    position,
-                    object,
-                    keys,
-                }));
-                (
-                    StructureEdit::Restore(restore),
-                    StructureChange::Removed {
-                        target: target.clone(),
-                    },
-                )
-            }
-            StructureEdit::Restore(StructureRestore(detached)) => {
+                StructureEdit::Duplicate { target } => {
+                    let (_, layer_key, slot) = locate(index, document, target)?;
+                    let layer = edit_layer(score, index, layer_key)?;
+                    let source = generic_at(layer, slot)?;
+                    let end = checked_end(source.start(), source.duration(), &context)?;
+                    let start = coordinate_at(source.basic.start, end, false, &context)?;
+                    checked_end(start.beats, source.duration(), &context)?;
+                    let mut copy = source.clone();
+                    copy.basic.start = start;
+                    added(document, append(layer, index, layer_key, copy)?)
+                }
+                StructureEdit::Delete { target } => {
+                    let (key, layer_key, slot) = locate(index, document, target)?;
+                    let layer = edit_layer(score, index, layer_key)?;
+                    generic_at(layer, slot)?;
+                    let (position, object) = layer.remove_placement(slot);
+                    let keys = index.remove(key).expect("validated placement key");
+                    let restore = Arc::new(DetachedPlacement {
+                        layer: layer_key,
+                        position,
+                        object,
+                        keys,
+                    });
+                    (
+                        StructureAction::Restore(restore),
+                        StructureChange::Removed {
+                            target: target.clone(),
+                        },
+                    )
+                }
+            },
+            StructureAction::Restore(detached) => {
                 let layer = edit_layer(score, index, detached.layer)?;
                 detached.position.validate(layer)?;
                 let key = detached.keys.id();
                 if index.contains(key) {
-                    return Err("Restored placement identity is already attached");
+                    return Err(EditError::PlacementAlreadyAttached);
                 }
                 layer.insert_placement(detached.position, detached.object.clone());
                 index.insert(
@@ -220,17 +205,17 @@ impl ProjectDocument {
             }
         };
         index.debug_validate(project);
-        patch.op = inverse;
+        *action = inverse;
         Ok(Some(ChangeKind::Structure(change)))
     }
 }
 
-fn added(document: &str, key: NodeId) -> (StructureEdit, StructureChange) {
+fn added(document: &str, key: NodeId) -> (StructureAction, StructureChange) {
     let target = key.score_target_id(document);
     (
-        StructureEdit::Delete {
+        StructureAction::Edit(StructureEdit::Delete {
             target: target.clone(),
-        },
+        }),
         StructureChange::Added { target },
     )
 }
@@ -239,11 +224,11 @@ fn locate(
     index: &IdentityIndex,
     document: &str,
     target: &str,
-) -> Result<(NodeId, NodeId, usize), &'static str> {
-    let key = target_key(document, target).ok_or("Invalid GenericScore target")?;
+) -> Result<(NodeId, NodeId, usize), EditError> {
+    let key = target_key(document, target).ok_or(EditError::InvalidScoreTarget)?;
     let (layer, slot) = index
         .placement_slot(key)
-        .ok_or("Missing GenericScore target")?;
+        .ok_or(EditError::MissingScoreTarget)?;
     Ok((key, layer, slot))
 }
 
@@ -251,19 +236,19 @@ fn edit_layer<'a>(
     score: &'a mut Score,
     index: &IdentityIndex,
     layer: NodeId,
-) -> Result<&'a mut SoundLayer, &'static str> {
+) -> Result<&'a mut SoundLayer, EditError> {
     let path = index
         .score_path(layer, Kind::Layer)
-        .ok_or("Missing editable score layer")?;
+        .ok_or(EditError::MissingLayerTarget)?;
     score.sound_layer_mut(&path)
 }
 
-fn generic_at(layer: &SoundLayer, slot: usize) -> Result<&Object, &'static str> {
+fn generic_at(layer: &SoundLayer, slot: usize) -> Result<&Object, EditError> {
     layer
         .objects
         .get(slot)
         .filter(|object| matches!(object.content, Content::Generic(_)))
-        .ok_or("Missing GenericScore target")
+        .ok_or(EditError::MissingScoreTarget)
 }
 
 fn append(
@@ -271,7 +256,7 @@ fn append(
     index: &mut IdentityIndex,
     key: NodeId,
     object: Object,
-) -> Result<NodeId, &'static str> {
+) -> Result<NodeId, EditError> {
     let keys = index.allocate_score_branch(ScoreNode(ScoreNodeKind::Placement(&object)))?;
     let id = keys.id();
     let position = LayerPosition {
@@ -284,7 +269,7 @@ fn append(
 }
 
 #[derive(Debug)]
-struct DetachedPlacement {
+pub(in crate::project) struct DetachedPlacement {
     layer: NodeId,
     position: LayerPosition,
     object: Object,
@@ -301,7 +286,7 @@ struct LayerPosition {
 }
 
 impl LayerPosition {
-    fn validate(self, layer: &SoundLayer) -> Result<(), &'static str> {
+    fn validate(self, layer: &SoundLayer) -> Result<(), EditError> {
         let no_overlap = self
             .clip_split
             .checked_sub(1)
@@ -312,7 +297,7 @@ impl LayerPosition {
                 .get(self.clip_split)
                 .is_none_or(|(gap, _)| *gap >= self.slot);
         if self.slot > layer.objects.len() || self.clip_split > layer.audio.len() || !no_overlap {
-            return Err("Saved score placement slot is no longer valid");
+            return Err(EditError::InvalidSavedPlacementSlot);
         }
         Ok(())
     }

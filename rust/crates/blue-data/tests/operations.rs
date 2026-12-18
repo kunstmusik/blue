@@ -1,5 +1,5 @@
 use blue_data::project::{
-    ChangeKind, InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation,
+    ChangeKind, EditError, InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation,
 };
 
 fn opened() -> ProjectDocument {
@@ -34,11 +34,14 @@ fn travel_revisits_history_state_without_accepting_old_revisions() {
     cue.range.start = 1.;
     let moved = d.submit(ProjectOperation::Transport(cue)).unwrap().unwrap();
     assert_eq!(moved.kind, ChangeKind::Transport);
-    assert!(d.replay(&renamed.inverse).is_err());
+    assert_eq!(
+        d.replay(&renamed.inverse).unwrap_err(),
+        EditError::HistoryStateMismatch
+    );
     let redo = d.replay(&moved.inverse).unwrap();
     assert_eq!(d.history_state(), checkpoint);
     assert_eq!(d.revision(), 3);
-    assert!(d.submit(stale).is_err());
+    assert_eq!(d.submit(stale).unwrap_err(), EditError::StaleRevision);
     assert!(d.submit(text(&d, "A")).unwrap().is_none());
     assert_eq!(d.revision(), 3);
     let undo = d.replay(&redo.inverse).unwrap();
@@ -74,7 +77,10 @@ fn identical_fields_still_validate_and_legacy_patches_keep_their_revision_contra
     );
     assert_eq!(state, d.history_state());
     title.target = Some("missing".into());
-    assert!(d.submit(ProjectOperation::Text(title.clone())).is_err());
+    assert_eq!(
+        d.submit(ProjectOperation::Text(title.clone())).unwrap_err(),
+        EditError::InvalidScoreTarget
+    );
     assert_eq!(state, d.history_state());
     title.target = None;
     let inverse = d.apply_patch(title).unwrap();
@@ -100,7 +106,10 @@ fn combined_changes_are_atomic_and_only_replay_at_their_own_successor() {
             }),
         },
     );
-    assert!(d.submit(ProjectOperation::Text(patch.clone())).is_err());
+    assert_eq!(
+        d.submit(ProjectOperation::Text(patch.clone())).unwrap_err(),
+        EditError::InvalidProjectText
+    );
     assert_eq!(xml, original(&d));
     assert_eq!(d.revision(), 0);
     patch.edit.instrument.as_mut().unwrap().text = voice.text.unwrap();
@@ -132,7 +141,10 @@ fn redo_cannot_switch_to_a_discarded_branch_at_the_same_checkpoint() {
     let redo_c = d.replay(&c.inverse).unwrap();
     assert_eq!(d.history_state(), checkpoint);
     let revision = d.revision();
-    assert!(d.replay(&redo_b.inverse).is_err());
+    assert_eq!(
+        d.replay(&redo_b.inverse).unwrap_err(),
+        EditError::RedoUnavailable
+    );
     assert_eq!(d.revision(), revision);
     let redo_a = d.replay(&undo_a.inverse).unwrap();
     assert!(d.replay(&old_a.inverse).is_err());
@@ -157,5 +169,26 @@ fn raw_transport_swaps_even_equivalent_signed_zeros() {
     assert_eq!(
         d.transport().unwrap().patch.range.start.to_bits(),
         (-0_f64).to_bits()
+    );
+}
+
+#[test]
+fn foreign_history_is_distinct_from_stale_local_history() {
+    let mut first = opened();
+    let mut other = opened();
+    let undo = first
+        .submit(text(&first, "First"))
+        .unwrap()
+        .unwrap()
+        .inverse;
+    let before = original(&other);
+    let revision = other.revision();
+    assert_eq!(other.replay(&undo).unwrap_err(), EditError::WrongDocument);
+    assert_eq!(other.revision(), revision);
+    assert_eq!(original(&other), before);
+    first.replay(&undo).unwrap();
+    assert_eq!(
+        first.replay(&undo).unwrap_err(),
+        EditError::HistoryStateMismatch
     );
 }

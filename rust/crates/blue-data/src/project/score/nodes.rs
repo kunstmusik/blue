@@ -1,5 +1,6 @@
 //! Shared topology for identity allocation, projections and target resolution.
 use super::{Content, Group, Object, Score, SoundLayer, patterns::Row};
+use crate::project::EditError;
 use crate::project::editing::identity::{IdentityIndex, Kind, NodeId};
 use std::ops::ControlFlow;
 
@@ -142,12 +143,12 @@ impl Score {
     pub(super) fn generic_placement(
         &self,
         path: &[usize],
-    ) -> Result<&super::SoundObjectFields, &'static str> {
-        let missing = "Missing GenericScore target";
+    ) -> Result<&super::SoundObjectFields, EditError> {
+        let missing = EditError::MissingScoreTarget;
         let (&slot, rest) = path.split_first().ok_or(missing)?;
         let group = self.groups.get(slot).ok_or(missing)?;
         if matches!(group, Group::Patterns(_)) {
-            return Err("Pattern sources do not support placement edits");
+            return Err(EditError::PatternPlacement);
         }
         let mut node = ScoreNode(ScoreNodeKind::Group(group));
         for &slot in rest {
@@ -166,31 +167,28 @@ impl Score {
         matches!(group, Some(Group::Patterns(_)))
     }
 
-    pub(super) fn sound_layer_mut(
-        &mut self,
-        path: &[usize],
-    ) -> Result<&mut SoundLayer, &'static str> {
+    pub(super) fn sound_layer_mut(&mut self, path: &[usize]) -> Result<&mut SoundLayer, EditError> {
         if self.in_pattern_group(path) {
-            return Err("Pattern sources do not support placement edits");
+            return Err(EditError::PatternPlacement);
         }
         match self.node_mut(path) {
             Some(ScoreNodeMut::Layer(layer)) => Ok(layer),
-            _ => Err("Missing editable score layer"),
+            _ => Err(EditError::MissingLayerTarget),
         }
     }
 
     pub(super) fn generic_placement_mut(
         &mut self,
         path: &[usize],
-    ) -> Result<&mut super::SoundObjectFields, &'static str> {
+    ) -> Result<&mut super::SoundObjectFields, EditError> {
         if self.in_pattern_group(path) {
-            return Err("Pattern sources do not support placement edits");
+            return Err(EditError::PatternPlacement);
         }
         let Some(ScoreNodeMut::Placement(object)) = self.node_mut(path) else {
-            return Err("Missing GenericScore target");
+            return Err(EditError::MissingScoreTarget);
         };
         if !matches!(object.content, Content::Generic(_)) {
-            return Err("Missing GenericScore target");
+            return Err(EditError::MissingScoreTarget);
         }
         Ok(&mut object.basic)
     }

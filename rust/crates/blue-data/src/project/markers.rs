@@ -1,12 +1,12 @@
 //! Revision-bound marker and snap edits. Markers retain authored list order.
 use super::{
-    ChangeKind, ProjectDocument,
-    operation::named,
+    ChangeKind, EditError, ProjectDocument,
+    operation::{named, named_patch},
     timing::{SNAP_VALUES, time_base, time_for_beat},
     xml::valid_text,
 };
 use crate::time::{TimeContext, TimeInput, TimePosition, TimeValue};
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 
 pub const MARKER_SNAP_VALUES: &[&str] = SNAP_VALUES;
 
@@ -43,18 +43,26 @@ pub enum MarkerEdit {
     SetMarkersVisible {
         visible: bool,
     },
-    #[doc(hidden)]
-    #[serde(skip)]
-    Restore(MarkerRestore),
 }
 
-/// Exact coordinates and original indices are kept only in trusted history.
-#[doc(hidden)]
-#[derive(Clone, Debug, PartialEq)]
-pub struct MarkerRestore(MarkerUndo);
+impl MarkerEdit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Add { .. } => "Add Marker",
+            Self::Move { .. } => "Move Marker",
+            Self::Rename { .. } => "Rename Marker",
+            Self::Remove { .. } => "Remove Marker",
+            Self::SetSnapEnabled { .. } => "Toggle Snap",
+            Self::SetSnapValue { .. } => "Change Snap Value",
+            Self::SetMarkersVisible { .. } => "Toggle Markers",
+        }
+    }
+}
 
-#[derive(Clone, Debug, PartialEq)]
-enum MarkerUndo {
+/// Keep exact coordinates and authored indices in trusted history.
+#[derive(Clone, Debug)]
+pub(super) enum MarkerAction {
+    Edit(MarkerEdit),
     Time(usize, TimeValue),
     Insert(usize, String, TimeValue),
 }
@@ -66,28 +74,10 @@ pub struct MarkerPatch {
     pub op: MarkerEdit,
 }
 
-impl<'de> Deserialize<'de> for MarkerPatch {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Fields {
-            document: String,
-            revision: u32,
-            #[serde(deserialize_with = "named")]
-            op: MarkerEdit,
-        }
-        let Fields {
-            document,
-            revision,
-            op,
-        } = named(d)?;
-        Ok(Self {
-            document,
-            revision,
-            op,
-        })
-    }
-}
+named_patch! { MarkerPatch {
+    #[serde(deserialize_with = "named")]
+    op: MarkerEdit,
+} }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -138,102 +128,106 @@ impl ProjectDocument {
 
     pub(super) fn swap_marker(
         &mut self,
-        patch: &mut MarkerPatch,
-    ) -> Result<Option<ChangeKind>, &'static str> {
+        action: &mut MarkerAction,
+    ) -> Result<Option<ChangeKind>, EditError> {
         use MarkerEdit::*;
-        const BAD_INDEX: &str = "Marker index outside the authored list";
-        const BAD_NAME: &str = "Marker name contains an invalid XML character";
-        let p = self.current.as_mut().ok_or("No project loaded")?;
+        let p = self.current.as_mut().ok_or(EditError::NoProject)?;
         let markers = &mut p.markers.0;
         let context = &p.score.context;
         let state = &mut p.score.timing.state;
-        let inverse = match &patch.op {
-            Add { beat, name } => {
-                let source_index = markers.len();
-                let name = name
-                    .clone()
-                    .unwrap_or_else(|| format!("Marker {}", source_index + 1));
-                if !valid_text(&name) {
-                    return Err(BAD_NAME);
+        let inverse = match action {
+            MarkerAction::Edit(edit) => match edit {
+                Add { beat, name } => {
+                    let source_index = markers.len();
+                    let name = name
+                        .clone()
+                        .unwrap_or_else(|| format!("Marker {}", source_index + 1));
+                    if !valid_text(&name) {
+                        return Err(EditError::InvalidMarkerName);
+                    }
+                    let time = time_for_beat(*beat, state.displays()[0], context)?;
+                    markers.push((name, time));
+                    MarkerAction::Edit(Remove { source_index })
                 }
-                let time = time_for_beat(*beat, state.displays()[0], context)?;
-                markers.push((name, time));
-                Remove { source_index }
-            }
-            Move { source_index, beat } => {
-                let (_, time) = markers.get_mut(*source_index).ok_or(BAD_INDEX)?;
-                let value = time_for_beat(*beat, time_base(*time), context)?;
-                if value == *time || marker_beat(*time, context) == Some(*beat) {
-                    return Ok(None);
+                Move { source_index, beat } => {
+                    let (_, time) = markers
+                        .get_mut(*source_index)
+                        .ok_or(EditError::MarkerIndex)?;
+                    let value = time_for_beat(*beat, time_base(*time), context)?;
+                    if value == *time || marker_beat(*time, context) == Some(*beat) {
+                        return Ok(None);
+                    }
+                    let old = std::mem::replace(time, value);
+                    MarkerAction::Time(*source_index, old)
                 }
-                let old = std::mem::replace(time, value);
-                Restore(MarkerRestore(MarkerUndo::Time(*source_index, old)))
-            }
-            Rename { source_index, name } => {
-                if !valid_text(name) {
-                    return Err(BAD_NAME);
+                Rename { source_index, name } => {
+                    if !valid_text(name) {
+                        return Err(EditError::InvalidMarkerName);
+                    }
+                    let (current, _) = markers
+                        .get_mut(*source_index)
+                        .ok_or(EditError::MarkerIndex)?;
+                    if current.as_str() == name.as_str() {
+                        return Ok(None);
+                    }
+                    MarkerAction::Edit(Rename {
+                        source_index: *source_index,
+                        name: std::mem::replace(current, name.clone()),
+                    })
                 }
-                let (current, _) = markers.get_mut(*source_index).ok_or(BAD_INDEX)?;
-                if current.as_str() == name.as_str() {
-                    return Ok(None);
+                Remove { source_index } => {
+                    if *source_index >= markers.len() {
+                        return Err(EditError::MarkerIndex);
+                    }
+                    let (name, time) = markers.remove(*source_index);
+                    MarkerAction::Insert(*source_index, name, time)
                 }
-                Rename {
-                    source_index: *source_index,
-                    name: std::mem::replace(current, name.clone()),
+                SetSnapEnabled { enabled } => {
+                    if state.snap_enabled == *enabled {
+                        return Ok(None);
+                    }
+                    MarkerAction::Edit(SetSnapEnabled {
+                        enabled: std::mem::replace(&mut state.snap_enabled, *enabled),
+                    })
                 }
-            }
-            Remove { source_index } => {
-                if *source_index >= markers.len() {
-                    return Err(BAD_INDEX);
+                SetSnapValue { value } => {
+                    let snap = SNAP_VALUES
+                        .iter()
+                        .copied()
+                        .find(|token| *token == value.as_str())
+                        .ok_or(EditError::UnknownSnapValue)?;
+                    if state.snap_value == snap {
+                        return Ok(None);
+                    }
+                    MarkerAction::Edit(SetSnapValue {
+                        value: std::mem::replace(&mut state.snap_value, snap).into(),
+                    })
                 }
-                let (name, time) = markers.remove(*source_index);
-                Restore(MarkerRestore(MarkerUndo::Insert(*source_index, name, time)))
-            }
-            SetSnapEnabled { enabled } => {
-                if state.snap_enabled == *enabled {
-                    return Ok(None);
+                SetMarkersVisible { visible } => {
+                    if state.markers_visible == *visible {
+                        return Ok(None);
+                    }
+                    MarkerAction::Edit(SetMarkersVisible {
+                        visible: std::mem::replace(&mut state.markers_visible, *visible),
+                    })
                 }
-                SetSnapEnabled {
-                    enabled: std::mem::replace(&mut state.snap_enabled, *enabled),
-                }
-            }
-            SetSnapValue { value } => {
-                let snap = SNAP_VALUES
-                    .iter()
-                    .copied()
-                    .find(|token| *token == value.as_str())
-                    .ok_or("Unknown project snap value")?;
-                if state.snap_value == snap {
-                    return Ok(None);
-                }
-                SetSnapValue {
-                    value: std::mem::replace(&mut state.snap_value, snap).into(),
-                }
-            }
-            SetMarkersVisible { visible } => {
-                if state.markers_visible == *visible {
-                    return Ok(None);
-                }
-                SetMarkersVisible {
-                    visible: std::mem::replace(&mut state.markers_visible, *visible),
-                }
-            }
-            Restore(MarkerRestore(MarkerUndo::Time(index, value))) => {
-                let (_, time) = markers.get_mut(*index).ok_or(BAD_INDEX)?;
+            },
+            MarkerAction::Time(index, value) => {
+                let (_, time) = markers.get_mut(*index).ok_or(EditError::MarkerIndex)?;
                 let old = std::mem::replace(time, *value);
-                Restore(MarkerRestore(MarkerUndo::Time(*index, old)))
+                MarkerAction::Time(*index, old)
             }
-            Restore(MarkerRestore(MarkerUndo::Insert(index, name, time))) => {
+            MarkerAction::Insert(index, name, time) => {
                 if *index > markers.len() {
-                    return Err(BAD_INDEX);
+                    return Err(EditError::MarkerIndex);
                 }
                 markers.insert(*index, (name.clone(), *time));
-                Remove {
+                MarkerAction::Edit(Remove {
                     source_index: *index,
-                }
+                })
             }
         };
-        patch.op = inverse;
+        *action = inverse;
         Ok(Some(ChangeKind::Marker))
     }
 }

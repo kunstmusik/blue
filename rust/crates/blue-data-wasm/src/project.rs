@@ -53,10 +53,7 @@ impl Project {
 
     #[wasm_bindgen(js_name=applyTransport)]
     pub fn apply_transport(&mut self, patch: &str) -> Result<String, JsError> {
-        let inverse = self
-            .0
-            .apply_transport(serde_json::from_str(patch)?)
-            .map_err(JsError::new)?;
+        let inverse = self.0.apply_transport(serde_json::from_str(patch)?)?;
         Ok(serde_json::to_string(&inverse)?)
     }
 
@@ -74,14 +71,14 @@ impl Project {
     #[wasm_bindgen(js_name=applyMarker)]
     pub fn apply_marker(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Marker(serde_json::from_str(patch)?);
-        Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
+        Ok(self.0.submit(operation)?.is_some())
     }
 
     /// Move or resize a GenericScore using local beats and its opaque target ID.
     #[wasm_bindgen(js_name=applyPlacement)]
     pub fn apply_placement(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Placement(serde_json::from_str(patch)?);
-        Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
+        Ok(self.0.submit(operation)?.is_some())
     }
 
     /// Return the JSON layer descriptors for layers that can create GenericScores.
@@ -95,7 +92,7 @@ impl Project {
     #[wasm_bindgen(js_name=applyStructure)]
     pub fn apply_structure(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Structure(serde_json::from_str(patch)?);
-        Ok(self.0.submit(operation).map_err(JsError::new)?.is_some())
+        Ok(self.0.submit(operation)?.is_some())
     }
 
     pub fn revision(&self) -> u32 {
@@ -111,10 +108,7 @@ impl Project {
 
     #[wasm_bindgen(js_name=applyPatch)]
     pub fn apply_patch(&mut self, patch: &str) -> Result<String, JsError> {
-        let inverse = self
-            .0
-            .apply_patch(serde_json::from_str(patch)?)
-            .map_err(JsError::new)?;
+        let inverse = self.0.apply_patch(serde_json::from_str(patch)?)?;
         Ok(serde_json::to_string(&inverse)?)
     }
 
@@ -126,10 +120,7 @@ impl Project {
 
     /// Apply a JSON ProjectEdit atomically. Returns its inverse as JSON.
     pub fn edit(&mut self, edit: &str) -> Result<String, JsError> {
-        let inverse = self
-            .0
-            .edit(serde_json::from_str(edit)?)
-            .map_err(JsError::new)?;
+        let inverse = self.0.edit(serde_json::from_str(edit)?)?;
         Ok(serde_json::to_string(&inverse)?)
     }
 

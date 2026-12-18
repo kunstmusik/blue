@@ -34,6 +34,7 @@ mod tables;
 pub use tables::TableNumbers;
 mod editing;
 mod operation;
+pub use editing::error::EditError;
 use editing::identity::IdentityIndex;
 pub use editing::identity::{AssignmentKey, GroupKey, LayerKey, PlacementKey};
 pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
@@ -57,7 +58,7 @@ use mixer::Mixer;
 use opcode::OpcodeList;
 use properties::Properties;
 use score::Score;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 pub use xml::Issue;
 use xml::{Element, Result, Writer, number, valid_text};
 
@@ -141,14 +142,14 @@ impl ProjectDocument {
     }
 }
 
-fn identity_issue(message: &'static str) -> Box<Issue> {
+fn identity_issue(error: EditError) -> Box<Issue> {
     Box::new(Issue {
         code: "identity".into(),
         severity: "error",
         path: "/blueData".into(),
         member: None,
         value: None,
-        message: message.into(),
+        message: error.to_string(),
         recovery: "Reopen the project in a fresh application session.".into(),
         line: None,
         column: None,
@@ -156,12 +157,12 @@ fn identity_issue(message: &'static str) -> Box<Issue> {
 }
 
 /// An absent field leaves that value unchanged.
-#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[derive(Debug, Clone, Serialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ProjectEdit {
     pub title: Option<String>,
     pub score_text: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub instrument: Option<InstrumentEdit>,
 }
 

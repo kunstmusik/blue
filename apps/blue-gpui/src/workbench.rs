@@ -12,6 +12,7 @@ use crate::{
     panels::{Output, ScoreEditor, Syntax},
     project::{Command, Preview, ProjectDetails, Selection, Target, Unavailable},
 };
+use blue_data::project::ProjectOperation;
 use gpui_kit::{
     component::{ActiveTheme, dock::*},
     prelude::FluentBuilder,
@@ -198,38 +199,26 @@ impl Workbench {
                         } else {
                             "Set render range"
                         };
-                        this.project_command(Command::Transport(&event.0, label), window, cx);
+                        this.project_command(
+                            Command::Operation(ProjectOperation::Transport(event.0.clone()), label),
+                            window,
+                            cx,
+                        );
                     })
                     .detach();
                     cx.subscribe_in(&score, window, |this, _, event: &SetMarker, window, cx| {
-                        use blue_data::project::{MarkerEdit, ProjectOperation};
-                        let label = match &event.0.op {
-                            MarkerEdit::Add { .. } => "Add Marker",
-                            MarkerEdit::Move { .. } => "Move Marker",
-                            MarkerEdit::Rename { .. } => "Rename Marker",
-                            MarkerEdit::Remove { .. } => "Remove Marker",
-                            MarkerEdit::SetSnapEnabled { .. } => "Toggle Snap",
-                            MarkerEdit::SetSnapValue { .. } => "Change Snap Value",
-                            MarkerEdit::SetMarkersVisible { .. } => "Toggle Markers",
-                            MarkerEdit::Restore(_) => return,
-                        };
+                        let label = event.0.op.label();
                         let edit = ProjectOperation::Marker(event.0.clone());
-                        this.project_command(Command::Operation(&edit, label), window, cx);
+                        this.project_command(Command::Operation(edit, label), window, cx);
                     })
                     .detach();
                     cx.subscribe_in(
                         &score,
                         window,
                         |this, _, event: &SetPlacement, window, cx| {
-                            use blue_data::project::{PlacementEdit, ProjectOperation};
-                            let label = match &event.0.op {
-                                PlacementEdit::Move { .. } => "Move Score Object",
-                                PlacementEdit::ResizeLeft { .. }
-                                | PlacementEdit::ResizeRight { .. } => "Resize Score Object",
-                                PlacementEdit::Restore(_) => return,
-                            };
+                            let label = event.0.op.label();
                             let edit = ProjectOperation::Placement(event.0.clone());
-                            this.project_command(Command::Operation(&edit, label), window, cx);
+                            this.project_command(Command::Operation(edit, label), window, cx);
                         },
                     )
                     .detach();
@@ -237,15 +226,9 @@ impl Workbench {
                         &score,
                         window,
                         |this, _, event: &SetStructure, window, cx| {
-                            use blue_data::project::{ProjectOperation, StructureEdit};
-                            let label = match &event.0.op {
-                                StructureEdit::Create { .. } => "Add GenericScore",
-                                StructureEdit::Duplicate { .. } => "Duplicate GenericScore",
-                                StructureEdit::Delete { .. } => "Delete GenericScore",
-                                StructureEdit::Restore(_) => return,
-                            };
+                            let label = event.0.op.label();
                             let edit = ProjectOperation::Structure(event.0.clone());
-                            this.project_command(Command::Operation(&edit, label), window, cx);
+                            this.project_command(Command::Operation(edit, label), window, cx);
                         },
                     )
                     .detach();
@@ -512,8 +495,9 @@ impl Workbench {
             return true;
         };
         if let Some(patch) = timeline.read(cx).marker_rename_patch(cx) {
-            let edit = blue_data::project::ProjectOperation::Marker(patch);
-            if !self.run_project_command(Command::Operation(&edit, "Rename Marker"), window, cx) {
+            let label = patch.op.label();
+            let edit = ProjectOperation::Marker(patch);
+            if !self.run_project_command(Command::Operation(edit, label), window, cx) {
                 return false;
             }
         }
@@ -558,6 +542,14 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
+        // Stale transport gestures are ignored silently, as before.
+        let alert_on_error = match &cmd {
+            Command::Apply | Command::Save | Command::SaveAs(_) => true,
+            Command::Operation(operation, _) => {
+                !matches!(operation, ProjectOperation::Transport(_))
+            }
+            _ => false,
+        };
         let changed = preview.update(cx, |p, cx| {
             p.command(
                 cmd,
@@ -575,11 +567,7 @@ impl Workbench {
             )
         });
         let success = preview.read(cx).message.is_empty();
-        if matches!(
-            cmd,
-            Command::Apply | Command::Save | Command::SaveAs(_) | Command::Operation(..)
-        ) && !success
-        {
+        if alert_on_error && !success {
             let message = preview.read(cx).message.clone();
             files::alert(&message, window, cx);
         }

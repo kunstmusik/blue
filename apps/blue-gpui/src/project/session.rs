@@ -1,8 +1,8 @@
 use super::file::ProjectFile;
-use crate::history::ProjectHistory;
+use crate::history::{CommandError, ProjectHistory};
 use blue_data::project::{
     ChangeKind, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ProjectPatch,
-    ScoreTarget, Transport, TransportPatch,
+    ScoreTarget, Transport,
 };
 use std::{
     io,
@@ -26,8 +26,7 @@ pub(super) enum Edit<'a> {
         score: String,
         body: Option<String>,
     },
-    Operation(&'a ProjectOperation, &'static str),
-    Transport(&'a TransportPatch, &'static str),
+    Operation(ProjectOperation, &'static str),
     Undo,
     Redo,
 }
@@ -245,9 +244,9 @@ impl ProjectSession {
         edit: Edit<'_>,
         save: Option<Save<'_>>,
         mut stop: impl FnMut(),
-    ) -> Result<Outcome, &'static str> {
+    ) -> Result<Outcome, CommandError> {
         let Project::Editable(history) = &mut self.project else {
-            return Err("Project is read only");
+            return Err(CommandError::ReadOnly);
         };
         let change = match edit {
             Edit::Text {
@@ -256,8 +255,7 @@ impl ProjectSession {
                 score,
                 body,
             } => history.commit(base, title, score, body),
-            Edit::Transport(patch, label) => history.set_transport(patch, label),
-            Edit::Operation(operation, label) => history.perform(operation.clone(), label),
+            Edit::Operation(operation, label) => history.perform(operation, label),
             Edit::Undo => history.travel(false),
             Edit::Redo => history.travel(true),
         }?;
@@ -385,7 +383,7 @@ mod tests {
             ProjectOperation::Structure(doc.structure_patch(StructureEdit::Duplicate { target }));
         let outcome = session
             .execute(
-                Edit::Operation(&operation, "Duplicate GenericScore"),
+                Edit::Operation(operation, "Duplicate GenericScore"),
                 Some(Save::Existing),
                 || {},
             )
@@ -419,8 +417,8 @@ mod tests {
             .unwrap();
         assert!(outcome.change.is_some());
         assert_eq!(
-            outcome.publication.unwrap_err().to_string(),
-            "Project changed on disk. Save cancelled."
+            outcome.publication.unwrap_err().kind(),
+            io::ErrorKind::ResourceBusy
         );
         assert_eq!(stops, 1);
         assert_eq!(fs::read_to_string(&file).unwrap(), "external");
@@ -574,13 +572,12 @@ mod tests {
         assert!(session.csd.is_none());
         assert!(session.java_snapshot().is_some());
         let base = base(&session);
-        assert!(
-            session
-                .execute(text(&base, "No"), Some(Save::New(&copy)), || {
-                    panic!("rejected edit must not stop playback");
-                })
-                .is_err()
-        );
+        assert!(matches!(
+            session.execute(text(&base, "No"), Some(Save::New(&copy)), || {
+                panic!("rejected edit must not stop playback");
+            }),
+            Err(CommandError::ReadOnly)
+        ));
         assert!(!copy.exists());
     }
 }

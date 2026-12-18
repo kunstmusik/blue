@@ -1,7 +1,43 @@
 use blue_data::project::{
-    ChangeKind, HistoryState, InstrumentEdit, ProjectDocument, ProjectEdit, ProjectOperation,
-    ProjectPatch, TransportPatch, UndoRecord,
+    ChangeKind, EditError, HistoryState, InstrumentEdit, ProjectDocument, ProjectEdit,
+    ProjectOperation, ProjectPatch, UndoRecord,
 };
+
+/// Rejections before publication. File errors are a separate outcome because
+/// an edit can succeed even when the following save fails.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CommandError {
+    ReadOnly,
+    InstrumentDraftMismatch,
+    Edit(EditError),
+}
+
+impl From<EditError> for CommandError {
+    fn from(error: EditError) -> Self {
+        Self::Edit(error)
+    }
+}
+
+impl std::fmt::Display for CommandError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadOnly => f.write_str("Project is read only"),
+            Self::InstrumentDraftMismatch => {
+                f.write_str("Instrument draft does not match its target")
+            }
+            Self::Edit(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for CommandError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Edit(error) => Some(error),
+            _ => None,
+        }
+    }
+}
 
 struct Step {
     inverse: UndoRecord,
@@ -44,14 +80,14 @@ impl ProjectHistory {
         title: String,
         score: String,
         body: Option<String>,
-    ) -> Result<Option<ChangeKind>, &'static str> {
+    ) -> Result<Option<ChangeKind>, CommandError> {
         let instrument = match (&base.edit.instrument, body) {
             (Some(old), Some(text)) => Some(InstrumentEdit {
                 target: old.target.clone(),
                 text,
             }),
             (None, None) => None,
-            _ => return Err("Instrument draft does not match its target"),
+            _ => return Err(CommandError::InstrumentDraftMismatch),
         };
         let patch = ProjectPatch {
             document: base.document.clone(),
@@ -66,19 +102,11 @@ impl ProjectHistory {
         self.perform(ProjectOperation::Text(patch), "Edit project")
     }
 
-    pub fn set_transport(
-        &mut self,
-        patch: &TransportPatch,
-        label: &'static str,
-    ) -> Result<Option<ChangeKind>, &'static str> {
-        self.perform(ProjectOperation::Transport(patch.clone()), label)
-    }
-
     pub(crate) fn perform(
         &mut self,
         operation: ProjectOperation,
         label: &'static str,
-    ) -> Result<Option<ChangeKind>, &'static str> {
+    ) -> Result<Option<ChangeKind>, CommandError> {
         let Some(change) = self.document.submit(operation)? else {
             return Ok(None);
         };
@@ -110,7 +138,7 @@ impl ProjectHistory {
         Ok(Some(change.kind))
     }
 
-    pub fn travel(&mut self, redo: bool) -> Result<Option<ChangeKind>, &'static str> {
+    pub fn travel(&mut self, redo: bool) -> Result<Option<ChangeKind>, CommandError> {
         let (from, to) = if redo {
             (&mut self.redo, &mut self.undo)
         } else {
@@ -165,11 +193,14 @@ mod tests {
         h.commit(&stale, "First".into(), "".into(), None).unwrap();
         h.travel(false).unwrap();
         let before = h.document().project().unwrap().save_xml();
-        for rejected in [stale, base(&opened())] {
-            assert!(
-                h.commit(&rejected, "Later".into(), "changed".into(), None)
-                    .is_err()
-            );
+        for (rejected, expected) in [
+            (stale, EditError::StaleRevision),
+            (base(&opened()), EditError::WrongDocument),
+        ] {
+            assert!(matches!(
+                h.commit(&rejected, "Later".into(), "changed".into(), None),
+                Err(CommandError::Edit(actual)) if actual == expected
+            ));
             assert!(!h.dirty());
             assert_eq!(h.undo_label(), None);
             assert_eq!(h.redo_label(), Some("Edit project title and score"));
