@@ -27,6 +27,7 @@ const cases = [
   'BlueX7 direct controls and inline algorithm',
   'historical absolute ramp',
   'address second nested score',
+  'tracker tones with line gain',
 ].map((name) => {
   const fixture = projectCases.find((c) => c.name === name);
   assert.ok(fixture?.compile, name);
@@ -124,8 +125,8 @@ try {
       project.free();
     }
   });
-  const [bus, chain, muted, synth, ramp, nested] = peaks;
-  assert.ok(bus > 0 && synth > 0 && ramp > 0 && nested > 0);
+  const [bus, chain, muted, synth, ramp, nested, tracker] = peaks;
+  assert.ok(bus > 0 && synth > 0 && ramp > 0 && nested > 0 && tracker > 0);
   assert.ok(Math.abs(bus * 0.25 - chain) <= 1);
   assert.equal(muted, 0);
 

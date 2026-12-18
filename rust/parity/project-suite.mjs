@@ -1,3 +1,6 @@
+import { eventCases } from './events9.mjs';
+import { trackerCases } from './tracker9.mjs';
+import { lineCases } from './lines9.mjs';
 import { objectCases } from './objects7.mjs';
 import { widgetCases } from './widgets7.mjs';
 import { processorCases7 } from './processors7.mjs';
@@ -511,7 +514,7 @@ add(
 );
 for (const [category, suites] of Object.entries({
   project: [projectCases4],
-  score: [scoreCases, processorCases7, objectCases],
+  score: [scoreCases, processorCases7, objectCases, eventCases, trackerCases, lineCases],
   orchestra: [orchestraCases, widgetCases],
   playback: [playbackCases],
   'blue-x7': [blueX7Cases],

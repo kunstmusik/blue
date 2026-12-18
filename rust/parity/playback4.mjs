@@ -253,6 +253,14 @@ export function playbackCases({ add, canonical, sparse, replace, rejectSubset })
   const both = replace(withMachine, '>SCORE<', '>BOTH<').replace(' preserved ', 'outs 0, 0');
   add('Machine combined template', both);
   add('Machine self target', replace(both, 'i1 0 1 555', 'i&lt;MACHINE_ID&gt; 0 1 555'));
+  add(
+    'Machine fractional self targets and turnoff',
+    replace(
+      both,
+      'i1 0 1 555 0.1',
+      'i&lt;MACHINE_ID&gt;.01 0 1 440&#10;i&lt;MACHINE_ID&gt;.02 + .&#10;i-&lt;MACHINE_ID&gt;.01 + 0.01',
+    ),
+  );
   rejectSubset(
     'Machine unsupported template',
     replace(withMachine, 'blue.orchestra.BlueSynthBuilder', 'blue.orchestra.GenericInstrument'),
