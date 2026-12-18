@@ -1,6 +1,7 @@
 //! Grid views and reversible row and step edits for placed PatternObjects.
 use super::{
     Content, Group,
+    generators::{PatternGrid, Row},
     nodes::{ScoreNodeKind, ScoreNodeMut},
 };
 use crate::project::{
@@ -77,6 +78,21 @@ pub enum PatternGridEdit {
         row: usize,
         score: String,
     },
+    AddRow {},
+    RemoveRow {
+        row: usize,
+    },
+    /// Move to the final index in the authored list.
+    MoveRow {
+        row: usize,
+        to: usize,
+    },
+    SetBeats {
+        beats: usize,
+    },
+    SetSubdivisions {
+        subdivisions: usize,
+    },
 }
 
 impl PatternGridEdit {
@@ -87,6 +103,11 @@ impl PatternGridEdit {
             Self::SetRowMute { muted: false, .. } => "Unmute Pattern Row",
             Self::SetRowName { .. } => "Rename Pattern Row",
             Self::SetRowScore { .. } => "Set Pattern Row Score",
+            Self::AddRow {} => "Add Pattern Row",
+            Self::RemoveRow { .. } => "Remove Pattern Row",
+            Self::MoveRow { .. } => "Move Pattern Row",
+            Self::SetBeats { .. } => "Set Pattern Beats",
+            Self::SetSubdivisions { .. } => "Set Pattern Subdivisions",
         }
     }
 }
@@ -105,6 +126,31 @@ named_patch! { PatternGridPatch {
     #[serde(deserialize_with = "named")]
     op: PatternGridEdit,
 } }
+
+/// A committed row-list change in the direction that was just applied.
+/// Indices before and after the change let editors follow the selected row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PatternRowChange {
+    Inserted { row: usize },
+    Removed { row: usize },
+    Moved { row: usize, to: usize },
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::project) struct PatternGridAction(Action);
+
+impl From<PatternGridEdit> for PatternGridAction {
+    fn from(edit: PatternGridEdit) -> Self {
+        Self(Action::Edit(edit))
+    }
+}
+
+#[derive(Clone, Debug)]
+enum Action {
+    Edit(PatternGridEdit),
+    RestoreRow { row: usize, value: Row },
+    RestoreDimensions(GridDimensions),
+}
 
 impl ProjectDocument {
     pub fn pattern_grid_patch(&self, target: String, op: PatternGridEdit) -> PatternGridPatch {
@@ -188,10 +234,16 @@ impl ProjectDocument {
     pub(in crate::project) fn swap_pattern_grid(
         &mut self,
         target: &str,
-        edit: &mut PatternGridEdit,
+        action: &mut PatternGridAction,
     ) -> Result<Option<ChangeKind>, EditError> {
+        use PatternGridEdit as Edit;
+
         let path = self.pattern_grid_path(target)?;
         let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
+        let can_add = !matches!(&action.0, Action::Edit(Edit::AddRow {}))
+            || path
+                .split_last()
+                .is_some_and(|(_, parent)| score.accepts_phrase_depth(parent, 3));
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
             return Err(EditError::MissingPatternGridTarget);
         };
@@ -199,8 +251,8 @@ impl ProjectDocument {
             return Err(EditError::UnsupportedPatternGridTarget);
         };
 
-        match edit {
-            PatternGridEdit::SetSteps { cells, enabled } => {
+        let rows_changed = match &mut action.0 {
+            Action::Edit(Edit::SetSteps { cells, enabled }) => {
                 cells.sort_unstable();
                 cells.dedup();
                 for cell in &*cells {
@@ -226,26 +278,103 @@ impl ProjectDocument {
                 }
                 // Every displaced cell contained the opposite of the new value.
                 *enabled = !*enabled;
+                return Ok(Some(ChangeKind::PatternGrid));
             }
-            PatternGridEdit::SetRowMute { row, muted } => {
+            Action::Edit(Edit::SetRowMute { row, muted }) => {
                 let row = grid.rows.get_mut(*row).ok_or(EditError::PatternGridRow)?;
                 if row.muted == *muted {
                     return Ok(None);
                 }
                 std::mem::swap(&mut row.muted, muted);
+                return Ok(Some(ChangeKind::PatternGrid));
             }
-            PatternGridEdit::SetRowName { row, name } => {
+            Action::Edit(Edit::SetRowName { row, name }) => {
                 let row = grid.rows.get_mut(*row).ok_or(EditError::PatternGridRow)?;
                 return swap_row_text(&mut row.name, name);
             }
-            PatternGridEdit::SetRowScore { row, score } => {
+            Action::Edit(Edit::SetRowScore { row, score }) => {
                 let row = grid.rows.get_mut(*row).ok_or(EditError::PatternGridRow)?;
                 // XML-safe source may be incomplete. The compiler reports
                 // score errors when generating notes for an active row.
                 return swap_row_text(&mut row.score, score);
             }
-        }
-        Ok(Some(ChangeKind::PatternGrid))
+            Action::Edit(Edit::AddRow {}) => {
+                if !can_add {
+                    return Err(EditError::PatternGridXmlLimit);
+                }
+                let row = grid.rows.len();
+                let steps = grid.checked_step_count(grid.beats, grid.subdivisions, row + 1)?;
+                let value = Row {
+                    name: "pattern".into(),
+                    score: String::new(),
+                    muted: false,
+                    solo: false,
+                    steps: resized_steps("", steps)?,
+                };
+                grid.rows
+                    .try_reserve(1)
+                    .map_err(|_| EditError::PatternGridLimit)?;
+                grid.rows.push(value);
+                action.0 = Action::Edit(Edit::RemoveRow { row });
+                PatternRowChange::Inserted { row }
+            }
+            Action::Edit(Edit::RemoveRow { row }) => {
+                let row = *row;
+                if row >= grid.rows.len() {
+                    return Err(EditError::PatternGridRow);
+                }
+                let value = grid.rows.remove(row);
+                action.0 = Action::RestoreRow { row, value };
+                PatternRowChange::Removed { row }
+            }
+            Action::Edit(Edit::MoveRow { row, to }) => {
+                let (from, destination) = (*row, *to);
+                if from.max(destination) >= grid.rows.len() {
+                    return Err(EditError::PatternGridRow);
+                }
+                match from.cmp(&destination) {
+                    std::cmp::Ordering::Less => grid.rows[from..=destination].rotate_left(1),
+                    std::cmp::Ordering::Greater => grid.rows[destination..=from].rotate_right(1),
+                    std::cmp::Ordering::Equal => return Ok(None),
+                }
+                std::mem::swap(row, to);
+                PatternRowChange::Moved {
+                    row: from,
+                    to: destination,
+                }
+            }
+            Action::Edit(Edit::SetBeats { beats }) => {
+                let beats = authored_dimension(*beats)?;
+                let subdivisions = grid.subdivisions;
+                return resize_grid(grid, action, beats, subdivisions);
+            }
+            Action::Edit(Edit::SetSubdivisions { subdivisions }) => {
+                let subdivisions = authored_dimension(*subdivisions)?;
+                let beats = grid.beats;
+                return resize_grid(grid, action, beats, subdivisions);
+            }
+            Action::RestoreRow { row, .. } => {
+                let row = *row;
+                grid.rows
+                    .try_reserve(1)
+                    .map_err(|_| EditError::PatternGridLimit)?;
+                let inverse = Action::Edit(Edit::RemoveRow { row });
+                let Action::RestoreRow { value, .. } = std::mem::replace(&mut action.0, inverse)
+                else {
+                    unreachable!("matched the stored row above");
+                };
+                grid.rows.insert(row, value);
+                PatternRowChange::Inserted { row }
+            }
+            Action::RestoreDimensions(dimensions) => {
+                dimensions.swap(grid);
+                return Ok(Some(ChangeKind::PatternGrid));
+            }
+        };
+        Ok(Some(ChangeKind::PatternRows {
+            target: target.into(),
+            change: rows_changed,
+        }))
     }
 }
 
@@ -260,5 +389,98 @@ fn swap_row_text(
         return Ok(None);
     }
     std::mem::swap(current, replacement);
+    Ok(Some(ChangeKind::PatternGrid))
+}
+
+fn authored_dimension(value: usize) -> Result<usize, EditError> {
+    (1..=64)
+        .contains(&value)
+        .then_some(value)
+        .ok_or(EditError::PatternGridDimension)
+}
+
+// Cap growth in stored binary digits, counting one byte per step per row.
+// Larger imported grids can still be reduced and their history revisited.
+const MAX_EDITED_STEP_BYTES: usize = 16 * 1024 * 1024;
+
+impl PatternGrid {
+    fn checked_step_count(
+        &self,
+        beats: usize,
+        subdivisions: usize,
+        row_count: usize,
+    ) -> Result<usize, EditError> {
+        let steps = beats
+            .checked_mul(subdivisions)
+            .ok_or(EditError::PatternGridLimit)?;
+        let proposed = steps
+            .checked_mul(row_count)
+            .ok_or(EditError::PatternGridLimit)?;
+        if proposed > MAX_EDITED_STEP_BYTES {
+            let previous = self.rows.first().map_or(0, |row| row.steps.len());
+            let previous = previous
+                .checked_mul(self.rows.len())
+                .ok_or(EditError::PatternGridLimit)?;
+            if proposed > previous {
+                return Err(EditError::PatternGridLimit);
+            }
+        }
+        Ok(steps)
+    }
+}
+
+fn resized_steps(prefix: &str, steps: usize) -> Result<String, EditError> {
+    let mut value = String::new();
+    value
+        .try_reserve_exact(steps)
+        .map_err(|_| EditError::PatternGridLimit)?;
+    // Loaded and authored step strings only contain ASCII binary digits.
+    value.push_str(&prefix[..prefix.len().min(steps)]);
+    value.extend(std::iter::repeat_n('0', steps - value.len()));
+    Ok(value)
+}
+
+#[derive(Clone, Debug)]
+struct GridDimensions {
+    beats: usize,
+    subdivisions: usize,
+    steps: Vec<String>,
+}
+
+impl GridDimensions {
+    fn swap(&mut self, grid: &mut PatternGrid) {
+        std::mem::swap(&mut self.beats, &mut grid.beats);
+        std::mem::swap(&mut self.subdivisions, &mut grid.subdivisions);
+        for (row, steps) in grid.rows.iter_mut().zip(&mut self.steps) {
+            std::mem::swap(&mut row.steps, steps);
+        }
+    }
+}
+
+fn resize_grid(
+    grid: &mut PatternGrid,
+    action: &mut PatternGridAction,
+    beats: usize,
+    subdivisions: usize,
+) -> Result<Option<ChangeKind>, EditError> {
+    if (beats, subdivisions) == (grid.beats, grid.subdivisions) {
+        return Ok(None);
+    }
+    let steps = grid.checked_step_count(beats, subdivisions, grid.rows.len())?;
+    let preserve_prefix = subdivisions == grid.subdivisions;
+    let mut rows = Vec::new();
+    rows.try_reserve_exact(grid.rows.len())
+        .map_err(|_| EditError::PatternGridLimit)?;
+    for row in &grid.rows {
+        let prefix = if preserve_prefix { &row.steps } else { "" };
+        rows.push(resized_steps(prefix, steps)?);
+    }
+    let mut dimensions = GridDimensions {
+        beats,
+        subdivisions,
+        steps: rows,
+    };
+    dimensions.swap(grid);
+    action.0 = Action::RestoreDimensions(dimensions);
     Ok(Some(ChangeKind::PatternGrid))
 }

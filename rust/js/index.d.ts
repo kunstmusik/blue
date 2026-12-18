@@ -259,7 +259,12 @@ export type PatternGridEdit =
   | { type: 'setSteps'; cells: readonly PatternCell[]; enabled: boolean }
   | { type: 'setRowMute'; row: number; muted: boolean }
   | { type: 'setRowName'; row: number; name: string }
-  | { type: 'setRowScore'; row: number; score: string };
+  | { type: 'setRowScore'; row: number; score: string }
+  | { type: 'addRow' }
+  | { type: 'removeRow'; row: number }
+  | { type: 'moveRow'; row: number; to: number }
+  | { type: 'setBeats'; beats: number }
+  | { type: 'setSubdivisions'; subdivisions: number };
 
 export interface PatternGridPatch {
   document: string;

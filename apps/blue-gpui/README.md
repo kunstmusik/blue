@@ -166,8 +166,15 @@ label or double-click the row name. Return confirms a name and inserts a
 line break in the score. Escape cancels the current field. Switching rows
 or saving commits a valid edit. Click **M** to mute or unmute the row.
 
-Pattern layer group sources and library references are separate from
-placed patterns. The beat and subdivision counts are read-only.
+Use the arrows below the list to move the selected row. **+** adds a
+blank row at the end. **−** removes the current row. If you remove every
+row, **+** still works.
+
+Set **Beats** or **Sub** to a whole number from 1 to 64. Return confirms
+and Escape cancels. Changing Beats keeps the first steps that still fit
+and appends silence when growing. **Changing Sub clears all steps**.
+Undo restores them. These controls edit placed patterns only. Pattern
+layer group sources and library references are separate.
 
 ### Audition a passage
 

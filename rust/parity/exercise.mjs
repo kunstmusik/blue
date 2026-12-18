@@ -265,6 +265,7 @@ function exercisePatternGrid(handle, edits) {
   };
   const before = capture(target);
   const rejectionMessages = {
+    dimension: 'Pattern grid dimension must be between 1 and 64',
     row: 'Pattern row index outside the authored list',
     step: 'Pattern step index outside the authored row',
     text: 'Project text contains a character forbidden in XML 1.0',

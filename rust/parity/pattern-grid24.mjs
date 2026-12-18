@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { PatternObject, readProjectXml } = referenceRequire('index.js');
+const { Pattern, PatternObject, readProjectXml } = referenceRequire('index.js');
 const fixture = '../../examples/soundObjects/patternObject.blue';
 
 export function patternGridCases({ add }) {
@@ -43,6 +43,38 @@ export function patternGridCases({ add }) {
       { op: rename },
       { op: rewrite, changes: 'csd' },
       { op: rewrite },
+    ],
+  });
+  add('placed PatternObject row and dimension edits', xml, {
+    patternGridSteps: [
+      { op: { type: 'removeRow', row: 3 }, invalid: 'row' },
+      { op: { type: 'moveRow', row: 3, to: 0 }, invalid: 'row' },
+      { op: { type: 'moveRow', row: 0, to: 3 }, invalid: 'row' },
+      { op: { type: 'setBeats', beats: 0 }, invalid: 'dimension' },
+      { op: { type: 'setBeats', beats: 65 }, invalid: 'dimension' },
+      { op: { type: 'setSubdivisions', subdivisions: 0 }, invalid: 'dimension' },
+      { op: { type: 'setSubdivisions', subdivisions: 65 }, invalid: 'dimension' },
+      { op: { type: 'moveRow', row: 1, to: 1 } },
+      { op: { type: 'setBeats', beats: 4 } },
+      { op: { type: 'setSubdivisions', subdivisions: 4 } },
+      { op: { type: 'setBeats', beats: 6 }, changes: 'xml' },
+      { op: { type: 'setBeats', beats: 2 }, changes: 'csd' },
+      { op: { type: 'addRow' }, changes: 'xml' },
+      { op: { type: 'moveRow', row: 0, to: 3 }, changes: 'csd' },
+      { op: { type: 'removeRow', row: 3 }, changes: 'csd' },
+      { op: { type: 'setSubdivisions', subdivisions: 3 }, changes: 'csd' },
+      { op: { type: 'removeRow', row: 0 }, changes: 'xml' },
+      { op: { type: 'removeRow', row: 0 }, changes: 'xml' },
+      { op: { type: 'removeRow', row: 0 }, changes: 'xml' },
+      { op: { type: 'removeRow', row: 0 }, invalid: 'row' },
+    ],
+  });
+  add('placed PatternObject identical row move', xml, {
+    patternGridSteps: [
+      { op: { type: 'addRow' }, changes: 'xml' },
+      { op: { type: 'addRow' }, changes: 'xml' },
+      { op: { type: 'moveRow', row: 3, to: 4 }, changes: 'position' },
+      { op: { type: 'moveRow', row: 4, to: 4 } },
     ],
   });
 }
@@ -105,13 +137,33 @@ export function patternGridReference(name, xml, edits) {
         case 'setRowScore':
           object.getPattern(op.row).patternScore = op.score;
           break;
+        case 'addRow':
+          object.addPattern(new Pattern(object.getBeats() * object.getSubDivisions()));
+          break;
+        case 'removeRow':
+          // Electron also rewrites the model's ordered _patterns list for removal and reorder.
+          object._patterns.splice(op.row, 1);
+          break;
+        case 'moveRow': {
+          const [row] = object._patterns.splice(op.row, 1);
+          object._patterns.splice(op.to, 0, row);
+          break;
+        }
+        case 'setBeats':
+          object.setBeats(op.beats);
+          break;
+        case 'setSubdivisions':
+          object.setSubDivisions(op.subdivisions);
+          break;
         default:
           assert.fail('Unknown PatternObject edit ' + op.type);
       }
     }
     const snapshot = capture(project);
-    const changed = snapshot.xml !== previous.xml;
+    const xmlChanged = snapshot.xml !== previous.xml;
+    const changed = xmlChanged || (!invalid && op.type === 'moveRow' && op.row !== op.to);
     assert.equal(changed, Boolean(changes));
+    assert.equal(xmlChanged, changes === 'xml' || changes === 'csd');
     for (const profile of ['toCSD', 'toDiskCSD']) {
       assert.equal(snapshot.csd[profile] !== previous.csd[profile], changes === 'csd');
       if (op.type === 'setRowScore' && changes === 'csd') {
@@ -121,8 +173,16 @@ export function patternGridReference(name, xml, edits) {
         assert.doesNotMatch(snapshot.csd[profile], /^i1\t29\.0\t0\.25\t90$/m);
         assert.match(snapshot.csd[profile], /^i2\t29\.125\t0\.125\t73$/m);
       }
+      if (op.type === 'setSubdivisions' && changes === 'csd') {
+        const notes = (csd) => csd.match(/^i[123]\t.*$/gm);
+        const previousNotes = notes(previous.csd[profile]);
+        const beforePattern = previousNotes.filter((line) => Number(line.split('\t')[1]) < 28);
+        assert.equal(beforePattern.length, 90);
+        assert.ok(previousNotes.length > beforePattern.length);
+        assert.deepEqual(notes(snapshot.csd[profile]), beforePattern);
+      }
     }
-    if (!changed) assert.deepEqual(snapshot, previous);
+    if (!xmlChanged) assert.deepEqual(snapshot, previous);
     previous = snapshot;
     return { changed, ...snapshot };
   });

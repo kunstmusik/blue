@@ -48,6 +48,9 @@ pub enum EditError {
     UnsupportedPatternGridTarget,
     PatternGridRow,
     PatternGridStep,
+    PatternGridDimension,
+    PatternGridLimit,
+    PatternGridXmlLimit,
     MarkerIndex,
     InvalidMarkerName,
     InvalidProjectPosition,
@@ -107,6 +110,11 @@ impl fmt::Display for EditError {
             Self::UnsupportedPatternGridTarget => "Target is not an editable placed PatternObject",
             Self::PatternGridRow => "Pattern row index outside the authored list",
             Self::PatternGridStep => "Pattern step index outside the authored row",
+            Self::PatternGridDimension => "Pattern grid dimension must be between 1 and 64",
+            Self::PatternGridLimit => "Pattern grid exceeds the editing size limit",
+            Self::PatternGridXmlLimit => {
+                "Pattern grid does not support new rows within project XML limits"
+            }
             Self::MarkerIndex => "Marker index outside the authored list",
             Self::InvalidMarkerName => "Marker name contains an invalid XML character",
             Self::InvalidProjectPosition => "Invalid project position",

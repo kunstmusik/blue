@@ -30,7 +30,7 @@ pub use score::object_properties::{
 };
 pub use score::pattern_grid::{
     PatternCell, PatternGridEdit, PatternGridPatch, PatternGridProjection, PatternGridTarget,
-    PatternRowProjection,
+    PatternRowChange, PatternRowProjection,
 };
 pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
 pub use score::selection::{

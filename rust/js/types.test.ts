@@ -131,6 +131,16 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       });
       project.applyPatternGrid({ ...patch, op: { type: 'setRowName', row: 0, name: row.name } });
       project.applyPatternGrid({ ...patch, op: { type: 'setRowScore', row: 0, score: row.score } });
+      project.applyPatternGrid({ ...patch, op: { type: 'addRow' } });
+      project.applyPatternGrid({ ...patch, op: { type: 'removeRow', row: 0 } });
+      project.applyPatternGrid({ ...patch, op: { type: 'moveRow', row: 0, to: 1 } });
+      project.applyPatternGrid({ ...patch, op: { type: 'setBeats', beats: 4 } });
+      project.applyPatternGrid({ ...patch, op: { type: 'setSubdivisions', subdivisions: 4 } });
+      project.applyPatternGrid({
+        ...patch,
+        // @ts-expect-error addRow creates a default row at the end
+        op: { type: 'addRow', row: 0 },
+      });
       project.applyPatternGrid({
         ...patch,
         // @ts-expect-error name and score are distinct operations

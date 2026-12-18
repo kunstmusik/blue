@@ -2,12 +2,13 @@
 //! Public wire patches carry a revision. Only an opaque inverse can revisit
 //! its previous history state, and only from its exact successor.
 use super::{
-    EditError, PatternGridEdit, PatternGridPatch, ProjectDocument, ProjectEdit, ProjectPatch,
+    EditError, PatternGridPatch, PatternRowChange, ProjectDocument, ProjectEdit, ProjectPatch,
     RenderRange, TransportPatch,
     markers::MarkerAction,
     score::{
-        layers::LayerAction, object_properties::ObjectPropertiesAction, placement::PlacementAction,
-        selection::SelectionAction, structure::StructureAction,
+        layers::LayerAction, object_properties::ObjectPropertiesAction,
+        pattern_grid::PatternGridAction, placement::PlacementAction, selection::SelectionAction,
+        structure::StructureAction,
     },
 };
 use serde::{Deserialize, Deserializer};
@@ -100,6 +101,10 @@ pub enum ChangeKind {
     Layer,
     ObjectProperties,
     PatternGrid,
+    PatternRows {
+        target: String,
+        change: PatternRowChange,
+    },
 }
 
 #[derive(Debug)]
@@ -155,7 +160,7 @@ enum UndoOperation {
     },
     PatternGrid {
         target: String,
-        edit: PatternGridEdit,
+        action: PatternGridAction,
     },
 }
 
@@ -209,7 +214,7 @@ impl ProjectOperation {
                 patch.revision,
                 UndoOperation::PatternGrid {
                     target: patch.target,
-                    edit: patch.op,
+                    action: patch.op.into(),
                 },
             ),
             Self::Selection(patch) => (
@@ -283,7 +288,9 @@ impl ProjectDocument {
             UndoOperation::ObjectProperties { target, action } => {
                 self.swap_object_property(target, action)?
             }
-            UndoOperation::PatternGrid { target, edit } => self.swap_pattern_grid(target, edit)?,
+            UndoOperation::PatternGrid { target, action } => {
+                self.swap_pattern_grid(target, action)?
+            }
         };
         let Some(kind) = kind else {
             return Ok(None);

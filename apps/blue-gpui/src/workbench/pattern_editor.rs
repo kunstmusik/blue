@@ -1,5 +1,6 @@
 //! The bottom editor for direct PatternObject placements.
 //! Project history owns the data. The view holds row selection, text drafts and a paint preview.
+mod dimensions;
 mod grid;
 mod text;
 
@@ -9,10 +10,10 @@ use crate::{
     project::{PatternBinding, ProjectEditor},
     style::{palette, unit},
 };
-use blue_data::project::{PatternCell, PatternGridEdit, PatternGridPatch};
+use blue_data::project::{PatternCell, PatternGridEdit, PatternGridPatch, PatternRowChange};
 use gpui_kit::{
     component::{
-        Disableable,
+        Disableable, Icon, IconName,
         button::{Button, ButtonVariants},
     },
     prelude::FluentBuilder,
@@ -20,6 +21,8 @@ use gpui_kit::{
 };
 use grid::{CELL, GridSpace, Scroll, inactive_row, step_enabled, stroke_cells};
 use std::{cell::Cell, collections::BTreeSet, rc::Rc};
+
+const ROW_CONTROLS_HEIGHT: f32 = 23.;
 
 pub(crate) struct PatternEditor {
     project: Entity<ProjectEditor>,
@@ -31,6 +34,7 @@ pub(crate) struct PatternEditor {
     focus: FocusHandle,
     gesture: Option<Paint>,
     text: text::TextFields,
+    dimensions: Option<[dimensions::DimensionInput; 2]>,
     inspector_pending: bool,
     _text_keys: Subscription,
 }
@@ -87,6 +91,7 @@ impl PatternEditor {
             focus: cx.focus_handle(),
             gesture: None,
             text: text::TextFields::default(),
+            dimensions: None,
             inspector_pending: false,
             _text_keys: Self::watch_text_keys(window, cx),
         };
@@ -94,7 +99,7 @@ impl PatternEditor {
         editor
     }
 
-    fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let next = project.inspected_pattern();
         let editable = next.is_some() && project.can_set_range(cx);
@@ -112,20 +117,58 @@ impl PatternEditor {
             .zip(next_ref)
             .is_some_and(|(a, b)| same_target(a, b));
         let previous_row = self.row;
+        let row_change = previous
+            .zip(next_ref)
+            .filter(|(old, new)| {
+                same_placement && old.revision.checked_add(1) == Some(new.revision)
+            })
+            .and_then(|(_, next)| next.rows_changed.as_ref());
+        let selected_removed =
+            matches!(row_change, Some(PatternRowChange::Removed { row }) if *row == previous_row);
         if changed && !same_placement {
             self.row = 0;
             self.scroll = Scroll::default();
         }
         if let Some(next) = next_ref {
-            self.row = self.row.min(next.grid.rows.len().saturating_sub(1));
+            self.row = row_change
+                .map_or(self.row, |change| row_after_change(self.row, change))
+                .min(next.grid.rows.len().saturating_sub(1));
+            if row_change.is_some() && (previous_row != self.row || selected_removed) {
+                self.reveal_row(next, window.rem_size());
+            }
         }
+        let retain_text = same_placement
+            && !selected_removed
+            && (previous_row == self.row || row_change.is_some());
         self.binding = next;
         self.editable = editable;
         if changed {
-            self.sync_text(same_placement && previous_row == self.row, window, cx);
+            self.sync_dimensions(same_placement, window, cx);
+            self.sync_text(retain_text, window, cx);
         }
         self.cancel(cx);
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_row(&self) -> Option<usize> {
+        (self.row < self.binding.as_ref()?.grid.rows.len()).then_some(self.row)
+    }
+
+    fn reveal_row(&mut self, binding: &PatternBinding, rem: Pixels) {
+        let space = self.space(binding, rem);
+        let span = f64::from(space.bounds.size.height / space.cell_size);
+        if span == 0. {
+            return;
+        }
+        let row = self.row as f64;
+        if row < space.scroll.rows {
+            self.scroll.rows = row;
+        } else if row + 1. > space.scroll.rows + span {
+            self.scroll.rows = (row + 1. - span).max(0.);
+        } else {
+            self.scroll.rows = space.scroll.rows;
+        }
     }
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
@@ -520,46 +563,104 @@ impl PatternEditor {
             }))
     }
 
-    fn dimensions(binding: &PatternBinding) -> Div {
-        let grid = &binding.grid;
+    fn row_controls(&self, binding: &Rc<PatternBinding>, cx: &Context<Self>) -> Div {
+        let row = self.row;
+        let count = binding.grid.rows.len();
+        let disabled = !self.editable || self.inspector_pending;
+        let controls = [
+            (
+                "pattern-row-up",
+                "Push Up",
+                IconName::ChevronUp,
+                (row > 0 && row < count).then(|| PatternGridEdit::MoveRow { row, to: row - 1 }),
+            ),
+            (
+                "pattern-row-down",
+                "Push Down",
+                IconName::ChevronDown,
+                (row + 1 < count).then_some(PatternGridEdit::MoveRow { row, to: row + 1 }),
+            ),
+            (
+                "pattern-row-add",
+                "Add Pattern",
+                IconName::Plus,
+                Some(PatternGridEdit::AddRow {}),
+            ),
+            (
+                "pattern-row-remove",
+                "Remove Pattern",
+                IconName::Minus,
+                (row < count).then_some(PatternGridEdit::RemoveRow { row }),
+            ),
+        ];
         div()
             .flex()
-            .items_center()
-            .gap(unit(12.))
             .flex_none()
-            .px(unit(12.))
-            .h(unit(30.))
-            .border_b_1()
+            .h(unit(ROW_CONTROLS_HEIGHT))
+            .border_t_1()
             .border_color(rgb(palette::SURFACE_EDGE))
-            .child(quantity("Beats", grid.beats))
-            .child(quantity("Sub", grid.subdivisions))
-            .child(format!(
-                "{} steps",
-                grid.beats.saturating_mul(grid.subdivisions)
-            ))
+            .children(
+                controls
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (id, label, icon, op))| {
+                        let binding = binding.clone();
+                        div()
+                            .debug_selector(move || id.into())
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .when(index < 3, |el| {
+                                el.border_r_1().border_color(rgba(palette::DIVIDER))
+                            })
+                            .child(
+                                // A release after undo or row selection must not
+                                // route the press to a different row.
+                                Button::new(SharedString::from(format!(
+                                    "{id}-{}-{}-{row}",
+                                    binding.grid.id, binding.revision
+                                )))
+                                .ghost()
+                                .compact()
+                                .rounded_none()
+                                .size_full()
+                                .min_w_0()
+                                .p_0()
+                                .disabled(disabled || op.is_none())
+                                .accessibility_label(label)
+                                .tooltip(label)
+                                .child(
+                                    Icon::new(icon)
+                                        .size(unit(14.))
+                                        .text_color(rgb(palette::MUTED)),
+                                )
+                                .on_click(cx.listener(
+                                    move |editor, _, _, cx| {
+                                        if let Some(op) = &op {
+                                            editor.request_grid_edit(&binding, op.clone(), cx);
+                                        }
+                                    },
+                                )),
+                            )
+                    }),
+            )
+    }
+}
+
+fn row_after_change(selected: usize, change: &PatternRowChange) -> usize {
+    match *change {
+        PatternRowChange::Inserted { row } if selected >= row => selected + 1,
+        PatternRowChange::Removed { row } if selected > row => selected - 1,
+        PatternRowChange::Moved { row, to } if selected == row => to,
+        PatternRowChange::Moved { row, to } if row < selected && selected <= to => selected - 1,
+        PatternRowChange::Moved { row, to } if to <= selected && selected < row => selected + 1,
+        _ => selected,
     }
 }
 
 fn active_paint(view: &WeakEntity<PatternEditor>, cx: &App) -> Option<Entity<PatternEditor>> {
     view.upgrade()
         .filter(|view| view.read(cx).gesture.is_some())
-}
-
-fn quantity(label: &'static str, value: usize) -> Div {
-    div()
-        .flex()
-        .items_center()
-        .gap(unit(6.))
-        .child(label)
-        .child(
-            div()
-                .min_w(unit(48.))
-                .px(unit(6.))
-                .rounded(unit(4.))
-                .border_1()
-                .border_color(rgb(palette::SURFACE_EDGE))
-                .child(value.to_string()),
-        )
 }
 
 impl Render for PatternEditor {
@@ -586,9 +687,9 @@ impl Render for PatternEditor {
         // Clipping the entire grid at high zoom would make the last rows
         // unreachable. Scroll the outer editor once the pane gets this small.
         let content = root
-            .min_h(unit(158.))
+            .min_h(unit(181.))
             .min_w(unit(270.))
-            .child(Self::dimensions(binding))
+            .child(self.dimension_controls(binding, window, cx))
             .child(
                 div()
                     .flex()
@@ -621,7 +722,8 @@ impl Render for PatternEditor {
                                     .children(
                                         space.rows().map(|row| self.row(binding, row, space, cx)),
                                     ),
-                            ),
+                            )
+                            .child(self.row_controls(binding, cx)),
                     )
                     .child(
                         div()
@@ -648,10 +750,12 @@ impl Render for PatternEditor {
                                         }),
                                     )
                                     .child(self.canvas(binding.clone(), cx)),
-                            ),
+                            )
+                            .child(div().flex_none().h(unit(ROW_CONTROLS_HEIGHT))),
                     ),
             )
-            .child(div().flex_none().h(unit(12.)).bg(rgb(palette::SIDEBAR)))
+            // Leave room for four complete steps in the default dock.
+            .child(div().flex_none().h(unit(10.)).bg(rgb(palette::SIDEBAR)))
             .child(self.score_fields(window, cx));
         div().size_full().overflow_hidden().child(
             div()

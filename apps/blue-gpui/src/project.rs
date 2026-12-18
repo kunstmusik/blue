@@ -278,7 +278,7 @@ impl ProjectEditor {
             ) {
                 self.inspection = None;
             } else if changed {
-                self.refresh_pattern();
+                self.refresh_pattern(outcome.change.as_ref());
             }
             match &outcome.change {
                 Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),

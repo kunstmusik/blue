@@ -768,6 +768,17 @@ impl Workbench {
             files::alert(&message, window, cx);
         }
         if changed {
+            // Coalesced observations may skip individual undo steps. Rebind
+            // now so each row transition applies exactly once.
+            if let Some(panel) = self
+                .project_panels
+                .as_ref()
+                .and_then(|p| p.score_editor.as_ref())
+            {
+                panel
+                    .pattern
+                    .update(cx, |editor, cx| editor.sync_project(window, cx));
+            }
             self.update_project_pane(window, cx);
         }
         cx.notify();

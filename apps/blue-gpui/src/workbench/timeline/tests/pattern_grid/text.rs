@@ -3,7 +3,7 @@ use super::*;
 const NAME: &str = "pattern-row-name";
 const SCORE: &str = "pattern-row-score";
 
-fn replace(view: &mut VisualTestContext, id: &'static str, value: &'static str) {
+pub(super) fn replace(view: &mut VisualTestContext, id: &'static str, value: &'static str) {
     click(view, id);
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-a"

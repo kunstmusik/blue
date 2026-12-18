@@ -2,7 +2,8 @@
 //! Cache the selected pattern once per revision, never per paint or player tick.
 use super::ProjectEditor;
 use blue_data::project::{
-    ObjectPropertiesKind, PatternGridEdit, PatternGridPatch, PatternGridProjection, PlacementKey,
+    ChangeKind, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch, PatternGridProjection,
+    PatternRowChange, PlacementKey,
 };
 use std::rc::Rc;
 
@@ -16,6 +17,9 @@ pub(crate) struct PatternBinding {
     pub(crate) document: String,
     pub(crate) revision: u32,
     pub(crate) grid: PatternGridProjection,
+    /// Positional transition into this revision only. Repeated names and
+    /// duplicate contents cannot tell us which row moved.
+    pub(crate) rows_changed: Option<PatternRowChange>,
 }
 
 impl PatternBinding {
@@ -36,7 +40,11 @@ impl PatternBinding {
 }
 
 impl ProjectEditor {
-    pub(super) fn inspect(&self, key: &PlacementKey) -> Option<Inspection> {
+    pub(super) fn inspect(
+        &self,
+        key: &PlacementKey,
+        change: Option<&ChangeKind>,
+    ) -> Option<Inspection> {
         let doc = self.history()?.document();
         let id = key.to_opaque_id();
         let pattern = match doc.object_properties(&id).ok()?.kind {
@@ -48,6 +56,12 @@ impl ProjectEditor {
                     document: base.document.clone(),
                     revision: doc.revision(),
                     grid: doc.pattern_grid(&id).ok()?,
+                    rows_changed: match change {
+                        Some(ChangeKind::PatternRows { target, change }) if target == &id => {
+                            Some(change.clone())
+                        }
+                        _ => None,
+                    },
                 }))
             }
         };
@@ -57,11 +71,11 @@ impl ProjectEditor {
         })
     }
 
-    pub(super) fn refresh_pattern(&mut self) {
+    pub(super) fn refresh_pattern(&mut self, change: Option<&ChangeKind>) {
         if let Some(inspection) = &self.inspection
             && inspection.pattern.is_some()
         {
-            self.inspection = self.inspect(&inspection.key);
+            self.inspection = self.inspect(&inspection.key, change);
         }
     }
 

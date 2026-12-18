@@ -1,6 +1,6 @@
 use blue_data::project::{
     ChangeKind, EditError, ObjectPropertiesKind, ObjectPropertyEdit, PatternCell, PatternGridEdit,
-    PatternGridPatch, ProjectDocument, ProjectOperation,
+    PatternGridPatch, PatternRowChange, ProjectChange, ProjectDocument, ProjectOperation,
 };
 use serde_json::json;
 
@@ -477,6 +477,12 @@ fn grid_patch_uses_strict_named_wire_fields() {
         json!({ "type": "setRowScore", "row": 0 }),
         json!({ "type": "setRowScore", "row": 0, "score": [] }),
         json!(["setRowScore", 0, "i1 0 .25 90"]),
+        json!({ "type": "addRow", "row": 0 }),
+        json!({ "type": "moveRow", "row": 0 }),
+        json!({ "type": "setBeats", "beats": 3, "subdivisions": 4 }),
+        json!({ "type": "setSubdivisions", "subdivisions": 2.5 }),
+        json!({ "type": "restoreRow", "row": 0, "value": {} }),
+        json!({ "type": "restoreDimensions", "beats": 4, "subdivisions": 4 }),
         json!({ "type": "restore", "row": 0, "muted": true }),
         json!(["setRowMute", 0, true]),
     ] {
@@ -484,4 +490,250 @@ fn grid_patch_uses_strict_named_wire_fields() {
         rejected["op"] = invalid;
         assert!(serde_json::from_value::<PatternGridPatch>(rejected).is_err());
     }
+}
+
+fn edit_grid(document: &mut ProjectDocument, target: &str, edit: PatternGridEdit) -> ProjectChange {
+    let command = operation(document, target, edit);
+    document.submit(command).unwrap().unwrap()
+}
+
+#[test]
+fn row_arrangement_replays_exact_payloads_and_reports_final_positions() {
+    use PatternGridEdit::{AddRow, MoveRow, RemoveRow};
+    use PatternRowChange::{Inserted, Moved, Removed};
+
+    let (prefix, pattern_c) = EXAMPLE.split_once("<name>Pattern C</name>").unwrap();
+    let source = format!(
+        "{prefix}<name>Pattern C</name>{}",
+        pattern_c
+            .replacen("<solo>false</solo>", "<solo>true</solo>", 1)
+            .replacen(
+                "<patternName>hihat</patternName>",
+                "<patternName>snare</patternName>",
+                1
+            )
+    );
+    let mut doc = load(&source);
+    let id = doc.pattern_grid_targets().remove(0).id;
+    let before = doc.pattern_grid(&id).unwrap();
+    let before_xml = xml(&doc);
+    let before_csd = csd(&doc);
+    let before_state = doc.history_state();
+    let row_change = |change| ChangeKind::PatternRows {
+        target: id.clone(),
+        change,
+    };
+
+    let added = edit_grid(&mut doc, &id, AddRow {});
+    assert_eq!(added.kind, row_change(Inserted { row: 3 }));
+    let added_rows = doc.pattern_grid(&id).unwrap().rows;
+    assert_eq!(added_rows[..3], before.rows);
+    let blank = &added_rows[3];
+    assert_eq!(blank.name, "pattern");
+    assert!(blank.score.is_empty());
+    assert!(!blank.muted && !blank.solo);
+    assert_eq!(blank.steps, "0000000000000000");
+    assert_eq!(csd(&doc), before_csd);
+
+    let moved = edit_grid(&mut doc, &id, MoveRow { row: 3, to: 1 });
+    assert_eq!(moved.kind, row_change(Moved { row: 3, to: 1 }));
+    let moved_rows = doc.pattern_grid(&id).unwrap().rows;
+    assert_eq!(
+        moved_rows,
+        [
+            added_rows[0].clone(),
+            blank.clone(),
+            added_rows[1].clone(),
+            added_rows[2].clone()
+        ]
+    );
+    assert_eq!(csd(&doc), before_csd);
+
+    let removed = edit_grid(&mut doc, &id, RemoveRow { row: 0 });
+    assert_eq!(removed.kind, row_change(Removed { row: 0 }));
+    let final_grid = doc.pattern_grid(&id).unwrap();
+    assert_eq!(final_grid.rows, moved_rows[1..]);
+    let final_xml = doc.project().unwrap().checked_save_xml().unwrap();
+    let final_csd = csd(&doc);
+    let final_state = doc.history_state();
+    assert_ne!(final_csd, before_csd);
+    let copy = load(&final_xml);
+    let copy_id = &copy.pattern_grid_targets()[0].id;
+    assert_eq!(copy.pattern_grid(copy_id).unwrap().rows, final_grid.rows);
+    assert_eq!(csd(&copy), final_csd);
+
+    let redo_remove = doc.replay(&removed.inverse).unwrap();
+    assert_eq!(redo_remove.kind, row_change(Inserted { row: 0 }));
+    assert_eq!(doc.pattern_grid(&id).unwrap().rows, moved_rows);
+    let redo_move = doc.replay(&moved.inverse).unwrap();
+    assert_eq!(redo_move.kind, row_change(Moved { row: 1, to: 3 }));
+    assert_eq!(doc.pattern_grid(&id).unwrap().rows, added_rows);
+    let redo_add = doc.replay(&added.inverse).unwrap();
+    assert_eq!(redo_add.kind, row_change(Removed { row: 3 }));
+    assert_eq!(doc.pattern_grid(&id).unwrap(), before);
+    assert_eq!(doc.history_state(), before_state);
+    assert_eq!(xml(&doc), before_xml);
+    assert_eq!(csd(&doc), before_csd);
+
+    doc.replay(&redo_add.inverse).unwrap();
+    doc.replay(&redo_move.inverse).unwrap();
+    doc.replay(&redo_remove.inverse).unwrap();
+    assert_eq!(doc.pattern_grid(&id).unwrap(), final_grid);
+    assert_eq!(doc.history_state(), final_state);
+    assert_eq!(xml(&doc), final_xml);
+    assert_eq!(csd(&doc), final_csd);
+}
+
+#[test]
+fn dimension_edits_resize_steps_and_replay_the_displaced_bits() {
+    use PatternGridEdit::{MoveRow, RemoveRow, SetBeats, SetSubdivisions};
+
+    let mut doc = load(EXAMPLE);
+    let id = doc.pattern_grid_targets().remove(0).id;
+    let original = doc.pattern_grid(&id).unwrap();
+    let original_xml = xml(&doc);
+    let original_csd = csd(&doc);
+
+    let smaller = operation(&doc, &id, SetBeats { beats: 2 });
+    let shrunk = doc.submit(smaller.clone()).unwrap().unwrap();
+    let mut expected = original.clone();
+    expected.beats = 2;
+    for row in &mut expected.rows {
+        row.steps.truncate(8);
+    }
+    assert_eq!(doc.pattern_grid(&id).unwrap(), expected);
+
+    let grown = edit_grid(&mut doc, &id, SetBeats { beats: 6 });
+    expected.beats = 6;
+    for row in &mut expected.rows {
+        row.steps.push_str("0000000000000000");
+    }
+    assert_eq!(doc.pattern_grid(&id).unwrap(), expected);
+
+    let reset = edit_grid(&mut doc, &id, SetSubdivisions { subdivisions: 2 });
+    let mut cleared = expected.clone();
+    cleared.subdivisions = 2;
+    for row in &mut cleared.rows {
+        row.steps = "000000000000".into();
+    }
+    assert_eq!(doc.pattern_grid(&id).unwrap(), cleared);
+    let cleared_csd = csd(&doc);
+    assert_ne!(cleared_csd, original_csd);
+    let cleared_xml = doc.project().unwrap().checked_save_xml().unwrap();
+    let copy = load(&cleared_xml);
+    let copy_id = &copy.pattern_grid_targets()[0].id;
+    assert_eq!(copy.pattern_grid(copy_id).unwrap().rows, cleared.rows);
+    assert_eq!(csd(&copy), cleared_csd);
+
+    let redo_resize = doc.replay(&reset.inverse).unwrap();
+    assert_eq!(doc.pattern_grid(&id).unwrap(), expected);
+    let revision = doc.revision();
+    let state = doc.history_state();
+    assert_eq!(doc.submit(smaller).unwrap_err(), EditError::StaleRevision);
+    for (edit, error) in [
+        (SetBeats { beats: 0 }, EditError::PatternGridDimension),
+        (
+            SetSubdivisions { subdivisions: 65 },
+            EditError::PatternGridDimension,
+        ),
+        (MoveRow { row: 0, to: 3 }, EditError::PatternGridRow),
+        (MoveRow { row: 3, to: 3 }, EditError::PatternGridRow),
+        (RemoveRow { row: 3 }, EditError::PatternGridRow),
+    ] {
+        let command = operation(&doc, &id, edit);
+        assert_eq!(doc.submit(command).unwrap_err(), error);
+    }
+    for edit in [
+        MoveRow { row: 0, to: 0 },
+        SetSubdivisions { subdivisions: 4 },
+        SetBeats { beats: 6 },
+    ] {
+        let command = operation(&doc, &id, edit);
+        assert!(doc.submit(command).unwrap().is_none());
+    }
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.pattern_grid(&id).unwrap(), expected);
+    let undo_resize = doc.replay(&redo_resize.inverse).unwrap();
+    assert_eq!(xml(&doc), cleared_xml);
+
+    doc.replay(&undo_resize.inverse).unwrap();
+    doc.replay(&grown.inverse).unwrap();
+    doc.replay(&shrunk.inverse).unwrap();
+    assert_eq!(doc.pattern_grid(&id).unwrap(), original);
+    assert_eq!(xml(&doc), original_xml);
+    assert_eq!(csd(&doc), original_csd);
+}
+
+fn with_pattern_placement(beats: usize, subdivisions: usize, nesting: usize) -> String {
+    let pattern = format!(
+        r#"<soundObject type="blue.soundObject.PatternObject">
+          <name>Empty pattern</name>
+          <beats>{beats}</beats><subDivisions>{subdivisions}</subDivisions>
+          <patterns/>
+        </soundObject>"#
+    );
+    let opening = r#"<soundObject type="blue.soundObject.PolyObject"><soundLayer>"#.repeat(nesting);
+    let closing = "</soundLayer></soundObject>".repeat(nesting);
+    let start = NESTED.find(r#"<soundLayer name="Layer 1">"#).unwrap()
+        + r#"<soundLayer name="Layer 1">"#.len();
+    let end = NESTED.rfind("</soundLayer>").unwrap();
+    format!(
+        "{}{opening}{pattern}{closing}{}",
+        &NESTED[..start],
+        &NESTED[end..]
+    )
+}
+
+#[test]
+fn empty_legacy_grid_can_be_repaired_and_oversize_growth_is_atomic() {
+    use PatternGridEdit::{AddRow, RemoveRow, SetBeats, SetSubdivisions};
+
+    let mut doc = load(&with_pattern_placement(65_535, 65_535, 0));
+    let id = doc.pattern_grid_targets().remove(0).id;
+    let initial = doc.pattern_grid(&id).unwrap();
+    let state = doc.history_state();
+    let revision = doc.revision();
+    let add = operation(&doc, &id, AddRow {});
+    assert_eq!(doc.submit(add).unwrap_err(), EditError::PatternGridLimit);
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.pattern_grid(&id).unwrap(), initial);
+
+    let beat_edit = edit_grid(&mut doc, &id, SetBeats { beats: 1 });
+    let reduced = doc.pattern_grid(&id).unwrap();
+    assert_eq!((reduced.beats, reduced.subdivisions), (1, 65_535));
+    assert!(reduced.rows.is_empty());
+
+    let addition = edit_grid(&mut doc, &id, AddRow {});
+    let added = doc.pattern_grid(&id).unwrap();
+    assert_eq!(added.rows[0].steps.len(), 65_535);
+    let removal = edit_grid(&mut doc, &id, RemoveRow { row: 0 });
+    assert_eq!(doc.pattern_grid(&id).unwrap(), reduced);
+    doc.replay(&removal.inverse).unwrap();
+    assert_eq!(doc.pattern_grid(&id).unwrap(), added);
+    doc.replay(&addition.inverse).unwrap();
+    doc.replay(&beat_edit.inverse).unwrap();
+    assert_eq!(doc.pattern_grid(&id).unwrap(), initial);
+
+    edit_grid(&mut doc, &id, SetSubdivisions { subdivisions: 1 });
+    let reduced = doc.pattern_grid(&id).unwrap();
+    assert_eq!((reduced.beats, reduced.subdivisions), (65_535, 1));
+    assert!(reduced.rows.is_empty());
+}
+
+#[test]
+fn adding_first_row_obeys_placement_xml_depth() {
+    let mut doc = load(&with_pattern_placement(4, 4, 29));
+    let id = doc.pattern_grid_targets().remove(0).id;
+    let before = doc.project().unwrap().checked_save_xml().unwrap();
+    let add = operation(&doc, &id, PatternGridEdit::AddRow {});
+    assert_eq!(doc.submit(add).unwrap_err(), EditError::PatternGridXmlLimit);
+    assert_eq!(xml(&doc), before);
+
+    let mut allowed = load(&with_pattern_placement(4, 4, 28));
+    let id = allowed.pattern_grid_targets().remove(0).id;
+    edit_grid(&mut allowed, &id, PatternGridEdit::AddRow {});
+    let saved = allowed.project().unwrap().checked_save_xml().unwrap();
+    assert_eq!(xml(&load(&saved)), saved);
 }

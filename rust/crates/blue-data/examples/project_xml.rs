@@ -68,11 +68,21 @@ struct ObjectPropertyStep {
 struct PatternGridStep {
     op: PatternGridEdit,
     invalid: Option<InvalidPatternGridEdit>,
+    changes: Option<PatternGridChanges>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum PatternGridChanges {
+    Xml,
+    Csd,
+    Position,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum InvalidPatternGridEdit {
+    Dimension,
     Row,
     Step,
     Text,
@@ -328,7 +338,12 @@ fn exercise_pattern_grid(
     let mut previous = before.clone();
     let mut last_patch = None;
     let mut steps = Vec::new();
-    for PatternGridStep { op, invalid } in edits {
+    for PatternGridStep {
+        op,
+        invalid,
+        changes,
+    } in edits
+    {
         let patch = doc.pattern_grid_patch(id.clone(), op);
         let revision = doc.revision();
         let history = doc.history_state();
@@ -336,6 +351,7 @@ fn exercise_pattern_grid(
         let change = match invalid {
             Some(invalid) => {
                 let expected = match invalid {
+                    InvalidPatternGridEdit::Dimension => EditError::PatternGridDimension,
                     InvalidPatternGridEdit::Row => EditError::PatternGridRow,
                     InvalidPatternGridEdit::Step => EditError::PatternGridStep,
                     InvalidPatternGridEdit::Text => EditError::InvalidProjectText,
@@ -347,10 +363,27 @@ fn exercise_pattern_grid(
         };
         let changed = change.is_some();
         let mut snapshot = pattern_grid_snapshot(doc, id);
+        assert_eq!(changed, changes.is_some());
         assert_eq!(doc.revision(), revision + u32::from(changed));
-        assert_eq!(snapshot["xml"] != previous["xml"], changed);
+        if matches!(changes, Some(PatternGridChanges::Position)) {
+            assert!(matches!(patch.op, PatternGridEdit::MoveRow { row, to } if row != to));
+            assert_eq!(snapshot, previous);
+        } else {
+            assert_eq!(snapshot["xml"] != previous["xml"], changed);
+        }
         if let Some(change) = change {
-            assert!(matches!(change.kind, ChangeKind::PatternGrid));
+            if matches!(
+                patch.op,
+                PatternGridEdit::AddRow {}
+                    | PatternGridEdit::RemoveRow { .. }
+                    | PatternGridEdit::MoveRow { .. }
+            ) {
+                assert!(
+                    matches!(change.kind, ChangeKind::PatternRows { ref target, .. } if target == id)
+                );
+            } else {
+                assert!(matches!(change.kind, ChangeKind::PatternGrid));
+            }
             assert!(matches!(
                 doc.submit(ProjectOperation::PatternGrid(patch.clone())),
                 Err(EditError::StaleRevision)

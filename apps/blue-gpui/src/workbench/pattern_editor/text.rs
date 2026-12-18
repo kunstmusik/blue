@@ -1,6 +1,7 @@
-//! The selected row's Kit buffers are local until Workbench publishes a patch.
+//! The pattern's Kit buffers are local until Workbench publishes a patch.
 //! Requests carry a snapshot so a delayed blur cannot commit a newer edit.
 use super::*;
+use dimensions::{Dimension, dimension_number};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, Rope};
 use gpui_kit::component::{Sizable, Size as InputSize};
 
@@ -20,10 +21,30 @@ struct Buffers {
     _events: [Subscription; 2],
 }
 
-#[derive(Clone, Copy)]
 enum TextAction {
     Apply { close_inline: bool },
     Select { row: usize, inline_name: bool },
+    EditGrid(PatternGridEdit),
+    FinishDimension(Dimension),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextField {
+    Name,
+    Score,
+    Dimension(Dimension),
+}
+
+struct FieldValue<'a> {
+    value: &'a Rope,
+    clean: &'a Rope,
+    composing: bool,
+}
+
+impl FieldValue<'_> {
+    fn pending(&self) -> bool {
+        self.value != self.clean || self.composing
+    }
 }
 
 pub(crate) struct PatternTextRequest {
@@ -31,8 +52,7 @@ pub(crate) struct PatternTextRequest {
     binding: Rc<PatternBinding>,
     row: usize,
     version: u64,
-    name: Rope,
-    score: Rope,
+    values: [Option<Rope>; 4],
 }
 
 impl EventEmitter<PatternTextRequest> for PatternEditor {}
@@ -151,9 +171,9 @@ impl PatternEditor {
         });
     }
 
-    fn text_changed(&mut self, name_changed: bool, cx: &mut Context<Self>) {
+    pub(super) fn text_changed(&mut self, name_changed: bool, cx: &mut Context<Self>) {
         // Kit can emit Change after PressEnter even when no text changed.
-        // Requests compare the two ropes and the row interaction version.
+        // Requests compare buffer values and the interaction version.
         let pending = self.has_draft(cx);
         if name_changed || pending != self.text.announced_dirty {
             self.text.announced_dirty = pending;
@@ -177,60 +197,128 @@ impl PatternEditor {
         }
     }
 
-    fn text_readonly(&self, cx: &App) -> bool {
+    pub(super) fn text_readonly(&self, cx: &App) -> bool {
         !self.editable || (self.inspector_pending && !self.has_draft(cx))
     }
 
+    fn fields<'a>(&'a self, cx: &'a App) -> [(TextField, Option<FieldValue<'a>>); 4] {
+        let buffers = self.text.buffers.as_ref();
+        let field = |dimension| {
+            self.dimension_input(dimension).map(|field| {
+                let state = field.state.read(cx);
+                FieldValue {
+                    value: state.text(),
+                    clean: &field.clean,
+                    composing: state.is_composing(),
+                }
+            })
+        };
+        [
+            (
+                TextField::Name,
+                buffers.map(|buffers| {
+                    let state = buffers.name.read(cx);
+                    FieldValue {
+                        value: state.text(),
+                        clean: &buffers.clean_name,
+                        composing: state.is_composing(),
+                    }
+                }),
+            ),
+            (
+                TextField::Score,
+                buffers.map(|buffers| {
+                    let state = buffers.score.read(cx);
+                    FieldValue {
+                        value: state.text(),
+                        clean: &buffers.clean_score,
+                        composing: state.is_composing(),
+                    }
+                }),
+            ),
+            (
+                TextField::Dimension(Dimension::Beats),
+                field(Dimension::Beats),
+            ),
+            (
+                TextField::Dimension(Dimension::Subdivisions),
+                field(Dimension::Subdivisions),
+            ),
+        ]
+    }
+
     pub(crate) fn has_draft(&self, cx: &App) -> bool {
-        self.text.buffers.as_ref().is_some_and(|buffers| {
-            let name = buffers.name.read(cx);
-            let score = buffers.score.read(cx);
-            name.text() != &buffers.clean_name
-                || score.text() != &buffers.clean_score
-                || name.is_composing()
-                || score.is_composing()
+        self.fields(cx)
+            .into_iter()
+            .any(|(_, value)| value.is_some_and(|v| v.pending()))
+    }
+
+    pub(super) fn has_other_draft(&self, dimension: Dimension, cx: &App) -> bool {
+        self.fields(cx).into_iter().any(|(field, value)| {
+            field != TextField::Dimension(dimension) && value.is_some_and(|v| v.pending())
         })
     }
 
     pub(crate) fn prepare_draft(&self, cx: &App) -> Result<Option<PatternGridPatch>, String> {
-        let (Some(binding), Some(buffers)) = (self.binding.as_deref(), &self.text.buffers) else {
+        let Some(binding) = self.binding.as_deref() else {
             return Ok(None);
         };
-        let name = buffers.name.read(cx);
-        let score = buffers.score.read(cx);
-        if name.is_composing() || score.is_composing() {
+        let mut pending = self.fields(cx).into_iter().filter_map(|(field, value)| {
+            value
+                .filter(|value| value.pending())
+                .map(|value| (field, value))
+        });
+        let Some((field, value)) = pending.next() else {
+            return Ok(None);
+        };
+        if value.composing {
             return Err("Finish composing the pattern text before applying the edit.".into());
         }
+        if pending.next().is_some() {
+            return Err("Finish editing one pattern field at a time.".into());
+        }
+        if !self.valid_binding(binding, cx) {
+            return Err("The pattern changed before the edit could be applied.".into());
+        }
         let row = self.row;
-        let op = match (
-            name.text() != &buffers.clean_name,
-            score.text() != &buffers.clean_score,
-        ) {
-            (true, false) => PatternGridEdit::SetRowName {
+        let op = match field {
+            TextField::Name => PatternGridEdit::SetRowName {
                 row,
-                name: name.text().to_string(),
+                name: value.value.to_string(),
             },
-            (false, true) => PatternGridEdit::SetRowScore {
+            TextField::Score => PatternGridEdit::SetRowScore {
                 row,
-                score: score.text().to_string(),
+                score: value.value.to_string(),
             },
-            (false, false) => return Ok(None),
-            (true, true) => {
-                return Err("Finish editing one pattern field at a time.".into());
+            TextField::Dimension(dimension) => {
+                let Some(value) = dimension_number(value.value) else {
+                    return Ok(None);
+                };
+                if self
+                    .dimension_input(dimension)
+                    .is_some_and(|input| input.canonical == value)
+                {
+                    return Ok(None);
+                }
+                dimension.edit(value)
             }
         };
-        if !self.valid_binding(binding, cx) {
-            return Err("The pattern changed before the text edit could be applied.".into());
-        }
         Ok(Some(binding.patch(op)))
     }
 
     pub(crate) fn finish_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_project(window, cx);
+        if self.has_draft(cx) {
+            // A numeric no-op or invalid edit settles to the canonical
+            // display without a document revision.
+            self.restore_dirty_dimensions(window, cx);
+            self.text.version += 1;
+            self.text_changed(false, cx);
+        }
     }
 
     fn request_text(&self, action: TextAction, cx: &mut Context<Self>) {
-        let (Some(binding), Some(buffers)) = (&self.binding, &self.text.buffers) else {
+        let Some(binding) = &self.binding else {
             return;
         };
         cx.emit(PatternTextRequest {
@@ -238,9 +326,21 @@ impl PatternEditor {
             binding: binding.clone(),
             row: self.row,
             version: self.text.version,
-            name: buffers.name.read(cx).text().clone(),
-            score: buffers.score.read(cx).text().clone(),
+            values: self
+                .fields(cx)
+                .map(|(_, value)| value.map(|v| v.value.clone())),
         });
+    }
+
+    pub(super) fn request_grid_edit(
+        &self,
+        binding: &PatternBinding,
+        op: PatternGridEdit,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.inspector_pending && self.valid_binding(binding, cx) {
+            self.request_text(TextAction::EditGrid(op), cx);
+        }
     }
 
     pub(super) fn request_text_commit(&self, cx: &mut Context<Self>) {
@@ -281,9 +381,11 @@ impl PatternEditor {
                 .read(cx)
                 .inspected_pattern()
                 .is_some_and(|b| same_binding(&b, &request.binding))
-            && self.text.buffers.as_ref().is_some_and(|b| {
-                b.name.read(cx).text() == &request.name && b.score.read(cx).text() == &request.score
-            })
+            && self
+                .fields(cx)
+                .into_iter()
+                .zip(&request.values)
+                .all(|((_, value), captured)| value.map(|v| v.value) == captured.as_ref())
     }
 
     // Workbench has checked this request and synchronously published any draft.
@@ -293,30 +395,31 @@ impl PatternEditor {
         request: &PatternTextRequest,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        if self.row != request.row
-            || self
-                .binding
-                .as_ref()
-                .is_none_or(|b| !same_target(b, &request.binding))
-        {
-            return;
+    ) -> Option<PatternGridPatch> {
+        let binding = self.binding.as_ref()?;
+        if self.row != request.row || !same_target(binding, &request.binding) {
+            return None;
         }
-        match request.action {
+        match &request.action {
             TextAction::Apply { close_inline } => {
-                if close_inline && self.text.inline_name {
+                if *close_inline && self.text.inline_name {
                     self.text.inline_name = false;
                     self.text.version += 1;
                     cx.notify();
                 }
             }
+            TextAction::FinishDimension(dimension) => {
+                if self.focused_dimension(window, cx) == Some(*dimension) {
+                    window.focus(&self.focus, cx);
+                }
+            }
             TextAction::Select { row, inline_name } => {
-                let Some(binding) = &self.binding else { return };
+                let row = *row;
                 if row >= binding.grid.rows.len() {
-                    return;
+                    return None;
                 }
                 let edit =
-                    inline_name && !self.inspector_pending && self.valid_binding(binding, cx);
+                    *inline_name && !self.inspector_pending && self.valid_binding(binding, cx);
                 if self.row != row {
                     self.row = row;
                     self.sync_text(false, window, cx);
@@ -331,7 +434,12 @@ impl PatternEditor {
                 }
                 cx.notify();
             }
+            TextAction::EditGrid(op) => {
+                return (!self.inspector_pending && self.valid_binding(binding, cx))
+                    .then(|| binding.patch(op.clone()));
+            }
         }
+        None
     }
 
     pub(super) fn watch_text_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
@@ -347,16 +455,34 @@ impl PatternEditor {
                 }
                 "enter" if event.keystroke.modifiers == Modifiers::default() => {
                     let _ = view.update(cx, |s, cx| {
-                        if s.text.buffers.as_ref().is_some_and(|buffers| {
-                            buffers.name.focus_handle(cx).is_focused(window)
-                                && !buffers.name.read(cx).is_composing()
-                        }) {
-                            if s.editable && s.has_draft(cx) {
+                        if s.accepts_single_line_enter(window, cx) {
+                            if let Some(dimension) = s.focused_dimension(window, cx) {
+                                // Workbench releases focus only after it has
+                                // settled this exact field and revision.
+                                s.request_text(TextAction::FinishDimension(dimension), cx);
+                            } else if s.editable && s.has_draft(cx) {
                                 s.request_text_commit(cx);
                             }
-                            // Kit propagates single-line Enter. The fallback
-                            // text input can replace a selection with an LF
-                            // that the single-line control then strips.
+                            // Avoid the fallback text input replacing the
+                            // selection with a subsequently stripped LF.
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+                key @ ("up" | "down") if event.keystroke.modifiers == Modifiers::default() => {
+                    let _ = view.update(cx, |s, cx| {
+                        if let Some(dimension) = s.focused_dimension(window, cx)
+                            && let Some(field) = s.dimension_input(dimension)
+                            && !field.state.read(cx).is_composing()
+                            && let Some(binding) = s.binding.clone()
+                        {
+                            s.step_dimension(
+                                &binding,
+                                dimension,
+                                if key == "up" { 1 } else { -1 },
+                                window,
+                                cx,
+                            );
                             cx.stop_propagation();
                         }
                     });
@@ -366,7 +492,26 @@ impl PatternEditor {
         })
     }
 
+    fn accepts_single_line_enter(&self, window: &Window, cx: &App) -> bool {
+        if let Some(dimension) = self.focused_dimension(window, cx) {
+            return self
+                .dimension_input(dimension)
+                .is_some_and(|field| !field.state.read(cx).is_composing());
+        }
+        self.text.buffers.as_ref().is_some_and(|buffers| {
+            buffers.name.focus_handle(cx).is_focused(window)
+                && !buffers.name.read(cx).is_composing()
+        })
+    }
+
     fn cancel_focused_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.cancel_focused_dimension(window, cx) {
+            self.text.version += 1;
+            self.text_changed(false, cx);
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let Some(buffers) = &self.text.buffers else {
             return;
         };
@@ -439,8 +584,8 @@ impl PatternEditor {
             .flex()
             .flex_col()
             .flex_none()
-            .h(relative(0.34))
-            .min_h(unit(42.))
+            .h(relative(0.23))
+            .min_h(unit(50.))
             .max_h(unit(130.))
             .border_t_1()
             .border_color(rgb(palette::SURFACE_EDGE));

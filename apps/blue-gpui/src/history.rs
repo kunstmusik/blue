@@ -174,6 +174,7 @@ impl ProjectHistory {
             ChangeKind::Transport
             | ChangeKind::ObjectProperties
             | ChangeKind::PatternGrid
+            | ChangeKind::PatternRows { .. }
             | ChangeKind::Layer
             | ChangeKind::Marker
             | ChangeKind::Placement

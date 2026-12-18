@@ -154,3 +154,9 @@ See [pattern editing](../project-editing/evidence.md#phase-24-patternobject-grid
 ## Phase 25 pattern row text
 
 See [pattern text verification](../project-editing/evidence.md#phase-25-pattern-row-text) for the comparison with Electron, keyboard, history and file response tests.
+
+## Phase 26 pattern rows and dimensions
+
+[Row and timing checks](../project-editing/evidence.md#phase-26-pattern-rows-and-dimensions) cover publication. The [GPUI interaction tests](../../../apps/blue-gpui/src/workbench/timeline/tests/pattern_grid/rows.rs) exercise a final removal, a blank addition, resize, save and reload, caret and selection continuity through moves, cancellation of pending playback preparation and stale mouse releases after Undo. Enter leaves the numeric field so the next arrow cannot silently change Sub.
+
+Compared the macOS dark Electron Pulse & Line state from Phase 25 to GPUI with the same four rows, muted Bass, 100% zoom, 2× display and 1200 logical pixel width. The captures measure 2400 × 1536 and 2400 × 1602 respectively with different window chrome. The 48 × 22 inputs, 16 steps, 20-pixel cells, row colors and four equal controls match. Reduced the gap above Pattern Score by two logical pixels to expose the full fourth row at the default dock size. The GPUI dock has less blank space, slightly heavier text and small label offsets. Test playback is still separate.

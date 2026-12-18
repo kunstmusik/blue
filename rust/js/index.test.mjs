@@ -703,6 +703,115 @@ test(
 );
 
 test(
+  'generated Node bindings edit PatternObject rows and dimensions',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/patternObject.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'patternObject.blue', 'row-grid').ok);
+    const targets = doc.patternGridTargets();
+    const [{ id: target }] = targets;
+    const initial = doc.patternGrid(target);
+    const expected = structuredClone(initial);
+    const { document, revision } = doc.patch(null, {});
+    const apply = (op) => doc.applyPatternGrid({ document, revision: doc.revision(), target, op });
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const unchanged = doc.compile();
+    assert.equal(apply({ type: 'setBeats', beats: initial.beats }), false);
+    assert.equal(apply({ type: 'setSubdivisions', subdivisions: initial.subdivisions }), false);
+    assert.equal(apply({ type: 'moveRow', row: 1, to: 1 }), false);
+    for (const op of [
+      'addRow',
+      { type: 'addRow', row: 0 },
+      { type: 'removeRow', row: 0, restore: true },
+      { type: 'moveRow', row: 0 },
+      { type: 'setBeats', beats: 1.5 },
+      { type: 'setSubdivisions', subdivisions: '4' },
+    ]) {
+      assert.throws(() => apply(op));
+    }
+    for (const op of [
+      { type: 'removeRow', row: initial.rows.length },
+      { type: 'moveRow', row: initial.rows.length, to: 0 },
+      { type: 'moveRow', row: 0, to: initial.rows.length },
+    ]) {
+      assert.throws(() => apply(op), /row index/i);
+    }
+    for (const op of [
+      { type: 'setBeats', beats: 0 },
+      { type: 'setSubdivisions', subdivisions: 65 },
+    ]) {
+      assert.throws(() => apply(op), /between 1 and 64/i);
+    }
+    assert.equal(await unchanged, originalCsd);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+    assert.deepEqual(doc.patternGrid(target), initial);
+
+    const pending = doc.compile();
+    const add = { document, revision, target, op: { type: 'addRow' } };
+    assert.equal(doc.applyPatternGrid(add), true);
+    await assert.rejects(pending, aborted);
+    assert.throws(() => doc.applyPatternGrid(add), /stale/i);
+    const blank = { name: 'pattern', score: '', solo: false, muted: false, steps: '0'.repeat(16) };
+    expected.rows.push(blank);
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.equal(await doc.compile(), originalCsd);
+
+    assert.equal(apply({ type: 'addRow' }), true);
+    expected.rows.push(blank);
+    const beforeIdenticalMove = doc.saveXml();
+    const pendingMove = doc.compile();
+    assert.equal(apply({ type: 'moveRow', row: 3, to: 4 }), true);
+    await assert.rejects(pendingMove, aborted);
+    assert.equal(doc.revision(), revision + 3);
+    assert.equal(doc.saveXml(), beforeIdenticalMove);
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.equal(await doc.compile(), originalCsd);
+
+    assert.equal(apply({ type: 'moveRow', row: 3, to: 0 }), true);
+    expected.rows = [blank, ...initial.rows, blank];
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.equal(apply({ type: 'removeRow', row: 1 }), true);
+    expected.rows.splice(1, 1);
+    assert.deepEqual(doc.patternGrid(target), expected);
+
+    assert.equal(apply({ type: 'setBeats', beats: 1 }), true);
+    expected.beats = 1;
+    expected.rows = expected.rows.map((row) => ({ ...row, steps: row.steps.slice(0, 4) }));
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.equal(apply({ type: 'setSubdivisions', subdivisions: 64 }), true);
+    expected.subdivisions = 64;
+    expected.rows = expected.rows.map((row) => ({ ...row, steps: '0'.repeat(64) }));
+    assert.deepEqual(doc.patternGrid(target), expected);
+    assert.deepEqual(doc.patternGridTargets(), targets);
+    assert.equal(doc.revision(), revision + 7);
+    const editedCsd = await doc.compile();
+    assert.notEqual(editedCsd, originalCsd);
+
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'patternObject.blue', 'row-grid-reloaded').ok);
+    const [{ id: reopened }] = doc.patternGridTargets();
+    assert.notEqual(reopened, target);
+    assert.deepEqual(doc.patternGrid(reopened), { ...expected, id: reopened });
+    assert.throws(() => doc.applyPatternGrid(add), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), editedCsd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

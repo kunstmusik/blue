@@ -48,7 +48,18 @@ impl ScorePanel {
                     && view.read(cx).request_is_current(request, cx)
                     && this.settle_pattern(window, cx)
                 {
-                    view.update(cx, |v, cx| v.accept_text_request(request, window, cx));
+                    // A row command can follow a synchronous text commit.
+                    // Accept only the editor's fresh, revalidated placement.
+                    if let Some(patch) =
+                        view.update(cx, |v, cx| v.accept_text_request(request, window, cx))
+                        && this.pattern_current(&patch, cx)
+                    {
+                        this.project_command(
+                            ProjectOperation::PatternGrid(patch).into(),
+                            window,
+                            cx,
+                        );
+                    }
                 }
             },
         ));

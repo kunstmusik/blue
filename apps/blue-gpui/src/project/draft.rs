@@ -361,7 +361,7 @@ impl ProjectEditor {
             if !self.matches_target(target) && self.pending(cx) {
                 self.reset_draft(window, cx);
             }
-            self.inspection = self.inspect(key);
+            self.inspection = self.inspect(key, None);
             self.session.selected.clear();
             self.revision += 1;
             cx.notify();
