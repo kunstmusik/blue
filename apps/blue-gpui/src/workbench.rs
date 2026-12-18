@@ -17,13 +17,7 @@ use crate::{
     project::{Command, Preview, Unavailable},
 };
 use gpui_kit::{
-    assets::IconName,
-    component::{
-        ActiveTheme, Disableable, Icon,
-        button::{Button, ButtonVariants},
-        dock::*,
-        menu::{DropdownMenu, PopupMenuItem},
-    },
+    component::{ActiveTheme, dock::*},
     prelude::FluentBuilder,
     *,
 };
@@ -91,17 +85,6 @@ enum Playback {
     Project(Entity<Preview>),
 }
 
-const TOOLBAR_HEIGHT_REM: f32 = 65. / 16.;
-const DOCK_CONTROLS: [(&str, IconName, DockPlacement); 2] = [
-    ("Bottom dock", IconName::PanelBottom, DockPlacement::Bottom),
-    ("Right dock", IconName::PanelRight, DockPlacement::Right),
-];
-
-struct ProjectControls {
-    status: &'static str,
-    buttons: [(&'static str, Command<'static>, bool, &'static str); 5],
-}
-
 // The kit stores absolute dock sizes. Keep the desired extent separate from
 // its constrained projection, so a round trip never scales a rounded result.
 struct DockExtent {
@@ -127,6 +110,7 @@ pub struct Workbench {
     geometry: Option<(Size<Pixels>, f32)>,
     area: Entity<DockArea>,
     groups: [(DockPlacement, Vec<Entity<Pane>>); 3],
+    timeline: Option<Entity<Timeline>>,
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
@@ -135,6 +119,16 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    fn preview_range(&self, cx: &App) -> Option<blue_data::project::RenderRange> {
+        self.timeline.as_ref()?.read(cx).preview_range(cx)
+    }
+
+    fn reveal_start(&self, cx: &mut App) {
+        if let Some(timeline) = &self.timeline {
+            timeline.update(cx, Timeline::reveal_start);
+        }
+    }
+
     pub fn new(input: Input, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (area, skin) = DockSkin::dock_area("blue", None, window, cx);
         skin.set_panel_style(PanelStyle::TabBar, cx);
@@ -154,7 +148,14 @@ impl Workbench {
             .detach();
             Player::default()
         });
-        cx.observe(&player, |_, _, cx| cx.notify()).detach();
+        cx.observe_in(&player, window, |this, player, window, cx| {
+            if player.read(cx).failed {
+                this.show_output(window, cx);
+            }
+            cx.notify();
+        })
+        .detach();
+        let mut timeline = None;
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window);
@@ -191,6 +192,8 @@ impl Workbench {
                         this.project_command(Command::Transport(&event.0, label), window, cx);
                     })
                     .detach();
+                    cx.observe(&score, |_, _, cx| cx.notify()).detach();
+                    timeline = Some(score.clone());
                     center.push(pane("Score", score, cx));
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
                     center.push(pane("Orchestra", orchestra, cx));
@@ -282,6 +285,7 @@ impl Workbench {
             geometry: None,
             area,
             groups,
+            timeline,
             playback,
             player,
             output,
@@ -294,6 +298,11 @@ impl Workbench {
                 .update(cx, |s, cx| s.should_close(window, cx))
                 .unwrap_or(true)
         });
+        if cfg!(target_os = "macos") {
+            // Only the active workbench owns the native Playback checkmarks.
+            cx.observe_window_activation(window, |_, _, cx| cx.notify())
+                .detach();
+        }
         cx.on_focus_lost(window, |s, window, cx| {
             // The previous focus handle may still be alive inside a hidden dock.
             window.focus(&s.focus, cx);
@@ -353,11 +362,20 @@ impl Workbench {
         }
         let old_scale = previous.map_or(scale, |(_, factor)| factor);
         self.area.update(cx, |area, cx| {
-            let height = (viewport.height - window.rem_size() * TOOLBAR_HEIGHT_REM).max(px(0.));
+            let top = transport::Layout::new(window).height_rem() + crate::menus::ROW_REM;
+            let height = (viewport.height - window.rem_size() * top).max(px(0.));
             // Kit's unscaled minimum is 100px. Reserve space for the editor
             // during edge drags too, without consuming a small viewport.
             let reserve = |available: Pixels| (px(100.) * scale).min(available * 0.5);
-            area.set_center_min_size(size(reserve(viewport.width), reserve(height)), cx);
+            // Keep a tab, a source line and its status strip visible when
+            // an even split would squeeze out the editor. Kit still enforces
+            // its fixed 100px lower bound on the bottom dock.
+            let center_height = match self.playback {
+                // Project score editors live in the bottom dock.
+                Playback::Project(_) => reserve(height),
+                _ => reserve(height).max((px(84.) * scale).min(height)),
+            };
+            area.set_center_min_size(size(reserve(viewport.width), center_height), cx);
             for extent in &mut self.extents {
                 let placement = extent.placement;
                 let Some(actual) = area.dock_size(placement) else {
@@ -373,13 +391,18 @@ impl Workbench {
                 } else {
                     height
                 };
-                // Default docks share the viewport evenly under pressure.
+                let limit = if placement == DockPlacement::Bottom {
+                    height - center_height
+                } else {
+                    available - reserve(available)
+                };
+                // Default docks take at most half the viewport.
                 // Preserve larger user drags and restore exact sizes at their original scale.
                 let projected = match extent.resized_at {
-                    Some(at) => (extent.desired * (scale / at)).min(available - reserve(available)),
+                    Some(at) => extent.desired * (scale / at),
                     None => (extent.desired * scale).min(available * 0.5),
                 };
-                area.set_dock_size(placement, projected, window, cx);
+                area.set_dock_size(placement, projected.min(limit), window, cx);
                 extent.applied = area.dock_size(placement);
             }
         });
@@ -425,8 +448,11 @@ impl Workbench {
                 cmd,
                 |cx| {
                     self.player.update(cx, |player, cx| {
-                        player.stop();
-                        cx.notify();
+                        // A stale failure must not reopen Output on the next edit.
+                        if player.active() || player.elapsed().is_some() {
+                            player.stop();
+                            cx.notify();
+                        }
                     });
                 },
                 window,
@@ -462,105 +488,6 @@ impl Workbench {
         cx.notify();
     }
 
-    fn project_controls(&self, cx: &App) -> Option<ProjectControls> {
-        let Playback::Project(preview) = &self.playback else {
-            return None;
-        };
-        let p = preview.read(cx);
-        let h = p.history.as_ref()?;
-        let pending = p.pending(cx);
-        let buttons = [
-            ("Apply", Command::Apply, pending, "Apply project edits"),
-            ("Discard", Command::Discard, pending, "Discard draft"),
-            (
-                "Undo",
-                Command::Undo,
-                !pending && h.undo_label().is_some(),
-                h.undo_label().unwrap_or("Undo"),
-            ),
-            (
-                "Redo",
-                Command::Redo,
-                !pending && h.redo_label().is_some(),
-                h.redo_label().unwrap_or("Redo"),
-            ),
-            (
-                "Save",
-                Command::Save,
-                pending || h.dirty() || p.path.is_none(),
-                "Apply and save project",
-            ),
-        ];
-        Some(ProjectControls {
-            status: if pending {
-                "Draft"
-            } else if h.dirty() {
-                "Unsaved"
-            } else if p.path.is_none() {
-                "Untitled"
-            } else {
-                "Saved"
-            },
-            buttons,
-        })
-    }
-
-    fn overflow(&self, include_file_menu: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let shell = cx.weak_entity();
-        control("More actions", IconName::Ellipsis).dropdown_menu(move |menu, window, cx| {
-            let Some(entity) = shell.upgrade() else {
-                return menu;
-            };
-            let this = entity.read(cx);
-            let mut menu = menu
-                .scrollable(true)
-                .max_w(window.viewport_size().width * 0.95)
-                .max_h(window.viewport_size().height * 0.6);
-            if let Some(project) = this.project_controls(cx) {
-                menu = menu.item(PopupMenuItem::label(project.status));
-                for (label, cmd, enabled, _) in project.buttons {
-                    let shell = shell.clone();
-                    menu = menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(
-                        move |_, window, cx| {
-                            _ = shell.update(cx, |s, cx| s.project_command(cmd, window, cx));
-                        },
-                    ));
-                }
-            }
-            menu = this.transport_menu(
-                menu,
-                cx,
-                &shell,
-                window.viewport_size().width / window.rem_size(),
-            );
-            if include_file_menu {
-                menu = files::entries(menu, this.project_controls(cx).is_some()).separator();
-            }
-            let output = shell.clone();
-            menu = menu.item(
-                PopupMenuItem::new(format!("Output · {}", this.player.read(cx).status())).on_click(
-                    move |_, window, cx| {
-                        _ = output.update(cx, |s, cx| s.show_output(window, cx));
-                    },
-                ),
-            );
-            for (title, _, placement) in DOCK_CONTROLS {
-                if this.area.read(cx).has_dock(placement) {
-                    let area = this.area.downgrade();
-                    menu = menu.item(PopupMenuItem::new(title).on_click(move |_, window, cx| {
-                        _ = area.update(cx, |a, cx| a.toggle_dock(placement, window, cx));
-                    }));
-                }
-            }
-            let reset = shell.clone();
-            menu.item(
-                PopupMenuItem::new("Reset layout").on_click(move |_, window, cx| {
-                    _ = reset.update(cx, |s, cx| s.layout(window, cx));
-                }),
-            )
-        })
-    }
-
     fn finish_java(
         &self,
         token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -590,6 +517,18 @@ impl Workbench {
             });
             self.update_project_pane(window, cx);
         }
+    }
+
+    fn can_toggle_playback(&self, cx: &App) -> bool {
+        self.player.read(cx).active()
+            || match &self.playback {
+                Playback::SourceOnly(_) => false,
+                Playback::Editor(..) => true,
+                Playback::Project(preview) => {
+                    let preview = preview.read(cx);
+                    preview.csd.is_some() || preview.java_enabled()
+                }
+            }
     }
 
     fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -682,59 +621,29 @@ impl Workbench {
     }
 }
 
-fn control(name: &'static str, icon: IconName) -> Button {
-    Button::new(name)
-        .icon(Icon::new(icon))
-        .tooltip(name)
-        .accessibility_label(name)
-}
-
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reflow(window, cx);
-        let project = self.project_controls(cx);
-        let available = window.viewport_size().width / window.rem_size();
-        let compact = available
-            < match &self.playback {
-                Playback::Project(p) if p.read(cx).history.is_some() => {
-                    if cfg!(target_os = "macos") { 69. } else { 73. }
-                }
-                Playback::Project(_) => 64.,
-                _ => 41.,
-            };
-        let narrow = available < 24.;
-        // macOS already presents File in the system menu bar.
-        let window_file_menu = !cfg!(target_os = "macos");
-        let file_button = window_file_menu
-            && available
-                >= if matches!(self.playback, Playback::Project(_)) {
-                    27.
-                } else {
-                    18.
-                };
-        let editable = project.is_some();
-        let audio = self.audio_controls(available, compact, cx);
-        let toggles = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .children(
-                DOCK_CONTROLS
-                    .into_iter()
-                    .filter(|(_, _, placement)| self.area.read(cx).has_dock(*placement))
-                    .map(|(title, icon, placement)| {
-                        control(title, icon).on_click(cx.listener(move |this, _, window, cx| {
-                            this.area
-                                .update(cx, |area, cx| area.toggle_dock(placement, window, cx));
-                        }))
-                    }),
-            )
-            .child(
-                div().debug_selector(|| "blue-reset-layout".into()).child(
-                    control("Reset layout", IconName::RotateCcw)
-                        .on_click(cx.listener(|this, _, window, cx| this.layout(window, cx))),
-                ),
-            );
+        let p = match &self.playback {
+            Playback::Project(project) => Some(project.read(cx)),
+            _ => None,
+        };
+        let history = p.and_then(|p| p.history.as_ref());
+        let pending = p.is_some_and(|p| p.pending(cx));
+        let editable = history.is_some();
+        let can_cue = p.is_some_and(|p| p.transport.is_some() && p.can_set_range(cx));
+        let can_undo = !pending && history.is_some_and(|h| h.undo_label().is_some());
+        let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());
+        let checks = crate::menus::PlaybackChecks {
+            follow: p.is_some_and(|p| p.follow),
+            looping: p
+                .and_then(|p| p.transport.as_ref())
+                .is_some_and(|t| t.patch.range.looping),
+        };
+        if cfg!(target_os = "macos") && window.is_window_active() {
+            crate::menus::sync_native(checks, cx);
+        }
+        let area = self.area.read(cx);
         div()
             .track_focus(&self.focus)
             .on_action(
@@ -745,12 +654,16 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| {
                 this.close(window, cx);
             }))
-            .on_action(cx.listener(|this, _: &crate::UndoProject, window, cx| {
-                this.project_command(Command::Undo, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &crate::RedoProject, window, cx| {
-                this.project_command(Command::Redo, window, cx)
-            }))
+            .when(can_undo, |el| {
+                el.on_action(cx.listener(|this, _: &crate::UndoProject, window, cx| {
+                    this.project_command(Command::Undo, window, cx)
+                }))
+            })
+            .when(can_redo, |el| {
+                el.on_action(cx.listener(|this, _: &crate::RedoProject, window, cx| {
+                    this.project_command(Command::Redo, window, cx)
+                }))
+            })
             .when(editable, |el| {
                 el.on_action(cx.listener(|this, _: &crate::SaveProject, window, cx| {
                     this.project_command(Command::Save, window, cx)
@@ -759,104 +672,72 @@ impl Render for Workbench {
                     |this, _: &crate::SaveAsProject, window, cx| this.save_as(window, cx),
                 ))
             })
-            .on_action(cx.listener(|this, _: &crate::ApplyProject, window, cx| {
-                this.project_command(Command::Apply, window, cx)
-            }))
-            .on_action(cx.listener(|this, _: &ToggleCsd, window, cx| this.toggle_csd(window, cx)))
-            .on_action(cx.listener(|this, _: &crate::ToggleFollow, _, cx| this.toggle_follow(cx)))
+            .when(pending, |el| {
+                el.on_action(cx.listener(|this, _: &crate::ApplyProject, window, cx| {
+                    this.project_command(Command::Apply, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &crate::DiscardProject, window, cx| {
+                        this.project_command(Command::Discard, window, cx)
+                    },
+                ))
+            })
+            .on_action(
+                cx.listener(|this, _: &crate::ShowOutput, window, cx| this.show_output(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &crate::ResetLayout, window, cx| this.layout(window, cx)),
+            )
+            .when(area.has_dock(DockPlacement::Right), |el| {
+                el.on_action(cx.listener(|this, _: &crate::ToggleRightDock, window, cx| {
+                    this.area.update(cx, |area, cx| {
+                        area.toggle_dock(DockPlacement::Right, window, cx)
+                    })
+                }))
+            })
+            .when(area.has_dock(DockPlacement::Bottom), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::ToggleBottomDock, window, cx| {
+                        this.area.update(cx, |area, cx| {
+                            area.toggle_dock(DockPlacement::Bottom, window, cx)
+                        })
+                    }),
+                )
+            })
+            .when(self.can_toggle_playback(cx), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &ToggleCsd, window, cx| this.toggle_csd(window, cx)),
+                )
+            })
+            .when(editable, |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::ToggleFollow, _, cx| this.toggle_follow(cx)),
+                )
+            })
+            .when(can_cue, |el| {
+                use transport::Cue;
+                el.on_action(cx.listener(|this, _: &crate::PreviousMarker, w, cx| {
+                    this.cue(Cue::Previous, w, cx)
+                }))
+                .on_action(
+                    cx.listener(|this, _: &crate::NextMarker, w, cx| this.cue(Cue::Next, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &crate::Rewind, w, cx| this.cue(Cue::Rewind, w, cx)),
+                )
+                .on_action(
+                    cx.listener(|this, _: &crate::ToggleLoop, w, cx| this.cue(Cue::Loop, w, cx)),
+                )
+            })
             .size_full()
             .flex()
             .flex_col()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .flex_none()
-                    .debug_selector(|| "blue-toolbar".into())
-                    .h(rems(TOOLBAR_HEIGHT_REM))
-                    .px(if narrow { rems(0.25) } else { rems(0.75) })
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .bg(rgb(0x16213e))
-                    .when(file_button, |el| {
-                        el.child(
-                            div()
-                                .debug_selector(|| "blue-file".into())
-                                .child(files::button(editable)),
-                        )
-                    })
-                    .child(audio)
-                    .when_some(project.filter(|_| !compact), |el, project| {
-                        el.child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .items_center()
-                                .child(div().mr_1().text_size(rems(0.8125)).child(project.status))
-                                .children(
-                                    project
-                                        .buttons
-                                        .into_iter()
-                                        .zip([
-                                            IconName::Check,
-                                            IconName::X,
-                                            IconName::Undo2,
-                                            IconName::Redo2,
-                                            IconName::Save,
-                                        ])
-                                        .map(|((label, cmd, enabled, tip), icon)| {
-                                            control(label, icon)
-                                                .when(label != "Save", |b| b.ghost())
-                                                .tooltip(tip)
-                                                .disabled(!enabled)
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.project_command(cmd, window, cx)
-                                                    },
-                                                ))
-                                        }),
-                                ),
-                        )
-                    })
-                    .when_some(
-                        match &self.playback {
-                            Playback::Project(preview)
-                                if !compact && preview.read(cx).history.is_none() =>
-                            {
-                                preview
-                                    .read(cx)
-                                    .path
-                                    .as_deref()
-                                    .and_then(std::path::Path::file_name)
-                            }
-                            _ => None,
-                        },
-                        |el, file| {
-                            el.child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(format!("{}  ·  Read only", file.to_string_lossy())),
-                            )
-                        },
-                    )
-                    .child(
-                        div()
-                            .debug_selector(|| "blue-view".into())
-                            .child(crate::zoom::view_menu(narrow, cx)),
-                    )
-                    .when(compact, |el| {
-                        el.child(
-                            div()
-                                .debug_selector(|| "blue-more".into())
-                                .child(self.overflow(window_file_menu && !file_button, cx)),
-                        )
-                    })
-                    .when(!compact, |el| el.child(toggles)),
-            )
+            .when(!cfg!(target_os = "macos"), |el| {
+                el.child(crate::menus::row(window, cx, checks))
+            })
+            .child(self.transport_bar(transport::Layout::new(window), cx))
             .child(div().min_h_0().flex_1().child(self.area.clone()))
     }
 }

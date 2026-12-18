@@ -29,6 +29,13 @@ impl Axis {
 }
 
 impl Timeline {
+    pub(in super::super) fn preview_range(&self, cx: &App) -> Option<RenderRange> {
+        let g = self.gesture.as_ref()?;
+        let project = self.project.read(cx);
+        (project.can_set_range(cx) && project.transport.as_ref()?.patch == g.base)
+            .then_some(g.preview)
+    }
+
     fn cancel(&mut self, cx: &mut Context<Self>) {
         if self.gesture.take().is_some() {
             cx.notify();
@@ -106,8 +113,7 @@ impl Timeline {
     pub(super) fn ruler(&self, el: Div, axis: Axis, cx: &Context<Self>) -> Div {
         el.debug_selector(|| "timeline-ruler".into())
             .track_focus(&self.focus)
-            .cursor_pointer()
-            .bg(rgb(0x172b49))
+            .cursor_crosshair()
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
                 if e.keystroke.key == "escape" && s.gesture.is_some() {
                     s.cancel(cx);
@@ -201,39 +207,47 @@ impl Timeline {
     pub(super) fn overlay(&self, axis: Axis, t: &Transport, pointer: Option<f64>) -> Vec<Div> {
         let range = self.gesture.as_ref().map_or(t.patch.range, |g| g.preview);
         let at = |beat| div().absolute().top_0().left(rems(HEADER + axis.x(beat)));
+        // Electron ColumnHeader and ScoreOverlayLines use solid handles on
+        // the ruler and less opaque versions of the same colors on the score.
+        let line = |beat, color: Rgba| {
+            at(beat)
+                .bottom_0()
+                .w(rems(0.125))
+                .flex()
+                .flex_col()
+                .child(div().h(rems(RULER_HEIGHT)).bg(color))
+                .child(div().flex_1().bg(Hsla::from(color).opacity(0.6)))
+        };
         let mut marks = Vec::new();
         if range.end > range.start {
             marks.push(
                 at(range.start)
                     .bottom_0()
                     .w(rems(axis.x(range.end) - axis.x(range.start)))
-                    .bg(rgba(0x53bdff24)),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .h(rems(RULER_HEIGHT))
+                            .bg(rgba(0x00c9501a))
+                            .border_y_1()
+                            .border_color(rgba(0x00c95033)),
+                    )
+                    .child(div().flex_1().bg(rgba(0x00c9500d))),
             );
-            marks.push(
-                at(range.end)
-                    .debug_selector(|| "timeline-end".into())
-                    .bottom_0()
-                    .w(rems(0.125))
-                    .bg(rgb(0xffcb65)),
-            );
+            marks.push(line(range.end, rgb(0xfdc700)).debug_selector(|| "timeline-end".into()));
         }
         for (_, beat) in &t.markers {
-            marks.push(at(*beat).h(rems(0.5)).w(rems(0.25)).bg(rgb(0xbd98ff)));
+            marks.push(at(*beat).h(rems(0.5)).w(rems(0.25)).bg(rgb(0xf59e0b)));
         }
-        marks.push(
-            at(range.start)
-                .debug_selector(|| "timeline-start".into())
-                .bottom_0()
-                .w(rems(0.125))
-                .bg(rgb(0x54de9c)),
-        );
+        marks.push(line(range.start, rgb(0x05df72)).debug_selector(|| "timeline-start".into()));
         if let Some(beat) = pointer.filter(|b| b.is_finite()) {
             marks.push(
                 at(beat)
                     .debug_selector(|| "timeline-playhead".into())
                     .bottom_0()
-                    .w(rems(0.15))
-                    .bg(rgb(0xff647c)),
+                    .w(rems(0.125))
+                    .bg(rgb(0xff6900)),
             );
         }
         marks

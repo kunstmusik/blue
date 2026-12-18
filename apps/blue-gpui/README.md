@@ -26,14 +26,11 @@ cargo run --locked -- --edit-project /path/to/study.blue
 
 ## App zoom
 
-Choose **View** in the menu bar or the workbench toolbar. On macOS use
+Choose **View** in the menu bar. On macOS use
 **Cmd +**, **Cmd −** and **Cmd 0** for Zoom In, Zoom Out and Actual Size.
 Use **Ctrl** on other platforms. Each step changes the zoom by ten percentage
 points, from 50% to 300%. Actual Size returns to 100%.
 
-The toolbar always shows the percentage. When space is tight, click the
-percentage for View and the ellipsis for project commands, Output, dock
-toggles and Reset layout. Project and playback shortcuts keep working.
 App zoom leaves project data, local magnification and undo history alone.
 
 Blue stores the percentage separately from Electron in `blue-gpui/zoom-percent`
@@ -52,7 +49,7 @@ in the document. See the [font checks and remaining BSB work](../../openspec/spe
 ## Work with projects
 
 Launch without a path to start **Untitled**. The starter has one editable five-note
-score and a quiet sine instrument. Nothing plays until you choose **Play project**.
+score and a quiet sine instrument. Nothing plays until you choose **Play**.
 Edit notes in **Score Object Editor** and the instrument in **Orchestra**.
 Apply changes and play again.
 The starter scales its score to four beats. Changing a single note's duration
@@ -67,7 +64,8 @@ can change its share of the phrase while the overall length stays fixed.
 | Close Window     | Cmd+W       | Ctrl+W            |
 
 On macOS, use **File** in the system menu bar. On Windows and Linux, use
-**File** in the window toolbar or **More actions** in narrow windows.
+**File** in the menu row above the transport. In very narrow windows the
+row collapses to **Menu**.
 New and Open each create a separate window.
 Opening a positional `.blue` path from the command line remains read-only unless you add
 `--edit-project`. The File menu opens projects for editing with Java disabled.
@@ -81,12 +79,13 @@ If a saved file has changed outside Blue, use Save As to keep a separate copy.
 ## Edit Csound text
 
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
-UTF-8 source file opens just that file. **Play CSD** uses the CSD buffer.
+UTF-8 source file opens just that file. **Play** uses the CSD buffer.
+The source status strip hides in very short windows to preserve editing space.
 Standalone orchestra, score and other text files have syntax inspection
 with playback disabled. Source edits stay in memory. Blue prompts before discarding them on close.
 
-Drag tabs to move or split groups. The toolbar toggles the bottom dock
-and the project details dock when present. **Reset layout** keeps the editor buffers and undo stacks.
+Drag tabs to move or split groups. Use **View** to toggle the bottom dock
+or the project details dock. **View → Reset Layout** keeps editor buffers and undo stacks.
 **Output** shows engine diagnostics. **Syntax** reports Tree-sitter issues. Inspection pauses above
 128 KiB. Csound compilation can still fail after a clean parse.
 
@@ -134,23 +133,28 @@ In an editable project, click the **Beats** ruler above the root score to set
 the green start line and clear the end. Drag in either direction to select a
 passage. The gold line marks the end. Hold Shift to bypass project snapping.
 At high timeline magnification, hold the pointer near either edge of the
-visible ruler while dragging to scroll. Escape cancels the gesture. Nested
+visible ruler while dragging to scroll. The time cards preview the drag.
+Escape restores the previous range. Nested
 PolyObjects show local beats and leave the project range alone.
 
-The top row has previous marker, next marker, rewind, Play, Stop, Follow
-and Loop. Marker navigation falls back to the beginning and end of the score.
-Rewind clears the selection and returns to beat zero. When space is tight,
-use **More actions** for hidden controls and timing details.
+The transport groups Previous Marker, Next Marker, Rewind, Play, Stop,
+Follow (**F**) and Loop on the left. The marker buttons fall back to the
+beginning and end of the score. Rewind clears the selection and returns to
+beat zero. Use the **Playback** menu when high zoom hides a control.
+**Project Audio** and **All Notes Off** are disabled until shared engine
+sessions and Blue Live are available.
 
 - **Play** starts the committed range. **Stop** also cancels pending generation.
   Cmd+R on macOS or Ctrl+R elsewhere toggles playback.
-- **Follow** keeps the red playhead in view. Toggle it with Cmd+Shift+F or
+- **Follow** keeps the orange playhead in view. Toggle it with Cmd+Shift+F or
   Ctrl+Shift+F. This setting belongs to the window.
 - **Loop** repeats the generated CSD until you stop. Each pass starts a new
   performance, so there can be a gap. Java generation runs once per Play.
-- The display shows the current beat and project clock, plus start, end
-  and length in beats. A dash indicates an open end. Hover over the readout
-  for the detailed values.
+- **Playhead** uses the project's two ruler formats, normally beats and time.
+  **Selection** shows the start, end and length in the primary format.
+  Three dashes mean no range is selected. Hover for exact beat positions.
+  At narrower widths the displays move above the controls. In the smallest
+  windows, hover over Playhead for the selection details.
 
 Apply or discard draft text before changing the range or Loop. These changes
 are undoable, stop current playback and become part of the saved project.
@@ -185,9 +189,10 @@ opcodes and assignment settings are preserved in the project.
 Switching tabs keeps your edits. Choosing a different score or instrument
 with pending work offers **Apply**, **Discard** and **Cancel**. The choice
 covers the title, score and instrument together. Cancel keeps the current draft.
-**Apply** commits changes together in one history entry, stops active
-playback and refreshes the preview. When Java is enabled, the next Play regenerates the CSD. **Discard** restores the last committed
-values. Apply or discard drafts before using project undo or redo.
+**Edit → Apply Project Edits** commits the changes in one history entry, stops active
+playback and refreshes the preview. When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
+values. Apply or discard drafts before using **Undo Project Edit** or
+**Redo Project Edit** in the same menu.
 **Save** applies pending edits and writes the project. It refuses symlinks,
 read-only files and detected external changes. Failed saves retain history.
 Closing with unsaved work asks for confirmation.
@@ -231,10 +236,10 @@ the checkout's platform-specific `native/blue-engine/dist` directory.
 Blue Engine respects `LIBCSOUND_PATH` for Csound discovery.
 
 Only play trusted files. Csound runs options and opcodes with your
-permissions. Opening a file leaves audio stopped. Choose **Play project**
-or **Play CSD**, or press Cmd+R on macOS or Ctrl+R elsewhere. Press the same
-shortcut or choose **Stop** to end playback. Click the terminal icon beside
-the time display or open **Output** for the last 32 KiB of diagnostics.
+permissions. Opening a file leaves audio stopped. Choose **Play** or press
+Cmd+R on macOS or Ctrl+R elsewhere. Press the same shortcut or choose
+**Stop** to end playback. **View → Output** shows the last 32 KiB of
+diagnostics and opens automatically on playback failure.
 
 Each run starts a child process with a temporary CSD snapshot and `-odac`.
 Edits to the CSD buffer take effect on the next run. The working directory
@@ -307,6 +312,7 @@ The app uses the following components.
 
 - [Roboto 2.137](assets/fonts/NOTICE.txt), Copyright 2011 Google Inc., [Apache-2.0](../../LICENSES/Apache-2.0.txt). All 12 faces come unmodified from [Java Blue](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-plaf/src/main/resources/blue/plaf/fonts).
 - [objc2 0.6.5](https://github.com/madsmtm/objc2/tree/d7d2fa23ceaa5e6096c923b081040e5d81b3b9df/crates/objc2), Mads Marquart and contributors, [MIT](assets/objc2-MIT.txt). The macOS delegate routes Dock Quit through the window guards. Keep the MIT notice in the bundle and recheck the delegate when updating GPUI.
+- [objc2-app-kit 0.3.2](https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/framework-crates/objc2-app-kit) and [objc2-foundation 0.3.2](https://github.com/madsmtm/objc2/tree/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/framework-crates/objc2-foundation), Mads Marquart and contributors. The macOS menu uses the same bindings as GPUI to update Follow and Loop checkmarks in place. Blue uses the [MIT option](https://github.com/madsmtm/objc2/blob/7b1abfd750a2cacaea71d6a56ecfb83cb7de560b/LICENSE.md) and bundles the [notice](assets/objc2-MIT.txt).
 - [gpui_platform_apple 0.3.0](https://crates.io/crates/gpui_platform_apple/0.3.0), Apache-2.0, Copyright 2022–2025 Zed Industries, Inc. The native macOS font test uses the same Apple text backend as the app.
 - [blue-data](../../rust/README.md#provenance), the local GPL-3.0-or-later
   project reader and compiler with the [Blue MIT notice](../../rust/LICENSE-blue-data-MIT).

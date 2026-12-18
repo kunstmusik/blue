@@ -37,6 +37,7 @@ fn open_input(
 fn demo_focuses_the_csd_used_for_playback(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     cx.run_until_parked();
+    cx.update(|window, cx| assert!(window.is_action_available(&crate::ToggleCsd, cx)));
     cx.update(|window, cx| {
         let shell = shell.read(cx);
         let super::Playback::Editor(source, None) = &shell.playback else {
@@ -131,15 +132,15 @@ fn real_csd_playback(cx: &mut TestAppContext) {
         ),
         cx,
     );
-    click_play(cx);
+    click_transport(cx, "blue-play");
     assert!(cx.update(|_, cx| player.read(cx).active()));
     let (status, log) = wait_for_exit(&player, cx);
     assert_eq!(status, "Finished", "{log}");
     assert!(log.contains("GPUI_EDITED_BUFFER"));
     set_text(glass.clone(), cx);
-    click_play(cx);
+    click_transport(cx, "blue-play");
     assert!(cx.update(|_, cx| player.read(cx).active()));
-    click_play(cx);
+    click_transport(cx, "blue-stop");
     assert_eq!(cx.update(|_, cx| player.read(cx).status()), "Stopped");
     set_text(glass.replace("iHz = cpsmidinn(p4)", "iHz = )"), cx);
     cx.update(|window, cx| {
@@ -159,10 +160,10 @@ fn real_csd_playback(cx: &mut TestAppContext) {
     assert!(log.to_lowercase().contains("error"));
 }
 
-fn click_play(cx: &mut VisualTestContext) {
+fn click_transport(cx: &mut VisualTestContext, id: &'static str) {
     cx.run_until_parked();
-    let play = cx.debug_bounds("blue-play").unwrap();
-    cx.simulate_click(play.center(), Modifiers::default());
+    let button = cx.debug_bounds(id).unwrap();
+    cx.simulate_click(button.center(), Modifiers::default());
     cx.run_until_parked();
 }
 
@@ -207,7 +208,9 @@ fn rejected(cx: &mut TestAppContext, xml: &str, reason: &str) {
         preview.diagnostics
     );
     let (shell, cx) = open_input(cx, input);
-    click_play(cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(!window.is_action_available(&crate::ToggleCsd, cx)));
+    click_transport(cx, "blue-play");
     cx.simulate_keystrokes(crate::RUN_KEY);
     cx.run_until_parked();
     cx.update(|_, cx| {
@@ -255,6 +258,7 @@ fn project_opens_with_warnings_without_starting_audio(cx: &mut TestAppContext) {
     );
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
+    cx.update(|window, cx| assert!(window.is_action_available(&crate::ToggleCsd, cx)));
     cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Ready"));
 }
 
@@ -270,9 +274,9 @@ fn real_project_playback(cx: &mut TestAppContext) {
     cx.run_until_parked();
     let (status, log) = wait_for_exit(&player, cx);
     assert_eq!(status, "Finished", "{log}");
-    click_play(cx);
+    click_transport(cx, "blue-play");
     assert!(cx.update(|_, cx| player.read(cx).active()));
-    click_play(cx);
+    click_transport(cx, "blue-stop");
     assert_eq!(cx.update(|_, cx| player.read(cx).status()), "Stopped");
     assert_eq!(
         std::fs::read_to_string(dir.path().join("test project.BLUE")).unwrap(),
@@ -288,6 +292,7 @@ fn standalone_source_opens_without_unrelated_playback(cx: &mut TestAppContext) {
     std::fs::write(&path, text).unwrap();
     let (shell, cx) = open_input(cx, crate::open_input(Some(path)).unwrap());
     cx.run_until_parked();
+    cx.update(|window, cx| assert!(!window.is_action_available(&crate::ToggleCsd, cx)));
     cx.update(|window, cx| {
         let shell = shell.read(cx);
         let panes = &shell.groups[0].1;
@@ -312,6 +317,20 @@ fn standalone_source_opens_without_unrelated_playback(cx: &mut TestAppContext) {
     cx.simulate_keystrokes(crate::RUN_KEY);
     cx.run_until_parked();
     cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Ready"));
+
+    // A pending run must still be stoppable even when the source cannot start one.
+    let token = cx.update(|_, cx| {
+        shell.read(cx).player.clone().update(cx, |player, cx| {
+            cx.notify();
+            player.prepare()
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| assert!(window.is_action_available(&crate::ToggleCsd, cx)));
+    cx.dispatch_action(crate::ToggleCsd);
+    cx.run_until_parked();
+    assert!(token.load(std::sync::atomic::Ordering::Acquire));
+    cx.update(|window, cx| assert!(!window.is_action_available(&crate::ToggleCsd, cx)));
 }
 
 #[gpui::test]
@@ -795,6 +814,7 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
     .unwrap();
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
+    cx.update(|window, cx| assert!(window.is_action_available(&crate::ToggleCsd, cx)));
     let preview = cx.update(|_, cx| {
         let super::Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
@@ -830,8 +850,9 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
         let (_, doc) = preview.read(cx).java_snapshot().unwrap();
         assert_eq!(doc.project().unwrap().view().score_text, "i1 0 2 880 0.2");
     });
-    click_play(cx);
+    click_transport(cx, "blue-play");
     cx.run_until_parked();
+    assert!(cx.debug_bounds("output-status").is_some());
     cx.update(|_, cx| {
         let player = shell.read(cx).player.read(cx);
         assert!(player.failed && !player.active());

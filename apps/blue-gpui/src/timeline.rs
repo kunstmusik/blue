@@ -20,6 +20,7 @@ use gpui_kit::{
 
 const HEADER: f32 = 9.;
 const TICK: f32 = 4.;
+const RULER_HEIGHT: f32 = 20. / 16.;
 const ROW: f32 = 3.625;
 const MAX_ZOOM: u8 = 5;
 
@@ -147,6 +148,7 @@ pub(super) struct Timeline {
     player: Entity<Player>,
     gesture: Option<Gesture>,
     last_start: Option<f64>,
+    reveal_zero: bool,
     focus: FocusHandle,
 }
 
@@ -169,6 +171,7 @@ impl Timeline {
             player,
             gesture: None,
             last_start: None,
+            reveal_zero: false,
             focus: cx.focus_handle(),
             project,
             groups,
@@ -199,8 +202,16 @@ impl Timeline {
         sections
     }
 
+    pub(super) fn reveal_start(&mut self, cx: &mut Context<Self>) {
+        if self.path.is_empty() {
+            self.reveal_zero = true;
+            cx.notify();
+        }
+    }
+
     fn navigate(&mut self, location: Option<Location>, cx: &mut Context<Self>) {
         self.gesture = None;
+        self.reveal_zero = false;
         if let Some(location) = location {
             self.path.push(location);
         } else {
@@ -427,16 +438,21 @@ impl Render for Timeline {
         let project = self.project.read(cx);
         let transport = project.transport.as_ref().filter(|_| !nested);
         let editable = transport.is_some() && project.can_set_range(cx);
-        if let Some(g) = &self.gesture
-            && (!editable
-                || transport.map(|t| &t.patch) != Some(&g.base)
-                || window.rem_size() != g.rem)
-        {
+        let invalidated = self.gesture.as_ref().is_some_and(|g| {
+            !editable || transport.map(|t| &t.patch) != Some(&g.base) || window.rem_size() != g.rem
+        });
+        if invalidated {
             self.gesture = None;
         }
         let start = transport.map(|t| t.patch.range.start);
         let reveal = start.filter(|_| self.last_start != start);
-        if reveal.is_none() || self.scroll.bounds().size.width > px(0.) {
+        let cue = self.reveal_zero.then_some(0.);
+        let viewport_ready = self.scroll.bounds().size.width > px(0.);
+        let can_reveal = self.gesture.is_none() && viewport_ready;
+        if can_reveal {
+            self.reveal_zero = false;
+        }
+        if reveal.is_none() || viewport_ready {
             self.last_start = start;
         }
         let sections = self.sections();
@@ -447,19 +463,17 @@ impl Render for Timeline {
         } else if let Some(beat) = pointer {
             axis.extend_to(beat);
         }
-        if self.gesture.is_none()
-            && let Some(beat) = pointer.filter(|_| project.follow).or(reveal)
-        {
+        if can_reveal && let Some(beat) = cue.or(pointer.filter(|_| project.follow)).or(reveal) {
             self.follow(axis, beat, window.rem_size());
         }
         let mut body = div().w(rems(HEADER + axis.width())).flex_none().child(
             div()
                 .flex()
-                .h(rems(1.875))
+                .h(rems(RULER_HEIGHT))
                 .items_center()
-                .text_size(rems(0.75))
+                .bg(cx.theme().background)
+                .text_size(rems(11. / 16.))
                 .text_color(cx.theme().muted_foreground)
-                .font_family(cx.theme().mono_font_family.clone())
                 .child(div().w(rems(HEADER)).px_2().child(if nested {
                     "Local beats"
                 } else {
@@ -477,7 +491,11 @@ impl Render for Timeline {
                                 .absolute()
                                 .left(rems(i as f32 * TICK))
                                 .w(rems(TICK))
-                                .line_height(rems(1.875))
+                                .h_full()
+                                .border_l_1()
+                                .border_color(rgba(0xffffff2e))
+                                .pt(rems(1. / 16.))
+                                .line_height(rems(14. / 16.))
                                 .pl_1()
                                 .truncate()
                                 .child(axis.label(i))
@@ -522,7 +540,10 @@ impl Render for Timeline {
         if let Some(t) = transport {
             body = body.relative().children(self.overlay(axis, t, pointer));
         }
-        if reveal.is_some() && self.scroll.bounds().size.width == px(0.) {
+        if invalidated {
+            cx.notify();
+        }
+        if cue.or(reveal).is_some() && !viewport_ready {
             // ScrollHandle learns its viewport in prepaint, after first render.
             let timeline = cx.weak_entity();
             cx.defer(move |cx| {

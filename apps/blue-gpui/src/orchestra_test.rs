@@ -172,7 +172,8 @@ fn switch_answers_are_bound_to_the_current_body_and_protect_scripts(cx: &mut Tes
     let original = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().body.clone().unwrap());
     edit(&mut view, &p, "; first");
     view.dispatch_action(zoom::ZoomIn);
-    click(&mut view, "blue-reset-layout");
+    view.dispatch_action(crate::ResetLayout);
+    view.run_until_parked();
     show(&mut view, &shell);
     click(&mut view, "instrument-1");
     cx.simulate_prompt_answer("Cancel");

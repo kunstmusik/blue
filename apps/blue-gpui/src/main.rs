@@ -5,6 +5,7 @@ mod fonts;
 mod history;
 #[cfg(target_os = "macos")]
 mod macos;
+mod menus;
 mod panels;
 mod project;
 mod workbench;
@@ -31,7 +32,16 @@ gpui::actions!(
         SaveAsProject,
         ToggleCsd,
         ToggleFollow,
+        PreviousMarker,
+        NextMarker,
+        Rewind,
+        ToggleLoop,
+        ShowOutput,
+        ToggleRightDock,
+        ToggleBottomDock,
+        ResetLayout,
         ApplyProject,
+        DiscardProject,
         UndoProject,
         RedoProject,
         SaveProject
@@ -222,7 +232,7 @@ fn open_workbench(input: Input, cx: &mut App) {
         titlebar: Some(TitlebarOptions::default()),
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
             None,
-            size(px(1230.), px(800.)),
+            size(px(1200.), px(800.)),
             cx,
         ))),
         ..Default::default()

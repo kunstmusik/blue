@@ -1,13 +1,7 @@
 //! Native menus and pickers belong to the originating workbench. No Open
 //! operation replaces an existing session or inherits its execution options.
 use super::{Command, Input, Playback, Preview, Workbench};
-use gpui_kit::{
-    component::{
-        button::{Button, ButtonVariants},
-        menu::{DropdownMenu, PopupMenu},
-    },
-    *,
-};
+use gpui_kit::*;
 use std::path::PathBuf;
 
 fn items() -> [MenuItem; 8] {
@@ -25,37 +19,6 @@ fn items() -> [MenuItem; 8] {
 
 pub(crate) fn menu() -> Menu {
     Menu::new("File").items(items())
-}
-
-pub(super) fn entries(mut menu: PopupMenu, editable: bool) -> PopupMenu {
-    for item in items() {
-        match item {
-            MenuItem::Action { name, action, .. } => {
-                let needs_edit = action.as_any().is::<crate::SaveProject>()
-                    || action.as_any().is::<crate::SaveAsProject>();
-                menu = menu.menu_with_disabled(name, action, !editable && needs_edit);
-            }
-            MenuItem::Separator => menu = menu.separator(),
-            _ => {}
-        }
-    }
-    menu
-}
-
-pub(super) fn button(editable: bool) -> impl IntoElement {
-    Button::new("file")
-        .ghost()
-        .label("File")
-        .accessibility_label("File")
-        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, _| {
-            let size = window.viewport_size();
-            entries(
-                menu.scrollable(true)
-                    .max_w(size.width * 0.95)
-                    .max_h(size.height * 0.75),
-                editable,
-            )
-        })
 }
 
 fn project_path(mut path: PathBuf, save: bool) -> Result<PathBuf, String> {

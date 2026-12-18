@@ -1,14 +1,44 @@
-//! AppKit sends Dock Quit to the application delegate without asking each
-//! NSWindow to close. GPUI 0.3.0 only observes applicationWillTerminate:.
-//! Add the optional veto before AppKit caches the delegate's selectors.
-use crate::Workbench;
+//! AppKit integration for native menu state and the Dock Quit guard.
+use crate::{
+    Workbench,
+    menus::{FOLLOW_PLAYBACK, LOOP_RENDERING, PLAYBACK_MENU, PlaybackChecks},
+};
 use gpui_kit::AsyncApp;
 use objc2::{
+    MainThreadMarker,
     ffi::class_addMethod,
     runtime::{AnyClass, AnyObject, Imp, Sel},
     sel,
 };
+use objc2_app_kit::{NSApplication, NSControlStateValueOff, NSControlStateValueOn};
+use objc2_foundation::NSString;
 use std::{cell::RefCell, io};
+
+pub(crate) fn sync_playback_checks(checks: PlaybackChecks) {
+    let main_thread = MainThreadMarker::new().expect("GPUI renders on the main thread");
+    let application = NSApplication::sharedApplication(main_thread);
+    let Some(playback) = application
+        .mainMenu()
+        .and_then(|menu| menu.itemWithTitle(&NSString::from_str(PLAYBACK_MENU)))
+        .and_then(|item| item.submenu())
+    else {
+        return;
+    };
+
+    // Rebuilding the menu appends to GPUI's action table. Keep the installed items.
+    for (title, checked) in [
+        (FOLLOW_PLAYBACK, checks.follow),
+        (LOOP_RENDERING, checks.looping),
+    ] {
+        if let Some(item) = playback.itemWithTitle(&NSString::from_str(title)) {
+            item.setState(if checked {
+                NSControlStateValueOn
+            } else {
+                NSControlStateValueOff
+            });
+        }
+    }
+}
 
 thread_local! {
     static APP: RefCell<Option<AsyncApp>> = const { RefCell::new(None) };
@@ -33,6 +63,8 @@ extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) 
     request_quit()
 }
 
+// AppKit sends Dock Quit to the delegate without asking each NSWindow to close.
+// Install the optional veto before AppKit caches the delegate's selectors.
 pub fn install() -> io::Result<()> {
     let delegate = AnyClass::get(c"GPUIApplicationDelegate")
         .ok_or_else(|| io::Error::other("Missing GPUI application delegate"))?;

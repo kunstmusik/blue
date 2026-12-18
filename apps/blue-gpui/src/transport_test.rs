@@ -1,6 +1,6 @@
 use super::{
     Command, Playback, Preview, Workbench,
-    transport::{clock, position},
+    transport::format::{clock, playhead},
     zoom_test::{init, open},
 };
 use crate::Input;
@@ -79,8 +79,8 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let p = project.read(cx);
         assert_eq!(
-            position(p.transport.as_ref().unwrap(), Some(0.75)),
-            ("2.50".into(), "0:01.250".into())
+            playhead(p.transport.as_ref().unwrap(), one.range.start, Some(0.75)),
+            ["2.50", "0:01.250"]
         );
         assert_eq!(
             p.history.as_ref().unwrap().undo_label(),
@@ -173,46 +173,87 @@ fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn toolbar_adapts_without_overlapping_the_clock_or_view_menu(cx: &mut TestAppContext) {
+fn transport_matches_electron_geometry_and_reflows(cx: &mut TestAppContext) {
     let (_dir, _shell, _project, mut view) = setup(cx);
-    for rem in [
-        14, 16, 18, 21, 23, 24, 27, 32, 38, 41, 52, 64, 69, 73, 74, 77, 90,
+    for width in [
+        160, 186, 312, 354, 418, 420, 699, 700, 1100, 1189, 1190, 1200, 1359, 1360, 1440,
     ] {
-        view.simulate_resize(size(px(rem as f32 * 16.), px(780.)));
+        let width = width as f32;
+        view.simulate_resize(size(px(width), px(780.)));
         view.run_until_parked();
-        let mut right = px(0.);
-        for item in [
-            "blue-file",
-            "blue-previous",
-            "blue-next",
-            "blue-rewind",
-            "blue-play",
-            "blue-stop",
-            "blue-follow",
-            "blue-loop",
-            "blue-time",
-            "blue-view",
-            "blue-more",
-            "blue-reset-layout",
-        ] {
-            if let Some(b) = view.debug_bounds(item) {
-                assert!(
-                    b.left() >= right && b.right() <= px(rem as f32 * 16.),
-                    "{rem}rem {item} {b:?} previous {right:?}"
+        let mut bounds = |id| {
+            view.debug_bounds(id)
+                .unwrap_or_else(|| panic!("{width} {id}"))
+        };
+        let bar = bounds("blue-toolbar");
+        let playhead = bounds("blue-time");
+        let play = bounds("blue-play");
+        let stop = bounds("blue-stop");
+        assert_eq!(play.size, size(px(36.), px(36.)), "width {width}");
+        assert_eq!(play.right() + px(6.), stop.left());
+        assert!(stop.right() <= px(width));
+        assert!(playhead.left() >= px(0.) && playhead.right() <= px(width));
+        if width >= 354. {
+            for (i, id) in [
+                "blue-previous",
+                "blue-next",
+                "blue-rewind",
+                "blue-play",
+                "blue-stop",
+                "blue-follow",
+                "blue-loop",
+                "blue-audio",
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(bounds(id).left(), px(12. + i as f32 * 42.), "{width} {id}");
+                assert_eq!(bounds(id).size, play.size);
+            }
+            let selection = bounds("blue-range");
+            assert_eq!(playhead.right() + px(12.), selection.left());
+            assert!((playhead.left() + selection.right() - px(width)).abs() <= px(1.));
+            assert_eq!(playhead.top(), selection.top());
+            assert_eq!(playhead.size.height, selection.size.height);
+            if width >= 420. {
+                assert_eq!(
+                    playhead.size.width,
+                    px(if width >= 1360. { 236. } else { 192. })
                 );
-                right = b.right();
+                assert_eq!(
+                    selection.size.width,
+                    px(if width >= 1360. { 256. } else { 192. })
+                );
+                let live = bounds("blue-notes-off");
+                assert_eq!(live.right(), px(width - 12.));
+                assert!(live.bottom() <= bar.bottom());
+                assert_eq!(live.top() >= play.bottom(), width < 700.);
             }
         }
-        assert_eq!(view.debug_bounds("blue-time").is_some(), rem >= 21);
-        assert_eq!(view.debug_bounds("blue-range").is_some(), rem >= 52);
-        assert_eq!(view.debug_bounds("blue-stop").is_some(), rem >= 16);
+        if width >= 1190. {
+            assert_eq!(playhead.top(), bar.top() + px(10.));
+            assert_eq!(play.top(), bar.top() + px(15.));
+            assert_eq!(bar.size.height, px(67.));
+            assert!(bounds("blue-audio").right() < playhead.left());
+            assert!(bounds("blue-range").right() < bounds("blue-notes-off").left());
+        } else {
+            assert!(playhead.bottom() < play.top());
+        }
+        for id in ["blue-more", "blue-reset-layout"] {
+            assert!(view.debug_bounds(id).is_none());
+        }
+        for id in ["blue-file", "blue-view"] {
+            if let Some(menu) = view.debug_bounds(id) {
+                assert!(!cfg!(target_os = "macos") && menu.bottom() <= bar.top());
+            }
+        }
     }
 }
 
 #[test]
 fn clock_carries_milliseconds_across_minutes() {
     assert_eq!(clock(59.9997), "1:00.000");
-    assert_eq!(clock(3600.012), "60:00.012");
+    assert_eq!(clock(3600.012), "1:00:00.012");
     assert_eq!(clock(f64::INFINITY), "—");
 }
 
@@ -221,12 +262,12 @@ fn details_preserve_large_coordinates_and_display_the_effective_clock() {
     let mut t = Preview::untitled().transport.unwrap();
     t.patch.range.start = 100_000.;
     t.patch.range.end = 100_001.;
-    let lines = super::transport::details(&t, Some(0.25));
+    let lines = super::transport::details(&t, t.patch.range, Some(0.25));
     assert_eq!(
         lines,
         [
             "Beat 100000.25",
-            "1666:40.250",
+            "27:46:40.250",
             "START  100000",
             "END  100001",
             "LENGTH  1"
@@ -234,7 +275,113 @@ fn details_preserve_large_coordinates_and_display_the_effective_clock() {
     );
     t.patch.range.end = t.patch.range.start;
     assert_eq!(
-        &super::transport::details(&t, None)[3..],
+        &super::transport::details(&t, t.patch.range, None)[3..],
         ["END  —", "LENGTH  —"]
     );
+}
+
+fn menu(view: &mut VisualTestContext, group: &str, label: &str) {
+    view.update(|window, cx| {
+        let action = cx
+            .get_menus()
+            .unwrap()
+            .iter()
+            .find(|menu| menu.name.as_ref() == group)
+            .and_then(|menu| {
+                menu.items.iter().find_map(|item| match item {
+                    gpui::OwnedMenuItem::Action { name, action, .. } if name == label => {
+                        Some(action.boxed_clone())
+                    }
+                    _ => None,
+                })
+            })
+            .unwrap_or_else(|| panic!("missing {group} > {label}"));
+        window.dispatch_action(action, cx);
+    });
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    view.simulate_resize(size(px(160.), px(780.)));
+    view.run_until_parked();
+    for id in ["blue-previous", "blue-next", "blue-rewind"] {
+        assert!(view.debug_bounds(id).is_none());
+    }
+    let patch = |cx: &App| project.read(cx).transport.as_ref().unwrap().patch.clone();
+    let initial = cx.read(patch);
+    let token = view.update(|_, cx| {
+        shell.read(cx).player.clone().update(cx, |p, cx| {
+            cx.notify();
+            p.prepare()
+        })
+    });
+    for label in ["Previous Marker", "Rewind to Start"] {
+        menu(&mut view, "Playback", label);
+        assert_eq!(cx.read(patch), initial);
+        assert!(!token.load(Ordering::Acquire));
+    }
+    view.update(|window, cx| {
+        let editor = project.read(cx).draft.as_ref().unwrap().score.clone();
+        editor.update(cx, |e, cx| e.set_value("i1 0 1 222", window, cx));
+    });
+    view.run_until_parked();
+    for label in ["Next Marker", "Loop Rendering"] {
+        menu(&mut view, "Playback", label);
+        assert_eq!(cx.read(patch), initial);
+        assert!(cx.read(|cx| project.read(cx).pending(cx)));
+        assert!(!token.load(Ordering::Acquire));
+    }
+    menu(&mut view, "Edit", "Discard Draft");
+    assert!(!cx.read(|cx| project.read(cx).pending(cx)));
+    assert!(!token.load(Ordering::Acquire));
+    menu(&mut view, "Playback", "Next Marker");
+    assert_eq!(cx.read(patch).range.start, 1.);
+    assert!(token.load(Ordering::Acquire));
+    menu(&mut view, "Playback", "Rewind to Start");
+    assert_eq!(cx.read(patch).range, initial.range);
+}
+
+#[gpui::test]
+fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppContext) {
+    use gpui::component::dock::DockPlacement::{Bottom, Right};
+    let (_dir, shell, project, mut view) = setup(cx);
+    let open = |place| cx.read(|cx| shell.read(cx).area.read(cx).is_dock_open(place));
+    menu(&mut view, "View", "Toggle Right Dock");
+    menu(&mut view, "View", "Toggle Bottom Dock");
+    assert!(!open(Right) && !open(Bottom));
+    menu(&mut view, "View", "Output");
+    assert!(open(Bottom) && !open(Right));
+    assert!(view.debug_bounds("output-status").is_some());
+    menu(&mut view, "View", "Toggle Bottom Dock");
+    menu(&mut view, "View", "Reset Layout");
+    assert!(open(Right) && open(Bottom));
+    menu(&mut view, "View", "Toggle Bottom Dock");
+    assert!(!open(Bottom));
+    view.update(|_, cx| {
+        shell.read(cx).player.clone().update(cx, |p, cx| {
+            let token = p.prepare();
+            assert!(p.finish_preparation(&token, &Err("Preparation failed".into())));
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    assert!(open(Bottom));
+    assert!(view.debug_bounds("output-status").is_some());
+    menu(&mut view, "View", "Toggle Bottom Dock");
+    assert!(!open(Bottom));
+    menu(&mut view, "Playback", "Next Marker");
+    assert_eq!(
+        cx.read(|cx| project
+            .read(cx)
+            .transport
+            .as_ref()
+            .unwrap()
+            .patch
+            .range
+            .start),
+        1.
+    );
+    assert!(!open(Bottom));
 }

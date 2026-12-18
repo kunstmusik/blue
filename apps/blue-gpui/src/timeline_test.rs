@@ -364,8 +364,9 @@ fn distant_beat_stays_aligned_at_fractional_app_zoom(cx: &mut TestAppContext) {
 #[gpui::test]
 fn ruler_previews_then_commits_once_or_cancels(cx: &mut TestAppContext) {
     use gpui::MouseButton::Left;
-    let (_dir, _shell, p, mut view) = setup(cx, TARGETS);
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
     let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let preview = |cx: &App| shell.read(cx).preview_range(cx);
     let before = cx.read(patch);
     let a = view.debug_bounds("timeline-tick-1").unwrap().center();
     let b = view.debug_bounds("timeline-tick-3").unwrap().center();
@@ -376,14 +377,22 @@ fn ruler_previews_then_commits_once_or_cancels(cx: &mut TestAppContext) {
     for cancel in [true, false] {
         view.simulate_mouse_move(b, None, mods);
         view.simulate_mouse_down(b, Left, mods);
+        let anchor = cx.read(preview).unwrap();
+        assert!((anchor.start - 3.5).abs() < 0.02);
+        assert_eq!(anchor.end, -1.);
         view.simulate_mouse_move(a, Left, mods);
         view.run_until_parked();
+        let range = cx.read(preview).unwrap();
+        assert!((range.start - 1.5).abs() < 0.02);
+        assert_eq!(range.end, anchor.start);
         assert_eq!(cx.read(patch), before);
         assert!((view.debug_bounds("timeline-end").unwrap().left() - b.x).abs() <= px(1.));
         if cancel {
             view.simulate_keystrokes("escape");
+            assert_eq!(cx.read(preview), None);
         }
         view.simulate_mouse_up(a, Left, mods);
+        assert_eq!(cx.read(preview), None);
         view.run_until_parked();
         if cancel {
             assert_eq!(cx.read(patch), before);
@@ -428,15 +437,95 @@ fn magnified(shell: &Entity<Workbench>, view: &mut VisualTestContext) -> Entity<
     for _ in 0..MAX_ZOOM {
         click(view, "timeline-in");
     }
+    view.update(|_, cx| shell.read(cx).timeline.clone().unwrap())
+}
+
+#[gpui::test]
+fn rewind_clears_a_range_at_zero_and_reveals_it_in_a_narrow_score(cx: &mut TestAppContext) {
+    let xml = TARGETS.replacen("<score>", "<renderEndTime>3</renderEndTime><score>", 1);
+    let (_dir, shell, p, mut view) = setup(cx, &xml);
+    let timeline = magnified(&shell, &mut view);
+    let (area, scroll) = cx.read(|cx| {
+        (
+            shell.read(cx).area.clone(),
+            timeline.read(cx).scroll.clone(),
+        )
+    });
+    view.update(|window, cx| {
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Right, px(1180.), window, cx);
+        });
+    });
+    view.run_until_parked();
+    assert!(scroll.bounds().size.width < px(144.));
+
+    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let before = cx.read(patch);
+    assert_eq!((before.range.start, before.range.end), (0., 3.));
     view.update(|_, cx| {
-        shell.read(cx).groups[0].1[0]
-            .read(cx)
-            .content
-            .clone()
-            .downcast::<super::Timeline>()
-            .ok()
-            .unwrap()
-    })
+        timeline.update(cx, |_, cx| {
+            scroll.set_offset(gpui::point(px(-400.), px(0.)));
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("timeline-start").unwrap().right() < scroll.bounds().left());
+
+    click(&mut view, "blue-rewind");
+    let after = cx.read(patch);
+    assert_eq!((after.range.start, after.range.end), (0., -1.));
+    assert_eq!(after.revision, before.revision + 1);
+    assert!(
+        scroll
+            .bounds()
+            .contains(&view.debug_bounds("timeline-start").unwrap().center())
+    );
+    cx.read(|cx| {
+        let history = p.read(cx).history.as_ref().unwrap();
+        assert!(history.dirty());
+        assert_eq!(history.undo_label(), Some("Rewind to start"));
+    });
+    view.dispatch_action(crate::UndoProject);
+    assert_eq!(cx.read(patch).range, before.range);
+    assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+    view.dispatch_action(crate::RedoProject);
+    assert_eq!(cx.read(patch).range, after.range);
+    assert!(cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn rewind_and_previous_reveal_zero_without_a_range_edit(cx: &mut TestAppContext) {
+    let (_dir, shell, p, mut view) = setup(cx, TARGETS);
+    let timeline = magnified(&shell, &mut view);
+    let (player, scroll) = cx.read(|cx| {
+        let t = timeline.read(cx);
+        (t.player.clone(), t.scroll.clone())
+    });
+    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let before = cx.read(patch);
+    assert_eq!((before.range.start, before.range.end), (0., -1.));
+    view.update(|_, cx| {
+        p.update(cx, |p, cx| {
+            p.follow = false;
+            cx.notify();
+        });
+        player.update(cx, |player, cx| {
+            player.set_test_elapsed(Some(1.));
+            cx.notify();
+        });
+    });
+    for button in ["blue-rewind", "blue-previous"] {
+        scroll.set_offset(gpui::point(px(-400.), px(0.)));
+        click(&mut view, button);
+        assert!(
+            scroll
+                .bounds()
+                .contains(&view.debug_bounds("timeline-start").unwrap().center())
+        );
+        assert_eq!(cx.read(patch), before);
+        assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+        assert_eq!(cx.read(|cx| player.read(cx).elapsed()), Some(1.));
+    }
 }
 
 #[gpui::test]

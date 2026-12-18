@@ -831,6 +831,8 @@ dependencies = [
  "gpui-kit",
  "gpui_platform_apple",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "tempfile",
  "tree-sitter",
  "tree-sitter-csound",

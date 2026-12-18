@@ -108,7 +108,7 @@ impl Source {
 }
 
 impl Render for Source {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.editor.read(cx);
         let pos = state.cursor_position();
         let offset = state.cursor();
@@ -122,6 +122,9 @@ impl Render for Source {
             .map_or("", |node| node.kind());
         let (status, color) = self.status();
         let theme = cx.theme();
+        // On the shortest windows prefer a source line over secondary metadata.
+        let show_status =
+            window.viewport_size().height / window.rem_size() >= crate::menus::ROW_REM + 174. / 16.;
         div()
             .flex()
             .flex_col()
@@ -143,7 +146,7 @@ impl Render for Source {
                             .text_size(theme.mono_font_size * (14. / 13.)),
                     ),
             )
-            .child(
+            .children(show_status.then(|| {
                 div()
                     .flex()
                     .items_center()
@@ -182,7 +185,7 @@ impl Render for Source {
                         } else {
                             "In memory"
                         }
-                    )),
-            )
+                    ))
+            }))
     }
 }

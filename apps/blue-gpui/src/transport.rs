@@ -1,24 +1,96 @@
-//! Workbench transport. Read from the same document projection as the ruler.
-//! A cue changes the render range. Follow changes only this window's viewport.
-use super::{Command, Playback, Preview, Workbench, control};
-use blue_data::project::Transport;
+//! The workbench owns transport actions. Buttons and menus route to the same
+//! guarded document operations, even when high zoom moves controls off the bar.
+#[path = "transport/display.rs"]
+mod display;
+#[path = "transport/format.rs"]
+pub(super) mod format;
+use super::{Command, Playback, Preview, Workbench};
+use blue_data::project::{RenderRange, Transport};
 use gpui_kit::{
     assets::IconName,
     component::{
-        Disableable,
-        button::ButtonVariants,
-        menu::{PopupMenu, PopupMenuItem},
-        tooltip::Tooltip,
+        ActiveTheme, Disableable, Icon,
+        button::{Button, ButtonCustomVariant, ButtonVariants},
     },
     prelude::FluentBuilder,
     *,
 };
 
-const NAV_WIDTH: f32 = 38.;
-const RANGE_WIDTH: f32 = 52.;
+// At 100% these rem lengths match the Electron renderer's CSS pixels.
+fn unit(value: f32) -> Rems {
+    rems(value / 16.)
+}
+
+const BUTTON: f32 = 36.;
+const CARD: f32 = 46.25;
+const GAP: f32 = 10.;
+const BORDER: u32 = 0x0f3460;
+const SURFACE: u32 = 0x16213e;
+
+// Determine the rows once from the effective viewport. Dock sizing and the
+// actual header must agree, including after a zoom change in a short window.
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    width: f32,
+    height_available: f32,
+}
+
+impl Layout {
+    pub(super) fn new(window: &Window) -> Self {
+        let size = window.viewport_size();
+        let scale = window.rem_size() / px(16.);
+        let width = f32::from(size.width) / scale;
+        Self {
+            width,
+            height_available: f32::from(size.height) / scale - 16. * crate::menus::ROW_REM,
+        }
+    }
+
+    fn single_row(self) -> bool {
+        self.width >= 1190.
+    }
+    fn live_row(self) -> bool {
+        !self.short() && (420. ..700.).contains(&self.width)
+    }
+    fn short(self) -> bool {
+        !self.single_row() && self.height_available < 240.
+    }
+    fn values_only(self) -> bool {
+        !self.single_row() && self.height_available < 200.
+    }
+    fn card_height(self) -> f32 {
+        if self.values_only() { 20.25 } else { CARD }
+    }
+    fn horizontal_padding(self) -> f32 {
+        // Keep all four playback and mode buttons at 160 effective pixels.
+        if self.width < 186. { 3. } else { 12. }
+    }
+    fn spacing(self) -> f32 {
+        if self.short() { 2. } else { GAP }
+    }
+    fn height(self) -> f32 {
+        let mut height = 1. + 2. * self.spacing() + self.card_height();
+        if !self.single_row() {
+            height += self.spacing() + BUTTON;
+        }
+        if self.live_row() {
+            height += GAP + 25.;
+        }
+        height
+    }
+    pub(super) fn height_rem(self) -> f32 {
+        self.height() / 16.
+    }
+}
+
+enum Glyph {
+    Icon(IconName),
+    Follow,
+    Stop,
+}
 
 #[derive(Clone, Copy, PartialEq)]
-enum Cue {
+pub(super) enum Cue {
     Previous,
     Next,
     Rewind,
@@ -30,13 +102,25 @@ impl Cue {
     const NAVIGATION: [Self; 3] = [Self::Previous, Self::Next, Self::Rewind];
     const MODES: [Self; 2] = [Self::Follow, Self::Loop];
 
-    fn button(self) -> (&'static str, &'static str, IconName) {
+    fn button(self) -> (&'static str, &'static str, Glyph) {
         match self {
-            Self::Previous => ("blue-previous", "Previous marker", IconName::SkipBack),
-            Self::Next => ("blue-next", "Next marker", IconName::SkipForward),
-            Self::Rewind => ("blue-rewind", "Rewind to start", IconName::Rewind),
-            Self::Follow => ("blue-follow", "Follow playback", IconName::LocateFixed),
-            Self::Loop => ("blue-loop", "Loop playback", IconName::Repeat2),
+            Self::Previous => (
+                "blue-previous",
+                "Previous marker",
+                Glyph::Icon(IconName::SkipBack),
+            ),
+            Self::Next => (
+                "blue-next",
+                "Next marker",
+                Glyph::Icon(IconName::SkipForward),
+            ),
+            Self::Rewind => (
+                "blue-rewind",
+                "Rewind to start",
+                Glyph::Icon(IconName::Rewind),
+            ),
+            Self::Follow => ("blue-follow", "Follow playback", Glyph::Follow),
+            Self::Loop => ("blue-loop", "Loop playback", Glyph::Icon(IconName::Repeat)),
         }
     }
 
@@ -49,17 +133,13 @@ impl Cue {
     }
 
     fn enabled(self, p: &Preview, cx: &App) -> bool {
-        let Some(t) = &p.transport else { return false };
+        if p.transport.is_none() {
+            return false;
+        }
         if self == Self::Follow {
             return p.history.is_some();
         }
         p.can_set_range(cx)
-            && match self {
-                Self::Previous => t.previous_marker().is_some(),
-                Self::Next => t.next_marker().is_some(),
-                Self::Rewind => t.patch.range.start != 0. || t.patch.range.end >= 0.,
-                _ => true,
-            }
     }
 }
 
@@ -75,7 +155,7 @@ impl Workbench {
         }
     }
 
-    fn cue(&mut self, cue: Cue, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn cue(&mut self, cue: Cue, window: &mut Window, cx: &mut Context<Self>) {
         let Playback::Project(project) = &self.playback else {
             return;
         };
@@ -92,15 +172,31 @@ impl Workbench {
                 "Toggle loop playback"
             }
             Cue::Rewind => {
+                if patch.range.start == 0. && patch.range.end < 0. {
+                    return self.reveal_start(cx);
+                }
+                let project = project.clone();
                 patch.range.start = 0.;
                 patch.range.end = -1.;
-                "Rewind to start"
+                self.project_command(Command::Transport(&patch, "Rewind to start"), window, cx);
+                if project
+                    .read(cx)
+                    .transport
+                    .as_ref()
+                    .is_some_and(|t| t.patch.range == patch.range)
+                {
+                    self.reveal_start(cx);
+                }
+                return;
             }
             Cue::Previous | Cue::Next => {
                 let (Some(start), label) = (match cue {
                     Cue::Previous => (t.previous_marker(), "Move to previous marker"),
                     _ => (t.next_marker(), "Move to next marker"),
                 }) else {
+                    if cue == Cue::Previous {
+                        self.reveal_start(cx);
+                    }
                     return;
                 };
                 patch.range.start = start;
@@ -113,214 +209,225 @@ impl Workbench {
         self.project_command(Command::Transport(&patch, label), window, cx);
     }
 
-    pub(super) fn transport_menu(
-        &self,
-        mut menu: PopupMenu,
-        cx: &App,
-        shell: &WeakEntity<Self>,
-        width: f32,
-    ) -> PopupMenu {
-        let Playback::Project(project) = &self.playback else {
-            return menu;
-        };
-        let p = project.read(cx);
-        let Some(t) = &p.transport else { return menu };
-        if width < RANGE_WIDTH {
-            menu = menu.separator();
-            for line in details(t, self.player.read(cx).elapsed()) {
-                menu = menu.item(PopupMenuItem::label(line));
-            }
-        }
-        if p.history.is_none() || width >= NAV_WIDTH {
-            return menu;
-        }
-        menu = menu.separator();
-        for cue in Cue::NAVIGATION.into_iter().chain(Cue::MODES) {
-            let (_, name, _) = cue.button();
-            let shell = shell.clone();
-            menu = menu.item(
-                PopupMenuItem::new(name)
-                    .checked(cue.selected(p))
-                    .disabled(!cue.enabled(p, cx))
-                    .on_click(move |_, window, cx| {
-                        _ = shell.update(cx, |s, cx| s.cue(cue, window, cx));
-                    }),
-            );
-        }
-        menu.separator()
-    }
-
-    fn cue_button(cue: Cue, p: &Preview, cx: &Context<Self>) -> Div {
-        let (id, name, icon) = cue.button();
-        let selected = cue.selected(p);
+    fn cue_button(cue: Cue, project: Option<&Preview>, cx: &Context<Self>) -> Div {
+        let (id, name, glyph) = cue.button();
+        let selected = project.is_some_and(|p| cue.selected(p));
+        let enabled = project.is_some_and(|p| cue.enabled(p, cx));
         let tip = if cue == Cue::Follow {
             if cfg!(target_os = "macos") {
                 "Follow playback (⌘⇧F)"
             } else {
                 "Follow playback (Ctrl+Shift+F)"
             }
-        } else if p.pending(cx) {
+        } else if project.is_some_and(|p| p.pending(cx)) {
             "Apply or discard your draft first"
         } else {
             name
         };
-        div().debug_selector(move || id.into()).child(
-            control(name, icon)
-                .when(!selected, |b| b.ghost())
-                .when(selected, |b| b.info())
-                .disabled(!cue.enabled(p, cx))
-                .tooltip(tip)
-                .on_click(cx.listener(move |s, _, window, cx| s.cue(cue, window, cx))),
-        )
+        let button = icon_button(name, glyph, selected, cx)
+            .when(matches!(cue, Cue::Follow | Cue::Loop), |b| {
+                b.toggled(selected)
+            })
+            .tooltip(tip)
+            .on_click(cx.listener(move |s, _, window, cx| s.cue(cue, window, cx)));
+        control(id, button, enabled)
     }
 
-    pub(super) fn audio_controls(&self, width: f32, compact: bool, cx: &Context<Self>) -> Div {
-        let p = match &self.playback {
-            Playback::Project(preview) => Some(preview.read(cx)),
-            _ => None,
-        };
-        let t = p.and_then(|p| p.transport.as_ref());
-        let nav = p.filter(|p| p.history.is_some() && width >= NAV_WIDTH);
-        let player = self.player.read(cx);
-        let active = player.active();
-        let split = p.is_some_and(|p| p.history.is_some()) && width >= 16.;
-        let stopping = active && !split;
-        let blocked = matches!(self.playback, Playback::SourceOnly(_))
-            || p.is_some_and(|p| p.csd.is_none() && !p.java_enabled());
-        let play = if stopping {
-            "Stop playback"
-        } else if p.is_some_and(Preview::java_enabled) {
-            "Run Java and play"
-        } else if p.is_some() {
-            "Play project"
-        } else {
-            "Play CSD"
-        };
+    fn controls(&self, layout: Layout, project: Option<&Preview>, cx: &Context<Self>) -> Div {
+        let active = self.player.read(cx).active();
+        let blocked = !self.can_toggle_playback(cx);
         let tip = if blocked {
             "Open a playable CSD or Blue project"
-        } else if !stopping && p.is_some_and(Preview::java_enabled) {
+        } else if project.is_some_and(Preview::java_enabled) {
             "Play runs Java scripts with your permissions"
         } else if cfg!(target_os = "macos") {
             "Play or stop (⌘R)"
         } else {
             "Play or stop (Ctrl+R)"
         };
-        let show_clock = width >= 21.;
+        let play = icon_button("Play", Glyph::Icon(IconName::Play), false, cx)
+            .tooltip(tip)
+            .on_click(cx.listener(|s, _, w, cx| {
+                if !s.player.read(cx).active() {
+                    s.toggle_csd(w, cx);
+                }
+            }));
+        let stop = icon_button("Stop playback", Glyph::Stop, false, cx).on_click(cx.listener(
+            |s, _, w, cx| {
+                if s.player.read(cx).active() {
+                    s.toggle_csd(w, cx);
+                }
+            },
+        ));
+
         div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_1()
-            .when_some(nav, |el, p| {
-                el.children(Cue::NAVIGATION.map(|c| Self::cue_button(c, p, cx)))
+            .gap(unit(if layout.width < 186. { 2. } else { 6. }))
+            .when(layout.width >= 312., |row| {
+                row.children(Cue::NAVIGATION.map(|c| Self::cue_button(c, project, cx)))
             })
             .child(
-                div().debug_selector(|| "blue-play".into()).child(
-                    control(
-                        play,
-                        if stopping {
-                            IconName::Square
-                        } else {
-                            IconName::Play
-                        },
-                    )
-                    .when(stopping, |b| b.danger())
-                    .when(!stopping, |b| b.success())
-                    .when(!compact && t.is_none(), |b| b.label(play))
-                    .disabled(!stopping && (blocked || active))
-                    .tooltip(tip)
-                    .on_click(cx.listener(move |s, _, window, cx| {
-                        if stopping == s.player.read(cx).active() {
-                            s.toggle_csd(window, cx);
-                        }
-                    })),
-                ),
+                control("blue-play", play, !blocked && !active)
+                    .when(layout.width < 186., |b| b.mr(unit(4.))),
             )
-            .when(split, |el| {
-                el.child(
-                    div().debug_selector(|| "blue-stop".into()).child(
-                        control("Stop playback", IconName::Square)
-                            .disabled(!active)
-                            .when(active, |b| b.danger())
-                            .on_click(cx.listener(|s, _, window, cx| {
-                                if s.player.read(cx).active() {
-                                    s.toggle_csd(window, cx)
-                                }
-                            })),
-                    ),
+            .child(control("blue-stop", stop, active))
+            .when(layout.width >= 160., |row| {
+                row.children(Cue::MODES.map(|c| Self::cue_button(c, project, cx)))
+            })
+            .when(layout.width >= 354., |row| {
+                let audio = icon_button("Project Audio", Glyph::Icon(IconName::Power), false, cx)
+                    .tooltip("Project Audio requires a shared engine session");
+                row.child(control("blue-audio", audio, false))
+            })
+    }
+
+    pub(super) fn transport_bar(&self, layout: Layout, cx: &Context<Self>) -> Div {
+        let project = match &self.playback {
+            Playback::Project(preview) => Some(preview.read(cx)),
+            _ => None,
+        };
+        let controls = self.controls(layout, project, cx);
+        let cards = || {
+            display::cards(
+                layout,
+                project.and_then(|p| p.transport.as_ref()),
+                self.preview_range(cx),
+                self.player.read(cx).elapsed(),
+                cx,
+            )
+        };
+        let bar = div()
+            .debug_selector(|| "blue-toolbar".into())
+            .w_full()
+            .h(unit(layout.height()))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(unit(layout.spacing()))
+            .px(unit(layout.horizontal_padding()))
+            .py(unit(layout.spacing()))
+            .bg(rgb(SURFACE))
+            .border_b_1()
+            .border_color(rgb(BORDER));
+        if layout.single_row() {
+            // Equal tracks on both sides of the readouts, regardless of which
+            // engine capabilities are available in the left and right groups.
+            let side = || div().flex().min_w_0().flex_1().items_center();
+            bar.child(side().child(controls))
+                .child(cards())
+                .child(side().justify_end().child(live(cx)))
+        } else {
+            bar.flex_col()
+                .child(cards())
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .w_full()
+                        .justify_between()
+                        .child(controls)
+                        .when(layout.width >= 700., |row| row.child(live(cx))),
                 )
-            })
-            .when_some(nav, |el, p| {
-                el.children(Cue::MODES.map(|c| Self::cue_button(c, p, cx)))
-            })
-            .when_some(t.filter(|_| show_clock), |el, t| {
-                el.child(display(t, player.elapsed(), width >= RANGE_WIDTH, active))
-            })
-            .when(!compact || (width >= NAV_WIDTH && t.is_some()), |el| {
-                let status = if blocked {
-                    "Unavailable".into()
-                } else if player.failed {
-                    "Failed".into()
-                } else {
-                    player.status()
-                };
-                el.child(
-                    control(
-                        "Show engine output",
-                        if player.failed {
-                            IconName::TriangleAlert
-                        } else {
-                            IconName::SquareTerminal
-                        },
-                    )
-                    .ghost()
-                    .when(player.failed, |b| b.danger())
-                    .when(t.is_none(), |b| b.label(status.clone()))
-                    .tooltip(format!("Output · {status}"))
-                    .on_click(cx.listener(|s, _, window, cx| s.show_output(window, cx))),
-                )
-            })
+                .when(layout.live_row(), |bar| {
+                    bar.child(div().flex().w_full().justify_end().child(live(cx)))
+                })
+        }
     }
 }
 
-fn beats(value: f64) -> String {
-    if !value.is_finite() || value < 0. {
-        "—".into()
-    } else if value >= 100_000. {
-        format!("{value:.2e}")
+// Keep kit focus, keyboard and accessibility handling. The palette is shared
+// by every button, including Play and Stop, per renderer/styles/index.css.
+fn button(name: &'static str, selected: bool, cx: &App) -> Button {
+    let accent = cx.theme().primary;
+    let edge = if selected {
+        accent
     } else {
-        format!("{value:.2}")
+        accent.opacity(0.2)
+    };
+    let fill = if selected { accent } else { rgb(BORDER).into() };
+    let fg = if selected {
+        rgb(0x08101e)
+    } else {
+        rgb(0xffffff)
+    };
+    let hover = if selected {
+        rgb(0x598cd6).into()
+    } else {
+        accent.opacity(0.2)
+    };
+    let variant = ButtonCustomVariant::new(cx)
+        .foreground(fg.into())
+        .hover(hover)
+        .active(hover);
+    let b = Button::new(name)
+        .custom(variant)
+        .accessibility_label(name)
+        .tooltip(name)
+        .bg(fill)
+        .text_color(fg)
+        .border_1()
+        .border_color(edge);
+    Styled::rounded(b, unit(8.))
+}
+
+fn icon_button(name: &'static str, glyph: Glyph, selected: bool, cx: &App) -> Button {
+    let b = button(name, selected, cx).size(unit(BUTTON)).px_0();
+    match glyph {
+        Glyph::Icon(icon) => b.child(Icon::new(icon).size(unit(16.))),
+        Glyph::Follow => b.child(
+            div()
+                .font_family(cx.theme().mono_font_family.clone())
+                .text_size(unit(13.))
+                .line_height(unit(16.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("F"),
+        ),
+        // The 16px Lucide Square with its stroke and currentColor fill.
+        Glyph::Stop => b.child(div().size(unit(13.333)).rounded(unit(2.)).bg(rgb(0xffffff))),
     }
 }
 
-pub(super) fn clock(seconds: f64) -> String {
-    let ms = (seconds * 1000.).round();
-    if !ms.is_finite() || ms < 0. || ms >= u64::MAX as f64 {
-        return "—".into();
-    }
-    let ms = ms as u64;
-    format!("{}:{:02}.{:03}", ms / 60_000, (ms / 1000) % 60, ms % 1000)
+fn control(id: &'static str, button: Button, enabled: bool) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .debug_selector(move || id.into())
+        .when(!enabled, |el| el.opacity(0.4))
+        .child(button.disabled(!enabled))
 }
 
-pub(super) fn position(t: &Transport, elapsed: Option<f64>) -> (String, String) {
-    let start = t.patch.range.start;
-    let seconds = t.seconds_at(start) + elapsed.unwrap_or(0.);
-    let beat = elapsed.map_or(start, |e| t.playhead(e));
-    (beats(beat), clock(seconds))
+fn live(cx: &App) -> Div {
+    let b = button("All Notes Off", false, cx)
+        .h(unit(25.))
+        .px(unit(10.))
+        .tooltip("All Notes Off requires Blue Live")
+        .child(
+            div()
+                .text_size(unit(12.))
+                .line_height(unit(15.))
+                .font_weight(FontWeight::MEDIUM)
+                .child("All Notes Off"),
+        );
+    control("blue-notes-off", b, false)
 }
 
-fn selection(t: &Transport) -> [(&'static str, f64); 3] {
-    let r = t.patch.range;
-    let end = if r.end > r.start { r.end } else { -1. };
-    [("START", r.start), ("END", end), ("LENGTH", end - r.start)]
-}
-
-// The overflow menu and readout tooltip retain coordinates that would be
-// indistinguishable in a short display, even on very long scores.
-pub(super) fn details(t: &Transport, elapsed: Option<f64>) -> Vec<String> {
-    let beat = elapsed.map_or(t.patch.range.start, |e| t.playhead(e));
-    let mut lines = vec![format!("Beat {beat}"), position(t, elapsed).1];
-    for (label, value) in selection(t) {
+// Keep precise coordinates available even when card values truncate.
+pub(super) fn details(t: &Transport, range: RenderRange, elapsed: Option<f64>) -> Vec<String> {
+    let (beat, seconds) = format::display_position(t, range.start, elapsed);
+    let mut lines = vec![format!("Beat {beat}"), format::clock(seconds)];
+    let end = if range.end > range.start {
+        range.end
+    } else {
+        -1.
+    };
+    for (label, value) in [
+        ("START", range.start),
+        ("END", end),
+        ("LENGTH", end - range.start),
+    ] {
         let text = if value < 0. {
             "—".into()
         } else {
@@ -329,78 +436,4 @@ pub(super) fn details(t: &Transport, elapsed: Option<f64>) -> Vec<String> {
         lines.push(format!("{label}  {text}"));
     }
     lines
-}
-
-fn display(
-    t: &Transport,
-    elapsed: Option<f64>,
-    show_range: bool,
-    active: bool,
-) -> impl IntoElement + use<> {
-    let (beat, time) = position(t, elapsed);
-    let tip = details(t, elapsed).join("\n");
-    div()
-        .id("transport-time")
-        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-        .debug_selector(|| "blue-time".into())
-        .flex()
-        .items_center()
-        .ml_1()
-        .px_2()
-        .h(rems(3.))
-        .rounded(rems(0.375))
-        .bg(rgb(0x0a1225))
-        .border_1()
-        .border_color(rgb(0x304467))
-        .text_size(rems(0.8125))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .w(rems(7.))
-                .overflow_hidden()
-                .child(
-                    div()
-                        .flex()
-                        .items_baseline()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(rems(1.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(if active { rgb(0x56edaf) } else { rgb(0x92daff) })
-                                .child(beat),
-                        )
-                        .child(
-                            div()
-                                .text_size(rems(0.6875))
-                                .text_color(rgb(0x98b1d1))
-                                .child("beats"),
-                        ),
-                )
-                .child(div().truncate().text_color(rgb(0xd2def3)).child(time)),
-        )
-        .when(show_range, |el| {
-            el.child(
-                div()
-                    .flex()
-                    .border_l_1()
-                    .border_color(rgb(0x304467))
-                    .debug_selector(|| "blue-range".into())
-                    .children(selection(t).map(|(name, value)| {
-                        div()
-                            .w(rems(4.25))
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(rems(0.68))
-                                    .text_color(rgb(0x98b1d1))
-                                    .child(name),
-                            )
-                            .child(div().font_weight(FontWeight::MEDIUM).child(beats(value)))
-                    })),
-            )
-        })
 }

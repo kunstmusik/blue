@@ -1,5 +1,5 @@
 //! Exercise the rendered shell and the same GPUI action dispatch used by menus.
-use super::{Playback, TOOLBAR_HEIGHT_REM, Workbench};
+use super::{Playback, Workbench, transport::Layout};
 use crate::{
     Input,
     zoom::{self, ActualSize, ZoomIn, ZoomOut, preferences::Preferences},
@@ -58,16 +58,10 @@ fn check(view: &mut VisualTestContext, percent: u16) {
         window.viewport_size()
     });
     let toolbar = view.debug_bounds("blue-toolbar").unwrap();
-    approx(toolbar.size.height, px(16. * TOOLBAR_HEIGHT_REM * scale));
-    for selector in [
-        "blue-play",
-        "blue-view",
-        if view.debug_bounds("blue-more").is_some() {
-            "blue-more"
-        } else {
-            "blue-reset-layout"
-        },
-    ] {
+    let height = view.update(|window, _| Layout::new(window).height_rem());
+    approx(toolbar.size.height, px(16. * height * scale));
+    assert!(toolbar.bottom() < viewport.height);
+    for selector in ["blue-play", "blue-stop"] {
         let b = view.debug_bounds(selector).unwrap();
         assert!(
             b.size.width > px(0.)
@@ -133,7 +127,7 @@ fn zoom_shortcuts_and_menu_preserve_focused_input(cx: &mut TestAppContext) {
     assert_eq!(menus[2].name.as_ref(), "Edit");
     assert_eq!(menus[3].name.as_ref(), "View");
     let expected = [("Zoom In", 110), ("Zoom Out", 100), ("Actual Size", 100)];
-    assert_eq!(menus[3].items.len(), expected.len());
+    assert!(menus[3].items.len() >= expected.len());
     for (entry, (label, level)) in menus[3].items.iter().zip(expected) {
         let OwnedMenuItem::Action { name, action, .. } = entry else {
             panic!()
@@ -146,6 +140,10 @@ fn zoom_shortcuts_and_menu_preserve_focused_input(cx: &mut TestAppContext) {
         check(&mut view, level);
     }
     // The in-window View trigger and keyboard navigation also work without a native menu.
+    if cfg!(target_os = "macos") {
+        assert!(view.debug_bounds("blue-view").is_none());
+        return;
+    }
     let button = view.debug_bounds("blue-view").unwrap();
     view.simulate_click(button.center(), Modifiers::default());
     view.run_until_parked();
@@ -378,15 +376,22 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
         assert!(history.undo_label().is_none());
         assert!(p.csd.as_ref().unwrap().contains("550"));
     });
-    let more = view.debug_bounds("blue-more").unwrap();
-    assert!(more.right() <= px(780.));
-    view.simulate_click(more.center(), Modifiers::default());
-    view.run_until_parked();
-    view.simulate_keystrokes("down enter");
+    let menus = cx.read(|cx| cx.get_menus().unwrap());
+    let apply = menus[2]
+        .items
+        .iter()
+        .find_map(|entry| match entry {
+            OwnedMenuItem::Action { name, action, .. } if name == "Apply Project Edits" => {
+                Some(action)
+            }
+            _ => None,
+        })
+        .unwrap();
+    view.update(|window, cx| window.dispatch_action(apply.boxed_clone(), cx));
     view.run_until_parked();
     let dirty = |cx: &gpui::App| preview.read(cx).history.as_ref().unwrap().dirty();
     view.update(|_, cx| {
-        assert!(dirty(cx), "Apply from More should commit the draft");
+        assert!(dirty(cx), "Apply from Edit should commit the draft");
         assert!(preview.read(cx).csd.as_ref().unwrap().contains("660"));
     });
     view.dispatch_action(ActualSize);
@@ -420,14 +425,7 @@ fn zoom_resets_exactly_from_every_level_in_a_small_window(cx: &mut TestAppContex
             view.dispatch_action(ZoomIn);
         }
         check(&mut view, (100 + steps * 10) as u16);
-        if steps == 20 {
-            let button = view.debug_bounds("blue-view").unwrap();
-            view.simulate_click(button.center(), Modifiers::default());
-            view.run_until_parked();
-            view.simulate_keystrokes("down down down enter");
-        } else {
-            view.dispatch_action(ActualSize);
-        }
+        view.dispatch_action(ActualSize);
         check(&mut view, 100);
         assert_eq!(view.debug_bounds("source-editor").unwrap(), baseline);
     }
@@ -512,4 +510,45 @@ fn zoom_leaves_authored_timeline_and_piano_roll_scales_untouched(cx: &mut TestAp
     view.dispatch_action(ActualSize);
     check(&mut view, 100);
     assert_eq!(snapshot(&mut view), authored);
+}
+
+#[gpui::test]
+fn zoom_short_transport_keeps_time_and_editor_visible(cx: &mut TestAppContext) {
+    init(cx);
+    let (_, mut view) = open(cx, starter());
+    for _ in 0..20 {
+        view.dispatch_action(ZoomIn);
+    }
+    for (width, height) in [(1100., 700.), (1440., 700.), (480., 900.), (480., 510.)] {
+        view.simulate_resize(size(px(width), px(height)));
+        check(&mut view, 300);
+        let bar = view.debug_bounds("blue-toolbar").unwrap();
+        let play = view.debug_bounds("blue-play").unwrap();
+        let time = view.debug_bounds("blue-time").unwrap();
+        assert!(time.left() >= px(0.) && time.bottom() <= play.top() && time.right() <= px(width));
+        let mut right = view.debug_bounds("blue-stop").unwrap().right();
+        for selector in ["blue-follow", "blue-loop"] {
+            let button = view.debug_bounds(selector).unwrap();
+            assert!(button.left() >= right && button.right() <= px(width));
+            assert_eq!(button.top(), play.top());
+            right = button.right();
+        }
+        if width >= 1100. {
+            approx(time.size.height, px(46.25 * 3.));
+            let range = view.debug_bounds("blue-range").unwrap();
+            assert!(
+                range.left() >= time.right()
+                    && range.right() <= px(width)
+                    && range.bottom() <= play.top()
+            );
+        }
+        assert!(view.debug_bounds("blue-notes-off").is_none());
+        let editor = view.debug_bounds("source-editor").unwrap();
+        assert!(
+            editor.top() >= bar.bottom()
+                && editor.top() < px(height)
+                && editor.size.height > px(0.),
+            "{editor:?} {bar:?}"
+        );
+    }
 }
