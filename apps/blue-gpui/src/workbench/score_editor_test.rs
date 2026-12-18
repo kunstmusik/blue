@@ -167,6 +167,91 @@ fn document<'a>(project: &'a Entity<ProjectEditor>, cx: &'a gpui::App) -> &'a Pr
     project.read(cx).history().unwrap().document()
 }
 
+#[gpui::test]
+fn layer_buttons_reconcile_generation_history_and_the_saved_file(cx: &mut TestAppContext) {
+    use std::sync::atomic::Ordering;
+    let score = crate::test_support::UNTITLED.replace(
+        "</soundLayer>",
+        r#"</soundLayer>
+        <soundLayer name="Bass">
+          <soundObject type="blue.soundObject.GenericScore">
+            <name>Bass</name>
+            <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+            <subjectiveDuration type="BEATS"><csoundBeats>4</csoundBeats></subjectiveDuration>
+            <score>i1 0 4 111.25</score>
+          </soundObject>
+        </soundLayer>"#,
+    );
+    let (dir, shell, project, mut view) = setup(cx, &score, true);
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    let prepare = |view: &mut VisualTestContext| {
+        view.update(|_, cx| player.update(cx, |player, _| player.prepare()))
+    };
+    let current = |cx: &gpui::App| project.read(cx).csd().unwrap();
+    let dirty = |cx: &gpui::App| project.read(cx).history().unwrap().dirty();
+    let before = cx.read(current);
+    assert!(before.contains("293.66") && before.contains("111.25"));
+    let draft = cx.read(|cx| project.read(cx).draft.as_ref().unwrap().score.clone());
+    let layers = cx.read(|cx| document(&project, cx).keyed_score_timeline());
+    let token = prepare(&mut view);
+    click(&mut view, "timeline-mute-0-0");
+    assert!(token.load(Ordering::Acquire));
+    let muted = cx.read(current);
+    assert!(!muted.contains("293.66") && muted.contains("111.25"));
+    assert!(cx.read(dirty));
+    cx.read(|cx| {
+        let next = document(&project, cx).keyed_score_timeline();
+        assert!(next[0].layers[0].muted);
+        assert_eq!(next[0].layers[0].key, layers[0].layers[0].key);
+        assert_eq!(next[0].layers[0].objects, layers[0].layers[0].objects);
+        assert_eq!(project.read(cx).draft.as_ref().unwrap().score, draft);
+    });
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(!cx.read(dirty));
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(reopened.csd().unwrap(), muted);
+    assert!(
+        reopened
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()[0]
+            .layers[0]
+            .muted
+    );
+    let undo = prepare(&mut view);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert!(undo.load(Ordering::Acquire));
+    assert!(cx.read(dirty));
+    assert_eq!(cx.read(current), before);
+    assert_eq!(
+        cx.read(|cx| document(&project, cx).keyed_score_timeline()),
+        layers
+    );
+    let redo = prepare(&mut view);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert!(redo.load(Ordering::Acquire));
+    assert!(!cx.read(dirty));
+    assert_eq!(cx.read(current), muted);
+    click(&mut view, "timeline-mute-0-0");
+    click(&mut view, "timeline-solo-0-1");
+    assert_eq!(cx.read(current), muted);
+    view.update(|window, cx| {
+        draft.update(cx, |e, cx| e.set_value("unsaved", window, cx));
+    });
+    view.run_until_parked();
+    let revision = cx.read(|cx| document(&project, cx).revision());
+    click(&mut view, "timeline-solo-0-1");
+    cx.read(|cx| {
+        assert_eq!(document(&project, cx).revision(), revision);
+        assert_eq!(draft.read(cx).value().as_ref(), "unsaved");
+        assert!(project.read(cx).pending(cx));
+    });
+}
+
 fn structure(
     shell: &Entity<Workbench>,
     project: &Entity<ProjectEditor>,

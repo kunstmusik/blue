@@ -1,0 +1,352 @@
+//! Timeline header presentation and button dispatch.
+use super::*;
+use blue_data::project::LayerMuteSoloAuthority;
+use gpui_kit::component::{button::ButtonCustomVariant, input::Input, popover::Popover};
+
+#[derive(Clone, Copy)]
+pub(in crate::workbench::timeline) struct LayerPosition(
+    pub(in crate::workbench::timeline) usize,
+    pub(in crate::workbench::timeline) usize,
+);
+
+impl LayerPosition {
+    pub(super) fn selector(self, control: &str) -> String {
+        format!("timeline-{control}-{}-{}", self.0, self.1)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::workbench::timeline) enum LayerContext {
+    Pattern,
+    Sound,
+    Track,
+}
+
+impl LayerContext {
+    pub(in crate::workbench::timeline) fn from_kind(kind: &str) -> Self {
+        match kind {
+            "patterns" => Self::Pattern,
+            "tracks" => Self::Track,
+            _ => Self::Sound,
+        }
+    }
+}
+
+pub(in crate::workbench::timeline) struct LayerHeader {
+    pub(in crate::workbench::timeline) position: LayerPosition,
+    pub(in crate::workbench::timeline) context: LayerContext,
+    pub(in crate::workbench::timeline) minimum: u64,
+}
+
+struct LayerControls<'a> {
+    position: LayerPosition,
+    layer: &'a TimelineLayer,
+    name: &'a str,
+    scope: Option<&'a LayerScope>,
+    compact: bool,
+    rem: Pixels,
+}
+
+fn header_button(id: &'static str, width: f32) -> Button {
+    Button::new(id)
+        .ghost()
+        .compact()
+        .min_w_0()
+        .w(unit(width))
+        .h(unit(16.))
+        .p_0()
+        .rounded(px(0.))
+}
+
+impl Timeline {
+    pub(in crate::workbench::timeline) fn layer_header(
+        &self,
+        header: LayerHeader,
+        layer: &TimelineLayer,
+        axis: Axis,
+        rem: Pixels,
+        cx: &Context<Self>,
+    ) -> Div {
+        let LayerHeader {
+            position,
+            context,
+            minimum,
+        } = header;
+        let scope = self.scope_for_layer(layer, cx);
+        let name = if layer.name.is_empty() {
+            format!("Layer {}", position.1 + 1)
+        } else {
+            layer.name.clone()
+        };
+        let compact = axis.header < crate::style::rem_value(130.);
+        let controls = LayerControls {
+            position,
+            layer,
+            name: &name,
+            scope: scope.as_ref(),
+            compact,
+            rem,
+        };
+        let inline = self
+            .draft_input(layer, DraftKind::Name)
+            .map(|input| (input, "Layer name"))
+            .or_else(|| {
+                self.draft_input(layer, DraftKind::Height)
+                    .map(|input| (input, "Layer height in pixels"))
+            });
+        let name_label = div()
+            .id("layer-name")
+            .debug_selector(move || position.selector("layer-name"))
+            .h(unit(19.))
+            .flex_1()
+            .min_w_0()
+            .text_size(unit(13.))
+            .font_weight(FontWeight::NORMAL)
+            .line_height(unit(18.))
+            .text_color(rgb(palette::LAYER_TEXT))
+            .when_some(inline, |el, (input, label)| {
+                el.child(
+                    Input::new(input)
+                        .h(unit(18.))
+                        .appearance(false)
+                        .aria_label(label),
+                )
+            })
+            .when(inline.is_none(), |el| {
+                el.child(div().truncate().child(name.clone()))
+                    .when(layer.audio_clip_count > 0, |el| {
+                        let clips = format!("Audio clips: {}", layer.audio_clip_count);
+                        el.tooltip(move |window, cx| Tooltip::new(clips.clone()).build(window, cx))
+                    })
+                    .when_some(scope.clone(), |el, target| {
+                        let key_target = target.clone();
+                        el.tab_index(0)
+                            .aria_label(format!("Layer name: {name}"))
+                            .on_key_down(cx.listener(move |s, e: &KeyDownEvent, w, cx| {
+                                if e.keystroke.key == "enter" {
+                                    cx.stop_propagation();
+                                    s.start_layer_draft(&key_target, DraftKind::Name, w, cx);
+                                }
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |s, e: &MouseDownEvent, w, cx| {
+                                    if e.click_count == 2 {
+                                        w.prevent_default();
+                                        cx.stop_propagation();
+                                        s.start_layer_draft(&target, DraftKind::Name, w, cx);
+                                    }
+                                }),
+                            )
+                    })
+            });
+        let panel = div()
+            .id("layer-header")
+            .relative()
+            .h_full()
+            .flex_1()
+            .min_w_0()
+            .bg(rgb(palette::SURFACE))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap(unit(1.))
+                    .pl(unit(if compact { 6. } else { 8. }))
+                    .pr(unit(4.))
+                    .pt(unit(2.))
+                    .child(name_label)
+                    .child(self.layer_color(&controls, cx))
+                    .children([
+                        self.layer_toggle(&controls, LayerToggle::Mute, cx),
+                        self.layer_toggle(&controls, LayerToggle::Solo, cx),
+                    ])
+                    .when(
+                        !matches!(context, LayerContext::Pattern) && axis.header >= HEADER,
+                        |el| el.pr(unit(47.)),
+                    ),
+            );
+        let panel = if let Some(scope) = scope.filter(|_| layer.default_height.is_some()) {
+            let grip = self.layer_resize_handle(
+                position,
+                ResizeEdge::new(layer.height, minimum),
+                &scope,
+                axis,
+                cx,
+            );
+            self.layer_height_menu(panel.child(grip), layer.height, &scope, context, cx)
+        } else {
+            panel.into_any_element()
+        };
+        div()
+            .flex()
+            .w(rems(axis.header))
+            .flex_none()
+            .pr(unit(if compact { 6. } else { 12. }))
+            .bg(rgb(palette::LAYER_HEADER))
+            .child(panel)
+    }
+
+    fn layer_toggle(
+        &self,
+        controls: &LayerControls<'_>,
+        toggle: LayerToggle,
+        cx: &Context<Self>,
+    ) -> Div {
+        let LayerControls {
+            position,
+            layer,
+            name,
+            scope,
+            compact,
+            ..
+        } = *controls;
+        let width = if compact { 18. } else { 20. };
+        let (id, mark, active, action, active_bg, active_text, edit) = match toggle {
+            LayerToggle::Mute => (
+                "mute",
+                "M",
+                layer.muted,
+                if layer.muted { "Unmute" } else { "Mute" },
+                palette::LAYER_MUTE,
+                palette::LAYER_MUTE_TEXT,
+                LayerEdit::SetMuted {
+                    muted: !layer.muted,
+                },
+            ),
+            LayerToggle::Solo => (
+                "solo",
+                "S",
+                layer.solo,
+                if layer.solo { "Unsolo" } else { "Solo" },
+                palette::LAYER_SOLO,
+                palette::LAYER_SOLO_TEXT,
+                LayerEdit::SetSolo { solo: !layer.solo },
+            ),
+        };
+        let audio = layer.mute_solo_authority;
+        let label = match audio {
+            LayerMuteSoloAuthority::Event => format!("{action} layer {name}"),
+            LayerMuteSoloAuthority::Audio => format!("{action} mixer channel for {name}"),
+            LayerMuteSoloAuthority::UnlinkedAudio => format!("No mixer channel for {name}"),
+        };
+        let target = scope.cloned();
+        let enabled = target.is_some() && !matches!(audio, LayerMuteSoloAuthority::UnlinkedAudio);
+        div()
+            .debug_selector(move || position.selector(id))
+            .flex_none()
+            .rounded(unit(3.))
+            .when(active, |el| el.bg(rgb(active_bg)))
+            .when(!active, |el| {
+                el.border_1()
+                    .border_color(rgb(palette::BORDER).opacity(0.3))
+            })
+            .w(unit(width))
+            .h(unit(16.))
+            .child(
+                header_button(id, if active { width } else { width - 2. })
+                    .h(unit(if active { 16. } else { 14. }))
+                    .disabled(!enabled)
+                    .toggled(active)
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .child(
+                        div()
+                            .text_size(unit(12.))
+                            .line_height(unit(14.))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(if active {
+                                active_text
+                            } else {
+                                palette::LAYER_DETAIL
+                            }))
+                            .child(mark),
+                    )
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        cx.stop_propagation();
+                        if let Some(target) = &target
+                            && s.prepare_layer_input(w, cx)
+                        {
+                            s.commit_layer(target, edit.clone(), cx);
+                        }
+                    })),
+            )
+    }
+
+    fn layer_color(&self, controls: &LayerControls<'_>, cx: &Context<Self>) -> Div {
+        let LayerControls {
+            position,
+            layer,
+            name,
+            scope,
+            compact,
+            rem,
+        } = *controls;
+        let width = if compact { 14. } else { 16. };
+        let color = display_color(layer);
+        let picker = self.color_picker(&layer.key).cloned();
+        let trigger = header_button("layer-color", width - 2.)
+            .h(unit(14.))
+            .bg(rgb(color))
+            .custom(
+                ButtonCustomVariant::new(cx)
+                    .hover(rgb(color).into())
+                    .active(rgb(color).into()),
+            )
+            .accessibility_label(format!("Layer color for {name}"))
+            .tooltip(format!("Layer color: {name} · #{color:06x}"))
+            .disabled(scope.is_none());
+        let timeline = cx.weak_entity();
+        let target = scope.cloned();
+        let popover = Popover::new("layer-color-picker")
+            .open(picker.is_some())
+            .p_0()
+            .anchor(Anchor::TopCenter)
+            .offset(rem * crate::style::rem_value(8.))
+            .on_open_change(move |open, window, cx| {
+                let Some(target) = &target else { return };
+                let _ = timeline.update(cx, |s, cx| {
+                    if *open {
+                        s.start_layer_draft(target, DraftKind::Color, window, cx);
+                        return;
+                    }
+                    s.invalidate_layer_activity(window, cx);
+                    if s.layer_activity.as_ref().is_some_and(|g| {
+                        g.scope == *target
+                            && matches!(
+                                g.mode,
+                                LayerMode::Draft {
+                                    kind: DraftKind::Color,
+                                    ..
+                                }
+                            )
+                    }) {
+                        let patch = s.layer_draft_patch(cx);
+                        s.finish_layer_activity(window, cx);
+                        if let Some(patch) = patch {
+                            cx.emit(ProjectOperation::Layer(patch));
+                        }
+                    }
+                });
+            })
+            .trigger(trigger)
+            .content(move |_, _, _| div().children(picker.clone()));
+        div()
+            .debug_selector(move || position.selector("color"))
+            .flex_none()
+            .mr(unit(2.))
+            .rounded(unit(3.))
+            .bg(rgb(color))
+            .border_1()
+            .border_color(rgb(palette::BORDER).opacity(0.4))
+            .w(unit(width))
+            .h(unit(16.))
+            .child(popover)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LayerToggle {
+    Mute,
+    Solo,
+}

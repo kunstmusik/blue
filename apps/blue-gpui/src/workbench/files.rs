@@ -95,7 +95,7 @@ impl Workbench {
     }
 
     pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.settle_marker_rename(window, cx) {
+        if !self.settle_timeline_edits(window, cx) {
             return false;
         }
         match &self.playback {
@@ -145,7 +145,7 @@ impl Workbench {
             return;
         }
         let project = project.clone();
-        if !self.settle_marker_rename(window, cx) {
+        if !self.settle_timeline_edits(window, cx) {
             return;
         }
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {

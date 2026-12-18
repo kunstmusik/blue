@@ -1,7 +1,7 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 use blue_data::project::{
-    InstrumentEdit, MarkerEdit, MarkerPatch, MarkerState, PlacementEdit, ProjectDocument,
-    ProjectEdit, ProjectOperation, StructureEdit, StructurePatch,
+    InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState, PlacementEdit,
+    ProjectDocument, ProjectEdit, ProjectOperation, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -38,6 +38,15 @@ struct Case {
     placement_edits: Option<Vec<PlacementEdit>>,
     #[serde(rename = "structureStart")]
     structure_start: Option<f64>,
+    #[serde(rename = "layerSteps")]
+    layer_steps: Option<Vec<LayerStep>>,
+}
+
+#[derive(Deserialize)]
+struct LayerStep {
+    path: Vec<usize>,
+    op: LayerEdit,
+    rejected: bool,
 }
 
 fn assert_blocked(doc: &ProjectDocument) {
@@ -173,6 +182,75 @@ fn exercise_placements(
         "timeline": timeline(doc),
     });
     json!({ "steps": steps, "reopened": reopened })
+}
+
+fn layer_snapshot(doc: &ProjectDocument) -> Value {
+    json!({
+        "layers": doc.score_layer_targets(),
+        "xml": doc.project().unwrap().save_xml(),
+        "csd": compile_pair(doc, false, false, false),
+        "timeline": timeline(doc),
+    })
+}
+
+fn exercise_layers(
+    doc: &mut ProjectDocument,
+    edits: Vec<LayerStep>,
+    diagnostics: &Value,
+    name: &str,
+) -> Value {
+    let before = layer_snapshot(doc);
+    let layers = doc.score_layer_targets();
+    let targets = doc.score_targets();
+    let mut steps = Vec::new();
+    for LayerStep { path, op, rejected } in edits {
+        let id = layers
+            .iter()
+            .find(|layer| layer.path == path)
+            .unwrap()
+            .id
+            .clone();
+        let patch = doc.layer_patch(id, op);
+        let revision = doc.revision();
+        let previous = doc.project().unwrap().save_xml();
+        let outcome = doc.submit(ProjectOperation::Layer(patch.clone()));
+        let changed = if rejected {
+            assert!(outcome.is_err());
+            false
+        } else if let Some(change) = outcome.unwrap() {
+            assert!(doc.submit(ProjectOperation::Layer(patch)).is_err());
+            if steps.is_empty() {
+                let committed = layer_snapshot(doc);
+                let redo = doc.replay(&change.inverse).unwrap();
+                assert_eq!(layer_snapshot(doc), before);
+                doc.replay(&redo.inverse).unwrap();
+                assert_eq!(layer_snapshot(doc), committed);
+                assert_eq!(doc.revision(), revision + 3);
+            } else {
+                assert_eq!(doc.revision(), revision + 1);
+            }
+            true
+        } else {
+            false
+        };
+        if !changed {
+            assert_eq!(doc.revision(), revision);
+        }
+        let mut snapshot = layer_snapshot(doc);
+        assert_eq!(snapshot["xml"] != previous, changed);
+        assert_eq!(doc.score_targets(), targets);
+        assert!(
+            doc.score_layer_targets()
+                .iter()
+                .map(|layer| &layer.id)
+                .eq(layers.iter().map(|layer| &layer.id))
+        );
+        snapshot["changed"] = json!(changed);
+        steps.push(snapshot);
+    }
+    let saved = doc.project().unwrap().save_xml();
+    assert_eq!(&reload(doc, &saved, name), diagnostics);
+    json!({ "before": before, "steps": steps, "reopened": layer_snapshot(doc) })
 }
 
 fn submit_structure(doc: &mut ProjectDocument, op: StructureEdit) {
@@ -367,6 +445,9 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     if let Some(edits) = case.placement_edits {
         result["placements"] = exercise_placements(doc, edits, &reopen, &case.name);
+    }
+    if let Some(edits) = case.layer_steps {
+        result["layers"] = exercise_layers(doc, edits, &reopen, &case.name);
     }
     if let Some(start) = case.structure_start {
         result["structure"] = exercise_structure(doc, start, &reopen, &case.name);

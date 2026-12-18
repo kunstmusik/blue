@@ -240,7 +240,7 @@ impl Timeline {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
-                    if s.settle_marker_rename_on_click(w, cx) {
+                    if s.settle_timeline_draft_on_press(w, cx) {
                         return;
                     }
                     s.cancel(cx);
@@ -305,7 +305,7 @@ impl Timeline {
                     s.preview(axis, e.position.x, e.modifiers.shift, w, cx);
                     if let Some(g) = s.gesture.take() {
                         if g.preview != g.base.range {
-                            cx.emit(SetRange(TransportPatch {
+                            cx.emit(ProjectOperation::Transport(TransportPatch {
                                 range: g.preview,
                                 ..g.base
                             }));

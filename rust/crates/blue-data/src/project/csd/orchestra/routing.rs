@@ -38,10 +38,8 @@ fn rewrite_bus(
         return Ok(input.into());
     }
     let source = m
-        .sources
-        .iter()
-        .position(|c| c.association == track.unwrap_or(id))
-        .or_else(|| m.sources.iter().position(|c| c.name == id))
+        .source_slot(track.unwrap_or(id))
+        .or_else(|| m.source_name_slot(id))
         .map_or_else(
             || "ga_bluesub_Master".to_string(),
             |i| format!("ga_bluemix_{i}"),

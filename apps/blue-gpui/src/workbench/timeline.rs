@@ -1,8 +1,10 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
 mod bar;
 mod drag;
+mod layer_controls;
 use crate::style::{palette, unit};
 use drag::{DragGuard, DragSpace};
+use layer_controls::{LayerActivity, LayerContext, LayerHeader, LayerPosition};
 mod marker_controls;
 mod markers;
 mod marks;
@@ -10,17 +12,13 @@ mod placement;
 mod ruler;
 mod structure;
 use crate::{engine::Player, project::ProjectEditor};
-use blue_data::project::{MarkerEdit, MarkerPatch, MarkerState, Transport, TransportPatch};
+use blue_data::project::{
+    MarkerEdit, MarkerPatch, MarkerState, ProjectOperation, Transport, TransportPatch,
+};
 use markers::MarkerActivity;
-pub(super) use placement::SetPlacement;
 use placement::{PlacementGesture, PlacementHit};
 use ruler::Gesture;
-pub(super) use structure::SetStructure;
 use structure::StructureMenu;
-pub(super) struct SetRange(pub TransportPatch);
-impl EventEmitter<SetRange> for Timeline {}
-pub(super) struct SetMarker(pub MarkerPatch);
-impl EventEmitter<SetMarker> for Timeline {}
 
 use blue_data::project::{
     KeyedTimelineGroup as TimelineGroup, KeyedTimelineLayer as TimelineLayer,
@@ -232,6 +230,7 @@ impl Axis {
 
 pub(super) struct PickScore(pub String);
 impl EventEmitter<PickScore> for Timeline {}
+impl EventEmitter<ProjectOperation> for Timeline {}
 
 // These indices address a view within one immutable placement snapshot.
 // Only the document's own GenericScore ID is ever used for an edit.
@@ -253,6 +252,7 @@ pub(super) struct Timeline {
     placement_focus: FocusHandle,
     structure_generation: u64,
     structure_popup: Option<structure::OpenMenu>,
+    layer_activity: Option<LayerActivity>,
     show_selection: bool,
     last_start: Option<f64>,
     reveal_zero: bool,
@@ -283,6 +283,7 @@ impl Timeline {
                 let depth = this.resolve_path().1;
                 this.path.truncate(depth);
                 this.cancel_placement(cx);
+                this.cancel_layer_activity(cx);
                 cx.notify();
             },
         )
@@ -308,6 +309,7 @@ impl Timeline {
             placement_focus: cx.focus_handle(),
             structure_generation: 0,
             structure_popup: None,
+            layer_activity: None,
             show_selection: false,
             last_start: None,
             reveal_zero: false,
@@ -378,6 +380,7 @@ impl Timeline {
         self.gesture = None;
         self.marker_activity = None;
         self.cancel_placement(cx);
+        self.cancel_layer_activity(cx);
         self.structure_generation += 1;
         self.reveal_zero = false;
         if let Some(location) = location {
@@ -391,7 +394,7 @@ impl Timeline {
 
     fn header_width(viewport_rem: f32) -> f32 {
         if viewport_rem > 0. {
-            HEADER.min(viewport_rem * 0.6)
+            (viewport_rem * 0.6).clamp(crate::style::rem_value(110.), HEADER)
         } else {
             HEADER
         }
@@ -425,7 +428,7 @@ impl Timeline {
     fn block(
         &self,
         location: Location,
-        lane: usize,
+        (lane, lane_height): (usize, f32),
         item: &TimelineObject,
         axis: Axis,
         placement_enabled: bool,
@@ -474,9 +477,11 @@ impl Timeline {
             .debug_selector(move || format!("timeline-block-{g}-{l}-{i}"))
             .absolute()
             .left(rems(left))
-            .top(rems(ROW * lane as f32))
+            .top(rems(lane_height * lane as f32))
             .w(rems(width))
-            .h(rems(ROW - crate::style::rem_value(1.)))
+            .h(rems(
+                lane_height - crate::style::rem_value(1.).min(lane_height * 0.1),
+            ))
             .overflow_hidden()
             .child(bar::paint(
                 item.color,
@@ -502,7 +507,7 @@ impl Timeline {
                 el.cursor_pointer()
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.settle_marker_rename_on_click(window, cx) {
+                        if this.settle_timeline_draft_on_press(window, cx) {
                             return;
                         }
                         if let Some(id) = &target {
@@ -516,14 +521,23 @@ impl Timeline {
 
     fn layer(
         &self,
-        g: usize,
-        l: usize,
+        position: LayerPosition,
         layer: &TimelineLayer,
         axis: Axis,
-        placement_enabled: bool,
+        section: &Section<'_>,
+        rem: Pixels,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
+        let LayerPosition(g, l) = position;
+        let placement_enabled = section.placement_enabled;
         let (lanes, count) = axis.lanes(&layer.objects, |item| self.placement_bounds(item));
+        // Keep a full line and a pointer target for each overlapping
+        // phrase. The extra space is local layout, never authored height.
+        let minimum = count as u64 * 18;
+        let row_height = self
+            .layer_height(layer)
+            .max(crate::style::rem_value(minimum as f32));
+        let lane_height = row_height / count as f32;
         let scope = self.structure_scope(placement_enabled, axis, cx);
         let layer_id = layer.key.to_opaque_id();
         let blank = div()
@@ -538,66 +552,25 @@ impl Timeline {
         } else {
             blank.into_any_element()
         };
-        let mut flags = Vec::new();
-        if layer.muted {
-            flags.push("Muted".to_string());
-        }
-        if layer.solo {
-            flags.push("Solo".to_string());
-        }
-        if layer.audio_clip_count > 0 {
-            flags.push(format!("Audio × {}", layer.audio_clip_count));
-        }
-        let name = if layer.name.is_empty() {
-            format!("Layer {}", l + 1)
-        } else {
-            layer.name.clone()
-        };
         div()
-            .id(("layer", l))
+            .id(SharedString::from(layer.key.to_opaque_id()))
+            .debug_selector(move || format!("timeline-layer-{g}-{l}"))
             .flex()
-            .h(rems(ROW * count as f32))
+            .h(rems(row_height))
             .flex_none()
             .border_b_1()
             .border_color(rgb(palette::LAYER_EDGE))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .w(rems(axis.header))
-                    .flex_none()
-                    .pr(unit(12.))
-                    .text_size(unit(12.))
-                    .line_height(rems(1.))
-                    .bg(rgb(palette::LAYER_HEADER))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .h_full()
-                            .flex_1()
-                            .min_w_0()
-                            .bg(rgb(palette::SURFACE))
-                            .px_2()
-                            .gap_1()
-                            .font_weight(if cfg!(target_os = "macos") {
-                                FontWeight::LIGHT
-                            } else {
-                                FontWeight::NORMAL
-                            })
-                            .text_color(rgb(palette::LAYER_TEXT))
-                            .child(div().truncate().flex_1().child(name))
-                            .when(!flags.is_empty(), |el| {
-                                el.child(
-                                    div()
-                                        .text_size(unit(11.))
-                                        .truncate()
-                                        .text_color(rgb(palette::LAYER_DETAIL))
-                                        .child(flags.join("  ")),
-                                )
-                            }),
-                    ),
-            )
+            .child(self.layer_header(
+                LayerHeader {
+                    position,
+                    context: LayerContext::from_kind(section.kind),
+                    minimum,
+                },
+                layer,
+                axis,
+                rem,
+                cx,
+            ))
             .child(
                 div()
                     .relative()
@@ -618,7 +591,7 @@ impl Timeline {
                     .children(layer.objects.iter().enumerate().map(|(i, item)| {
                         let block = self.block(
                             Location(g, l, i),
-                            lanes[i],
+                            (lanes[i], lane_height),
                             item,
                             axis,
                             placement_enabled,
@@ -675,7 +648,7 @@ impl Timeline {
                     .tooltip(name)
                     .disabled(disabled)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.settle_marker_rename_on_click(window, cx) {
+                        if this.settle_timeline_draft_on_press(window, cx) {
                             return;
                         }
                         this.gesture = None;
@@ -717,6 +690,7 @@ impl Timeline {
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.invalidate_placement(window, cx);
+        self.invalidate_layer_activity(window, cx);
         let menu_axis = self.open_menu_axis(window, cx);
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
@@ -748,6 +722,7 @@ impl Render for Timeline {
         let can_reveal = self.gesture.is_none()
             && self.marker_activity.is_none()
             && self.placement.is_none()
+            && self.layer_activity.is_none()
             && menu_axis.is_none()
             && viewport_ready;
         if can_reveal {
@@ -828,9 +803,22 @@ impl Render for Timeline {
                         el.child(div().p_3().child("No layers in this group."))
                     })
                     .children(section.layers.iter().enumerate().map(|(l, layer)| {
-                        self.layer(g, l, layer, axis, section.placement_enabled, cx)
+                        self.layer(
+                            LayerPosition(g, l),
+                            layer,
+                            axis,
+                            section,
+                            window.rem_size(),
+                            cx,
+                        )
                     })),
             );
+        }
+        // A shrinking preview must not clamp the scroll offset before
+        // release. Keep its original extent until the change is accepted.
+        let spacer = self.resize_spacer_height();
+        if spacer > 0. {
+            body = body.child(div().h(rems(spacer)).flex_none());
         }
         if let Some(t) = transport {
             body = body.relative().children(self.overlay(
@@ -928,6 +916,7 @@ impl Render for Timeline {
                     .track_scroll(&self.scroll)
                     .child(body)
                     .child(self.placement_pointer_events(cx))
+                    .child(self.layer_resize_events(cx))
                     .child(
                         canvas(
                             move |_, window, cx| {

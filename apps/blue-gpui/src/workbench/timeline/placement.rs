@@ -6,9 +6,6 @@ use blue_data::project::{PlacementEdit, PlacementPatch};
 const EDGE: f32 = crate::style::rem_value(5.);
 const MIN_DURATION: f64 = 0.25;
 
-pub(in crate::workbench) struct SetPlacement(pub PlacementPatch);
-impl EventEmitter<SetPlacement> for Timeline {}
-
 #[derive(Clone, Copy)]
 enum Handle {
     Body,
@@ -153,7 +150,7 @@ impl Timeline {
                     {
                         return;
                     }
-                    if s.settle_marker_rename_on_click(window, cx) {
+                    if s.settle_timeline_draft_on_press(window, cx) {
                         return;
                     }
                     s.start_placement(&hit, edge, can_drag, e, window, cx);
@@ -308,7 +305,7 @@ impl Timeline {
         match g.phase {
             Phase::Pressed => cx.emit(PickScore(g.target)),
             Phase::Dragging(Some((edit, _))) => {
-                cx.emit(SetPlacement(PlacementPatch::new(
+                cx.emit(ProjectOperation::Placement(PlacementPatch::new(
                     g.document, g.revision, g.target, edit,
                 )));
             }

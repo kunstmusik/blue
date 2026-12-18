@@ -24,6 +24,7 @@ pub use resource::{
     read_resource_xml,
 };
 mod score;
+pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
 pub use score::placement::{PlacementEdit, PlacementPatch};
 pub use score::structure::{EditableScoreLayer, StructureChange, StructureEdit, StructurePatch};
 pub use score::timeline::{

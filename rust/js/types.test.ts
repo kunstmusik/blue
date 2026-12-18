@@ -50,6 +50,24 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       // @ts-expect-error structural edits do not accept history-only operations
       project.applyStructure({ document, revision, op: { type: 'restore', target: layer.id } });
     }
+    for (const { id, height, defaultHeight, muteSoloAuthority } of project.scoreLayerTargets()) {
+      const { document, revision } = project.patch(null, {});
+      const patch = { document, revision, target: id };
+      if (defaultHeight !== null) {
+        const changed: boolean = project.applyLayer({
+          ...patch,
+          op: { type: 'setHeight', height },
+        });
+        if (changed) throw new Error('Reapplying the same height changed the project');
+      }
+      if (muteSoloAuthority !== 'unlinkedAudio') {
+        project.applyLayer({ ...patch, op: { type: 'setSolo', solo: true } });
+      }
+      // @ts-expect-error the height must be in logical pixels
+      project.applyLayer({ ...patch, op: { type: 'setHeight', height: '44' } });
+      // @ts-expect-error layer operations cannot restore history records
+      project.applyLayer({ ...patch, op: { type: 'restore' } });
+    }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({
       document,

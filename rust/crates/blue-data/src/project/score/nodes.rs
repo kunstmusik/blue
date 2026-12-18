@@ -193,7 +193,26 @@ impl Score {
         Ok(&mut object.basic)
     }
 
-    fn node_mut(&mut self, path: &[usize]) -> Option<ScoreNodeMut<'_>> {
+    pub(super) fn layer_default_height_index(&self, path: &[usize]) -> Option<i64> {
+        let (&group, path) = path.split_first()?;
+        let (_, ancestors) = path.split_last()?;
+        let mut node = ScoreNode(ScoreNodeKind::Group(self.groups.get(group)?));
+        for &slot in ancestors {
+            node = node.child(slot)?;
+        }
+        let object = match node.0 {
+            ScoreNodeKind::Group(Group::Tracks { height, .. }) => return Some(*height),
+            ScoreNodeKind::Group(Group::Poly(object)) => object.as_ref(),
+            ScoreNodeKind::Placement(object) => object,
+            _ => return None,
+        };
+        match &object.content {
+            Content::Poly(poly) => Some(poly.default_height_index),
+            _ => None,
+        }
+    }
+
+    pub(super) fn node_mut(&mut self, path: &[usize]) -> Option<ScoreNodeMut<'_>> {
         let (&group, path) = path.split_first()?;
         let mut node = ScoreNodeMut::Group(self.groups.get_mut(group)?);
         for &slot in path {
@@ -203,7 +222,7 @@ impl Score {
     }
 }
 
-enum ScoreNodeMut<'a> {
+pub(super) enum ScoreNodeMut<'a> {
     Group(&'a mut Group),
     Layer(&'a mut SoundLayer),
     Pattern(&'a mut Row),

@@ -126,6 +126,7 @@ impl ProjectHistory {
                 (false, false, false) => unreachable!("no-op edits have no inverse"),
             },
             ChangeKind::Transport
+            | ChangeKind::Layer
             | ChangeKind::Marker
             | ChangeKind::Placement
             | ChangeKind::Structure(_) => label,

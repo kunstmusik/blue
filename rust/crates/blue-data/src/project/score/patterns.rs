@@ -14,7 +14,7 @@ pub(super) struct Row {
     pub(super) name: String,
     pub solo: bool,
     pub muted: bool,
-    color: i64,
+    pub(super) color: i64,
     pub object: Object,
     pub steps: String,
 }

@@ -1,4 +1,5 @@
 mod atomic_file;
+mod color_picker;
 mod csound;
 mod editor;
 mod engine;

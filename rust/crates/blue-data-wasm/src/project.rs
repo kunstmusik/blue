@@ -95,6 +95,20 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Return stable target IDs and detached layer properties in timeline order.
+    #[wasm_bindgen(js_name=scoreLayerTargets)]
+    pub fn score_layer_targets(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.score_layer_targets())?)
+    }
+
+    /// Change one layer property at the patch revision. Return whether it changed.
+    #[wasm_bindgen(js_name=applyLayer)]
+    pub fn apply_layer(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::Layer(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     pub fn revision(&self) -> u32 {
         self.0.revision()
     }

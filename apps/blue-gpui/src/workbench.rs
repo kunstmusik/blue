@@ -3,7 +3,7 @@ mod orchestra;
 use crate::style::unit;
 use orchestra::Orchestra;
 mod timeline;
-use timeline::{PickScore, SetMarker, SetPlacement, SetRange, SetStructure, Timeline};
+use timeline::{PickScore, Timeline};
 pub(crate) mod transport;
 
 use crate::{
@@ -224,47 +224,8 @@ impl Workbench {
                     subscriptions.push(cx.subscribe_in(
                         &score,
                         window,
-                        |this, _, event: &SetRange, window, cx| {
-                            let label = if event.0.range.end < 0. {
-                                "Set render start"
-                            } else {
-                                "Set render range"
-                            };
-                            this.project_command(
-                                Command::Operation(
-                                    ProjectOperation::Transport(event.0.clone()),
-                                    label,
-                                ),
-                                window,
-                                cx,
-                            );
-                        },
-                    ));
-                    subscriptions.push(cx.subscribe_in(
-                        &score,
-                        window,
-                        |this, _, event: &SetMarker, window, cx| {
-                            let label = event.0.op.label();
-                            let edit = ProjectOperation::Marker(event.0.clone());
-                            this.project_command(Command::Operation(edit, label), window, cx);
-                        },
-                    ));
-                    subscriptions.push(cx.subscribe_in(
-                        &score,
-                        window,
-                        |this, _, event: &SetPlacement, window, cx| {
-                            let label = event.0.op.label();
-                            let edit = ProjectOperation::Placement(event.0.clone());
-                            this.project_command(Command::Operation(edit, label), window, cx);
-                        },
-                    ));
-                    subscriptions.push(cx.subscribe_in(
-                        &score,
-                        window,
-                        |this, _, event: &SetStructure, window, cx| {
-                            let label = event.0.op.label();
-                            let edit = ProjectOperation::Structure(event.0.clone());
-                            this.project_command(Command::Operation(edit, label), window, cx);
+                        |this, _, operation: &ProjectOperation, window, cx| {
+                            this.project_command(operation.clone().into(), window, cx);
                         },
                     ));
                     subscriptions.push(cx.observe_in(&score, window, |this, _, window, cx| {
@@ -581,18 +542,29 @@ impl Workbench {
 
     // Take a snapshot outside Timeline's update so the document command can
     // complete synchronously before a pending save, history move or close.
-    fn settle_marker_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn settle_timeline_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(timeline) = self.timeline.clone() else {
             return true;
         };
-        if let Some(patch) = timeline.read(cx).marker_rename_patch(cx) {
-            let label = patch.op.label();
-            let edit = ProjectOperation::Marker(patch);
-            if !self.run_project_command(Command::Operation(edit, label), window, cx) {
-                return false;
-            }
+        let edit = timeline
+            .read(cx)
+            .marker_rename_patch(cx)
+            .map(ProjectOperation::Marker)
+            .or_else(|| {
+                timeline
+                    .read(cx)
+                    .layer_draft_patch(cx)
+                    .map(ProjectOperation::Layer)
+            });
+        if let Some(edit) = edit
+            && !self.run_project_command(edit.into(), window, cx)
+        {
+            return false;
         }
-        timeline.update(cx, |t, cx| t.finish_marker_rename(window, cx));
+        timeline.update(cx, |t, cx| {
+            t.finish_marker_rename(window, cx);
+            t.finish_layer_activity(window, cx);
+        });
         true
     }
 
@@ -612,6 +584,14 @@ impl Workbench {
                 return;
             }
         }
+        // Project history cancels a transient color or resize preview. A
+        // newly committed preview here would discard the pending redo branch.
+        if matches!(cmd, Command::Undo | Command::Redo)
+            && let Some(timeline) = &self.timeline
+            && !timeline.read(cx).layer_renaming()
+        {
+            timeline.update(cx, |t, cx| t.finish_layer_activity(window, cx));
+        }
         if matches!(
             cmd,
             Command::Save
@@ -620,7 +600,7 @@ impl Workbench {
                 | Command::Redo
                 | Command::Apply
                 | Command::Discard
-        ) && !self.settle_marker_rename(window, cx)
+        ) && !self.settle_timeline_edits(window, cx)
         {
             return;
         }
@@ -740,7 +720,8 @@ impl Workbench {
 
     fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let was_playing = self.player.read(cx).active();
-        if !self.settle_marker_rename(window, cx) || (was_playing && !self.player.read(cx).active())
+        if !self.settle_timeline_edits(window, cx)
+            || (was_playing && !self.player.read(cx).active())
         {
             return;
         }
@@ -840,12 +821,12 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
-        let marker_renaming = self
-            .timeline
-            .as_ref()
-            .is_some_and(|timeline| timeline.read(cx).marker_renaming());
+        let inline_edit = self.timeline.as_ref().is_some_and(|timeline| {
+            let timeline = timeline.read(cx);
+            timeline.marker_renaming() || timeline.layer_renaming()
+        });
         let can_undo =
-            !pending && (marker_renaming || history.is_some_and(|h| h.undo_label().is_some()));
+            !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);

@@ -134,3 +134,7 @@ The [writer](../../../apps/blue-gpui/src/recents/worker.rs) applies queued recen
 The [workbench](../../../apps/blue-gpui/src/workbench.rs) updates dock geometry and native menus on state transitions. Output and details reuse prepared content. Pending prompts verify that the window still hosts the initiating view before changing focus or closing it. The [shared drag checks](../../../apps/blue-gpui/src/workbench/timeline/drag.rs) keep stale geometry and document state from committing a gesture.
 
 The [integrated run](../rust-development/evidence.md#rust-editing-and-desktop-review) covered focus changes, replaced roots, zoom, gesture cancellation, docking and transport geometry. The [style module](../../../apps/blue-gpui/src/style.rs) retains the existing color values and 16-pixel rem baseline. This refactor has no intended visual change. No fresh matched captures, physical display or keyboard checks, audible playback or performance measurements were made. The [zoom acceptance work](../../changes/add-app-zoom/evidence.md) remains open.
+
+## Phase 21 score headers
+
+See [layer controls](../project-editing/evidence.md#phase-21-layer-controls) for the Electron and GPUI screenshots compared, remaining visual differences, desktop interaction tests and playback checks.

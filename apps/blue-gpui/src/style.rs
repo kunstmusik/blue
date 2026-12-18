@@ -47,6 +47,10 @@ pub(crate) mod palette {
     pub(crate) const LAYER_TEXT: u32 = 0xdce4f0;
     pub(crate) const LAYER_DETAIL: u32 = 0x9daac2;
     pub(crate) const LAYER_EDGE: u32 = 0x2a2a2a;
+    pub(crate) const LAYER_MUTE: u32 = 0xf59e0b;
+    pub(crate) const LAYER_MUTE_TEXT: u32 = 0x261600;
+    pub(crate) const LAYER_SOLO: u32 = 0x22c55e;
+    pub(crate) const LAYER_SOLO_TEXT: u32 = 0x02260f;
     pub(crate) const GRID_LINE: u32 = 0x404040;
     pub(crate) const MARKER_LABEL: u32 = 0xe1bb6f;
     pub(crate) const MARKER_FLAG: u32 = 0xffd68a;

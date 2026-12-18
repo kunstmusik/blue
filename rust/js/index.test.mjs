@@ -322,6 +322,67 @@ test(
 );
 
 test(
+  'nested layer targets are detached and only layer commits cancel compilation',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.throws(() => doc.scoreLayerTargets(), /no project loaded/i);
+    const xml = readFileSync(
+      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'targets.blue', 'layers').ok);
+    const initial = doc.scoreLayerTargets();
+    const [parent, inner] = initial;
+    assert.deepEqual(inner.path, [0, 0, 1, 0]);
+    assert.notEqual(inner.id, parent.id);
+    const detached = doc.scoreLayerTargets()[1];
+    detached.name = 'Detached';
+    detached.path.push(42);
+    assert.deepEqual(doc.scoreLayerTargets(), initial);
+
+    const { document, revision } = doc.patch(null, {});
+    const patch = { document, revision, target: inner.id };
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const unchanged = doc.compile();
+    assert.match(originalCsd, /\t550\t/);
+    assert.equal(doc.applyLayer({ ...patch, op: { type: 'setMuted', muted: false } }), false);
+    assert.throws(() => doc.applyLayer({ ...patch, op: { type: 'setHeight', height: 661 } }));
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+    assert.equal(await unchanged, originalCsd);
+
+    const pending = doc.compile();
+    const mute = { ...patch, op: { type: 'setMuted', muted: true } };
+    assert.equal(doc.applyLayer(mute), true);
+    await assert.rejects(pending, aborted);
+    assert.deepEqual(doc.scoreLayerTargets(), [parent, { ...inner, muted: true }]);
+    const saved = doc.saveXml();
+    const replacement = doc.compile();
+    assert.throws(() => doc.applyLayer(mute), /stale/i);
+    assert.equal(doc.revision(), revision + 1);
+    const mutedCsd = await replacement;
+    assert.match(mutedCsd, /\t440\t/);
+    assert.doesNotMatch(mutedCsd, /\t550\t/);
+    assert.ok(doc.load(saved, 'targets.blue', 'layers-reloaded').ok);
+    const reopened = doc.scoreLayerTargets()[1];
+    assert.notEqual(reopened.id, inner.id);
+    assert.deepEqual({ ...reopened, id: inner.id }, { ...inner, muted: true });
+    assert.throws(() => doc.applyLayer(mute), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), mutedCsd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

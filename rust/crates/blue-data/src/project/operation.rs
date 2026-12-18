@@ -4,7 +4,7 @@
 use super::{
     EditError, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
     markers::MarkerAction,
-    score::{placement::PlacementAction, structure::StructureAction},
+    score::{layers::LayerAction, placement::PlacementAction, structure::StructureAction},
 };
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
@@ -75,6 +75,7 @@ pub enum ProjectOperation {
     Structure(super::StructurePatch),
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
+    Layer(super::LayerPatch),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -88,6 +89,7 @@ pub enum ChangeKind {
     Marker,
     Placement,
     Structure(super::StructureChange),
+    Layer,
 }
 
 #[derive(Debug)]
@@ -132,6 +134,10 @@ enum UndoOperation {
         action: PlacementAction,
     },
     Marker(MarkerAction),
+    Layer {
+        target: String,
+        action: LayerAction,
+    },
 }
 
 impl ProjectOperation {
@@ -161,6 +167,14 @@ impl ProjectOperation {
                 UndoOperation::Placement {
                     target: patch.target,
                     action: PlacementAction::Edit(patch.op),
+                },
+            ),
+            Self::Layer(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Layer {
+                    target: patch.target,
+                    action: LayerAction::Edit(patch.op),
                 },
             ),
             Self::Structure(patch) => (
@@ -224,6 +238,7 @@ impl ProjectDocument {
             UndoOperation::Marker(action) => self.swap_marker(action)?,
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
             UndoOperation::Structure(action) => self.swap_structure(action)?,
+            UndoOperation::Layer { target, action } => self.swap_layer(target, action)?,
         };
         let Some(kind) = kind else {
             return Ok(None);

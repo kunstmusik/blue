@@ -1,0 +1,282 @@
+import assert from 'node:assert/strict';
+import { compilePair } from './exercise.mjs';
+import { referenceRequire } from './reference-build.mjs';
+
+const {
+  PatternsLayerGroup,
+  PolyObject,
+  TrackLayer,
+  normalizeLayerColor,
+  resolveGroupDefaultHeight,
+} = referenceRequire('index.js');
+
+export function layerCases({ add, canonical, replace }) {
+  const object = (kind, body) =>
+    '<soundObject type="blue.soundObject.' + kind + '">' + body + '</soundObject>';
+  const phrase = (pitch) =>
+    object(
+      'GenericScore',
+      '<subjectiveDuration>1</subjectiveDuration><score>i1 0 1 ' + pitch + ' 0.1</score>',
+    );
+  const place = (body) => replace(canonical, '</soundLayer>', body + '</soundLayer>');
+  const append = (xml, body) => replace(xml, '  </score>', body + '  </score>');
+  const track = (id, body, flags = '') =>
+    '<track name="Layer 1" uniqueId="' + id + '"' + flags + '>' + body + '</track>';
+  const tracks = (body) =>
+    '<trackLayerGroup name="Tracks" uniqueId="layers-tracks">' +
+    '<defaultHeightIndex>1</defaultHeightIndex><tracks>' +
+    body +
+    '</tracks></trackLayerGroup>';
+  const nested = object(
+    'PolyObject',
+    '<startTime>3</startTime><subjectiveDuration>1</subjectiveDuration><timeBehavior>0</timeBehavior>' +
+      '<soundLayer name="Layer 1"><backgroundColor>1193046</backgroundColor>' +
+      phrase(510) +
+      '</soundLayer>',
+  );
+  const clip =
+    '<audioClip><audioFile>media/held.wav</audioFile><numChannels>2</numChannels>' +
+    '<audioDuration>3</audioDuration><start>1</start><duration>2</duration></audioClip>';
+  const pattern =
+    '<patternsLayerGroup name="Patterns"><patternBeatsLength>2</patternBeatsLength>' +
+    '<patternLayers><patternLayer name="Layer 1">' +
+    phrase(530) +
+    '<patternData>1</patternData></patternLayer></patternLayers></patternsLayerGroup>';
+  const mixed = append(
+    place(nested).replace(
+      '<defaultHeightIndex>0</defaultHeightIndex>',
+      '<defaultHeightIndex>2</defaultHeightIndex>',
+    ),
+    tracks(
+      track('layer-events', phrase(520)) +
+        track('layer-clip', phrase(540) + clip + phrase(550), ' muted="true"'),
+    ) + pattern,
+  );
+  const sound = [0, 0];
+  const inner = [0, 0, 1, 0];
+  const event = [1, 0];
+  const mixedTrack = [1, 1];
+  const patternRow = [2, 0];
+  const all = [510, 520, 530, 660];
+  const step = (path, op, pitches = all, rejected = false) => ({ path, op, pitches, rejected });
+  add('layer controls event authority across mixed score families', mixed, {
+    timeline: true,
+    layerSteps: [
+      step(inner, { type: 'rename', name: 'Inner & Layer' }),
+      step(inner, { type: 'setColor', color: 0x123456 }),
+      step(sound, { type: 'setHeight', height: 55 }),
+      step(sound, { type: 'setHeight', height: 220 }),
+      step(sound, { type: 'resetHeight' }),
+      step(mixedTrack, { type: 'setHeight', height: 220 }),
+      step(mixedTrack, { type: 'setColor', color: 0x334488 }),
+      step(patternRow, { type: 'setColor', color: 0xffaa2299 }),
+      step(patternRow, { type: 'setColor', color: 0x00aa2299 }),
+      step(patternRow, { type: 'setHeight', height: 44 }, all, true),
+      step(inner, { type: 'setMuted', muted: true }, [520, 530, 660]),
+      step(inner, { type: 'setSolo', solo: true }, [520, 530, 660]),
+      step(inner, { type: 'setMuted', muted: false }),
+      step(patternRow, { type: 'setSolo', solo: true }, [530]),
+      step(patternRow, { type: 'setMuted', muted: true }, []),
+      step(patternRow, { type: 'setSolo', solo: false }, [510, 520, 660]),
+      step(event, { type: 'setSolo', solo: true }, [520]),
+    ],
+  });
+
+  // With an enabled mixer, the linked channel owns the flags while the
+  // unlinked track exposes an unavailable control. Scheduled events stay live.
+  const master = canonical.match(/<channel>[\s\S]*?<\/channel>/)[0];
+  const source = master
+    .replace('<channel>', '<channel association="layer-events">')
+    .replace('<name>Master</name>', '<name>Old channel label</name>')
+    .replaceAll('fixture-master', 'layer-audio-channel');
+  const audio = append(
+    canonical.replace('trackLayerMuteSoloMode="event"', 'trackLayerMuteSoloMode="audio"'),
+    tracks(
+      track('layer-events', phrase(520), ' muted="true"') +
+        track('layer-unlinked', phrase(540), ' solo="true"'),
+    ),
+  )
+    .replace('<enabled>false</enabled>', '<enabled>true</enabled>')
+    .replace(
+      /<channelList listName="Orchestra" list="channels"\s*\/>/,
+      '<channelListGroups><channelList listName="Tracks" association="layers-tracks">' +
+        source +
+        '</channelList></channelListGroups><channelList listName="Orchestra" list="channels"/>',
+    );
+  const scheduled = [520, 540, 660];
+  add('layer controls audio authority for linked and unlinked tracks', audio, {
+    timeline: true,
+    layerSteps: [
+      step(event, { type: 'rename', name: 'Audio & Layer' }, scheduled),
+      step(mixedTrack, { type: 'setMuted', muted: true }, scheduled, true),
+      step(event, { type: 'setMuted', muted: true }, scheduled),
+      step(event, { type: 'setMuted', muted: true }, scheduled),
+      step(event, { type: 'setSolo', solo: true }, scheduled),
+      step(event, { type: 'setMuted', muted: false }, scheduled),
+    ],
+  });
+
+  // The header can control a subchannel without promoting it to a source or
+  // renaming a bus whose label is also used as a routing destination.
+  const bus = source
+    .replace('association="layer-events"', 'association="layer-unlinked"')
+    .replace('Old channel label', 'Room')
+    .replaceAll('layer-audio-channel', 'layer-audio-room');
+  const withBus = replace(
+    audio,
+    '<channelList listName="SubChannels" list="subChannels"/>',
+    '<channelList listName="SubChannels" list="subChannels">' + bus + '</channelList>',
+  );
+  add('layer controls audio authority for a subchannel association', withBus, {
+    timeline: true,
+    layerSteps: [
+      step(mixedTrack, { type: 'setMuted', muted: true }, scheduled),
+      step(mixedTrack, { type: 'setSolo', solo: true }, scheduled),
+      step(mixedTrack, { type: 'rename', name: 'Track only' }, scheduled),
+      step(mixedTrack, { type: 'setMuted', muted: false }, scheduled),
+    ],
+  });
+}
+
+function linkedChannel(mixer, layer) {
+  return (
+    mixerSource(mixer, layer) ??
+    mixer.getSubChannels().find((channel) => channel.getAssociation() === layer.getUniqueId())
+  );
+}
+
+function mixerSource(mixer, layer) {
+  if (!(layer instanceof TrackLayer)) return undefined;
+  return mixer
+    .getAllSourceChannels()
+    .find((channel) => channel.getAssociation() === layer.getUniqueId());
+}
+
+function authority(score, mixer, layer) {
+  if (
+    !(layer instanceof TrackLayer) ||
+    !mixer.isEnabled() ||
+    score.trackLayerMuteSoloMode !== 'audio'
+  )
+    return 'event';
+  return linkedChannel(mixer, layer) ? 'audio' : 'unlinkedAudio';
+}
+
+function layerContents(project) {
+  const result = [];
+  const score = project.getScore();
+  const mixer = project.getMixer();
+  function visit(group, path) {
+    for (const [index, layer] of group.entries()) {
+      const rowPath = [...path, index];
+      const muteSoloAuthority = authority(score, mixer, layer);
+      const flags = muteSoloAuthority === 'event' ? layer : linkedChannel(mixer, layer);
+      result.push({
+        path: rowPath,
+        name: layer.getName(),
+        height: layer.getLayerHeight(),
+        defaultHeight:
+          group instanceof PatternsLayerGroup
+            ? null
+            : resolveGroupDefaultHeight(
+                group.getDefaultHeightIndex(),
+                layer instanceof TrackLayer ? 'track' : 'soundLayer',
+              ),
+        backgroundColor: normalizeLayerColor(layer.getBackgroundColor()),
+        muted: flags?.isMuted() ?? false,
+        solo: flags?.isSolo() ?? false,
+        muteSoloAuthority,
+      });
+      const objects = group instanceof PatternsLayerGroup ? [layer.getSoundObject()] : layer;
+      for (const [objectIndex, object] of objects.entries()) {
+        if (object instanceof PolyObject) visit(object, [...rowPath, objectIndex]);
+      }
+    }
+  }
+  for (const [index, group] of score.entries()) visit(group, [index]);
+  return result;
+}
+
+function applyReference(project, { path, op }) {
+  const score = project.getScore();
+  const mixer = project.getMixer();
+  let group = score[path[0]];
+  for (let depth = 1; depth < path.length - 1; depth += 2) {
+    group = group[path[depth]][path[depth + 1]];
+  }
+  const layer = group[path.at(-1)];
+  const mode = authority(score, mixer, layer);
+  const channel = mode === 'audio' ? linkedChannel(mixer, layer) : undefined;
+  switch (op.type) {
+    case 'rename':
+      layer.setName(op.name);
+      mixerSource(mixer, layer)?.setName(op.name);
+      return;
+    case 'setMuted':
+      assert.notEqual(mode, 'unlinkedAudio');
+      (mode === 'audio' ? channel : layer).setMuted(op.muted);
+      return;
+    case 'setSolo':
+      assert.notEqual(mode, 'unlinkedAudio');
+      (mode === 'audio' ? channel : layer).setSolo(op.solo);
+      return;
+    case 'setHeight':
+      assert.ok(!(group instanceof PatternsLayerGroup));
+      layer.setExplicitHeight(op.height);
+      return;
+    case 'resetHeight':
+      layer.setExplicitHeight(
+        resolveGroupDefaultHeight(
+          group.getDefaultHeightIndex(),
+          layer instanceof TrackLayer ? 'track' : 'soundLayer',
+        ),
+      );
+      return;
+    case 'setColor':
+      layer.setBackgroundColor(op.color);
+      return;
+    default:
+      throw new Error('Unknown layer edit ' + op.type);
+  }
+}
+
+function capture(project, timelineReference) {
+  return {
+    layers: layerContents(project),
+    timeline: timelineReference(project.getScore()),
+    xml: project.saveToString(),
+    csd: compilePair(project, () => project.saveToString()),
+  };
+}
+
+export function layerReference(project, edits, reload, timelineReference) {
+  const before = capture(project, timelineReference);
+  let previous = before;
+  const steps = edits.map((edit) => {
+    if (edit.rejected)
+      assert.throws(() => applyReference(project, edit), undefined, JSON.stringify(edit));
+    else applyReference(project, edit);
+    const state = capture(project, timelineReference);
+    const changed = state.xml !== previous.xml;
+    if (edit.rejected) assert.deepEqual(state, previous);
+    for (const text of Object.values(state.csd)) {
+      const pitches = Array.from(text.matchAll(/^i1\t[^\t]+\t[^\t]+\t(\d+)\t/gm), (event) =>
+        Number(event[1]),
+      ).sort((a, b) => a - b);
+      assert.deepEqual(pitches, edit.pitches, JSON.stringify(edit.op));
+    }
+    if (
+      edit.op.type === 'setMuted' &&
+      before.layers.some((layer) => layer.muteSoloAuthority === 'audio') &&
+      changed
+    ) {
+      assert.notEqual(state.csd.toCSD, previous.csd.toCSD);
+      assert.notEqual(state.csd.toDiskCSD, previous.csd.toDiskCSD);
+    }
+    previous = state;
+    return { changed, ...state };
+  });
+  const reopened = capture(reload(previous.xml), timelineReference);
+  assert.deepEqual(reopened, previous);
+  return { before, steps, reopened };
+}

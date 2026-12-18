@@ -27,6 +27,10 @@ pub(super) struct Channel {
     pub mode: String,
 }
 impl Channel {
+    pub(super) fn canonical_name(name: &str) -> &str {
+        if name == "master" { MASTER } else { name }
+    }
+
     // One order for CSD, playback and the first private parameter index.
     pub(super) fn visit_controls(
         &self,
@@ -91,6 +95,52 @@ pub(super) struct Mixer {
     pub master: Channel,
 }
 impl Mixer {
+    pub(super) fn source_slot(&self, association: &str) -> Option<usize> {
+        self.sources
+            .iter()
+            .position(|channel| channel.association == association)
+    }
+
+    pub(super) fn source_name_slot(&self, name: &str) -> Option<usize> {
+        self.sources.iter().position(|channel| channel.name == name)
+    }
+
+    pub(super) fn track_header_channel(&self, association: &str) -> Option<&Channel> {
+        self.sources
+            .iter()
+            .chain(&self.subs)
+            .find(|channel| channel.association == association)
+    }
+
+    pub(super) fn track_header_channel_mut(&mut self, association: &str) -> Option<&mut Channel> {
+        self.sources
+            .iter_mut()
+            .chain(&mut self.subs)
+            .find(|channel| channel.association == association)
+    }
+
+    pub(super) fn source_rename_changes_assignment_route(
+        &self,
+        slot: usize,
+        new_name: &str,
+        assignment: &str,
+    ) -> bool {
+        let old_name = self.sources[slot].name.as_str();
+        if old_name == new_name
+            || (assignment != old_name && assignment != new_name)
+            || self.source_slot(assignment).is_some()
+        {
+            return false;
+        }
+        // CSD uses the first name fallback only when no association matches.
+        let current = self.source_name_slot(assignment);
+        if assignment == old_name {
+            current == Some(slot)
+        } else {
+            current.is_none_or(|current| slot < current)
+        }
+    }
+
     pub(super) fn control_count(&self) -> usize {
         let mut count = 0;
         if self.enabled {
@@ -409,10 +459,7 @@ fn read_channel(master: &Element, direct: bool, warnings: &mut Vec<Issue>) -> Re
     )?;
     let mut channel = Channel::default();
     let name = master.required("name")?;
-    channel.name = name.text()?.to_owned();
-    if channel.name == "master" {
-        channel.name = MASTER.into();
-    }
+    channel.name = Channel::canonical_name(name.text()?).into();
     fixed_text(
         name,
         !channel.name.is_empty() && (!direct || channel.name == MASTER),

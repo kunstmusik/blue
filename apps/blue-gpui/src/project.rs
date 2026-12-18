@@ -25,6 +25,21 @@ pub enum Command<'a> {
     Discard,
 }
 
+impl From<ProjectOperation> for Command<'_> {
+    fn from(edit: ProjectOperation) -> Self {
+        let label = match &edit {
+            ProjectOperation::Transport(p) if p.range.end < 0. => "Set render start",
+            ProjectOperation::Transport(_) => "Set render range",
+            ProjectOperation::Text(_) => "Edit project",
+            ProjectOperation::Marker(p) => p.op.label(),
+            ProjectOperation::Layer(p) => p.op.label(),
+            ProjectOperation::Placement(p) => p.op.label(),
+            ProjectOperation::Structure(p) => p.op.label(),
+        };
+        Self::Operation(edit, label)
+    }
+}
+
 /// Changes the buffer entities or their selection, not the text inside an editor.
 pub(crate) struct DraftReplaced;
 impl EventEmitter<DraftReplaced> for ProjectEditor {}
@@ -202,7 +217,7 @@ impl ProjectEditor {
         }
         if matches!(
             &outcome.change,
-            Some(ChangeKind::Placement | ChangeKind::Structure(_))
+            Some(ChangeKind::Layer | ChangeKind::Placement | ChangeKind::Structure(_))
         ) {
             cx.emit(ScoreChanged);
         }

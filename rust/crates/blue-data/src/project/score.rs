@@ -4,6 +4,7 @@
 mod generators;
 mod group;
 mod jmask;
+pub(super) mod layers;
 mod machine;
 pub(super) mod nodes;
 pub(super) mod structure;
@@ -68,6 +69,10 @@ pub(super) struct RenderedNotes {
 }
 
 impl Score {
+    fn track_flags_use_mixer(&self, mixer_enabled: bool) -> bool {
+        mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio)
+    }
+
     pub(super) fn end_beat(&self) -> f64 {
         let layer_end = |layer: &SoundLayer| {
             let objects = layer.objects.iter().map(|o| o.start() + o.duration());

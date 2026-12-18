@@ -41,9 +41,13 @@ Use `applyPlacement({ document, revision, target, op })` to move or resize a Gen
 
 Use `editableScoreLayers()` to find layers that accept new GenericScores, including empty layers. Each descriptor has an opaque `id` and a `path` of group and layer indices followed by object and layer pairs for nested layers. Get the current document and revision from `patch(null, {})` when starting the edit. Pass them to `applyStructure({ document, revision, op })` with `{ type: 'create', layer: id, start }` in local Csound beats. For `duplicate` and `delete`, pass the phrase's opaque `target` from `scoreTimeline()` or `scoreTargets()` instead of the layer ID. A duplicate is appended to the same layer and starts at the source's end. Refresh the projections after a committed change. A committed change returns true and cancels pending compilation. A rejection throws and preserves the revision and pending compilation.
 
+Use `scoreLayerTargets()` for detached layer properties and opaque target IDs, including nested layers and pattern rows. Get the document and revision from `patch(null, {})` when starting an edit. Submit a named `op` through `applyLayer({ document, revision, target: id, op })` to rename a row or change its mute, solo, height or color. Sound layers and tracks support integer heights from 22 through 660 logical pixels and a reset to `defaultHeight`. Pattern rows have a fixed height of 22 and a null `defaultHeight`. Supply a signed or unsigned 32-bit color value. The snapshot reports it as opaque signed ARGB.
+
+`muteSoloAuthority` describes the owner of the projected flags. With event authority, the flags belong to the score layer. With audio authority, they belong to the associated mixer channel. Mute and solo edits on a track with unlinked audio authority throw. A committed edit returns true and cancels pending compilation. An identical edit returns false, and a rejection throws. Both preserve the revision and pending compilation.
+
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
-The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement and structure operations return a change flag.
+The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure and layer operations return a change flag.
 
 ## Interface limits
 

@@ -91,7 +91,7 @@ impl Timeline {
             && project.can_set_range(cx)
             && project.marker_state().is_some_and(|s| revision.matches(s))
         {
-            cx.emit(SetMarker(revision.patch(op)));
+            cx.emit(ProjectOperation::Marker(revision.patch(op)));
         }
     }
 
@@ -153,7 +153,7 @@ impl Timeline {
             return false;
         }
         if let Some(patch) = self.marker_rename_patch(cx) {
-            cx.emit(SetMarker(patch));
+            cx.emit(ProjectOperation::Marker(patch));
         }
         self.finish_marker_rename(window, cx);
         true
@@ -175,7 +175,7 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         self.cancel_placement(cx);
-        if self.settle_marker_rename_on_click(window, cx) {
+        if self.settle_timeline_draft_on_press(window, cx) {
             return;
         }
         let p = self.project.read(cx);
@@ -338,7 +338,7 @@ impl Timeline {
                         ..t.patch.range
                     };
                     if range != t.patch.range {
-                        cx.emit(SetRange(TransportPatch {
+                        cx.emit(ProjectOperation::Transport(TransportPatch {
                             range,
                             ..t.patch.clone()
                         }));

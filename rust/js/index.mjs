@@ -118,6 +118,16 @@ export class BlueProject {
     return changed;
   }
 
+  scoreLayerTargets() {
+    return JSON.parse(this.#current().scoreLayerTargets());
+  }
+
+  applyLayer(patch) {
+    const changed = this.#current().applyLayer(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

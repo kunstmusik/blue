@@ -1,0 +1,461 @@
+//! Revision-bound controls for authored score layers and their linked mixer channels.
+use super::{
+    Score,
+    nodes::{ScoreNodeKind, ScoreNodeMut},
+};
+use crate::project::{
+    ChangeKind, EditError, LayerKey, Mixer, ProjectDocument,
+    editing::{identity::Kind, target_key},
+    mixer::Channel,
+    operation::{named, named_patch},
+    valid_text,
+};
+use serde::{Deserialize, Serialize};
+use std::{ops::ControlFlow, sync::Arc};
+
+const MIN_HEIGHT: i64 = 22;
+const MAX_HEIGHT: i64 = 660;
+const RGB_MASK: i64 = 0x00ff_ffff;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+pub enum LayerEdit {
+    Rename {
+        name: String,
+    },
+    SetMuted {
+        muted: bool,
+    },
+    SetSolo {
+        solo: bool,
+    },
+    SetHeight {
+        height: i64,
+    },
+    #[serde(deserialize_with = "empty_edit")]
+    ResetHeight,
+    SetColor {
+        color: i64,
+    },
+}
+
+fn empty_edit<'de, D: serde::Deserializer<'de>>(d: D) -> Result<(), D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {}
+    let Fields {} = named(d)?;
+    Ok(())
+}
+
+impl LayerEdit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Rename { .. } => "Rename Layer",
+            Self::SetMuted { muted: true } => "Mute Layer",
+            Self::SetMuted { muted: false } => "Unmute Layer",
+            Self::SetSolo { solo: true } => "Solo Layer",
+            Self::SetSolo { solo: false } => "Unsolo Layer",
+            Self::SetHeight { .. } => "Set Layer Height",
+            Self::ResetHeight => "Reset Layer Height",
+            Self::SetColor { .. } => "Set Layer Color",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct LayerPatch {
+    pub document: String,
+    pub revision: u32,
+    pub target: String,
+    pub op: LayerEdit,
+}
+
+named_patch! { LayerPatch {
+    target: String,
+    #[serde(deserialize_with = "named")]
+    op: LayerEdit,
+} }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerMuteSoloAuthority {
+    Event,
+    Audio,
+    UnlinkedAudio,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreLayerTarget {
+    pub id: String,
+    pub name: String,
+    /// Group and row slots, with a placement slot and row slot for each nested level.
+    /// Only the ID survives structural edits.
+    pub path: Vec<usize>,
+    pub height: u64,
+    /// Absent for fixed-height pattern rows.
+    pub default_height: Option<u64>,
+    pub background_color: i32,
+    pub muted: bool,
+    pub solo: bool,
+    pub mute_solo_authority: LayerMuteSoloAuthority,
+}
+
+pub(super) struct LayerControls<'a> {
+    pub name: &'a str,
+    pub height: u64,
+    pub default_height: Option<u64>,
+    pub background_color: i32,
+    pub authored_flags: (bool, bool),
+    pub effective_flags: (bool, bool),
+    pub authority: LayerMuteSoloAuthority,
+}
+
+impl Score {
+    pub(super) fn layer_controls<'a>(
+        &self,
+        node: ScoreNodeKind<'a>,
+        path: &[usize],
+        mixer: &Mixer,
+    ) -> Option<LayerControls<'a>> {
+        let (name, color, authored_flags, track, height, default_height) = match node {
+            ScoreNodeKind::Layer(layer) => {
+                let track = layer.id.as_deref();
+                let is_track = track.is_some();
+                let default_height = self
+                    .layer_default_height_index(path)
+                    .map(|index| preset_height(default_index(index, is_track)) as u64);
+                (
+                    layer.name.as_str(),
+                    layer.background_color,
+                    (layer.muted, layer.solo),
+                    track,
+                    effective_height(layer.height_index, layer.custom_height, is_track) as u64,
+                    default_height,
+                )
+            }
+            ScoreNodeKind::Pattern(row) => (
+                row.name.as_str(),
+                row.color,
+                (row.muted, row.solo),
+                None,
+                MIN_HEIGHT as u64,
+                None,
+            ),
+            _ => return None,
+        };
+        use LayerMuteSoloAuthority::{Audio, Event, UnlinkedAudio};
+        let (authority, effective_flags) = match track {
+            Some(id) if self.track_flags_use_mixer(mixer.enabled) => {
+                match mixer.track_header_channel(id) {
+                    Some(channel) => (Audio, (channel.muted, channel.solo)),
+                    None => (UnlinkedAudio, (false, false)),
+                }
+            }
+            _ => (Event, authored_flags),
+        };
+        Some(LayerControls {
+            name,
+            height,
+            default_height,
+            background_color: opaque_color(color),
+            authored_flags,
+            effective_flags,
+            authority,
+        })
+    }
+}
+
+impl ProjectDocument {
+    pub fn layer_patch(&self, target: String, op: LayerEdit) -> LayerPatch {
+        LayerPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            target,
+            op,
+        }
+    }
+
+    pub fn score_layer_targets(&self) -> Vec<ScoreLayerTarget> {
+        let Some(project) = self.project() else {
+            return vec![];
+        };
+        let mut targets = vec![];
+        let document = Arc::from(self.document.as_str());
+        let _: ControlFlow<()> = project.score.visit_keyed_nodes(&self.identities, |node| {
+            if let Some(path) = self.identities.score_path(node.key, Kind::Layer)
+                && let Some(controls) =
+                    project
+                        .score
+                        .layer_controls(node.node.0, &path, &project.mixer)
+            {
+                let (muted, solo) = controls.effective_flags;
+                targets.push(ScoreLayerTarget {
+                    id: LayerKey::new(&document, node.key).to_opaque_id(),
+                    name: controls.name.into(),
+                    path,
+                    height: controls.height,
+                    default_height: controls.default_height,
+                    background_color: controls.background_color,
+                    muted,
+                    solo,
+                    mute_solo_authority: controls.authority,
+                });
+            }
+            ControlFlow::Continue(())
+        });
+        targets
+    }
+
+    pub(in crate::project) fn swap_layer(
+        &mut self,
+        target: &str,
+        action: &mut LayerAction,
+    ) -> Result<Option<ChangeKind>, EditError> {
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+        let key = target
+            .strip_prefix("layer:")
+            .and_then(|id| target_key(&self.document, id))
+            .ok_or(EditError::InvalidLayerTarget)?;
+        let path = self
+            .identities
+            .score_path(key, Kind::Layer)
+            .ok_or(EditError::MissingLayerTarget)?;
+        let use_mixer = project.score.track_flags_use_mixer(project.mixer.enabled);
+        let default = project.score.layer_default_height_index(&path);
+        let mut layer = LayerFields::from_node(project.score.node_mut(&path))?;
+        let track = layer.track;
+        let source_slot = track.and_then(|id| project.mixer.source_slot(id));
+        let value = match action {
+            LayerAction::Edit(edit) => {
+                let value = layer.prepare(edit, default, source_slot.is_some())?;
+                if let (
+                    Some(slot),
+                    Some(LayerValue::Name {
+                        channel: Some(name),
+                        ..
+                    }),
+                ) = (source_slot, &value)
+                    && project.assignment.iter().any(|assignment| {
+                        project.mixer.source_rename_changes_assignment_route(
+                            slot,
+                            name,
+                            &assignment.id,
+                        )
+                    })
+                {
+                    return Err(EditError::LayerNameChangesMixerRoute);
+                }
+                value
+            }
+            LayerAction::Restore(value) => Some(value.clone()),
+        };
+        let Some(value) = value else {
+            return Ok(None);
+        };
+        let channel = match &value {
+            LayerValue::Name { .. } => source_slot.map(|slot| &mut project.mixer.sources[slot]),
+            LayerValue::Muted(_) | LayerValue::Solo(_) if use_mixer => {
+                track.and_then(|id| project.mixer.track_header_channel_mut(id))
+            }
+            _ => None,
+        };
+        let Some(inverse) = layer.swap(value, use_mixer, channel)? else {
+            return Ok(None);
+        };
+        *action = LayerAction::Restore(inverse);
+        Ok(Some(ChangeKind::Layer))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::project) enum LayerAction {
+    Edit(LayerEdit),
+    Restore(LayerValue),
+}
+
+/// Authored values can differ from the control values shown to the user.
+#[derive(Clone, Debug)]
+pub(in crate::project) enum LayerValue {
+    Name {
+        layer: String,
+        channel: Option<String>,
+    },
+    Muted(bool),
+    Solo(bool),
+    Height(i64, Option<i64>),
+    Color(i64),
+}
+
+struct LayerFields<'a> {
+    name: &'a mut String,
+    muted: &'a mut bool,
+    solo: &'a mut bool,
+    color: &'a mut i64,
+    height: Option<(&'a mut i64, &'a mut Option<i64>)>,
+    track: Option<&'a str>,
+}
+
+impl<'a> LayerFields<'a> {
+    fn from_node(node: Option<ScoreNodeMut<'a>>) -> Result<Self, EditError> {
+        match node {
+            Some(ScoreNodeMut::Layer(row)) => Ok(Self {
+                name: &mut row.name,
+                muted: &mut row.muted,
+                solo: &mut row.solo,
+                color: &mut row.background_color,
+                height: Some((&mut row.height_index, &mut row.custom_height)),
+                track: row.id.as_deref(),
+            }),
+            Some(ScoreNodeMut::Pattern(row)) => Ok(Self {
+                name: &mut row.name,
+                muted: &mut row.muted,
+                solo: &mut row.solo,
+                color: &mut row.color,
+                height: None,
+                track: None,
+            }),
+            _ => Err(EditError::MissingLayerTarget),
+        }
+    }
+
+    fn prepare(
+        &self,
+        edit: &LayerEdit,
+        default: Option<i64>,
+        linked: bool,
+    ) -> Result<Option<LayerValue>, EditError> {
+        let is_track = self.track.is_some();
+        let value = match edit {
+            LayerEdit::Rename { name } => {
+                if !valid_text(name) || name.trim().is_empty() {
+                    return Err(EditError::InvalidLayerName);
+                }
+                let name = name.trim();
+                if name == self.name {
+                    return Ok(None);
+                }
+                LayerValue::Name {
+                    layer: name.into(),
+                    channel: linked.then(|| Channel::canonical_name(name).into()),
+                }
+            }
+            LayerEdit::SetMuted { muted } => LayerValue::Muted(*muted),
+            LayerEdit::SetSolo { solo } => LayerValue::Solo(*solo),
+            LayerEdit::SetHeight { .. } | LayerEdit::ResetHeight => {
+                let (index, custom) = self.height.as_ref().ok_or(EditError::FixedLayerHeight)?;
+                let height = match edit {
+                    LayerEdit::SetHeight { height }
+                        if (MIN_HEIGHT..=MAX_HEIGHT).contains(height) =>
+                    {
+                        *height
+                    }
+                    LayerEdit::SetHeight { .. } => return Err(EditError::InvalidLayerHeight),
+                    _ => preset_height(default_index(default.unwrap_or(0), is_track)),
+                };
+                if effective_height(**index, **custom, is_track) == height {
+                    return Ok(None);
+                }
+                let index = ((height + MIN_HEIGHT / 2) / MIN_HEIGHT - 1)
+                    .clamp(0, max_height_index(is_track));
+                LayerValue::Height(index, (preset_height(index) != height).then_some(height))
+            }
+            LayerEdit::SetColor { color } => {
+                if !(i64::from(i32::MIN)..=i64::from(u32::MAX)).contains(color) {
+                    return Err(EditError::InvalidLayerColor);
+                }
+                let color = i64::from(opaque_color(*color));
+                if *self.color == color {
+                    return Ok(None);
+                }
+                LayerValue::Color(color)
+            }
+        };
+        Ok(Some(value))
+    }
+
+    fn swap(
+        &mut self,
+        value: LayerValue,
+        use_mixer: bool,
+        channel: Option<&mut Channel>,
+    ) -> Result<Option<LayerValue>, EditError> {
+        let use_mixer = use_mixer && self.track.is_some();
+        Ok(match value {
+            LayerValue::Name {
+                layer,
+                channel: name,
+            } => {
+                let channel = match name {
+                    Some(name) => {
+                        let channel = channel.ok_or(EditError::UnlinkedTrackChannel)?;
+                        Some(std::mem::replace(&mut channel.name, name))
+                    }
+                    None => None,
+                };
+                let layer = std::mem::replace(self.name, layer);
+                Some(LayerValue::Name { layer, channel })
+            }
+            LayerValue::Muted(value) => {
+                let field = if use_mixer {
+                    &mut channel.ok_or(EditError::UnlinkedTrackChannel)?.muted
+                } else {
+                    &mut *self.muted
+                };
+                replace_if_changed(field, value).map(LayerValue::Muted)
+            }
+            LayerValue::Solo(value) => {
+                let field = if use_mixer {
+                    &mut channel.ok_or(EditError::UnlinkedTrackChannel)?.solo
+                } else {
+                    &mut *self.solo
+                };
+                replace_if_changed(field, value).map(LayerValue::Solo)
+            }
+            LayerValue::Height(index, custom) => {
+                let (current_index, current_custom) =
+                    self.height.as_mut().ok_or(EditError::FixedLayerHeight)?;
+                Some(LayerValue::Height(
+                    std::mem::replace(*current_index, index),
+                    std::mem::replace(*current_custom, custom),
+                ))
+            }
+            LayerValue::Color(value) => {
+                Some(LayerValue::Color(std::mem::replace(self.color, value)))
+            }
+        })
+    }
+}
+
+fn replace_if_changed<T: PartialEq>(field: &mut T, value: T) -> Option<T> {
+    (*field != value).then(|| std::mem::replace(field, value))
+}
+
+fn max_height_index(track: bool) -> i64 {
+    if track { 9 } else { 8 }
+}
+
+fn default_index(index: i64, track: bool) -> i64 {
+    if index <= max_height_index(track) {
+        index
+    } else {
+        0
+    }
+}
+
+fn preset_height(index: i64) -> i64 {
+    (index + 1) * MIN_HEIGHT
+}
+
+fn effective_height(index: i64, custom: Option<i64>, track: bool) -> i64 {
+    let index = if track {
+        index.min(max_height_index(true))
+    } else {
+        index
+    };
+    custom.unwrap_or_else(|| preset_height(index))
+}
+
+fn opaque_color(value: i64) -> i32 {
+    (value | !RGB_MASK) as i32
+}

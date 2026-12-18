@@ -1,6 +1,7 @@
 //! Detached authored geometry. Nested rows keep their own local beat origin.
-use super::super::ProjectDocument;
+use super::super::{BlueData, ProjectDocument};
 use super::Group;
+use super::layers::LayerMuteSoloAuthority;
 use super::nodes::{KeyedNode, ScoreNodeKind};
 use crate::project::{GroupKey, LayerKey, PlacementKey};
 use serde::Serialize;
@@ -52,8 +53,13 @@ pub struct KeyedTimelineLayer {
     pub name: String,
     pub muted: bool,
     pub solo: bool,
+    pub mute_solo_authority: LayerMuteSoloAuthority,
+    pub height: u64,
+    pub default_height: Option<u64>,
+    pub background_color: i32,
     pub audio_clip_count: usize,
     pub objects: Vec<KeyedTimelineObject>,
+    authored_flags: (bool, bool),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -77,7 +83,7 @@ impl ProjectDocument {
         project
             .score
             .keyed_groups(&self.identities)
-            .map(|node| self.timeline_group(&document, node))
+            .map(|node| self.timeline_group(project, &document, node))
             .collect()
     }
 
@@ -90,7 +96,12 @@ impl ProjectDocument {
             .collect()
     }
 
-    fn timeline_group(&self, document: &Arc<str>, node: KeyedNode<'_>) -> KeyedTimelineGroup {
+    fn timeline_group(
+        &self,
+        project: &BlueData,
+        document: &Arc<str>,
+        node: KeyedNode<'_>,
+    ) -> KeyedTimelineGroup {
         let (name, kind) = match node.node.0 {
             ScoreNodeKind::Group(Group::Poly(root)) => (&root.basic.name, "poly"),
             ScoreNodeKind::Group(Group::Tracks { name, .. }) => (name, "tracks"),
@@ -103,40 +114,55 @@ impl ProjectDocument {
             kind,
             layers: node
                 .children()
-                .map(|child| self.timeline_layer(document, child))
+                .map(|child| self.timeline_layer(project, document, child))
                 .collect(),
         }
     }
 
-    fn timeline_layer(&self, document: &Arc<str>, node: KeyedNode<'_>) -> KeyedTimelineLayer {
-        let (name, muted, solo, audio_clip_count) = match node.node.0 {
-            ScoreNodeKind::Layer(layer) => {
-                (&layer.name, layer.muted, layer.solo, layer.audio.len())
-            }
-            ScoreNodeKind::Pattern(row) => (&row.name, row.muted, row.solo, 0),
-            _ => unreachable!("a container's child is a layer or pattern row"),
+    fn timeline_layer(
+        &self,
+        project: &BlueData,
+        document: &Arc<str>,
+        node: KeyedNode<'_>,
+    ) -> KeyedTimelineLayer {
+        let path = self
+            .identities
+            .score_path(node.key, crate::project::editing::identity::Kind::Layer)
+            .expect("a keyed layer has a current path");
+        let controls = project
+            .score
+            .layer_controls(node.node.0, &path, &project.mixer)
+            .expect("a container's child is a layer or pattern row");
+        let audio_clip_count = match node.node.0 {
+            ScoreNodeKind::Layer(layer) => layer.audio.len(),
+            _ => 0,
         };
+        let (muted, solo) = controls.effective_flags;
         KeyedTimelineLayer {
             key: LayerKey::new(document, node.key),
-            accepts_new_phrase: self
-                .identities
-                .score_path(node.key, crate::project::editing::identity::Kind::Layer)
-                .is_some_and(|path| {
-                    self.project()
-                        .is_some_and(|p| p.score.accepts_new_phrase(&path))
-                }),
-            name: name.clone(),
+            accepts_new_phrase: project.score.accepts_new_phrase(&path),
+            name: controls.name.to_owned(),
             muted,
             solo,
+            mute_solo_authority: controls.authority,
+            height: controls.height,
+            default_height: controls.default_height,
+            background_color: controls.background_color,
             audio_clip_count,
             objects: node
                 .children()
-                .map(|child| self.timeline_object(document, child))
+                .map(|child| self.timeline_object(project, document, child))
                 .collect(),
+            authored_flags: controls.authored_flags,
         }
     }
 
-    fn timeline_object(&self, document: &Arc<str>, node: KeyedNode<'_>) -> KeyedTimelineObject {
+    fn timeline_object(
+        &self,
+        project: &BlueData,
+        document: &Arc<str>,
+        node: KeyedNode<'_>,
+    ) -> KeyedTimelineObject {
         let ScoreNodeKind::Placement(object) = node.node.0 else {
             unreachable!("a row's child is a placement");
         };
@@ -150,7 +176,7 @@ impl ProjectDocument {
             target: node.node.phrase().map(|_| self.target_id(node.key)),
             layers: node
                 .children()
-                .map(|child| self.timeline_layer(document, child))
+                .map(|child| self.timeline_layer(project, document, child))
                 .collect(),
         }
     }
@@ -170,8 +196,8 @@ impl From<KeyedTimelineLayer> for TimelineLayer {
     fn from(layer: KeyedTimelineLayer) -> Self {
         Self {
             name: layer.name,
-            muted: layer.muted,
-            solo: layer.solo,
+            muted: layer.authored_flags.0,
+            solo: layer.authored_flags.1,
             audio_clip_count: layer.audio_clip_count,
             objects: layer.objects.into_iter().map(Into::into).collect(),
         }

@@ -11,6 +11,7 @@ import { projectCases4 } from './project4.mjs';
 import { markerCases, markerReference } from './markers18.mjs';
 import { placementCases, placementReference } from './placement19.mjs';
 import { structureCases, structureReference } from './structure20.mjs';
+import { layerCases, layerReference } from './layers21.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
@@ -197,6 +198,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       markerEdits,
       placementEdits,
       structureStart,
+      layerSteps,
     } = {},
   ) {
     if (
@@ -230,6 +232,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       markerEdits,
       placementEdits,
       structureStart,
+      layerSteps,
     });
     const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
     if (report.ok) {
@@ -323,6 +326,14 @@ export function projectSuite(matches, prefixes = new Map()) {
           result.structure = structureReference(
             saved,
             structureStart,
+            (text) => load(text, result.reopen),
+            timelineReference,
+          );
+        }
+        if (layerSteps) {
+          result.layers = layerReference(
+            saved,
+            layerSteps,
             (text) => load(text, result.reopen),
             timelineReference,
           );
@@ -656,6 +667,7 @@ for (const [category, suites] of Object.entries({
   score: [
     placementCases,
     structureCases,
+    layerCases,
     scoreCases,
     processorCases7,
     objectCases,
@@ -709,6 +721,33 @@ function verifyStructure(actual, expected, label) {
     assert.deepEqual(csd, reference.csd, step);
     verifyTimeline(timeline, reference.timeline, step);
   }
+}
+
+function verifyLayerChanges(actual, expected, label) {
+  function verify(snapshot, reference, stage) {
+    const step = label + ' layer edit ' + stage;
+    const { layers, timeline, ...contents } = snapshot;
+    const { layers: expectedLayers, timeline: expectedTimeline, ...expectedContents } = reference;
+    const ids = layers.map(({ id }) => id);
+    assert.ok(
+      ids.every((id) => typeof id === 'string' && id.length > 0),
+      step,
+    );
+    assert.equal(new Set(ids).size, ids.length, step);
+    assert.deepEqual(
+      layers.map(({ id: _id, ...fields }) => fields),
+      expectedLayers,
+      step,
+    );
+    assert.deepEqual(contents, expectedContents, step);
+    verifyTimeline(timeline, expectedTimeline, step);
+  }
+  verify(actual.before, expected.before, 'before');
+  assert.equal(actual.steps.length, expected.steps.length, label);
+  for (const [index, snapshot] of actual.steps.entries()) {
+    verify(snapshot, expected.steps[index], index);
+  }
+  verify(actual.reopened, expected.reopened, 'reopened');
 }
 
 function verifyProjects(host, results, cases, expected) {
@@ -771,6 +810,7 @@ function verifyProjects(host, results, cases, expected) {
       verifyPlacement(actual.reopened, expected.reopened, 'reopen');
     }
     if (reference.structure) verifyStructure(result.structure, reference.structure, label);
+    if (reference.layers) verifyLayerChanges(result.layers, reference.layers, label);
     const fromRust = load(result.edited, reference.reopen);
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');

@@ -2,12 +2,9 @@
 //! Only its current choice can publish; navigation and competing presses
 //! revoke it. GPUI Kit owns the popup, dismissal, and focus restoration.
 use super::*;
-use blue_data::project::{StructureEdit, StructurePatch};
+use blue_data::project::StructureEdit;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use std::{cell::Cell, rc::Rc};
-
-pub(in crate::workbench) struct SetStructure(pub StructurePatch);
-impl EventEmitter<SetStructure> for Timeline {}
 
 #[derive(Clone)]
 pub(super) struct StructureScope {
@@ -95,6 +92,7 @@ impl Timeline {
             && self.gesture.is_none()
             && self.marker_activity.is_none()
             && self.placement.is_none()
+            && self.layer_activity.is_none()
             && project.can_set_range(cx)
             && project.transport().is_some_and(|t| {
                 t.patch.document == scope.document && t.patch.revision == scope.revision
@@ -113,7 +111,9 @@ impl Timeline {
         }
         self.structure_generation += 1;
         if let Some(history) = self.project.read(cx).history() {
-            cx.emit(SetStructure(history.document().structure_patch(op)));
+            cx.emit(ProjectOperation::Structure(
+                history.document().structure_patch(op),
+            ));
         }
     }
 
@@ -144,7 +144,7 @@ impl Timeline {
                 if s.gesture.take().is_some() {
                     cx.notify();
                 }
-                if s.settle_marker_rename_on_click(window, cx) {
+                if s.settle_timeline_draft_on_press(window, cx) {
                     return;
                 }
                 if s.marker_activity.take().is_some() {

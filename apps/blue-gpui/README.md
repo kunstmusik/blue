@@ -195,6 +195,23 @@ the initial tempo. Frame snapping follows the project clock. Marker edits,
 row visibility and grid changes are saved in the project and support undo.
 Apply or discard a pending project draft before editing the timeline.
 
+### Edit a layer
+
+Double-click its name to rename it. Use **M** to mute or **S** to solo.
+In Audio mode with an active mixer, a track controls the linked channel.
+A missing link disables those buttons. A rename that would change another
+instrument’s mixer routing is rejected.
+
+Choose the color square to pick a preset, adjust hue, saturation and
+lightness or enter a hex color such as `#4477AA`. This changes the default
+for new phrases. Existing phrases keep their colors.
+
+Drag the bottom of a sound or track header to resize the row. Right-click
+for presets, custom height or the group default. Heights range from 22 to
+660 logical pixels. Overlapping phrases can expand the visible row without
+changing its saved height. Pattern rows have no height control. Escape
+cancels an active drag or unfinished input.
+
 ### Move or resize a phrase
 
 Drag a GenericScore horizontally to move it in its layer. Drag its left or right

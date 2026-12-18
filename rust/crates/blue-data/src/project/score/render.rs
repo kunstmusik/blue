@@ -269,7 +269,7 @@ impl Chain {
     }
 }
 
-use super::{Group, MuteSoloMode, SoundLayer};
+use super::{Group, SoundLayer};
 use crate::project::instrument::{Arrangement, GenericInstrument};
 use std::borrow::Cow;
 
@@ -382,7 +382,7 @@ impl Score {
         finite(start)?;
         finite(end)?;
         self.chain.check_dependencies(session)?;
-        let audio = mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio);
+        let audio = self.track_flags_use_mixer(mixer_enabled);
         let solo = self.groups.iter().any(|g| match g {
             Group::Patterns(p) => p.rows.iter().any(|r| r.solo),
             Group::Poly(o) => matches!(&o.content,Content::Poly(p) if p.has_solo()),

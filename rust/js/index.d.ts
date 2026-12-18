@@ -12,6 +12,8 @@ export interface ProjectBindings {
     applyPlacement(input: string): boolean;
     editableScoreLayers(): string;
     applyStructure(input: string): boolean;
+    scoreLayerTargets(): string;
+    applyLayer(input: string): boolean;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -106,6 +108,37 @@ export interface StructurePatch {
   document: string;
   revision: number;
   op: StructureEdit;
+}
+
+export interface ScoreLayerTarget {
+  id: string;
+  name: string;
+  /** Timeline indices in group, layer, then zero or more object/layer pairs. */
+  path: number[];
+  /** Effective height in logical pixels. */
+  height: number;
+  /** Null for fixed-height pattern rows. */
+  defaultHeight: number | null;
+  /** Opaque signed 32-bit ARGB. */
+  backgroundColor: number;
+  muted: boolean;
+  solo: boolean;
+  muteSoloAuthority: 'event' | 'audio' | 'unlinkedAudio';
+}
+
+export type LayerEdit =
+  | { type: 'rename'; name: string }
+  | { type: 'setMuted'; muted: boolean }
+  | { type: 'setSolo'; solo: boolean }
+  | { type: 'setHeight'; height: number }
+  | { type: 'resetHeight' }
+  | { type: 'setColor'; color: number };
+
+export interface LayerPatch {
+  document: string;
+  revision: number;
+  target: string;
+  op: LayerEdit;
 }
 
 export interface LoadReport {
@@ -235,6 +268,8 @@ export class BlueProject {
   applyPlacement(patch: PlacementPatch): boolean;
   editableScoreLayers(): EditableScoreLayer[];
   applyStructure(patch: StructurePatch): boolean;
+  scoreLayerTargets(): ScoreLayerTarget[];
+  applyLayer(patch: LayerPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

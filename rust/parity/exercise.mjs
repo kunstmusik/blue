@@ -194,6 +194,60 @@ function exercisePlacements(handle, edits, reload) {
   };
 }
 
+function exerciseLayers(handle, edits, reload) {
+  const save = () => handle.saveXml();
+  const read = () => JSON.parse(handle.scoreLayerTargets());
+  const apply = (patch) => handle.applyLayer(JSON.stringify(patch));
+  const capture = () => ({
+    layers: read(),
+    timeline: readTimeline(handle),
+    xml: save(),
+    csd: compilePair(handle, save),
+  });
+  const before = capture();
+  const ids = JSON.stringify(before.layers.map(({ id }) => id));
+  const targets = handle.scoreTargets();
+  const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
+  const target = before.layers[0].id;
+  const op = { type: 'setMuted', muted: true };
+  const patch = { document, revision, target, op };
+  expectError(() => apply([document, revision, target, op]));
+  expectError(() => apply({ ...patch, op: ['setMuted', true] }));
+  expectError(() => apply({ ...patch, op: { type: 'restore' } }));
+  expectError(() => apply({ ...patch, op: { ...op, history: true } }));
+  expectError(() => apply({ ...patch, history: true }));
+  expectError(() => apply({ ...patch, op: { type: 'setHeight', height: 22.5 } }));
+  expectError(() => apply({ ...patch, op: { type: 'setColor', color: 4294967296 } }));
+  expectError(() => apply({ ...patch, target: JSON.parse(targets)[0].id }));
+  if (save() !== before.xml || handle.revision() !== revision)
+    throw new Error('Rejected layer patch changed the project');
+
+  const steps = edits.map(({ path, op, rejected }) => {
+    const current = handle.revision();
+    const previous = save();
+    const { id } = before.layers.find((layer) => layer.path.join('/') === path.join('/'));
+    const patch = { document, revision: current, target: id, op };
+    let changed = false;
+    if (rejected) expectError(() => apply(patch));
+    else changed = apply(patch);
+    const xml = save();
+    if (changed) expectError(() => apply(patch));
+    const snapshot = capture();
+    if (
+      changed !== (xml !== previous) ||
+      snapshot.xml !== xml ||
+      handle.revision() !== current + Number(changed) ||
+      handle.scoreTargets() !== targets ||
+      JSON.stringify(snapshot.layers.map(({ id }) => id)) !== ids
+    ) {
+      throw new Error('Wrong layer revision, identity or save');
+    }
+    return { changed, ...snapshot };
+  });
+  reload(save());
+  return { before, steps, reopened: capture() };
+}
+
 function exerciseStructure(handle, start, reload) {
   const save = () => handle.saveXml();
   const readLayers = () => handle.editableScoreLayers();
@@ -297,6 +351,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         markerEdits,
         placementEdits,
         structureStart,
+        layerSteps,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -427,6 +482,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (placementEdits) result.placements = exercisePlacements(handle, placementEdits, reload);
         if (structureStart !== undefined)
           result.structure = exerciseStructure(handle, structureStart, reload);
+        if (layerSteps) result.layers = exerciseLayers(handle, layerSteps, reload);
         return result;
       },
     );
