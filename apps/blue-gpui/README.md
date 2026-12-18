@@ -106,6 +106,21 @@ cp rust/crates/blue-data/tests/targets.blue "$project_dir/study.blue"
 pnpm rust:ui --edit-project "$project_dir/study.blue"
 ```
 
+### Browse the score
+
+For editable projects, the central **Score** tab shows sound objects by layer.
+Overlapping objects stack within their layer so each can be picked separately.
+Open a PolyObject to see its local beats. **Back** returns to its parent.
+Click a GenericScore block to reveal **Project details** and edit that score.
+The **−** and **+** controls change timeline magnification from 1× to 32×.
+Scroll to see later beats or other layers. These controls leave the saved
+project and app zoom alone. **Generated CSD** remains a separate tab.
+
+The score shows source material. Pattern rows display their source objects,
+and tracks report audio clip counts. Playback transformations, pattern triggers,
+automation and audio waveforms are outside this view. Objects other than
+GenericScores support inspection only. Placement and duration cannot be changed here.
+
 Edit **Title** or select a numbered **GenericScore** in **Project details**.
 Rows follow document order, including nested scores. Switching with pending
 edits offers **Apply**, **Discard** and **Cancel**. Cancel keeps the editor
