@@ -36,6 +36,10 @@ type CaretLocation = (EntityId, usize, Size<Pixels>, Pixels);
 pub struct Preview {
     pub path: PathBuf,
     pub history: Option<Box<ProjectHistory>>,
+    // Only one owner of the loaded document. Read-only Java playback also
+    // needs a snapshot but has no edit history.
+    playback_document: Option<Box<ProjectDocument>>,
+    java: Option<blue_host::JavaConfig>,
     pub(crate) draft: Option<Box<Draft>>,
     scroll: ScrollHandle,
     revealed: Rc<Cell<Option<CaretLocation>>>,
@@ -54,7 +58,12 @@ impl Preview {
         Self::open(path, false)
     }
     pub fn open(path: PathBuf, edit: bool) -> Self {
+        Self::with_runtime(path, edit, None)
+    }
+    pub fn with_runtime(path: PathBuf, edit: bool, jar: Option<PathBuf>) -> Self {
         let mut preview = Self {
+            java: None,
+            playback_document: None,
             history: None,
             draft: None,
             scroll: Default::default(),
@@ -112,14 +121,47 @@ impl Preview {
         if !report.ok {
             return preview;
         }
+        if let Some(jar) = jar {
+            preview.java = Some(blue_host::JavaConfig::new(
+                jar,
+                preview.path.parent().unwrap(),
+            ));
+        }
         preview.warnings = preview.diagnostics.len();
         preview.refresh(&document);
         if edit {
             preview.history = Some(Box::new(ProjectHistory::new(document, xml)));
+        } else if preview.java.is_some() {
+            preview.playback_document = Some(Box::new(document));
         }
         preview
     }
 
+    pub fn java_enabled(&self) -> bool {
+        self.java.is_some()
+    }
+
+    pub fn java_snapshot(&self) -> Option<(blue_host::JavaConfig, ProjectDocument)> {
+        let config = self.java.as_ref()?;
+        let document = self
+            .history
+            .as_ref()
+            .map(|h| h.document())
+            .or(self.playback_document.as_deref())?;
+        Some((config.clone(), document.clone()))
+    }
+
+    pub fn generated(&mut self, result: Option<&Result<String, String>>) {
+        self.csd = None;
+        self.diagnostics.truncate(self.warnings);
+        match result {
+            Some(Ok(csd)) => self.csd = Some(csd.clone().into()),
+            Some(Err(error)) => self
+                .diagnostics
+                .push(format!("Cannot generate CSD: {error}")),
+            None => {}
+        }
+    }
     fn refresh(&mut self, document: &ProjectDocument) {
         self.targets = document.score_targets();
         self.fields.truncate(1);
@@ -134,6 +176,13 @@ impl Preview {
             ),
             ("SCORE", view.score_text.to_owned()),
         ]);
+        if self.java.is_some() {
+            self.fields.push((
+                "JAVA",
+                "Play runs project scripts with your permissions.".into(),
+            ));
+            return;
+        }
         match document.to_csd() {
             Ok(csd) => self.csd = Some(csd.into()),
             Err(error) => self
@@ -428,13 +477,18 @@ impl Render for Preview {
                         )
                     })
                     .child(div().text_color(rgb(0xfac875)).child(self.message.clone()))
-                    .child("Apply to refresh playback. Save writes to disk.")
+                    .child(if self.java_enabled() {
+                        "Apply changes before Play. Save writes to disk."
+                    } else {
+                        "Apply to refresh playback. Save writes to disk."
+                    })
             }))
             .children(
                 self.fields
                     .iter()
                     .filter(|(label, _)| {
-                        self.draft.is_none() || matches!(*label, "FILE" | "INSTRUMENT ASSIGNMENT")
+                        self.draft.is_none()
+                            || matches!(*label, "FILE" | "INSTRUMENT ASSIGNMENT" | "JAVA")
                     })
                     .map(|(label, value)| {
                         div()
@@ -505,6 +559,8 @@ pub struct Unavailable(pub Entity<Preview>);
 
 impl Render for Unavailable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let preview = self.0.read(cx);
+        let waiting = preview.java_enabled() && preview.diagnostics.len() == preview.warnings;
         div()
             .id("project-error")
             .size_full()
@@ -514,8 +570,10 @@ impl Render for Unavailable {
             .child(
                 div()
                     .text_size(rems(1.))
-                    .text_color(rgb(0xf87171))
-                    .child("Project playback unavailable"),
+                    .text_color(if waiting { cx.theme().foreground } else { rgb(0xf87171).into() })
+                    .child(if waiting {
+                        "Java enabled for this project. Play runs scripts with your permissions and generates the CSD."
+                    } else { "Project playback unavailable" }),
             )
             .children(
                 self.0

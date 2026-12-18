@@ -84,27 +84,44 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
 }
 
 fn parse_input(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::Result<Input> {
-    let first = args.next();
-    if first.as_deref() != Some(std::ffi::OsStr::new("--edit-project")) {
-        return open_input(first.map(PathBuf::from));
-    }
     let usage = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "Usage: --edit-project FILE.blue",
+            "Usage: [--edit-project] [--java-jar PATH] FILE.blue or FILE.csd. Only enable Java for a trusted project.",
         )
     };
-    let path = PathBuf::from(args.next().ok_or_else(usage)?);
-    if args.next().is_some()
-        || !path
-            .extension()
-            .is_some_and(|s| s.eq_ignore_ascii_case("blue"))
+    let mut edit = false;
+    let mut java = None;
+    let mut path = None;
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--edit-project") if !edit => edit = true,
+            Some("--java-jar") if java.is_none() => {
+                let jar = args.next().ok_or_else(usage)?;
+                if jar.is_empty() || jar.to_string_lossy().starts_with("--") {
+                    return Err(usage());
+                }
+                java = Some(std::path::absolute(jar)?);
+            }
+            Some(flag) if flag.starts_with("--") => return Err(usage()),
+            _ if path.is_none() => path = Some(PathBuf::from(arg)),
+            _ => return Err(usage()),
+        }
+    }
+    if !edit && java.is_none() {
+        return open_input(path);
+    }
+    let path = path.ok_or_else(usage)?;
+    if !path
+        .extension()
+        .is_some_and(|s| s.eq_ignore_ascii_case("blue"))
     {
         return Err(usage());
     }
-    Ok(Input::Project(project::Preview::open(
+    Ok(Input::Project(project::Preview::with_runtime(
         std::path::absolute(path)?,
-        true,
+        edit,
+        java,
     )))
 }
 

@@ -827,11 +827,20 @@ name = "blue-gpui"
 version = "0.1.0"
 dependencies = [
  "blue-data",
+ "blue-host",
  "gpui-kit",
  "gpui_platform_apple",
  "tempfile",
  "tree-sitter",
  "tree-sitter-csound",
+]
+
+[[package]]
+name = "blue-host"
+version = "0.1.0"
+dependencies = [
+ "blue-data",
+ "serde_json",
 ]
 
 [[package]]

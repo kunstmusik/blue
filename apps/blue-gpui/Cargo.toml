@@ -9,6 +9,7 @@ publish = false
 zoom-probe = []
 
 [dependencies]
+blue-host = { path = "../../rust/crates/blue-host", default-features = false }
 blue-data = { path = "../../rust/crates/blue-data" }
 tempfile = "3.27"
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter"] }

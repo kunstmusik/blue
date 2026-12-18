@@ -211,9 +211,14 @@ impl Workbench {
             }
         };
         let player = cx.new(|cx| {
-            cx.on_app_quit(|this: &mut Player, _| {
+            cx.on_app_quit(|this: &mut Player, cx| {
                 this.stop();
-                async {}
+                let jobs = this.generation.clone();
+                cx.background_executor().spawn(async move {
+                    // Wait for cancellation cleanup within GPUI's quit budget.
+                    // The helper also watches its parent in case of abrupt exit.
+                    drop(jobs.lock());
+                })
             })
             .detach();
             Player::default()
@@ -336,7 +341,11 @@ impl Workbench {
         } else {
             let error = cx.new(|_| Unavailable(preview.clone()));
             Pane {
-                title: "Project error",
+                title: if preview.read(cx).java_enabled() {
+                    "Generated CSD"
+                } else {
+                    "Project error"
+                },
                 focus: cx.focus_handle(),
                 content: error.into(),
             }
@@ -361,6 +370,13 @@ impl Workbench {
             )
         });
         if changed {
+            self.update_project_pane(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn update_project_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Playback::Project(preview) = &self.playback {
             let tab = &self.groups[0].1[0];
             let focused = Focusable::focus_handle(tab, cx).is_focused(window);
             tab.update(cx, |pane, cx| {
@@ -462,7 +478,76 @@ impl Workbench {
         })
     }
 
-    fn toggle_csd(&mut self, cx: &mut Context<Self>) {
+    fn finish_java(
+        &self,
+        token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
+        result: Result<String, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        start: impl FnOnce(&mut Player, &str, Option<&std::path::Path>, &mut Context<Player>),
+    ) {
+        let Playback::Project(preview) = &self.playback else {
+            return;
+        };
+        let current = self.player.update(cx, |player, cx| {
+            if !player.finish_preparation(token, &result) {
+                return false;
+            }
+            if let Ok(csd) = &result {
+                let dir = preview
+                    .read(cx)
+                    .path
+                    .parent()
+                    .map(std::path::Path::to_path_buf);
+                start(player, csd, dir.as_deref(), cx);
+            }
+            cx.notify();
+            true
+        });
+        if current {
+            preview.update(cx, |p, cx| {
+                p.generated(Some(&result));
+                cx.notify();
+            });
+            self.update_project_pane(window, cx);
+        }
+    }
+
+    fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.player.read(cx).active()
+            && let Playback::Project(preview) = &self.playback
+            && let Some((config, document)) = preview.read(cx).java_snapshot()
+        {
+            preview.update(cx, |preview, cx| {
+                preview.generated(None);
+                cx.notify();
+            });
+            self.update_project_pane(window, cx);
+            let token = self.player.update(cx, |player, cx| {
+                cx.notify();
+                player.prepare()
+            });
+            let options = blue_host::Options {
+                java: Some(config),
+                cancelled: token.clone(),
+                ..Default::default()
+            };
+            let jobs = self.player.read(cx).generation.clone();
+            let worker = cx.background_executor().spawn(async move {
+                let _guard = jobs
+                    .lock()
+                    .map_err(|_| "Java worker interrupted".to_string())?;
+                blue_host::compile(&document, false, &options)
+            });
+            cx.spawn_in(window, async move |shell, cx| {
+                let result = worker.await;
+                _ = shell.update_in(cx, |shell, window, cx| {
+                    shell.finish_java(&token, result, window, cx, Player::start);
+                });
+            })
+            .detach();
+            return;
+        }
         self.player.update(cx, |player, cx| {
             if player.active() {
                 player.stop();
@@ -522,9 +607,13 @@ impl Render for Workbench {
             Playback::SourceOnly => ("Play CSD", "Stop CSD", true),
             Playback::Editor(..) => ("Play CSD", "Stop CSD", false),
             Playback::Project(preview) => (
-                "Play project",
+                if preview.read(cx).java_enabled() {
+                    "Run Java and play"
+                } else {
+                    "Play project"
+                },
                 "Stop project",
-                preview.read(cx).csd.is_none(),
+                preview.read(cx).csd.is_none() && !preview.read(cx).java_enabled(),
             ),
         };
         let play = if player.active() {
@@ -550,12 +639,14 @@ impl Render for Workbench {
                         .when(!compact, |b| b.label(play))
                         .tooltip(if matches!(self.playback, Playback::SourceOnly) {
                             "Open a CSD or Blue project to play"
+                        } else if matches!(&self.playback, Playback::Project(p) if p.read(cx).java_enabled()) {
+                            "Play runs Java scripts with your permissions. Press again to stop."
                         } else if cfg!(target_os = "macos") {
                             "Run or stop CSD playback (⌘R)"
                         } else {
                             "Run or stop CSD playback (Ctrl+R)"
                         })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_csd(cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_csd(window, cx))),
                 ),
             )
             .when(!compact, |el| {
@@ -615,7 +706,7 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &crate::ApplyProject, window, cx| {
                 this.project_command(Command::Apply, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &ToggleCsd, _, cx| this.toggle_csd(cx)))
+            .on_action(cx.listener(|this, _: &ToggleCsd, window, cx| this.toggle_csd(window, cx)))
             .size_full()
             .flex()
             .flex_col()

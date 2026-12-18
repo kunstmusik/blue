@@ -5,7 +5,10 @@ use std::{
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -117,15 +120,54 @@ impl Drop for Performance {
 #[derive(Default)]
 pub struct Player {
     run: Option<Performance>,
+    pending: Option<Arc<AtomicBool>>,
+    // Only background workers lock this. A replay waits for the preceding
+    // helper's teardown, including cancellation and reaping the child.
+    pub(crate) generation: Arc<Mutex<()>>,
     monitor: Option<Task<()>>,
     log: Log,
     outcome: Option<String>,
     pub failed: bool,
 }
 
+impl Drop for Player {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 impl Player {
+    // The cancellation token is also the identity of one playback request.
+    // A stopped worker can never satisfy a newer request, even on rapid replay.
+    pub fn prepare(&mut self) -> Arc<AtomicBool> {
+        self.stop();
+        self.failed = false;
+        self.log = Log::default();
+        self.outcome = Some("Generating CSD…".into());
+        self.pending.insert(Arc::default()).clone()
+    }
+
+    pub fn finish_preparation(
+        &mut self,
+        token: &Arc<AtomicBool>,
+        result: &Result<String, String>,
+    ) -> bool {
+        if !self
+            .pending
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, token))
+        {
+            return false;
+        }
+        self.pending = None;
+        if let Err(message) = result {
+            self.fail(message.clone());
+        }
+        true
+    }
+
     pub fn active(&self) -> bool {
-        self.run.is_some()
+        self.pending.is_some() || self.run.is_some()
     }
 
     pub fn status(&self) -> String {
@@ -141,6 +183,10 @@ impl Player {
     }
 
     pub fn stop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            pending.store(true, Ordering::Release);
+            self.outcome = Some("Stopped".into());
+        }
         self.monitor = None;
         if self.run.take().is_some() {
             self.outcome = Some("Stopped".into());
@@ -184,10 +230,7 @@ impl Player {
     fn fail(&mut self, error: String) {
         self.failed = true;
         self.outcome = Some("Failed".into());
-        self.log
-            .lock()
-            .unwrap()
-            .extend(format!("\n{error}").as_bytes());
+        capture(format!("\n{error}").as_bytes(), self.log.clone());
     }
 
     fn poll(&mut self) {
@@ -220,6 +263,23 @@ impl Player {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancellation_disarms_late_results_and_leaves_the_new_request_active() {
+        let mut player = Player::default();
+        let old = player.prepare();
+        player.stop();
+        assert!(old.load(Ordering::Acquire));
+        let new = player.prepare();
+        assert!(!player.finish_preparation(&old, &Ok("stale".into())));
+        assert!(player.active());
+        assert!(player.finish_preparation(&new, &Err("unavailable".into())));
+        assert!(!player.active() && player.failed);
+        assert!(player.messages().contains("unavailable"));
+        let last = player.prepare();
+        drop(player);
+        assert!(last.load(Ordering::Acquire));
+    }
 
     #[test]
     fn output_retains_the_tail() {

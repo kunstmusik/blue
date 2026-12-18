@@ -442,7 +442,7 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
         });
         assert!(!preview.read(cx).pending(cx));
         shell.update(cx, |shell, cx| {
-            shell.toggle_csd(cx);
+            shell.toggle_csd(window, cx);
             assert_eq!(shell.player.read(cx).status(), "Ready");
             shell.project_command(Command::Undo, window, cx);
             assert!(
@@ -466,6 +466,10 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
 #[test]
 fn edit_requires_exactly_one_blue_path() {
     for args in [
+        vec!["--java-jar"],
+        vec!["--java-jar", "blue-java.jar", "test.csd"],
+        vec!["--java-jar", "--edit-project", "test.blue"],
+        vec!["--java-jar", "a", "--java-jar", "b", "test.blue"],
         vec!["--edit-project"],
         vec!["--edit-project", "test.csd"],
         vec!["--edit-project", "test.blue", "test.blue"],
@@ -757,5 +761,140 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
             let saved = reopened.history.unwrap();
             assert_eq!(saved.document().project().unwrap().save_xml(), edited.0);
         });
+    });
+}
+
+#[gpui::test]
+fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("trusted.blue");
+    let xml = SINE.replace("</soundLayer>",r#"<soundObject type="blue.soundObject.PythonObject"><pythonCode>score = 'i1 0 2 440 0.2'</pythonCode></soundObject></soundLayer>"#);
+    std::fs::write(&path, &xml).unwrap();
+    let input = crate::parse_input(
+        [
+            "--java-jar".into(),
+            dir.path().join("missing.jar").into_os_string(),
+            "--edit-project".into(),
+            path.clone().into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    let preview = cx.update(|_, cx| {
+        let super::Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        assert!(p.read(cx).java_enabled());
+        assert!(p.read(cx).diagnostics.is_empty());
+        assert!(p.read(cx).csd.is_none());
+        assert_eq!(shell.read(cx).player.read(cx).status(), "Ready");
+        p.clone()
+    });
+    cx.update(|window, cx| {
+        let score = preview.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |s, cx| s.set_value("i1 0 2 880 0.2", window, cx));
+        let (_, doc) = preview.read(cx).java_snapshot().unwrap();
+        assert_eq!(doc.project().unwrap().view().score_text, "i1 0 2 440 0.2");
+        shell.update(cx, |s, cx| {
+            s.toggle_csd(window, cx);
+            assert!(s.player.read(cx).active());
+            s.toggle_csd(window, cx);
+            assert!(!s.player.read(cx).active());
+            for cmd in [Command::Apply, Command::Undo, Command::Redo] {
+                s.toggle_csd(window, cx);
+                assert!(s.player.read(cx).active());
+                s.project_command(cmd, window, cx);
+                assert!(!s.player.read(cx).active());
+            }
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(shell.read(cx).player.read(cx).status(), "Stopped");
+        assert!(preview.read(cx).diagnostics.is_empty());
+        let (_, doc) = preview.read(cx).java_snapshot().unwrap();
+        assert_eq!(doc.project().unwrap().view().score_text, "i1 0 2 880 0.2");
+    });
+    click_play(cx);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let player = shell.read(cx).player.read(cx);
+        assert!(player.failed && !player.active());
+        assert!(player.messages().contains("Cannot open Java helper"));
+        assert!(preview.read(cx).csd.is_none());
+        assert!(
+            preview
+                .read(cx)
+                .diagnostics
+                .join(" ")
+                .contains("missing.jar")
+        );
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
+}
+
+#[gpui::test]
+fn a_script_without_java_opt_in_never_starts_playback(cx: &mut TestAppContext) {
+    let xml = SINE.replace("GenericScore", "PythonObject").replace(
+        "<score>i1 0 2 440 0.2</score>",
+        "<pythonCode>score = 'i1 0 2 440 0.2'</pythonCode>",
+    );
+    rejected(cx, &xml, "requires an external score runtime");
+}
+
+#[gpui::test]
+fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("readonly.blue");
+    std::fs::write(&path, SINE).unwrap();
+    let input = crate::parse_input(
+        [
+            "--java-jar".into(),
+            dir.path().join("absent.jar").into_os_string(),
+            path.clone().into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let super::Playback::Project(preview) = &shell.playback else {
+                panic!()
+            };
+            assert!(preview.read(cx).history.is_none());
+            let (_, doc) = preview.read(cx).java_snapshot().unwrap();
+            let csd = doc.to_csd().unwrap();
+            let prepare = |cx: &mut gpui::App| shell.player.update(cx, |p, _| p.prepare());
+            let failed = prepare(cx);
+            shell.finish_java(
+                &failed,
+                Err("Failed to start".into()),
+                window,
+                cx,
+                |_, _, _, _| panic!("started on error"),
+            );
+            assert!(shell.player.read(cx).failed);
+            let stale = prepare(cx);
+            shell.player.update(cx, |p, _| p.stop());
+            let retry = prepare(cx);
+            shell.finish_java(&stale, Ok("stale".into()), window, cx, |_, _, _, _| {
+                panic!("started stale audio")
+            });
+            assert!(preview.read(cx).csd.is_none());
+            let mut starts = 0;
+            shell.finish_java(&retry, Ok(csd.clone()), window, cx, |_, text, cwd, _| {
+                assert_eq!(text, csd);
+                assert_eq!(cwd, path.parent());
+                starts += 1;
+            });
+            assert_eq!(starts, 1);
+            assert_eq!(preview.read(cx).csd.as_deref(), Some(csd.as_str()));
+            assert!(preview.read(cx).diagnostics.is_empty());
+        })
     });
 }
