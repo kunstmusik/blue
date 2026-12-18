@@ -1,0 +1,62 @@
+[
+  {
+    "iteration": -1,
+    "warmup": true,
+    "total": 8.48,
+    "stages": [
+      "Rust builds and bindings 144 ms",
+      "TypeScript build and validation 173 ms",
+      "Reference 1460.0 ms",
+      "native 3181.1 ms",
+      "node 642.0 ms",
+      "chromium 1745.9 ms",
+      "All parity comparisons passed 7029.1 ms",
+      "Total parity time 7349 ms"
+    ]
+  },
+  {
+    "iteration": 0,
+    "warmup": false,
+    "total": 7.853,
+    "stages": [
+      "Rust builds and bindings 109 ms",
+      "TypeScript build and validation 84 ms",
+      "Reference 1435.3 ms",
+      "native 3143.1 ms",
+      "node 637.4 ms",
+      "chromium 1751.2 ms",
+      "All parity comparisons passed 6967.2 ms",
+      "Total parity time 7162 ms"
+    ]
+  },
+  {
+    "iteration": 1,
+    "warmup": false,
+    "total": 7.875,
+    "stages": [
+      "Rust builds and bindings 108 ms",
+      "TypeScript build and validation 82 ms",
+      "Reference 1435.9 ms",
+      "native 3173.3 ms",
+      "node 641.7 ms",
+      "chromium 1740.8 ms",
+      "All parity comparisons passed 6991.8 ms",
+      "Total parity time 7184 ms"
+    ]
+  },
+  {
+    "iteration": 2,
+    "warmup": false,
+    "total": 7.875,
+    "stages": [
+      "Rust builds and bindings 109 ms",
+      "TypeScript build and validation 82 ms",
+      "Reference 1445.1 ms",
+      "native 3164.0 ms",
+      "node 645.5 ms",
+      "chromium 1747.3 ms",
+      "All parity comparisons passed 7002.0 ms",
+      "Total parity time 7195 ms"
+    ]
+  }
+]

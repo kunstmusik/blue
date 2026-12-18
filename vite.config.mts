@@ -31,7 +31,6 @@ export default defineConfig({
       '**/examples/**',
       '**/user-content/**',
       'specs/**',
-      '.specify/**',
       'research/**',
       '.tmp-research/**',
       '**/.agents/skills/**',

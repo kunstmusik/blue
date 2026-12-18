@@ -1,0 +1,141 @@
+use crate::csound;
+use gpui_kit::{
+    component::{
+        ActiveTheme,
+        input::{Editor, EditorState, InputEvent, TabSize},
+    },
+    *,
+};
+
+pub struct Source {
+    pub name: String,
+    readonly: bool,
+    pub editor: Entity<EditorState>,
+    tree: Option<tree_sitter::Tree>,
+    issue: Option<usize>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl Source {
+    pub fn new(name: String, source: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let tree = csound::inspect(&source);
+        let issue = tree.as_ref().and_then(csound::recovery_line);
+        let editor = cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(csound::LANGUAGE)
+                .line_number(true)
+                .indent_guides(true)
+                .folding(true)
+                .soft_wrap(false)
+                .tab_size(TabSize {
+                    tab_size: 4,
+                    hard_tabs: false,
+                })
+                .default_value(source)
+        });
+        let change = cx.subscribe(&editor, |this, state, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.tree = csound::inspect(&state.read(cx).value());
+                this.issue = this.tree.as_ref().and_then(csound::recovery_line);
+                cx.notify();
+            }
+        });
+        let cursor = cx.observe(&editor, |_, _, cx| cx.notify());
+        Self {
+            name,
+            readonly: false,
+            editor,
+            tree,
+            issue,
+            _subscriptions: [change, cursor],
+        }
+    }
+
+    pub fn generated(csd: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut source = Self::new("Generated realtime CSD".into(), csd.into(), window, cx);
+        source.readonly = true;
+        source
+            .editor
+            .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
+        source
+    }
+
+    pub fn status(&self) -> (String, Rgba) {
+        match (&self.tree, self.issue) {
+            (None, _) => ("Inspector paused".into(), rgb(0xabb6cc)),
+            (_, Some(line)) => (format!("Recovery on line {line}"), rgb(0xf8bb65)),
+            _ => ("Parsed".into(), rgb(0x66d6b2)),
+        }
+    }
+}
+
+impl Render for Source {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let state = self.editor.read(cx);
+        let pos = state.cursor_position();
+        let offset = state.cursor();
+        let node = self
+            .tree
+            .as_ref()
+            .and_then(|tree| {
+                tree.root_node()
+                    .named_descendant_for_byte_range(offset, offset)
+            })
+            .map_or("", |node| node.kind());
+        let (status, color) = self.status();
+        let theme = cx.theme();
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div().flex_1().min_h_0().overflow_hidden().child(
+                    Editor::new(&self.editor)
+                        .readonly(self.readonly)
+                        .aria_label("Csound source")
+                        .bordered(false)
+                        .h(relative(1.))
+                        .text_size(px(14.)),
+                ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .flex_none()
+                    .px_3()
+                    .h(px(27.))
+                    .text_size(px(12.))
+                    .bg(rgb(0x10192a))
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_color(theme.muted_foreground)
+                    .whitespace_nowrap()
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().text_color(color).child(format!("●  {status}")))
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(node.to_owned()),
+                            ),
+                    )
+                    .child(format!(
+                        "Ln {}, Col {}     ·     {}     ·     {}",
+                        pos.line + 1,
+                        pos.character + 1,
+                        self.name,
+                        if self.readonly {
+                            "Read only"
+                        } else {
+                            "In memory"
+                        }
+                    )),
+            )
+    }
+}

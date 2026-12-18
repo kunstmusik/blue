@@ -1,0 +1,393 @@
+//! Automation lane metadata, current and historical line formats, and
+//! rendering-time evaluation shared by mixer channels, sends and effects.
+use super::{Element, Result, Writer, double, fixed_attr, resolution::Resolution};
+const LINE_COLOR: i64 = -8355712;
+pub(super) struct ParameterDefault<'a> {
+    pub(super) name: &'a str,
+    pub(super) field: &'static str,
+    pub(super) label: &'a str,
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) value: f64,
+}
+
+pub(super) const PARAMETERS: [ParameterDefault; 5] = [
+    ParameterDefault {
+        name: "Volume",
+        field: "level",
+        label: "dB",
+        min: -96.0,
+        max: 12.0,
+        value: 0.0,
+    },
+    ParameterDefault::pan("Pan", "pan", 0.5),
+    ParameterDefault::pan("Width", "panWidth", 1.0),
+    ParameterDefault::pan("Dual Left", "dualPanLeft", 0.0),
+    ParameterDefault::pan("Dual Right", "dualPanRight", 1.0),
+];
+
+#[derive(Clone, Debug, Default)]
+pub(in crate::project) struct Automation {
+    pub enabled: bool,
+    pub points: Vec<(f64, f64)>,
+    pub fixed: f64,
+    color: Option<i64>,
+    resolution: Resolution,
+    curve: Curve,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Curve {
+    #[default]
+    Linear,
+    Step,
+    Exponential,
+}
+impl Curve {
+    fn read(node: &Element, key: &str) -> Result<Option<Self>> {
+        let Some(raw) = node.attr(key) else {
+            return Ok(None);
+        };
+        match raw {
+            "LINEAR" => Ok(Some(Self::Linear)),
+            "EXPONENTIAL" => Ok(Some(Self::Exponential)),
+            "STEP" if key == "curve" => Ok(Some(Self::Step)),
+            "CONSTANT" if key == "curveType" => Ok(Some(Self::Step)),
+            _ => Err(node.unsupported("automation curve")),
+        }
+    }
+    fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "LINEAR",
+            Self::Step => "STEP",
+            Self::Exponential => "EXPONENTIAL",
+        }
+    }
+}
+impl Automation {
+    pub fn curve_name(&self) -> &'static str {
+        self.curve.name()
+    }
+    pub fn resolution(&self) -> f64 {
+        self.resolution.value
+    }
+    pub fn value_at(&self, time: f64) -> f64 {
+        if time == 0.0 || self.points.len() < 2 {
+            return self.points.first().map_or(0.0, |p| p.1);
+        }
+        let n = self.points.partition_point(|&(x, _)| x <= time);
+        let n = n.max(1);
+        let (x, y) = self.points[n - 1];
+        if n == self.points.len() || time == x {
+            return y;
+        }
+        let (end, value) = self.points[n];
+        if end == x {
+            return y;
+        }
+        let mut result = match self.curve {
+            Curve::Linear => (value - y) / (end - x) * (time - x) + y,
+            Curve::Step => y,
+            Curve::Exponential => {
+                let base = y.max(0.0001);
+                base * (value.max(0.0001) / base).powf((time - x) / (end - x))
+            }
+        };
+        if self.resolution.value > 0.0 && value < y {
+            result += self.resolution.value * 0.99;
+        }
+        self.resolution.quantize(result, true)
+    }
+}
+
+impl ParameterDefault<'_> {
+    pub(super) const fn pan(name: &'static str, field: &'static str, value: f64) -> Self {
+        Self {
+            name,
+            field,
+            label: "",
+            min: 0.0,
+            max: 1.0,
+            value,
+        }
+    }
+
+    pub(super) fn read(&self, parameter: &Element) -> Result<Automation> {
+        let mut automation = Automation::default();
+        parameter.shape(
+            &[
+                "uniqueId",
+                "name",
+                "label",
+                "min",
+                "max",
+                "resolution",
+                "bdresolution",
+                "curve",
+                "automationEnabled",
+                "enabled",
+                "value",
+            ],
+            &["line", "points"],
+            &[],
+        )?;
+        let label = parameter.attr("label").unwrap_or("");
+        fixed_attr(parameter, "label", label == self.label)?;
+        default_number_attr(parameter, "min", 0.0, self.min)?;
+        default_number_attr(parameter, "max", 1.0, self.max)?;
+        if parameter.attr("value").is_some() {
+            automation.fixed = parameter.attr_number("value")?;
+        }
+        automation.enabled = parameter.attr("automationEnabled").is_some()
+            && parameter.attr_bool("automationEnabled")?;
+        if parameter.attr("enabled").is_some() {
+            let enabled = parameter.attr_bool("enabled")?;
+            if parameter.attr("automationEnabled").is_some() && enabled != automation.enabled {
+                return Err(parameter.unsupported("conflicting enabled flags"));
+            }
+            automation.enabled = enabled;
+        }
+        automation.resolution = Resolution::read(parameter)?;
+        if let Some(points) = parameter.one("points") {
+            if parameter.one("line").is_some() {
+                return Err(points.unsupported("competing point containers"));
+            }
+            points.shape(&[], &["point"], &["point"])?;
+            for point in points.many("point") {
+                point.shape(&["time", "value"], &[], &[])?;
+                let x = point.attr_number("time")?;
+                let y = point.attr_number("value")?;
+                if automation.points.last().is_some_and(|p| p.0 > x)
+                    || !(self.min..=self.max).contains(&y)
+                    || automation.resolution.value > 0.0
+                {
+                    return Err(point.unsupported("historical point"));
+                }
+                automation.points.push((x, y));
+            }
+        }
+        let current = Curve::read(parameter, "curve")?;
+        automation.curve = current.unwrap_or_default();
+        if let Some(line) = parameter.one("line") {
+            line.shape(
+                &[
+                    "name",
+                    "version",
+                    "max",
+                    "min",
+                    "resolution",
+                    "bdresolution",
+                    "color",
+                    "rightBound",
+                    "endPointsLinked",
+                    "curveType",
+                    "varName",
+                ],
+                &["linePoint", "points"],
+                &["linePoint"],
+            )?;
+            if let Some(historical) = Curve::read(line, "curveType")? {
+                if current.is_some_and(|curve| curve != historical) {
+                    return Err(line.unsupported("competing curve aliases"));
+                }
+                automation.curve = historical;
+            }
+            if line.attr("varName").is_some_and(|name| !name.is_empty()) {
+                return Err(line.unsupported("named automation Line"));
+            }
+            let relative = line.attr("version").is_none() || line.attr_int("version", 1, 2)? == 1;
+            let mut append = |x: f64, mut y: f64| -> Result<()> {
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || automation.points.last().is_some_and(|p| p.0 > x)
+                {
+                    return Err(line.unsupported("unordered or nonfinite automation points"));
+                }
+                if relative {
+                    if !(0.0..=1.0).contains(&y) {
+                        return Err(line.unsupported("relative point outside unit range"));
+                    }
+                    y = self.min + y * (self.max - self.min);
+                }
+                y = y.clamp(self.min, self.max);
+                if automation.resolution.value > 0.0 && y > self.min && y < self.max {
+                    y = automation.resolution.quantize(y - self.min, false) + self.min;
+                }
+                if !y.is_finite() {
+                    return Err(line.unsupported("nonfinite resolution snap"));
+                }
+                automation.points.push((x, y));
+                Ok(())
+            };
+            if let Some(points) = line.one("points") {
+                if line.one("linePoint").is_some() {
+                    return Err(points.unsupported("competing line point representations"));
+                }
+                for token in points.text()?.split_whitespace() {
+                    let (x, y) = token
+                        .split_once(',')
+                        .ok_or_else(|| points.unsupported("coordinate pair"))?;
+                    append(
+                        x.parse().map_err(|_| points.unsupported("x coordinate"))?,
+                        y.parse().map_err(|_| points.unsupported("y coordinate"))?,
+                    )?;
+                }
+            }
+            for point in line.many("linePoint") {
+                point.shape(&["x", "y"], &[], &[])?;
+                append(point.attr_number("x")?, point.attr_number("y")?)?;
+            }
+            if let Some(name) = line.attr("name") {
+                fixed_attr(line, "name", name.is_empty())?;
+            }
+            if line.attr("version").is_some() {
+                line.attr_int("version", 1, 2)?;
+            }
+            for (key, expected) in [("min", self.min), ("max", self.max)] {
+                line.require_attr(key)?;
+                default_number_attr(line, key, expected, expected)?;
+            }
+            Resolution::read(line)?;
+            if line.attr("color").is_some() {
+                let color = line.attr_int("color", i64::from(i32::MIN), i64::from(i32::MAX))?;
+                automation.color = Some(color);
+            }
+            default_bool_attr(line, "rightBound")?;
+            default_bool_attr(line, "endPointsLinked")?;
+        }
+        if parameter.attr("value").is_none() {
+            automation.fixed = automation.points.first().map_or(0.0, |p| p.1);
+        }
+        Ok(automation)
+    }
+
+    pub(super) fn write(&self, w: &mut Writer, id: &str, value: f64, a: &Automation) {
+        let value = if a.enabled { a.fixed } else { value };
+        let min = double(self.min);
+        let max = double(self.max);
+        w.open(
+            "parameter",
+            &[
+                ("uniqueId", id),
+                ("name", self.name),
+                ("label", self.label),
+                ("min", &min),
+                ("max", &max),
+                ("bdresolution", &a.resolution.text),
+                ("curve", a.curve_name()),
+                ("automationEnabled", &a.enabled.to_string()),
+                ("value", &double(value)),
+            ],
+        );
+        let color = a.color.unwrap_or(LINE_COLOR).to_string();
+        let attrs: &[(&str, &str)] = &[
+            ("name", ""),
+            ("version", "2"),
+            ("max", &max),
+            ("min", &min),
+            ("bdresolution", &a.resolution.text),
+            ("color", &color),
+            ("rightBound", "false"),
+            ("endPointsLinked", "false"),
+        ];
+        if a.points.is_empty() {
+            w.empty("line", attrs);
+        } else {
+            w.open("line", attrs);
+            for &(x, y) in &a.points {
+                w.empty("linePoint", &[("x", &double(x)), ("y", &double(y))]);
+            }
+            w.close("line");
+        }
+        w.close("parameter");
+    }
+}
+
+fn default_bool_attr(element: &Element, name: &str) -> Result<()> {
+    if element.attr(name).is_some() {
+        fixed_attr(element, name, !element.attr_bool(name)?)?;
+    }
+    Ok(())
+}
+
+fn default_number_attr(element: &Element, name: &str, default: f64, expected: f64) -> Result<()> {
+    let value = element.attr(name);
+    let actual = if value.is_some() {
+        element.attr_number(name)?
+    } else {
+        default
+    };
+    fixed_attr(element, name, actual == expected)
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::project) struct Parameter {
+    pub id: String,
+    pub name: String,
+    pub automation: Automation,
+    label: String,
+    min: f64,
+    max: f64,
+}
+impl Parameter {
+    pub(in crate::project) fn from_control(
+        id: String,
+        name: String,
+        min: f64,
+        max: f64,
+        fixed: f64,
+        resolution: Resolution,
+    ) -> Self {
+        Self {
+            id,
+            name,
+            label: String::new(),
+            min,
+            max,
+            automation: Automation {
+                fixed,
+                resolution,
+                ..Automation::default()
+            },
+        }
+    }
+    fn descriptor(&self) -> ParameterDefault<'_> {
+        ParameterDefault {
+            name: &self.name,
+            label: &self.label,
+            field: "",
+            min: self.min,
+            max: self.max,
+            value: self.automation.fixed,
+        }
+    }
+    pub(in crate::project) fn write(&self, w: &mut Writer) {
+        self.descriptor()
+            .write(w, &self.id, self.automation.fixed, &self.automation);
+    }
+    pub(in crate::project) fn read(node: &Element, fallback_id: &str) -> Result<Self> {
+        let bound = |name, default| {
+            if node.attr(name).is_some() {
+                node.attr_number(name)
+            } else {
+                Ok(default)
+            }
+        };
+        let mut p = Self {
+            id: node.attr("uniqueId").unwrap_or(fallback_id).into(),
+            name: node.attr("name").unwrap_or("").into(),
+            label: node.attr("label").unwrap_or("").into(),
+            min: bound("min", 0.0)?,
+            max: bound("max", 1.0)?,
+            automation: Default::default(),
+        };
+        if (node.attr("uniqueId").is_some() && p.id.trim().is_empty())
+            || !super::valid_text(&p.id)
+            || p.min > p.max
+        {
+            return Err(node.unsupported("parameter bounds or identity"));
+        }
+        p.automation = p.descriptor().read(node)?;
+        Ok(p)
+    }
+}

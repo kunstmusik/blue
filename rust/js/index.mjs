@@ -1,0 +1,108 @@
+// A host can ignore its signal or settle after close. Observe its eventual
+// rejection even if cancellation already won, and detach listeners on success.
+async function interruptible(signal, work) {
+  signal.throwIfAborted();
+  let cancel;
+  const aborted = new Promise((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    return await Promise.race([
+      aborted,
+      Promise.resolve().then(() => {
+        signal.throwIfAborted();
+        return work();
+      }),
+    ]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+async function withSession(handle, disk, openSession, signal) {
+  // Await acquisition even after cancellation. A session arriving late is
+  // still ours to dispose, but must never touch the document.
+  const session = await openSession(signal);
+  try {
+    const replies = [];
+    while (true) {
+      const input = JSON.stringify(replies);
+      signal.throwIfAborted();
+      const step = JSON.parse(handle.compileStep(disk, input));
+      if (typeof step.csd === 'string') return step.csd;
+      if (!step.request) throw new Error('Invalid WASM compilation step');
+      const reply = await interruptible(signal, () => session.resolve(step.request, signal));
+      signal.throwIfAborted();
+      replies.push(reply);
+    }
+  } finally {
+    await session.dispose();
+  }
+}
+
+export class BlueProject {
+  #handle;
+  #active;
+
+  constructor(bindings) {
+    this.#handle = new bindings.Project();
+  }
+
+  #current() {
+    if (!this.#handle) throw new Error('Project is closed');
+    return this.#handle;
+  }
+
+  load(xml, label, idPrefix) {
+    try {
+      return JSON.parse(this.#current().loadXml(xml, label, idPrefix));
+    } finally {
+      this.#active?.abort();
+    }
+  }
+
+  inspect() {
+    return JSON.parse(this.#current().inspect());
+  }
+
+  saveXml() {
+    return this.#current().saveXml();
+  }
+
+  edit(change) {
+    const input = JSON.stringify(change);
+    const inverse = this.#current().edit(input);
+    this.#active?.abort();
+    return JSON.parse(inverse);
+  }
+
+  async compile({ disk = false, openSession, signal } = {}) {
+    const handle = this.#current();
+    const previous = this.#active;
+    const owner = new AbortController();
+    const active = signal ? AbortSignal.any([owner.signal, signal]) : owner.signal;
+    // Install the new owner first. A previous host's synchronous abort
+    // listener may itself start another compile, edit or close the project.
+    this.#active = owner;
+    try {
+      previous?.abort();
+      const result = await interruptible(active, () => {
+        if (openSession) return withSession(handle, disk, openSession, active);
+        return disk ? handle.toDiskCSD() : handle.toCSD();
+      });
+      active.throwIfAborted();
+      return result;
+    } finally {
+      if (this.#active === owner) this.#active = undefined;
+    }
+  }
+
+  close() {
+    const handle = this.#handle;
+    if (!handle) return;
+    this.#handle = undefined;
+    this.#active?.abort();
+    handle.free();
+  }
+}

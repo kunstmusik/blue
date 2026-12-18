@@ -1,0 +1,9 @@
+Roboto 2.137
+Copyright 2011 Google Inc. All Rights Reserved.
+
+These unmodified TrueType fonts are licensed under the Apache License,
+Version 2.0. The Blue GPUI application bundle includes Apache-2.0.txt.
+The repository copy is LICENSES/Apache-2.0.txt.
+
+Source
+https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-plaf/src/main/resources/blue/plaf/fonts

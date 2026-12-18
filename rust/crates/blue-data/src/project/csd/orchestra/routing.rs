@@ -1,0 +1,305 @@
+mod calls;
+mod pan;
+// Fixed channel routes, using the same bus and gate ordering as @blue/data.
+use super::processing::Processing;
+use super::{CompileError, Mixer, Orchestra, instrument};
+use std::fmt::Write;
+
+pub(super) fn error(message: &str) -> CompileError {
+    CompileError::new("/blueData/mixer", message)
+}
+
+pub(super) fn rewrite(
+    input: &str,
+    id: &str,
+    m: &Mixer,
+    count: u32,
+) -> Result<String, CompileError> {
+    rewrite_bus(input, id, m, count, false)
+}
+pub(super) fn rewrite_helper(
+    input: &str,
+    id: &str,
+    m: &Mixer,
+    count: u32,
+) -> Result<String, CompileError> {
+    rewrite_bus(input, id, m, count, true)
+}
+fn rewrite_bus(
+    input: &str,
+    id: &str,
+    m: &Mixer,
+    count: u32,
+    helper: bool,
+) -> Result<String, CompileError> {
+    if !input.contains("blueMixer") {
+        return Ok(input.into());
+    }
+    let source = m
+        .sources
+        .iter()
+        .position(|c| c.association == id)
+        .or_else(|| m.sources.iter().position(|c| c.name == id))
+        .map_or_else(
+            || "ga_bluesub_Master".to_string(),
+            |i| format!("ga_bluemix_{i}"),
+        );
+    let mut out = Vec::new();
+    let mut read = helper
+        && m.enabled
+        && m.sources
+            .iter()
+            .any(|c| c.name == id || c.association == id);
+    let mut mask = calls::State::default();
+    for line in input.split('\n') {
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let active = mask.active(line);
+        let start = active.len() - active.trim_start().len();
+        let prefix = &line[..start];
+        let word_end = |s: &str| !s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        if active
+            .trim_start()
+            .strip_prefix("blueMixerOut")
+            .is_some_and(word_end)
+        {
+            if !prefix.trim().is_empty() {
+                out.push(prefix.into());
+            }
+            let text = line[start + "blueMixerOut".len()..].trim_end();
+            let (mut args, comment) = calls::output_arguments(text)?;
+            let mut bus = source.clone();
+            let mut explicit = false;
+            if let Some(name) = args[0]
+                .trim()
+                .strip_prefix('"')
+                .and_then(|t| t.strip_suffix('"'))
+            {
+                if m.enabled && !m.subs.iter().any(|c| c.name == name) {
+                    return Err(error("Unknown mixer subchannel."));
+                }
+                explicit = true;
+                bus = format!("ga_bluesub_{}", alias(name));
+                args.remove(0);
+            }
+            if !m.enabled {
+                out.push(format!("outc {}{comment}", args.join(",")));
+                continue;
+            }
+            let operator = if read && !(helper && explicit) {
+                "="
+            } else {
+                "+="
+            };
+            for (i, arg) in args.iter().take(count as usize).enumerate() {
+                out.push(format!("{bus}_{i} {operator} {arg}"));
+            }
+            if !comment.is_empty() {
+                out.push(comment.into());
+            }
+        } else if let Some((vars, _)) = active.split_once("blueMixerIn").filter(|(v, suffix)| {
+            word_end(suffix)
+                && v.ends_with(char::is_whitespace)
+                && v.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || ",_[] \t".contains(c))
+        }) {
+            if !m.enabled {
+                return Err(error("blueMixerIn requires an enabled mixer."));
+            }
+            if !prefix.trim().is_empty() {
+                out.push(prefix.into());
+            }
+            let suffix = &line[vars.len() + "blueMixerIn".len()..];
+            read = true;
+            for (i, v) in vars.split(',').take(count as usize).enumerate() {
+                out.push(format!("{} = {source}_{i}", v.trim()));
+            }
+            if !suffix.trim().is_empty() {
+                out.push(suffix.into());
+            }
+        } else {
+            out.push(line.into());
+        }
+    }
+    Ok(out.join("\n"))
+}
+
+pub(super) fn control(dst: &mut String, name: &str, value: &str, export: bool) {
+    writeln!(dst, "{name} init {value}").unwrap();
+    if export {
+        writeln!(dst, "{name} chnexport \"{name}\", 3").unwrap();
+    }
+}
+
+pub(super) fn alias(name: &str) -> String {
+    let mut normalized = String::new();
+    let mut space = false;
+    for ch in name.chars() {
+        if ch.is_whitespace() {
+            if !space {
+                normalized.push('_');
+            }
+            space = true;
+        } else {
+            space = false;
+            normalized.push(ch);
+        }
+    }
+    if !normalized.starts_with("_bluebus_")
+        && normalized
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return normalized;
+    }
+    format!(
+        "_bluebus_{}",
+        normalized
+            .chars()
+            .map(|ch| format!("{:x}", ch as u32))
+            .collect::<Vec<_>>()
+            .join("_")
+    )
+}
+
+pub(super) fn generate(
+    o: &mut Orchestra,
+    m: &Mixer,
+    count: u32,
+    disk: bool,
+) -> Result<(), CompileError> {
+    let channels: Vec<_> = m
+        .sources
+        .iter()
+        .chain(m.render_subs())
+        .chain([&m.master])
+        .collect();
+    let last = channels.len() - 1;
+    let mut routes = Vec::new();
+    let mut buses = Vec::new();
+    let mut names = std::collections::BTreeMap::new();
+    for (i, c) in channels.iter().enumerate().skip(m.sources.len()) {
+        if names.insert(alias(&c.name), i).is_some() {
+            return Err(error("Ambiguous mixer bus name."));
+        }
+    }
+    for (i, c) in channels.iter().enumerate() {
+        let bus = if i < m.sources.len() {
+            format!("ga_bluemix_{i}")
+        } else {
+            format!("ga_bluesub_{}", alias(&c.name))
+        };
+        buses.push((0..count).map(|j| format!("{bus}_{j}")).collect::<Vec<_>>());
+        if i != last {
+            let Some(&target) = names.get(&alias(if c.output.is_empty() {
+                "Master"
+            } else {
+                &c.output
+            })) else {
+                return Err(error("Unknown mixer output."));
+            };
+            if target <= i {
+                return Err(error("Subchannels must precede their outputs."));
+            }
+            routes.push(target);
+        }
+    }
+    let mut processing = Processing::plan(&channels, m.sources.len(), &routes, o, disk)?;
+    o.extra = m.extra;
+    let all = buses.iter().flatten().cloned().collect::<Vec<_>>();
+    let mut init = String::new();
+    // Global declarations and parameter numbers follow stored channel order.
+    // Only DSP, gates and clear statements follow the dependency graph.
+    for (i, c) in m
+        .sources
+        .iter()
+        .chain(&m.subs)
+        .chain([&m.master])
+        .enumerate()
+    {
+        processing.register(o, c, m.panning);
+        let ordinal = if i < m.sources.len() {
+            i
+        } else {
+            names[&alias(&c.name)]
+        };
+        for bus in &buses[ordinal] {
+            writeln!(init, "{bus}\tinit\t0").unwrap();
+        }
+    }
+    init.push('\n');
+    let mut gates = String::new();
+    let mut body = String::new();
+
+    if !disk {
+        body.push_str("kMixGateStep init ksmps / (0.005 * sr)\nkMixGateCommit = gk_blue_mixgate_commit\nkMixGateBank = (kMixGateCommit % 2)\n");
+        for (i, g) in o.gates.iter().enumerate() {
+            for bank in 0..2 {
+                control(
+                    &mut gates,
+                    &format!("gk_blue_mixgate_{i}_{bank}"),
+                    &g.to_string(),
+                    true,
+                );
+            }
+            let state = format!("kMixGateState_{i}");
+            writeln!(body,"{state} init {g}\n{state} += limit((kMixGateBank == 0 ? gk_blue_mixgate_{i}_0 : gk_blue_mixgate_{i}_1) - {state}, -kMixGateStep, kMixGateStep)").unwrap();
+        }
+        for key in ["commit", "applied"] {
+            control(&mut gates, &format!("gk_blue_mixgate_{key}"), "0", true);
+        }
+        gates.push('\n');
+    }
+    for (i, c) in channels.iter().enumerate() {
+        processing.apply_channel(o, c, &buses[i], &mut body)?;
+        if m.panning {
+            let params = std::array::from_fn(|j| processing.names[&c.ids[j + 1]].clone());
+            if count == 2 {
+                pan::channel(&mut body, m, i, c, &buses[i], params, disk);
+            }
+        }
+        let gate = processing.output_gate();
+        if !disk || o.gates[gate] == 0 {
+            let factor = if disk {
+                "0".into()
+            } else {
+                format!("kMixGateState_{gate}")
+            };
+            for v in &buses[i] {
+                writeln!(body, "{v} = {v} * {factor}").unwrap();
+            }
+        }
+        if i != last {
+            for (dst, src) in buses[routes[i]].iter().zip(&buses[i]) {
+                writeln!(body, "{dst}\t+=\t{src}").unwrap();
+            }
+        }
+    }
+    writeln!(body, "outc {}", buses[last].join(", ")).unwrap();
+    if !disk {
+        body.push_str("gk_blue_mixgate_applied = kMixGateCommit\n");
+    }
+    writeln!(body, "clear {}", all.join(", ")).unwrap();
+    let mut panner = String::new();
+    let stereo = m.panning && count == 2;
+    if stereo {
+        if !disk {
+            panner = pan::controls(m, &channels);
+        }
+        if body.contains("$BLUE_MIXER_CALC_PAN_GAINS(") {
+            body.insert_str(0, &pan::boost(m, disk));
+        }
+    }
+    let params = format!("{}{}", o.parameter_init, processing.params);
+    o.prelude = format!("{init}{gates}{panner}{params}");
+    let params = format!("{}{}", o.live_parameter_init, processing.live_params);
+    if !panner.is_empty() {
+        panner.push('\n');
+    }
+    o.live_prelude = format!("\n{init}\n{gates}\n{panner}{params}");
+    o.mixer_body = instrument("BlueMixer", "Blue Mixer Instrument", &body);
+    if stereo {
+        o.mixer_body.insert_str(0, pan::MACRO);
+    }
+    o.mixer_body.pop(); // Final generated mixer section has a single trailing newline.
+    Ok(())
+}

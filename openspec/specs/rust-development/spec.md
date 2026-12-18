@@ -1,0 +1,49 @@
+# Rust Development Specification
+
+## Purpose
+
+Keep the [Rust workflow](../../../rust/README.md#development-loop) reproducible for the portable model and GPUI. Track [measured development costs](evidence.md) separately from correctness and [real project compatibility](../project-xml/evidence.md#bundled-project-inventory).
+
+## Requirements
+
+### Requirement: Rust-first development and maintenance
+
+New application work SHALL target the Rust document and GPUI app. Existing Electron release paths and the live TypeScript comparison package MUST remain available during migration. Current behavior, outstanding changes and completed decisions SHALL be recorded in OpenSpec.
+
+#### Scenario: Unsupported legacy project
+
+- **WHEN** a project cannot be opened by Rust
+- **THEN** the user can reopen the original in the existing application and contributors can reproduce the gap without changing a release default
+
+### Requirement: Independent build and verification paths
+
+Portable checks MUST run without a desktop build, engine or audio device. Full verification MUST retain live comparisons for native Rust, Node WASM and Chromium WASM. The GPUI job SHALL build the locked app independently and run its headless tests. Speed collection and audible checks MUST remain explicit.
+
+#### Scenario: Portable verification
+
+- **WHEN** CI runs the full Rust suite
+- **THEN** the portable and host comparisons run even if the desktop toolchain is unavailable
+
+#### Scenario: Desktop change
+
+- **WHEN** a contributor runs the desktop job
+- **THEN** Cargo checks formatting, tests, Clippy and the executable without starting audio
+
+### Requirement: Read-only project inventory
+
+The scan MUST compare the two licensed example trees without rewriting files or executing guest code. It SHALL report original and normalized acceptance separately, verify TypeScript reload and copy stability, compare native and Node WASM outcomes and fail on unreviewed blockers or lost coverage.
+
+#### Scenario: Repeated source
+
+- **WHEN** several example paths contain identical bytes
+- **THEN** all paths appear in the inventory and the unique count includes the content once
+
+#### Scenario: New failure
+
+- **WHEN** the first rejection differs from the reviewed path and reason
+- **THEN** verification fails until the change is investigated
+
+#### Scenario: Existing gap resolved
+
+- **WHEN** a rejected project becomes loadable
+- **THEN** native and WASM saves and reloads must agree before the success is counted

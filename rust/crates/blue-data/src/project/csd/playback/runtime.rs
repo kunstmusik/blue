@@ -1,0 +1,182 @@
+//! Host-owned Score and shared Score/Clips startup.
+//! No device ownership or scheduling takes place here. Mirrors the synchronous
+//! buildRuntimeScoreCSD path in @blue/data with no optional host plans.
+//! Event provenance and transport eligibility belong to higher-level callers.
+use super::super::{audio_header, orchestra, project_info, tempo};
+use super::{BlueData, CompileError, Profile, ProjectDocument, RenderCsdResult};
+use serde::Serialize;
+use std::fmt::Write;
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeScoreCsd {
+    pub startup: RenderCsdResult,
+    /// Authored events in Csound beats, in Score generation order.
+    pub events: Vec<String>,
+    pub enabled_targets: Vec<u32>,
+    pub startup_dependency_signature: String,
+}
+
+impl ProjectDocument {
+    pub fn to_runtime_score_csd(&self, shared: bool) -> Result<RuntimeScoreCsd, CompileError> {
+        self.compilable()?.to_runtime_score_csd(shared)
+    }
+}
+
+impl BlueData {
+    /// Prepare the complete timeline separately from a persistent CSD.
+    /// The host owns tempo conversion and scheduling. A shared session also
+    /// publishes clip targets and maps each voice to the shared clock.
+    pub fn to_runtime_score_csd(&self, shared: bool) -> Result<RuntimeScoreCsd, CompileError> {
+        if self.mixer.enabled {
+            return Err(CompileError::new(
+                "/blueData/mixer",
+                "Scheduler mixer automation is not supported.",
+            ));
+        }
+        let (header, count) = audio_header(&self.properties, Profile::Realtime)?;
+        let (arrangement, mixer, opcodes) = self.compile_opcodes();
+        let mut instruments = orchestra::render(&arrangement, &mixer, count, false, 0., shared)?;
+        let opcodes = super::super::opcode_section(&opcodes, "");
+        let mut enabled_targets = vec![];
+        let mut named = vec![];
+        let mut markers = String::from("\n;@blue-score-host-v1");
+        if shared {
+            markers.push_str("\n;@blue-score-clips-v2\n;@blue-clip-targets");
+        }
+        for a in arrangement.iter().filter(|a| a.enabled) {
+            if !a.instrument.parameters().is_empty() {
+                return Err(CompileError::new(
+                    "/blueData/arrangement",
+                    "Scheduler targets with builder automation are unsupported.",
+                ));
+            }
+            if a.instrument.blue_x7.is_none() && a.instrument.text.is_empty() {
+                return Err(CompileError::new(
+                    "/blueData/arrangement",
+                    "Scheduler targets need a nonempty body.",
+                ));
+            }
+            if shared && a.id.starts_with(|c: char| c.is_ascii_alphabetic()) {
+                named.push(a.id.as_str());
+                continue;
+            }
+            let id = a
+                .id
+                .parse::<u32>()
+                .ok()
+                .filter(|id| id.to_string() == a.id)
+                .ok_or_else(|| {
+                    CompileError::new(
+                        "/blueData/arrangement",
+                        "Scheduler targets require nonempty instruments and canonical numeric IDs.",
+                    )
+                })?;
+            enabled_targets.push(id);
+            if shared {
+                write!(markers, " {id}").unwrap();
+            }
+        }
+        if shared {
+            markers.push_str("\n;@blue-score-shared-v1");
+            if !named.is_empty() {
+                write!(
+                    markers,
+                    "\n;@blue-project-performance-targets {}",
+                    named.join(" ")
+                )
+                .unwrap();
+            }
+        }
+        let events = self.score.render_notes(0., -1., false)?.lines;
+        // Scheduled-only startup has no Global Score. Reject authored material
+        // with independent events instead of silently omitting music.
+        if !shared
+            && [&self.global_sco, &instruments.global_sco]
+                .into_iter()
+                .any(|s| {
+                    s.lines().any(|line| {
+                        let code = line.trim();
+                        !code.is_empty() && !code.starts_with(';') && !super::standalone_tempo(code)
+                    })
+                })
+        {
+            return Err(CompileError::new(
+                "/blueData/globalOrcSco/globalSco",
+                "Use shared playback for Global Score statements.",
+            ));
+        }
+        let mut score = String::new();
+        if shared {
+            score =
+                tempo::global_score(&self.global_sco, &instruments.global_sco, &[], 0., -1., 0.)?;
+            if !score.is_empty() {
+                score.push('\n');
+            }
+        }
+        let mut startup = RenderCsdResult::new(String::new());
+        self.bind_playback(
+            &mut startup,
+            &[],
+            if shared {
+                Profile::Live
+            } else {
+                Profile::Playback
+            },
+        )?;
+        let reserved = (!named.is_empty()
+            && !self.properties.disk_entire
+            && self.render_end > self.render_start)
+            .then(|| instruments.reserve_id());
+        let mut helpers = vec![];
+        let mut duration = if shared { -1. } else { 0. };
+        instruments.finish_mixer(&mut helpers, &mut duration)?;
+        if let Some(id) = reserved {
+            write!(
+                instruments.body,
+                "\ninstr {id} ; reserved disk render end\nendin\n"
+            )
+            .unwrap();
+        }
+        score.push_str("f 0 z\n\n");
+        for line in &helpers {
+            writeln!(score, "{line}").unwrap();
+        }
+        if shared {
+            startup.live_only_always_on_notes = helpers;
+        }
+        score.push('e');
+        // The dependency signature describes channel layout, not initial
+        // values. Changing a parameter alone must not force a restart.
+        let mut structural = String::new();
+        let mut bindings = vec![];
+        for param in &startup.parameters {
+            let name = &param.compilation_var_name;
+            writeln!(structural, "{name} chnexport \"{name}\", 3").unwrap();
+            bindings.push(format!("{name}:{}", param.name));
+        }
+        let mut global = self.global_orc.clone();
+        if !global.is_empty() && !global.ends_with('\n') && !structural.is_empty() {
+            global.push('\n');
+        }
+        let sections = format!(
+            "\n\n{}\n\n{opcodes}\n\n{}\n\n</CsInstruments>\n\n<CsScore>\n\n{}\n\n{score}\n\n</CsScore>",
+            instruments.global_orc, instruments.body, self.tables
+        );
+        let startup_dependency_signature = format!(
+            "<StartupDependencies>\n<ParameterBindings>\n{}\n</ParameterBindings>\n<CsInstruments>\n{header}\n\n{global}{structural}{sections}\n</StartupDependencies>",
+            bindings.join("\n")
+        );
+        startup.csd_text = format!(
+            "{}<CsoundSynthesizer>\n\n<CsInstruments>\n{header}{markers}\n\n{global}{}{sections}\n\n</CsoundSynthesizer>",
+            project_info(&self.properties),
+            instruments.prelude
+        );
+        Ok(RuntimeScoreCsd {
+            startup,
+            events,
+            enabled_targets,
+            startup_dependency_signature,
+        })
+    }
+}

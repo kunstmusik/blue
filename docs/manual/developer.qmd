@@ -1,12 +1,13 @@
 # Building and extending Blue 3
 
-Blue 3 is a TypeScript monorepo with an Electron application, a
+This chapter covers the maintained Electron release. New development targets
+the Rust application in `apps/blue-gpui/`. The Electron release uses a
 platform-neutral `@blue/data` project model, a Java-runtime helper,
 and a native Blue Engine. The archived Java manual's Maven and
 NetBeans-module instructions apply to the older application, not this
 repository.
 
-Use Node.js 22.18 or later on Node 22, 24.11 or later on Node 24, or
+Use Node.js 22.20 or later on Node 22, 24.11 or later on Node 24, or
 Node 26 or later. Install the pnpm version pinned in the root
 `package.json` `packageManager` field. The workspace installs Vite+ locally
 for Vite builds, Vitest tests, Oxlint, and Oxfmt. App source builds also
@@ -82,7 +83,7 @@ note generation, and CSD policy. Host filesystem, processes, the engine,
 and Java runtime integration belong in the Electron main process or
 their host packages. Renderer work uses typed preload and IPC contracts.
 Read the repository's `AGENTS.md`, `docs/modularization.md`, and
-`.specify/memory/constitution.md` before changing those boundaries.
+`openspec/constitution.md` before changing those boundaries.
 
 Blue 3 does not expose the Java application's NetBeans RCP plugin APIs.
 When extending a SoundObject, instrument, Note Processor, or widget, follow
@@ -93,4 +94,4 @@ consult Java behavior and the repository's XML loading contract. Load supported
 data, migrate documented historical forms, and diagnose unexpected content.
 Reject unexpected input unless the contract defines a safe recovery. See
 `docs/README.md` in the source checkout for maintainer guides. Feature-specific
-requirements and validation belong in `specs/`.
+requirements and validation belong in `openspec/`. The earlier `specs/` tree documents the Electron implementation.

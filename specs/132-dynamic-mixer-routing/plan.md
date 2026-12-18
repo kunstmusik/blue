@@ -16,7 +16,7 @@ Make the Room reverb workflow audible in one continuously running Csound session
 
 ## Constitution Check
 
-[Constitution 4.1.0](../../.specify/memory/constitution.md). Entry review before research.
+[Constitution 4.1.0](https://github.com/kunstmusik/blue/blob/d2a584660bd9a3ea29c8c7c378de57ed55527d1c/.specify/memory/constitution.md). Entry review before research.
 
 | Gate | Entry assessment |
 | --- | --- |

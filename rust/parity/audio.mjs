@@ -1,0 +1,140 @@
+// Optional host check for selected, self-contained projects. Never opens a DAC.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { referenceRequire } from './reference-build.mjs';
+import { projectCases } from './project-reference.mjs';
+import { executable, expected, scripted, scriptFile } from './host-reference.mjs';
+import { BlueProject } from '../js/index.mjs';
+import { quickJSHost } from './quickjs-host.mjs';
+
+const engine = process.env.BLUE_ENGINE_PATH;
+assert.ok(
+  engine && isAbsolute(engine),
+  'Set BLUE_ENGINE_PATH to the absolute Blue Engine binary path',
+);
+const require = createRequire(import.meta.url);
+const { readProjectXml } = referenceRequire('index.js');
+const { Project } = require('../target/node/blue_data_wasm.js');
+const cases = [
+  'routed source bus and tail',
+  'ordered classic and modern effect UDOs',
+  'muted source with readback',
+  'BlueX7 direct controls and inline algorithm',
+].map((name) => {
+  const fixture = projectCases.find((c) => c.name === name);
+  assert.ok(fixture?.compile, name);
+  return { ...fixture, playback: false, runtime: false };
+});
+const suffix = process.platform === 'win32' ? '.exe' : '';
+const host = fileURLToPath(
+  new URL('../target/debug/examples/project_xml' + suffix, import.meta.url),
+);
+const native = JSON.parse(
+  execFileSync(host, [], {
+    input: JSON.stringify(cases),
+    maxBuffer: 32 * 1024 * 1024,
+    encoding: 'utf8',
+  }),
+);
+
+// Compare PCM without container metadata such as creation dates.
+function pcm(wav) {
+  assert.equal(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(wav.toString('ascii', 8, 12), 'WAVE');
+  let stereo16 = false;
+  for (let i = 12; i + 8 <= wav.length;) {
+    const id = wav.toString('ascii', i, i + 4);
+    const size = wav.readUInt32LE(i + 4);
+    i += 8;
+    assert.ok(size <= wav.length - i);
+    if (id === 'fmt ') {
+      stereo16 =
+        wav.readUInt16LE(i) === 1 &&
+        wav.readUInt16LE(i + 2) === 2 &&
+        wav.readUInt16LE(i + 14) === 16;
+    }
+    if (id === 'data') {
+      assert.ok(stereo16 && size > 0 && size % 4 === 0);
+      return wav.subarray(i, i + size);
+    }
+    i += size + (size % 2);
+  }
+  assert.fail('Missing PCM data');
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'blue-audio-'));
+function render(file, csd) {
+  const input = join(dir, file + '.csd');
+  const output = join(dir, file + '.wav');
+  writeFileSync(input, csd);
+  execFileSync(engine, ['--run-csound', '--', '-W', '-s', '-o', output, input], {
+    cwd: dir,
+    stdio: 'pipe',
+    timeout: 30_000,
+  });
+  return pcm(readFileSync(output));
+}
+
+try {
+  const peaks = cases.map(({ xml, prefix, name }, i) => {
+    const expected = readProjectXml(xml).value.toDiskCSD();
+    const project = new Project();
+    try {
+      assert.ok(JSON.parse(project.loadXml(xml, name, prefix)).ok);
+      const reference = render(i + '-ts', expected);
+      for (const [target, csd] of [
+        ['native', native[i].csd[0].toDiskCSD],
+        ['wasm', project.toDiskCSD()],
+      ]) {
+        assert.equal(csd, expected, name + ' ' + target + ' CSD');
+        assert.ok(render(i + '-' + target, csd).equals(reference), name + ' ' + target + ' PCM');
+      }
+      let peak = 0;
+      for (let j = 0; j < reference.length; j += 2)
+        peak = Math.max(peak, Math.abs(reference.readInt16LE(j)));
+      console.log(name, reference.length / 4, 'frames, peak', peak);
+      return peak;
+    } finally {
+      project.free();
+    }
+  });
+  const [bus, chain, muted, synth] = peaks;
+  assert.ok(bus > 0 && synth > 0);
+  assert.ok(Math.abs(bus * 0.25 - chain) <= 1);
+  assert.equal(muted, 0);
+
+  const disk = await expected(scripted, true);
+  assert.match(disk, /^i1\t0\.0\t2\t440\t0\.2$/m);
+  const fromCli = execFileSync(executable, ['--javascript', '--disk', scriptFile], {
+    encoding: 'utf8',
+  });
+  const data = createRequire(new URL('../../packages/blue-data/package.json', import.meta.url));
+  const module = await data('quickjs-emscripten').getQuickJS();
+  const doc = new BlueProject({ Project });
+  try {
+    assert.ok(doc.load(scripted, 'scripted.blue', 'fixture').ok);
+    const fromWasm = await doc.compile({ disk: true, openSession: quickJSHost(module) });
+    const samples = render('js-reference', disk);
+    assert.ok(
+      samples.some((value) => value !== 0),
+      'Silent scripted fixture',
+    );
+    for (const [host, csd] of [
+      ['native', fromCli],
+      ['wasm', fromWasm],
+    ]) {
+      assert.equal(csd, disk);
+      assert.ok(render('js-' + host, csd).equals(samples), 'Scripted PCM ' + host);
+    }
+    console.log('Shared JavaScript session', samples.length / 4, 'frames');
+  } finally {
+    doc.close();
+  }
+} finally {
+  rmSync(dir, { recursive: true, force: true });
+}

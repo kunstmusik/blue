@@ -1,0 +1,42 @@
+[
+  {
+    "iteration": -1,
+    "warmup": true,
+    "fmt": 0.395,
+    "clippy": 0.222,
+    "wasmClippy": 0.126,
+    "nativeTests": 0.467,
+    "parity": 11.686,
+    "total": 12.896
+  },
+  {
+    "iteration": 0,
+    "warmup": false,
+    "fmt": 0.25,
+    "clippy": 0.15,
+    "wasmClippy": 0.121,
+    "nativeTests": 0.397,
+    "parity": 10.654,
+    "total": 11.572
+  },
+  {
+    "iteration": 1,
+    "warmup": false,
+    "fmt": 0.227,
+    "clippy": 0.161,
+    "wasmClippy": 0.13,
+    "nativeTests": 0.39,
+    "parity": 10.752,
+    "total": 11.66
+  },
+  {
+    "iteration": 2,
+    "warmup": false,
+    "fmt": 0.221,
+    "clippy": 0.151,
+    "wasmClippy": 0.12,
+    "nativeTests": 0.349,
+    "parity": 10.411,
+    "total": 11.252
+  }
+]

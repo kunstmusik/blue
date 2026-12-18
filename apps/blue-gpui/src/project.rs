@@ -1,0 +1,337 @@
+use crate::history::ProjectHistory;
+use blue_data::project::ProjectDocument;
+use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::{component::ActiveTheme, *};
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU64, Ordering},
+};
+
+#[derive(Clone, Copy)]
+pub enum Command {
+    Apply,
+    Undo,
+    Redo,
+    Save,
+    Discard,
+}
+
+pub(crate) struct Draft {
+    _subscriptions: [Subscription; 2],
+    title: Entity<EditorState>,
+    pub(crate) score: Entity<EditorState>,
+}
+
+// Only the CSD generated from committed content can reach the player.
+pub struct Preview {
+    pub path: PathBuf,
+    pub history: Option<Box<ProjectHistory>>,
+    pub(crate) draft: Option<Draft>,
+    warnings: usize,
+    message: String,
+    closing: bool,
+    revision: u64,
+    fields: Vec<(&'static str, String)>,
+    pub diagnostics: Vec<String>,
+    pub csd: Option<SharedString>,
+}
+
+impl Preview {
+    pub fn load(path: PathBuf) -> Self {
+        Self::open(path, false)
+    }
+    pub fn open(path: PathBuf, edit: bool) -> Self {
+        let mut preview = Self {
+            history: None,
+            draft: None,
+            warnings: 0,
+            message: String::new(),
+            closing: false,
+            revision: 0,
+            fields: vec![("FILE", path.display().to_string())],
+            path,
+            diagnostics: vec![],
+            csd: None,
+        };
+        let xml = match std::fs::read_to_string(&preview.path) {
+            Err(error) => {
+                preview
+                    .diagnostics
+                    .push(format!("Cannot read project: {error}"));
+                return preview;
+            }
+            Ok(xml) => xml,
+        };
+        // A later save persists newly allocated parameter IDs. Give each
+        // load a fresh namespace across processes and repeated opens.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let prefix = format!(
+            "gpui-{timestamp}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut document = ProjectDocument::default();
+        let report = document.load_xml(&xml, &preview.path.to_string_lossy(), &prefix);
+        for diagnostic in report.diagnostics {
+            let issue = diagnostic.issue;
+            let mut location = issue.path;
+            if let Some(line) = issue.line {
+                location.push_str(&format!(" at line {line}"));
+                if let Some(column) = issue.column {
+                    location.push_str(&format!(", column {column}"));
+                }
+            }
+            if let Some(value) = issue.value {
+                location.push_str(&format!(" = {value:?}"));
+            }
+            preview.diagnostics.push(format!(
+                "{} · {} · {}\n{} {}",
+                issue.severity, issue.code, location, issue.message, issue.recovery
+            ));
+        }
+        if !report.ok {
+            return preview;
+        }
+        preview.warnings = preview.diagnostics.len();
+        preview.refresh(&document);
+        if edit {
+            preview.history = Some(Box::new(ProjectHistory::new(document, xml)));
+        }
+        preview
+    }
+
+    fn refresh(&mut self, document: &ProjectDocument) {
+        self.fields.truncate(1);
+        self.diagnostics.truncate(self.warnings);
+        self.csd = None;
+        let view = document.project().unwrap().view();
+        self.fields.extend([
+            ("TITLE", view.title.to_owned()),
+            ("INSTRUMENT ASSIGNMENT", view.arrangement_id.to_owned()),
+            ("SCORE", view.score_text.to_owned()),
+        ]);
+        match document.to_csd() {
+            Ok(csd) => self.csd = Some(csd.into()),
+            Err(error) => self
+                .diagnostics
+                .push(format!("Cannot generate CSD: {error}")),
+        }
+    }
+    pub fn reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(h) = &self.history else { return };
+        let view = h.document().project().unwrap().view();
+        let mut make =
+            |value: &str| cx.new(|cx| EditorState::new(window, cx).default_value(value.to_owned()));
+        let title = make(view.title);
+        let score = make(view.score_text);
+        let subscriptions = [&title, &score].map(|e| {
+            cx.subscribe(
+                e,
+                |this, _, event: &gpui_kit::component::input::InputEvent, cx| {
+                    if matches!(event, gpui_kit::component::input::InputEvent::Change) {
+                        this.revision += 1;
+                        cx.notify();
+                    }
+                },
+            )
+        });
+        self.draft = Some(Draft {
+            title,
+            score,
+            _subscriptions: subscriptions,
+        });
+    }
+
+    pub fn pending(&self, cx: &App) -> bool {
+        let Some(d) = &self.draft else { return false };
+        let v = self
+            .history
+            .as_ref()
+            .unwrap()
+            .document()
+            .project()
+            .unwrap()
+            .view();
+        d.title.read(cx).value().as_ref() != v.title
+            || d.score.read(cx).value().as_ref() != v.score_text
+    }
+
+    // Programmatic buffer replacements can bypass InputEvent::Change.
+    fn draft_values(&self, cx: &App) -> Option<(SharedString, SharedString)> {
+        let draft = self.draft.as_ref()?;
+        Some((draft.title.read(cx).value(), draft.score.read(cx).value()))
+    }
+
+    // The window owns the prompt. Coalesce close requests and never apply an
+    // answer to edits made after the prompt was opened.
+    pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        if !self.pending(cx) && !self.history.as_ref().is_some_and(|h| h.dirty()) {
+            return true;
+        }
+        self.closing = true;
+        let revision = self.revision;
+        let values = self.draft_values(cx);
+        let project = cx.weak_entity();
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Discard unsaved project changes?",
+            Some("Cancel to keep editing or save the project."),
+            &["Cancel", "Discard"],
+            cx,
+        );
+        window
+            .spawn(cx, async move |cx| {
+                let discard = matches!(answer.await, Ok(1));
+                let _ = cx.update(|window, cx| {
+                    let _ = project.update(cx, |p, cx| {
+                        p.closing = false;
+                        if discard && p.revision == revision && p.draft_values(cx) == values {
+                            window.remove_window();
+                        }
+                    });
+                });
+            })
+            .detach();
+        false
+    }
+
+    pub fn command(
+        &mut self,
+        cmd: Command,
+        stop: impl FnOnce(&mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(d) = &self.draft else { return false };
+        cx.notify();
+        self.message.clear();
+        self.revision += 1;
+        if matches!(cmd, Command::Discard) {
+            self.reset_draft(window, cx);
+            return false;
+        }
+        if matches!(cmd, Command::Undo | Command::Redo) && self.pending(cx) {
+            self.message = "Apply or discard the draft first.".into();
+            return false;
+        }
+        let mut h = self.history.take().unwrap();
+        let result = match cmd {
+            Command::Undo | Command::Redo => h.travel(matches!(cmd, Command::Redo)),
+            _ => h.commit(
+                d.title.read(cx).value().to_string(),
+                d.score.read(cx).value().to_string(),
+            ),
+        };
+        let changed = match result {
+            Ok(changed) => {
+                if changed {
+                    stop(cx);
+                    self.refresh(h.document());
+                }
+                if matches!(cmd, Command::Save)
+                    && let Err(e) = h.save(&self.path)
+                {
+                    self.message = format!("Save failed: {e}");
+                }
+                changed
+            }
+            Err(e) => {
+                self.message = e.into();
+                false
+            }
+        };
+        self.history = Some(h);
+        if changed {
+            self.reset_draft(window, cx);
+        }
+        changed
+    }
+}
+
+impl Render for Preview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("project-details")
+            .size_full()
+            .overflow_y_scroll()
+            .p_3()
+            .children(self.draft.as_ref().map(|draft| {
+                div()
+                    .child("TITLE")
+                    .child(
+                        Editor::new(&draft.title)
+                            .aria_label("Project title")
+                            .h(px(55.)),
+                    )
+                    .child("FIRST GENERICSCORE")
+                    .child(
+                        Editor::new(&draft.score)
+                            .aria_label("First GenericScore")
+                            .h(px(160.)),
+                    )
+                    .child(div().text_color(rgb(0xfac875)).child(self.message.clone()))
+                    .child("Apply to refresh playback. Save writes to disk.")
+            }))
+            .children(
+                self.fields
+                    .iter()
+                    .filter(|(label, _)| {
+                        self.draft.is_none() || matches!(*label, "FILE" | "INSTRUMENT ASSIGNMENT")
+                    })
+                    .map(|(label, value)| {
+                        div()
+                            .pb_3()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(*label),
+                            )
+                            .child(div().pt_1().child(value.clone()))
+                    }),
+            )
+            .children(self.diagnostics.iter().map(|message| {
+                div()
+                    .pb_2()
+                    .text_color(if self.csd.is_none() {
+                        rgb(0xf87171)
+                    } else {
+                        rgb(0xfac875)
+                    })
+                    .child(message.clone())
+            }))
+    }
+}
+
+pub struct Unavailable(pub Entity<Preview>);
+
+impl Render for Unavailable {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .id("project-error")
+            .size_full()
+            .overflow_y_scroll()
+            .p_4()
+            .bg(rgb(0x0d0d1a))
+            .child(
+                div()
+                    .text_size(px(16.))
+                    .text_color(rgb(0xf87171))
+                    .child("Project playback unavailable"),
+            )
+            .children(
+                self.0
+                    .read(cx)
+                    .diagnostics
+                    .iter()
+                    .map(|message| div().pt_3().child(message.clone())),
+            )
+    }
+}

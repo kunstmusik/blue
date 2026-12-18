@@ -1,0 +1,75 @@
+name: Rust and OpenSpec
+
+on:
+  pull_request:
+    branches: [develop, main, codex/rust-gpui]
+  push:
+    branches: [develop, main, codex/rust-gpui]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  parity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - uses: pnpm/action-setup@v6
+        with:
+          run_install: false
+      - name: Install test dependencies
+        run: |
+          pnpm --filter blue-workspace --filter @blue/data install --frozen-lockfile --ignore-scripts
+          pnpm exec playwright install --with-deps chromium --only-shell
+      - name: Validate current, proposed and archived specifications
+        run: pnpm spec:check
+        env:
+          OPENSPEC_TELEMETRY: '0'
+      - name: Install Rust tools
+        run: |
+          rustup default stable
+          rustup component add clippy rustfmt
+          pnpm rust:setup
+      - name: Check tooling, BlueX7 and native host notices
+        run: |
+          test -s .agents/skills/OpenSpec-MIT.txt
+          test -s rust/LICENSE-blue-data-MIT
+          test -s packages/blue-data/LICENSES/Apache-2.0.txt
+          test -s packages/blue-data/resources/blue-x7-modern/ATTRIBUTION.md
+          test -s packages/blue-data/resources/blue-x7-modern/provenance.json
+          test -s rust/licenses/rquickjs-MIT.txt
+          test -s rust/licenses/quickjs-ng-MIT.txt
+          test -s rust/licenses/foldhash-Zlib.txt
+      - name: Verify Rust, WASM, TypeScript parity and opt-in hosts
+        run: pnpm rust:verify
+
+  gpui:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: apps/blue-gpui
+    steps:
+      - uses: actions/checkout@v5
+      - name: Prepare the desktop toolchain
+        run: |
+          rustup default stable
+          rustup component add clippy rustfmt
+          xcrun metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Check desktop assets and font notices
+        run: |
+          test -s ../../packages/blue-app/assets/blue.icns
+          test -s ../../LICENSES/Apache-2.0.txt
+          test -s assets/fonts/NOTICE.txt
+      - name: Check the desktop app without an audio device
+        run: |
+          cargo fmt --all --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+          cargo build --locked

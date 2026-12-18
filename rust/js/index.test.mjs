@@ -1,0 +1,259 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { BlueProject } from '@blue/project-wasm';
+
+const aborted = { name: 'AbortError' };
+const reply = { kind: 'text', text: 'note' };
+
+function fixture(t) {
+  let freed = 0;
+  const calls = [];
+  class Project {
+    loadXml(xml) {
+      return JSON.stringify({ ok: xml !== 'bad', diagnostics: [] });
+    }
+    edit(input) {
+      return input;
+    }
+    compileStep(disk, json) {
+      assert.equal(freed, 0);
+      const replies = JSON.parse(json);
+      calls.push(replies);
+      if (replies.length) return JSON.stringify({ csd: replies[0].text + (disk ? ' disk' : '') });
+      return JSON.stringify({ request: { kind: 'audio', path: 'file.wav' } });
+    }
+    toCSD() {
+      assert.equal(freed, 0);
+      return 'realtime';
+    }
+    toDiskCSD() {
+      return 'disk';
+    }
+    free() {
+      freed++;
+    }
+  }
+  const doc = new BlueProject({ Project });
+  t.after(() => {
+    doc.close();
+    assert.equal(freed, 1);
+  });
+  return { doc, calls };
+}
+
+test('synchronous session replays replies and cleans up before delivery', async (t) => {
+  const { doc, calls } = fixture(t);
+  let disposed = 0;
+  const result = await doc.compile({
+    disk: true,
+    openSession: (signal) => ({
+      resolve(request, active) {
+        assert.equal(active, signal);
+        assert.deepEqual(request, { kind: 'audio', path: 'file.wav' });
+        return reply;
+      },
+      async dispose() {
+        disposed++;
+      },
+    }),
+  });
+  assert.equal(result, 'note disk');
+  assert.deepEqual(calls, [[], [reply]]);
+  assert.equal(disposed, 1);
+  assert.equal(await doc.compile({ disk: true }), 'disk');
+});
+
+for (const action of ['edit', 'replace', 'reject load', 'supersede', 'abort', 'close']) {
+  test(action + ' cancels pending resolution even when the host ignores abort', async (t) => {
+    const { doc, calls } = fixture(t);
+    const started = Promise.withResolvers();
+    const pending = Promise.withResolvers();
+    const disposed = Promise.withResolvers();
+    const controller = new AbortController();
+    let count = 0;
+    const result = doc.compile({
+      signal: controller.signal,
+      openSession: async () => ({
+        resolve(_, signal) {
+          started.resolve(signal);
+          return pending.promise;
+        },
+        dispose() {
+          count++;
+          disposed.resolve();
+        },
+      }),
+    });
+    const signal = await started.promise;
+    let replacement;
+    switch (action) {
+      case 'edit':
+        doc.edit({ title: 'edited' });
+        break;
+      case 'replace':
+        doc.load('good', 'ok', 'new');
+        break;
+      case 'reject load':
+        assert.equal(doc.load('bad', 'bad', 'other').ok, false);
+        break;
+      case 'supersede':
+        replacement = doc.compile();
+        break;
+      case 'abort':
+        controller.abort();
+        break;
+      case 'close':
+        doc.close();
+        break;
+    }
+    assert.ok(signal.aborted);
+    await assert.rejects(result, aborted);
+    await disposed.promise;
+    pending.resolve(reply);
+    await pending.promise;
+    if (replacement) assert.equal(await replacement, 'realtime');
+    assert.equal(count, 1);
+    assert.deepEqual(calls, [[]]);
+  });
+}
+
+test('late acquisition after close is disposed once without touching the handle', async (t) => {
+  const { doc, calls } = fixture(t);
+  const started = Promise.withResolvers();
+  const session = Promise.withResolvers();
+  const disposed = Promise.withResolvers();
+  const result = doc.compile({
+    openSession() {
+      started.resolve();
+      return session.promise;
+    },
+  });
+  await started.promise;
+  doc.close();
+  doc.close();
+  await assert.rejects(result, aborted);
+  await assert.rejects(doc.compile(), /closed/);
+  assert.throws(() => doc.saveXml(), /closed/);
+  let count = 0;
+  session.resolve({
+    dispose() {
+      count++;
+      disposed.resolve();
+    },
+  });
+  await disposed.promise;
+  assert.equal(count, 1);
+  assert.deepEqual(calls, []);
+});
+
+test('abort while disposing prevents stale delivery and permits recovery', async (t) => {
+  const { doc } = fixture(t);
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const pending = doc.compile({
+    openSession: () => ({
+      resolve: () => reply,
+      dispose() {
+        started.resolve();
+        return finish.promise;
+      },
+    }),
+  });
+  await started.promise;
+  doc.edit({ title: 'changed' });
+  await assert.rejects(pending, aborted);
+  finish.resolve();
+  assert.equal(await doc.compile(), 'realtime');
+});
+
+test('failure paths release owned sessions and allow subsequent compilation', async (t) => {
+  const { doc } = fixture(t);
+  let count = 0;
+  function fail() {
+    throw new Error('host failed');
+  }
+  await assert.rejects(doc.compile({ signal: AbortSignal.abort(), openSession: fail }), aborted);
+  await assert.rejects(doc.compile({ openSession: fail }), /host failed/);
+  await assert.rejects(
+    doc.compile({
+      openSession: () => ({
+        resolve: fail,
+        dispose() {
+          count++;
+        },
+      }),
+    }),
+    /host failed/,
+  );
+  await assert.rejects(
+    doc.compile({ openSession: () => ({ resolve: () => reply, dispose: fail }) }),
+    /host failed/,
+  );
+  assert.equal(count, 1);
+  assert.equal(await doc.compile(), 'realtime');
+});
+
+const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
+test(
+  'generated Node bindings round-trip edits and recover after failed replacement',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'example.blue', 'test').ok);
+    const step = new bindings.Project();
+    try {
+      assert.ok(JSON.parse(step.loadXml(xml, 'example.blue', 'limits')).ok);
+      assert.throws(
+        () => step.compileStep(false, '[{"kind":"text","text":"extra"}]'),
+        /extra host responses/i,
+      );
+      assert.throws(
+        () => step.compileStep(false, JSON.stringify(Array(257).fill({ kind: 'text', text: '' }))),
+        /too many host replies/i,
+      );
+      assert.throws(() => step.compileStep(false, ' '.repeat(8 * 1024 * 1024 + 1)), /exceed 8 MiB/);
+      assert.equal(JSON.parse(step.compileStep(false, '[]')).csd, step.toCSD());
+    } finally {
+      step.free();
+    }
+    const initial = doc.saveXml();
+    const undo = doc.edit({ title: 'Modified' });
+    assert.equal(doc.inspect().title, 'Modified');
+    const redo = doc.edit(undo);
+    assert.equal(doc.saveXml(), initial);
+    doc.edit(redo);
+    assert.equal(doc.inspect().title, 'Modified');
+    const before = doc.saveXml();
+    assert.equal(doc.load('<broken>', 'broken.blue', 'bad').ok, false);
+    assert.equal(doc.saveXml(), before);
+    await assert.rejects(doc.compile());
+    assert.ok(doc.load(initial, 'saved.blue', 'again').ok);
+    for (const disk of [true, false]) {
+      const plain = await doc.compile({ disk });
+      assert.match(plain, /<CsoundSynthesizer>/);
+      const hosted = await doc.compile({
+        disk,
+        openSession: () => ({
+          resolve() {
+            throw new Error('Unexpected request');
+          },
+          dispose() {},
+        }),
+      });
+      assert.equal(hosted, plain);
+    }
+  },
+);

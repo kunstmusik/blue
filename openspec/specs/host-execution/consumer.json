@@ -1,0 +1,2439 @@
+{
+  "platform": "darwin",
+  "arch": "arm64",
+  "counts": {
+    "warmups": 3,
+    "runs": 20,
+    "copies": 100,
+    "cycles": 20
+  },
+  "notes": [
+    "Raw milliseconds per public call, including JS serialization and async delivery. Excludes initialization, playback, rendering and file I/O.",
+    "Divide copyBatch by counts.copies for one canonical XML round trip including UTF-8 conversions. Divide openLoadCloseBatch by counts.cycles for one handle allocation, load and close.",
+    "Memory is in bytes sampled between operations including warmups. Peak is a per-field observed maximum and can miss transient allocations.",
+    "WASM linear capacity includes reusable pages. Node RSS covers the process. Chromium JS heap, when available, is an estimate. Measurements overlap and are not additive. No forced GC or leak inference."
+  ],
+  "node": {
+    "version": "v26.13.1",
+    "fixtures": [
+      {
+        "name": "sine",
+        "events": 1,
+        "inputBytes": 1717,
+        "trials": [
+          {
+            "warmup": true,
+            "ms": {
+              "load": 4.004416999999997,
+              "save": 0.7565840000000001,
+              "compile": 2.5298339999999975,
+              "copyBatch": 2.550874999999998,
+              "openLoadCloseBatch": 1.877167
+            },
+            "savedBytes": 9080,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 6777520,
+              "rss": 72286208,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.0883749999999992,
+              "save": 0.05545800000000156,
+              "compile": 0.030000000000001137,
+              "copyBatch": 5.144166999999996,
+              "openLoadCloseBatch": 0.9719169999999977
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 7815688,
+              "rss": 77922304,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.04233400000000387,
+              "save": 0.04866599999999721,
+              "compile": 0.028790999999998235,
+              "copyBatch": 1.3753749999999982,
+              "openLoadCloseBatch": 0.8434999999999988
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 7553536,
+              "rss": 78921728,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03916599999999448,
+              "save": 0.04608400000000046,
+              "compile": 0.019792000000002474,
+              "copyBatch": 1.2144580000000005,
+              "openLoadCloseBatch": 0.7177919999999958
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 8557336,
+              "rss": 78954496,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.045583000000000595,
+              "save": 0.040500000000001535,
+              "compile": 0.03362500000000068,
+              "copyBatch": 1.2439579999999992,
+              "openLoadCloseBatch": 0.6793339999999972
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 7629568,
+              "rss": 79036416,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.031083000000002414,
+              "save": 0.03941600000000278,
+              "compile": 0.02387499999999676,
+              "copyBatch": 1.1824999999999974,
+              "openLoadCloseBatch": 0.6010419999999996
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 8640936,
+              "rss": 79052800,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03741600000000034,
+              "save": 0.040334000000001424,
+              "compile": 0.01270900000000097,
+              "copyBatch": 1.2782920000000004,
+              "openLoadCloseBatch": 0.7000420000000034
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 9644264,
+              "rss": 80216064,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03183299999999889,
+              "save": 0.039208999999999605,
+              "compile": 0.01229200000000219,
+              "copyBatch": 1.2326249999999987,
+              "openLoadCloseBatch": 1.1837919999999968
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 10647048,
+              "rss": 81739776,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02991699999999753,
+              "save": 0.043792000000003384,
+              "compile": 0.030166000000001247,
+              "copyBatch": 1.2630419999999987,
+              "openLoadCloseBatch": 0.6219159999999988
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 7559768,
+              "rss": 82132992,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.029375000000001705,
+              "save": 0.036042000000001906,
+              "compile": 0.012957999999997583,
+              "copyBatch": 1.2483330000000024,
+              "openLoadCloseBatch": 0.6337919999999997
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 8561824,
+              "rss": 82706432,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02866600000000119,
+              "save": 0.0344169999999977,
+              "compile": 0.010916999999999177,
+              "copyBatch": 1.2184999999999988,
+              "openLoadCloseBatch": 0.5897919999999957
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 9563552,
+              "rss": 83525632,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02687500000000398,
+              "save": 0.03229199999999821,
+              "compile": 0.011208000000003437,
+              "copyBatch": 1.207250000000009,
+              "openLoadCloseBatch": 0.5552500000000009
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 10565304,
+              "rss": 84541440,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.027040999999996984,
+              "save": 0.03170799999999474,
+              "compile": 0.01012499999998795,
+              "copyBatch": 1.2190420000000017,
+              "openLoadCloseBatch": 0.5627499999999941
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 7519080,
+              "rss": 84901888,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02687500000000398,
+              "save": 0.03141699999999048,
+              "compile": 0.008499999999997954,
+              "copyBatch": 1.1388749999999987,
+              "openLoadCloseBatch": 0.5559999999999974
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 8520808,
+              "rss": 84901888,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.026707999999999288,
+              "save": 0.03420800000000668,
+              "compile": 0.008291999999997302,
+              "copyBatch": 1.1452090000000084,
+              "openLoadCloseBatch": 0.5754170000000016
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 9522560,
+              "rss": 84901888,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02729200000000276,
+              "save": 0.034874999999999545,
+              "compile": 0.008499999999997954,
+              "copyBatch": 1.1843340000000069,
+              "openLoadCloseBatch": 0.5794170000000065
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 10537376,
+              "rss": 84918272,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.040374999999997385,
+              "save": 0.03624999999999545,
+              "compile": 0.008499999999997954,
+              "copyBatch": 1.2212909999999937,
+              "openLoadCloseBatch": 0.5548330000000021
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 7451448,
+              "rss": 84918272,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.027040999999996984,
+              "save": 0.030457999999995877,
+              "compile": 0.00812499999999261,
+              "copyBatch": 1.152124999999998,
+              "openLoadCloseBatch": 0.5433330000000041
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 8453224,
+              "rss": 84967424,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.038083999999997786,
+              "save": 0.0344999999999942,
+              "compile": 0.008458000000004517,
+              "copyBatch": 1.180499999999995,
+              "openLoadCloseBatch": 0.5736249999999927
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 9456144,
+              "rss": 84983808,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.027208000000001675,
+              "save": 0.029875000000004093,
+              "compile": 0.0085420000000056,
+              "copyBatch": 1.1539999999999964,
+              "openLoadCloseBatch": 0.5329579999999936
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 10457784,
+              "rss": 85016576,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02591699999999264,
+              "save": 0.028249999999999886,
+              "compile": 0.007792000000009125,
+              "copyBatch": 1.1875419999999934,
+              "openLoadCloseBatch": 0.5559999999999974
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 7345384,
+              "rss": 85032960,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02558299999999747,
+              "save": 0.02816699999999628,
+              "compile": 0.007749999999987267,
+              "copyBatch": 1.1358750000000128,
+              "openLoadCloseBatch": 0.54741700000001
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 8347136,
+              "rss": 85032960,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02687500000000398,
+              "save": 0.029792000000000485,
+              "compile": 0.008167000000000257,
+              "copyBatch": 1.15462500000001,
+              "openLoadCloseBatch": 0.5330409999999972
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 9348616,
+              "rss": 85032960,
+              "wasmLinear": 1441792
+            }
+          }
+        ],
+        "memoryBytes": {
+          "before": {
+            "jsHeap": 6361920,
+            "rss": 61358080,
+            "wasmLinear": 1310720
+          },
+          "peak": {
+            "jsHeap": 10666800,
+            "rss": 85032960,
+            "wasmLinear": 1441792
+          },
+          "after": {
+            "jsHeap": 9352200,
+            "rss": 85032960,
+            "wasmLinear": 1441792
+          }
+        }
+      },
+      {
+        "name": "sequence",
+        "events": 500,
+        "inputBytes": 13125,
+        "trials": [
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.07366599999998868,
+              "save": 0.07033300000000509,
+              "compile": 0.39962500000000034,
+              "copyBatch": 2.6328750000000127,
+              "openLoadCloseBatch": 1.455332999999996
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 7629824,
+              "rss": 85147648,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.08116699999999355,
+              "save": 0.07070799999999622,
+              "compile": 0.36924999999999386,
+              "copyBatch": 2.621167,
+              "openLoadCloseBatch": 1.3717919999999992
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 9963920,
+              "rss": 85262336,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.06758399999999654,
+              "save": 0.06529199999999946,
+              "compile": 0.33995799999999576,
+              "copyBatch": 2.6188330000000093,
+              "openLoadCloseBatch": 1.413291000000001
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 8257688,
+              "rss": 85311488,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06708399999999415,
+              "save": 0.06550000000000011,
+              "compile": 0.3195840000000061,
+              "copyBatch": 2.535000000000011,
+              "openLoadCloseBatch": 1.3624580000000037
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 10596080,
+              "rss": 85311488,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06720800000000793,
+              "save": 0.06520799999999838,
+              "compile": 0.31604199999999594,
+              "copyBatch": 2.632916999999992,
+              "openLoadCloseBatch": 1.4052499999999952
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 8847592,
+              "rss": 85327872,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07012500000000443,
+              "save": 0.06791699999999423,
+              "compile": 0.31758299999999906,
+              "copyBatch": 2.6582499999999953,
+              "openLoadCloseBatch": 1.3758749999999935
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 7109448,
+              "rss": 85508096,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06704200000000071,
+              "save": 0.06512499999999477,
+              "compile": 0.3152079999999984,
+              "copyBatch": 2.580167000000003,
+              "openLoadCloseBatch": 1.3772910000000138
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 9445784,
+              "rss": 85524480,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.0749579999999952,
+              "save": 0.06783300000000736,
+              "compile": 0.2774169999999998,
+              "copyBatch": 2.6161249999999967,
+              "openLoadCloseBatch": 1.3525839999999931
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 7696336,
+              "rss": 85573632,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06712500000000432,
+              "save": 0.06516600000000494,
+              "compile": 0.26720800000001077,
+              "copyBatch": 2.540249999999986,
+              "openLoadCloseBatch": 1.3594580000000178
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 10034728,
+              "rss": 85573632,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06704200000001492,
+              "save": 0.06516700000000242,
+              "compile": 0.2618750000000034,
+              "copyBatch": 2.5861670000000174,
+              "openLoadCloseBatch": 1.3449999999999989
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 8283576,
+              "rss": 85573632,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06729200000000901,
+              "save": 0.06475000000000364,
+              "compile": 0.26137500000001523,
+              "copyBatch": 2.53366699999998,
+              "openLoadCloseBatch": 1.3631249999999966
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 10601208,
+              "rss": 85573632,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06695900000002553,
+              "save": 0.06520799999998417,
+              "compile": 0.25799999999998136,
+              "copyBatch": 2.577333999999979,
+              "openLoadCloseBatch": 1.3425419999999804
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 8850056,
+              "rss": 85573632,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06662500000001614,
+              "save": 0.06470899999999347,
+              "compile": 0.2666670000000124,
+              "copyBatch": 2.604417000000012,
+              "openLoadCloseBatch": 1.3427500000000236
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 7190224,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06708299999999667,
+              "save": 0.06512499999999477,
+              "compile": 0.25779099999999744,
+              "copyBatch": 2.5288749999999993,
+              "openLoadCloseBatch": 1.3507079999999974
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 9528616,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06700000000000728,
+              "save": 0.06504200000000537,
+              "compile": 0.25816599999998857,
+              "copyBatch": 2.5824580000000026,
+              "openLoadCloseBatch": 1.3394169999999974
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 7778592,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06691699999998946,
+              "save": 0.06454199999998878,
+              "compile": 0.2594169999999849,
+              "copyBatch": 2.5278339999999844,
+              "openLoadCloseBatch": 1.3488749999999925
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 10096224,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06670800000000554,
+              "save": 0.06483299999999304,
+              "compile": 0.2574170000000038,
+              "copyBatch": 2.586375000000004,
+              "openLoadCloseBatch": 1.3498749999999973
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 8324312,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06687499999998181,
+              "save": 0.06479199999998286,
+              "compile": 0.26454100000000835,
+              "copyBatch": 2.5317500000000166,
+              "openLoadCloseBatch": 1.3391660000000059
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 10641944,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07945800000001668,
+              "save": 0.07616600000000062,
+              "compile": 0.256416999999999,
+              "copyBatch": 2.6204580000000135,
+              "openLoadCloseBatch": 1.3386250000000075
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 8896152,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06679199999999241,
+              "save": 0.06466700000001424,
+              "compile": 0.2566669999999931,
+              "copyBatch": 2.5790000000000077,
+              "openLoadCloseBatch": 1.3380839999999807
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 7137824,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06683400000000006,
+              "save": 0.06487500000000068,
+              "compile": 0.25670800000000327,
+              "copyBatch": 2.5362089999999853,
+              "openLoadCloseBatch": 1.366708000000017
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 9474304,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06666699999999537,
+              "save": 0.06483299999999304,
+              "compile": 0.2551249999999925,
+              "copyBatch": 2.5760830000000112,
+              "openLoadCloseBatch": 1.3354579999999885
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 7724712,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06662499999998772,
+              "save": 0.06495899999998755,
+              "compile": 0.2598750000000223,
+              "copyBatch": 2.527374999999978,
+              "openLoadCloseBatch": 1.6102500000000077
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 10065016,
+              "rss": 85721088,
+              "wasmLinear": 1507328
+            }
+          }
+        ],
+        "memoryBytes": {
+          "before": {
+            "jsHeap": 9353912,
+            "rss": 85032960,
+            "wasmLinear": 1441792
+          },
+          "peak": {
+            "jsHeap": 11241800,
+            "rss": 85737472,
+            "wasmLinear": 1507328
+          },
+          "after": {
+            "jsHeap": 10067416,
+            "rss": 85737472,
+            "wasmLinear": 1507328
+          }
+        }
+      },
+      {
+        "name": "dense",
+        "events": 8000,
+        "inputBytes": 200268,
+        "trials": [
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.8377079999999921,
+              "save": 0.6894169999999917,
+              "compile": 4.106707999999998,
+              "copyBatch": 26.19787500000001,
+              "openLoadCloseBatch": 14.715666999999996
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 9510168,
+              "rss": 93437952,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.7342909999999847,
+              "save": 0.6602909999999724,
+              "compile": 3.9722920000000386,
+              "copyBatch": 25.92620899999997,
+              "openLoadCloseBatch": 14.695125000000019
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 12000240,
+              "rss": 94961664,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.7326669999999922,
+              "save": 0.6625410000000329,
+              "compile": 3.9511249999999905,
+              "copyBatch": 26.098582999999962,
+              "openLoadCloseBatch": 14.68745899999999
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 14074832,
+              "rss": 100417536,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7334169999999745,
+              "save": 0.6597909999999843,
+              "compile": 3.9483749999999986,
+              "copyBatch": 25.73204199999998,
+              "openLoadCloseBatch": 14.673583000000008
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 20099840,
+              "rss": 101515264,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7308340000000157,
+              "save": 0.709541999999999,
+              "compile": 3.932374999999979,
+              "copyBatch": 25.759875000000022,
+              "openLoadCloseBatch": 14.696916999999985
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 18217328,
+              "rss": 102612992,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7310840000000098,
+              "save": 0.6597499999999741,
+              "compile": 3.9509579999999573,
+              "copyBatch": 26.613625000000013,
+              "openLoadCloseBatch": 14.738333000000068
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 7523456,
+              "rss": 97894400,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.733916000000022,
+              "save": 0.6665419999999358,
+              "compile": 3.9249580000000606,
+              "copyBatch": 26.51633300000003,
+              "openLoadCloseBatch": 14.684875000000034
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 13547728,
+              "rss": 98762752,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7342499999999745,
+              "save": 0.6646670000000086,
+              "compile": 3.907083000000057,
+              "copyBatch": 25.848333000000025,
+              "openLoadCloseBatch": 14.730000000000018
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 11464768,
+              "rss": 99827712,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7359579999999823,
+              "save": 0.6611250000000837,
+              "compile": 3.9140409999999974,
+              "copyBatch": 25.75120800000002,
+              "openLoadCloseBatch": 14.67233299999998
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 17490304,
+              "rss": 100892672,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7329170000000431,
+              "save": 0.7115830000000187,
+              "compile": 3.911624999999958,
+              "copyBatch": 25.76404100000002,
+              "openLoadCloseBatch": 14.729625000000055
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 15608320,
+              "rss": 101957632,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7322080000000142,
+              "save": 0.6604160000000547,
+              "compile": 3.8966250000000855,
+              "copyBatch": 26.351540999999997,
+              "openLoadCloseBatch": 14.705459000000019
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 13317696,
+              "rss": 111525888,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7335000000000491,
+              "save": 0.6602500000000191,
+              "compile": 3.902166999999963,
+              "copyBatch": 25.650082999999995,
+              "openLoadCloseBatch": 14.743875000000003
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 19230328,
+              "rss": 111738880,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7338749999998981,
+              "save": 0.6600830000000997,
+              "compile": 3.8988749999999754,
+              "copyBatch": 25.684583999999973,
+              "openLoadCloseBatch": 14.663082999999915
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 25011952,
+              "rss": 112394240,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7342499999999745,
+              "save": 0.6728339999999662,
+              "compile": 3.928792000000044,
+              "copyBatch": 25.818167000000017,
+              "openLoadCloseBatch": 14.746624999999995
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 14340480,
+              "rss": 113704960,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7449170000001004,
+              "save": 0.6602080000000115,
+              "compile": 3.937832999999955,
+              "copyBatch": 25.654709000000025,
+              "openLoadCloseBatch": 14.69162499999993
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 20252760,
+              "rss": 113934336,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7324579999999514,
+              "save": 0.6597080000000233,
+              "compile": 3.954166999999984,
+              "copyBatch": 25.687082999999916,
+              "openLoadCloseBatch": 14.767957999999908
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 26067896,
+              "rss": 114589696,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7306659999999283,
+              "save": 0.6609160000000429,
+              "compile": 3.9190419999999904,
+              "copyBatch": 25.690374999999904,
+              "openLoadCloseBatch": 14.704500000000053
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 31882680,
+              "rss": 115900416,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7315000000000964,
+              "save": 0.7164580000001024,
+              "compile": 3.9163330000001224,
+              "copyBatch": 25.688542000000098,
+              "openLoadCloseBatch": 14.68745899999999
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 21411568,
+              "rss": 116342784,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7757500000000164,
+              "save": 0.6663750000000164,
+              "compile": 3.9099169999999503,
+              "copyBatch": 25.687834000000066,
+              "openLoadCloseBatch": 14.694667000000209
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 27291536,
+              "rss": 116998144,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7368750000000546,
+              "save": 0.660082999999986,
+              "compile": 3.895958000000064,
+              "copyBatch": 25.71262499999989,
+              "openLoadCloseBatch": 14.666249999999991
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 33076664,
+              "rss": 117653504,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7369169999999485,
+              "save": 0.6600000000000819,
+              "compile": 3.943667000000005,
+              "copyBatch": 25.78966700000001,
+              "openLoadCloseBatch": 14.660417000000052
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 22402048,
+              "rss": 118947840,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7323749999998199,
+              "save": 0.6601670000000013,
+              "compile": 3.9010419999999613,
+              "copyBatch": 25.643249999999853,
+              "openLoadCloseBatch": 14.69074999999998
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 28347448,
+              "rss": 119177216,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.7331249999999727,
+              "save": 0.6599579999999605,
+              "compile": 3.897375000000011,
+              "copyBatch": 25.712666999999783,
+              "openLoadCloseBatch": 14.662833000000091
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 34131552,
+              "rss": 119832576,
+              "wasmLinear": 3670016
+            }
+          }
+        ],
+        "memoryBytes": {
+          "before": {
+            "jsHeap": 10068832,
+            "rss": 85737472,
+            "wasmLinear": 1507328
+          },
+          "peak": {
+            "jsHeap": 34133712,
+            "rss": 119832576,
+            "wasmLinear": 3670016
+          },
+          "after": {
+            "jsHeap": 34133712,
+            "rss": 119832576,
+            "wasmLinear": 3670016
+          }
+        }
+      }
+    ]
+  },
+  "chromium": {
+    "version": "153.0.8010.12",
+    "crossOriginIsolated": true,
+    "fixtures": [
+      {
+        "name": "sine",
+        "events": 1,
+        "inputBytes": 1717,
+        "trials": [
+          {
+            "warmup": true,
+            "ms": {
+              "load": 3.9700002670288086,
+              "save": 0.6599998474121094,
+              "compile": 2.875,
+              "copyBatch": 6.994999885559082,
+              "openLoadCloseBatch": 2.5299997329711914
+            },
+            "savedBytes": 9080,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1516658,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.11499977111816406,
+              "save": 0.05500030517578125,
+              "compile": 0.03500032424926758,
+              "copyBatch": 3.3499999046325684,
+              "openLoadCloseBatch": 0.9250001907348633
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1585613,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.039999961853027344,
+              "save": 0.05000019073486328,
+              "compile": 0.019999980926513672,
+              "copyBatch": 1.4050002098083496,
+              "openLoadCloseBatch": 0.8599996566772461
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1632373,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.039999961853027344,
+              "save": 0.04500007629394531,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.385000228881836,
+              "openLoadCloseBatch": 0.880000114440918
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1672553,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.034999847412109375,
+              "save": 0.034999847412109375,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.3949999809265137,
+              "openLoadCloseBatch": 0.6350002288818359
+            },
+            "savedBytes": 9085,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1718337,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.034999847412109375,
+              "save": 0.04500007629394531,
+              "compile": 0.010000228881835938,
+              "copyBatch": 1.375,
+              "openLoadCloseBatch": 0.5900001525878906
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1761366,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03000020980834961,
+              "save": 0.04500007629394531,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.3600001335144043,
+              "openLoadCloseBatch": 0.5999999046325684
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1801920,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03500032424926758,
+              "save": 0.034999847412109375,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.3600001335144043,
+              "openLoadCloseBatch": 1.505000114440918
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1843226,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03000020980834961,
+              "save": 0.04500007629394531,
+              "compile": 0.019999980926513672,
+              "copyBatch": 1.375,
+              "openLoadCloseBatch": 0.565000057220459
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1883776,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03000020980834961,
+              "save": 0.029999732971191406,
+              "compile": 0.004999637603759766,
+              "copyBatch": 1.5,
+              "openLoadCloseBatch": 0.570000171661377
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1925166,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03000020980834961,
+              "save": 0.03000020980834961,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.3949999809265137,
+              "openLoadCloseBatch": 0.565000057220459
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 1965716,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.029999732971191406,
+              "save": 0.034999847412109375,
+              "compile": 0.010000228881835938,
+              "copyBatch": 1.3499999046325684,
+              "openLoadCloseBatch": 0.5399999618530273
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2006010,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.034999847412109375,
+              "save": 0.029999732971191406,
+              "compile": 0.010000228881835938,
+              "copyBatch": 1.3350000381469727,
+              "openLoadCloseBatch": 0.5349998474121094
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2046208,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.034999847412109375,
+              "save": 0.034999847412109375,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.3550000190734863,
+              "openLoadCloseBatch": 0.5349998474121094
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2086406,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03000020980834961,
+              "save": 0.039999961853027344,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.3650002479553223,
+              "openLoadCloseBatch": 0.5399999618530273
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2126604,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03000020980834961,
+              "save": 0.04500007629394531,
+              "compile": 0.010000228881835938,
+              "copyBatch": 1.3450002670288086,
+              "openLoadCloseBatch": 0.5299997329711914
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2166802,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03500032424926758,
+              "save": 0.039999961853027344,
+              "compile": 0.005000114440917969,
+              "copyBatch": 1.380000114440918,
+              "openLoadCloseBatch": 0.5499997138977051
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2207000,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.029999732971191406,
+              "save": 0.034999847412109375,
+              "compile": 0.005000114440917969,
+              "copyBatch": 1.3499999046325684,
+              "openLoadCloseBatch": 0.5349998474121094
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2247198,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.039999961853027344,
+              "save": 0.034999847412109375,
+              "compile": 0.010000228881835938,
+              "copyBatch": 1.385000228881836,
+              "openLoadCloseBatch": 0.5500001907348633
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2288360,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.03500032424926758,
+              "save": 0.034999847412109375,
+              "compile": 0.009999752044677734,
+              "copyBatch": 1.3650002479553223,
+              "openLoadCloseBatch": 0.5299997329711914
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2328558,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.034999847412109375,
+              "save": 0.039999961853027344,
+              "compile": 0.010000228881835938,
+              "copyBatch": 1.3350000381469727,
+              "openLoadCloseBatch": 0.5350003242492676
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2369644,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.029999732971191406,
+              "save": 0.034999847412109375,
+              "compile": 0.005000114440917969,
+              "copyBatch": 1.3650002479553223,
+              "openLoadCloseBatch": 0.5350003242492676
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2409842,
+              "wasmLinear": 1441792
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.02500009536743164,
+              "save": 0.034999847412109375,
+              "compile": 0.014999866485595703,
+              "copyBatch": 1.3600001335144043,
+              "openLoadCloseBatch": 0.5299997329711914
+            },
+            "savedBytes": 9090,
+            "csdBytes": 414,
+            "afterCycles": {
+              "jsHeap": 2450040,
+              "wasmLinear": 1441792
+            }
+          }
+        ],
+        "memoryBytes": {
+          "before": {
+            "jsHeap": 2118239,
+            "wasmLinear": 1310720
+          },
+          "peak": {
+            "jsHeap": 2509564,
+            "wasmLinear": 1441792
+          },
+          "after": {
+            "jsHeap": 2464662,
+            "wasmLinear": 1441792
+          }
+        }
+      },
+      {
+        "name": "sequence",
+        "events": 500,
+        "inputBytes": 13125,
+        "trials": [
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.07999992370605469,
+              "save": 0.07499980926513672,
+              "compile": 0.4050002098083496,
+              "copyBatch": 3,
+              "openLoadCloseBatch": 1.434999942779541
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 2560570,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.07499980926513672,
+              "save": 0.07500028610229492,
+              "compile": 0.39499998092651367,
+              "copyBatch": 3.080000400543213,
+              "openLoadCloseBatch": 1.320000171661377
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 2651116,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.06000041961669922,
+              "save": 0.07500028610229492,
+              "compile": 0.3449997901916504,
+              "copyBatch": 2.994999885559082,
+              "openLoadCloseBatch": 1.3650002479553223
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 2740658,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07000017166137695,
+              "save": 0.07499980926513672,
+              "compile": 0.3400001525878906,
+              "copyBatch": 3.0049996376037598,
+              "openLoadCloseBatch": 1.3100004196166992
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 2830200,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07500028610229492,
+              "save": 0.07499980926513672,
+              "compile": 0.309999942779541,
+              "copyBatch": 2.9850001335144043,
+              "openLoadCloseBatch": 1.375
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 2919774,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.06999969482421875,
+              "compile": 0.315000057220459,
+              "copyBatch": 3.0899996757507324,
+              "openLoadCloseBatch": 1.315000057220459
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3009316,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06999969482421875,
+              "save": 0.07000017166137695,
+              "compile": 0.30500030517578125,
+              "copyBatch": 3.059999942779541,
+              "openLoadCloseBatch": 1.3350000381469727
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3098858,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07499980926513672,
+              "save": 0.07499980926513672,
+              "compile": 0.2850003242492676,
+              "copyBatch": 3.0149998664855957,
+              "openLoadCloseBatch": 1.315000057220459
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3188400,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07499980926513672,
+              "compile": 0.2799997329711914,
+              "copyBatch": 3,
+              "openLoadCloseBatch": 1.3249998092651367
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3277942,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07000017166137695,
+              "save": 0.07000017166137695,
+              "compile": 0.25999975204467773,
+              "copyBatch": 2.994999885559082,
+              "openLoadCloseBatch": 1.325000286102295
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3367484,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07000017166137695,
+              "save": 0.07499980926513672,
+              "compile": 0.27500009536743164,
+              "copyBatch": 3,
+              "openLoadCloseBatch": 1.309999942779541
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3457026,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.06999969482421875,
+              "compile": 0.25999975204467773,
+              "copyBatch": 3.005000114440918,
+              "openLoadCloseBatch": 1.3000001907348633
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3546576,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07500028610229492,
+              "compile": 0.25999975204467773,
+              "copyBatch": 2.9950003623962402,
+              "openLoadCloseBatch": 1.3000001907348633
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3636118,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07499980926513672,
+              "compile": 0.26000022888183594,
+              "copyBatch": 2.994999885559082,
+              "openLoadCloseBatch": 1.309999942779541
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3725660,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07000017166137695,
+              "compile": 0.26000022888183594,
+              "copyBatch": 3,
+              "openLoadCloseBatch": 1.294999599456787
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3815202,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07000017166137695,
+              "save": 0.07000017166137695,
+              "compile": 0.25999975204467773,
+              "copyBatch": 2.9900002479553223,
+              "openLoadCloseBatch": 1.299999713897705
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3904744,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07000017166137695,
+              "compile": 0.25999975204467773,
+              "copyBatch": 3.0399999618530273,
+              "openLoadCloseBatch": 1.320000171661377
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 3994274,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.059999942779541016,
+              "save": 0.06999969482421875,
+              "compile": 0.26000022888183594,
+              "copyBatch": 2.994999885559082,
+              "openLoadCloseBatch": 1.2950000762939453
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 4083816,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07000017166137695,
+              "compile": 0.26000022888183594,
+              "copyBatch": 2.994999885559082,
+              "openLoadCloseBatch": 1.2950000762939453
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 4173570,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07499980926513672,
+              "compile": 0.26999998092651367,
+              "copyBatch": 2.994999885559082,
+              "openLoadCloseBatch": 1.294999599456787
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 4263112,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06500005722045898,
+              "save": 0.07499980926513672,
+              "compile": 0.2649998664855957,
+              "copyBatch": 2.9900002479553223,
+              "openLoadCloseBatch": 1.294999599456787
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 4352654,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.07000017166137695,
+              "save": 0.07000017166137695,
+              "compile": 0.25500011444091797,
+              "copyBatch": 3.0099997520446777,
+              "openLoadCloseBatch": 1.309999942779541
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 4442196,
+              "wasmLinear": 1507328
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.06999969482421875,
+              "save": 0.07000017166137695,
+              "compile": 0.25999975204467773,
+              "copyBatch": 3,
+              "openLoadCloseBatch": 1.5999999046325684
+            },
+            "savedBytes": 20498,
+            "csdBytes": 11942,
+            "afterCycles": {
+              "jsHeap": 4545590,
+              "wasmLinear": 1507328
+            }
+          }
+        ],
+        "memoryBytes": {
+          "before": {
+            "jsHeap": 2465238,
+            "wasmLinear": 1441792
+          },
+          "peak": {
+            "jsHeap": 4605296,
+            "wasmLinear": 1507328
+          },
+          "after": {
+            "jsHeap": 4605296,
+            "wasmLinear": 1507328
+          }
+        }
+      },
+      {
+        "name": "dense",
+        "events": 8000,
+        "inputBytes": 200268,
+        "trials": [
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.7849998474121094,
+              "save": 0.7199997901916504,
+              "compile": 4.005000114440918,
+              "copyBatch": 30.364999771118164,
+              "openLoadCloseBatch": 14.285000324249268
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 5506159,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.7100000381469727,
+              "save": 0.7000002861022949,
+              "compile": 3.9100003242492676,
+              "copyBatch": 30.414999961853027,
+              "openLoadCloseBatch": 14.21999979019165
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 6413552,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": true,
+            "ms": {
+              "load": 0.7049999237060547,
+              "save": 0.690000057220459,
+              "compile": 3.8550000190734863,
+              "copyBatch": 30.269999980926514,
+              "openLoadCloseBatch": 12.050000190734863
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 5422449,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.6000003814697266,
+              "save": 0.695000171661377,
+              "compile": 3.8949999809265137,
+              "copyBatch": 30.260000228881836,
+              "openLoadCloseBatch": 12.03499984741211
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 6335366,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.6749997138977051,
+              "compile": 3.9200000762939453,
+              "copyBatch": 30.380000114440918,
+              "openLoadCloseBatch": 12.025000095367432
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 7252747,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.684999942779541,
+              "compile": 3.8899998664855957,
+              "copyBatch": 30.450000286102295,
+              "openLoadCloseBatch": 12.039999961853027
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 8160076,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.6050000190734863,
+              "save": 0.6800003051757812,
+              "compile": 3.890000343322754,
+              "copyBatch": 30.360000133514404,
+              "openLoadCloseBatch": 12.025000095367432
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 9070521,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5950002670288086,
+              "save": 0.684999942779541,
+              "compile": 3.8949999809265137,
+              "copyBatch": 30.294999599456787,
+              "openLoadCloseBatch": 12.035000324249268
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 9986698,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.6050000190734863,
+              "save": 0.7000002861022949,
+              "compile": 3.9000000953674316,
+              "copyBatch": 30.170000076293945,
+              "openLoadCloseBatch": 12.039999961853027
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 9105591,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5949997901916504,
+              "save": 0.6749997138977051,
+              "compile": 3.880000114440918,
+              "copyBatch": 30.269999980926514,
+              "openLoadCloseBatch": 12.029999732971191
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 10012916,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.6749997138977051,
+              "compile": 3.9049997329711914,
+              "copyBatch": 30.37000036239624,
+              "openLoadCloseBatch": 12.295000076293945
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 10929257,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.6099996566772461,
+              "save": 0.684999942779541,
+              "compile": 3.9050002098083496,
+              "copyBatch": 30.135000228881836,
+              "openLoadCloseBatch": 12.03499984741211
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 11836582,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.6050000190734863,
+              "save": 0.6800003051757812,
+              "compile": 3.890000343322754,
+              "copyBatch": 30.335000038146973,
+              "openLoadCloseBatch": 12.044999599456787
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 12743899,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.679999828338623,
+              "compile": 3.8799996376037598,
+              "copyBatch": 30.255000114440918,
+              "openLoadCloseBatch": 12.044999599456787
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 13660944,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.679999828338623,
+              "compile": 3.875,
+              "copyBatch": 30.31999969482422,
+              "openLoadCloseBatch": 12.085000038146973
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 14568273,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.684999942779541,
+              "compile": 3.934999942779541,
+              "copyBatch": 30.09499979019165,
+              "openLoadCloseBatch": 12.035000324249268
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 13426434,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5950002670288086,
+              "save": 0.679999828338623,
+              "compile": 3.8949999809265137,
+              "copyBatch": 30.390000343322754,
+              "openLoadCloseBatch": 12.025000095367432
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 14333759,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.679999828338623,
+              "compile": 3.940000057220459,
+              "copyBatch": 30.139999866485596,
+              "openLoadCloseBatch": 12.029999732971191
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 15250100,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.679999828338623,
+              "compile": 3.9000000953674316,
+              "copyBatch": 30.34999990463257,
+              "openLoadCloseBatch": 12.045000076293945
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 16157601,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.6050000190734863,
+              "save": 0.6750001907348633,
+              "compile": 3.9100003242492676,
+              "copyBatch": 30.40499973297119,
+              "openLoadCloseBatch": 12.03000020980835
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 17064918,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.6000003814697266,
+              "save": 0.6750001907348633,
+              "compile": 3.8949999809265137,
+              "copyBatch": 30.37000036239624,
+              "openLoadCloseBatch": 12.039999961853027
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 17981787,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5999999046325684,
+              "save": 0.679999828338623,
+              "compile": 3.9300003051757812,
+              "copyBatch": 30.364999771118164,
+              "openLoadCloseBatch": 12.029999732971191
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 18889116,
+              "wasmLinear": 3670016
+            }
+          },
+          {
+            "warmup": false,
+            "ms": {
+              "load": 0.5949997901916504,
+              "save": 0.679999828338623,
+              "compile": 3.8899998664855957,
+              "copyBatch": 30.080000400543213,
+              "openLoadCloseBatch": 12.055000305175781
+            },
+            "savedBytes": 207646,
+            "csdBytes": 200957,
+            "afterCycles": {
+              "jsHeap": 17748437,
+              "wasmLinear": 3670016
+            }
+          }
+        ],
+        "memoryBytes": {
+          "before": {
+            "jsHeap": 4605788,
+            "wasmLinear": 1507328
+          },
+          "peak": {
+            "jsHeap": 19508945,
+            "wasmLinear": 3670016
+          },
+          "after": {
+            "jsHeap": 18558464,
+            "wasmLinear": 3670016
+          }
+        }
+      }
+    ]
+  }
+}

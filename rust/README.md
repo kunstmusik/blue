@@ -1,0 +1,202 @@
+# Blue project data in Rust and WebAssembly
+
+The [blue-data](crates/blue-data/src/lib.rs) crate implements [musical time](../openspec/specs/musical-time/spec.md), [project XML](../openspec/specs/project-xml/spec.md) and [CSD generation](../openspec/specs/csd-generation/spec.md). [blue-data-wasm](crates/blue-data-wasm/src/lib.rs) exposes the same Rust code to Node and browsers. The [GPUI desktop app](../apps/blue-gpui/README.md) links the native crate and plays realtime CSD through Blue Engine. TypeScript remains the live reference.
+
+## Run from the repository root
+
+Use stable Rust through rustup, Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
+
+```sh
+pnpm --filter blue-workspace --filter @blue/data install --frozen-lockfile --ignore-scripts
+pnpm exec playwright install chromium --only-shell
+pnpm rust:setup
+```
+
+Run `pnpm rust:verify` after setup. It checks formatting, native and WASM Clippy, Rust tests, the reference cache, filters, both optimized JS targets, declarations, the example inventory and the opt-in hosts. The host tests need a C compiler for QuickJS. [CI](../.github/workflows/rust.yml) requires all three comparison targets. A focused check reports its selection and any extra fixtures needed for recovery or fresh IDs.
+
+### Development loop
+
+| Command from the repository root                          | Work performed                                                                                   |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `pnpm rust:check`                                         | Check the portable data crate                                                                    |
+| `pnpm rust:test --test project4`                          | Run one Rust integration suite. Omit the arguments for the data crate                            |
+| `pnpm rust:parity --category midi`                        | Compare the selected native cases with TypeScript                                                |
+| `pnpm rust:wasm --category midi`                          | Build development WASM and run Node for the same selection                                       |
+| `pnpm rust:parity --target all --fixture "routed source"` | Compare a name substring on native Rust, optimized Node and Chromium                             |
+| `pnpm rust:watch`                                         | Serialize data checks on edits. Ctrl+C stops the watcher                                         |
+| `pnpm rust:ui` and `pnpm rust:ui:test`                    | Launch or test the separate [GPUI workbench](../apps/blue-gpui/README.md) with the shell's Cargo |
+| `pnpm rust:corpus`                                        | Check original and normalized example XML on native Rust and Node WASM without starting audio    |
+| `pnpm rust:verify`                                        | Run the complete portable and host checks without filters                                        |
+
+Use `--target native|node|chromium|all` with `rust:parity`. Categories are `all`, `timing`, `project`, `midi`, `score`, `orchestra`, `blue-x7`, `playback` and `resources`. The project category covers base project cases. MIDI matches names across categories. A case-insensitive `--fixture` narrows the selection. Unknown categories and empty results fail. The watcher never starts the app or audio. It polls the source directories every 500 ms if native file notifications are unavailable.
+
+Cargo owns Rust fingerprints. The parity runner builds [TypeScript](parity/reference-build.mjs) under `rust/target/reference`, checking inputs and output integrity on reuse. Focused checks use CommonJS. Full verification also builds ESM. Each run computes its expectations from the reference. Use one producer for each generated target in a checkout. Keep other worktrees' writable targets separate. With checks stopped, removing only the reference cache forces a rebuild. Development bindings live in `target/node-dev` under `rust`. Release output uses `target/node` and `target/web`.
+
+For [local measurements](../openspec/specs/rust-development/evidence.md), run `pnpm rust:benchmark`. It alternates an equivalent MIDI edit in disposable copies and retains raw results under `rust/target/benchmarks`. Use `--scenario check,test,parity,wasm`, `--mode edit|clean|unchanged`, `--rounds`, `--warmups` and `--out` to customize a run. Scenarios `native`, `node` and `verify` run the larger suites. Clean runs start with empty build outputs and reuse installed dependencies. Allow several GiB of disk space. Collect timing separately from other builds.
+
+## Project XML
+
+The [sine example](../skills/blue-projects/assets/example.blue) remains the smallest starting point. The model also reads nested scores, shared library objects, MIDI and markers, typed plugin data, arrangements, Blue Synth Builder, BlueX7, mixer routing, Blue Live and clip scenes. The [coverage matrix](../openspec/specs/csd-generation/evidence.md#coverage-and-boundaries) lists supported forms and limits. The [migration evidence](../openspec/specs/project-xml/evidence.md) records the limits.
+
+Run `pnpm rust:corpus` for the [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory). It hashes both example trees, checks live TypeScript copies and reloads and compares Rust diagnostics or stable saves. A passing inventory allows reviewed rejections. Only the original-file count measures real project acceptance. Use `--out <new-file.json>` for local results.
+
+A host supplies XML, a diagnostic label and a fresh ID prefix for each load. Only missing parameter IDs use the prefix. Check the report before using the document. Failed loads leave the last successful project available for recovery and block generation until a valid load. Saving returns an owned string and performs no file I/O.
+
+### Native Rust
+
+```rust
+use blue_data::project::{ProjectDocument, ProjectEdit};
+
+let mut doc = ProjectDocument::default();
+let report = doc.load_xml(xml, "sine.blue", fresh_id_prefix);
+assert!(report.ok, "{:?}", report.diagnostics);
+let undo = doc.edit(ProjectEdit {
+    title: Some("Rust & Blue".into()),
+    score_text: Some("i1 0 2 660 0.25".into()),
+}).unwrap();
+let realtime = doc.to_csd().unwrap();
+let disk = doc.to_disk_csd().unwrap();
+assert!(realtime.contains("ksmps=64\n"));
+assert!(disk.contains("ksmps=1\n"));
+let saved = doc.project().unwrap().save_xml();
+assert!(saved.contains("<title>Rust &amp; Blue</title>"));
+doc.edit(undo).unwrap();
+```
+
+### Browser and Node
+
+In Node, use `const { Project } = require('./rust/target/node/blue_data_wasm.js')` from the repository root and omit the web initialization. The following browser example expects a string named `xml` from the host.
+
+```js
+import init, { Project } from './blue_data_wasm.js';
+await init();
+const project = new Project();
+try {
+  const report = JSON.parse(project.loadXml(xml, 'sine.blue', crypto.randomUUID()));
+  if (!report.ok) throw new Error(JSON.stringify(report.diagnostics));
+  const undo = project.edit(JSON.stringify({ title: 'Rust & Blue', scoreText: 'i1 0 2 660 0.25' }));
+  const realtime = project.toCSD();
+  const disk = project.toDiskCSD();
+  console.log(realtime, disk);
+  const saved = project.saveXml();
+  console.log(JSON.parse(project.inspect()).parameterIds, saved);
+  project.edit(undo);
+} finally {
+  project.free();
+}
+```
+
+`inspect()` returns a detached JSON projection of the title, first editable GenericScore, first assignment and ordered Master parameter IDs. Edits accept the title, score text or both and return the inverse operation. The host owns each handle and frees it once.
+
+### Standalone resources
+
+Call `read_resource_xml(xml, &source)` with a `ResourceSource`. On success, `ResourceLoad.value` holds a detached resource with `save_xml()` and optional `opcode_csd()`. WASM exports `readResourceXml(xml, JSON.stringify(source))` and returns a JSON string with the report and, on success, `xml` and optional `opcodeCsd`. For example, use `{ kind: 'udo', origin: 'blueShare', label: 'Gain', idPrefix: crypto.randomUUID() }`. Origins are `disk`, `library` and `blueShare`. Each call accepts one instrument, effect, soundObject, udo or preset payload, including a preset group. The host supplies the item and handles file or network access.
+
+## CSD generation
+
+Use `ProjectDocument::to_csd()` or `to_disk_csd()` for a loaded document. WASM exposes `Project.toCSD()` and `Project.toDiskCSD()`. Both profiles return complete CSD strings. They perform no file I/O, script evaluation or playback. Rust returns a `CompileError` with a project path and message. A WASM call throws an error with the same information. After a failed replacement, the previous XML remains available for recovery but both document methods refuse to compile until the next successful load.
+
+The compiler applies numeric note processing, nested placement, render windows, tempo, routing and supported automation to disposable snapshots. Disk mode uses the disk audio settings and honors the option to render the entire project. Script sources and audio references can round-trip. Active sources requiring a host fail generation with a diagnostic. [Native tests](crates/blue-data/tests) run without Node or an audio device.
+
+| Native method                  | WASM method                 | Result                                                                                      |
+| ------------------------------ | --------------------------- | ------------------------------------------------------------------------------------------- |
+| `to_realtime_playback_csd()`   | `toRealtimePlaybackCSD()`   | CSD, parameters, gates, panning and instrument bindings                                     |
+| `to_blue_live_csd()`           | `toBlueLiveCSD()`           | Live startup CSD, bindings, MIDI targets and always-on notes                                |
+| `to_runtime_score_csd(shared)` | `toRuntimeScoreCSD(shared)` | Startup, ordered events, targets and dependency signature for a scheduled or shared session |
+
+Parse these three WASM results with `JSON.parse`. The host owns scheduling and playback. For a new render, `BlueData::table_numbers()` returns a fresh iterator of available positive function-table numbers. Use `reserve(n)` for extra explicit numbers. The WASM equivalent is `project.tableNumbers()` with `reserve(n)`, `takeNext()` and `free()`. Reservations never alter project XML.
+
+### Optional offline audio comparison
+
+After `pnpm rust:verify`, set `BLUE_ENGINE_PATH` to an absolute path to the existing engine with Csound available. On Apple Silicon, run the following from the repository root.
+
+```sh
+BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" pnpm --dir rust/parity run test:audio
+```
+
+The [audio check](parity/audio.mjs) renders five trusted fixtures including a scripted instrument and score to temporary stereo WAV files using TypeScript, native and Node WASM disk CSD. It compares PCM samples, checks gain and silence, and cleans up after itself. It does not open the audio device.
+
+## Optional hosts and editing
+
+The [host interface](../openspec/specs/host-execution/evidence.md) keeps both the parser and normal compiler independent of runtimes. A native caller can pass a callback to `ProjectDocument::compile_with_host(disk, host)` or use [blue-host](crates/blue-host/src/lib.rs). Each compile gets a fresh session. Only enable capabilities for trusted inputs.
+
+```sh
+pnpm rust:host --disk skills/blue-projects/assets/example.blue > example.csd
+pnpm rust:host --javascript rust/parity/scripted.blue > scripted.csd
+pnpm rust:host --audio-root /path/to/assets /path/to/trusted.blue > trusted.csd
+```
+
+The command prints CSD to stdout. Diagnostics go to stderr. JavaScript and local WAV metadata require separate flags. The audio root resolves relative paths and limits the files available for metadata. The CLI does not execute Csound, Java or external commands. With a separate engine, Csound runs with the host user's permissions.
+
+Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. GPUI has a separate [opt-in editing mode](../apps/blue-gpui/README.md#preview-and-edit-blue-projects).
+
+## Musical time
+
+### Native Rust
+
+Depend on the `blue-data` crate directly. Reuse the immutable context across calls.
+
+```rust
+use blue_data::time::*;
+
+let context = TimeContext::new(TimeSettings {
+    sample_rate: 48_000,
+    enabled: true,
+    points: vec![TempoPoint { beat: 0.0, bpm: 120.0, curve: Curve::Constant }],
+    ..Default::default()
+}).unwrap();
+let at = TimePosition(TimeValue::Bbt(2, 1, 480));
+let result = context.resolve(TimeInput::Position(at), None).unwrap();
+assert_eq!(result.frames, 108_000);
+assert_eq!(context.musical_position(4.5).unwrap().bbt, (2, 1, 480));
+```
+
+### Browser and Node
+
+Serve the generated files in `rust/target/web` together, with the WASM MIME type `application/wasm`. Initialize the web module once. In Node, load `TimingContext` using `require('./rust/target/node/blue_data_wasm.js')` and omit the initialization call.
+
+```js
+import init, { TimingContext } from './blue_data_wasm.js';
+await init();
+const context = new TimingContext(
+  JSON.stringify({
+    sampleRate: 48000,
+    enabled: true,
+    points: [{ beat: 0, bpm: 120, curve: 'CONSTANT' }],
+  }),
+);
+try {
+  const at = JSON.stringify({ Position: { Bbt: [2, 1, 480] } });
+  console.log(JSON.parse(context.resolve(at, '24')));
+  // { beats: 4.5, seconds: 2.25, frames: 108000, smpte: '00:00:02:06' }
+  console.log(JSON.parse(context.musicalPosition(4.5)).bbt); // [2, 1, 480]
+} finally {
+  context.free();
+}
+```
+
+The JS constructor takes JSON settings. Defaults are 44100 Hz, disabled tempo (60 BPM) and 4/4. Optional `meters` entries contain `bar`, `numerator` and `denominator`. Tempo points currently use resolved beats and outgoing `CONSTANT` or `LINEAR` curves. The first point anchors zero seconds. The forward calculation before that point and the numerically stable inverse follow TypeScript where Java differs.
+
+`resolve` accepts a JSON `Position` or `Duration` wrapping `Beats`, `Seconds`, `Frame`, `Time`, `Bbt`, `Bbst` or `Bbf`. Musical positions count from one in the active meter, spans count from zero in the first meter. Ticks use 960 subdivisions and fractions use hundredths. The optional SMPTE label is independent of the audio sample rate. See [rates and rounding](crates/blue-data/src/time/smpte.rs). Errors throw in JS without invalidating the context. Each caller owns its handle and must free it once.
+
+## Verification and local measurements
+
+Each Rust target runs 214 project XML cases, including 141 successful round trips, and 63 standalone cases, including 33 successful reads. Rejections check diagnostics and atomic replacement. Successful project cases cover canonical XML, fresh table reservations, independent handles, edit, undo, redo, reload and TypeScript cross-reading.
+
+137 cases compare complete standard and disk CSD before and after reload, with repeated generation and an invalid edit. 136 compare realtime playback and Blue Live results. 30 additionally compare both scheduled and shared startup results. See the [evidence and limits](../openspec/specs/csd-generation/evidence.md#verification).
+
+69 timing cases check the live TypeScript build and each Rust target against the same reviewed expectations. Compare frames, musical tuples and labels exactly. For beats and seconds allow absolute error up to `1e-12 * max(1, abs(expected))`. Error cases require rejection. Additional binding tests cover malformed input, independent contexts, recovery and use after release. The TypeScript reference is the checked-out source, initially `d88265794`. Java Blue `3ca3f4057` was consulted for behavior. Java does not run in this harness.
+
+After the parity build, run `pnpm --dir rust/parity run measure` for local startup and timing diagnostics. See [earlier WASM measurements](../openspec/specs/rust-development/evidence.md#wasm-size-and-startup) and [host boundary measurements](../openspec/specs/host-execution/evidence.md#js-boundary-measurements) for the workloads, versions and results.
+
+## Provenance
+
+This workspace uses the [repository GPL-3.0-or-later default](../LICENSING.md). Adaptations of [Blue's TypeScript timing, project and CSD code](../packages/blue-data/src) at `d88265794` retain its [MIT notice](LICENSE-blue-data-MIT). SMPTE labels follow the [documented counting rules](../specs/115-smpte-timecode/public-calculation-basis.md). The 12TET default ratios reproduce the binary64 values emitted by the [TypeScript scale](../packages/blue-data/src/sound-objects/piano-roll/scale.ts) so they stay stable across targets. No Java source or project fixtures are bundled in the libraries.
+
+The native and WASM builds embed the [BlueX7 orchestra](../packages/blue-data/resources/blue-x7-modern/bluex7.orc), including six lookup tables from Google msfa, Copyright 2012 Google Inc. Keep the MIT notice, [Apache-2.0 license](../packages/blue-data/LICENSES/Apache-2.0.txt), [attribution](../packages/blue-data/resources/blue-x7-modern/ATTRIBUTION.md) and [provenance record](../packages/blue-data/resources/blue-x7-modern/provenance.json) with distributions of either build. The parity workflow checks that these files exist.
+
+The reader uses [roxmltree 0.21.3](https://crates.io/crates/roxmltree/0.21.3) under [MIT](licenses/roxmltree-MIT.txt). Its tree credits [ego-tree](https://github.com/causal-agent/ego-tree), with the [ISC notice](licenses/ego-tree-ISC.txt) from [0.6.3](https://crates.io/crates/ego-tree/0.6.3). The writer uses [ryu-js 1.0.4](https://crates.io/crates/ryu-js/1.0.4) for JavaScript-compatible decimal formatting under [Boost 1.0](licenses/ryu-js-BOOST.txt). Retain those notices and upstream copyrights, including Copyright 2018 Ulf Adams in the numeric conversion sources, with redistributed sources.
+
+[Serde 1.0.230](https://crates.io/crates/serde/1.0.230) supplies derives. The core, adapter and native test host use [serde_json 1.0.157](https://crates.io/crates/serde_json/1.0.157). The WASM adapter and generated JS use [wasm-bindgen 0.2.130](https://crates.io/crates/wasm-bindgen/0.2.130) and its [matching CLI](https://crates.io/crates/wasm-bindgen-cli/0.2.130). All four offer MIT or Apache-2.0. [Cargo.lock](Cargo.lock) pins library dependencies. Before distributing builds, include corresponding source, license texts, copyrights and notices, including Unicode-3.0 for applicable unicode-ident material. Recheck transitive licenses with `cargo metadata --locked --manifest-path rust/Cargo.toml --format-version 1`. The build-only CLI has its own upstream lockfile.
+
+Only the optional native host links [rquickjs 0.15.0](https://github.com/DelSkayn/rquickjs/tree/65683b3eb73a1818287357ddf2c3fddd23d281d4), including core and sys under [MIT](licenses/rquickjs-MIT.txt). Its bundled [QuickJS-NG](https://github.com/quickjs-ng/quickjs) comes from the locked sys crate. Retain the [QuickJS license](licenses/quickjs-ng-MIT.txt) and file-specific notices including Charlie Gordon through 2025. Keep the [Zlib notice](licenses/foldhash-Zlib.txt) for [foldhash 0.2.0](https://crates.io/crates/foldhash/0.2.0). See the [host inventory](../openspec/specs/host-execution/evidence.md#provenance) for the remaining dependencies.

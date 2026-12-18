@@ -1,0 +1,72 @@
+# Desktop Workbench Specification
+
+## Purpose
+
+Use the [GPUI application](../../../apps/blue-gpui/README.md) as the desktop client of Rust BlueData and the existing Blue Engine. See [desktop assets and BSB parity evidence](evidence.md) for the supported text behavior and limits.
+
+## Requirements
+
+### Requirement: Editor and layout
+
+The workbench MUST retain text and undo state across dock layout resets. Tree-sitter issues SHALL be advisory, with inspection paused above the supported size.
+
+#### Scenario: Layout reset
+
+- **WHEN** a user rearranges tabs, edits the CSD and resets the layout
+- **THEN** the edited CSD remains available and the user can undo the change
+
+### Requirement: Project and raw CSD sources
+
+The workbench SHALL distinguish the editable CSD buffer from a read-only projection of a project. It MUST show load and generation failures, suppress unavailable playback and leave project execution capabilities disabled.
+
+#### Scenario: Open a project
+
+- **WHEN** a supported project is opened without edit mode
+- **THEN** the user can inspect its generated CSD and warnings without enabling writes or starting audio
+
+#### Scenario: Unsupported input
+
+- **WHEN** the reader rejects a project
+- **THEN** the user sees its diagnostic and no invented score or fallback playback
+
+#### Scenario: Standalone orchestra or score
+
+- **WHEN** a user opens a standalone source file outside a Blue project or CSD
+- **THEN** only that source opens in the editor and both the playback button and shortcut leave the engine stopped
+
+### Requirement: Owned engine process
+
+Playback MUST require an explicit command. The desktop host SHALL own the child process, temporary snapshot and bounded diagnostic output and clean up on termination.
+
+#### Scenario: CSD snapshot
+
+- **WHEN** the editable buffer changes during playback
+- **THEN** the current run retains its original snapshot and the next run uses the new text
+
+#### Scenario: Engine missing
+
+- **WHEN** the user requests playback without an available engine
+- **THEN** a recoverable failure leaves the editor usable
+
+### Requirement: Proportional and authored fonts
+
+The desktop SHALL register Blue's bundled Roboto fonts before the first window and retain separate monospace text for code and engine output. Registration failures MUST leave the workbench usable with a diagnostic. Application typography MUST preserve authored Blue Synth Builder family, size and style.
+
+#### Scenario: Machine without user-installed Roboto
+
+- **WHEN** the workbench initializes its text system
+- **THEN** bundled Roboto is available to the proportional theme and the four regular, bold, italic and bold italic variants can be selected independently
+
+#### Scenario: Unusual label size
+
+- **WHEN** an existing project includes a BSB font below the UI text size minimum
+- **THEN** opening and saving retain the original value regardless of the active theme
+
+### Requirement: macOS bundle identity
+
+The local macOS application bundle SHALL declare the existing Blue icon and carry its bundled fonts' copyright and license.
+
+#### Scenario: Build the app bundle
+
+- **WHEN** the developer runs the macOS staging script
+- **THEN** the declared icon resolves to the Blue ICNS in Resources and the font notice and license are present

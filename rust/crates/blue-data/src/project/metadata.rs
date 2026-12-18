@@ -1,0 +1,132 @@
+//! Project-owned timeline markers and the supported Clojure dependency list.
+use super::{
+    coordinate,
+    xml::{Element, Result, Writer},
+};
+use crate::time::TimeValue;
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct Markers(Vec<(String, TimeValue)>);
+
+impl Markers {
+    pub(super) fn read(list: Option<&Element>) -> Result<Self> {
+        let Some(list) = list else {
+            return Ok(Self::default());
+        };
+        list.shape(&[], &["marker"], &["marker"])?;
+        let mut markers = Vec::new();
+        for n in &list.children {
+            n.validate(&["name", "time"], &["time", "timePosition"], &[], true)?;
+            let mut positions = Vec::new();
+            for t in &n.children {
+                positions.push(if t.attr("type").is_some() {
+                    coordinate::read(t, false)?
+                } else {
+                    TimeValue::Beats(t.number()?)
+                });
+            }
+            if n.attr("time").is_some() {
+                positions.push(TimeValue::Beats(n.attr_number("time")?));
+            }
+            if !n.content.trim().is_empty() {
+                positions.push(TimeValue::Beats(n.parse_number(&n.content, "#text")?));
+            }
+            let time = positions.first().copied().unwrap_or(TimeValue::Beats(0.0));
+            if positions.iter().any(|p| *p != time) {
+                return Err(n.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Marker time representations disagree.",
+                    "Keep one authoritative marker time or equal aliases.",
+                ));
+            }
+            markers.push((n.attr("name").unwrap_or_default().into(), time));
+        }
+        Ok(Self(markers))
+    }
+    pub(super) fn write(&self, w: &mut Writer) {
+        if self.0.is_empty() {
+            w.empty("markersList", &[]);
+            return;
+        }
+        w.open("markersList", &[]);
+        for (name, time) in &self.0 {
+            w.open("marker", &[("name", name)]);
+            coordinate::write(w, "time", *time, false);
+            w.close("marker");
+        }
+        w.close("markersList");
+    }
+}
+
+const CLOJURE: &str = "blue.clojure.project.ClojureProjectData";
+
+#[derive(Clone, Debug)]
+struct Dependency {
+    coordinates: String,
+    version: String,
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct PluginData {
+    // An explicitly present empty plugin is distinct from no plugin.
+    clojure: Option<Vec<Dependency>>,
+}
+impl PluginData {
+    pub(super) fn read(node: Option<&Element>) -> Result<Self> {
+        let Some(node) = node else {
+            return Ok(Self::default());
+        };
+        node.shape(&[], &["blueDataObject"], &[])?;
+        let Some(plugin) = node.one("blueDataObject") else {
+            return Ok(Self::default());
+        };
+        plugin.shape(
+            &["bdoType"],
+            &["clojureLibraryEntry"],
+            &["clojureLibraryEntry"],
+        )?;
+        if plugin.attr("bdoType") != Some(CLOJURE) {
+            return Err(plugin.issue(
+                "type",
+                Some("@bdoType"),
+                Some(plugin.attr("bdoType").unwrap_or_default()),
+                "Unsupported project plugin type.",
+                "Use a supported Clojure project payload.",
+            ));
+        }
+        let mut entries = vec![];
+        for e in &plugin.children {
+            e.shape(&[], &["coordinates", "version"], &[])?;
+            entries.push(Dependency {
+                coordinates: e.string_or("coordinates", "org/library-name")?,
+                version: e.string_or("version", "1.0.0")?,
+            });
+        }
+        Ok(Self {
+            clojure: Some(entries),
+        })
+    }
+    pub(super) fn write(&self, w: &mut Writer) {
+        let Some(entries) = &self.clojure else {
+            w.empty("pluginData", &[]);
+            return;
+        };
+        w.open("pluginData", &[]);
+        let attrs = [("bdoType", CLOJURE)];
+        if entries.is_empty() {
+            w.empty("blueDataObject", &attrs);
+        } else {
+            w.open("blueDataObject", &attrs);
+            for dep in entries {
+                w.open("clojureLibraryEntry", &[]);
+                w.leaf("coordinates", &dep.coordinates);
+                w.leaf("version", &dep.version);
+                w.close("clojureLibraryEntry");
+            }
+            w.close("blueDataObject");
+        }
+        w.close("pluginData");
+    }
+}

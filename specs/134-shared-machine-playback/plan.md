@@ -21,7 +21,7 @@ Keep one Project Audio owner. Prepare a selected-only timeline beside the projec
 
 ## Constitution Check
 
-Initial review against [constitution 4.1.0](../../.specify/memory/constitution.md) before design and research. Each gate below passes for the proposed scope.
+Initial review against [constitution 4.1.0](https://github.com/kunstmusik/blue/blob/d2a584660bd9a3ea29c8c7c378de57ed55527d1c/.specify/memory/constitution.md) before design and research. Each gate below passes for the proposed scope.
 
 | Gate | Initial decision and evidence required |
 | --- | --- |

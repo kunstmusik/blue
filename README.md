@@ -6,14 +6,31 @@ through a mixer, and use automation and code to shape a composition. Blue
 saves projects as `.blue` XML and generates Csound documents (`.csd`) for
 playback and audio rendering.
 
-This repository contains the Blue 3 Electron desktop application, its
-TypeScript project model, command-line compiler, Java helper, and native
-Blue Engine. It continues the original Java/NetBeans Blue application;
-the Java source is preserved on the
-[`legacy/blue-2.x`](https://github.com/kunstmusik/blue/tree/legacy/blue-2.x)
-branch.
+New development on this branch targets the [Rust project model](rust/README.md)
+and [GPUI desktop app](apps/blue-gpui/README.md). The Electron application
+is in maintenance mode and remains the shipped application. Keep using it
+for compositions outside the [Rust compatibility matrix](openspec/specs/project-xml/evidence.md).
+Java Blue remains the behavioral reference. Its source is preserved on the
+[`legacy/blue-2.x`](https://github.com/kunstmusik/blue/tree/legacy/blue-2.x) branch.
+
+## Run the Rust app
+
+With stable Rust and the [GPUI prerequisites](apps/blue-gpui/README.md#run),
+open the editor or the small supported project from the repository root.
+
+```sh
+cargo run --locked --manifest-path apps/blue-gpui/Cargo.toml
+pnpm rust:ui skills/blue-projects/assets/example.blue
+```
+
+Blue projects open read-only. Use a disposable copy for [opt-in editing](apps/blue-gpui/README.md#preview-and-edit-blue-projects).
+Playback uses the existing Blue Engine and Csound 7. For the portable
+library, follow the [Rust and WASM setup](rust/README.md#run-from-the-repository-root).
+The desktop and portable workspaces build independently.
 
 ## Working with Blue
+
+The following features, downloads and packaging steps describe the maintained Electron release.
 
 - **Compose with SoundObjects:** combine written Csound scores, piano-roll
   notes, patterns, audio files, and generated events. Nest phrases in
@@ -72,6 +89,8 @@ Blue's project library and headless compiler are published on npm for Node.js 22
 
 ## Build from source
 
+This section covers the Electron application. See [Run the Rust app](#run-the-rust-app) for GPUI.
+
 Run workspace commands from the repository root with pnpm. `pnpm install` supplies
 the locked [Vite+](https://viteplus.dev/) version locally. The workspace scripts use it to run Vite builds,
 Vitest tests, Oxlint, and Oxfmt, so a global `vp` install is optional.
@@ -80,7 +99,7 @@ Vitest tests, Oxlint, and Oxfmt, so a global `vp` install is optional.
 
 | Tool               | Requirement                                                          |
 | ------------------ | -------------------------------------------------------------------- |
-| Node.js            | 22.18+ on Node 22, 24.11+ on Node 24, or 26+. CI uses Node 22.       |
+| Node.js            | 22.20+ on Node 22, 24.11+ on Node 24, or 26+. Rust CI uses Node 24.  |
 | pnpm               | Use the version pinned in the root `package.json` (`packageManager`) |
 | Java and Maven     | JDK 17+ and Maven 3+ for the Java helper                             |
 | Native build tools | CMake 3.21+ and a C/C++ toolchain                                    |
@@ -135,6 +154,9 @@ channels, platform packaging, verification, and publication procedures.
 
 | Location                                                  | Purpose                                                                             |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------- |
+| `apps/blue-gpui`                                          | Rust desktop, project sessions, Csound editor and engine process                    |
+| `rust`                                                    | Native and WASM model, host adapters, parity tests and example inventory            |
+| `openspec`                                                | Current contracts, governance, active and archived changes                          |
 | `packages/blue-app` (`@blue/app`)                         | Electron main process, preload contracts, and React desktop UI                      |
 | `packages/blue-data` (`@blue/data`)                       | Platform-neutral project models, XML loading/saving, migrations, and CSD generation |
 | `packages/blue-engine-client` (`@blue/engine-client`)     | Node.js client and versioned protocol for Blue Engine                               |
@@ -145,8 +167,7 @@ channels, platform packaging, verification, and publication procedures.
 | `docs/manual`                                             | Quarto source for the bundled user manual                                           |
 | `docs`                                                    | Architecture conventions, release procedures, and contributor references            |
 | `examples`                                                | Example compositions and supporting resources                                       |
-| `specs`                                                   | Feature specifications, plans, research, and implementation tasks                   |
-| `.specify`                                                | Spec Kit templates and project constitution                                         |
+| `specs`                                                   | Historical Java and Electron evidence and maintained audit inputs                   |
 
 See the [data package guide](packages/blue-data/README.md),
 [CLI guide](packages/blue-cli/README.md),
@@ -156,7 +177,12 @@ See the [data package guide](packages/blue-data/README.md),
 ## Architecture and compatibility
 
 `BlueData` owns the canonical in-memory project, and `.blue` XML is the
-canonical project format. The portable `@blue/data` package handles models,
+canonical project format. Native Rust and WASM use one portable reader and
+compiler. GPUI owns desktop files, history and playback through the engine's
+`--run-csound` command. The [host contract](openspec/specs/host-execution/spec.md)
+describes optional script execution and resource access.
+
+In the maintained implementation, the portable `@blue/data` package handles models,
 serialization, migrations, and CSD generation without Node.js, DOM, or
 Electron APIs. Electron main owns filesystem access, processes, Java, and
 engine integration; the renderer communicates through typed preload and
@@ -164,14 +190,14 @@ IPC contracts. User-visible project edits go through the document bridge
 and project history for undo/redo.
 
 Blue Engine runs as a separate process, loads Csound at runtime, and
-communicates with the application through ZeroMQ. The application bundles
+communicates with Electron through ZeroMQ. The application bundles
 the engine built from the same source revision.
 
 Java Blue is the behavioral reference for supported legacy projects and
 resources. Compatibility work uses explicit serialization contracts and
 documented migrations, with diagnostics for unexpected input. Java Blue is
 not required to read Blue 3 extensions. See the
-[project constitution](.specify/memory/constitution.md) for the governing
+[project constitution](openspec/constitution.md) for the governing
 compatibility and ownership rules, and
 [repository history](REPOSITORY_HISTORY.md) for the Java/TypeScript
 repository transition.
@@ -179,9 +205,16 @@ repository transition.
 ## Contributing
 
 Read [AGENTS.md](AGENTS.md), the
-[project constitution](.specify/memory/constitution.md), and
-[licensing guidance](LICENSING.md) before making changes. Features use a
-specification → plan → tasks → implementation workflow under `specs/`.
+[project constitution](openspec/constitution.md), and
+[licensing guidance](LICENSING.md) before making changes. Material changes use OpenSpec. Read the [current contracts](openspec/specs/),
+then use `pnpm exec openspec list` to find [active work](openspec/changes/).
+Keep proposals, deltas, designs and tasks together. Run `pnpm spec:check`
+before and after archival. Carry evidence forward with the relevant capability.
+
+For Rust run `pnpm rust:verify` and for GPUI run `pnpm rust:ui:test` and
+[desktop checks](apps/blue-gpui/README.md#checks). The [inventory](openspec/specs/project-xml/evidence.md#bundled-project-inventory)
+tracks actual project compatibility separately from the focused parity suite.
+
 Use the [maintainer documentation index](docs/README.md) to find current
 architecture, renderer, testing, and release guidance.
 For behavior, rendering, or serialization changes, consult the Java reference

@@ -1,0 +1,229 @@
+// Runs unchanged against Node CommonJS and the browser ES module.
+const expectError = (fn) => {
+  try {
+    fn();
+  } catch (error) {
+    if (error instanceof Error && !(error instanceof WebAssembly.RuntimeError)) return;
+    throw error;
+  }
+  throw new Error('Expected a binding error');
+};
+
+export function exercise(TimingContext, cases) {
+  for (const invalid of [
+    '{',
+    '{"unknown":5}',
+    '{"sampleRate":0}',
+    '{"points":[{"beat":0,"bpm":0,"curve":"LINEAR"}]}',
+  ]) {
+    expectError(() => new TimingContext(invalid));
+  }
+  const first = new TimingContext('{}');
+  const other = new TimingContext('{"sampleRate":48000}');
+  const input = '{"Position":{"Seconds":1}}';
+  try {
+    for (const invalid of [
+      '{}',
+      '{',
+      '{"Position":{"Frame":9007199254740992}}',
+      '{"Position":{"Frame":1.5}}',
+    ]) {
+      expectError(() => first.resolve(invalid));
+    }
+    if (
+      JSON.parse(first.resolve(input)).frames !== 44100 ||
+      JSON.parse(other.resolve(input)).frames !== 48000
+    ) {
+      throw new Error('Shared state or invalid context after rejected call');
+    }
+  } finally {
+    other.free();
+    first.free();
+  }
+  expectError(() => first.resolve(input));
+  return cases.map(({ settings, input, rate, atBeat }) => {
+    const context = new TimingContext(JSON.stringify(settings));
+    try {
+      if (atBeat !== undefined) return { Ok: JSON.parse(context.musicalPosition(atBeat)) };
+      return { Ok: JSON.parse(context.resolve(JSON.stringify(input), rate)) };
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        error instanceof WebAssembly.RuntimeError ||
+        error instanceof SyntaxError
+      )
+        throw error;
+      return { Err: error.message };
+    } finally {
+      context.free();
+    }
+  });
+}
+
+export function measureCalls(TimingContext) {
+  const ctx = new TimingContext(
+    '{"sampleRate":48000,"enabled":true,"points":[{"beat":0,"bpm":120,"curve":"CONSTANT"}]}',
+  );
+  try {
+    const input = '{"Position":{"Bbt":[2,1,480]}}';
+    const calls = 10000;
+    for (let i = 0; i < 1000; i++) ctx.resolve(input);
+    const start = performance.now();
+    for (let i = 0; i < calls; i++) ctx.resolve(input);
+    return ((performance.now() - start) * 1000) / calls;
+  } finally {
+    ctx.free();
+  }
+}
+
+// Run the same snapshot checks on the TypeScript oracle and both WASM hosts.
+export function compilePair(project, save, reject = false, profiles = null) {
+  const xml = save();
+  const outputs = {};
+  for (const method of ['toCSD', 'toDiskCSD']) {
+    for (let i = 0; i < 2; i++) {
+      if (reject) expectError(() => project[method]());
+      else {
+        const text = project[method]();
+        if (i && text !== outputs[method]) throw new Error('Unstable ' + method);
+        outputs[method] = text;
+      }
+      if (save() !== xml) throw new Error(method + ' changed project');
+    }
+  }
+  if (!reject && profiles) {
+    const first = profiles(project);
+    if (save() !== xml) throw new Error('Playback changed project');
+    if (JSON.stringify(first) !== JSON.stringify(profiles(project)) || save() !== xml)
+      throw new Error('Unstable playback generation');
+    Object.assign(outputs, first);
+  }
+  return outputs;
+}
+
+function expectBlocked(handle) {
+  expectError(() => handle.toCSD());
+  expectError(() => handle.toDiskCSD());
+  expectError(() => handle.toRealtimePlaybackCSD());
+  expectError(() => handle.toBlueLiveCSD());
+  expectError(() => handle.toRuntimeScoreCSD(false));
+  expectError(() => handle.toRuntimeScoreCSD(true));
+}
+
+export function exerciseProjects(Project, cases, { canonical, voice }) {
+  const handle = new Project();
+  const independent = new Project();
+  try {
+    const save = () => handle.saveXml();
+    function tableNumbers() {
+      const cursor = handle.tableNumbers();
+      try {
+        return Array.from({ length: 4 }, () => cursor.takeNext());
+      } finally {
+        cursor.free();
+      }
+    }
+    expectError(tableNumbers);
+    expectError(save);
+    expectBlocked(handle);
+    const malformed = JSON.parse(handle.loadXml('<broken>', 'bad.blue', 'bad'));
+    if (malformed.ok) throw new Error('Malformed project accepted');
+    expectError(() => handle.inspect());
+    expectBlocked(handle);
+    independent.loadXml(canonical, 'other.blue', 'other');
+    handle.loadXml(canonical, 'initial.blue', 'initial');
+    if (JSON.parse(handle.loadXml(voice.xml, voice.name, '\u0001')).ok || save() !== canonical) {
+      throw new Error('Invalid BlueX7 parameter IDs must not be published');
+    }
+    expectBlocked(handle);
+    const results = cases.map(
+      ({ name, xml, prefix, edit, compile, playback, runtime, requiresHost }) => {
+        const profiles = (p) => ({
+          ...(playback && {
+            realtimePlayback: JSON.parse(p.toRealtimePlaybackCSD()),
+            blueLive: JSON.parse(p.toBlueLiveCSD()),
+          }),
+          ...(runtime && {
+            scheduled: JSON.parse(p.toRuntimeScoreCSD(false)),
+            shared: JSON.parse(p.toRuntimeScoreCSD(true)),
+          }),
+        });
+        const previous = handle.saveXml();
+        const report = JSON.parse(handle.loadXml(xml, name, prefix));
+        if (!report.ok) {
+          expectBlocked(handle);
+          if (handle.saveXml() !== previous)
+            throw new Error('Failed load changed project for ' + name);
+          return { report };
+        }
+        function reload(saved) {
+          const status = JSON.parse(handle.loadXml(saved, 'saved.blue', 'reload'));
+          if (!status.ok || status.diagnostics.length || save() !== saved) {
+            throw new Error('Unstable save for ' + name + ' ' + JSON.stringify(status));
+          }
+        }
+        const before = save();
+        const tables = tableNumbers();
+        if (requiresHost) {
+          expectError(() => handle.toCSD());
+          expectError(() => handle.toDiskCSD());
+          expectError(() => handle.toRealtimePlaybackCSD());
+          if (save() !== before) throw new Error('Failed generation changed ' + name);
+        }
+        const csd = [];
+        if (compile) {
+          csd.push(compilePair(handle, save, false, profiles));
+          reload(before);
+          csd.push(compilePair(handle, save, false, profiles));
+        }
+        expectError(() => handle.edit(JSON.stringify({ title: 'rejected', scoreText: '\u0001' })));
+        expectError(() => handle.edit('{"unknown":1}'));
+        if (handle.saveXml() !== before) throw new Error('Rejected edit changed project');
+        const undo = handle.edit(JSON.stringify(edit));
+        const edited = handle.saveXml();
+        if (compile) csd.push(compilePair(handle, save, compile === 'invalidEdit', profiles));
+        const redo = handle.edit(undo);
+        if (handle.saveXml() !== before) throw new Error('Undo failed');
+        handle.edit(redo);
+        if (handle.saveXml() !== edited) throw new Error('Redo failed');
+        reload(edited);
+        if (compile) csd.push(compilePair(handle, save, compile === 'invalidEdit', profiles));
+        if (tableNumbers().some((n, i) => n !== tables[i]))
+          throw new Error('Unstable table reservations for ' + name);
+        return { report, before, edited, csd, tables, view: JSON.parse(handle.inspect()) };
+      },
+    );
+    if (independent.saveXml() !== canonical) throw new Error('Projects interfered');
+    return results;
+  } finally {
+    independent.free();
+    handle.free();
+    expectError(() => handle.inspect());
+  }
+}
+
+export function exerciseResources(readResourceXml, cases) {
+  return cases.map(({ xml, source }) => {
+    const load = (text) => JSON.parse(readResourceXml(text, JSON.stringify(source)));
+    const result = load(xml);
+    if (result.ok) {
+      const reload = load(result.xml);
+      if (
+        !reload.ok ||
+        reload.diagnostics.length ||
+        reload.xml !== result.xml ||
+        reload.opcodeCsd !== result.opcodeCsd
+      )
+        throw new Error('Unstable resource ' + source.label);
+    }
+    return result;
+  });
+}
+
+export function exerciseSelected(wasm, { cases, projectCases, setup, resources }) {
+  return {
+    results: cases.length ? exercise(wasm.TimingContext, cases) : [],
+    projects: projectCases.length ? exerciseProjects(wasm.Project, projectCases, setup) : [],
+    resources: resources.length ? exerciseResources(wasm.readResourceXml, resources) : [],
+  };
+}

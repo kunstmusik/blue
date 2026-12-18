@@ -1,0 +1,852 @@
+//! Score XML follows the MIT TypeScript contract in `score/score.ts` and
+//! `sound-objects/` at `d88265794`.
+
+mod generators;
+mod group;
+mod jmask;
+mod machine;
+mod patterns;
+mod piano;
+mod placement;
+use group::Group;
+mod processors;
+mod render;
+use generators::PatternGrid;
+use processors::Chain;
+use std::collections::{HashMap, HashSet};
+
+use super::timing::{MAX_SAFE_INTEGER, ScoreTiming, TimeState};
+use super::xml::{Element, Result, Writer};
+use crate::time::TimeContext;
+use placement::{Coordinate, SoundObjectFields, TimeBehavior};
+use std::sync::Arc;
+
+const POLY_OBJECT: &str = "blue.soundObject.PolyObject";
+const GENERIC_SCORE: &str = "blue.soundObject.GenericScore";
+const PROCESSORS: &str = "noteProcessorChain";
+const BASIC_FIELDS: &[&str] = &[
+    "name",
+    "startTime",
+    "startTimePosition",
+    "subjectiveDuration",
+    "subjectiveDurationTD",
+    "backgroundColor",
+    "timeBehavior",
+    "repeatPoint",
+    PROCESSORS,
+];
+
+#[derive(Clone, Debug)]
+pub(super) struct Score {
+    pub(super) timing: ScoreTiming,
+    context: Arc<TimeContext>,
+    mute_solo_mode: MuteSoloMode,
+    groups: Vec<Group>,
+    library: Vec<(String, Object)>,
+    historical_ids: HashMap<String, String>,
+    chain: Chain,
+    presets: Vec<(String, Chain)>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum MuteSoloMode {
+    Event,
+    Audio,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct RenderedNotes {
+    pub(super) lines: Vec<String>,
+    pub(super) duration: f64,
+}
+
+impl Score {
+    pub(super) fn read(
+        node: &Element,
+        library: Option<&Element>,
+        presets: Option<&Element>,
+        sample_rate: u32,
+    ) -> Result<Self> {
+        node.shape(
+            &["trackLayerMuteSoloMode"],
+            &[
+                "timeContext",
+                "timeState",
+                PROCESSORS,
+                "soundObject",
+                "polyObject",
+                "trackLayerGroup",
+                "patternsLayerGroup",
+            ],
+            &[
+                "soundObject",
+                "polyObject",
+                "trackLayerGroup",
+                "patternsLayerGroup",
+            ],
+        )?;
+        let mute_solo_mode = match node.attr("trackLayerMuteSoloMode") {
+            None | Some("event") => MuteSoloMode::Event,
+            Some("audio") => MuteSoloMode::Audio,
+            Some(value) => {
+                return Err(node.issue(
+                    "value",
+                    Some("@trackLayerMuteSoloMode"),
+                    Some(value),
+                    "Unsupported track mute/solo mode.",
+                    "Use event or audio.",
+                ));
+            }
+        };
+        let timing = ScoreTiming::read(node)?;
+        let context = Arc::new(timing.context(sample_rate).map_err(|msg| {
+            node.issue(
+                "value",
+                None,
+                None,
+                msg,
+                "Supply a supported score time context.",
+            )
+        })?);
+        let mut groups = Vec::new();
+        let mut ids = HashSet::new();
+        for group in &node.children {
+            match group.name.as_str() {
+                "soundObject" | "polyObject" => groups.push(Group::Poly(Box::new(Object::read(
+                    group, true, false, &context,
+                )?))),
+                "trackLayerGroup" => groups.push(Group::read_tracks(group, &mut ids, &context)?),
+                "patternsLayerGroup" => {
+                    groups.push(Group::Patterns(patterns::Patterns::read(group, &context)?));
+                }
+                _ => {}
+            }
+        }
+        if groups.is_empty() {
+            return Err(node.unsupported("score without layer groups"));
+        }
+        let mut historical_ids = HashMap::new();
+        let mut library = read_library(library, &context, &mut historical_ids)?;
+        // Resolve by original ordinal only for entries lacking objRefId.
+        // Persist the stable ID, so reordering a saved library is safe.
+        if !historical_ids.is_empty() {
+            for object in groups
+                .iter_mut()
+                .flat_map(Group::objects_mut)
+                .chain(library.iter_mut().map(|(_, o)| o))
+            {
+                object.remap(&historical_ids);
+            }
+        }
+        let index: HashMap<_, _> = library
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id.as_str(), i))
+            .collect();
+        let mut depth = vec![None; library.len()];
+        for object in groups
+            .iter()
+            .flat_map(Group::objects)
+            .chain(library.iter().map(|(_, o)| o))
+        {
+            object.validate_refs(node, &library, &index, &mut depth, 0)?;
+        }
+        Ok(Self {
+            timing,
+            context,
+            mute_solo_mode,
+            groups,
+            library,
+            historical_ids,
+            chain: Chain::read(node)?,
+            presets: Chain::read_map(presets)?,
+        })
+    }
+
+    pub(super) fn track_addresses(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.groups
+            .iter()
+            .filter_map(|g| match g {
+                Group::Tracks { id, layers, .. } => Some((id.as_str(), layers)),
+                _ => None,
+            })
+            .flat_map(|(group, layers)| {
+                layers
+                    .iter()
+                    .filter_map(move |l| l.id.as_deref().map(|id| (group, id)))
+            })
+    }
+    pub(super) fn time_context(&self) -> &TimeContext {
+        &self.context
+    }
+    pub(super) fn read_clip(&self, node: &Element) -> Result<Object> {
+        let mut object = Object::read(node, false, false, self.time_context())?;
+        object.remap(&self.historical_ids);
+        let index = self
+            .library
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id.as_str(), i))
+            .collect();
+        object.validate_refs(
+            node,
+            &self.library,
+            &index,
+            &mut vec![None; self.library.len()],
+            0,
+        )?;
+        let mut target = &object;
+        while let Content::Instance(id) = &target.content {
+            if id == "null" {
+                return Err(node.unsupported("unbound instance in a Track clip"));
+            }
+            target = &self.library[index[id.as_str()]].1;
+        }
+        if matches!(&target.content, Content::Poly(_) | Content::Audio { .. }) {
+            return Err(node.unsupported("nested timeline or AudioFile in a Track clip"));
+        }
+        Ok(object)
+    }
+
+    pub(super) fn write_library(&self, w: &mut Writer) {
+        if self.library.is_empty() {
+            w.empty("soundObjectLibrary", &[]);
+            return;
+        }
+        w.open("soundObjectLibrary", &[]);
+        for (id, o) in &self.library {
+            o.write(w, Some(id));
+        }
+        w.close("soundObjectLibrary");
+    }
+
+    pub(super) fn write_processor_map(&self, w: &mut Writer) {
+        Chain::write_map(&self.presets, w)
+    }
+
+    pub(super) fn write(&self, writer: &mut Writer) {
+        let mode = match self.mute_solo_mode {
+            MuteSoloMode::Event => "event",
+            MuteSoloMode::Audio => "audio",
+        };
+        writer.open("score", &[("trackLayerMuteSoloMode", mode)]);
+        self.timing.write(writer);
+        self.chain.write(writer);
+        for group in &self.groups {
+            group.write(writer);
+        }
+        writer.close("score");
+    }
+
+    pub(super) fn has_text(&self) -> bool {
+        self.groups
+            .iter()
+            .flat_map(Group::objects)
+            .any(|o| o.text().is_some())
+    }
+    pub(super) fn text(&self) -> &str {
+        self.groups
+            .iter()
+            .flat_map(Group::objects)
+            .find_map(Object::text)
+            .unwrap_or_default()
+    }
+    pub(super) fn set_text(&mut self, text: String) {
+        if let Some(target) = self
+            .groups
+            .iter_mut()
+            .flat_map(Group::objects_mut)
+            .find_map(Object::text_mut)
+        {
+            *target = text;
+        }
+    }
+}
+
+fn read_library(
+    node: Option<&Element>,
+    context: &TimeContext,
+    aliases: &mut HashMap<String, String>,
+) -> Result<Vec<(String, Object)>> {
+    let Some(node) = node else { return Ok(vec![]) };
+    node.shape(&[], &["soundObject"], &["soundObject"])?;
+    let mut seen = HashSet::new();
+    let mut next = 0;
+    for child in &node.children {
+        if let Some(id) = child.attr("objRefId") {
+            if id.trim().is_empty() || !seen.insert(id) {
+                return Err(child.issue(
+                    "reference",
+                    Some("@objRefId"),
+                    Some(id),
+                    "Project library ID is empty or duplicated.",
+                    "Supply distinct nonempty object IDs.",
+                ));
+            }
+            if let Some(n) = id
+                .strip_prefix("lib_")
+                .filter(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|n| *n < MAX_SAFE_INTEGER - 1)
+            {
+                next = next.max(n + 1);
+            }
+        }
+    }
+    node.children
+        .iter()
+        .enumerate()
+        .map(|(ordinal, n)| {
+            let id = if let Some(id) = n.attr("objRefId") {
+                id.to_owned()
+            } else {
+                let historical = ordinal.to_string();
+                if seen.contains(historical.as_str()) {
+                    return Err(n.issue(
+                        "reference",
+                        None,
+                        Some(&historical),
+                        "Historical library index conflicts with an explicit ID.",
+                        "Supply explicit nonconflicting library identities.",
+                    ));
+                }
+                let fresh = loop {
+                    let candidate = format!("lib_{next}");
+                    next += 1;
+                    if !seen.contains(candidate.as_str()) {
+                        break candidate;
+                    }
+                };
+                aliases.insert(historical, fresh.clone());
+                fresh
+            };
+            Ok((id, Object::read(n, false, true, context)?))
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Object {
+    basic: SoundObjectFields,
+    content: Content,
+}
+#[derive(Clone, Debug)]
+enum Content {
+    Poly(PolyObject),
+    Generic(String),
+    Instance(String),
+    Comment(String),
+    Audio {
+        file: String,
+        post: String,
+    },
+    Pattern(PatternGrid),
+    Script {
+        kind: &'static str,
+        field: &'static str,
+        code: String,
+        on_load: bool,
+    },
+    External {
+        text: String,
+        command: String,
+        syntax: String,
+    },
+    JMask(jmask::JMask),
+    Piano(Box<piano::Piano>),
+    Machine(Box<machine::Machine>),
+}
+impl Object {
+    pub(super) fn read_live(node: &Element) -> Result<Self> {
+        // Live cells are not scheduled by the timeline. Preserve authored
+        // coordinates even when the host has no active transport.
+        let context = TimeContext::new(Default::default()).expect("valid default time context");
+        let object = Self::read(node, false, false, &context)?;
+        object.validate_refs(node, &[], &HashMap::new(), &mut [], 0)?;
+        Ok(object)
+    }
+    pub(super) fn write_live(&self, w: &mut Writer) {
+        self.write(w, None)
+    }
+
+    fn text(&self) -> Option<&str> {
+        match &self.content {
+            Content::Generic(t) => Some(t),
+            Content::Poly(p) => p
+                .layers
+                .iter()
+                .flat_map(|l| &l.objects)
+                .find_map(Self::text),
+            _ => None,
+        }
+    }
+    fn text_mut(&mut self) -> Option<&mut String> {
+        match &mut self.content {
+            Content::Generic(t) => Some(t),
+            Content::Poly(p) => p
+                .layers
+                .iter_mut()
+                .flat_map(|l| &mut l.objects)
+                .find_map(Self::text_mut),
+            _ => None,
+        }
+    }
+
+    fn remap(&mut self, aliases: &HashMap<String, String>) {
+        match &mut self.content {
+            Content::Instance(id) => {
+                if let Some(stable) = aliases.get(id) {
+                    id.clone_from(stable);
+                }
+            }
+            Content::Poly(p) => {
+                for child in p.layers.iter_mut().flat_map(|l| &mut l.objects) {
+                    child.remap(aliases);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Cache the maximum expansion depth for each shared target. Zero marks an active visit.
+    fn validate_refs(
+        &self,
+        node: &Element,
+        library: &[(String, Object)],
+        ids: &HashMap<&str, usize>,
+        depth: &mut [Option<usize>],
+        level: usize,
+    ) -> Result<usize> {
+        if level >= 64 {
+            return Err(node.unsupported("nested references deeper than 64"));
+        }
+        let mut height = 1;
+        match &self.content {
+            Content::Instance(id) if id == "null" => {}
+            Content::Instance(id) => {
+                let Some(&i) = ids.get(id.as_str()) else {
+                    return Err(node.issue(
+                        "reference",
+                        Some("@soundObjectLibraryID"),
+                        Some(id),
+                        "Unresolved library reference.",
+                        "Use an existing object ID.",
+                    ));
+                };
+                match depth[i] {
+                    Some(0) => return Err(node.unsupported("cyclic library references")),
+                    Some(n) => height += n,
+                    None => {
+                        depth[i] = Some(0);
+                        let n = library[i]
+                            .1
+                            .validate_refs(node, library, ids, depth, level + 1)?;
+                        depth[i] = Some(n);
+                        height += n;
+                    }
+                }
+            }
+            Content::Poly(p) => {
+                for child in p.layers.iter().flat_map(|l| &l.objects) {
+                    height =
+                        height.max(1 + child.validate_refs(node, library, ids, depth, level + 1)?)
+                }
+            }
+            _ => {}
+        }
+        if height > 64 {
+            return Err(node.unsupported("nested references deeper than 64"));
+        }
+        Ok(height)
+    }
+
+    fn read(node: &Element, root: bool, library: bool, context: &TimeContext) -> Result<Self> {
+        let raw = node.attr("type").unwrap_or(if node.name == "polyObject" {
+            "PolyObject"
+        } else {
+            ""
+        });
+        let kind = if raw == "blue.clojure.soundObject.ClojureObject" {
+            "ClojureObject"
+        } else {
+            raw.strip_prefix("blue.soundObject.").unwrap_or(raw)
+        };
+        if root && kind != "PolyObject" {
+            return Err(node.issue(
+                "type",
+                Some("@type"),
+                Some(raw),
+                "Score soundObject must be a PolyObject.",
+                "Use a supported layer group type.",
+            ));
+        }
+        let (name, behavior, extra): (&str, TimeBehavior, &[&str]) = match kind {
+            "PythonObject" => (kind, TimeBehavior::Scale, &["pythonCode"]),
+            "JavaScriptObject" => ("javaScriptObject", TimeBehavior::Scale, &["javaScriptCode"]),
+            "ClojureObject" => ("(clojure-object)", TimeBehavior::Scale, &["clojureCode"]),
+            "External" => (
+                kind,
+                TimeBehavior::Scale,
+                &["text", "commandLine", "syntaxType"],
+            ),
+            "PolyObject" => (
+                "polyObject",
+                TimeBehavior::Scale,
+                &["defaultHeightIndex", "timeState", "soundLayer", "isRoot"],
+            ),
+            "GenericScore" => (kind, TimeBehavior::Scale, &["score", "scoreText"]),
+            "Instance" => ("Instance: ", TimeBehavior::Scale, &["soundObjectReference"]),
+            "Comment" => (kind, TimeBehavior::None, &["commentText"]),
+            "AudioFile" => (
+                "Audio File",
+                TimeBehavior::None,
+                &["soundFileName", "csoundPostCode"],
+            ),
+            "JMask" => (
+                kind,
+                TimeBehavior::Scale,
+                &["seedUsed", "seed", "generationMode", "field"],
+            ),
+            "Machine" => (
+                kind,
+                TimeBehavior::Scale,
+                &["outputMode", "instrument", "scoreGeneration", "comment"],
+            ),
+            "PianoRoll" => (kind, TimeBehavior::Repeat, piano::FIELDS),
+            "PatternObject" => (
+                "Pattern",
+                TimeBehavior::Repeat,
+                &["beats", "subDivisions", "patterns"],
+            ),
+            _ => {
+                return Err(node.issue(
+                    "type",
+                    Some("@type"),
+                    Some(raw),
+                    "Unsupported or missing SoundObject type.",
+                    "Use a supported exact type or retain the original in the separate library archive.",
+                ));
+            }
+        };
+        let mut fields = BASIC_FIELDS.to_vec();
+        if matches!(kind, "Comment" | "AudioFile") {
+            fields.retain(|f| !matches!(*f, "timeBehavior" | "repeatPoint"));
+        }
+        fields.extend(extra);
+        let mut attrs = vec!["type"];
+        if library {
+            attrs.push("objRefId");
+        }
+        if matches!(kind, "JavaScriptObject" | "PythonObject" | "ClojureObject") {
+            attrs.push("onLoadProcessable");
+        }
+        node.shape(&attrs, &fields, &["soundLayer", "pianoNote", "fieldDef"])?;
+        let mut basic = SoundObjectFields::read(
+            node,
+            name,
+            if kind == "PolyObject" {
+                0x666699
+            } else {
+                0x404040
+            },
+            behavior,
+            context,
+        )?;
+        let content = match kind {
+            "PolyObject" => {
+                if node.bool_or("isRoot", false)? || root {
+                    basic.behavior = TimeBehavior::None;
+                }
+                Content::Poly(PolyObject {
+                    default_height_index: node
+                        .one("defaultHeightIndex")
+                        .map(|f| f.integer(0, i64::from(i32::MAX)))
+                        .transpose()?
+                        .unwrap_or(0),
+                    time_state: TimeState::read(node.one("timeState"))?,
+                    layers: node
+                        .many("soundLayer")
+                        .map(|layer| SoundLayer::read(layer, context))
+                        .collect::<Result<_>>()?,
+                })
+            }
+            "GenericScore" => Content::Generic(read_text(node)?),
+            "JavaScriptObject" | "PythonObject" | "ClojureObject" => {
+                let (token, default) = match kind {
+                    "JavaScriptObject" => (
+                        "blue.soundObject.JavaScriptObject",
+                        r#"score = "i1 0 2 3 4 5";"#,
+                    ),
+                    "PythonObject" => {
+                        ("blue.soundObject.PythonObject", r#"score = "i1 0 2 3 4 5""#)
+                    }
+                    _ => (
+                        "blue.clojure.soundObject.ClojureObject",
+                        ";use symbol blueDuration for duration from blue\n(def score \"i1 0 2 3 4 5\")",
+                    ),
+                };
+                Content::Script {
+                    kind: token,
+                    field: extra[0],
+                    code: node.string_or(extra[0], default)?,
+                    on_load: node.attr("onLoadProcessable").is_some()
+                        && node.attr_bool("onLoadProcessable")?,
+                }
+            }
+            "External" => Content::External {
+                text: node.string_or("text", "")?,
+                command: node.string_or("commandLine", "")?,
+                syntax: node.string_or("syntaxType", "Python")?,
+            },
+            "Instance" => {
+                let r = node.required("soundObjectReference")?;
+                r.shape(&["soundObjectLibraryID"], &[], &[])?;
+                Content::Instance(r.require_attr("soundObjectLibraryID")?.into())
+            }
+            "Comment" => Content::Comment(node.string_or("commentText", "")?),
+            "AudioFile" => Content::Audio {
+                file: node.string_or("soundFileName", "")?,
+                post: node.string_or("csoundPostCode", "\touts\taChannel1, aChannel1")?,
+            },
+            "JMask" => Content::JMask(jmask::JMask::read(node)?),
+            "Machine" => Content::Machine(Box::new(machine::Machine::read(node)?)),
+            "PianoRoll" => {
+                if node.one("repeatPoint").is_none() {
+                    basic.repeat = Some(Coordinate::beats(4.));
+                }
+                Content::Piano(Box::new(piano::Piano::read(node)?))
+            }
+            "PatternObject" => Content::Pattern(PatternGrid::read(node)?),
+            _ => unreachable!(),
+        };
+        Ok(Self { basic, content })
+    }
+
+    pub(super) fn start(&self) -> f64 {
+        self.basic.start.beats
+    }
+    pub(super) fn duration(&self) -> f64 {
+        self.basic.duration.beats
+    }
+    pub(super) fn kind(&self) -> &'static str {
+        match self.content {
+            Content::Generic(_) => GENERIC_SCORE,
+            Content::Script { kind, .. } => kind,
+            Content::External { .. } => "blue.soundObject.External",
+            Content::Poly(_) => POLY_OBJECT,
+            Content::Instance(_) => "blue.soundObject.Instance",
+            Content::Audio { .. } => "blue.soundObject.AudioFile",
+            Content::Comment(_) => "blue.soundObject.Comment",
+            Content::JMask(_) => "blue.soundObject.JMask",
+            Content::Machine(_) => "blue.soundObject.Machine",
+            Content::Piano(_) => "blue.soundObject.PianoRoll",
+            Content::Pattern(_) => "blue.soundObject.PatternObject",
+        }
+    }
+    fn write(&self, w: &mut Writer, id: Option<&str>) {
+        let mut attrs = vec![("type", self.kind())];
+        if let Content::Script { on_load, .. } = self.content {
+            attrs.push(("onLoadProcessable", if on_load { "true" } else { "false" }));
+        }
+        if let Some(id) = id {
+            attrs.push(("objRefId", id));
+        }
+        w.open("soundObject", &attrs);
+        self.basic.write(
+            w,
+            !matches!(self.content, Content::Audio { .. } | Content::Comment(_)),
+        );
+        match &self.content {
+            Content::Generic(t) => w.leaf("score", t),
+            Content::Script { field, code, .. } => w.leaf(field, code),
+            Content::External {
+                text,
+                command,
+                syntax,
+            } => {
+                w.leaf("text", text);
+                w.leaf("commandLine", command);
+                w.leaf("syntaxType", syntax);
+            }
+            Content::Poly(p) => {
+                w.leaf("defaultHeightIndex", p.default_height_index);
+                p.time_state.write(w);
+                for l in &p.layers {
+                    l.write(w);
+                }
+            }
+            Content::Instance(id) => {
+                w.empty("soundObjectReference", &[("soundObjectLibraryID", id)])
+            }
+            Content::Audio { file, post } => {
+                w.leaf("soundFileName", file);
+                w.leaf("csoundPostCode", post);
+            }
+            Content::Comment(t) => w.leaf("commentText", t),
+            Content::JMask(m) => m.write(w),
+            Content::Machine(m) => m.write(w),
+            Content::Piano(p) => p.write(w),
+            Content::Pattern(p) => p.write(w),
+        }
+        w.close("soundObject");
+    }
+}
+#[derive(Clone, Debug)]
+struct PolyObject {
+    default_height_index: i64,
+    time_state: TimeState,
+    layers: Vec<SoundLayer>,
+}
+
+#[derive(Clone, Debug)]
+struct SoundLayer {
+    id: Option<String>,
+    name: String,
+    muted: bool,
+    solo: bool,
+    height_index: i64,
+    custom_height: Option<i64>,
+    background_color: i64,
+    chain: Chain,
+    objects: Vec<Object>,
+    // Track-only entries, each positioned by the number of preceding SoundObjects.
+    audio: Vec<(usize, super::audio_clip::AudioClip)>,
+}
+
+impl SoundLayer {
+    fn read(node: &Element, context: &TimeContext) -> Result<Self> {
+        let mut attrs = vec![
+            "name",
+            "muted",
+            "solo",
+            "heightIndex",
+            "customHeight",
+            "automationSelectedIndex",
+        ];
+        let id = if node.name == "track" {
+            attrs.push("uniqueId");
+            Some(node.require_attr("uniqueId")?.to_owned())
+        } else {
+            None
+        };
+        let mut fields = vec!["backgroundColor", PROCESSORS, "soundObject", "parameterId"];
+        if id.is_some() {
+            fields.push("audioClip");
+        }
+        node.shape(
+            &attrs,
+            &fields,
+            &["parameterId", "soundObject", "audioClip"],
+        )?;
+        let mut objects = vec![];
+        let mut audio = vec![];
+        for child in &node.children {
+            match child.name.as_str() {
+                "soundObject" => objects.push(Object::read(child, false, false, context)?),
+                "audioClip" => {
+                    audio.push((objects.len(), super::audio_clip::AudioClip::read(child)?))
+                }
+                _ => {}
+            }
+        }
+        if let Some(parameter) = node.one("parameterId") {
+            return Err(parameter.unsupported("sound layer automation"));
+        }
+        if let Some(selected) = node.attr("automationSelectedIndex")
+            && node.attr_int("automationSelectedIndex", -1, MAX_SAFE_INTEGER)? != -1
+        {
+            return Err(node.issue(
+                "value",
+                Some("@automationSelectedIndex"),
+                Some(selected),
+                "The layer has no automation parameters.",
+                "Use -1 when no automation parameter is selected.",
+            ));
+        }
+
+        Ok(Self {
+            id,
+            name: node.attr("name").unwrap_or_default().to_owned(),
+            muted: node
+                .attr("muted")
+                .map(|_| node.attr_bool("muted"))
+                .transpose()?
+                .unwrap_or(false),
+            solo: node
+                .attr("solo")
+                .map(|_| node.attr_bool("solo"))
+                .transpose()?
+                .unwrap_or(false),
+            height_index: node
+                .attr("heightIndex")
+                .map(|_| node.attr_int("heightIndex", 0, i64::from(i32::MAX)))
+                .transpose()?
+                .unwrap_or(0),
+            custom_height: node
+                .attr("customHeight")
+                .map(|_| node.attr_int("customHeight", 22, 660))
+                .transpose()?,
+            background_color: node
+                .one("backgroundColor")
+                .map(|field| field.integer(i64::from(i32::MIN), i64::from(i32::MAX)))
+                .transpose()?
+                .unwrap_or(-12566464),
+            chain: Chain::read(node)?,
+            objects,
+            audio,
+        })
+    }
+
+    fn write(&self, writer: &mut Writer) {
+        let height_index = self.height_index.to_string();
+        let custom_height = self.custom_height.map(|height| height.to_string());
+        let mut attrs = vec![
+            ("name", self.name.as_str()),
+            ("muted", if self.muted { "true" } else { "false" }),
+            ("solo", if self.solo { "true" } else { "false" }),
+            ("heightIndex", height_index.as_str()),
+        ];
+        if let Some(height) = &custom_height {
+            attrs.push(("customHeight", height));
+        }
+        let tag = if let Some(id) = &self.id {
+            attrs.push(("uniqueId", id));
+            "track"
+        } else {
+            "soundLayer"
+        };
+        attrs.push(("automationSelectedIndex", "-1"));
+        writer.open(tag, &attrs);
+        writer.leaf("backgroundColor", self.background_color);
+        self.chain.write(writer);
+        let mut audio = self.audio.iter().peekable();
+        for (i, o) in self.objects.iter().enumerate() {
+            while let Some((_, clip)) = audio.next_if(|(before, _)| *before == i) {
+                clip.write(writer);
+            }
+            o.write(writer, None);
+        }
+        for (_, clip) in audio {
+            clip.write(writer);
+        }
+        writer.close(tag);
+    }
+}
+
+fn read_text(node: &Element) -> Result<String> {
+    let current = node.one("score").map(Element::text).transpose()?;
+    let alias = node.one("scoreText");
+    let legacy = alias.map(Element::text).transpose()?;
+    if let (Some(current), Some(legacy), Some(alias)) = (current, legacy, alias)
+        && current != legacy
+    {
+        return Err(alias.issue(
+            "conflict",
+            None,
+            None,
+            "Score text aliases disagree.",
+            "Keep one consistent score text.",
+        ));
+    }
+    Ok(current.or(legacy).unwrap_or("i1 0 2 3 4 5").to_owned())
+}

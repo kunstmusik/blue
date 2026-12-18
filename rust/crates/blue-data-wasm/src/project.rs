@@ -1,0 +1,143 @@
+//! A JS caller owns one handle per open document and frees it on close.
+use blue_data::project::{BlueData, ProjectDocument};
+use wasm_bindgen::prelude::*;
+
+#[wasm_bindgen]
+#[derive(Default)]
+pub struct Project(ProjectDocument);
+
+#[wasm_bindgen]
+impl Project {
+    /// Create an empty project slot.
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Return a JSON LoadReport. A failed candidate never replaces the current
+    /// document. Supply a fresh ID prefix, such as crypto.randomUUID(), per load.
+    #[wasm_bindgen(js_name=loadXml)]
+    pub fn load_xml(&mut self, xml: &str, label: &str, id_prefix: &str) -> Result<String, JsError> {
+        Ok(serde_json::to_string(
+            &self.0.load_xml(xml, label, id_prefix),
+        )?)
+    }
+
+    /// Return a detached JSON projection. Throws if no project has loaded.
+    pub fn inspect(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.current()?.view())?)
+    }
+
+    /// Return a detached allocation cursor. Free it after one compilation.
+    #[wasm_bindgen(js_name=tableNumbers)]
+    pub fn table_numbers(&self) -> Result<TableNumbers, JsError> {
+        Ok(TableNumbers(self.current()?.table_numbers()))
+    }
+
+    /// Apply a JSON ProjectEdit atomically. Returns its inverse as JSON.
+    pub fn edit(&mut self, edit: &str) -> Result<String, JsError> {
+        let inverse = self
+            .0
+            .edit(serde_json::from_str(edit)?)
+            .map_err(JsError::new)?;
+        Ok(serde_json::to_string(&inverse)?)
+    }
+
+    /// Generate a realtime CSD snapshot. Throws for an invalid or stale project.
+    #[wasm_bindgen(js_name=toCSD)]
+    pub fn to_csd(&self) -> Result<String, JsError> {
+        self.0.to_csd().map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// Generate a disk-render CSD string without writing or executing it.
+    #[wasm_bindgen(js_name=toDiskCSD)]
+    pub fn to_disk_csd(&self) -> Result<String, JsError> {
+        self.0
+            .to_disk_csd()
+            .map_err(|e| JsError::new(&e.to_string()))
+    }
+
+    /// A playback CSD and its disposable bindings, serialized together.
+    #[wasm_bindgen(js_name=toRealtimePlaybackCSD)]
+    pub fn to_realtime_playback_csd(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.to_realtime_playback_csd()?)?)
+    }
+
+    /// A Blue Live snapshot and its MIDI targets. No execution is requested.
+    #[wasm_bindgen(js_name=toBlueLiveCSD)]
+    pub fn to_blue_live_csd(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.to_blue_live_csd()?)?)
+    }
+
+    /// Prepare startup, events and routing for a scheduler owned by the host.
+    #[wasm_bindgen(js_name=toRuntimeScoreCSD)]
+    pub fn to_runtime_score_csd(&self, shared: bool) -> Result<String, JsError> {
+        Ok(serde_json::to_string(
+            &self.0.to_runtime_score_csd(shared)?,
+        )?)
+    }
+
+    /// Replay only the pure Rust part with responses from this operation.
+    /// The JS owner performs each external request once outside this borrow.
+    #[wasm_bindgen(js_name = compileStep)]
+    pub fn compile_step(&self, disk: bool, replies: &str) -> Result<String, JsError> {
+        use blue_data::project::HostReply;
+        use serde_json::json;
+        const MAX_REQUESTS: usize = 256;
+        if replies.len() > 8 * 1024 * 1024 {
+            return Err(JsError::new("Host replies exceed 8 MiB"));
+        }
+        let items: Vec<HostReply> = serde_json::from_str(replies)?;
+        let count = items.len();
+        if count > MAX_REQUESTS {
+            return Err(JsError::new("Too many host replies"));
+        }
+        let mut responses = items.into_iter();
+        let mut pending = None;
+        let result = self.0.compile_with_host(disk, &mut |request| {
+            responses.next().ok_or_else(|| {
+                pending = Some(request);
+                "Awaiting host response".to_owned()
+            })
+        });
+        if responses.len() != 0 {
+            return Err(JsError::new("Unexpected extra host responses"));
+        }
+        if let Some(request) = pending {
+            if count == MAX_REQUESTS {
+                return Err(JsError::new("Too many host requests"));
+            }
+            return Ok(json!({"request": request}).to_string());
+        }
+        Ok(json!({"csd": result?}).to_string())
+    }
+
+    /// Return a detached canonical XML string. Throws if no project has loaded.
+    #[wasm_bindgen(js_name=saveXml)]
+    pub fn save_xml(&self) -> Result<String, JsError> {
+        Ok(self.current()?.save_xml())
+    }
+}
+
+impl Project {
+    fn current(&self) -> Result<&BlueData, JsError> {
+        self.0
+            .project()
+            .ok_or_else(|| JsError::new("No project loaded"))
+    }
+}
+
+#[wasm_bindgen]
+pub struct TableNumbers(blue_data::project::TableNumbers);
+
+#[wasm_bindgen]
+impl TableNumbers {
+    pub fn reserve(&mut self, number: u32) {
+        self.0.reserve(number);
+    }
+
+    #[wasm_bindgen(js_name=takeNext)]
+    pub fn take_next(&mut self) -> Option<u32> {
+        self.0.next()
+    }
+}

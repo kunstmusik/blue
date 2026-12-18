@@ -1,0 +1,657 @@
+//! Timing XML follows the MIT TypeScript contract in `packages/blue-data/src/time/`
+//! at `d88265794`. The score reader preserves the authored order of both maps.
+
+use crate::time::{Curve, TempoPoint};
+
+use super::xml::{Element, Result, Writer, double, number};
+
+pub(super) const MAX_SAFE_INTEGER: i64 = (1_i64 << 53) - 1;
+const DEFAULT_RATE: f64 = 24.0;
+const DEFAULT_TEMPO: TempoPoint = TempoPoint {
+    beat: 0.0,
+    bpm: 60.0,
+    curve: Curve::Constant,
+};
+
+#[derive(Clone, Debug)]
+pub(super) struct ScoreTiming {
+    tempo: TempoSettings,
+    meter: Vec<MeterChange>,
+    state: TimeState,
+}
+
+impl ScoreTiming {
+    pub(super) fn context(
+        &self,
+        sample_rate: u32,
+    ) -> std::result::Result<crate::time::TimeContext, &'static str> {
+        use crate::time::{MeterChange, TimeContext, TimeSettings};
+        let checked =
+            |value: i64| u32::try_from(value).map_err(|_| "Meter outside the supported range.");
+        let meters = self
+            .meter
+            .iter()
+            .map(|m| {
+                Ok(MeterChange {
+                    bar: checked(m.measure)?,
+                    numerator: checked(m.numerator)?,
+                    denominator: checked(m.denominator)?,
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, &'static str>>()?;
+        TimeContext::new(TimeSettings {
+            sample_rate,
+            enabled: self.tempo.enabled,
+            points: self.tempo.points.clone(),
+            meters,
+        })
+    }
+
+    /// Disabled maps contribute neither a tempo statement nor a render clock.
+    pub(super) fn active_tempos(&self) -> &[TempoPoint] {
+        if self.tempo.enabled {
+            &self.tempo.points
+        } else {
+            &[]
+        }
+    }
+
+    pub(super) fn read(score: &Element) -> Result<Self> {
+        let context = score.one("timeContext");
+        let state_node = score.one("timeState");
+        let mut state = TimeState::read(state_node)?;
+        let mut tempo = TempoSettings::default();
+        let mut meter = vec![MeterChange::default()];
+        if let Some(context) = context {
+            (tempo, meter) = read_context_maps(context)?;
+            if let Some(rate_node) = context.one("smpteFrameRate") {
+                let rate = read_frame_rate(rate_node)?;
+                if state_node
+                    .and_then(|node| node.one("smpteFrameRate"))
+                    .is_some()
+                    && rate != state.frame_rate
+                {
+                    return Err(rate_node.issue(
+                        "conflict",
+                        None,
+                        None,
+                        "Persisted TimeContext and TimeState frame rates disagree.",
+                        "Choose one consistent SMPTE frame rate.",
+                    ));
+                }
+                state.frame_rate = rate;
+            }
+        }
+        Ok(Self {
+            tempo,
+            meter,
+            state,
+        })
+    }
+
+    pub(super) fn write(&self, writer: &mut Writer) {
+        writer.open("timeContext", &[]);
+        self.tempo.write(writer);
+        writer.open("meterMap", &[]);
+        for change in &self.meter {
+            change.write(writer);
+        }
+        writer.close("meterMap");
+        writer.leaf("smpteFrameRate", number(self.state.frame_rate));
+        writer.close("timeContext");
+        self.state.write(writer);
+    }
+}
+
+/// Compare migrated maps before the Score reconciles its TimeState. A standalone
+/// context defaults to 30 fps, while an omitted Score display rate defaults to 24.
+pub(super) fn equivalent_contexts(a: &Element, b: &Element) -> Result<bool> {
+    let (a_tempo, a_meter) = read_context_maps(a)?;
+    let (b_tempo, b_meter) = read_context_maps(b)?;
+    let rate = |node: &Element| -> Result<f64> {
+        Ok(node
+            .one("smpteFrameRate")
+            .map(read_frame_rate)
+            .transpose()?
+            .unwrap_or(30.0))
+    };
+    Ok(rate(a)? == rate(b)? && a_tempo == b_tempo && a_meter == b_meter)
+}
+
+fn read_context_maps(context: &Element) -> Result<(TempoSettings, Vec<MeterChange>)> {
+    context.shape(
+        &[],
+        &["tempoMap", "meterMap", "tempo", "smpteFrameRate"],
+        &[],
+    )?;
+    let tempo_map = context.one("tempoMap");
+    let mut tempo = tempo_map
+        .map(TempoSettings::read)
+        .transpose()?
+        .unwrap_or_default();
+    if let Some(scalar) = context.one("tempo") {
+        let bpm = scalar.number()?;
+        if bpm <= 0.0 {
+            return Err(scalar.issue(
+                "value",
+                None,
+                Some(scalar.text()?),
+                "Tempo must be positive.",
+                "Supply a positive BPM value.",
+            ));
+        }
+        if tempo_map.is_some() {
+            return Err(scalar.issue(
+                "conflict",
+                None,
+                None,
+                "Scalar tempo competes with an explicit tempo map.",
+                "Keep one tempo representation.",
+            ));
+        }
+        tempo.enabled = true;
+        tempo.points[0].bpm = bpm;
+    }
+    let meter = context
+        .one("meterMap")
+        .map(MeterChange::read_map)
+        .transpose()?
+        .unwrap_or_else(|| vec![MeterChange::default()]);
+    Ok((tempo, meter))
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TempoSettings {
+    enabled: bool,
+    visible: bool,
+    points: Vec<TempoPoint>,
+}
+
+impl Default for TempoSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            visible: false,
+            points: vec![DEFAULT_TEMPO],
+        }
+    }
+}
+
+impl TempoSettings {
+    fn read(map: &Element) -> Result<Self> {
+        map.shape(&[], &["enabled", "visible", "tempoPoint"], &["tempoPoint"])?;
+        let mut points = Vec::new();
+        let mut previous = -1.0;
+        for node in map.many("tempoPoint") {
+            let point = read_tempo_point(node)?;
+            if point.beat <= previous {
+                return Err(node.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Tempo points must have distinct ascending positions.",
+                    "Correct the tempo sequence without relying on automatic sorting.",
+                ));
+            }
+            previous = point.beat;
+            points.push(point);
+        }
+        if points.is_empty() {
+            points.push(DEFAULT_TEMPO);
+        }
+        Ok(Self {
+            enabled: map.bool_or("enabled", false)?,
+            visible: map.bool_or("visible", false)?,
+            points,
+        })
+    }
+
+    fn write(&self, writer: &mut Writer) {
+        writer.open("tempoMap", &[]);
+        writer.leaf("enabled", self.enabled);
+        writer.leaf("visible", self.visible);
+        for point in &self.points {
+            let tempo = number(point.bpm);
+            let curve = match point.curve {
+                Curve::Constant => "CONSTANT",
+                Curve::Linear => "LINEAR",
+            };
+            writer.open("tempoPoint", &[("tempo", &tempo), ("curve", curve)]);
+            write_beats(writer, "timePosition", point.beat);
+            writer.close("tempoPoint");
+        }
+        writer.close("tempoMap");
+    }
+}
+
+fn read_tempo_point(node: &Element) -> Result<TempoPoint> {
+    node.shape(&["tempo", "curve", "beat"], &["timePosition"], &[])?;
+    let position = node.one("timePosition");
+    let bpm = match node.attr("tempo") {
+        Some(_) => node.attr_number("tempo")?,
+        None if position.is_some() => {
+            return Err(node.issue(
+                "cardinality",
+                Some("@tempo"),
+                None,
+                "Typed tempo point requires tempo.",
+                "Supply a tempo attribute.",
+            ));
+        }
+        None => 60.0,
+    };
+    if bpm <= 0.0 {
+        return Err(node.issue(
+            "value",
+            Some("@tempo"),
+            node.attr("tempo"),
+            "Tempo must be positive.",
+            "Supply a positive BPM value.",
+        ));
+    }
+    let curve = match node.attr("curve").unwrap_or("LINEAR") {
+        "CONSTANT" => Curve::Constant,
+        "LINEAR" => Curve::Linear,
+        value => {
+            return Err(node.issue(
+                "value",
+                Some("@curve"),
+                Some(value),
+                "Unknown tempo curve.",
+                "Use CONSTANT or LINEAR.",
+            ));
+        }
+    };
+    let legacy = node
+        .attr("beat")
+        .map(|_| node.attr_number("beat"))
+        .transpose()?;
+    let beat = match (position, legacy) {
+        (Some(position), legacy) => {
+            let beat = read_beats(position, false)?;
+            if legacy.is_some_and(|legacy| beat != legacy) {
+                return Err(node.issue(
+                    "conflict",
+                    Some("@beat"),
+                    node.attr("beat"),
+                    "Legacy beat conflicts with typed position.",
+                    "Keep one consistent position.",
+                ));
+            }
+            beat
+        }
+        (None, Some(beat)) => beat,
+        (None, None) => {
+            return Err(node.issue(
+                "cardinality",
+                Some("timePosition"),
+                None,
+                "Tempo point requires a position.",
+                "Supply timePosition or the historical beat attribute.",
+            ));
+        }
+    };
+    if beat < 0.0 {
+        return Err(node.issue(
+            "value",
+            None,
+            None,
+            "Tempo point position must be nonnegative.",
+            "Move the tempo point to a nonnegative position.",
+        ));
+    }
+    Ok(TempoPoint { beat, bpm, curve })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct MeterChange {
+    measure: i64,
+    numerator: i64,
+    denominator: i64,
+}
+
+impl Default for MeterChange {
+    fn default() -> Self {
+        Self {
+            measure: 1,
+            numerator: 4,
+            denominator: 4,
+        }
+    }
+}
+
+impl MeterChange {
+    fn read_map(map: &Element) -> Result<Vec<Self>> {
+        map.shape(&[], &["measureMeterPair"], &["measureMeterPair"])?;
+        let mut entries: Vec<Self> = Vec::new();
+        for node in map.many("measureMeterPair") {
+            let change = Self::read(node)?;
+            let in_order = entries.last().map_or(change.measure == 1, |previous| {
+                change.measure > previous.measure
+            });
+            if !in_order {
+                return Err(node.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Meter entries must begin at measure 1 and ascend without duplicates.",
+                    "Correct the meter sequence.",
+                ));
+            }
+            entries.push(change);
+        }
+        if entries.is_empty() {
+            entries.push(Self::default());
+        }
+        Ok(entries)
+    }
+
+    fn read(node: &Element) -> Result<Self> {
+        node.shape(&[], &["measureNumber", "measure", "meter"], &[])?;
+        let mut change = Self::default();
+        let current = node
+            .one("measureNumber")
+            .map(|field| field.integer(1, MAX_SAFE_INTEGER))
+            .transpose()?;
+        if let Some(alias) = node.one("measure") {
+            let legacy = alias.integer(1, MAX_SAFE_INTEGER)?;
+            if current.is_some_and(|measure| measure != legacy) {
+                return Err(alias.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Conflicting measure aliases.",
+                    "Keep one measure number.",
+                ));
+            }
+            change.measure = legacy;
+        } else if let Some(measure) = current {
+            change.measure = measure;
+        }
+        if let Some(meter) = node.one("meter") {
+            meter.shape(&[], &["numBeats", "beatLength"], &[])?;
+            change.numerator = meter
+                .one("numBeats")
+                .map(|field| field.integer(1, MAX_SAFE_INTEGER))
+                .transpose()?
+                .unwrap_or(4);
+            change.denominator = meter
+                .one("beatLength")
+                .map(|field| field.integer(1, MAX_SAFE_INTEGER))
+                .transpose()?
+                .unwrap_or(4);
+        }
+        Ok(change)
+    }
+
+    fn write(&self, writer: &mut Writer) {
+        writer.open("measureMeterPair", &[]);
+        writer.leaf("measureNumber", self.measure);
+        writer.open("meter", &[]);
+        writer.leaf("numBeats", self.numerator);
+        writer.leaf("beatLength", self.denominator);
+        writer.close("meter");
+        writer.close("measureMeterPair");
+    }
+}
+
+pub(super) const SNAP_VALUES: &[&str] = &[
+    "BAR",
+    "HALF",
+    "BEAT",
+    "EIGHTH",
+    "SIXTEENTH",
+    "THIRTY_SECOND",
+    "SIXTY_FOURTH",
+    "QUARTER_TRIPLET",
+    "EIGHTH_TRIPLET",
+    "SIXTEENTH_TRIPLET",
+    "ONE_SECOND",
+    "HUNDRED_MS",
+    "TEN_MS",
+    "ONE_MS",
+    "FRAME",
+    "SAMPLE",
+    "AUTO",
+];
+
+pub(super) const DISPLAYS: &[&str] = &[
+    "BEATS", "BBT", "BBST", "BBF", "TIME", "SMPTE", "SECONDS", "FRAME",
+];
+
+#[derive(Clone, Debug)]
+pub(super) struct TimeState {
+    zoom: i64,
+    snap_enabled: bool,
+    snap_value: &'static str,
+    time_display: &'static str,
+    secondary_display: &'static str,
+    secondary_enabled: bool,
+    tempo_visible: bool,
+    meter_visible: bool,
+    markers_visible: bool,
+    frame_rate: f64,
+    drop_frame: bool,
+}
+
+impl Default for TimeState {
+    fn default() -> Self {
+        Self {
+            zoom: 0,
+            snap_enabled: false,
+            snap_value: "BEAT",
+            time_display: "BEATS",
+            secondary_display: "TIME",
+            secondary_enabled: false,
+            tempo_visible: true,
+            meter_visible: true,
+            markers_visible: true,
+            frame_rate: DEFAULT_RATE,
+            drop_frame: false,
+        }
+    }
+}
+
+impl TimeState {
+    pub(super) fn read(node: Option<&Element>) -> Result<Self> {
+        let Some(node) = node else {
+            return Ok(Self::default());
+        };
+        node.shape(
+            &["version"],
+            &[
+                "zoomIterations",
+                "snapEnabled",
+                "snapValue",
+                "timeDisplay",
+                "secondaryTimeDisplay",
+                "secondaryRulerEnabled",
+                "tempoRowVisible",
+                "meterRowVisible",
+                "markersRowVisible",
+                "smpteFrameRate",
+                "smpteDropFrame",
+            ],
+            &[],
+        )?;
+        let version = node
+            .attr("version")
+            .map(|_| node.attr_int("version", 1, 4))
+            .transpose()?
+            .unwrap_or(1);
+        let secondary_enabled = node.bool_or("secondaryRulerEnabled", false)?;
+        if version == 1 && secondary_enabled {
+            return Err(node.required("secondaryRulerEnabled")?.issue(
+                "conflict",
+                None,
+                None,
+                "Legacy version 1 cannot enable the secondary ruler.",
+                "Convert the timing state in a compatible editor.",
+            ));
+        }
+        let frame_rate = node
+            .one("smpteFrameRate")
+            .map(read_frame_rate)
+            .transpose()?
+            .unwrap_or(DEFAULT_RATE);
+        let drop_frame = node.bool_or("smpteDropFrame", false)?;
+        if drop_frame && !matches!(frame_rate, 29.97 | 59.94) {
+            return Err(node.required("smpteDropFrame")?.issue(
+                "conflict",
+                None,
+                None,
+                "Drop-frame mode is incompatible with the SMPTE rate.",
+                "Choose a supported rate/drop-frame pair.",
+            ));
+        }
+        let snap_value = if let Some(snap) = node.one("snapValue") {
+            let raw = snap.text()?.trim();
+            let token = if raw == "QUARTER" { "SIXTEENTH" } else { raw };
+            SNAP_VALUES
+                .iter()
+                .copied()
+                .find(|value| *value == token)
+                .ok_or_else(|| {
+                    snap.issue(
+                        "value",
+                        Some("#text"),
+                        Some(raw),
+                        "Expected a supported snap value name.",
+                        "Use a named snap interval.",
+                    )
+                })?
+        } else {
+            "BEAT"
+        };
+        Ok(Self {
+            zoom: node
+                .one("zoomIterations")
+                .map(|field| field.integer(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER))
+                .transpose()?
+                .unwrap_or(0),
+            snap_enabled: node.bool_or("snapEnabled", false)?,
+            snap_value,
+            time_display: read_display(node, "timeDisplay", "BEATS")?,
+            secondary_display: read_display(node, "secondaryTimeDisplay", "TIME")?,
+            secondary_enabled,
+            tempo_visible: node.bool_or("tempoRowVisible", true)?,
+            meter_visible: node.bool_or("meterRowVisible", true)?,
+            markers_visible: node.bool_or("markersRowVisible", true)?,
+            frame_rate,
+            drop_frame,
+        })
+    }
+
+    pub(super) fn write(&self, writer: &mut Writer) {
+        writer.open("timeState", &[("version", "2")]);
+        writer.leaf("zoomIterations", self.zoom);
+        writer.leaf("snapEnabled", self.snap_enabled);
+        writer.leaf("snapValue", self.snap_value);
+        writer.leaf("timeDisplay", self.time_display);
+        writer.leaf("secondaryTimeDisplay", self.secondary_display);
+        writer.leaf("secondaryRulerEnabled", self.secondary_enabled);
+        writer.leaf("tempoRowVisible", self.tempo_visible);
+        writer.leaf("meterRowVisible", self.meter_visible);
+        writer.leaf("markersRowVisible", self.markers_visible);
+        writer.leaf("smpteFrameRate", double(self.frame_rate));
+        if self.drop_frame {
+            writer.leaf("smpteDropFrame", true);
+        }
+        writer.close("timeState");
+    }
+}
+
+fn read_display(node: &Element, name: &str, default: &'static str) -> Result<&'static str> {
+    let Some(field) = node.one(name) else {
+        return Ok(default);
+    };
+    let raw = field.text()?.trim();
+    let token = match raw {
+        "0" => "TIME",
+        "1" | "CSOUND_BEATS" => "BEATS",
+        value => value,
+    };
+    DISPLAYS
+        .iter()
+        .copied()
+        .find(|value| *value == token)
+        .ok_or_else(|| {
+            field.issue(
+                "value",
+                Some(name),
+                Some(raw),
+                "Unsupported time display.",
+                "Use a supported TimeBase name.",
+            )
+        })
+}
+
+fn read_frame_rate(node: &Element) -> Result<f64> {
+    let raw = node.text()?.trim();
+    let rate = match raw {
+        "29.97df" => 29.97,
+        "30df" => 30.0,
+        _ => node.number()?,
+    };
+    if !matches!(
+        rate,
+        23.976 | 24.0 | 25.0 | 29.97 | 30.0 | 50.0 | 59.94 | 60.0
+    ) {
+        return Err(node.issue(
+            "value",
+            None,
+            Some(raw),
+            "Unsupported SMPTE rate.",
+            "Choose a supported SMPTE frame rate.",
+        ));
+    }
+    Ok(rate)
+}
+
+pub(super) fn read_beats(node: &Element, duration: bool) -> Result<f64> {
+    let token = node.attr("type").unwrap_or_default();
+    match token {
+        "BEATS" | "CSOUND_BEATS" => {}
+        "BeatTime" if !duration => {}
+        "DurationBeats" if duration => {}
+        "BBT" | "BBST" | "BBF" | "TIME" | "SECONDS" | "FRAME" => {
+            return Err(node.unsupported("time values in units other than Csound beats"));
+        }
+        _ => {
+            return Err(node.issue(
+                "type",
+                Some("@type"),
+                Some(token),
+                "Unknown or missing typed time discriminator.",
+                "Choose a supported time type and supply its required fields.",
+            ));
+        }
+    }
+    node.shape(&["type"], &["csoundBeats"], &[])?;
+    let field = node.one("csoundBeats").ok_or_else(|| {
+        node.issue(
+            "cardinality",
+            Some("csoundBeats"),
+            None,
+            "Missing required typed time field csoundBeats.",
+            "Supply all fields required by the selected time type.",
+        )
+    })?;
+    let beats = field.number()?;
+    if duration && beats < 0.0 {
+        return Err(field.issue(
+            "value",
+            Some("#text"),
+            Some(field.text()?),
+            "The duration must be nonnegative.",
+            "Supply a nonnegative duration.",
+        ));
+    }
+    Ok(beats)
+}
+
+pub(super) fn write_beats(writer: &mut Writer, name: &str, beats: f64) {
+    writer.open(name, &[("type", "BEATS")]);
+    writer.leaf("csoundBeats", number(beats));
+    writer.close(name);
+}

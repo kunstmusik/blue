@@ -1,0 +1,24 @@
+[workspace]
+members = ["crates/blue-data", "crates/blue-data-wasm", "crates/blue-host"]
+default-members = ["crates/blue-data", "crates/blue-data-wasm"]
+resolver = "3"
+
+[workspace.package]
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+
+# Separate output directory so development checks cannot overwrite release artifacts.
+[profile.wasm-dev]
+inherits = "dev"
+debug = 0
+incremental = true
+lto = false

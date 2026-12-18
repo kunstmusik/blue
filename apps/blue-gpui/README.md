@@ -1,0 +1,159 @@
+# Blue GPUI workbench
+
+Use Blue GPUI to edit Csound text, preview supported Blue projects, and
+play either through Blue Engine. Only `--edit-project` enables project saves.
+See the [desktop workbench specification](../../openspec/specs/desktop-workbench/spec.md)
+and [Rust data library](../../rust/README.md) for supported behavior.
+
+## Run
+
+Use stable Rust and the native GPUI build tools. On macOS, install Xcode
+with Metal support. From the repository root, run any of these commands.
+
+```sh
+pnpm rust:ui
+pnpm rust:ui skills/blue-projects/assets/example.blue
+pnpm rust:ui /path/to/piece.csd
+```
+
+From this directory, use Cargo directly.
+
+```sh
+cargo run --locked
+cargo run --locked -- ../../skills/blue-projects/assets/example.blue
+cargo run --locked -- --edit-project /path/to/study.blue
+```
+
+## Fonts and project text
+
+Blue loads the original Java Blue Roboto family into GPUI before opening
+the first window. No system installation is required. Code and engine
+output keep the separate monospace font. Project-authored BSB fonts stay
+in the document. See the [font checks and remaining BSB work](../../openspec/specs/desktop-workbench/evidence.md).
+
+## Edit Csound text
+
+Without a path, Blue opens Glass.csd as an editable starter. Supplying a
+UTF-8 source file opens just that file. **Play CSD** uses the CSD buffer.
+Standalone orchestra, score and other text files have syntax inspection
+with playback disabled. Source edits stay in memory and are lost on close.
+
+Drag tabs to move or split groups. The toolbar toggles the bottom dock
+and the project details dock when present. **Reset layout** keeps the editor buffers and undo stacks.
+**Output** shows engine diagnostics. **Syntax** reports Tree-sitter issues. Inspection pauses above
+128 KiB. Csound compilation can still fail after a clean parse.
+
+## Preview and edit Blue projects
+
+Opening a UTF-8 `.blue` file generates a read-only realtime CSD and
+shows compatibility warnings in **Project details**. Load and generation
+errors disable playback. Embedded scripts stay disabled in GPUI.
+Reopen the file to pick up external changes.
+
+Save replaces the opened file with canonical XML, which may include
+migrations and new parameter IDs. To edit a copy from the repository root,
+run the following commands.
+
+```sh
+project_dir="$(mktemp -d)"
+cp skills/blue-projects/assets/example.blue "$project_dir/study.blue"
+pnpm rust:ui --edit-project "$project_dir/study.blue"
+```
+
+Edit **Title** or the first **GenericScore** in **Project details**.
+**Apply** commits changes together in one history entry, stops active
+playback and regenerates the CSD. **Discard** restores the last committed
+values. Apply or discard drafts before using project undo or redo.
+**Save** applies pending edits and writes the project. It refuses symlinks,
+read-only files and detected external changes. Failed saves retain history.
+Closing with unsaved work asks for confirmation.
+
+On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Option+Z to undo and
+Cmd+Option+Shift+Z to redo. Elsewhere substitute Ctrl and Alt for Cmd and Option.
+
+## Play audio
+
+Playback requires Csound 7 and Blue Engine with `--run-csound` support.
+You can open the editor without them. Build the engine from the repository
+root with `pnpm --filter @blue/engine-native build`. Set `BLUE_ENGINE_PATH`
+to override discovery. The app checks beside its executable and then in
+the checkout's platform-specific `native/blue-engine/dist` directory.
+Blue Engine respects `LIBCSOUND_PATH` for Csound discovery.
+
+Only play trusted files. Csound runs options and opcodes with your
+permissions. Opening a file leaves audio stopped. Choose **Play project**
+or **Play CSD**, or press Cmd+R on macOS or Ctrl+R elsewhere. Repeat to
+stop. Click the playback status to show the last 32 KiB of diagnostics.
+
+Each run starts a child process with a temporary CSD snapshot and `-odac`.
+Edits to the CSD buffer take effect on the next run. The working directory
+is the imported file's directory, but includes relative to the snapshot
+may resolve in the system temporary directory. The player owns the child,
+monitor and snapshot. Stopping cancels monitoring before terminating and
+reaping the child. Completion, failure and teardown release the snapshot.
+Each run has its own log.
+
+## Local macOS bundle
+
+From this directory, run `sh macos.sh` after building Blue Engine.
+The script stages the engine beside the debug binary and inside
+`target/Blue GPUI.app`. The bundle uses [Blue’s icon](../../packages/blue-app/assets/blue.icns) and includes the Roboto license and notice. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
+
+The script uses `BLUE_ENGINE_PATH`, the current worktree's
+engine build or the main checkout's build. Rebuild after changing either
+binary. The script leaves the bundle unsigned. For local ad hoc signing
+and launch, run the following from this directory.
+
+```sh
+codesign --force --sign - "target/Blue GPUI.app/Contents/MacOS/blue-engine"
+codesign --force --sign - "target/Blue GPUI.app"
+open "target/Blue GPUI.app"
+```
+
+## Checks
+
+From this directory, run the standard checks.
+
+```sh
+cargo test --locked
+cargo fmt --all --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo build --locked
+```
+
+The opt-in tests play the sine project and a quiet raw CSD on the default
+audio device, stop a second run, and check diagnostics for an invalid edit.
+Run them sequentially. The example uses the engine staged by `macos.sh`.
+Set `BLUE_ENGINE_PATH` to an absolute executable path on other platforms.
+
+```sh
+BLUE_ENGINE_PATH="$PWD/target/debug/blue-engine" cargo test --locked real_ -- --ignored --test-threads=1
+```
+
+## Provenance
+
+Original Blue code and Csound examples use the repository's
+[GPL-3.0-or-later license](../../LICENSE). `Cargo.lock` pins dependencies.
+The app uses the following components.
+
+- [Roboto 2.137](assets/fonts/NOTICE.txt), Copyright 2011 Google Inc., [Apache-2.0](../../LICENSES/Apache-2.0.txt). All 12 faces come unmodified from [Java Blue](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-plaf/src/main/resources/blue/plaf/fonts).
+- [gpui_platform_apple 0.3.0](https://crates.io/crates/gpui_platform_apple/0.3.0), Apache-2.0, Copyright 2022–2025 Zed Industries, Inc. The native macOS font test uses the same Apple text backend as the app.
+- [blue-data](../../rust/README.md#provenance), the local GPL-3.0-or-later
+  project reader and compiler with the [Blue MIT notice](../../rust/LICENSE-blue-data-MIT).
+- [GPUI Kit 1.0.0](https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a870f)
+  and [GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0), Apache-2.0.
+  Kit's bundled icons have separate [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
+- [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for scoped CSD snapshots and staged project saves.
+- [Blue Engine](../../native/blue-engine/README.md), built separately from
+  MIT source. The local Mac bundle stages the executable under Contents/MacOS.
+  See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)
+  for ZeroMQ, Boost, and Csound. Csound is installed separately.
+- [Tree-sitter 0.27.3](https://crates.io/crates/tree-sitter/0.27.3), MIT.
+- [tree-sitter-csound 1.6.9](https://github.com/PasqualeMainolfi/tree-sitter-csound/tree/54d319fa779cbb6dd0eb6bbc6c41f8cdda6a32ed),
+  MIT, copyright 2025 Pasquale Mainolfi. The editor registers the Rust
+  binding's grammar and highlight query. It maps two capture names to Kit
+  theme categories. Embedded language injections are disabled.
+
+Before distributing binaries, review the full dependency inventory and
+include corresponding source, license texts, copyrights and required notices
+including those for the icon assets.

@@ -16,7 +16,7 @@ implementation evidence](quickstart.md#implementation-closeout).
 
 ## Phase 1: Setup
 
-- [X] T001 Review `AGENTS.md`, package guidance, [constitution](../../.specify/memory/constitution.md), `LICENSING.md`, package metadata, headers, notices and manual attribution. Record the original-code scopes, stock version, branch, baseline results and any existing failures in `specs/131-dynamic-orchestra-crud/quickstart.md`.
+- [X] T001 Review `AGENTS.md`, package guidance, [constitution](https://github.com/kunstmusik/blue/blob/d2a584660bd9a3ea29c8c7c378de57ed55527d1c/.specify/memory/constitution.md), `LICENSING.md`, package metadata, headers, notices and manual attribution. Record the original-code scopes, stock version, branch, baseline results and any existing failures in `specs/131-dynamic-orchestra-crud/quickstart.md`.
 - [X] T002 [P] Build deterministic source, sparse ID, drum/lead, long release, overlapping fractional ID, mixer and Track project builders in `packages/blue-data/src/blue-data/live-orchestra-test-fixtures.ts` for tests only. Pin exact note positions and audible discriminators.
 - [X] T003 [P] Add a disposable stock host probe in `native/blue-engine/tests/cpp/test_orchestra_order.cpp` and register in `native/blue-engine/tests/cpp/CMakeLists.txt`. Reproduce public early replacement, late named writer after mixer and uncorrected private p1. Include reserved-source and no-edit controls.
 - [X] T004 [P] Reproduce conflicting ID plus Use changes corrupting channel association in `packages/blue-app/src/shared/project-editor/orchestra-assignment.test.ts`. Pin original ID, selection, channel, history, order and references on rejection. Keep the regression for T017.

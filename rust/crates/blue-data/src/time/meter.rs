@@ -1,0 +1,115 @@
+use serde::{Deserialize, Serialize};
+
+/// One position rounded to ticks (960 per beat), sixteenths with ticks,
+/// and hundredths. Each tuple begins with a one-based bar and beat.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct MusicalPosition {
+    pub bbt: (u32, u32, u32),
+    pub bbst: (u32, u32, u32, u32),
+    pub bbf: (u32, u32, u32),
+}
+
+/// A time signature starting at a one-based measure.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MeterChange {
+    pub bar: u32,
+    pub numerator: u32,
+    pub denominator: u32,
+}
+
+impl MeterChange {
+    fn scale(self) -> f64 {
+        4.0 / f64::from(self.denominator)
+    }
+    fn length(self) -> f64 {
+        f64::from(self.numerator) * self.scale()
+    }
+}
+
+/// Cached start coordinates in Csound beats. There is always a meter at bar 1.
+#[derive(Debug)]
+pub(super) struct MeterMap(Vec<(MeterChange, f64)>);
+
+impl MeterMap {
+    pub fn new(changes: Vec<MeterChange>) -> Result<Self, &'static str> {
+        let initial = MeterChange {
+            bar: 1,
+            numerator: 4,
+            denominator: 4,
+        };
+        let mut meters = std::collections::BTreeMap::from([(1, initial)]);
+        for change in changes {
+            if change.bar == 0 || change.numerator == 0 || change.denominator == 0 {
+                return Err("meter bar, numerator and denominator must be positive");
+            }
+            // Like MeterMap.add, the last change supplied at a given bar wins.
+            meters.insert(change.bar, change);
+        }
+        let mut entries = Vec::with_capacity(meters.len());
+        let mut previous = initial;
+        let mut start = 0.0;
+        for meter in meters.into_values() {
+            start += f64::from(meter.bar - previous.bar) * previous.length();
+            entries.push((meter, start));
+            previous = meter;
+        }
+        Ok(Self(entries))
+    }
+
+    pub fn at_beat(&self, beats: f64) -> Result<MusicalPosition, &'static str> {
+        if !beats.is_finite() || beats < 0.0 {
+            return Err("expected a nonnegative beat");
+        }
+        let index = self.0.partition_point(|(_, start)| *start <= beats);
+        let (meter, start) = self.0[index - 1];
+        let offset = beats - start;
+        let bars = (offset / meter.length()).floor();
+        if bars > f64::from(u32::MAX - meter.bar) {
+            return Err("bar overflow");
+        }
+        let bar = meter.bar + bars as u32;
+        let remaining = offset - bars * meter.length();
+        let units = remaining / meter.scale();
+        let whole = units.floor();
+        // Round hundredths directly from beats, never from the rounded tick.
+        let ticks = ((remaining - whole * meter.scale()) * super::PPQ / meter.scale()).round();
+        let hundredths = ((1.0 + units).fract() * 100.0).round();
+        let coordinate = |beat: f64, part: f64, base: f64| {
+            let beat = beat as u64 + u64::from(part >= base);
+            if beat > u64::from(meter.numerator) {
+                return Ok((bar.checked_add(1).ok_or("bar overflow")?, 1, 0));
+            }
+            Ok::<_, &'static str>((bar, beat as u32, if part >= base { 0 } else { part as u32 }))
+        };
+        let bbt = coordinate(whole + 1.0, ticks, super::PPQ)?;
+        let (bar, beat, ticks) = bbt;
+        Ok(MusicalPosition {
+            bbt,
+            bbst: (bar, beat, ticks / 240 + 1, ticks % 240),
+            bbf: coordinate((1.0 + units).floor(), hundredths, 100.0)?,
+        })
+    }
+
+    pub fn position(&self, bar: u32, beat: u32, fraction: f64) -> Result<f64, &'static str> {
+        if bar == 0 || beat == 0 {
+            return Err("position bar and beat start at one");
+        }
+        let index = self.0.partition_point(|(meter, _)| meter.bar <= bar);
+        let (meter, start) = self.0[index - 1];
+        if beat > meter.numerator {
+            return Err("beat exceeds active meter");
+        }
+        Ok(start
+            + f64::from(bar - meter.bar) * meter.length()
+            + f64::from(beat - 1) * meter.scale()
+            + fraction * meter.scale())
+    }
+
+    pub fn duration(&self, bars: u32, beats: u32, fraction: f64) -> f64 {
+        let meter = self.0[0].0;
+        f64::from(bars) * meter.length()
+            + f64::from(beats) * meter.scale()
+            + fraction * meter.scale()
+    }
+}

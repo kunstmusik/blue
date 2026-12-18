@@ -1,0 +1,372 @@
+mod library;
+use super::bsb::{Interface, Preset};
+use super::mixer::Parameter;
+const BSB: &str = "blue.orchestra.BlueSynthBuilder";
+use super::opcode::OpcodeList;
+use super::xml::{Element, Issue, Result, Writer};
+pub(super) use library::resolve_library;
+
+const GENERIC: &str = "blue.orchestra.GenericInstrument";
+
+const PYTHON: &str = "blue.orchestra.PythonInstrument";
+const JS: &str = "blue.orchestra.JavaScriptInstrument";
+
+#[derive(Clone, Debug)]
+pub(super) struct Arrangement(Vec<Assignment>);
+impl Arrangement {
+    pub fn read(node: &Element, warnings: &mut Vec<Issue>, id_prefix: &str) -> Result<Self> {
+        node.shape(&[], &["instrumentAssignment"], &["instrumentAssignment"])?;
+        node.required("instrumentAssignment")?;
+        Ok(Self(
+            node.many("instrumentAssignment")
+                .enumerate()
+                .map(|(i, item)| {
+                    Assignment::read(item, warnings, &format!("{id_prefix}-instrument-{i}"))
+                })
+                .collect::<Result<_>>()?,
+        ))
+    }
+    pub(super) fn append_private(&mut self, id: String, instrument: GenericInstrument) {
+        self.0.push(Assignment {
+            id,
+            enabled: true,
+            instrument,
+        });
+    }
+    pub fn iter(&self) -> std::slice::Iter<'_, Assignment> {
+        self.0.iter()
+    }
+    pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Assignment> {
+        self.0.iter_mut()
+    }
+    pub fn write(&self, w: &mut Writer) {
+        w.open("arrangement", &[]);
+        for item in self.iter() {
+            item.write(w);
+        }
+        w.close("arrangement");
+    }
+}
+// The document editor projects the first instrument.
+impl std::ops::Deref for Arrangement {
+    type Target = Assignment;
+    fn deref(&self) -> &Self::Target {
+        &self.0[0]
+    }
+}
+impl std::ops::DerefMut for Arrangement {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0[0]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Assignment {
+    pub id: String,
+    pub(super) enabled: bool,
+    pub instrument: GenericInstrument,
+}
+
+impl Assignment {
+    fn read(node: &Element, warnings: &mut Vec<Issue>, prefix: &str) -> Result<Self> {
+        if let Some(value) = node.attr("instrumentId") {
+            return Err(node.issue(
+                "reference",
+                Some("@instrumentId"),
+                Some(value),
+                "Historical instrument reference has no project library.",
+                "Restore the referenced instrument library or embed the instrument.",
+            ));
+        }
+        node.shape(
+            &["arrangementId", "isEnabled", "id", "enabled"],
+            &["instrument"],
+            &[],
+        )?;
+        for (current, legacy) in [("arrangementId", "id"), ("isEnabled", "enabled")] {
+            if node.attr(current).is_some() && node.attr(legacy).is_some() {
+                return Err(node.issue(
+                    "conflict",
+                    Some(&format!("@{legacy}")),
+                    None,
+                    "Assignment attribute aliases coexist.",
+                    "Keep only the canonical assignment attribute.",
+                ));
+            }
+        }
+        let id = node
+            .attr("arrangementId")
+            .or_else(|| node.attr("id"))
+            .unwrap_or("0")
+            .to_owned();
+        let enabled = if node.attr("enabled").is_some() {
+            node.attr_bool("enabled")?
+        } else if node.attr("isEnabled").is_some() {
+            node.attr_bool("isEnabled")?
+        } else {
+            true
+        };
+        let embedded = node.one("instrument").ok_or_else(|| {
+            node.issue(
+                "cardinality",
+                Some("instrument"),
+                None,
+                "Assignment requires one resolved instrument.",
+                "Embed the assigned instrument or load its historical project library.",
+            )
+        })?;
+        Ok(Self {
+            id,
+            enabled,
+            instrument: GenericInstrument::read(embedded, warnings, prefix)?,
+        })
+    }
+    pub fn write(&self, w: &mut Writer) {
+        w.open(
+            "instrumentAssignment",
+            &[
+                ("arrangementId", &self.id),
+                ("isEnabled", &self.enabled.to_string()),
+            ],
+        );
+        self.instrument.write(w);
+        w.close("instrumentAssignment");
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Builder {
+    editable: bool,
+    interface: Interface,
+    presets: Option<Preset>,
+    parameters: Vec<Parameter>,
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct GenericInstrument {
+    kind: &'static str,
+    enabled: bool,
+    pub(super) name: String,
+    comment: String,
+    pub(super) global_orc: String,
+    pub(super) global_sco: String,
+    pub text: String,
+    pub(super) always_on: String,
+    builder: Option<Box<Builder>>,
+    pub(super) blue_x7: Option<Box<super::blue_x7::BlueX7>>,
+    pub(super) opcodes: OpcodeList,
+}
+
+impl GenericInstrument {
+    pub(super) fn parameters(&self) -> &[Parameter] {
+        self.builder
+            .as_ref()
+            .map_or(&[], |b| b.parameters.as_slice())
+    }
+    pub(super) fn scripted(&self) -> bool {
+        matches!(self.kind, PYTHON | JS)
+    }
+    pub(super) fn expand_score(&self, text: &str) -> String {
+        self.builder
+            .as_ref()
+            .map_or_else(|| text.to_owned(), |b| b.interface.expand(text))
+    }
+    pub(super) fn expand_widgets(&mut self, base: usize) {
+        if let Some(b) = &self.builder {
+            self.text = b.interface.expand_controls(&self.text, &b.parameters, base);
+            self.always_on = b
+                .interface
+                .expand_controls(&self.always_on, &b.parameters, base);
+            self.global_orc = b
+                .interface
+                .expand_controls(&self.global_orc, &b.parameters, base);
+            self.global_sco = b
+                .interface
+                .expand_controls(&self.global_sco, &b.parameters, base);
+        }
+    }
+    pub(super) fn has_widgets(&self) -> bool {
+        self.builder.is_some()
+    }
+    pub(super) fn read(node: &Element, warnings: &mut Vec<Issue>, prefix: &str) -> Result<Self> {
+        if node.attr("type") == Some("blue.orchestra.BlueX7") {
+            let voice = super::blue_x7::BlueX7::read(node, warnings, prefix)?;
+            return Ok(Self {
+                kind: "blue.orchestra.BlueX7",
+                enabled: voice.enabled,
+                name: voice.name.clone(),
+                comment: String::new(),
+                global_orc: String::new(),
+                global_sco: String::new(),
+                text: String::new(),
+                always_on: String::new(),
+                opcodes: OpcodeList::default(),
+                builder: None,
+                blue_x7: Some(Box::new(voice)),
+            });
+        }
+        let kind = match node.attr("type") {
+            Some(GENERIC) => GENERIC,
+            Some(PYTHON) => PYTHON,
+            Some(JS) => JS,
+            Some(BSB) => BSB,
+            _ => {
+                return Err(node.issue(
+                "type",
+                Some("@type"),
+                Some(node.attr("type").unwrap_or("")),
+                "Unsupported or missing instrument type.",
+                "Use a supported instrument type or preserve the original in the separate library archive.",
+            ));
+            }
+        };
+        let mut fields = vec![
+            "name",
+            "comment",
+            "globalOrc",
+            "globalSco",
+            "instrumentText",
+            "opcodeList",
+        ];
+        let builder = if kind == BSB {
+            fields.extend([
+                "alwaysOnInstrumentText",
+                "graphicInterface",
+                "parameterList",
+                "bsbParameterList",
+                "presetGroup",
+            ]);
+            node.shape(&["type", "enabled", "editEnabled"], &fields, &[])?;
+            if let (Some(_), Some(old)) = (node.one("parameterList"), node.one("bsbParameterList"))
+            {
+                return Err(old.issue(
+                    "conflict",
+                    Some("parameterList"),
+                    Some("bsbParameterList"),
+                    "Competing parameterList and bsbParameterList aliases.",
+                    "Keep one parameter list.",
+                ));
+            }
+            let mut parameters = vec![];
+            if let Some(list) = node
+                .one("parameterList")
+                .or_else(|| node.one("bsbParameterList"))
+            {
+                list.shape(&[], &["parameter"], &["parameter"])?;
+                let mut ids = std::collections::HashSet::new();
+                for (i, item) in list.children.iter().enumerate() {
+                    let parameter = Parameter::read(item, &format!("{prefix}-parameter-{i}"))?;
+                    if !ids.insert(parameter.id.clone()) {
+                        return Err(item.unsupported("duplicate instrument parameter identity"));
+                    }
+                    parameters.push(parameter);
+                }
+            }
+            let mut interface = Interface::read(node.one("graphicInterface"))?;
+            interface.sync(&mut parameters, prefix);
+            let mut seen = std::collections::HashSet::new();
+            if parameters
+                .iter()
+                .any(|p| !seen.insert(&p.id) || !super::xml::valid_text(&p.id))
+            {
+                return Err(node.unsupported("generated parameter identity conflict"));
+            }
+            Some(Box::new(Builder {
+                parameters,
+                editable: node.attr("editEnabled").is_none() || node.attr_bool("editEnabled")?,
+                interface,
+                presets: node.one("presetGroup").map(Preset::read).transpose()?,
+            }))
+        } else {
+            node.shape(&["type", "enabled"], &fields, &[])?;
+            None
+        };
+        Ok(Self {
+            builder,
+            blue_x7: None,
+            always_on: node.string_or("alwaysOnInstrumentText", "")?,
+            opcodes: OpcodeList::read(node.one("opcodeList"), warnings)?,
+            kind,
+            enabled: node.attr("enabled").is_none() || node.attr_bool("enabled")?,
+            name: node.string_or("name", if kind == GENERIC { "untitled" } else { "" })?,
+            comment: node.string_or("comment", "")?,
+            global_orc: node.string_or("globalOrc", "")?,
+            global_sco: node.string_or("globalSco", "")?,
+            text: node.string_or("instrumentText", "")?,
+        })
+    }
+
+    pub(super) fn write(&self, w: &mut Writer) {
+        if let Some(voice) = &self.blue_x7 {
+            return voice.write(w);
+        }
+        let enabled = self.enabled.to_string();
+        let mut attrs = vec![("type", self.kind), ("enabled", &enabled)];
+        if let Some(b) = &self.builder {
+            attrs.push(("editEnabled", if b.editable { "true" } else { "false" }));
+        }
+        w.open("instrument", &attrs);
+        w.leaf("name", &self.name);
+        w.leaf("comment", &self.comment);
+        w.leaf("globalOrc", &self.global_orc);
+        w.leaf("globalSco", &self.global_sco);
+        w.leaf("instrumentText", &self.text);
+        if let Some(b) = &self.builder {
+            w.leaf("alwaysOnInstrumentText", &self.always_on);
+            b.interface.write(w);
+            if b.parameters.is_empty() {
+                w.empty("parameterList", &[]);
+            } else {
+                w.open("parameterList", &[]);
+                for p in &b.parameters {
+                    p.write(w);
+                }
+                w.close("parameterList");
+            }
+            if let Some(p) = &b.presets {
+                p.write(w);
+            }
+        }
+        self.opcodes.write(w);
+        w.close("instrument");
+    }
+}
+
+impl GenericInstrument {
+    pub(super) fn audio(name: &str, text: String) -> Self {
+        Self {
+            kind: GENERIC,
+            enabled: true,
+            name: name.into(),
+            comment: String::new(),
+            global_orc: String::new(),
+            global_sco: String::new(),
+            text,
+            always_on: String::new(),
+            builder: None,
+            blue_x7: None,
+            opcodes: Default::default(),
+        }
+    }
+    pub(super) fn evaluate(
+        &mut self,
+        session: &mut super::host::Session<'_>,
+    ) -> std::result::Result<(), super::CompileError> {
+        if self.scripted() {
+            self.text = session.script(
+                "/blueData/arrangement/instrumentAssignment/instrument",
+                if self.kind == JS {
+                    "javascript"
+                } else {
+                    "python"
+                },
+                "instrument",
+                &self.text,
+                0.,
+                None,
+            )?;
+            self.kind = GENERIC;
+        }
+        Ok(())
+    }
+}

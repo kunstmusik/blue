@@ -1,0 +1,136 @@
+{
+  "mode": "edit",
+  "rounds": 5,
+  "warmups": 2,
+  "runtime": {
+    "platform": "darwin",
+    "release": "27.0.0",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro",
+    "node": "v26.13.1",
+    "rust": "rustc 1.91.0 (f8297e351 2025-10-28)",
+    "revision": "d88265794e336344e660acc28a00654d12b55b11",
+    "timestamp": "2026-12-18T02:18:58.974Z"
+  },
+  "samples": [
+    {
+      "scenario": "wasm",
+      "i": -2,
+      "warmup": true,
+      "ms": 10984.911917,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 7678 ms",
+        "TypeScript build and validation 2901 ms",
+        "Reference 205.7 ms",
+        "node 58.6 ms",
+        "Focused diagnostic passed 264.4 ms",
+        "Total parity time 10846 ms",
+        "    Finished `wasm-dev` profile [optimized] target(s) in 7.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": -1,
+      "warmup": true,
+      "ms": 1764.9670420000002,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 1286 ms",
+        "TypeScript build and validation 66 ms",
+        "Reference 182.6 ms",
+        "node 56.9 ms",
+        "Focused diagnostic passed 239.5 ms",
+        "Total parity time 1593 ms",
+        "    Finished `wasm-dev` profile [optimized] target(s) in 1.18s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 0,
+      "warmup": false,
+      "ms": 1947.1378750000003,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 1485 ms",
+        "TypeScript build and validation 82 ms",
+        "Reference 177.2 ms",
+        "node 53.7 ms",
+        "Focused diagnostic passed 231.0 ms",
+        "Total parity time 1801 ms",
+        "    Finished `wasm-dev` profile [optimized] target(s) in 1.40s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 1,
+      "warmup": false,
+      "ms": 1516.0603339999998,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 1078 ms",
+        "TypeScript build and validation 68 ms",
+        "Reference 158.8 ms",
+        "node 51.6 ms",
+        "Focused diagnostic passed 210.4 ms",
+        "Total parity time 1360 ms",
+        "    Finished `wasm-dev` profile [optimized] target(s) in 0.98s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 2,
+      "warmup": false,
+      "ms": 1442.306875000002,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 1030 ms",
+        "TypeScript build and validation 64 ms",
+        "Reference 153.4 ms",
+        "node 48.2 ms",
+        "Focused diagnostic passed 201.7 ms",
+        "Total parity time 1298 ms",
+        "    Finished `wasm-dev` profile [optimized] target(s) in 0.94s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 3,
+      "warmup": false,
+      "ms": 1448.8610829999998,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 1034 ms",
+        "TypeScript build and validation 76 ms",
+        "Reference 152.8 ms",
+        "node 47.6 ms",
+        "Focused diagnostic passed 200.4 ms",
+        "Total parity time 1313 ms",
+        "    Finished `wasm-dev` profile [optimized] target(s) in 0.93s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 4,
+      "warmup": false,
+      "ms": 1436.4176250000019,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 1010 ms",
+        "TypeScript build and validation 63 ms",
+        "Reference 162.1 ms",
+        "node 60.1 ms",
+        "Focused diagnostic passed 222.3 ms",
+        "Total parity time 1297 ms",
+        "    Finished `wasm-dev` profile [optimized] target(s) in 0.92s"
+      ]
+    }
+  ],
+  "summary": {
+    "wasm": {
+      "medianMs": 1448.8610829999998,
+      "p95Ms": null,
+      "diskBytes": 180009097
+    }
+  }
+}

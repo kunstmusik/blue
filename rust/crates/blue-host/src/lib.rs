@@ -1,0 +1,359 @@
+//! Native opt-in project host. Each compile owns and drops its QuickJS session.
+//! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
+use blue_data::project::{HostReply, HostRequest, ProjectDocument};
+use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+const MAX_TIME: Duration = Duration::from_secs(15);
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub javascript: bool,
+    pub audio_root: Option<PathBuf>,
+    pub timeout: Duration,
+    pub cancelled: Arc<AtomicBool>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            javascript: false,
+            audio_root: None,
+            timeout: MAX_TIME,
+            cancelled: Arc::default(),
+        }
+    }
+}
+
+impl Options {
+    fn check(&self) -> Result<(), String> {
+        if self.cancelled.load(Ordering::Acquire) {
+            Err("Compilation cancelled".into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// Only explicit options activate project code or local audio. Cancellation
+/// invalidates the entire result, including work done before the last callback.
+pub fn compile(doc: &ProjectDocument, disk: bool, options: &Options) -> Result<String, String> {
+    options.check()?;
+    let mut js = None;
+    let result = doc.compile_with_host(disk, &mut |request| {
+        options.check()?;
+        match request {
+            HostRequest::Script {
+                language,
+                phase,
+                code,
+                duration,
+                ..
+            } => {
+                if language != "javascript" {
+                    return Err(format!("No native runtime for {language}"));
+                }
+                if !options.javascript {
+                    return Err("JavaScript disabled".into());
+                }
+                let session = match &js {
+                    Some(session) => session,
+                    None => js.insert(JavaScript::new().map_err(|e| e.to_string())?),
+                };
+                session
+                    .run(&phase, code, duration, options)
+                    .map(|text| HostReply::Text { text })
+            }
+            HostRequest::Audio { path } => {
+                let root = options
+                    .audio_root
+                    .as_deref()
+                    .ok_or("Audio access disabled")?;
+                resolve(root, &path).map_err(|e| e.to_string())
+            }
+        }
+    });
+    options.check()?;
+    result.map_err(|e| e.to_string())
+}
+
+struct JavaScript {
+    context: Context,
+    runtime: Runtime,
+}
+
+impl JavaScript {
+    fn new() -> rquickjs::Result<Self> {
+        let runtime = Runtime::new()?;
+        runtime.set_memory_limit(64 * 1024 * 1024);
+        // Standard language intrinsics only. Never install a module loader or host globals.
+        let context = Context::full(&runtime)?;
+        Ok(Self { context, runtime })
+    }
+
+    fn run(
+        &self,
+        phase: &str,
+        code: String,
+        duration: f64,
+        options: &Options,
+    ) -> Result<String, String> {
+        let deadline = Instant::now() + options.timeout.min(MAX_TIME);
+        let cancelled = options.cancelled.clone();
+        self.runtime.set_interrupt_handler(Some(Box::new(move || {
+            cancelled.load(Ordering::Acquire) || Instant::now() >= deadline
+        })));
+        let result = self.context.with(|ctx| {
+            let (name, setup) = if phase == "instrument" {
+                ("instrument", "var instrument = '';".to_owned())
+            } else {
+                (
+                    "score",
+                    format!("var blueDuration = {duration}; var score = '';"),
+                )
+            };
+            for source in [setup, code] {
+                let mut eval = EvalOptions::default();
+                eval.strict = false;
+                ctx.eval_with_options::<(), _>(source, eval)
+                    .catch(&ctx)
+                    .map_err(|e| e.to_string())?;
+            }
+            ctx.globals()
+                .get::<_, Option<Coerced<String>>>(name)
+                .catch(&ctx)
+                .map(|value| value.map_or_else(String::new, |s| s.0))
+                .map_err(|e| e.to_string())
+        });
+        self.runtime.set_interrupt_handler(None);
+        options.check()?;
+        if Instant::now() >= deadline {
+            return Err("JavaScript timed out".into());
+        }
+        result
+    }
+}
+
+fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
+    let root = root.canonicalize()?;
+    let file = root.join(path).canonicalize()?;
+    if !root.is_dir() || !file.starts_with(&root) || !file.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Expected a file inside the audio root",
+        ));
+    }
+    let (channels, sample_rate, frames) = wav(&mut File::open(&file)?)?;
+    let path = file
+        .to_str()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Non-Unicode audio path"))?;
+    Ok(HostReply::Audio {
+        path: path.into(),
+        channels,
+        sample_rate,
+        frames,
+    })
+}
+
+// Only uncompressed PCM and IEEE float RIFF/WAVE. Read headers, never sample payloads.
+fn wav(file: &mut File) -> io::Result<(u32, u32, u64)> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "Invalid or unsupported WAV");
+    let mut header = [0; 12];
+    file.read_exact(&mut header)?;
+    let end = 8 + u64::from(u32::from_le_bytes(header[4..8].try_into().unwrap()));
+    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" || end > file.metadata()?.len() {
+        return Err(invalid());
+    }
+    let mut pos = 12;
+    let mut format = None;
+    let mut data = None;
+    for _ in 0..4096 {
+        if pos == end {
+            break;
+        }
+        if pos + 8 > end {
+            return Err(invalid());
+        }
+        file.seek(SeekFrom::Start(pos))?;
+        let mut chunk = [0; 8];
+        file.read_exact(&mut chunk)?;
+        let bytes = u64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+        pos += 8 + bytes + (bytes % 2);
+        if pos > end {
+            return Err(invalid());
+        }
+        match &chunk[..4] {
+            b"fmt " => {
+                if bytes < 16 || format.is_some() {
+                    return Err(invalid());
+                }
+                let mut fmt = [0; 16];
+                file.read_exact(&mut fmt)?;
+                let word = |i: usize| u32::from(u16::from_le_bytes([fmt[i], fmt[i + 1]]));
+                let channels = word(2);
+                let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
+                let align = word(12);
+                let bits = word(14);
+                if !matches!((word(0), bits), (1, 8 | 16 | 24 | 32) | (3, 32 | 64))
+                    || channels == 0
+                    || rate == 0
+                    || align != channels * (bits / 8)
+                    || rate.checked_mul(align)
+                        != Some(u32::from_le_bytes(fmt[8..12].try_into().unwrap()))
+                {
+                    return Err(invalid());
+                }
+                format = Some((channels, rate, u64::from(align)));
+            }
+            b"data" => {
+                if data.replace(bytes).is_some() {
+                    return Err(invalid());
+                }
+            }
+            _ => {}
+        }
+    }
+    let (channels, rate, align) = format.ok_or_else(invalid)?;
+    let size = data.ok_or_else(invalid)?;
+    if pos != end || size == 0 || size % align != 0 {
+        return Err(invalid());
+    }
+    Ok((channels, rate, size / align))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{env, fs};
+
+    const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+    fn load(xml: &str) -> ProjectDocument {
+        let mut doc = ProjectDocument::default();
+        let report = doc.load_xml(xml, "native.blue", "native");
+        assert!(report.ok, "{:?}", report.diagnostics);
+        doc
+    }
+
+    fn script(code: &str) -> ProjectDocument {
+        let mut xml = SINE
+            .replace(
+                "GenericScore\"",
+                "JavaScriptObject\" onLoadProcessable=\"true\"",
+            )
+            .replace(
+                "<score>i1 0 2 440 0.2</score>",
+                &format!("<javaScriptCode>{code}</javaScriptCode>"),
+            )
+            .replace("GenericInstrument", "JavaScriptInstrument");
+        let start = xml.find("<instrumentText>").unwrap() + "<instrumentText>".len();
+        let end = xml.find("</instrumentText>").unwrap();
+        xml.replace_range(start..end, "instrument = 'out ' + counter;");
+        load(&xml)
+    }
+
+    fn enabled() -> Options {
+        Options {
+            javascript: true,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn isolated_session_per_compile() {
+        let doc = script(
+            "var counter = (counter || 0) + 1; score = 'i1 0 ' + blueDuration + ' ' + counter;",
+        );
+        let before = doc.project().unwrap().save_xml();
+        assert!(
+            compile(&doc, false, &Options::default())
+                .unwrap_err()
+                .contains("disabled")
+        );
+        for disk in [true, false] {
+            let result = compile(&doc, disk, &enabled()).unwrap();
+            assert!(result.contains("i1\t0.0\t2\t2"));
+            assert!(result.contains("out 2"));
+        }
+        assert_eq!(before, doc.project().unwrap().save_xml());
+    }
+
+    #[test]
+    fn errors_and_interruption_discard_output() {
+        let options = enabled();
+        let error = compile(&script("throw new Error('boom')"), false, &options).unwrap_err();
+        assert!(error.contains("boom"), "{error}");
+        let looping = script("while (true) {}");
+        let short = Options {
+            timeout: Duration::from_millis(10),
+            ..enabled()
+        };
+        assert!(
+            compile(&looping, false, &short)
+                .unwrap_err()
+                .contains("timed out")
+        );
+        options.cancelled.store(true, Ordering::Release);
+        assert!(
+            compile(&looping, false, &options)
+                .unwrap_err()
+                .contains("cancelled")
+        );
+        assert!(compile(&load(SINE), true, &options).is_err());
+    }
+
+    #[test]
+    fn reads_wav_only_inside_enabled_root() {
+        let root = env::temp_dir().join(format!(
+            "blue-host-wav-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&root).unwrap();
+        let mut bytes = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
+        bytes.extend_from_slice(&44100_u32.to_le_bytes());
+        bytes.extend_from_slice(&176400_u32.to_le_bytes());
+        bytes.extend_from_slice(b"\x04\0\x10\0data\x04\0\0\0\0\0\0\0");
+        let path = root.join("test.wav");
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(
+            resolve(&root, "test.wav").unwrap(),
+            HostReply::Audio {
+                channels: 2,
+                sample_rate: 44100,
+                frames: 1,
+                ..
+            }
+        ));
+        let doc = load(&SINE.replace("GenericScore", "AudioFile").replace(
+            "<score>i1 0 2 440 0.2</score>",
+            "<soundFileName>test.wav</soundFileName>",
+        ));
+        assert!(compile(&doc, false, &Options::default()).is_err());
+        let options = Options {
+            audio_root: Some(root.clone()),
+            ..Options::default()
+        };
+        assert!(compile(&doc, false, &options).unwrap().contains("test.wav"));
+        let inner = root.join("inner");
+        fs::create_dir(&inner).unwrap();
+        assert_eq!(
+            resolve(&inner, "../test.wav").unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        fs::write(path, &bytes[..44]).unwrap();
+        assert!(compile(&doc, false, &options).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+}

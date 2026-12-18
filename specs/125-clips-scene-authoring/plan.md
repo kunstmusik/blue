@@ -29,7 +29,7 @@ Clips uses the existing Score Tracks for columns and optional project-owned scen
 | V. Verification and performance | PASS. Retain deterministic behavior in ordinary CI and verify the user-visible workbench. | PASS. Unit, project/history, browser and cross-platform tests are mapped in the quickstart. Cover lossless copy, partial-tail admission, stale commits, detached focus and idle/running isolation. No elapsed-time proxy or speed acceptance claim. |
 | VI. License and provenance | PASS. Original code within existing scopes. | PASS. MIT Blue data code with the existing MIT AND Apache-2.0 distribution, GPL-3.0-or-later app, GFDL 1.3 manual. Java/vendor manuals are behavioral references. Existing fixture is read in place. No copied vendor code, new dependency, bundled sample or notice change is planned. |
 
-[Constitution](../../.specify/memory/constitution.md) · [Licensing](../../LICENSING.md) · [Lifecycle review](../../docs/modularization.md#lifecycle-and-gesture-review) · [Research decisions and revisions](research.md)
+[Constitution](https://github.com/kunstmusik/blue/blob/d2a584660bd9a3ea29c8c7c378de57ed55527d1c/.specify/memory/constitution.md) · [Licensing](../../LICENSING.md) · [Lifecycle review](../../docs/modularization.md#lifecycle-and-gesture-review) · [Research decisions and revisions](research.md)
 
 ## Project structure
 

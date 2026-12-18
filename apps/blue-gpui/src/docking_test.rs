@@ -1,0 +1,578 @@
+use super::Workbench;
+use crate::{csound, editor::Source};
+use gpui_kit::{
+    self as gpui, AppContext as _, Entity, Focusable, Modifiers, MouseButton, TestAppContext,
+    VisualTestContext,
+    component::{
+        Root,
+        dock::{DockPlacement, PanelId},
+    },
+    point, px,
+};
+use std::time::{Duration, Instant};
+
+fn open(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
+    open_input(cx, crate::open_input(None).unwrap())
+}
+
+fn open_input(
+    cx: &mut TestAppContext,
+    input: crate::Input,
+) -> (Entity<Workbench>, &mut VisualTestContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        csound::register();
+        crate::bind_playback(cx);
+    });
+    let mut shell = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let workbench = cx.new(|cx| Workbench::new(input, window, cx));
+        shell = Some(workbench.clone());
+        Root::new(workbench, window, cx)
+    });
+    (shell.unwrap(), cx)
+}
+
+#[gpui::test]
+fn startup_focuses_the_csd_used_for_playback(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let shell = shell.read(cx);
+        let super::Playback::Editor(source, None) = &shell.playback else {
+            panic!("expected a standalone CSD")
+        };
+        let editor = &source.read(cx).editor;
+        assert!(editor.focus_handle(cx).is_focused(window));
+        assert_eq!(editor.read(cx).value().as_ref(), csound::STARTER);
+        assert!(!shell.player.read(cx).active());
+    });
+}
+
+#[gpui::test]
+fn moving_syntax_and_resetting_layout_keeps_the_edited_buffer(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    let (area, panel, editor) = cx.update(|window, cx| {
+        let shell = shell.read(cx);
+        let area = shell.area.clone();
+        let pane = &shell.groups[2].1[0];
+        let panel = PanelId::from(pane.entity_id());
+        let source = shell.groups[0].1[0]
+            .read(cx)
+            .content
+            .clone()
+            .downcast::<Source>()
+            .ok()
+            .unwrap();
+        let editor = source.read(cx).editor.clone();
+        editor.update(cx, |state, cx| state.set_value("i 1 0 3 72", window, cx));
+        (area, panel, editor)
+    });
+    cx.run_until_parked();
+    // Drag the first tab beside the bottom dock toggle onto the center.
+    let bounds = cx.update(|_, cx| area.read(cx).bounds());
+    let from = point(bounds.left() + px(73.), bounds.bottom() - px(260.));
+    let to = point(bounds.left() + px(300.), bounds.top() + px(180.));
+    let mods = Modifiers::default();
+    cx.simulate_mouse_move(from, None, mods);
+    cx.simulate_mouse_down(from, MouseButton::Left, mods);
+    cx.simulate_mouse_move(point(from.x + px(10.), from.y), MouseButton::Left, mods);
+    cx.simulate_mouse_move(to, MouseButton::Left, mods);
+    cx.simulate_mouse_up(to, MouseButton::Left, mods);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(
+            area.read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .contains_panel(panel),
+            "bounds {bounds:?}"
+        )
+    });
+    cx.update(|window, cx| shell.update(cx, |shell, cx| shell.layout(window, cx)));
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(
+            area.read(cx)
+                .layout(DockPlacement::Bottom)
+                .unwrap()
+                .contains_panel(panel)
+        );
+        assert!(
+            !area
+                .read(cx)
+                .layout(DockPlacement::Center)
+                .unwrap()
+                .contains_panel(panel)
+        );
+        assert_eq!(editor.read(cx).value().as_ref(), "i 1 0 3 72");
+    });
+}
+
+#[gpui::test]
+#[ignore = "plays a quiet chord on the default audio device via BLUE_ENGINE_PATH"]
+fn real_csd_playback(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    let (editor, player) = cx.update(|_, cx| {
+        let shell = shell.read(cx);
+        let super::Playback::Editor(source, _) = &shell.playback else {
+            panic!()
+        };
+        (source.read(cx).editor.clone(), shell.player.clone())
+    });
+    let set_text = |text: String, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| editor.update(cx, |state, cx| state.set_value(text, window, cx)));
+    };
+    let glass = csound::STARTER.replace("0.18,", "0.015,");
+    set_text(
+        glass.replace(
+            "instr 1\n",
+            "instr 1\n    prints \"GPUI_EDITED_BUFFER\\n\"\n",
+        ),
+        cx,
+    );
+    click_play(cx);
+    assert!(cx.update(|_, cx| player.read(cx).active()));
+    let (status, log) = wait_for_exit(&player, cx);
+    assert_eq!(status, "Finished", "{log}");
+    assert!(log.contains("GPUI_EDITED_BUFFER"));
+    set_text(glass.clone(), cx);
+    click_play(cx);
+    assert!(cx.update(|_, cx| player.read(cx).active()));
+    click_play(cx);
+    assert_eq!(cx.update(|_, cx| player.read(cx).status()), "Stopped");
+    set_text(glass.replace("iHz = cpsmidinn(p4)", "iHz = )"), cx);
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let pane = &shell.groups[0].1[0];
+            shell.area.update(cx, |area, cx| {
+                area.select_panel(pane.entity_id().into(), window, cx)
+            });
+            editor.update(cx, |state, cx| state.focus(window, cx));
+        })
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(crate::RUN_KEY);
+    let (status, log) = wait_for_exit(&player, cx);
+    assert_eq!(status, "Failed", "{log}");
+    assert!(!log.contains("GPUI_EDITED_BUFFER"));
+    assert!(log.to_lowercase().contains("error"));
+}
+
+fn click_play(cx: &mut VisualTestContext) {
+    cx.simulate_click(point(px(48.), px(31.)), Modifiers::default());
+    cx.run_until_parked();
+}
+
+fn wait_for_exit(
+    player: &Entity<crate::engine::Player>,
+    cx: &mut VisualTestContext,
+) -> (String, String) {
+    let deadline = Instant::now() + Duration::from_secs(12);
+    while cx.update(|_, cx| player.read(cx).active()) {
+        assert!(Instant::now() < deadline, "engine did not finish");
+        std::thread::sleep(Duration::from_millis(25));
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+    }
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        eprintln!("{}", player.messages());
+        (player.status(), player.messages())
+    })
+}
+
+const SINE: &str = include_str!("../../../skills/blue-projects/assets/example.blue");
+
+fn project_input(xml: &str) -> (tempfile::TempDir, crate::Input) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test project.BLUE");
+    std::fs::write(&path, xml).unwrap();
+    let input = crate::open_input(Some(path.clone())).unwrap();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), xml);
+    (dir, input)
+}
+
+fn rejected(cx: &mut TestAppContext, xml: &str, reason: &str) {
+    let (_dir, input) = project_input(xml);
+    let crate::Input::Project(preview) = &input else {
+        panic!()
+    };
+    assert!(preview.csd.is_none());
+    assert!(
+        preview.diagnostics.join("\n").contains(reason),
+        "{:?}",
+        preview.diagnostics
+    );
+    let (shell, cx) = open_input(cx, input);
+    click_play(cx);
+    cx.simulate_keystrokes(crate::RUN_KEY);
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        let shell = shell.read(cx);
+        assert!(matches!(shell.playback, super::Playback::Project(_)));
+        let player = shell.player.read(cx);
+        assert_eq!(player.status(), "Ready");
+        assert!(player.messages().is_empty());
+    });
+}
+
+#[gpui::test]
+fn failed_load_disables_project_playback(cx: &mut TestAppContext) {
+    rejected(cx, "<broken>", "syntax");
+}
+
+#[gpui::test]
+fn failed_compile_disables_project_playback(cx: &mut TestAppContext) {
+    rejected(
+        cx,
+        &SINE.replace("i1 0 2 440 0.2", "i1 0 invalid"),
+        "Cannot generate CSD",
+    );
+}
+
+#[gpui::test]
+fn project_opens_with_warnings_without_starting_audio(cx: &mut TestAppContext) {
+    let xml = SINE.replacen(
+        "<score>",
+        "<timeContext><ppq>960</ppq></timeContext><score>",
+        1,
+    );
+    let (dir, input) = project_input(&xml);
+    let crate::Input::Project(preview) = &input else {
+        panic!()
+    };
+    assert_eq!(preview.path.parent(), Some(dir.path()));
+    assert!(preview.diagnostics.join("\n").contains("P-PPQ"));
+    assert!(
+        preview
+            .csd
+            .as_ref()
+            .unwrap()
+            .contains("i1\t0.0\t2\t440\t0.2")
+    );
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Ready"));
+}
+
+#[gpui::test]
+#[ignore = "plays the sine project on the default audio device via BLUE_ENGINE_PATH"]
+fn real_project_playback(cx: &mut TestAppContext) {
+    let (dir, input) = project_input(SINE);
+    let (shell, cx) = open_input(cx, input);
+    let player = cx.update(|_, cx| shell.read(cx).player.clone());
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(player.read(cx).status(), "Ready"));
+    cx.simulate_keystrokes(crate::RUN_KEY);
+    cx.run_until_parked();
+    let (status, log) = wait_for_exit(&player, cx);
+    assert_eq!(status, "Finished", "{log}");
+    click_play(cx);
+    assert!(cx.update(|_, cx| player.read(cx).active()));
+    click_play(cx);
+    assert_eq!(cx.update(|_, cx| player.read(cx).status()), "Stopped");
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("test project.BLUE")).unwrap(),
+        SINE
+    );
+}
+
+#[gpui::test]
+fn standalone_source_opens_without_unrelated_playback(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("voice.orc");
+    let text = "instr 1\nendin\n";
+    std::fs::write(&path, text).unwrap();
+    let (shell, cx) = open_input(cx, crate::open_input(Some(path)).unwrap());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let shell = shell.read(cx);
+        let panes = &shell.groups[0].1;
+        assert_eq!(panes.len(), 1);
+        let source = panes[0]
+            .read(cx)
+            .content
+            .clone()
+            .downcast::<Source>()
+            .ok()
+            .unwrap();
+        let editor = &source.read(cx).editor;
+        assert_eq!(editor.read(cx).value().as_ref(), text);
+        assert!(editor.focus_handle(cx).is_focused(window));
+        assert!(shell.groups[1].1.is_empty());
+        assert_eq!(shell.groups[2].1.len(), 2);
+        assert_eq!(shell.groups[2].1[0].read(cx).title, "Syntax");
+        assert_eq!(shell.groups[2].1[1].read(cx).title, "Output");
+        assert!(matches!(shell.playback, super::Playback::SourceOnly));
+        assert!(!shell.area.read(cx).has_dock(DockPlacement::Right));
+    });
+    cx.simulate_keystrokes(crate::RUN_KEY);
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(shell.read(cx).player.read(cx).status(), "Ready"));
+}
+
+#[gpui::test]
+fn raw_csd_still_uses_the_editable_buffer(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("raw.csd");
+    std::fs::write(&path, "raw input").unwrap();
+    let input = crate::open_input(Some(path.clone())).unwrap();
+    let (shell, cx) = open_input(cx, input);
+    cx.update(|window, cx| {
+        let super::Playback::Editor(source, cwd) = &shell.read(cx).playback else {
+            panic!()
+        };
+        assert_eq!(cwd.as_deref(), path.canonicalize().unwrap().parent());
+        let editor = source.read(cx).editor.clone();
+        assert_eq!(editor.read(cx).value().as_ref(), "raw input");
+        editor.update(cx, |state, cx| state.set_value("edited", window, cx));
+        assert_eq!(editor.read(cx).value().as_ref(), "edited");
+    });
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "raw input");
+}
+
+#[test]
+fn unreadable_project_never_reuses_the_previous_snapshot() {
+    let (dir, input) = project_input(SINE);
+    let crate::Input::Project(first) = input else {
+        panic!()
+    };
+    assert!(first.csd.is_some());
+    dir.close().unwrap();
+    let crate::Input::Project(second) = crate::open_input(Some(first.path)).unwrap() else {
+        panic!()
+    };
+    assert!(second.csd.is_none());
+    assert!(
+        second
+            .diagnostics
+            .join("\n")
+            .contains("Cannot read project")
+    );
+}
+
+#[gpui::test]
+fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &mut TestAppContext) {
+    let (_dir, input) = project_input(SINE);
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    let (editor, csd) = cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let super::Playback::Project(preview) = &shell.playback else {
+                panic!()
+            };
+            let csd = preview.read(cx).csd.clone().unwrap();
+            let source = shell.groups[0].1[0]
+                .read(cx)
+                .content
+                .clone()
+                .downcast::<Source>()
+                .ok()
+                .unwrap();
+            let editor = source.read(cx).editor.clone();
+            assert!(editor.focus_handle(cx).is_focused(window));
+            assert_eq!(editor.read(cx).cursor(), 0);
+            assert_eq!(shell.player.read(cx).status(), "Ready");
+            shell.layout(window, cx);
+            (editor, csd)
+        })
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let shell = shell.read(cx);
+        for ((place, panes), title) in
+            shell
+                .groups
+                .iter()
+                .zip(["Generated CSD", "Project details", "Output"])
+        {
+            assert_eq!(panes.len(), 1);
+            assert_eq!(panes[0].read(cx).title, title);
+            assert!(
+                shell
+                    .area
+                    .read(cx)
+                    .layout(*place)
+                    .unwrap()
+                    .contains_panel(panes[0].entity_id().into())
+            );
+        }
+        editor.update(cx, |state, cx| state.focus(window, cx));
+    });
+    cx.simulate_keystrokes("x backspace y");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(editor.focus_handle(cx).is_focused(window));
+        assert_eq!(editor.read(cx).value(), csd);
+    });
+}
+
+#[gpui::test]
+fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("edit.blue");
+    std::fs::write(&path, SINE).unwrap();
+    let input =
+        crate::parse_input(["--edit-project".into(), path.clone().into_os_string()].into_iter())
+            .unwrap();
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    let preview = cx.update(|_, cx| {
+        let super::Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.clone()
+    });
+    let old = cx.update(|window, cx| {
+        let score = preview.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |state, cx| state.set_value("i1 0 invalid", window, cx));
+        shell.update(cx, |shell, cx| {
+            shell.project_command(Command::Apply, window, cx)
+        });
+        assert!(preview.read(cx).csd.is_none());
+        assert!(preview.read(cx).history.as_ref().unwrap().dirty());
+        score
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        old.update(cx, |state, cx| {
+            state.set_value("i1 0 2 330 0.1", window, cx)
+        });
+        assert!(!preview.read(cx).pending(cx));
+        shell.update(cx, |shell, cx| {
+            shell.toggle_csd(cx);
+            assert_eq!(shell.player.read(cx).status(), "Ready");
+            shell.project_command(Command::Undo, window, cx);
+            assert!(
+                preview
+                    .read(cx)
+                    .csd
+                    .as_ref()
+                    .unwrap()
+                    .contains("i1\t0.0\t2\t440\t0.2")
+            );
+            assert!(!preview.read(cx).history.as_ref().unwrap().dirty());
+            shell.project_command(Command::Redo, window, cx);
+            assert!(preview.read(cx).csd.is_none());
+            assert_eq!(shell.player.read(cx).status(), "Ready");
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
+}
+
+#[test]
+fn edit_requires_exactly_one_blue_path() {
+    for args in [
+        vec!["--edit-project"],
+        vec!["--edit-project", "test.csd"],
+        vec!["--edit-project", "test.blue", "test.blue"],
+    ] {
+        assert!(crate::parse_input(args.into_iter().map(Into::into)).is_err());
+    }
+}
+
+#[gpui::test]
+fn project_reconciles_playback_only_on_committed_changes(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("changes.blue");
+    std::fs::write(&path, SINE).unwrap();
+    let input =
+        crate::parse_input(["--edit-project".into(), path.clone().into_os_string()].into_iter())
+            .unwrap();
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let super::Playback::Project(preview) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let preview = preview.clone();
+        let mut stops = 0;
+        let mut command = |cmd, window: &mut gpui::Window, cx: &mut gpui::App| {
+            preview.update(cx, |p, cx| p.command(cmd, |_| stops += 1, window, cx))
+        };
+        assert!(!command(Command::Apply, window, cx));
+        let score = preview.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |state, cx| {
+            state.set_value("i1 0 2 660 0.25", window, cx)
+        });
+        assert!(!command(Command::Undo, window, cx));
+        assert!(preview.read(cx).pending(cx));
+        assert!(command(Command::Apply, window, cx));
+        let generated = preview.read(cx).csd.clone().unwrap();
+        assert!(generated.contains("660"));
+        assert!(command(Command::Undo, window, cx));
+        assert_ne!(preview.read(cx).csd.as_ref(), Some(&generated));
+        assert!(command(Command::Redo, window, cx));
+        assert_eq!(preview.read(cx).csd.as_ref(), Some(&generated));
+        assert!(!command(Command::Save, window, cx));
+        assert_eq!(stops, 3);
+        assert!(!preview.read(cx).history.as_ref().unwrap().dirty());
+        assert!(
+            std::fs::read_to_string(path)
+                .unwrap()
+                .contains("i1 0 2 660 0.25")
+        );
+    });
+}
+
+#[gpui::test]
+fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("close.blue");
+    std::fs::write(&path, SINE).unwrap();
+    let input =
+        crate::parse_input(["--edit-project".into(), path.clone().into_os_string()].into_iter())
+            .unwrap();
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    let preview = cx.update(|window, cx| {
+        let super::Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let p = p.clone();
+        assert!(p.update(cx, |p, cx| p.should_close(window, cx)));
+        let score = p.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |state, cx| {
+            state.set_value("i1 0 2 660 0.25", window, cx)
+        });
+        p
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(crate::QUIT_KEY);
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.update(|window, cx| assert!(!preview.update(cx, |p, cx| p.should_close(window, cx))));
+    cx.simulate_prompt_answer("Cancel");
+    cx.run_until_parked();
+    assert!(!cx.has_pending_prompt());
+    cx.update(|window, cx| {
+        assert!(preview.read(cx).pending(cx));
+        shell.update(cx, |shell, cx| {
+            shell.project_command(crate::project::Command::Apply, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-w"
+    } else {
+        "ctrl-w"
+    });
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    // Discard only confirms the revision the user saw.
+    cx.update(|window, cx| {
+        let score = preview.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |state, cx| {
+            state.set_value("i1 0 2 330 0.25", window, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    cx.update(|_, cx| assert!(preview.read(cx).pending(cx)));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
+}

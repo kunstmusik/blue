@@ -1,0 +1,10 @@
+{
+  "name": "blue-data-parity",
+  "private": true,
+  "scripts": {
+    "setup": "node build.mjs --setup",
+    "test": "node build.mjs",
+    "test:audio": "node audio.mjs",
+    "measure": "node build.mjs --measure"
+  }
+}

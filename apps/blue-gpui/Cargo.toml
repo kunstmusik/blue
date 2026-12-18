@@ -1,0 +1,27 @@
+[package]
+name = "blue-gpui"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+blue-data = { path = "../../rust/crates/blue-data" }
+tempfile = "3.27"
+gpui-kit = { version = "=1.0.0", features = ["tree-sitter"] }
+tree-sitter = "0.27.2"
+tree-sitter-csound = { git = "https://github.com/PasqualeMainolfi/tree-sitter-csound", rev = "54d319fa779cbb6dd0eb6bbc6c41f8cdda6a32ed" }
+
+[profile.dev]
+debug = 0
+incremental = false
+
+# Reuse the library across edits without growing a second GPUI dependency cache.
+[profile.dev.package.blue-data]
+incremental = true
+
+[dev-dependencies]
+gpui-kit = { version = "=1.0.0", features = ["test-support"] }
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_platform_apple = { version = "=0.3.0", features = ["font-kit"] }

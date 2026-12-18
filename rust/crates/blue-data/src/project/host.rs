@@ -1,0 +1,102 @@
+//! One synchronous, caller-owned session per compilation. No host state survives a return.
+use super::CompileError;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum HostRequest {
+    Script {
+        language: String,
+        phase: String,
+        code: String,
+        duration: f64,
+        command: Option<String>,
+    },
+    Audio {
+        path: String,
+    },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum HostReply {
+    Text {
+        text: String,
+    },
+    Audio {
+        path: String,
+        channels: u32,
+        sample_rate: u32,
+        frames: u64,
+    },
+}
+pub type CompileHost<'a> = dyn FnMut(HostRequest) -> Result<HostReply, String> + 'a;
+pub(super) struct Session<'a>(pub Option<&'a mut CompileHost<'a>>);
+impl Session<'_> {
+    pub fn script(
+        &mut self,
+        path: &'static str,
+        language: &str,
+        phase: &str,
+        code: &str,
+        duration: f64,
+        command: Option<&str>,
+    ) -> Result<String, CompileError> {
+        if language == "external"
+            && code.trim().is_empty()
+            && command.is_none_or(|c| c.trim().is_empty())
+        {
+            return Ok(String::new());
+        }
+        let error =
+            |message: String| CompileError::new(path, format!("{language} {phase}: {message}"));
+        let host = self
+            .0
+            .as_mut()
+            .ok_or_else(|| error("requires an external runtime.".into()))?;
+        match host(HostRequest::Script {
+            language: language.into(),
+            phase: phase.into(),
+            code: code.into(),
+            duration,
+            command: command.map(String::from),
+        })
+        .map_err(error)?
+        {
+            HostReply::Text { text } if !text.contains('\0') => Ok(text),
+            _ => Err(error("Expected script text without NUL.".into())),
+        }
+    }
+    pub fn audio(&mut self, path: &'static str, file: &str) -> Result<(String, u32), CompileError> {
+        let error = |message: String| CompileError::new(path, format!("{message}: {file}"));
+        let host = self
+            .0
+            .as_mut()
+            .ok_or_else(|| error("Audio asset unavailable".into()))?;
+        match host(HostRequest::Audio { path: file.into() }).map_err(error)? {
+            HostReply::Audio {
+                path,
+                channels,
+                sample_rate,
+                frames,
+            } if !path.trim().is_empty()
+                && !path.chars().any(char::is_control)
+                && (1..=256).contains(&channels)
+                && sample_rate > 0
+                && (1..=9007199254740991).contains(&frames) =>
+            {
+                Ok((path.replace('\\', "/").replace('"', "\\\""), channels))
+            }
+            _ => Err(error("Invalid resolved audio path or metadata".into())),
+        }
+    }
+}

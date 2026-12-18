@@ -1,0 +1,221 @@
+//! Audio references and processing settings. Loading is independent of audio I/O.
+mod settings;
+use super::{
+    coordinate,
+    xml::{Element, Result, Writer, double},
+};
+use crate::time::TimeValue;
+use settings::{Excerpt, Processing};
+
+#[derive(Clone, Debug)]
+pub(super) struct AudioClip {
+    name: String,
+    file: String,
+    channels: i64,
+    audio_duration: f64,
+    file_start: f64,
+    start: TimeValue,
+    duration: TimeValue,
+    excerpt: Option<Excerpt>,
+    processing: Processing,
+    fade_in: f64,
+    fade_out: f64,
+    in_type: &'static str,
+    out_type: &'static str,
+    looping: bool,
+    color: i32,
+}
+
+fn nonnegative(node: &Element) -> Result<f64> {
+    let value = node.number()?;
+    if value < 0.0 {
+        return Err(node.issue(
+            "value",
+            None,
+            Some(node.text()?),
+            "Audio durations and fades must be nonnegative.",
+            "Supply a nonnegative value.",
+        ));
+    }
+    Ok(value)
+}
+
+fn placement(node: &Element, duration: bool) -> Result<TimeValue> {
+    let (new, old, label) = if duration {
+        ("subjectiveDuration", "duration", "duration")
+    } else {
+        ("startTime", "start", "start")
+    };
+    let scalar = |n: &Element| if duration { nonnegative(n) } else { n.number() };
+    let current = match node.one(new) {
+        Some(n) if n.attr("type") == Some("beats") => {
+            n.validate(&["type"], &[], &[], true)?;
+            let beats = n.parse_number(&n.content, "#text")?;
+            if duration && beats < 0.0 {
+                return Err(n.issue(
+                    "value",
+                    None,
+                    Some(&n.content),
+                    "Audio duration must be nonnegative.",
+                    "Supply a nonnegative duration.",
+                ));
+            }
+            Some(TimeValue::Beats(beats))
+        }
+        Some(n) if n.attr("type").is_some() => Some(coordinate::read(n, duration)?),
+        Some(n) => Some(TimeValue::Beats(scalar(n)?)),
+        None => None,
+    };
+    if let Some(n) = node.one(old) {
+        let value = TimeValue::Beats(scalar(n)?);
+        if current.is_some_and(|v| v != value) {
+            return Err(n.issue(
+                "conflict",
+                None,
+                None,
+                &format!("Audio {label} aliases disagree."),
+                &format!("Make both {label} forms agree."),
+            ));
+        }
+        return Ok(value);
+    }
+    Ok(current.unwrap_or(TimeValue::Beats(0.0)))
+}
+
+fn envelope(node: Option<&Element>) -> Result<&'static str> {
+    let Some(node) = node else {
+        return Ok("Linear");
+    };
+    Ok(match node.text()? {
+        "Linear" | "LINEAR" => "Linear",
+        "Constant Power" | "CONSTANT_POWER" => "Constant Power",
+        "Symmetric" | "S-Curve" | "S_CURVE" => "S-Curve",
+        "Fast" | "FAST" => "Fast",
+        "Slow" | "SLOW" => "Slow",
+        raw => {
+            return Err(node.issue(
+                "value",
+                None,
+                Some(raw),
+                "Unknown audio fade type.",
+                "Choose a supported fade envelope.",
+            ));
+        }
+    })
+}
+
+impl AudioClip {
+    pub(super) fn read(node: &Element) -> Result<Self> {
+        node.shape(
+            &[],
+            &[
+                "name",
+                "audioFile",
+                "numChannels",
+                "audioDuration",
+                "fileStart",
+                "startTime",
+                "start",
+                "subjectiveDuration",
+                "duration",
+                "fadeIn",
+                "fadeInType",
+                "fadeOut",
+                "fadeOutType",
+                "looping",
+                "backgroundColor",
+                "audioTiming",
+                "audioProcessing",
+            ],
+            &[],
+        )?;
+        let amount = |name| {
+            node.one(name)
+                .map(nonnegative)
+                .transpose()
+                .map(Option::unwrap_or_default)
+        };
+        let file_start = amount("fileStart")?;
+        let mut duration = placement(node, true)?;
+        let fade_in = amount("fadeIn")?;
+        let fade_out = amount("fadeOut")?;
+        let excerpt = node
+            .one("audioTiming")
+            .map(|t| Excerpt::read(t, file_start, &mut duration, fade_in + fade_out))
+            .transpose()?;
+        Ok(Self {
+            name: node.string_or("name", "")?,
+            file: node.string_or("audioFile", "")?,
+            channels: node
+                .one("numChannels")
+                .map(|n| n.integer(0, i32::MAX.into()))
+                .transpose()?
+                .unwrap_or_default(),
+            audio_duration: amount("audioDuration")?,
+            file_start,
+            start: placement(node, false)?,
+            duration,
+            excerpt,
+            processing: node
+                .one("audioProcessing")
+                .map(Processing::read)
+                .transpose()?
+                .unwrap_or_default(),
+            fade_in,
+            fade_out,
+            in_type: envelope(node.one("fadeInType"))?,
+            out_type: envelope(node.one("fadeOutType"))?,
+            looping: node.bool_or("looping", true)?,
+            color: node
+                .one("backgroundColor")
+                .map(|n| n.integer(i32::MIN.into(), u32::MAX.into()))
+                .transpose()?
+                .unwrap_or(0x404040) as i32,
+        })
+    }
+    pub(super) fn file(&self) -> &str {
+        &self.file
+    }
+    pub(super) fn bounds(
+        &self,
+        context: &crate::time::TimeContext,
+    ) -> std::result::Result<(f64, f64), &'static str> {
+        use crate::time::{TimeDuration, TimeInput, TimePosition};
+        let start = context.resolve(TimeInput::Position(TimePosition(self.start)), None)?;
+        let length = context.resolve(TimeInput::Duration(TimeDuration(self.duration)), None)?;
+        Ok((start.beats, length.beats))
+    }
+    pub(super) fn write(&self, w: &mut Writer) {
+        w.open("audioClip", &[]);
+        w.leaf("name", &self.name);
+        w.leaf("audioFile", &self.file);
+        w.leaf("numChannels", self.channels);
+        w.leaf("audioDuration", double(self.audio_duration));
+        w.leaf("fileStart", double(self.file_start));
+        coordinate::write(w, "startTime", self.start, false);
+        coordinate::write(w, "subjectiveDuration", self.duration, true);
+        if let Some(t) = &self.excerpt {
+            t.write(w)
+        }
+        self.processing.write(w);
+        w.leaf("fadeIn", double(self.fade_in));
+        w.leaf("fadeInType", self.in_type);
+        w.leaf("fadeOut", double(self.fade_out));
+        w.leaf("fadeOutType", self.out_type);
+        w.leaf("looping", self.looping);
+        w.leaf("backgroundColor", self.color);
+        w.close("audioClip");
+    }
+}
+
+impl AudioClip {
+    pub(super) fn simple_source(&self) -> Option<(&str, i64, f64)> {
+        (!self.looping
+            && self.excerpt.is_none()
+            && self.processing == Processing::default()
+            && self.fade_in == 0.
+            && self.fade_out == 0.
+            && self.file_start >= 0.)
+            .then_some((&self.name, self.channels, self.file_start))
+    }
+}

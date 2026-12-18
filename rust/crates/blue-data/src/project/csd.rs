@@ -1,0 +1,313 @@
+//! Realtime, disk, playback and Blue Live CSD generation. No engine or filesystem access.
+//! Follows @blue/data blue-data/csd-policy.ts and csd-parameter-score.ts (MIT).
+mod orchestra;
+mod playback;
+mod tempo;
+pub use playback::{
+    BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,
+    MixerGateBindings, PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
+};
+
+use super::{BlueData, ProjectDocument, VERSION, java_double, properties::Properties};
+use std::fmt::{self, Write};
+
+/// A generation failure associated with the responsible part of the project.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError {
+    pub path: &'static str,
+    pub message: String,
+}
+
+impl CompileError {
+    pub(super) fn new(path: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            path,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: {}", self.path, self.message)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Profile {
+    Realtime,
+    Disk,
+    Playback,
+    Live,
+}
+
+impl ProjectDocument {
+    pub fn compile_with_host<'a>(
+        &self,
+        disk: bool,
+        host: &'a mut super::CompileHost<'a>,
+    ) -> Result<String, CompileError> {
+        let project = self.compilable()?;
+        let mut session = super::host::Session(Some(host));
+        project.score.on_load(project.live.sounds(), &mut session)?;
+        project
+            .compile_session(
+                if disk {
+                    Profile::Disk
+                } else {
+                    Profile::Realtime
+                },
+                &mut session,
+            )
+            .map(|result| result.csd_text)
+    }
+
+    fn compilable(&self) -> Result<&BlueData, CompileError> {
+        if self.load_failed {
+            return Err(CompileError::new(
+                "/blueData",
+                "The latest project load failed. Reload a valid project before compiling.",
+            ));
+        }
+        self.project()
+            .ok_or_else(|| CompileError::new("/blueData", "No project loaded."))
+    }
+
+    /// Build a realtime snapshot only if the latest load succeeded.
+    pub fn to_csd(&self) -> Result<String, CompileError> {
+        self.compilable()?.to_csd()
+    }
+
+    /// Build a disk-render snapshot only if the latest load succeeded.
+    pub fn to_disk_csd(&self) -> Result<String, CompileError> {
+        self.compilable()?.to_disk_csd()
+    }
+}
+
+impl BlueData {
+    /// Generate an owned realtime CSD without executing code or changing this model.
+    pub fn to_csd(&self) -> Result<String, CompileError> {
+        self.compile(Profile::Realtime)
+            .map(|result| result.csd_text)
+    }
+
+    /// Use the disk audio settings and optionally render the entire project.
+    pub fn to_disk_csd(&self) -> Result<String, CompileError> {
+        self.compile(Profile::Disk).map(|result| result.csd_text)
+    }
+
+    fn compile(&self, profile: Profile) -> Result<RenderCsdResult, CompileError> {
+        self.compile_session(profile, &mut super::host::Session(None))
+    }
+    fn compile_session(
+        &self,
+        profile: Profile,
+        session: &mut super::host::Session<'_>,
+    ) -> Result<RenderCsdResult, CompileError> {
+        let props = &self.properties;
+        let (start, end) = if profile == Profile::Disk && props.disk_entire {
+            (0.0, -1.0)
+        } else {
+            (self.render_start, self.render_end)
+        };
+        let (header, count) = audio_header(props, profile)?;
+        let (mut arrangement, mixer, opcodes) = self.compile_opcodes();
+        let timeline = if profile == Profile::Live {
+            None
+        } else {
+            Some(self.score.render_timeline(
+                start,
+                end,
+                self.mixer.enabled,
+                Some(&mut arrangement),
+                session,
+                count,
+            )?)
+        };
+        if session.0.is_some()
+            && arrangement
+                .iter()
+                .any(|a| a.enabled && a.instrument.scripted())
+        {
+            for assignment in arrangement.to_mut().iter_mut().filter(|a| a.enabled) {
+                assignment.instrument.evaluate(session)?;
+            }
+        }
+        let mut instruments = orchestra::render(
+            &arrangement,
+            &mixer,
+            count,
+            profile == Profile::Disk,
+            start,
+            false,
+        )?;
+        let opcodes = opcode_section(&opcodes, &instruments.effect_opcodes);
+        let (score, prelude) = if let Some(notes) = timeline {
+            (
+                self.timeline_score(&mut instruments, start, end, profile, notes)?,
+                &instruments.prelude,
+            )
+        } else {
+            (
+                self.live_score(&mut instruments)?,
+                &instruments.live_prelude,
+            )
+        };
+        let mut global = self.global_orc.clone();
+        if profile != Profile::Live
+            && !global.is_empty()
+            && !global.ends_with('\n')
+            && !prelude.is_empty()
+        {
+            global.push('\n');
+        }
+        global.push_str(prelude);
+        let mut output = project_info(props);
+        output.push_str("<CsoundSynthesizer>\n\n<CsInstruments>\n");
+        for section in [
+            header.as_str(),
+            &global,
+            if profile == Profile::Live {
+                &instruments.live_global_orc
+            } else {
+                &instruments.global_orc
+            },
+            &opcodes,
+            &instruments.body,
+        ] {
+            output.push_str(section);
+            output.push_str("\n\n");
+        }
+        output.push_str("</CsInstruments>\n\n<CsScore>\n\n");
+        output.push_str(&self.tables);
+        output.push_str("\n\n");
+        output.push_str(&score);
+        output.push_str("\n\n</CsScore>\n\n</CsoundSynthesizer>");
+        let mut result = RenderCsdResult::new(output);
+        if matches!(profile, Profile::Playback | Profile::Live) {
+            self.bind_playback(&mut result, &instruments.gates, profile)?;
+        }
+        Ok(result)
+    }
+
+    fn timeline_score(
+        &self,
+        instruments: &mut orchestra::Orchestra,
+        start: f64,
+        end: f64,
+        profile: Profile,
+        mut notes: super::score::RenderedNotes,
+    ) -> Result<String, CompileError> {
+        if end > start {
+            let id = instruments.append_end_marker();
+            notes
+                .lines
+                .push(format!("i{id}\t{}\t0.1", java_double(end - start)));
+            notes.duration = notes.duration.max(end - start + 0.1);
+        }
+        let tempos = if profile == Profile::Playback
+            && instruments.global_sco.trim().is_empty()
+            && playback::standalone_tempo(&self.global_sco)
+        {
+            &[][..]
+        } else {
+            self.score.timing.active_tempos()
+        };
+        let global_sco = tempo::global_score(
+            &self.global_sco,
+            &instruments.global_sco,
+            tempos,
+            start,
+            end,
+            notes.duration,
+        )?;
+        instruments.finish_mixer(&mut notes.lines, &mut notes.duration)?;
+        let mut score = format!("{}\n\n", global_sco.trim_end());
+        for line in notes.lines {
+            writeln!(score, "{line}").unwrap();
+        }
+        score.push('e');
+        Ok(score)
+    }
+}
+
+fn opcode_section(project: &str, effects: &str) -> String {
+    let mut text = project.trim().to_string();
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text.push_str(effects);
+    text
+}
+
+fn project_info(props: &Properties) -> String {
+    let notes = props.notes.replace('\n', "\n; ");
+    format!(
+        ";\n; \"{}\"\n; by {}\n;\n; {notes}\n;\n; Generated by blue {VERSION} (http://blue.kunstmusik.com)\n;\n\n",
+        props.title, props.author
+    )
+}
+
+// Editable XML settings are strings. Validate the active profile here so
+// an invalid disk setting cannot disable a valid realtime preview or vice versa.
+fn audio_header(p: &Properties, profile: Profile) -> Result<(String, u32), CompileError> {
+    let (rate, block, channels, scale) = match profile {
+        Profile::Realtime | Profile::Playback | Profile::Live => (
+            &p.sample_rate,
+            &p.ksmps,
+            &p.channels,
+            p.use_zero_db.then_some(&p.zero_db),
+        ),
+        Profile::Disk => (
+            &p.disk_sample_rate,
+            &p.disk_ksmps,
+            &p.disk_channels,
+            p.disk_use_zero_db.then_some(&p.disk_zero_db),
+        ),
+    };
+    let invalid = |name: &str, value: &str| {
+        let kind = if profile == Profile::Disk {
+            "disk"
+        } else {
+            "realtime"
+        };
+        CompileError::new(
+            "/blueData/projectProperties",
+            format!("Invalid {kind} {name} value {value:?}."),
+        )
+    };
+    let positive = |value: &str| {
+        !value.contains(['\n', '\r'])
+            && value
+                .trim()
+                .parse::<f64>()
+                .is_ok_and(|v| v.is_finite() && v > 0.0)
+    };
+    if !positive(rate) {
+        return Err(invalid("sample rate", rate));
+    }
+    let count = channels
+        .trim()
+        .parse::<u32>()
+        .ok()
+        .filter(|n| (1..=256).contains(n))
+        .ok_or_else(|| invalid("channel count", channels))?;
+    if block.contains(['\n', '\r'])
+        || !block
+            .trim()
+            .parse::<u32>()
+            .is_ok_and(|v| v > 0 && v <= i32::MAX as u32 / count)
+    {
+        return Err(invalid("ksmps", block));
+    }
+    let mut header = format!("sr={rate}\nksmps={block}\nnchnls={count}");
+    if let Some(value) = scale {
+        if !positive(value) {
+            return Err(invalid("0dbfs", value));
+        }
+        write!(header, "\n0dbfs={value}").unwrap();
+    }
+    Ok((header, count))
+}

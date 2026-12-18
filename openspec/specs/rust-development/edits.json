@@ -1,0 +1,1143 @@
+{
+  "mode": "edit",
+  "rounds": 20,
+  "warmups": 3,
+  "runtime": {
+    "platform": "darwin",
+    "release": "27.0.0",
+    "arch": "arm64",
+    "cpu": "Apple M3 Pro",
+    "node": "v26.13.1",
+    "rust": "rustc 1.91.0 (f8297e351 2025-10-28)",
+    "revision": "d88265794e336344e660acc28a00654d12b55b11",
+    "timestamp": "2026-12-18T02:10:07.939Z"
+  },
+  "samples": [
+    {
+      "scenario": "check",
+      "i": -3,
+      "warmup": true,
+      "ms": 3243.127375,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.17s"]
+    },
+    {
+      "scenario": "check",
+      "i": -2,
+      "warmup": true,
+      "ms": 255.69291699999985,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": -1,
+      "warmup": true,
+      "ms": 245.90200000000004,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 0,
+      "warmup": false,
+      "ms": 244.41400000000021,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 1,
+      "warmup": false,
+      "ms": 237.06387500000028,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s"]
+    },
+    {
+      "scenario": "check",
+      "i": 2,
+      "warmup": false,
+      "ms": 251.8199999999997,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 3,
+      "warmup": false,
+      "ms": 245.53933400000005,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 4,
+      "warmup": false,
+      "ms": 247.31904199999917,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 5,
+      "warmup": false,
+      "ms": 255.2620420000003,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 6,
+      "warmup": false,
+      "ms": 248.21050000000014,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 7,
+      "warmup": false,
+      "ms": 250.39400000000023,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 8,
+      "warmup": false,
+      "ms": 242.1084579999997,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s"]
+    },
+    {
+      "scenario": "check",
+      "i": 9,
+      "warmup": false,
+      "ms": 245.81137499999932,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 10,
+      "warmup": false,
+      "ms": 242.19395799999984,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 11,
+      "warmup": false,
+      "ms": 241.75516700000026,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s"]
+    },
+    {
+      "scenario": "check",
+      "i": 12,
+      "warmup": false,
+      "ms": 246.91716600000018,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 13,
+      "warmup": false,
+      "ms": 238.59858299999996,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s"]
+    },
+    {
+      "scenario": "check",
+      "i": 14,
+      "warmup": false,
+      "ms": 249.95658399999957,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 15,
+      "warmup": false,
+      "ms": 279.2026249999999,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.21s"]
+    },
+    {
+      "scenario": "check",
+      "i": 16,
+      "warmup": false,
+      "ms": 255.42041699999936,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.18s"]
+    },
+    {
+      "scenario": "check",
+      "i": 17,
+      "warmup": false,
+      "ms": 236.35050000000047,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s"]
+    },
+    {
+      "scenario": "check",
+      "i": 18,
+      "warmup": false,
+      "ms": 239.93191699999988,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s"]
+    },
+    {
+      "scenario": "check",
+      "i": 19,
+      "warmup": false,
+      "ms": 235.32720900000095,
+      "status": 0,
+      "stages": ["    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.17s"]
+    },
+    {
+      "scenario": "test",
+      "i": -3,
+      "warmup": true,
+      "ms": 4512.512292000001,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 4.32s"]
+    },
+    {
+      "scenario": "test",
+      "i": -2,
+      "warmup": true,
+      "ms": 816.5437920000004,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": -1,
+      "warmup": true,
+      "ms": 807.8558749999993,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s"]
+    },
+    {
+      "scenario": "test",
+      "i": 0,
+      "warmup": false,
+      "ms": 823.2334580000006,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": 1,
+      "warmup": false,
+      "ms": 801.3235000000004,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s"]
+    },
+    {
+      "scenario": "test",
+      "i": 2,
+      "warmup": false,
+      "ms": 827.2145000000019,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": 3,
+      "warmup": false,
+      "ms": 816.5452089999999,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": 4,
+      "warmup": false,
+      "ms": 828.5422500000022,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s"]
+    },
+    {
+      "scenario": "test",
+      "i": 5,
+      "warmup": false,
+      "ms": 814.3768750000017,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s"]
+    },
+    {
+      "scenario": "test",
+      "i": 6,
+      "warmup": false,
+      "ms": 823.3404169999994,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": 7,
+      "warmup": false,
+      "ms": 808.8049170000013,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.59s"]
+    },
+    {
+      "scenario": "test",
+      "i": 8,
+      "warmup": false,
+      "ms": 827.3989999999976,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": 9,
+      "warmup": false,
+      "ms": 822.0199589999975,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": 10,
+      "warmup": false,
+      "ms": 833.3904170000023,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s"]
+    },
+    {
+      "scenario": "test",
+      "i": 11,
+      "warmup": false,
+      "ms": 827.7847089999996,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.60s"]
+    },
+    {
+      "scenario": "test",
+      "i": 12,
+      "warmup": false,
+      "ms": 868.1979170000013,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.64s"]
+    },
+    {
+      "scenario": "test",
+      "i": 13,
+      "warmup": false,
+      "ms": 847.2856250000004,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.61s"]
+    },
+    {
+      "scenario": "test",
+      "i": 14,
+      "warmup": false,
+      "ms": 860.0800419999978,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.62s"]
+    },
+    {
+      "scenario": "test",
+      "i": 15,
+      "warmup": false,
+      "ms": 873.5346250000002,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.64s"]
+    },
+    {
+      "scenario": "test",
+      "i": 16,
+      "warmup": false,
+      "ms": 883.1815829999978,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.63s"]
+    },
+    {
+      "scenario": "test",
+      "i": 17,
+      "warmup": false,
+      "ms": 865.7562499999985,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.62s"]
+    },
+    {
+      "scenario": "test",
+      "i": 18,
+      "warmup": false,
+      "ms": 865.5499999999993,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.62s"]
+    },
+    {
+      "scenario": "test",
+      "i": 19,
+      "warmup": false,
+      "ms": 905.2571669999998,
+      "status": 0,
+      "stages": ["    Finished `test` profile [unoptimized + debuginfo] target(s) in 0.65s"]
+    },
+    {
+      "scenario": "parity",
+      "i": -3,
+      "warmup": true,
+      "ms": 7312.580625000002,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 4499 ms",
+        "TypeScript build and validation 2346 ms",
+        "Reference 139.2 ms",
+        "native 208.0 ms",
+        "Focused diagnostic passed 347.2 ms",
+        "Total parity time 7194 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.48s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": -2,
+      "warmup": true,
+      "ms": 1187.8996249999982,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 672 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 132.8 ms",
+        "native 202.3 ms",
+        "Focused diagnostic passed 335.1 ms",
+        "Total parity time 1068 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": -1,
+      "warmup": true,
+      "ms": 1190.619458000001,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 677 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.7 ms",
+        "native 198.7 ms",
+        "Focused diagnostic passed 331.4 ms",
+        "Total parity time 1068 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 0,
+      "warmup": false,
+      "ms": 1179.0109169999996,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 662 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 131.8 ms",
+        "native 209.8 ms",
+        "Focused diagnostic passed 341.7 ms",
+        "Total parity time 1062 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 1,
+      "warmup": false,
+      "ms": 1161.8477500000008,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 657 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 131.5 ms",
+        "native 199.1 ms",
+        "Focused diagnostic passed 330.6 ms",
+        "Total parity time 1047 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.64s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 2,
+      "warmup": false,
+      "ms": 1150.2225419999959,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 656 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 132.8 ms",
+        "native 183.8 ms",
+        "Focused diagnostic passed 316.6 ms",
+        "Total parity time 1031 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.64s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 3,
+      "warmup": false,
+      "ms": 1182.1238749999975,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 665 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 131.1 ms",
+        "native 208.0 ms",
+        "Focused diagnostic passed 339.1 ms",
+        "Total parity time 1063 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 4,
+      "warmup": false,
+      "ms": 1201.2925840000025,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 687 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.0 ms",
+        "native 207.5 ms",
+        "Focused diagnostic passed 339.5 ms",
+        "Total parity time 1086 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 5,
+      "warmup": false,
+      "ms": 1174.4022089999999,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 657 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 131.2 ms",
+        "native 209.9 ms",
+        "Focused diagnostic passed 341.2 ms",
+        "Total parity time 1057 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.64s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 6,
+      "warmup": false,
+      "ms": 1184.4126250000045,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 668 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 132.4 ms",
+        "native 208.2 ms",
+        "Focused diagnostic passed 340.7 ms",
+        "Total parity time 1068 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 7,
+      "warmup": false,
+      "ms": 1190.509625000006,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 672 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 131.4 ms",
+        "native 209.2 ms",
+        "Focused diagnostic passed 340.6 ms",
+        "Total parity time 1074 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 8,
+      "warmup": false,
+      "ms": 1197.429833000002,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 671 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 130.8 ms",
+        "native 221.7 ms",
+        "Focused diagnostic passed 352.6 ms",
+        "Total parity time 1082 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 9,
+      "warmup": false,
+      "ms": 1178.030458000001,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 656 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 133.0 ms",
+        "native 214.5 ms",
+        "Focused diagnostic passed 347.6 ms",
+        "Total parity time 1062 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.64s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 10,
+      "warmup": false,
+      "ms": 1198.4702909999978,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 677 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 133.6 ms",
+        "native 211.4 ms",
+        "Focused diagnostic passed 345.0 ms",
+        "Total parity time 1083 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 11,
+      "warmup": false,
+      "ms": 1318.592709000004,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 773 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 133.6 ms",
+        "native 226.4 ms",
+        "Focused diagnostic passed 360.0 ms",
+        "Total parity time 1194 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.76s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 12,
+      "warmup": false,
+      "ms": 1230.2437500000015,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 682 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 143.4 ms",
+        "native 224.9 ms",
+        "Focused diagnostic passed 368.4 ms",
+        "Total parity time 1109 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 13,
+      "warmup": false,
+      "ms": 1213.0878329999978,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 669 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 130.4 ms",
+        "native 238.4 ms",
+        "Focused diagnostic passed 368.9 ms",
+        "Total parity time 1097 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.66s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 14,
+      "warmup": false,
+      "ms": 1218.871417000002,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 687 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 133.6 ms",
+        "native 222.9 ms",
+        "Focused diagnostic passed 356.6 ms",
+        "Total parity time 1102 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 15,
+      "warmup": false,
+      "ms": 1193.5364580000023,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 669 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 133.7 ms",
+        "native 214.6 ms",
+        "Focused diagnostic passed 348.3 ms",
+        "Total parity time 1076 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.65s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 16,
+      "warmup": false,
+      "ms": 1215.244666999999,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 679 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 132.7 ms",
+        "native 225.1 ms",
+        "Focused diagnostic passed 357.9 ms",
+        "Total parity time 1097 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 17,
+      "warmup": false,
+      "ms": 1233.9144579999993,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 687 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.4 ms",
+        "native 228.1 ms",
+        "Focused diagnostic passed 360.5 ms",
+        "Total parity time 1107 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 18,
+      "warmup": false,
+      "ms": 1217.8213329999999,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 691 ms",
+        "TypeScript build and validation 56 ms",
+        "Reference 130.2 ms",
+        "native 217.2 ms",
+        "Focused diagnostic passed 347.5 ms",
+        "Total parity time 1097 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.68s"
+      ]
+    },
+    {
+      "scenario": "parity",
+      "i": 19,
+      "warmup": false,
+      "ms": 1203.8256669999973,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 680 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 132.7 ms",
+        "native 215.8 ms",
+        "Focused diagnostic passed 348.6 ms",
+        "Total parity time 1088 ms",
+        "    Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.67s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": -3,
+      "warmup": true,
+      "ms": 7701.899208999996,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 5140 ms",
+        "TypeScript build and validation 2192 ms",
+        "Reference 136.3 ms",
+        "node 115.8 ms",
+        "Focused diagnostic passed 252.2 ms",
+        "Total parity time 7585 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 5.03s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": -2,
+      "warmup": true,
+      "ms": 1143.267292000004,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 718 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 131.6 ms",
+        "node 113.1 ms",
+        "Focused diagnostic passed 244.8 ms",
+        "Total parity time 1022 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.62s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": -1,
+      "warmup": true,
+      "ms": 1117.0827500000014,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 693 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 134.2 ms",
+        "node 115.0 ms",
+        "Focused diagnostic passed 249.3 ms",
+        "Total parity time 1001 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 0,
+      "warmup": false,
+      "ms": 1198.0260419999977,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 758 ms",
+        "TypeScript build and validation 62 ms",
+        "Reference 139.1 ms",
+        "node 118.0 ms",
+        "Focused diagnostic passed 257.1 ms",
+        "Total parity time 1079 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.66s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 1,
+      "warmup": false,
+      "ms": 1136.5366670000076,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 693 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 147.2 ms",
+        "node 115.1 ms",
+        "Focused diagnostic passed 262.3 ms",
+        "Total parity time 1017 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 2,
+      "warmup": false,
+      "ms": 1186.3686250000028,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 741 ms",
+        "TypeScript build and validation 64 ms",
+        "Reference 136.4 ms",
+        "node 115.7 ms",
+        "Focused diagnostic passed 252.1 ms",
+        "Total parity time 1059 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.64s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 3,
+      "warmup": false,
+      "ms": 1128.6503340000054,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 700 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.9 ms",
+        "node 114.8 ms",
+        "Focused diagnostic passed 247.8 ms",
+        "Total parity time 1007 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.60s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 4,
+      "warmup": false,
+      "ms": 1129.3938340000022,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 705 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.8 ms",
+        "node 114.8 ms",
+        "Focused diagnostic passed 247.6 ms",
+        "Total parity time 1012 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.61s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 5,
+      "warmup": false,
+      "ms": 1140.0206250000047,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 711 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 133.4 ms",
+        "node 116.4 ms",
+        "Focused diagnostic passed 249.9 ms",
+        "Total parity time 1022 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.61s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 6,
+      "warmup": false,
+      "ms": 1163.1040420000063,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 720 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.1 ms",
+        "node 117.9 ms",
+        "Focused diagnostic passed 250.0 ms",
+        "Total parity time 1029 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.62s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 7,
+      "warmup": false,
+      "ms": 1123.7688340000022,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 695 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.4 ms",
+        "node 116.2 ms",
+        "Focused diagnostic passed 248.7 ms",
+        "Total parity time 1003 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 8,
+      "warmup": false,
+      "ms": 1125.4440409999952,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 697 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 133.6 ms",
+        "node 115.0 ms",
+        "Focused diagnostic passed 248.7 ms",
+        "Total parity time 1006 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.60s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 9,
+      "warmup": false,
+      "ms": 1143.539625000005,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 718 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 133.3 ms",
+        "node 114.8 ms",
+        "Focused diagnostic passed 248.1 ms",
+        "Total parity time 1025 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.62s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 10,
+      "warmup": false,
+      "ms": 1104.0884159999987,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 682 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.3 ms",
+        "node 115.1 ms",
+        "Focused diagnostic passed 247.4 ms",
+        "Total parity time 988 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 11,
+      "warmup": false,
+      "ms": 1109.6946250000037,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 688 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.8 ms",
+        "node 113.4 ms",
+        "Focused diagnostic passed 246.2 ms",
+        "Total parity time 994 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 12,
+      "warmup": false,
+      "ms": 1119.5845000000118,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 695 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.8 ms",
+        "node 115.1 ms",
+        "Focused diagnostic passed 247.9 ms",
+        "Total parity time 1002 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.60s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 13,
+      "warmup": false,
+      "ms": 1111.0428329999995,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 681 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.2 ms",
+        "node 119.8 ms",
+        "Focused diagnostic passed 252.0 ms",
+        "Total parity time 993 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.58s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 14,
+      "warmup": false,
+      "ms": 1083.891208000001,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 666 ms",
+        "TypeScript build and validation 57 ms",
+        "Reference 131.2 ms",
+        "node 112.9 ms",
+        "Focused diagnostic passed 244.1 ms",
+        "Total parity time 970 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.57s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 15,
+      "warmup": false,
+      "ms": 1095.608500000002,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 677 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 130.8 ms",
+        "node 113.1 ms",
+        "Focused diagnostic passed 243.9 ms",
+        "Total parity time 981 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.58s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 16,
+      "warmup": false,
+      "ms": 1119.1312079999916,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 696 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 132.3 ms",
+        "node 113.9 ms",
+        "Focused diagnostic passed 246.2 ms",
+        "Total parity time 1002 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.60s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 17,
+      "warmup": false,
+      "ms": 1114.9860000000044,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 691 ms",
+        "TypeScript build and validation 58 ms",
+        "Reference 131.8 ms",
+        "node 113.4 ms",
+        "Focused diagnostic passed 245.2 ms",
+        "Total parity time 996 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 18,
+      "warmup": false,
+      "ms": 1116.827375000008,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 687 ms",
+        "TypeScript build and validation 59 ms",
+        "Reference 133.7 ms",
+        "node 116.3 ms",
+        "Focused diagnostic passed 250.1 ms",
+        "Total parity time 998 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.59s"
+      ]
+    },
+    {
+      "scenario": "wasm",
+      "i": 19,
+      "warmup": false,
+      "ms": 1218.8543749999953,
+      "status": 0,
+      "stages": [
+        "Rust builds and bindings 751 ms",
+        "TypeScript build and validation 61 ms",
+        "Reference 152.0 ms",
+        "node 128.7 ms",
+        "Focused diagnostic passed 280.7 ms",
+        "Total parity time 1095 ms",
+        "    Finished `wasm-dev` profile [unoptimized] target(s) in 0.65s"
+      ]
+    }
+  ],
+  "summary": {
+    "check": {
+      "medianMs": 245.67535449999968,
+      "p95Ms": 255.42041699999936,
+      "diskBytes": 40878348
+    },
+    "test": {
+      "medianMs": 828.1634795000009,
+      "p95Ms": 883.1815829999978,
+      "diskBytes": 706188256
+    },
+    "parity": {
+      "medianMs": 1197.950062,
+      "p95Ms": 1233.9144579999993,
+      "diskBytes": 805933600
+    },
+    "wasm": {
+      "medianMs": 1124.6064374999987,
+      "p95Ms": 1198.0260419999977,
+      "diskBytes": 175445092
+    }
+  }
+}

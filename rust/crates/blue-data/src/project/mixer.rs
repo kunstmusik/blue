@@ -1,0 +1,551 @@
+mod automation;
+mod resolution;
+pub(super) use automation::{Automation, Parameter};
+use automation::{PARAMETERS, ParameterDefault};
+pub(super) use resolution::Resolution;
+mod effects;
+use super::xml::Issue;
+use super::xml::{Element, Result, Writer, double, valid_text};
+pub(super) use effects::{Effect, Entry};
+
+const MASTER: &str = "Master";
+const METER_PROFILE: &str = "peak-rms-linear-plus-6";
+
+const LISTS: [(&str, &str); 2] = [("channels", "Orchestra"), ("subChannels", "SubChannels")];
+
+#[derive(Clone, Debug)]
+pub(super) struct Channel {
+    pub name: String,
+    pub output: String,
+    pub association: String,
+    pub values: [f64; 5],
+    pub ids: [String; 5],
+    pub automation: [Automation; 5],
+    pub muted: bool,
+    pub solo: bool,
+    pub chains: [Vec<Entry>; 2],
+    pub mode: String,
+}
+impl Default for Channel {
+    fn default() -> Self {
+        Self {
+            name: MASTER.into(),
+            output: MASTER.into(),
+            association: String::new(),
+            values: std::array::from_fn(|i| PARAMETERS[i].value),
+            ids: Default::default(),
+            automation: Default::default(),
+            muted: false,
+            solo: false,
+            chains: Default::default(),
+            mode: "balance".into(),
+        }
+    }
+}
+#[derive(Clone, Debug, Default)]
+struct Group {
+    association: Option<String>,
+    name: String,
+    end: usize,
+}
+#[derive(Clone, Debug, Default)]
+pub(super) struct Mixer {
+    groups: Vec<Group>,
+    list_associations: [Option<String>; 2],
+    meters: bool,
+    profile: String,
+    pub panning: bool,
+    pub law: f64,
+    pub boost: bool,
+    pub enabled: bool,
+    pub extra: f64,
+    pub sources: Vec<Channel>,
+    pub subs: Vec<Channel>,
+    pub master: Channel,
+}
+impl Mixer {
+    pub(super) fn read(root: &Element, id_prefix: &str, warnings: &mut Vec<Issue>) -> Result<Self> {
+        let node = root.one("mixer");
+        let mut result = Self {
+            law: -3.0,
+            profile: METER_PROFILE.into(),
+            ..Self::default()
+        };
+        if let Some(mixer) = node {
+            mixer.shape(
+                &["panningEnabled", "panLawDb", "panOffCenterBoost"],
+                &[
+                    "enabled",
+                    "enableMeters",
+                    "meterProfile",
+                    "channelListGroups",
+                    "channelList",
+                    "channels",
+                    "subChannels",
+                    "channel",
+                    "extraRenderTime",
+                ],
+                &["channelList"],
+            )?;
+            result.enabled = mixer.bool_or("enabled", true)?;
+            result.panning =
+                mixer.attr("panningEnabled").is_some() && mixer.attr_bool("panningEnabled")?;
+            result.boost = mixer.attr("panOffCenterBoost").is_some()
+                && mixer.attr_bool("panOffCenterBoost")?;
+            if mixer.attr("panLawDb").is_some() {
+                result.law = mixer.attr_number("panLawDb")?;
+                fixed_attr(
+                    mixer,
+                    "panLawDb",
+                    [0.0, -3.0, -4.5, -6.0].contains(&result.law),
+                )?;
+            }
+            if let Some(meters) = mixer.one("enableMeters") {
+                result.meters = meters.boolean()?;
+            }
+            if let Some(profile) = mixer.one("meterProfile") {
+                fixed_text(
+                    profile,
+                    matches!(
+                        profile.text()?,
+                        METER_PROFILE
+                            | "peak-rms-mixing-plus-6"
+                            | "k20-rms-peak"
+                            | "k14-rms-peak"
+                            | "k12-rms-peak"
+                    ),
+                )?;
+                result.profile = profile.text()?.into();
+            }
+            if let Some(extra) = mixer.one("extraRenderTime") {
+                result.extra = extra.number()?;
+                fixed_text(extra, result.extra >= 0.0)?;
+            }
+            if let Some(groups) = mixer.one("channelListGroups") {
+                groups.shape(&[], &["channelList"], &["channelList"])?;
+                for list in groups.many("channelList") {
+                    list.shape(&["association", "listName"], &["channel"], &["channel"])?;
+                    for item in list.many("channel") {
+                        result.sources.push(read_channel(item, false, warnings)?);
+                    }
+                    result.groups.push(Group {
+                        association: list
+                            .attr("association")
+                            .filter(|&a| a != "null")
+                            .map(str::to_owned),
+                        name: list
+                            .attr("listName")
+                            .filter(|&a| a != "null")
+                            .unwrap_or("")
+                            .into(),
+                        end: result.sources.len(),
+                    });
+                }
+            }
+            read_lists(mixer, &mut result, warnings)?;
+            if let Some(master) = mixer.one("channel") {
+                result.master = read_channel(master, true, warnings)?;
+            }
+        }
+        let mut unique = std::collections::BTreeSet::new();
+        for (i, id) in std::iter::once(&mut result.master)
+            .chain(&mut result.sources)
+            .chain(&mut result.subs)
+            .flat_map(|c| {
+                let mut ids = c.ids.iter_mut().collect::<Vec<_>>();
+                for entry in c.chains.iter_mut().flatten() {
+                    match entry {
+                        Entry::Send(send) => ids.push(&mut send.id),
+                        Entry::Effect(effect) => {
+                            ids.extend(effect.parameters.iter_mut().map(|p| &mut p.id))
+                        }
+                    }
+                }
+                ids
+            })
+            .enumerate()
+        {
+            if id.is_empty() {
+                if id_prefix.trim().is_empty() || !valid_text(id_prefix) {
+                    return Err(node.unwrap_or(root).unsupported("missing ID prefix"));
+                }
+                *id = format!("{id_prefix}-{i}");
+            }
+            if !unique.insert(id.as_str()) {
+                return Err(node.unwrap_or(root).issue(
+                    "reference",
+                    Some("uniqueId"),
+                    None,
+                    "Duplicate parameter identity.",
+                    "Provide distinct parameter identities and a fresh prefix.",
+                ));
+            }
+        }
+        Ok(result)
+    }
+    pub(super) fn ids(&self) -> [&str; 5] {
+        self.master.ids.each_ref().map(String::as_str)
+    }
+
+    pub(super) fn write(&self, w: &mut Writer) {
+        w.open(
+            "mixer",
+            &[
+                ("panningEnabled", &self.panning.to_string()),
+                ("panLawDb", &super::xml::number(self.law)),
+                ("panOffCenterBoost", &self.boost.to_string()),
+            ],
+        );
+        w.leaf("enabled", self.enabled);
+        w.leaf("enableMeters", self.meters);
+        w.leaf("meterProfile", &self.profile);
+        let mut start = 0;
+        if !self.groups.is_empty() {
+            w.open("channelListGroups", &[]);
+            for g in &self.groups {
+                write_list(
+                    w,
+                    g.association.as_deref(),
+                    &g.name,
+                    None,
+                    &self.sources[start..g.end],
+                );
+                start = g.end;
+            }
+            w.close("channelListGroups");
+        }
+        for (i, ((role, name), channels)) in LISTS
+            .into_iter()
+            .zip([&self.sources[start..], &self.subs[..]])
+            .enumerate()
+        {
+            write_list(
+                w,
+                self.list_associations[i].as_deref(),
+                name,
+                Some(role),
+                channels,
+            );
+        }
+        self.master.write(w);
+        w.leaf("extraRenderTime", double(self.extra));
+        w.close("mixer");
+    }
+}
+impl Channel {
+    fn write(&self, w: &mut Writer) {
+        if self.association.is_empty() {
+            w.open("channel", &[]);
+        } else {
+            w.open("channel", &[("association", &self.association)]);
+        }
+        w.leaf("name", &self.name);
+        w.leaf("outChannel", &self.output);
+        for (parameter, value) in PARAMETERS.iter().zip(self.values) {
+            w.leaf(parameter.field, double(value));
+            if parameter.field == "pan" {
+                w.leaf("stereoPanMode", &self.mode);
+            }
+        }
+        w.leaf("muted", self.muted);
+        w.leaf("solo", self.solo);
+        for (items, bin) in self.chains.iter().zip(["pre", "post"]) {
+            if items.is_empty() {
+                w.empty("effectsChain", &[("bin", bin)]);
+            } else {
+                w.open("effectsChain", &[("bin", bin)]);
+                for item in items {
+                    item.write(w);
+                }
+                w.close("effectsChain");
+            }
+        }
+        for (i, parameter) in PARAMETERS.iter().enumerate() {
+            parameter.write(w, &self.ids[i], self.values[i], &self.automation[i]);
+        }
+        w.close("channel");
+    }
+}
+fn write_list(
+    w: &mut Writer,
+    association: Option<&str>,
+    name: &str,
+    role: Option<&str>,
+    channels: &[Channel],
+) {
+    let mut attrs = vec![];
+    if let Some(a) = association {
+        attrs.push(("association", a));
+    }
+    attrs.push(("listName", name));
+    if let Some(r) = role {
+        attrs.push(("list", r));
+    }
+    if channels.is_empty() {
+        w.empty("channelList", &attrs);
+    } else {
+        w.open("channelList", &attrs);
+        for channel in channels {
+            channel.write(w);
+        }
+        w.close("channelList");
+    }
+}
+
+fn read_lists(mixer: &Element, result: &mut Mixer, warnings: &mut Vec<Issue>) -> Result<()> {
+    let mut seen = [false; 2];
+    let lists = mixer
+        .many("channelList")
+        .chain(mixer.one("channels"))
+        .chain(mixer.one("subChannels"));
+    for list in lists {
+        list.shape(
+            &["association", "list", "listName"],
+            &["channel"],
+            &["channel"],
+        )?;
+        let role = match list.name.as_str() {
+            "channelList" => list.require_attr("list")?,
+            legacy => legacy,
+        };
+        let role = if role == "SubChannels" {
+            "subChannels"
+        } else {
+            role
+        };
+        let Some(index) = LISTS.iter().position(|(name, _)| *name == role) else {
+            return Err(list.unsupported("mixer channel list role"));
+        };
+        if seen[index] {
+            return Err(list.issue(
+                "conflict",
+                Some("@list"),
+                Some(role),
+                "Competing mixer channel lists.",
+                "Keep one list for each role.",
+            ));
+        }
+        seen[index] = true;
+        result.list_associations[index] = list
+            .attr("association")
+            .filter(|&a| a != "null")
+            .map(str::to_owned);
+        let channels = if index == 0 {
+            &mut result.sources
+        } else {
+            &mut result.subs
+        };
+        for item in list.many("channel") {
+            channels.push(read_channel(item, false, warnings)?);
+        }
+        if let Some(value) = list.attr("list") {
+            fixed_attr(
+                list,
+                "list",
+                value == role || (value == "SubChannels" && role == "subChannels"),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn read_channel(master: &Element, direct: bool, warnings: &mut Vec<Issue>) -> Result<Channel> {
+    master.shape(
+        &["association"],
+        &[
+            "name",
+            "outChannel",
+            "association",
+            "level",
+            "pan",
+            "stereoPanMode",
+            "panWidth",
+            "dualPanLeft",
+            "dualPanRight",
+            "muted",
+            "solo",
+            "effectsChain",
+            "send",
+            "parameter",
+        ],
+        &["effectsChain", "parameter", "send"],
+    )?;
+    let mut channel = Channel::default();
+    let name = master.required("name")?;
+    channel.name = name.text()?.to_owned();
+    if channel.name == "master" {
+        channel.name = MASTER.into();
+    }
+    fixed_text(
+        name,
+        !channel.name.is_empty() && (!direct || channel.name == MASTER),
+    )?;
+    channel.output = master.string_or("outChannel", MASTER)?;
+    if channel.output == "master" {
+        channel.output = MASTER.into();
+    }
+    if let Some(attr) = master.attr("association") {
+        if master.one("association").is_some() {
+            return Err(master.unsupported("duplicate association"));
+        }
+        channel.association = attr.to_owned();
+    } else {
+        channel.association = master.string_or("association", "")?;
+    }
+    if channel.association == "null" {
+        channel.association.clear();
+    }
+    channel.mode = master.string_or("stereoPanMode", "balance")?;
+    if !matches!(channel.mode.as_str(), "balance" | "stereoPan" | "dualPan") {
+        return Err(master.unsupported("stereo pan mode"));
+    }
+    channel.muted = master.bool_or("muted", false)?;
+    channel.solo = master.bool_or("solo", false)?;
+    for (i, p) in PARAMETERS.iter().enumerate() {
+        if let Some(value) = master.one(p.field) {
+            let n = value.number()?;
+            fixed_text(value, i == 0 || (0.0..=1.0).contains(&n))?;
+            channel.values[i] = n;
+        }
+    }
+    let mut seen_bins = [false; 2];
+    for chain in master.many("effectsChain") {
+        chain.shape(&["bin"], &["effect", "send"], &["effect", "send"])?;
+        let bin = chain.attr("bin").unwrap_or("post");
+        let index = match bin {
+            "pre" => 0,
+            "post" => 1,
+            _ => return Err(chain.unsupported("effects chain bin")),
+        };
+        if seen_bins[index] {
+            return Err(chain.issue(
+                "conflict",
+                Some("@bin"),
+                Some(bin),
+                "Competing effect chains.",
+                "Keep one chain for each bin.",
+            ));
+        }
+        seen_bins[index] = true;
+        if index == 1 && chain.attr("bin").is_some() && master.one("send").is_some() {
+            return Err(chain.unsupported("competing direct and post sends"));
+        }
+        for item in &chain.children {
+            channel.chains[index].push(Entry::read(item, warnings)?);
+        }
+    }
+    for item in master.many("send") {
+        channel.chains[1].push(Entry::read(item, warnings)?);
+    }
+    let mut ids = [None; 5];
+    let mut seen = [false; 5];
+    for parameter in master.many("parameter") {
+        let name = parameter.require_attr("name")?;
+        let Some(index) = PARAMETERS.iter().position(|p| p.name == name) else {
+            return Err(parameter.unsupported("Master parameter name"));
+        };
+        if seen[index] {
+            return Err(parameter.issue(
+                "cardinality",
+                Some("@name"),
+                Some(name),
+                "Duplicate Master parameter.",
+                "Keep one parameter with this name.",
+            ));
+        }
+        seen[index] = true;
+        channel.automation[index] = PARAMETERS[index].read(parameter)?;
+        if let Some(id) = parameter.attr("uniqueId") {
+            if id.trim().is_empty() {
+                return Err(parameter.issue(
+                    "value",
+                    Some("@uniqueId"),
+                    Some(id),
+                    "Parameter identity must not be empty.",
+                    "Supply a nonempty parameter identity.",
+                ));
+            }
+            if ids.contains(&Some(id)) {
+                return Err(parameter.issue(
+                    "conflict",
+                    Some("@uniqueId"),
+                    Some(id),
+                    "Duplicate Master parameter identity.",
+                    "Supply a distinct identity for each parameter.",
+                ));
+            }
+            ids[index] = Some(id);
+        }
+    }
+    channel.ids = ids.map(|id| id.unwrap_or("").to_owned());
+    Ok(channel)
+}
+
+fn fixed_text(element: &Element, valid: bool) -> Result<()> {
+    fixed(element, None, Some(element.text()?), valid)
+}
+
+fn fixed_attr(element: &Element, name: &str, valid: bool) -> Result<()> {
+    fixed(
+        element,
+        Some(&format!("@{name}")),
+        element.attr(name),
+        valid,
+    )
+}
+
+fn fixed(element: &Element, member: Option<&str>, value: Option<&str>, valid: bool) -> Result<()> {
+    if valid {
+        Ok(())
+    } else {
+        Err(element.issue(
+            "value",
+            member,
+            value,
+            "Unsupported mixer setting.",
+            "Use supported mixer values.",
+        ))
+    }
+}
+
+// Iterative reverse postorder keeps deep projects off the WASM stack.
+// Rendering validates forward destinations before emitting any routing code.
+impl Mixer {
+    pub(super) fn render_subs(&self) -> Vec<&Channel> {
+        let indices = self
+            .subs
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.name.as_str(), i))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let mut seen = vec![false; self.subs.len()];
+        let mut ordered = Vec::new();
+        for root in 0..self.subs.len() {
+            let mut pending = vec![(root, false)];
+            while let Some((i, exit)) = pending.pop() {
+                let c = &self.subs[i];
+                if exit {
+                    ordered.push(c);
+                    continue;
+                }
+                if seen[i] {
+                    continue;
+                }
+                seen[i] = true;
+                pending.push((i, true));
+                for entry in c.chains.iter().flatten().rev() {
+                    if let Entry::Send(send) = entry
+                        && let Some(&j) = indices.get(send.target.as_str())
+                    {
+                        pending.push((j, false));
+                    }
+                }
+                if let Some(&j) = indices.get(c.output.as_str()) {
+                    pending.push((j, false));
+                }
+            }
+        }
+        ordered.reverse();
+        ordered
+    }
+}

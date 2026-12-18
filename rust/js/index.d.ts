@@ -1,0 +1,76 @@
+export interface ProjectBindings {
+  Project: new () => {
+    loadXml(xml: string, label: string, idPrefix: string): string;
+    inspect(): string;
+    saveXml(): string;
+    edit(input: string): string;
+    toCSD(): string;
+    toDiskCSD(): string;
+    compileStep(disk: boolean, replies: string): string;
+    free(): void;
+  };
+}
+
+export interface LoadReport {
+  ok: boolean;
+  diagnostics: {
+    source: { kind: string; label: string };
+    code: string;
+    severity: 'warning' | 'error';
+    path: string;
+    member?: string;
+    value?: string;
+    message: string;
+    recovery: string;
+    line?: number;
+    column?: number;
+  }[];
+}
+
+export interface ProjectView {
+  title: string;
+  scoreText: string;
+  instrumentText: string;
+  arrangementId: string;
+  parameterIds: [string, string, string, string, string];
+}
+
+export interface ProjectEdit {
+  title?: string | null;
+  scoreText?: string | null;
+}
+
+export type HostRequest =
+  | { kind: 'audio'; path: string }
+  | {
+      kind: 'script';
+      language: string;
+      phase: string;
+      code: string;
+      duration: number;
+      command: string | null;
+    };
+export type HostReply =
+  | { kind: 'audio'; path: string; channels: number; sampleRate: number; frames: number }
+  | { kind: 'text'; text: string };
+
+export interface HostSession {
+  resolve(request: HostRequest, signal: AbortSignal): HostReply | Promise<HostReply>;
+  dispose(): void | Promise<void>;
+}
+
+export interface CompileOptions {
+  disk?: boolean;
+  signal?: AbortSignal;
+  openSession?: (signal: AbortSignal) => HostSession | Promise<HostSession>;
+}
+
+export class BlueProject {
+  constructor(bindings: ProjectBindings);
+  load(xml: string, label: string, idPrefix: string): LoadReport;
+  inspect(): ProjectView;
+  saveXml(): string;
+  edit(change: ProjectEdit): ProjectEdit;
+  compile(options?: CompileOptions): Promise<string>;
+  close(): void;
+}

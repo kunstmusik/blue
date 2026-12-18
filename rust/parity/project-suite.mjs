@@ -1,0 +1,535 @@
+import { selectProjects } from './selection.mjs';
+import { projectCases4 } from './project4.mjs';
+import { blueX7Cases } from './blue-x7.mjs';
+// Host-side oracle only. Each implementation receives the same XML and edit.
+import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
+import { scoreCases } from './score4.mjs';
+import { orchestraCases } from './orchestra4.mjs';
+import { compilePair } from './exercise.mjs';
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { referenceRequire } from './reference-build.mjs';
+const { appendFtgenTableNumbers } = referenceRequire('blue-data/csd-parameter-score.js');
+const { Tables, readProjectXml } = referenceRequire('index.js');
+
+const sparse = readFileSync(
+  new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
+  'utf8',
+);
+const edit = { title: 'Rust & Blue', scoreText: 'i1 0 2 660 0.25' };
+
+function parameters(project) {
+  const master = project.getMixer().getMaster();
+  return [
+    master.getLevelParameter(),
+    master.getPanParameter(),
+    master.getPanWidthParameter(),
+    master.getDualPanLeftParameter(),
+    master.getDualPanRightParameter(),
+  ];
+}
+function load(xml) {
+  const result = readProjectXml(xml);
+  assert.deepEqual(result.diagnostics, []);
+  assert.ok(result.ok);
+  return result.value;
+}
+function inspect(project) {
+  return {
+    title: project.getProjectProperties().title,
+    scoreText: project.getScore()[0][0][0].getScoreText(),
+    instrumentText: project.getArrangement().getInstrument(0).getText(),
+    arrangementId: project.getArrangement().getInstrumentId(0),
+    parameterIds: parameters(project).map((p) => p.getUniqueId()),
+  };
+}
+function assignIds(project, prefix) {
+  parameters(project).forEach((p, index) => p.setUniqueId(prefix + '-' + index));
+}
+
+// The sparse fixture omits the mixer. Freeze IDs for one independent TypeScript
+// save, then exercise both preservation and fresh allocation. No XML redaction.
+const first = load(sparse);
+assert.equal(
+  new Set([...inspect(first).parameterIds, ...inspect(load(sparse)).parameterIds]).size,
+  10,
+);
+assignIds(first, 'fixture-master');
+const canonical = first.saveToString();
+assert.equal(load(canonical).saveToString(), canonical);
+
+export function projectSuite(matches, prefixes = new Map()) {
+  const cases = [];
+  const expected = [];
+  const selected = selectProjects(fixtures, matches);
+  for (const { name, xml, options, subset } of selected) {
+    if (subset) {
+      cases.push({ name, xml, edit, prefix: prefixes.get(name) ?? randomUUID() });
+      expected.push(null);
+    } else evaluate(name, xml, options);
+  }
+  return {
+    cases,
+    setup,
+    matched: selected.filter((f) => matches(f.family, f.name)).length,
+    verifyProjects: (host, results) => verifyProjects(host, results, cases, expected),
+  };
+
+  // Every successful XML fixture also exercises generation unless the case
+  // explicitly covers a wider XML-only domain.
+  function evaluate(
+    name,
+    xml,
+    {
+      reject = false,
+      change = edit,
+      missingId,
+      legacyX7,
+      requiresHost = false,
+      compile = reject || requiresHost ? undefined : 'both',
+    } = {},
+  ) {
+    if (
+      !['sparse', 'fresh sparse', 'canonical', 'empty text', 'invalid note', 'recovery'].includes(
+        name,
+      )
+    ) {
+      assert.ok(xml !== sparse && xml !== canonical, 'Fixture was unchanged for ' + name);
+    }
+    const prefix = prefixes.get(name) ?? 'param-' + randomUUID();
+    const report = readProjectXml(xml, { kind: 'project', label: name });
+    assert.equal(report.ok, !reject, name + ' ' + JSON.stringify(report.diagnostics));
+    const playback = !!compile && compile !== 'invalidEdit';
+    const runtime = runtimeNames.has(name);
+    const profiles = (p) => ({
+      ...(playback && playbackReference(p)),
+      ...(runtime && runtimeReference(p)),
+    });
+    cases.push({
+      name,
+      xml,
+      prefix,
+      edit: change,
+      compile: compile || null,
+      playback,
+      runtime,
+      requiresHost,
+    });
+    const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
+    if (report.ok) {
+      const p = report.value;
+      if (!xml.includes('<mixer')) assignIds(p, prefix);
+      if (missingId !== undefined) parameters(p)[missingId].setUniqueId(prefix + '-' + missingId);
+      if (legacyX7 !== undefined) {
+        const voice = p.getArrangement().getInstrument(legacyX7);
+        voice
+          .getParameters()
+          .forEach((param, i) =>
+            param.setUniqueId(prefix + '-instrument-' + legacyX7 + '-x7-' + i),
+          );
+      }
+      const tables = new Tables(p.getTableSet());
+      appendFtgenTableNumbers(p.getGlobalOrcSco().getGlobalOrc(), tables);
+      result.tables = Array.from({ length: 4 }, () => tables.getOpenFTableNumber());
+      result.before = p.saveToString();
+      result.csd = [];
+      if (compile) {
+        const initial = compilePair(p, () => p.saveToString(), false, profiles);
+        const reloaded = load(result.before);
+        assert.deepEqual(
+          compilePair(reloaded, () => reloaded.saveToString(), false, profiles),
+          initial,
+          name,
+        );
+        result.csd.push(initial, initial);
+      }
+      p.getProjectProperties().title = change.title;
+      p.getScore()[0][0][0].setScoreText(change.scoreText);
+      result.edited = p.saveToString();
+      result.view = inspect(p);
+      const saved = load(result.edited);
+      assert.equal(saved.saveToString(), result.edited, name);
+      if (compile) {
+        const invalid = compile === 'invalidEdit';
+        const after = compilePair(p, () => p.saveToString(), invalid, profiles);
+        assert.deepEqual(
+          compilePair(saved, () => saved.saveToString(), invalid, profiles),
+          after,
+          name,
+        );
+        result.csd.push(after, after);
+        if (name === 'sparse' || name === 'canonical') {
+          for (const pair of result.csd) {
+            assert.match(pair.toCSD, /^ksmps=64$/m);
+            assert.match(pair.toDiskCSD, /^ksmps=1$/m);
+          }
+          for (const text of [after.toCSD, after.toDiskCSD]) {
+            assert.match(text, /^i1\t0\.0\t2\t660\t0\.25$/m);
+            assert.match(text, /^; "Rust & Blue"$/m);
+          }
+        }
+      }
+    }
+    expected.push(result);
+  }
+}
+
+const fixtures = [];
+let family = 'project';
+function add(name, xml, options) {
+  fixtures.push({ name, xml, options, family });
+}
+function rejectSubset(name, xml) {
+  fixtures.push({ name, xml, subset: true, family });
+}
+function replace(xml, search, replacement) {
+  const next = xml.replace(search, replacement);
+  assert.notEqual(next, xml, String(search));
+  return next;
+}
+const withTiming = (fields) =>
+  replace(sparse, '<score>', '<timeContext>' + fields + '</timeContext><score>');
+add('sparse', sparse);
+add('canonical', canonical);
+add('invalid note', canonical, {
+  change: { ...edit, scoreText: 'i1 0' },
+  compile: 'invalidEdit',
+});
+add(
+  'distinct realtime and disk settings',
+  sparse
+    .replace('<ksmps>64', '<ksmps>32')
+    .replace('<channels>2', '<channels>1')
+    .replace('<zeroDbFS>1', '<zeroDbFS>2')
+    .replace('<diskSampleRate>44100', '<diskSampleRate>48000')
+    .replace('<diskKsmps>1', '<diskKsmps>8')
+    .replace('<diskChannels>2', '<diskChannels>4')
+    .replace('<diskZeroDbFS>1', '<diskZeroDbFS>4'),
+);
+add(
+  'global text and tables',
+  canonical
+    .replace('<tables>', '<tables>f 1 0 16 10 1')
+    .replace('<globalOrcSco>\n    <globalOrc>', '<globalOrcSco>\n    <globalOrc>; orchestra')
+    .replace('\n    <globalSco>', '\n    <globalSco>; global score'),
+);
+add(
+  'instrument globals and multiple notes',
+  canonical
+    .replace('<globalOrc>', '<globalOrc>giExample init 3')
+    .replace('<globalSco>', '<globalSco>; instrument score')
+    .replace('i1 0 2 440 0.2', 'i1 0 1 440 0.2&#10;i1 1 1 550 0.3'),
+);
+add(
+  'scaled and offset phrase',
+  sparse
+    .replace(/(GenericScore"[\s\S]*?<csoundBeats>)0/, (_, prefix) => prefix + '0.5')
+    .replace('<csoundBeats>2', '<csoundBeats>3')
+    .replace('i1 0 2 440 0.2', 'i1 0.25 1.25 440 0.2'),
+);
+add(
+  'cropped render window',
+  canonical
+    .replace('<renderStartTime>0', '<renderStartTime>0.5')
+    .replace('<renderEndTime>-1', '<renderEndTime>1.5'),
+);
+add(
+  'disk ignores selected window',
+  canonical
+    .replace('<diskAlwaysRenderEntireProject>false', '<diskAlwaysRenderEntireProject>true')
+    .replace('<renderStartTime>0', '<renderStartTime>0.25')
+    .replace('<renderEndTime>-1', '<renderEndTime>1.5')
+    .replace('<useZeroDbFS>true', '<useZeroDbFS>false')
+    .replace(
+      '<globalSco>',
+      '<globalSco>; &lt;TOTAL_DUR&gt; &lt;PROCESSING_START&gt; &lt;RENDER_START&gt;',
+    ),
+);
+const ramp = canonical
+  .replace('<tempoMap>\n        <enabled>false', '<tempoMap>\n        <enabled>true')
+  .replace('tempo="60" curve="CONSTANT"', 'tempo="65" curve="LINEAR"')
+  .replace(
+    '</tempoMap>',
+    '<tempoPoint tempo="125" curve="CONSTANT" beat="8"/><tempoPoint tempo="80" curve="CONSTANT" beat="10"/></tempoMap>',
+  )
+  .replace('<globalSco>', '<globalSco>; &lt;RENDER_START_ABSOLUTE&gt;');
+add('ramp and stepped tempo', ramp);
+add(
+  'clipped ramp and absolute start',
+  ramp
+    .replace('<renderStartTime>0', '<renderStartTime>0.25')
+    .replace('<renderEndTime>-1', '<renderEndTime>1.5'),
+);
+add(
+  'assignment substitutions and pre and once sections',
+  canonical
+    .replace('<name>Sine</name>', '<name>Sine&#10;Voice</name>')
+    .replace('<instrumentText>', '<instrumentText>; &lt;INSTR_NAME&gt; &lt;INSTR_ID&gt;&#10;')
+    .replace(
+      '<globalOrc>',
+      '<globalOrc>; head&#10;;[pre]{&#10;; init&#10;;}&#10;;[once]{&#10;giTest&lt;INSTR_ID&gt; init 1&#10;;}&#10;;[once]{&#10;giTest&lt;INSTR_ID&gt; init 1&#10;;}',
+    )
+    .replace('<globalSco>', '<globalSco>; number &lt;INSTR_ID&gt;')
+    .replace('<notes>', '<notes>line one&#10;line two'),
+);
+add('disabled assignment', canonical.replace('isEnabled="true"', 'isEnabled="false"'));
+add('muted layer', canonical.replace('muted="false"', 'muted="true"'));
+add(
+  'carried fields and tied fractional event',
+  sparse.replace('i1 0 2 440 0.2', '; intro&#10;i 1.01 0 -1 440 0.20 // tie&#10;i1.02 1 3 220'),
+);
+for (const [name, mode] of [
+  ['repeat classic', 1],
+  ['repeat and clip', 3],
+]) {
+  add(
+    name,
+    canonical
+      .replace('<csoundBeats>2', '<csoundBeats>1.75')
+      .replace('<timeBehavior>0</timeBehavior>', '<timeBehavior>' + mode + '</timeBehavior>')
+      .replace(/(GenericScore"[\s\S]*?<repeatPoint>)-1.0/, (_, prefix) => prefix + '1')
+      .replace('i1 0 2 440 0.2', 'i1 0.5 1 440 0.2&#10;i1 0 0.5 660 0.3'),
+  );
+}
+add('fresh sparse', sparse);
+add('missing pan ID', replace(canonical, ' uniqueId="fixture-master-1"', ''), { missingId: 1 });
+add(
+  'historical score and time aliases',
+  sparse
+    .replace('2.10.1', '2.10.0_dev')
+    .replaceAll('startTime', 'startTimePosition')
+    .replaceAll('subjectiveDuration', 'subjectiveDurationTD')
+    .replace('<score>i1 0 2 440 0.2</score>', '<scoreText>i1 0 2 440 0.2</scoreText>'),
+);
+add(
+  'legacy Live flags',
+  canonical
+    .replace('<commandLineEnabled>false</commandLineEnabled>', '')
+    .replace('<commandLineOverride>false</commandLineOverride>', ''),
+);
+add(
+  'code and attributes',
+  sparse
+    .replace('name="Layer 1"', 'name="L&#9;&quot; &amp; &#13;&#10; 🎵"')
+    .replace('ifreq = p4', '<![CDATA[  ifreq = p4 ; a < b && b > c]]><!-- split -->&#13;')
+    .replace('i1 0 2 440 0.2', '  i1&#9;0 2 440 0.2&#13;&#10;  '),
+  { change: { title: '  演奏 <&> 🎻  ', scoreText: '\ti1 0 2 660 0.25 ; <>&\r\n  ' } },
+);
+add('empty text', canonical, { change: { title: '', scoreText: '' } });
+add(
+  'current settings and code',
+  canonical
+    .replace('<tables></tables>', '<tables>f 1 0 16 10 1&#10;</tables>')
+    .replace('<globalSco></globalSco>', '<globalSco>  ; &lt;score&gt;&#10;</globalSco>')
+    .replace('<scratchText></scratchText>', '<scratchText>  a &amp; b  </scratchText>')
+    .replace('<renderStartTime>0', '<renderStartTime>1.25e-7')
+    .replace('<renderEndTime>-1', '<renderEndTime>1.5')
+    .replace('fixture-master-4', 'id-&quot;5&quot;&amp;')
+    .replace('arrangementId="1"', 'arrangementId="voice &amp; one"')
+    .replace('<liveCodeText></liveCodeText>', '<liveCodeText>  i1 0 1 220 0.2  </liveCodeText>'),
+  { compile: null }, // Preserved IDs with spaces and ampersands are not single Csound labels.
+);
+add(
+  'typed tempo and changed meter',
+  canonical
+    .replace('tempo="60" curve="CONSTANT"', 'tempo="80" curve="LINEAR"')
+    .replace('</tempoMap>', '<tempoPoint tempo="125" curve="CONSTANT" beat="8"/></tempoMap>')
+    .replace('<numBeats>4', '<numBeats>7')
+    .replace('<beatLength>4', '<beatLength>8'),
+);
+add(
+  'old assignment and media aliases',
+  sparse
+    .replace('arrangementId="1" isEnabled', 'id="1" enabled')
+    .replace(
+      '</projectProperties>',
+      '<copyToMediaFolderOnImport>false</copyToMediaFolderOnImport></projectProperties>',
+    ),
+);
+add(
+  'old root PolyObject, context and score text',
+  sparse
+    .replace('2.10.1', '2.2.0')
+    .replace(
+      '  <score>\n',
+      '  <timeContext><sampleRate>44100</sampleRate><tempo>70</tempo></timeContext>\n',
+    )
+    .replace('  </score>\n', '')
+    .replace('<score>i1 0 2 440 0.2</score>', '<scoreText>i1 0 2 440 0.2</scoreText>'),
+);
+add('old root timing', withTiming('<tempo>92.5</tempo>'));
+add(
+  'same contexts',
+  canonical.replace(
+    '<arrangement>',
+    '<timeContext><smpteFrameRate>24</smpteFrameRate></timeContext><arrangement>',
+  ),
+);
+add(
+  'rate transfer',
+  withTiming('<sampleRate>48000</sampleRate>').replace('<sampleRate>44100</sampleRate>', ''),
+);
+add('historical redundant values', withTiming('<sampleRate>44100</sampleRate><ppq>960</ppq>'));
+add(
+  'score timing warning',
+  sparse.replace('<score>', '<score><timeContext><ppq>960</ppq></timeContext>'),
+);
+
+const invalid = [
+  ['syntax', sparse.replace('</title>', '</broken>')],
+  ['wrong root', '<notBlue/>'],
+  ['invalid version', sparse.replace('2.10.1', '2.not.a.version')],
+  ['unknown attribute', sparse.replace('<title>', '<title extra="yes">')],
+  ['unknown nested child', canonical.replace('<scratchText>', '<other/><scratchText>')],
+  ['duplicate section', sparse.replace('<score>', '<score/><score>')],
+  [
+    'duplicate nested field',
+    sparse.replace('<instrumentText>', '<name>duplicate</name><instrumentText>'),
+  ],
+  [
+    'conflicting score text',
+    sparse.replace('</score>', '</score><scoreText>i1 0 3 880</scoreText>'),
+  ],
+  [
+    'conflicting media copy settings',
+    sparse.replace(
+      '</projectProperties>',
+      '<copyToMediaFolderOnImport>false</copyToMediaFolderOnImport><copyToMediaFileOnImport>true</copyToMediaFileOnImport></projectProperties>',
+    ),
+  ],
+  ['tempo conflict', canonical.replace('<tempoMap>', '<tempo>88</tempo><tempoMap>')],
+  ['empty measure', canonical.replace('<numBeats>4', '<numBeats>0')],
+  ['inconsistent Live rows', canonical.replace('columns="1" rows="8"', 'columns="1" rows="7"')],
+  ['invalid beats', sparse.replace('<csoundBeats>2', '<csoundBeats>2oops')],
+  ['nonfinite', canonical.replace('<renderEndTime>-1', '<renderEndTime>1e999')],
+  ['invalid boolean', sparse.replace('isEnabled="true"', 'isEnabled="maybe"')],
+  ['instrument type', sparse.replace('blue.orchestra.GenericInstrument', 'blue.orchestra.Other')],
+  ['score type', sparse.replace('blue.soundObject.GenericScore', 'blue.soundObject.Other')],
+  [
+    'unresolved instrument',
+    sparse.replace('arrangementId="1"', 'arrangementId="1" instrumentId="missing"'),
+  ],
+  ['conflicting aliases', sparse.replace('arrangementId="1"', 'arrangementId="1" id="2"')],
+  [
+    'conflicting contexts',
+    canonical.replace(
+      '<arrangement>',
+      '<timeContext><smpteFrameRate>25</smpteFrameRate></timeContext><arrangement>',
+    ),
+  ],
+  [
+    'implicit context rate conflict',
+    canonical.replace('<arrangement>', '<timeContext/><arrangement>'),
+  ],
+  ['rate conflict', withTiming('<sampleRate>48000</sampleRate>')],
+  ['unsupported ppq', withTiming('<ppq>100</ppq>')],
+  [
+    'after warning',
+    withTiming('<sampleRate>44100</sampleRate>').replace('i1 0 2 440 0.2', '<unknown/>'),
+  ],
+  ['bad historical number', withTiming('<sampleRate>44k</sampleRate>')],
+  [
+    'render order',
+    canonical
+      .replace('<renderStartTime>0', '<renderStartTime>10')
+      .replace('<renderEndTime>-1', '<renderEndTime>8'),
+  ],
+];
+for (const [name, xml] of invalid) add(name, xml, { reject: true });
+
+// Rust supports a smaller domain. Never allow an accepted partial save.
+const subset = [
+  ['duplicate parameter identity', canonical.replace('fixture-master-1', 'fixture-master-0')],
+  ['live content', canonical.replace('<null/>', '<liveObject/>')],
+  ['unknown parameter child', canonical.replace('<line ', '<extra/><line ')],
+  [
+    'second instrument',
+    canonical.replace('</arrangement>', '<instrumentAssignment/></arrangement>'),
+  ],
+  [
+    'populated library',
+    canonical.replace(
+      '<soundObjectLibrary/>',
+      '<soundObjectLibrary><soundObject/></soundObjectLibrary>',
+    ),
+  ],
+  ['unknown plugin data', canonical.replace('<pluginData/>', '<pluginData><custom/></pluginData>')],
+  [
+    'activation attempt',
+    sparse.replace('blue.soundObject.GenericScore', 'blue.soundObject.JavaScriptObject'),
+  ],
+];
+for (const [name, xml] of subset) rejectSubset(name, xml);
+for (const [category, register] of Object.entries({
+  project: projectCases4,
+  score: scoreCases,
+  orchestra: orchestraCases,
+  playback: playbackCases,
+  'blue-x7': blueX7Cases,
+})) {
+  family = category;
+  register({ add, canonical, sparse, replace, rejectSubset });
+}
+family = 'project';
+add('recovery', canonical);
+const voice = fixtures.find((f) => f.options?.legacyX7 !== undefined);
+assert.ok(voice);
+const setup = { canonical, voice: { name: voice.name, xml: voice.xml } };
+
+// Compare exact syntax locations. The XML libraries supply different error text.
+function comparable(report, label) {
+  return {
+    ok: report.ok,
+    diagnostics: report.diagnostics.map((issue) => {
+      if (issue.code !== 'syntax') return issue;
+      const { message, ...details } = issue;
+      assert.ok(message, label);
+      return details;
+    }),
+  };
+}
+
+function verifyProjects(host, results, cases, expected) {
+  assert.equal(results.length, cases.length, host);
+  const allIds = ['sparse', 'fresh sparse'].flatMap((name) => {
+    const index = cases.findIndex((test) => test.name === name);
+    return results[index].view.parameterIds;
+  });
+  assert.equal(new Set(allIds).size, 10, host + ' fresh identities');
+  for (const [i, result] of results.entries()) {
+    const label = host + ' / ' + cases[i].name;
+    const reference = expected[i];
+    if (!reference) {
+      assert.equal(result.report.ok, false, label);
+      const error = result.report.diagnostics.at(-1);
+      assert.equal(error.severity, 'error', label);
+      assert.deepEqual(error.source, { kind: 'project', label: cases[i].name }, label);
+      assert.ok(error.path && error.code && error.message && error.recovery, label);
+      continue;
+    }
+    assert.deepEqual(comparable(result.report, label), comparable(reference.report, label), label);
+    if (!result.report.ok) continue;
+    assert.deepEqual(result.tables, reference.tables, label + ' table reservations');
+    assert.deepEqual(result.csd, reference.csd, label + ' initial, edited and reloaded CSD');
+    assert.equal(result.before, reference.before, label + ' initial XML');
+    assert.equal(result.edited, reference.edited, label + ' edited XML');
+    assert.deepEqual(result.view, reference.view, label + ' after Rust reload');
+    const fromRust = load(result.edited);
+    assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
+    assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');
+  }
+  const compiled = cases.filter((test) => test.compile).length;
+  console.log(
+    host +
+      ' passed ' +
+      results.length +
+      ' XML cases and ' +
+      compiled +
+      ' CSD cases, ' +
+      cases.filter((c) => c.playback).length +
+      ' playback and Blue Live pairs, ' +
+      cases.filter((c) => c.runtime).length +
+      ' runtime pairs',
+  );
+}

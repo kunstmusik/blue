@@ -1,0 +1,43 @@
+# CSD Generation Specification
+
+## Purpose
+
+Generate complete Csound documents and playback data from validated Blue projects. The [coverage matrix](evidence.md#coverage-and-boundaries) records supported score, instrument, mixer and runtime forms.
+
+## Requirements
+
+### Requirement: Isolated generation
+
+Compilation MUST borrow a valid project and return fresh, detached results. A failed load MUST block document generation until a successful replacement. Unsupported syntax, invalid profile settings and unavailable host services SHALL produce diagnostics without changing project XML or returning stale output.
+
+#### Scenario: Active script without a runtime
+
+- **WHEN** an active score needs script evaluation and no host provides it
+- **THEN** compilation identifies the failing project path, preserves the script source and performs no execution.
+
+### Requirement: Profile-specific rendering
+
+Realtime and disk generation MUST match complete TypeScript output for supported inputs, including section formatting, clocks, placement, note processing, routing, automation and tails. The selected profile MUST validate audio settings before assembly. Render-only instruments and events SHALL remain local to the call.
+
+#### Scenario: Selection with whole-project disk output
+
+- **WHEN** a project has a selected end and disk settings request the whole project
+- **THEN** realtime output includes the temporary exit instrument and 0.1-beat note while disk output uses the full project and disk audio settings.
+
+### Requirement: Function-table allocation
+
+Each allocation cursor MUST skip authored positive table numbers, absolute literal global ftgen numbers and its own explicit reservations.
+
+#### Scenario: Independent reservations
+
+- **WHEN** a caller reserves the next available number on one cursor
+- **THEN** another fresh cursor still offers that number and the project XML is unchanged.
+
+### Requirement: Playback preparation
+
+Realtime playback and Blue Live MUST return the applicable instrument, parameter, panning, gate and MIDI bindings. Scheduled and shared runtime generation SHALL return startup data, ordered events, enabled targets and a dependency signature. The host owns scheduling and playback.
+
+#### Scenario: Preparing a shared runtime
+
+- **WHEN** a caller prepares a supported shared score
+- **THEN** the result contains the startup plan and ordered events without launching a process, opening an audio device or modifying the score.
