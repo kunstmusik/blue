@@ -7,6 +7,7 @@ context: |
   for Rust behavior and GPUI appearance. The live
   TypeScript data package is the executable compatibility reference.
   Read AGENTS.md, local AGENTS.md files, openspec/constitution.md and LICENSING.md.
+  Follow openspec/delivery.md and consult openspec/roadmap.md for provisional priorities.
   Use English. Maintain one capability spec per behavior under openspec/specs/.
   Historical specs/ is read-only evidence for Java behavior and the Electron app.
   Keep .blue XML canonical. Preserve authored data and diagnose unsupported input.
@@ -16,7 +17,8 @@ rules:
     - Identify affected users, changed capabilities, limits and compatibility impact.
     - Check ownership and licensing before research. Record any cross-scope material.
   design:
-    - Record the final constitution and license review, references and decisions.
+    - Use the Constitution and license review section from openspec/delivery.md. Include sources, applicable terms, affected inventories and distribution checks.
+    - Use Electron UI reference for visible work. Capture the running Electron baseline before implementation. Otherwise explain the absence of visible changes under UI scope.
     - Identify state owners, invalid input, failure recovery and cancellation as applicable.
     - For Rust parity, cite Electron source and justify each intentional difference.
     - For Java compatibility work, record Java revisions, historical forms and the live TypeScript comparison.
@@ -24,15 +26,16 @@ rules:
     - Specify observable behavior using requirements and WHEN/THEN scenarios.
     - Separate data retention and safe save from runtime availability.
   tasks:
-    - Use checkboxes and name the affected files or modules and runnable checks.
+    - Name owners and files. Include the numbered Delivery checklist from openspec/delivery.md with Checks, Licensing, Review, Evidence and, for visible ports, Visual.
     - For GPUI ports, inspect Electron source and screenshots, then verify theme, layout and styling against GPUI screenshots at matched width, scale, zoom and state before delivery.
     - Include failure paths and applicable parity, history, license and release checks.
 operations:
   apply:
     guidance:
+      - Coordinate disjoint implementation scopes, integrate, review independently and rerun checks after fixes. Record any review limitation.
       - Start with focused checks. Use pnpm rust:verify for portable behavior and pnpm rust:ui:test for GPUI.
       - Never rewrite user files or run embedded project scripts as part of a compatibility scan.
   archive:
     guidance:
-      - Validate with pnpm spec:check, reconcile deltas into current specs and preserve durable evidence beside its capability.
+      - Before archival, check delivery as documented in openspec/delivery.md. Reconcile deltas and preserve durable evidence beside the capability. Run pnpm spec:check again after archival.
       - Keep incomplete work as open changes. Archive only completed changes.

@@ -1,5 +1,15 @@
 # Blue Engine playback and live edits
 
+## GPUI project playback
+
+The [Rust workbench](../apps/blue-gpui/README.md#play-audio) uses Blue Engine’s [one-shot Csound service](../native/blue-engine/README.md#csound-runtime-one-shot-services). A project plays committed generated CSD. Opted-in Java generation runs only on an explicit Play request. A standalone CSD buffer has its own source path. [Player](../apps/blue-gpui/src/engine.rs) owns the temporary CSD, child, pipe readers and cancellation token.
+
+- Launch `--run-csound` with `BLUE_ENGINE_REPORT_PROGRESS=1`. Follow the [progress and exit contract](../native/blue-engine/README.md#environment-variables). Read `BLUE_PROGRESS` microseconds from stdout, drain stderr separately and treat exit status as authoritative. Device latency can shift audible time.
+- Repeat a committed snapshot only after a successful pass with positive progress. A stopped or superseded run must never resume or replace newer output. Test missing progress, failure, cancellation and late replies with `pnpm rust:ui:test`.
+- For native changes run the [engine tests](../native/blue-engine/README.md#testing) and [desktop checks](../apps/blue-gpui/README.md#checks). Keep audio-device runs opt-in. The shared engine and live playback paths below describe Electron.
+
+## Electron shared playback
+
 When you change a Track's source, Blue changes which events reach the existing instruments.
 When you move a delay, Blue changes the order in which the mixer calls existing processors.
 When you replace an Orchestra instrument, Blue needs a fresh compiled program. These operations

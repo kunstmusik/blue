@@ -29,9 +29,7 @@ stage() {
     mv -f "$2.new" "$2"
 }
 stage ../../packages/blue-app/assets/blue.icns "$app/Resources/blue.icns"
-stage ../../LICENSES/Apache-2.0.txt "$app/Resources/licenses/Apache-2.0.txt"
-stage assets/objc2-MIT.txt "$app/Resources/licenses/objc2-MIT.txt"
-stage assets/fonts/NOTICE.txt "$app/Resources/licenses/Roboto-NOTICE.txt"
+sh notices.sh stage "$app/Resources/licenses"
 stage "$engine" target/debug/blue-engine
 stage "$engine" "$app/MacOS/blue-engine"
 stage target/debug/blue-gpui "$app/MacOS/blue-gpui"

@@ -2,25 +2,31 @@
 
 New development targets Rust and GPUI. Maintain Electron for defects, compatibility, releases and comparison. Keep existing release defaults until an explicit migration decision. Consult [the constitution](openspec/constitution.md), [maintainer guides](docs/README.md) and local AGENTS.md files first.
 
+## Start a session
+
+1. Confirm the intended checkout with `git rev-parse --show-toplevel`, `git status --short --branch` and `git log -5 --oneline`. Read the rules from that checkout. A sibling branch may still target Electron. Preserve unrelated changes.
+2. Read the scoped guidance below and the relevant [ownership map](docs/modularization.md#rust-and-gpui-ownership). On a fresh checkout, run the [filtered pnpm install](rust/README.md#run-from-the-repository-root) first. Run `pnpm exec openspec list` and read the active change. Check for overlapping work, agree on file ownership and use one writer per generated output directory.
+3. Start with the user's requested outcome and an observable acceptance test. For open-ended continuation, consult the [roadmap](openspec/roadmap.md) and unresolved acceptance work. The roadmap grants no permission to start unrelated work, commit, publish or run project scripts.
+
 ## Where to work
 
-| Task                                               | Starting point                                                    |
-| -------------------------------------------------- | ----------------------------------------------------------------- |
-| Model, XML, time, CSD, host requests               | `rust/crates/blue-data/`                                          |
-| WASM bindings and the JS consumer                  | `rust/crates/blue-data-wasm/` and `rust/js/`                      |
-| Native script and resource adapters                | `rust/crates/blue-host/`                                          |
-| Differential checks                                | `rust/parity/` and `rust/README.md`                               |
-| Desktop and project sessions                       | `apps/blue-gpui/`                                                 |
-| Playback engine                                    | `native/blue-engine/` and `docs/blue-engine.md`                   |
-| Electron maintenance and live TypeScript reference | `packages/` and the local guidance for `blue-data` and `blue-app` |
+| Task                                               | Starting point                                                                                                                       |
+| -------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Model, XML, time, CSD, host requests               | `rust/crates/blue-data/`                                                                                                             |
+| WASM bindings and the JS consumer                  | `rust/crates/blue-data-wasm/` and `rust/js/`                                                                                         |
+| Native script and resource adapters                | `rust/crates/blue-host/`                                                                                                             |
+| Differential checks                                | `rust/parity/` and `rust/README.md`                                                                                                  |
+| Desktop and project sessions                       | `apps/blue-gpui/`                                                                                                                    |
+| Playback engine                                    | [GPUI playback](docs/blue-engine.md#gpui-project-playback) and [engine protocol](native/blue-engine/README.md#environment-variables) |
+| Electron maintenance and live TypeScript reference | `packages/` and the local guidance for `blue-data` and `blue-app`                                                                    |
 
 Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue-gpui/AGENTS.md) or [package guidance](packages/AGENTS.md) before changing that area.
 
 ## Changes and evidence
 
-- Use OpenSpec for material work. Read the affected `openspec/specs/<capability>/` and any active `openspec/changes/<change>/`. Use `pnpm exec openspec list` and the project skills in `.agents/skills/`. Run their CLI commands through `pnpm exec openspec` or on the workspace binary path.
-- Record the proposal, requirement delta, design and testable tasks in the change. Check the constitution before research and after design. Run `pnpm spec:check`. Keep incomplete work open. Archive completed changes with the CLI and retain current contracts, reference revisions, measurements and known gaps with the capability. The numbered `specs/` tree is historical evidence.
-- Before coding, read [LICENSING.md](LICENSING.md) and component licenses, metadata, notices and headers. Check compatibility for code, translations, examples, assets and dependencies in the destination and distribution. Record source URL, revision, scope, attribution and release obligations. Preserve notices. If permission is unclear, avoid the affected material and continue independent work.
+- Use [OpenSpec delivery](openspec/delivery.md) for material changes. Read `openspec/specs/<capability>/` and `openspec/changes/<change>/`. Keep the proposal, design, requirement deltas and testable tasks together. Recheck the constitution before research and after design. The numbered `specs/` tree is historical evidence.
+- Use the repository CLI through `pnpm exec openspec`. Use available project skills for the requested stage. A request for a plan ends at the plan. For explicitly authorized implementation, follow the end-to-end workflow in the delivery guide. Keep durable decisions and measurements with their capability.
+- Before coding, read [LICENSING.md](LICENSING.md), [Principle VI](openspec/constitution.md#vi-license-boundaries-and-source-provenance), component licenses, metadata, third-party notices and headers. Check destination and distribution terms for dependencies, assets, examples, tables, snippets, ports and translations. Public source, automated translation and owner approval cannot grant third-party rights. Cite original behavioral references. Record source URL, revision, license, destination, notices and distribution obligations. Preserve notices and update inventories and packaging checks. Block incorporation of unresolved material and continue unaffected work.
 
 ## Shared rules
 
@@ -33,10 +39,10 @@ Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue-gpui/AGENTS.m
 
 ## Delivery
 
-- Choose one observable outcome and its test before editing. Use focused tests during development and the affected checks below before handoff. Keep speed measurements opt-in. Run `git diff --check` and check new files.
-- For shared behavior or changes across packages, also run `pnpm test` and `pnpm lint`. Use the workspace Vite+ commands for TypeScript. Keep TypeScript-specific rules with the affected packages.
-- For the Rust port, the primary agent coordinates implementation by subagents with separate file ownership, integrates their changes and verifies the result. Before each phase commit, have independent subagents review the integrated work adversarially. Address findings and rerun affected checks.
-- Use the host-managed checkout when provided. Otherwise follow the repository worktree convention. Avoid concurrent generation into the same output directory.
-- Report the behavior verified, reference inputs, limitations and any checks that could not run. Keep unrelated work intact.
+1. The primary agent owns the plan, integration and final verification. Delegate implementation in disjoint areas when agents are available and permitted. Give each a scope, files, acceptance checks and expected report. Keep implementation choices independent of any tool provider.
+2. Run focused tests while editing. Use the [delivery checklist](openspec/delivery.md) for affected verification. Run `pnpm test` and `pnpm lint` for shared behavior or cross-package changes. Keep performance runs opt-in. Use workspace Vite+ for TypeScript.
+3. Before each phase commit, have an independent reviewer examine the integrated work adversarially against the spec, reference behavior, failure paths and licenses. Resolve findings and rerun affected checks. If independent review is unavailable, perform and label a self-review, report the gap and leave the phase commit for independent review.
+4. Keep incomplete work open. Preserve evidence and sync completed requirements, then archive through the CLI. Run `pnpm spec:check` and `git diff --check` and inspect new files. When commits are authorized, use logical Conventional Commit batches such as `feat(score): add layer mute` or `test(data): cover undo after reorder`. Stage only the intended paths.
+5. Report verified behavior, reference inputs, review outcome, remaining limits, skipped checks, commit IDs if any and the next relevant work. Carry forward unresolved acceptance criteria. Use the host-managed checkout when provided.
 
 The default location for manually chosen worktrees is `<repository-root>/.worktrees/<worktree-name>`. Use a host-managed location when the host provides or requires one.

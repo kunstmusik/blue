@@ -8,16 +8,19 @@ playback and audio rendering.
 
 New development on this branch targets the [Rust project model](rust/README.md)
 and [GPUI desktop app](apps/blue-gpui/README.md). The Electron application
-is in maintenance mode and remains the shipped application. Keep using it
-for compositions outside the [Rust compatibility matrix](openspec/specs/project-xml/evidence.md).
+is in maintenance mode and remains the shipped application. Check [project import and save](openspec/specs/project-xml/evidence.md#bundled-project-inventory),
+[editing support](openspec/specs/project-editing/spec.md) and
+[rendering and runtime limits](openspec/specs/csd-generation/evidence.md#coverage-and-boundaries)
+separately. Keep using Electron for unsupported workflows.
 The Rust port follows Electron for behavior and appearance. Java Blue remains
 the reference for historical projects and resources. Its source is preserved on the
 [`legacy/blue-2.x`](https://github.com/kunstmusik/blue/tree/legacy/blue-2.x) branch.
 
+**Starting a development session?** Read [AGENTS.md](AGENTS.md) in this checkout, then follow [the delivery workflow](openspec/delivery.md). The [roadmap](openspec/roadmap.md) separates proposed work from active changes and current behavior.
+
 ## Run the Rust app
 
-With stable Rust and the [GPUI prerequisites](apps/blue-gpui/README.md#run),
-launch the welcome screen or open a small project from the repository root.
+Install stable Rust with rustup. For the [desktop build](apps/blue-gpui/README.md#run) on macOS use Xcode with the Metal toolchain. For [portable verification](rust/README.md#run-from-the-repository-root) use the pinned pnpm, Node, Playwright Chromium, a C compiler for QuickJS and `pnpm rust:setup`. The portable build does not require GPUI. Launch the welcome screen or open a small project from the repository root.
 
 ```sh
 cargo run --locked --manifest-path apps/blue-gpui/Cargo.toml
@@ -161,6 +164,7 @@ channels, platform packaging, verification, and publication procedures.
 | `rust`                                                    | Native and WASM model, host adapters, parity tests and example inventory            |
 | `openspec`                                                | Current contracts, governance, active and archived changes                          |
 | `packages/blue-app` (`@blue/app`)                         | Electron main process, preload contracts, and React desktop UI                      |
+| `packages/blue-score-host`                                | Node command execution for maintained Electron and CLI workflows                    |
 | `packages/blue-data` (`@blue/data`)                       | Platform-neutral project models, XML loading/saving, migrations, and CSD generation |
 | `packages/blue-engine-client` (`@blue/engine-client`)     | Node.js client and versioned protocol for Blue Engine                               |
 | `packages/blue-java` (`@blue/java-runtime`)               | Java helper for project-scoped Clojure and Jython execution                         |
@@ -207,6 +211,8 @@ repository transition.
 
 ## Contributing
 
+### Rust and GPUI development
+
 Read [AGENTS.md](AGENTS.md), the
 [project constitution](openspec/constitution.md), and
 [licensing guidance](LICENSING.md) before making changes. Material changes use OpenSpec. Read the [current contracts](openspec/specs/),
@@ -224,8 +230,9 @@ For Rust features, compare with Electron and add focused regression coverage.
 Use Java Blue to verify legacy serialization and migration rules. Larger module changes follow the
 [modularization guide](docs/modularization.md).
 
-Start validation with the affected package, then run workspace checks for
-changes that span packages or shared behavior:
+### Electron maintenance and workspace checks
+
+Use these package checks for Electron and TypeScript changes. Run the workspace checks for changes spanning packages or shared behavior.
 
 ```bash
 # Focused package tests

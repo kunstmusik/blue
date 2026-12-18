@@ -146,7 +146,7 @@ Rows follow document order, including nested scores.
 The root score shows the project's primary ruler and an optional second ruler.
 You can compare beats and measures with clock time, seconds, samples or SMPTE
 timecode. The second row is for reading only. Ruler configuration is read
-from the project. Editing the configuration in GPUI is still pending.
+from the project. Editing the ruler formats in GPUI is still pending. You can [edit markers and the snap grid](#mark-a-passage-and-set-the-grid).
 
 In an editable project, click the primary ruler above the root score to set
 the green start line and clear the end. Drag in either direction to select a
@@ -177,7 +177,7 @@ sessions and Blue Live are available.
 
 Apply or discard draft text before changing the range or Loop. These changes
 are undoable, stop current playback and become part of the saved project.
-Rebuild Blue Engine for the playback clock and repeat support. An older engine
+Rebuild Blue Engine for [playback progress and repeat support](../../native/blue-engine/README.md#environment-variables). An older engine
 can play once but may report no progress. Csound reports processed audio
 blocks, so audible output can lag the display by the device buffer.
 
@@ -319,7 +319,7 @@ cargo test --locked offline_project_repeats_one_snapshot_and_stops -- --ignored
 
 From this directory, run `sh macos.sh` after building Blue Engine.
 The script stages the engine beside the debug binary and inside
-`target/Blue GPUI.app`. The bundle uses [Blue’s icon](../../packages/blue-app/assets/blue.icns) and includes the Roboto license and notice. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
+`target/Blue GPUI.app`. The bundle uses [Blue’s icon](../../packages/blue-app/assets/blue.icns) and stages [licenses and notices](notices.sh). Check the finished bundle with `sh notices.sh check "target/Blue GPUI.app/Contents/Resources/licenses"`. Follow the [distribution checklist](../../LICENSING.md#rust-dependency-and-bundle-review) before distributing binaries. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
 
 The script uses `BLUE_ENGINE_PATH`, the current worktree's
 engine build or the main checkout's build. Rebuild after changing either
@@ -333,6 +333,8 @@ open "target/Blue GPUI.app"
 ```
 
 ## Checks
+
+For editor changes use [session ownership](../../docs/modularization.md#rust-and-gpui-ownership), the [Electron comparison procedure](../../DESIGN.md#gpui-ports) and the [delivery checklist](../../openspec/delivery.md).
 
 From this directory, run the standard checks.
 
@@ -377,18 +379,20 @@ The app uses the following components.
   project reader and compiler with the [Blue MIT notice](../../rust/LICENSE-blue-data-MIT).
 - [GPUI Kit 1.0.0](https://github.com/longbridge/gpui-kit/tree/9c586e3a6ee147841a75aed97a33dcc8f47a870f)
   and [GPUI 0.3.0](https://crates.io/crates/gpui/0.3.0), Apache-2.0.
-  Kit's bundled icons have separate [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
+  Kit's bundled icons have a [local copy](assets/LICENSE-LUCIDE) of the [Lucide ISC and Feather MIT notices](https://github.com/longbridge/gpui-kit/blob/9c586e3a6ee147841a75aed97a33dcc8f47a870f/crates/assets/LICENSE-LUCIDE).
 - [tempfile 3.27.0](https://crates.io/crates/tempfile/3.27.0), MIT or Apache-2.0, for CSD snapshots, staged project saves, zoom and recent file preferences, and isolated probes.
 - [Blue Engine](../../native/blue-engine/README.md), built separately from
   MIT source. The local Mac bundle stages the executable under Contents/MacOS.
   See its [third-party notices](../../native/blue-engine/THIRD_PARTY_NOTICES.md)
   for ZeroMQ, Boost, and Csound. Csound is installed separately.
-- [Tree-sitter 0.27.3](https://crates.io/crates/tree-sitter/0.27.3), MIT.
+- [Tree-sitter 0.27.3](https://crates.io/crates/tree-sitter/0.27.3), [MIT](assets/tree-sitter-MIT.txt), copyright 2018 Max Brunsfeld.
 - [tree-sitter-csound 1.6.9](https://github.com/PasqualeMainolfi/tree-sitter-csound/tree/54d319fa779cbb6dd0eb6bbc6c41f8cdda6a32ed),
-  MIT, copyright 2025 Pasquale Mainolfi. The editor registers the Rust
+  [MIT](assets/tree-sitter-csound-MIT.txt), copyright 2025 Pasquale Mainolfi. The editor registers the Rust
   binding's grammar and highlight query. It maps two capture names to Kit
   theme categories. Embedded language injections are disabled.
 
-Before distributing binaries, review the full dependency inventory and
+The local bundle also carries [foldhash 0.2.0](https://crates.io/crates/foldhash/0.2.0) under [Zlib](../../rust/licenses/foldhash-Zlib.txt) and the [BlueX7 source record](../../packages/blue-data/resources/blue-x7-modern/provenance.json) with its attribution.
+
+Before distributing binaries, review the [locked desktop inventory](../../rust/licenses/gpui.json) and
 include corresponding source, license texts, copyrights and required notices
 including those for the icon assets.

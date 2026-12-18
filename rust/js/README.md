@@ -15,9 +15,9 @@ try {
   const report = project.load(xml, 'song.blue', crypto.randomUUID());
   if (!report.ok) throw new Error(JSON.stringify(report.diagnostics));
   console.log(project.inspect().title);
-  const undo = project.edit({ title: 'Study' });
-  const redo = project.edit(undo);
-  project.edit(redo);
+  const undo = project.applyPatch(project.patch(null, { title: 'Study' }));
+  const redo = project.applyPatch(undo);
+  project.applyPatch(redo);
   const saved = project.saveXml();
   const csd = await project.compile({ disk: true });
 } finally {
@@ -29,7 +29,9 @@ Use `instrumentTargets()` for detached snapshots in arrangement order. Each entr
 
 Use `scoreTimeline()` for a detached snapshot of groups, layers and objects. Each object's `kind` is its fully qualified type and `color` is a signed 32-bit integer. Nested PolyObject layers use local beats. Track layers report audio clip counts and pattern layers show each source once. Only GenericScores have a non-null `target`. Match it to a `scoreTargets()` ID for text or pass it to `patch()`. Refresh the snapshot after a successful load.
 
-Supply a fresh ID prefix per load. A failed replacement preserves the last good XML for inspection and recovery. Load valid XML again before compiling. Keep the original input for fallback. `inspect()` and `edit()` retain their first-phrase behavior. The first assignment fields `arrangementId` and `instrumentText` are null if there are no instruments. A title edit works even when `scoreTargets()` is empty. Use `scoreTargets()` for detached snapshots of all timeline GenericScores in depth-first order, including nested PolyObjects. Select by opaque `id` even when names repeat. A successful load replaces the IDs.
+Supply a fresh ID prefix per load. A failed replacement preserves the last good XML for inspection and recovery. Load valid XML again before compiling. Keep the original input for fallback. The first assignment fields `arrangementId` and `instrumentText` are null if there are no instruments. A title edit works even when `scoreTargets()` is empty. Use `scoreTargets()` for detached snapshots of all timeline GenericScores in depth-first order, including nested PolyObjects. Select by opaque `id` even when names repeat. A successful load replaces the IDs.
+
+The legacy `edit()` returns an unbound `ProjectEdit`. Score text targets the first editable GenericScore each time `edit()` is called, including when applying its inverse. If that phrase has been deleted, applying the inverse can overwrite the next one. Drop legacy inverses after any intervening edit or load.
 
 Capture the revision when a draft starts with `const draft = project.patch(target.id, { scoreText: target.text })`. Update `draft.edit.scoreText` locally, then commit with `const undo = project.applyPatch(draft)`. Use a null target for title-only changes. A successful patch cancels outstanding compilation and returns an inverse for the new revision. Rejected patches preserve pending compilation and document state. Apply the inverse to redo or undo at its expected revision. For a linear history stack, refresh the revision of the next trusted inverse after each undo or redo with `inverse.revision = project.revision()`. Never refresh a pending draft. Clear history on replacement and discard the redo stack after a new commit.
 
@@ -41,7 +43,13 @@ Use `editableScoreLayers()` to find layers that accept new GenericScores, includ
 
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
-The caller owns persistence and playback. The text APIs return revision-bound inverses for caller-owned history. Marker, placement and structure operations return a change flag.
+The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement and structure operations return a change flag.
+
+## Interface limits
+
+The [private wrapper](index.d.ts) owns handle lifetime, detached data and cancellation. Raw [WASM Project bindings](../crates/blue-data-wasm/src/project.rs) additionally expose `toRealtimePlaybackCSD`, `toBlueLiveCSD`, `toRuntimeScoreCSD` and `tableNumbers`. Those calls require direct binding lifetime management. The wrapper does not own the desktop undo stack.
+
+`transport()` serializes the patch, markers and score end. Native tempo, ruler and coordinate conversion methods remain in the Rust [transport](../crates/blue-data/src/project/transport.rs). Read snap and marker settings through `markerState()`. See the [operation map](../README.md#editing-commands-and-target-identity) for the contracts at each layer.
 
 ## Optional execution
 

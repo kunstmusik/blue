@@ -3,7 +3,10 @@
   "private": true,
   "scripts": {
     "build": "vp run -r build",
-    "spec:check": "openspec validate --all --strict --no-interactive && openspec validate --archived --strict --no-interactive",
+    "spec:check": "openspec validate --all --strict --no-interactive && openspec validate --archived --strict --no-interactive && node scripts/check-openspec-delivery.mjs",
+    "spec:ready": "node scripts/check-openspec-delivery.mjs --closing",
+    "test:governance": "node --test scripts/check-openspec-delivery.test.mjs scripts/rust-licenses.test.mjs",
+    "rust:licenses": "node scripts/rust-licenses.mjs",
     "rust:corpus": "node rust/dev.mjs corpus",
     "rust:setup": "node rust/parity/build.mjs --setup",
     "rust:check": "node rust/dev.mjs check",

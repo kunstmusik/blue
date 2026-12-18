@@ -1,6 +1,6 @@
 # Blue Release Guide
 
-This guide defines the maintainer procedure and security boundary for Blue desktop packages.
+This guide defines the maintainer procedure and security boundary for Electron desktop packages. GPUI currently provides a [local unsigned macOS app](../apps/blue-gpui/README.md#local-macos-bundle). See [Rust distribution checks](../LICENSING.md#rust-dependency-and-bundle-review) before preparing any Rust release.
 
 For standalone npm packages (`@kunstmusik/blue-data` and `@kunstmusik/blue-cli`) and the tagged `blue-projects` agent skill, see the [npm tooling release guide](npm-release-guide.md). Desktop `v*.*.*` releases and npm/skill `npm-v*` releases are independent, with separate versions, tags, GitHub Environments (`release` vs. `npm-release`), and release workflows.
 

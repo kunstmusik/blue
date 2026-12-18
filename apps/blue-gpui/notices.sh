@@ -1,0 +1,44 @@
+#!/bin/sh
+# Local GPUI bundle. Keep the exact source and bundle names together.
+set -eu
+case "${1:-}" in
+    stage|check) ;;
+    *) echo "Usage: sh notices.sh stage|check <licenses-directory>" >&2; exit 2 ;;
+esac
+dest=${2:?Missing bundle licenses directory}
+root=$(CDPATH= cd "$(dirname "$0")/../.." && pwd)
+if [ "$1" = stage ]; then mkdir -p "$dest"; fi
+
+notice() {
+    source_file=$root/$1
+    bundled=$dest/$2
+    if [ "$mode" = stage ]; then
+        cp "$source_file" "$bundled.new"
+        mv -f "$bundled.new" "$bundled"
+    fi
+    if [ ! -s "$source_file" ] || [ -L "$bundled" ] || ! cmp -s "$source_file" "$bundled"; then
+        echo "Missing or changed notice: $bundled" >&2
+        exit 1
+    fi
+}
+mode=$1
+notice LICENSE GPL-3.0.txt
+notice THIRD_PARTY_NOTICES.md Blue-THIRD-PARTY-NOTICES.md
+notice LICENSES/Apache-2.0.txt Apache-2.0.txt
+notice LICENSES/MPL-2.0.txt MPL-2.0.txt
+notice LICENSES/BSL-1.0.txt BSL-1.0.txt
+notice LICENSES/LGPL-2.1-or-later.txt LGPL-2.1-or-later.txt
+notice apps/blue-gpui/assets/objc2-MIT.txt objc2-MIT.txt
+notice apps/blue-gpui/assets/fonts/NOTICE.txt Roboto-NOTICE.txt
+notice apps/blue-gpui/assets/LICENSE-LUCIDE LICENSE-LUCIDE
+notice apps/blue-gpui/assets/tree-sitter-MIT.txt tree-sitter-MIT.txt
+notice apps/blue-gpui/assets/tree-sitter-csound-MIT.txt tree-sitter-csound-MIT.txt
+notice rust/LICENSE-blue-data-MIT Blue-data-MIT.txt
+notice rust/licenses/roxmltree-MIT.txt roxmltree-MIT.txt
+notice rust/licenses/ego-tree-ISC.txt ego-tree-ISC.txt
+notice rust/licenses/foldhash-Zlib.txt foldhash-Zlib.txt
+notice rust/licenses/ryu-js-BOOST.txt ryu-js-BOOST.txt
+notice packages/blue-data/resources/blue-x7-modern/ATTRIBUTION.md BlueX7-ATTRIBUTION.md
+notice packages/blue-data/resources/blue-x7-modern/provenance.json BlueX7-provenance.json
+notice native/blue-engine/LICENSE.txt Blue-Engine-MIT.txt
+notice native/blue-engine/THIRD_PARTY_NOTICES.md Blue-Engine-THIRD-PARTY-NOTICES.md

@@ -1,4 +1,18 @@
-# Development measurements
+# Rust development evidence
+
+## Phase 20.5 development workflow
+
+On 2026-12-18 the [delivery workflow](../../delivery.md) and [roadmap](../../roadmap.md) were checked against the Rust checkout at `8a9571755` plus the Phase 20.5 changes. The [ownership map](../../../docs/modularization.md#rust-and-gpui-ownership) identifies the document, history, project session, publication and playback boundaries. Standing guidance names responsibilities and verification independently of the assistant used.
+
+- **Workflow** — `pnpm spec:check` passed 8 current and active items and 24 archived changes. `pnpm spec:ready add-app-zoom` refused to close the pending keyboard, display and latency work. The checker reads delivery fields from prose and uses the pinned OpenSpec CLI for completion counts. The CLI counts task lines even inside fenced examples and comments. Reviewers still verify actual command results, matched captures and license decisions.
+- **Reproduction** — A clean source export with the phase changes passed strict validation, all 11 governance tests, offline Cargo metadata checks and notice staging. In the disposable export, `pnpm spec:ready standardize-rust-development` accepted the completed change when restored to the active directory and rejected it after a `[~]` task was added. Replacing the portable workspace license with `NOASSERTION OR UNKNOWN` blocked both checking and printing the inventory.
+- **Licensing** — Principle VI matches the Electron constitution at `d88265794e`. `CARGO_NET_OFFLINE=true pnpm rust:licenses` matched 34 portable and 871 GPUI package declarations. Both `--print` outputs matched their inventories byte for byte. The Lucide and Feather, Tree-sitter and Csound grammar notices matched the [locked sources](../../../apps/blue-gpui/README.md#provenance). The tools and guidance are original work under the repository default. Local metadata and notice verification do not settle the [remaining release review](../../../LICENSING.md#rust-dependency-and-bundle-review).
+- **Packaging** — Both shell scripts passed `sh -n`. The rebuilt unsigned macOS app contained all 20 required files. `notices.sh check` compared them byte for byte with their sources. Tests rejected damaged and missing copies. `pnpm rust:ui:test` passed 175 tests with 3 ignored. Desktop formatting, both Clippy configurations and the locked build passed.
+- **Independent review** — Fixed discrepancies with OpenSpec task counts, weak Electron source and capture checks, skipped checks under symlinked paths and unidentified terms in compound license declarations. Clarified fresh installation, tooling-only changes, Java opt-in and project opening modes. The initial self-review also added foldhash and BlueX7 provenance to the bundle.
+- **JS editing example** — With the [two-phrase fixture](../../../rust/crates/blue-data/tests/targets.blue), applying a legacy `edit()` inverse after deleting the first phrase overwrote the next phrase. The [updated example](../../../rust/js/README.md#open-a-document) uses revision-bound `applyPatch()`. Verified title edit, undo, redo, save and disk CSD with the existing Node WASM build. A stale patch after deletion was rejected and the other phrase survived unchanged. All 17 wrapper tests passed. The legacy API is unchanged.
+- **Regression checks** — `pnpm test`, `pnpm lint` and `git diff --check` passed. An initial Electron SQLite timeout passed in isolation and on subsequent full runs with the original timeout. This phase changed development tooling and local packaging. Full native and WASM parity, visual captures, device audio and performance measurements were outside this check.
+
+## Historical measurements
 
 These are historical measurements from the initial port. The current verification command also scans the example collection. Repeat measurements with equivalent workloads before making new comparisons.
 

@@ -1,0 +1,48 @@
+# Delivering a change
+
+Read the [root guidance](../AGENTS.md), scoped instructions and [constitution](constitution.md) from the target checkout. Use the repository's pinned CLI from the root. This workflow works with or without assistant integrations.
+
+## Start with the request
+
+- For a review or exploration, inspect and report. For a proposal, prepare a plan and stop there.
+- For an authorized implementation, use `pnpm exec openspec list` and inspect existing tasks before creating anything. Read [current contracts](specs/), their evidence and [the roadmap](roadmap.md). Identify the owner and a failing example or measurable outcome. Check licensing before research.
+- For a new material change, use `pnpm exec openspec new change <name>`, `pnpm exec openspec status --change <name>` and `pnpm exec openspec instructions <artifact> --change <name>`. Write the proposal, design, scoped spec deltas and testable tasks in dependency order. For a tooling-only change with no requirement deltas, set `skip_specs: true` in the change's `.openspec.yaml` before requesting spec instructions. The pinned CLI then skips the specs artifact. Leave the change's `specs/` absent. Preserve the design as the implementation plan.
+- Start implementation from `pnpm exec openspec instructions apply --change <name>`. The optional proposal skill is for planning-only requests. Use the CLI directly for an end-to-end request or when an optional integration is unavailable. Respect the requested scope and actual approval limits.
+
+## Record the baseline
+
+Before a visible port, inspect the running Electron view and its source. In `design.md` use `## Electron UI reference`. Include an exact source path under `packages/blue-app/`, Git revision, screenshot or capture observations, controls in order, dimensions, theme, icons and intended differences. Record the project, interaction state, platform, viewport, display scale and zoom. If Electron has no equivalent behavior, identify the closest existing view for style, explain the gap and follow the [parity reference rules](constitution.md#parity-references). For work with no visible change use `## UI scope` followed by `No visible change.` and a concrete reason instead.
+
+Add `## Constitution and license review` to the design. Recheck the principles after design. Cite provenance, scope and packaging impact as required by [Principle VI](constitution.md#vi-license-boundaries-and-source-provenance). Original work confined to an existing license scope needs only a short statement.
+
+## Implementation and review
+
+Identify file owners and independent checks before parallel work. Integrate before adversarial review. Reviewers should try stale input, failure and cancellation, undo across savepoints, XML retention, platform gaps and any new license obligations. Resolve issues and rerun checks. Record findings and any unavailable checks. A self-review must be labeled and cannot stand in for an independent review before a phase commit.
+
+Add a final section to `tasks.md` following this example. Keep the labels and em dash, adapt the numbers and commands, and omit Visual only for a nonvisual change. Always name the actual affected evidence file. Check off work as it is verified.
+
+```md
+## Delivery
+
+- [ ] 2.1 Checks — Run `pnpm rust:ui:test` and the locked desktop checks.
+- [ ] 2.2 Licensing — Verify asset terms and notices against the design.
+- [ ] 2.3 Review — Review the integrated change, resolve findings and rerun affected tests.
+- [ ] 2.4 Evidence — Update `openspec/specs/desktop-workbench/evidence.md` with results and limitations.
+- [ ] 2.5 Visual — Compare matched screenshots of Electron and GPUI and record the differences.
+```
+
+| Affected area                    | Checks from the repository root                                                                                                                                            |
+| -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Portable model, bindings, parity | Focused [Rust tests](../rust/README.md#development-loop), then `pnpm rust:verify`. Compare native, Node WASM and Chromium with live TypeScript where applicable.           |
+| Project editing                  | Verify commit, undo, redo, branching, identity, pending drafts, failed saves and playback invalidation. Check original, saved and reloaded projects and CSD independently. |
+| GPUI                             | `pnpm rust:ui:test` and [format, Clippy, build and manual checks](../apps/blue-gpui/README.md#checks). Record matched captures for visible changes.                        |
+| Dependencies and bundles         | `pnpm rust:licenses` and [packaged notice verification](../LICENSING.md#rust-dependency-and-bundle-review).                                                                |
+| Workflow and shared code         | `pnpm test:governance` for these checks. For shared behavior or cross-package work also run `pnpm test` and `pnpm lint`.                                                   |
+| All changes                      | `pnpm spec:check`, `git diff --check` and inspection of untracked files. Keep performance, device audio and project scripts opt-in.                                        |
+
+## Finish
+
+1. Put results, source revision, checks, decisions and outstanding limits in capability evidence. Keep dated observations historical. Update current guides and the roadmap when their advice changes. Avoid transient phase reports.
+2. Run `pnpm spec:check` for strict OpenSpec validation and delivery checks on active and archived changes. A proposal can exist without tasks. Before archiving, also run `pnpm spec:ready <name>` to check required fields and outstanding tasks. OpenSpec counts task lines even inside comments and fenced examples. Only visible prose can satisfy the delivery fields. Reviewers verify that the checks ran and the review was independent.
+3. Keep incomplete changes active. For completed work reconcile deltas once with `pnpm exec openspec archive <name>`, or use the archive flag `--skip-specs` only after verifying an already synchronized change. The flag skips updating the main specs for that archive operation. The metadata marker `skip_specs: true` declares that the change has no spec deltas. Check the diff and rerun `pnpm spec:check`. The delivery checker preserves the exact archival set predating Phase 20.5.
+4. Follow [commit and handoff guidance](../AGENTS.md#delivery).

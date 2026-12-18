@@ -1,6 +1,10 @@
-## Context
+## Electron UI reference
 
 Use the [Electron zoom specification](../../../specs/061-app-zooming/spec.md) at Blue revision `d88265794e336344e660acc28a00654d12b55b11` and check `packages/blue-app/src/{shared/app-zoom.ts,main/application-menu.ts,main/app-zoom-controller.ts}`. Preserve command and preference semantics in Rust. Chromium zoom factors and Electron storage are implementation details. No import of prior preferences is assumed.
+
+For remaining acceptance, capture the same project in both apps at matched scale, zoom and window size using the keyboard and display cases in [the evidence](evidence.md). Physical display and latency results are still pending.
+
+## Context
 
 The [locked dependencies](../../../apps/blue-gpui/Cargo.lock) include gpui-kit 1.0.0 with default gpui-pre. The locked gpui 0.3.0 `src/window.rs` setter only assigns the window rem size. In gpui-component 1.0.0 `src/root.rs`, WindowStateHost::prepare writes it again from the theme font size. An override applied only once is overwritten during the next preparation. In `src/theme/mod.rs`, Theme::update synchronizes base tokens and requests a refresh across windows. GPUI `src/app.rs` queues that refresh. Measure completion at layout and paint. The pinned theme starts at 16 px for the UI and 13 px for monospace. Capture the active theme's actual values, including user overrides. GPUI's display scale override is test-only and device scale remains the platform's responsibility.
 
@@ -17,6 +21,6 @@ The workbench registers Java Blue’s Roboto faces. Preserve the [font and geome
 
 Kit defaults may retain fixed sizes even after theme changes. Inspect measured bounds and pointer targets after repeated frames and theme switches. If necessary adapt affected controls locally. Verify native shortcut handling, keyboard focus and mixed display scales on supported desktops. Source inspection alone cannot establish platform behavior.
 
-## Constitution review
+## Constitution and license review
 
 Zoom lives in program settings. Window and input state stay disposable. No XML, script, history or engine changes. The design uses behavior from the existing Blue specification and published APIs. Recheck dependency notices before changing the locked toolkit. Run `pnpm rust:ui:test` plus the recorded manual checks.

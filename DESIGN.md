@@ -3,9 +3,9 @@ version: alpha
 name: Blue
 description: >-
   Dark, professional design system for Blue, a visual composition environment
-  for Csound. Ported from the Java Blue (NetBeans RCP) UI; control colors are
-  sampled from Java Blue's active toolbar and tab controls for cross-platform
-  parity. Dense, keyboard-first desktop tooling at pro-audio information density.
+  for Csound. GPUI ports follow the running Electron app. The original palette
+  came from Java Blue's toolbar and tab controls. Preserve the dense,
+  keyboard-first layout of the current composition workspace.
 colors:
   primary: '{colors.app-accent}'
   app-bg: '#1a1a2e'
@@ -155,6 +155,14 @@ components:
 ---
 
 # Blue — Design System
+
+## GPUI ports
+
+Use the running Electron app as the source for layout, control order, icon variants, copy, colors and interaction states. The CSS and browser tooling below describe Electron. Before implementation read the actual component and [theme tokens](packages/blue-app/src/renderer/styles/index.css), capture the view and record its revision, reference bounds, spacing and deliberate omissions in the [change design](openspec/delivery.md#record-the-baseline).
+
+- Compare [GPUI typography](apps/blue-gpui/src/fonts.rs) and theme values with Electron. Register the bundled Roboto faces, retain monospace code and time readouts where used, and preserve authored Blue Synth Builder font choices. Check disabled, hover, focus and active states.
+- [App zoom](apps/blue-gpui/src/zoom.rs) updates both theme font sizes. Size scalable controls in rems. Resolve pixel-only custom geometry once for painting and input. Document fixed hairlines. Keep timeline and editor magnification independent.
+- Match the project, interaction, width, display scale, app zoom and theme in both running apps. Compare narrow and wide windows and supported zoom extremes. Record geometry, differences and unverified platforms. See the [transport comparison](openspec/specs/desktop-workbench/evidence.md#electron-transport-comparison) for an example.
 
 ## Overview
 
@@ -340,9 +348,10 @@ layers:
 - **Do** keep keyboard focus visible: 2px `app-focus` outline with
   `focus-visible`; suppress pointer-focus outlines only on `tabindex="-1"`
   shells and separator buttons, per `styles/index.css` base rules.
-- **Do** reuse existing semantic tokens for new controls. For parity bugs,
-  consult Java Blue first (`~/work/nbprojects/blue/blue-ui-core`) and document
-  intentional divergence; this does not require resampling every new control.
+- **Do** reuse existing semantic tokens for new controls. For GPUI parity
+  use [the running Electron view](#gpui-ports). For historical compatibility
+  and TypeScript rendering defects follow the [Java reference rules](openspec/constitution.md#parity-references).
+  Document intentional differences.
 - **Do** keep status understandable through text, icons, or shape as well as
   color. Follow the color accessibility guide for contrast and focus.
 - **Don't** restyle third-party chrome (dockview, CodeMirror) with raw

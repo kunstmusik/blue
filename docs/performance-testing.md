@@ -1,5 +1,20 @@
 # Application performance testing
 
+## Rust and GPUI measurements
+
+Use the [Rust guide](../rust/README.md#verification-and-local-measurements) for setup. Keep deterministic workloads in ordinary CI. Run these measurements only when requested on a controlled machine.
+
+| Command from the repository root                          | Measured work                                                                                                                                     |
+| --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pnpm rust:benchmark`                                     | Development iteration, isolated build and edit scenarios. Keep logs under `rust/target/`.                                                         |
+| `pnpm --dir rust/parity run measure`                      | WASM startup and timing after building the bindings.                                                                                              |
+| `pnpm rust:measure-js`                                    | JS load, save, generation, copies and disposal after `pnpm rust:verify`.                                                                          |
+| [Desktop zoom probes](../apps/blue-gpui/README.md#checks) | Use the `zoom-probe` feature. Restart persistence, keyboard and display interaction, and activation-to-visible latency require separate evidence. |
+
+Record revision, hardware, power and display settings, toolchains, workload, warmup, raw observations, failures and acceptance criteria with [development evidence](../openspec/specs/rust-development/evidence.md) or the affected capability. Do not infer current speed from a historical measurement or a passing test.
+
+## Electron and TypeScript measurements
+
 Normal application and data tests verify behavior independently of host speed. Tests that
 enforce elapsed-time, frame-rate, or delivery-rate budgets carry Vitest's native
 `performance` tag. Normal Node and browser configurations filter that tag out;

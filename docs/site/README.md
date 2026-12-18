@@ -1,6 +1,6 @@
 # Blue documentation site
 
-The GitHub Pages project site at <https://kunstmusik.github.io/blue/> hosts the Blue 3 desktop manual, Blue CLI guide, Blue Data API reference, and Blue MCP setup guide. The [product site](https://blue.kunstmusik.com/) owns downloads, tutorials, and community links. Blue 3 is the active desktop manual.
+The GitHub Pages project site at <https://kunstmusik.github.io/blue/> hosts the Blue 3 desktop manual, Blue CLI guide, Blue Data API reference, and Blue MCP setup guide. The [product site](https://blue.kunstmusik.com/) owns downloads, tutorials, and community links. The current desktop manual describes the shipped Electron app. Use the [GPUI guide](../../apps/blue-gpui/README.md) for the Rust workbench and [OpenSpec](../../openspec/specs/) for the port's contracts.
 
 | Section       | Source owner                                                                                                             | Renderer                            |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------- |

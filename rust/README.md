@@ -2,6 +2,8 @@
 
 The [blue-data](crates/blue-data/src/lib.rs) crate implements [musical time](../openspec/specs/musical-time/spec.md), [project XML](../openspec/specs/project-xml/spec.md) and [CSD generation](../openspec/specs/csd-generation/spec.md). [blue-data-wasm](crates/blue-data-wasm/src/lib.rs) exposes the same Rust code to Node and browsers. The [GPUI desktop app](../apps/blue-gpui/README.md) links the native crate and plays realtime CSD through Blue Engine. TypeScript remains the live reference.
 
+For a new development session read the [Rust instructions](AGENTS.md), [ownership map](../docs/modularization.md#rust-and-gpui-ownership) and [delivery checklist](../openspec/delivery.md).
+
 ## Run from the repository root
 
 Use stable Rust through rustup, Node 22.20+ or 24.11+ and the repository's pinned pnpm. For a fresh checkout, install the dependencies used by the reference build and Playwright. The setup command installs the WASM target and the matching CLI under `rust/target/tools`.
@@ -38,9 +40,11 @@ For [local measurements](../openspec/specs/rust-development/evidence.md), run `p
 
 The [sine example](../skills/blue-projects/assets/example.blue) remains the smallest starting point. The model also reads nested scores, shared library objects, MIDI and markers, typed plugin data, arrangements, Blue Synth Builder, BlueX7, mixer routing, Blue Live and clip scenes. The [coverage matrix](../openspec/specs/csd-generation/evidence.md#coverage-and-boundaries) lists supported forms and limits. The [migration evidence](../openspec/specs/project-xml/evidence.md) records the limits.
 
-Run `pnpm rust:corpus` for the read-only [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory) in native Rust and Node WASM. Add `--chromium` for the browser checks included in `pnpm rust:verify` or `--out <new-file.json>` for per-path results. All 77 distinct originals across 134 paths and their TypeScript re-saves must load, save and reopen. The scan never requests script execution, media or playback. After building the Node bindings, run `node rust/parity/generation.mjs` for the separate realtime and disk CSD check without hosts. Full verification includes both checks. Two reviewed legacy Sound examples also compare realtime and disk CSD, playback metadata and Blue Live against TypeScript. The [private voice contract](../openspec/specs/csd-generation/evidence.md#private-machine-automation) describes the supported timing and mixer behavior. See the [separate CSD results](../openspec/specs/csd-generation/evidence.md#bundled-project-generation) for execution limits.
+Run `pnpm rust:corpus` for the read-only [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory) in native Rust and Node WASM. Add `--chromium` for the browser checks included in `pnpm rust:verify` or `--out <new-file.json>` for per-path results. All original paths and their TypeScript re-saves must load, save and reopen. The scan never requests script execution, media or playback. After building the Node bindings, run `node rust/parity/generation.mjs` for the separate realtime and disk CSD check without hosts. Full verification includes both checks. Two reviewed legacy Sound examples also compare realtime and disk CSD, playback metadata and Blue Live against TypeScript. The [private voice contract](../openspec/specs/csd-generation/evidence.md#private-machine-automation) describes the supported timing and mixer behavior. See the [separate CSD results](../openspec/specs/csd-generation/evidence.md#bundled-project-generation) for execution limits.
 
-A host supplies XML, a diagnostic label and a fresh ID prefix for each load. Only missing parameter IDs use the prefix. Check the report before using the document. Failed loads leave the last successful project available for recovery and block generation until a valid load. Saving returns an owned string and performs no file I/O.
+The [generation manifest](parity/generation-manifest.json) pins source digests, both complete output hashes or the exact first runtime diagnostic. Use `node --test rust/parity/generation.test.mjs` for the policy tests. After a release WASM build, `node rust/parity/generation.mjs --print-manifest` prints a candidate. [Compare by path](../openspec/specs/csd-generation/evidence.md#reviewing-a-generation-change) and review the changed outputs before accepting it. Aggregate counts cannot protect individual compositions.
+
+A host supplies XML, a diagnostic label and a fresh ID prefix for each load. This distinguishes sessions and supplies missing parameter IDs. Check the report before using the document. Failed loads leave the last successful project available for recovery and block generation until a valid load. Saving returns an owned string and performs no file I/O.
 
 ### Native Rust
 
@@ -59,7 +63,7 @@ let realtime = doc.to_csd().unwrap();
 let disk = doc.to_disk_csd().unwrap();
 assert!(realtime.contains("ksmps=64\n"));
 assert!(disk.contains("ksmps=1\n"));
-let saved = doc.project().unwrap().save_xml();
+let saved = doc.project().unwrap().checked_save_xml().unwrap();
 assert!(saved.contains("<title>Rust &amp; Blue</title>"));
 doc.edit(undo).unwrap();
 ```
@@ -87,7 +91,21 @@ try {
 }
 ```
 
-`inspect()` returns a detached JSON projection of the title, first editable GenericScore, first assignment and ordered Master parameter IDs. For an empty arrangement, `arrangementId` and `instrumentText` are null. Edits accept the title, score text or both and return the inverse operation. For a specific object, use `scoreTargets()` and capture a revision-bound `patch` when the draft opens. `applyPatch` returns the inverse. See [the editing lifecycle](../openspec/specs/project-editing/evidence.md) and [the JS caller](js/README.md). The host owns each handle and frees it once.
+`inspect()` returns a detached JSON projection of the title, first editable GenericScore, first assignment and ordered Master parameter IDs. For an empty arrangement, `arrangementId` and `instrumentText` are null. The legacy `edit()` accepts the title, score text or both and returns an unbound `ProjectEdit`. When applied, a score-text edit targets the first editable GenericScore at that moment. Keep the inverse only for immediate reversal. For targeted editing and history, use `scoreTargets()` and capture a revision-bound `patch()` when the draft opens. See [the editing lifecycle](../openspec/specs/project-editing/evidence.md) and [the JS caller](js/README.md). The host owns each handle and frees it once.
+
+### Editing commands and target identity
+
+Use the [typed document operations](crates/blue-data/src/project/operation.rs) when implementing a desktop editor. Bind a draft to its document, revision and opaque target at the start of the edit. Display names and row numbers are insufficient. A move preserves a placement key, while duplicating a placement creates a fresh key. [History](../apps/blue-gpui/src/history.rs) uses `submit(ProjectOperation)`, stores the returned inverse for a changed command, calls `replay` on that record for undo and compares `history_state()` with the saved state. A new revision can revisit a clean history state. Do not rewrite the revision of a stale request.
+
+| Operation                            | Native request                | JS calls on the detached project wrapper                           |
+| ------------------------------------ | ----------------------------- | ------------------------------------------------------------------ |
+| Title, selected score, instrument    | `ProjectOperation::Text`      | `scoreTargets()`, `instrumentTargets()`, `patch()`, `applyPatch()` |
+| Range and loop                       | `ProjectOperation::Transport` | `transport()`, `applyTransport()`                                  |
+| Markers and grid                     | `ProjectOperation::Marker`    | `markerState()`, `applyMarker()`                                   |
+| Position and duration                | `ProjectOperation::Placement` | `scoreTimeline()`, `applyPlacement()`                              |
+| Create, duplicate or remove a phrase | `ProjectOperation::Structure` | `editableScoreLayers()`, `applyStructure()`                        |
+
+Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Drop any legacy `edit()` inverse after an intervening edit or load. If the first GenericScore is deleted, applying its legacy inverse can overwrite the next one. Marker, placement and structure calls return a change flag. See [JS types](js/index.d.ts) for exact return values and [desktop ownership](../docs/modularization.md#rust-and-gpui-ownership) for draft, publication and playback lifetimes.
 
 ### Standalone resources
 
@@ -119,7 +137,7 @@ The [audio check](parity/audio.mjs) renders trusted fixtures including a line-co
 
 ## Optional hosts and editing
 
-The [host interface](../openspec/specs/host-execution/evidence.md) keeps both the parser and normal compiler independent of runtimes. A native caller can pass a callback to `ProjectDocument::compile_with_host(disk, host)` or use [blue-host](crates/blue-host/src/lib.rs). Each compile gets a fresh session. Only enable capabilities for trusted inputs.
+The [host interface](../openspec/specs/host-execution/evidence.md) keeps both the parser and normal compiler independent of runtimes. A native caller can pass a callback to `ProjectDocument::compile_with_host(disk, host)` or use [blue-host](crates/blue-host/src/lib.rs). For typed PythonProcessor requests use `compile_with_host_options(disk, python_processor, host)` and enable the flag only when the host supports it. Each compile gets a fresh session. Only enable capabilities for trusted inputs.
 
 ```sh
 pnpm rust:host --disk skills/blue-projects/assets/example.blue > example.csd
@@ -129,7 +147,7 @@ pnpm rust:host --audio-root /path/to/assets /path/to/trusted.blue > trusted.csd
 
 The command prints CSD to stdout. Diagnostics go to stderr. JavaScript and local WAV metadata require separate flags. The audio root resolves relative paths and limits the files available for metadata. The CLI does not invoke Csound or offer an external-command score runner. With a separate engine, Csound runs with the host user's permissions.
 
-Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. GPUI has a separate [opt-in editing mode](../apps/blue-gpui/README.md#preview-and-edit-blue-projects).
+Browser and Node consumers can use the private [JS wrapper and type declarations](js/README.md). Hosts can supply script execution or resource lookup through an abortable session. Run `pnpm rust:measure-js` after `pnpm rust:verify` for load, save, compile, copying and disposal diagnostics. See [GPUI project opening and editing](../apps/blue-gpui/README.md#preview-and-edit-blue-projects).
 
 ### Trusted Java projects
 
@@ -202,15 +220,15 @@ The JS constructor takes JSON settings. Defaults are 44100 Hz, disabled tempo (6
 
 ## Verification and local measurements
 
-Each Rust target runs 317 project XML cases, including 207 successful round trips, and 114 standalone cases, including 60 successful reads. Rejections check diagnostics and atomic replacement. Successful project cases cover canonical XML, fresh table reservations, independent handles, edit, undo, redo, reload and TypeScript cross-reading.
+Use `pnpm rust:verify` for current counts and [dated parity evidence](../openspec/specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) for the last recorded run. Check project and standalone XML, rejection diagnostics, atomic replacement, identity, undo, redo and TypeScript cross-reading on native Rust, Node WASM and Chromium WASM. Compare complete realtime and disk CSD, playback and Blue Live results, and scheduled and shared startup where applicable. See [generation coverage](../openspec/specs/csd-generation/evidence.md#verification).
 
-192 cases compare complete standard and disk CSD before and after reload, with repeated generation and an invalid edit. 191 compare realtime playback and Blue Live results. 30 additionally compare both scheduled and shared startup results. See the [evidence and limits](../openspec/specs/csd-generation/evidence.md#verification).
-
-69 timing cases check the live TypeScript build and each Rust target against the same reviewed expectations. Compare frames, musical tuples and labels exactly. For beats and seconds allow absolute error up to `1e-12 * max(1, abs(expected))`. Error cases require rejection. Additional binding tests cover malformed input, independent contexts, recovery and use after release. The TypeScript reference is the checked-out source, initially `d88265794`. Java Blue `3ca3f4057` was consulted for behavior. Java does not run in this harness.
+The timing suite uses the live TypeScript build and reviewed expectations. Compare frames, musical tuples and labels exactly. For beats and seconds allow absolute error up to `1e-12 * max(1, abs(expected))`. Error cases require rejection. Additional binding tests cover malformed input, independent contexts, recovery and use after release. The TypeScript reference is the checked-out source, initially `d88265794`. Java Blue `3ca3f4057` was consulted for behavior. Java does not run in this harness.
 
 After the parity build, run `pnpm --dir rust/parity run measure` for local startup and timing diagnostics. See [earlier WASM measurements](../openspec/specs/rust-development/evidence.md#wasm-size-and-startup) and [host boundary measurements](../openspec/specs/host-execution/evidence.md#js-boundary-measurements) for the workloads, versions and results.
 
 ## Provenance
+
+Run `pnpm rust:licenses portable` from the root and follow [the Cargo review procedure](../LICENSING.md#rust-dependency-and-bundle-review) for changes to this graph.
 
 This workspace uses the [repository GPL-3.0-or-later default](../LICENSING.md). Adaptations of [Blue's TypeScript timing, project and CSD code](../packages/blue-data/src) at `d88265794` retain its [MIT notice](LICENSE-blue-data-MIT). SMPTE labels follow the [documented counting rules](../specs/115-smpte-timecode/public-calculation-basis.md). The 12TET default ratios reproduce the binary64 values emitted by the [TypeScript scale](../packages/blue-data/src/sound-objects/piano-roll/scale.ts) so they stay stable across targets. No Java source or project fixtures are bundled in the libraries.
 
