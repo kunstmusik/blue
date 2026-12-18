@@ -1,3 +1,4 @@
+mod atomic_file;
 mod csound;
 mod editor;
 mod engine;

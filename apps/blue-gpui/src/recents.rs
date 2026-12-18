@@ -1,97 +1,120 @@
 //! App-owned history of successful editable project opens and saves.
-use gpui_kit::{App, Context, Global};
-#[cfg(unix)]
-use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(windows)]
-use std::os::windows::ffi::{OsStrExt, OsStringExt};
+mod storage;
+mod worker;
+
+use gpui_kit::{App, Context, Global, Task};
 use std::{
-    ffi::OsString,
-    fs::{self, File, TryLockError},
-    io::{self, Read, Write},
+    collections::VecDeque,
     path::{Path, PathBuf},
-    thread,
-    time::Duration,
 };
-use tempfile::NamedTempFile;
+use worker::{Batch, Writer};
 
 const LIMIT: usize = 10;
-const MAX_PATH_BYTES: usize = 64 * 1024;
 
-// The platform-specific version is followed by a byte count of entries,
-// then each path prefixed with its byte length as a little-endian u32.
-#[cfg(unix)]
-const HEADER: &[u8] = b"blue-recent-projects-unix-v1\n";
-#[cfg(windows)]
-const HEADER: &[u8] = b"blue-recent-projects-windows-v1\n";
-const MAX_FILE_BYTES: usize = HEADER.len() + 1 + LIMIT * (4 + MAX_PATH_BYTES);
+#[derive(Default)]
+enum Persistence {
+    #[default]
+    Memory,
+    Unavailable,
+    Disk(Writer),
+}
 
 #[derive(Default)]
 struct RecentProjects {
     paths: Vec<PathBuf>,
-    storage: Option<PathBuf>,
+    confirmed: Vec<PathBuf>,
+    pending: VecDeque<Pending>,
+    persistence: Persistence,
+    monitor: Option<Task<()>>,
 }
 
 impl Global for RecentProjects {}
 
+type OnForgetError = Box<dyn FnOnce(&mut App)>;
+
+struct Pending {
+    operation: Operation,
+    on_error: Option<OnForgetError>,
+}
+
 impl RecentProjects {
-    fn at(storage: PathBuf) -> Self {
-        let paths = load_or_empty(&storage).unwrap_or_else(|error| {
+    fn at(path: PathBuf) -> Self {
+        let paths = storage::load_or_empty(&path).unwrap_or_else(|error| {
             eprintln!(
                 "Cannot read recent projects from {}: {error}",
-                storage.display()
+                path.display()
             );
             Vec::new()
         });
-        Self {
-            paths,
-            storage: Some(storage),
-        }
-    }
-
-    fn update(&mut self, operation: Operation<'_>) -> io::Result<()> {
-        let Some(path) = &self.storage else {
-            operation.apply(&mut self.paths);
-            return Ok(());
-        };
-        let record = matches!(operation, Operation::Record(_));
-
-        // Atomic replacement makes startup reads safe, but writers must lock
-        // across the read, edit and replacement to merge with other instances.
-        let latest = lock(path).and_then(|guard| load_or_empty(path).map(|paths| (guard, paths)));
-        let result = match latest {
-            Ok((_guard, mut paths)) => {
-                let saved = if operation.apply(&mut paths) {
-                    replace(path, &paths)
-                } else {
-                    Ok(())
-                };
-                // Keep a failed removal visible so it can be retried.
-                if saved.is_ok() || record {
-                    self.paths = paths;
-                }
-                saved
-            }
+        let persistence = match Writer::start(path) {
+            Ok(writer) => Persistence::Disk(writer),
             Err(error) => {
-                if record {
-                    operation.apply(&mut self.paths);
-                }
-                Err(error)
+                eprintln!("Cannot start recent projects writer: {error}");
+                Persistence::Unavailable
             }
         };
-        if let Err(error) = &result {
-            eprintln!("Cannot save recent projects to {}: {error}", path.display());
+        Self {
+            confirmed: paths.clone(),
+            paths,
+            persistence,
+            ..Self::default()
         }
-        result
+    }
+
+    fn complete(&mut self, result: Option<Batch>) -> Vec<OnForgetError> {
+        let mut errors = Vec::new();
+        let (count, outcome) = match result {
+            Some(batch) => (batch.count, Some(batch.result)),
+            None => (self.pending.len(), None),
+        };
+        match outcome {
+            Some(Ok(paths)) => {
+                self.confirmed = paths;
+                self.pending.drain(..count);
+            }
+            failed => {
+                if let Some(Err(storage::MergeError {
+                    before: Some(paths),
+                    ..
+                })) = failed
+                {
+                    // Keep edits from another instance even if this batch could
+                    // read the current file but could not publish a replacement.
+                    self.confirmed = paths;
+                }
+                for pending in self.pending.drain(..count) {
+                    if matches!(pending.operation, Operation::Record(_)) {
+                        pending.operation.apply(&mut self.confirmed);
+                    } else if let Some(report) = pending.on_error {
+                        errors.push(report);
+                    }
+                }
+            }
+        }
+        // A completed batch may include other processes' edits. Replay work
+        // accepted since that batch so an old snapshot cannot overwrite it.
+        self.paths.clone_from(&self.confirmed);
+        for pending in &self.pending {
+            pending.operation.apply(&mut self.paths);
+        }
+        errors
     }
 }
 
-enum Operation<'a> {
-    Record(&'a Path),
-    Forget(&'a Path),
+#[derive(Clone)]
+enum Operation {
+    Record(PathBuf),
+    Forget(PathBuf),
 }
 
-impl Operation<'_> {
-    fn apply(self, paths: &mut Vec<PathBuf>) -> bool {
+impl Operation {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Record(path) | Self::Forget(path) => path,
+        }
+    }
+
+    fn apply(&self, paths: &mut Vec<PathBuf>) -> bool {
         match self {
             Self::Record(path) => {
                 match position(paths, path) {
@@ -101,7 +124,7 @@ impl Operation<'_> {
                     }
                     None => {}
                 }
-                paths.insert(0, path.to_path_buf());
+                paths.insert(0, path.clone());
                 paths.truncate(LIMIT);
             }
             Self::Forget(path) => {
@@ -122,9 +145,45 @@ pub(crate) fn install(cx: &mut App) {
         eprintln!("Cannot locate user configuration directory for recent projects");
         cx.set_global(RecentProjects::default());
     }
+    drain_on_quit(cx);
+}
+
+fn drain_on_quit(cx: &mut App) {
+    cx.on_app_quit(|cx| {
+        let worker = take_writer(cx).map(Writer::close);
+        let executor = cx.background_executor().clone();
+        async move {
+            if let Some(worker) = worker {
+                // Allow GPUI's normal shutdown grace period to bound the wait.
+                executor.spawn(async move { worker::join(worker) }).await;
+            }
+        }
+    })
+    .detach();
+}
+
+fn take_writer(cx: &mut App) -> Option<Writer> {
+    if !cx.has_global::<RecentProjects>() {
+        return None;
+    }
+    let recents = cx.global_mut::<RecentProjects>();
+    drop(recents.monitor.take());
+    // No new operations can enter the queue after the writer is taken.
+    match std::mem::replace(&mut recents.persistence, Persistence::Unavailable) {
+        Persistence::Disk(writer) => Some(writer),
+        Persistence::Memory | Persistence::Unavailable => None,
+    }
+}
+
+fn finish_writes(cx: &mut App) {
+    // A reload must see the preceding worker's writes before opening the file.
+    if let Some(writer) = take_writer(cx) {
+        worker::join(writer.close());
+    }
 }
 
 pub(crate) fn install_at(path: PathBuf, cx: &mut App) {
+    finish_writes(cx);
     cx.set_global(RecentProjects::at(path));
 }
 
@@ -140,20 +199,89 @@ pub(crate) fn paths(cx: &App) -> &[PathBuf] {
 }
 
 pub(crate) fn record(path: &Path, cx: &mut App) {
-    if is_project_path(path) && cx.has_global::<RecentProjects>() {
-        let _ = cx
-            .global_mut::<RecentProjects>()
-            .update(Operation::Record(path));
-    }
+    update(Operation::Record(path.to_owned()), None, cx);
 }
 
-pub(crate) fn forget(path: &Path, cx: &mut App) -> Result<(), String> {
-    if is_project_path(path) && cx.has_global::<RecentProjects>() {
-        cx.global_mut::<RecentProjects>()
-            .update(Operation::Forget(path))
-            .map_err(|_| "Could not remove this recent project. Try again.".into())
-    } else {
-        Ok(())
+pub(crate) fn forget(path: &Path, cx: &mut App, on_error: impl FnOnce(&mut App) + 'static) {
+    update(
+        Operation::Forget(path.to_owned()),
+        Some(Box::new(on_error)),
+        cx,
+    );
+}
+
+fn update(operation: Operation, on_error: Option<OnForgetError>, cx: &mut App) {
+    if !is_project_path(operation.path()) || !cx.has_global::<RecentProjects>() {
+        return;
+    }
+    let recents = cx.global_mut::<RecentProjects>();
+    if matches!(recents.persistence, Persistence::Memory) {
+        operation.apply(&mut recents.paths);
+        return;
+    }
+    if let Err(error) = storage::validate(operation.path()) {
+        eprintln!("Cannot save recent projects: {error}");
+        if let Some(report) = on_error {
+            cx.defer(report);
+        }
+        return;
+    }
+    let results = {
+        if let Persistence::Disk(writer) = &recents.persistence
+            && writer.send(operation.clone())
+        {
+            writer.results.clone()
+        } else {
+            eprintln!("Cannot save recent projects: writer unavailable");
+            // Disconnection means the queued completions may never arrive. Keep
+            // the latest in-memory records after consuming failed older work.
+            let errors = recents.complete(None);
+            recents.persistence = Persistence::Unavailable;
+            drop(recents.monitor.take());
+            if on_error.is_none() {
+                operation.apply(&mut recents.confirmed);
+                operation.apply(&mut recents.paths);
+            }
+            // A call from a window event must finish before the error can use
+            // that same window to present a prompt.
+            for report in errors.into_iter().chain(on_error) {
+                cx.defer(report);
+            }
+            return;
+        }
+    };
+    operation.apply(&mut recents.paths);
+    recents.pending.push_back(Pending {
+        operation,
+        on_error,
+    });
+    if recents.monitor.is_none() {
+        let task = cx.spawn(async move |cx| {
+            loop {
+                let results = results.clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { results.lock().ok()?.recv().ok() })
+                    .await;
+                let more = cx.update(|cx| {
+                    let recents = cx.global_mut::<RecentProjects>();
+                    let errors = recents.complete(result);
+                    let more = !recents.pending.is_empty();
+                    if !more && let Some(task) = recents.monitor.take() {
+                        // Relinquish the monitor slot and let this task return.
+                        task.detach();
+                    }
+                    for report in errors {
+                        report(cx);
+                    }
+                    more
+                });
+                if !more {
+                    break;
+                }
+            }
+        });
+        cx.global_mut::<RecentProjects>().monitor = Some(task);
     }
 }
 
@@ -171,328 +299,15 @@ fn is_project_path(path: &Path) -> bool {
             .is_some_and(|ext| ext.eq_ignore_ascii_case("blue"))
 }
 
-#[cfg(unix)]
-fn encode_path(path: &Path) -> Vec<u8> {
-    path.as_os_str().as_bytes().to_vec()
-}
-
-#[cfg(windows)]
-fn encode_path(path: &Path) -> Vec<u8> {
-    path.as_os_str()
-        .encode_wide()
-        .flat_map(u16::to_le_bytes)
-        .collect()
-}
-
-#[cfg(unix)]
-fn decode_path(bytes: &[u8]) -> Option<PathBuf> {
-    Some(OsString::from_vec(bytes.to_vec()).into())
-}
-
-#[cfg(windows)]
-fn decode_path(bytes: &[u8]) -> Option<PathBuf> {
-    let chunks = bytes.chunks_exact(2);
-    if !chunks.remainder().is_empty() {
-        return None;
-    }
-    let units: Vec<_> = chunks
-        .map(|bytes| u16::from_le_bytes([bytes[0], bytes[1]]))
-        .collect();
-    Some(OsString::from_wide(&units).into())
-}
-
-fn decode(bytes: &[u8]) -> Option<Vec<PathBuf>> {
-    let (&count, mut entries) = bytes.strip_prefix(HEADER)?.split_first()?;
-    let count = usize::from(count);
-    if count > LIMIT {
-        return None;
-    }
-
-    let mut paths = Vec::with_capacity(count);
-    for _ in 0..count {
-        let (length, rest) = entries.split_at_checked(4)?;
-        let length = u32::from_le_bytes(length.try_into().ok()?) as usize;
-        if length > MAX_PATH_BYTES {
-            return None;
+#[cfg(test)]
+pub(crate) fn flush(cx: &mut gpui_kit::TestAppContext) {
+    cx.read(|cx| {
+        if let Persistence::Disk(writer) = &cx.global::<RecentProjects>().persistence {
+            writer.flush();
         }
-        let (bytes, rest) = rest.split_at_checked(length)?;
-        entries = rest;
-        let path = decode_path(bytes)?;
-        if !is_project_path(&path) || position(&paths, &path).is_some() {
-            return None;
-        }
-        paths.push(path);
-    }
-    entries.is_empty().then_some(paths)
-}
-
-fn load(path: &Path) -> io::Result<Vec<PathBuf>> {
-    if !fs::metadata(path)?.is_file() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected a regular file",
-        ));
-    }
-    let mut bytes = Vec::new();
-    File::open(path)?
-        .take((MAX_FILE_BYTES + 1) as u64)
-        .read_to_end(&mut bytes)?;
-    decode(&bytes).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid recent-project settings",
-        )
-    })
-}
-
-fn load_or_empty(path: &Path) -> io::Result<Vec<PathBuf>> {
-    match load(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) if error.kind() == io::ErrorKind::InvalidData => {
-            eprintln!(
-                "Cannot read recent projects from {}: {error}",
-                path.display()
-            );
-            Ok(Vec::new())
-        }
-        result => result,
-    }
-}
-
-fn lock(path: &Path) -> io::Result<File> {
-    let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(directory)?;
-    // Keep the same lock file across replacements and process exits.
-    let guard = File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(path.with_added_extension("lock"))?;
-    for _ in 0..3 {
-        match guard.try_lock() {
-            Ok(()) => return Ok(guard),
-            Err(TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(5)),
-            Err(error) => return Err(error.into()),
-        }
-    }
-    guard.try_lock()?;
-    Ok(guard)
-}
-
-fn stage(path: &Path, paths: &[PathBuf]) -> io::Result<NamedTempFile> {
-    let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    fs::create_dir_all(directory)?;
-    let mut staged = NamedTempFile::new_in(directory)?;
-    staged.write_all(HEADER)?;
-    staged.write_all(&[paths.len() as u8])?;
-    for path in paths {
-        let bytes = encode_path(path);
-        if bytes.len() > MAX_PATH_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "project path is too long",
-            ));
-        }
-        staged.write_all(&(bytes.len() as u32).to_le_bytes())?;
-        staged.write_all(&bytes)?;
-    }
-    staged.as_file().sync_all()?;
-    Ok(staged)
-}
-
-fn replace(path: &Path, paths: &[PathBuf]) -> io::Result<()> {
-    stage(path, paths)?.persist(path)?;
-    Ok(())
+    });
+    cx.run_until_parked();
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use gpui_kit::{self as gpui, TestAppContext};
-
-    #[gpui::test]
-    fn most_recent_distinct_projects_survive_restart_and_removal(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dir.path().join("settings").join("recent-projects");
-        let projects: Vec<_> = (0..12)
-            .map(|number| dir.path().join(format!("{number}.BLUE")))
-            .collect();
-        fs::write(&projects[4], b"unchanged").unwrap();
-
-        cx.update(|cx| {
-            record(&projects[4], cx);
-            forget(&projects[4], cx).unwrap();
-            assert!(paths(cx).is_empty());
-
-            cx.set_global(RecentProjects::default());
-            record(&projects[4], cx);
-            assert_eq!(paths(cx), std::slice::from_ref(&projects[4]));
-            forget(&projects[4], cx).unwrap();
-            assert!(paths(cx).is_empty());
-
-            install_at(storage.clone(), cx);
-            assert!(!storage.exists());
-            for path in &projects {
-                record(path, cx);
-            }
-            let mut expected: Vec<_> = projects[2..].iter().rev().cloned().collect();
-            assert_eq!(paths(cx), expected);
-            record(&projects[4], cx);
-            expected.retain(|path| path != &projects[4]);
-            expected.insert(0, projects[4].clone());
-            for path in [
-                PathBuf::from("relative.blue"),
-                dir.path().join("ignored.csd"),
-            ] {
-                record(&path, cx);
-            }
-            install_at(storage.clone(), cx);
-            assert_eq!(paths(cx), expected);
-
-            forget(&projects[4], cx).unwrap();
-            install_at(storage, cx);
-            assert_eq!(paths(cx), &expected[1..]);
-        });
-        assert_eq!(fs::read(&projects[4]).unwrap(), b"unchanged");
-    }
-
-    #[gpui::test]
-    fn malformed_settings_are_ignored_and_left_alone(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dir.path().join("recent-projects");
-        let project = dir.path().join("project.blue");
-        let duplicate = [project.clone(), project.clone()];
-        replace(&storage, &duplicate).unwrap();
-        let repeated = fs::read(&storage).unwrap();
-        replace(&storage, std::slice::from_ref(&project)).unwrap();
-        let valid = fs::read(&storage).unwrap();
-        let mut oversized = valid.clone();
-        oversized.resize(MAX_FILE_BYTES + 2, 0);
-
-        for corrupt in [
-            b"old format".as_slice(),
-            &valid[..valid.len() - 1],
-            &repeated,
-            &oversized,
-        ] {
-            fs::write(&storage, corrupt).unwrap();
-            cx.update(|cx| {
-                install_at(storage.clone(), cx);
-                forget(&project, cx).unwrap();
-                assert!(paths(cx).is_empty());
-            });
-            assert_eq!(fs::read(&storage).unwrap(), corrupt);
-        }
-        cx.update(|cx| record(&project, cx));
-        assert_eq!(load(&storage).unwrap(), [project]);
-    }
-
-    #[gpui::test]
-    fn inaccessible_settings_keep_memory_and_recover_on_the_next_record(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dir.path().join("recent-projects");
-        fs::create_dir(&storage).unwrap();
-        let sentinel = storage.join("keep");
-        fs::write(&sentinel, b"untouched").unwrap();
-        let project = dir.path().join("kept.blue");
-
-        cx.update(|cx| {
-            install_at(storage.clone(), cx);
-            record(&project, cx);
-            assert_eq!(paths(cx), std::slice::from_ref(&project));
-            assert_eq!(fs::read(&sentinel).unwrap(), b"untouched");
-            assert!(storage.with_added_extension("lock").is_file());
-            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
-            fs::remove_file(&sentinel).unwrap();
-            fs::remove_dir(&storage).unwrap();
-            record(&project, cx);
-            assert_eq!(load(&storage).unwrap(), [project]);
-        });
-    }
-
-    #[test]
-    fn stale_instances_merge_each_operation_with_the_committed_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dir.path().join("recent-projects");
-        let a = dir.path().join("a.blue");
-        let b = dir.path().join("b.blue");
-        replace(&storage, std::slice::from_ref(&a)).unwrap();
-        let mut first = RecentProjects::at(storage.clone());
-        let mut second = RecentProjects::at(storage.clone());
-
-        first.update(Operation::Forget(&a)).unwrap();
-        second.update(Operation::Record(&b)).unwrap();
-        assert_eq!(load(&storage).unwrap(), std::slice::from_ref(&b));
-
-        first.update(Operation::Forget(&a)).unwrap();
-        assert_eq!(first.paths, std::slice::from_ref(&b));
-        first.update(Operation::Record(&a)).unwrap();
-        assert_eq!(load(&storage).unwrap(), [a.clone(), b.clone()]);
-
-        second.update(Operation::Forget(&a)).unwrap();
-        assert_eq!(load(&storage).unwrap(), [b]);
-    }
-
-    #[gpui::test]
-    fn a_contended_forget_keeps_the_project_visible_and_retryable(cx: &mut TestAppContext) {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dir.path().join("recent-projects");
-        let a = dir.path().join("a.blue");
-        let b = dir.path().join("b.blue");
-        replace(&storage, std::slice::from_ref(&a)).unwrap();
-        cx.update(|cx| install_at(storage.clone(), cx));
-
-        let guard = lock(&storage).unwrap();
-        cx.update(|cx| {
-            assert!(forget(&a, cx).is_err());
-            assert_eq!(paths(cx), std::slice::from_ref(&a));
-        });
-        assert_eq!(load(&storage).unwrap(), std::slice::from_ref(&a));
-        drop(guard);
-
-        cx.update(|cx| {
-            record(&b, cx);
-            assert_eq!(paths(cx), [b.clone(), a.clone()]);
-            forget(&a, cx).unwrap();
-            assert_eq!(paths(cx), std::slice::from_ref(&b));
-        });
-        assert_eq!(load(&storage).unwrap(), [b]);
-    }
-
-    #[test]
-    fn abandoning_a_staged_replacement_keeps_the_committed_history() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dir.path().join("recent-projects");
-        let original = [dir.path().join("original.blue")];
-        replace(&storage, &original).unwrap();
-        let staged = stage(&storage, &[dir.path().join("unpublished.blue")]).unwrap();
-        assert_eq!(load(&storage).unwrap(), original);
-        drop(staged);
-        assert_eq!(load(&storage).unwrap(), original);
-        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
-
-    #[test]
-    fn storage_round_trips_native_paths_without_normalizing_spelling() {
-        let dir = tempfile::tempdir().unwrap();
-        let storage = dir.path().join("recent-projects");
-        let folder = dir.path().join("音 études");
-        #[cfg(unix)]
-        let special = OsString::from_vec(b"line\nbreak\\quote\"\xff.BLUE".to_vec());
-        #[cfg(windows)]
-        let special = OsString::from_wide(&[0xd800, 0x002e, 0x0042, 0x004c, 0x0055, 0x0045]);
-
-        let original = [
-            folder.join(&special),
-            folder.join(".").join(&special),
-            dir.path().join("unused").join("..").join("Piano.blue"),
-        ];
-        replace(&storage, &original).unwrap();
-        let persisted: Vec<_> = load(&storage)
-            .unwrap()
-            .into_iter()
-            .map(PathBuf::into_os_string)
-            .collect();
-        assert_eq!(persisted, original.map(PathBuf::into_os_string));
-    }
-}
+mod tests;

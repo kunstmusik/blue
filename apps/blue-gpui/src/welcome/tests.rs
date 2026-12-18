@@ -409,6 +409,7 @@ fn failed_removal_keeps_the_action_available_for_retry(cx: &mut TestAppContext) 
     let project = dir.path().join("first.blue");
     init(cx, &storage);
     cx.update(|cx| recents::record(&project, cx));
+    recents::flush(cx);
     let (_, mut view, welcome) = open(cx);
 
     let guard = fs::File::options()
@@ -417,6 +418,7 @@ fn failed_removal_keeps_the_action_available_for_retry(cx: &mut TestAppContext) 
         .unwrap();
     guard.try_lock().unwrap();
     click(&mut view, "welcome-forget-0");
+    recents::flush(cx);
     assert!(cx.has_pending_prompt());
     cx.simulate_prompt_answer("OK");
     assert_welcome(&mut view, &welcome);
@@ -424,6 +426,7 @@ fn failed_removal_keeps_the_action_available_for_retry(cx: &mut TestAppContext) 
     drop(guard);
 
     click(&mut view, "welcome-forget-0");
+    recents::flush(cx);
     assert!(!cx.has_pending_prompt());
     assert_welcome(&mut view, &welcome);
     assert!(view.debug_bounds("welcome-list").is_none());

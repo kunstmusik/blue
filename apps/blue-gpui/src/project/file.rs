@@ -1,3 +1,4 @@
+use crate::atomic_file;
 use std::{
     fs,
     io::{self, Write},
@@ -33,8 +34,7 @@ impl ProjectFile {
     }
 
     pub(super) fn save_new(&mut self, path: &Path, xml: String) -> io::Result<()> {
-        let stage = Self::stage(path, &xml)?;
-        stage.as_file().sync_all()?;
+        let stage = atomic_file::stage(path, |file| file.write_all(xml.as_bytes()))?;
         stage.persist_noclobber(path).map_err(|e| e.error)?;
         self.path = Some(path.to_owned());
         self.published_xml = Some(xml);
@@ -45,37 +45,55 @@ impl ProjectFile {
         let path = self
             .path()
             .ok_or_else(|| io::Error::other("Choose a filename first."))?;
-        let stage = Self::stage(path, &xml)?;
-        let metadata = fs::symlink_metadata(path)?;
-        if !metadata.is_file() || metadata.permissions().readonly() {
-            return Err(io::Error::other("Expected a writable regular project file"));
-        }
-        stage.as_file().set_permissions(metadata.permissions())?;
-        stage.as_file().sync_all()?;
+        let stage = atomic_file::stage(path, |file| {
+            file.write_all(xml.as_bytes())?;
+            let metadata = fs::symlink_metadata(path)?;
+            if !metadata.is_file() || metadata.permissions().readonly() {
+                return Err(io::Error::other("Expected a writable regular project file"));
+            }
+            file.set_permissions(metadata.permissions())
+        })?;
         // Protect competing changes observed before replacement. This check is
         // separate from rename and cannot exclude a writer between the two.
         if Some(fs::read(path)?.as_slice()) != self.published_xml.as_deref().map(str::as_bytes) {
-            return Err(io::Error::other("Project changed on disk. Save cancelled."));
+            return Err(io::Error::new(
+                io::ErrorKind::ResourceBusy,
+                "Project changed on disk. Save cancelled.",
+            ));
         }
         stage.persist(path).map_err(|e| e.error)?;
         self.published_xml = Some(xml);
         Ok(())
-    }
-
-    fn stage(path: &Path, xml: &str) -> io::Result<tempfile::NamedTempFile> {
-        let parent = path.parent().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Expected a project file path")
-        })?;
-        let mut stage = tempfile::NamedTempFile::new_in(parent)?;
-        stage.write_all(xml.as_bytes())?;
-        stage.flush()?;
-        Ok(stage)
     }
 }
 
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacement_preserves_permissions_and_rejects_competing_content() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("project.blue");
+        fs::write(&path, "original").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        let (mut project, original) = ProjectFile::open(path.clone());
+        assert_eq!(original.unwrap(), "original");
+        project.save("updated".into()).unwrap();
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        fs::write(&path, "competing").unwrap();
+        assert_eq!(
+            project.save("replacement".into()).unwrap_err().kind(),
+            io::ErrorKind::ResourceBusy
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), "competing");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn first_save_refuses_a_dangling_symlink() {

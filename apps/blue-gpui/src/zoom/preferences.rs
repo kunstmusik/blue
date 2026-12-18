@@ -1,3 +1,4 @@
+use crate::atomic_file;
 use std::{
     env, fs,
     io::{self, Write},
@@ -5,8 +6,6 @@ use std::{
     sync::mpsc,
     thread,
 };
-
-use tempfile::NamedTempFile;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Level(u16);
@@ -55,10 +54,7 @@ pub(crate) fn config_dir() -> Option<PathBuf> {
 fn replace(path: &Path, level: Level) -> io::Result<()> {
     let directory = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     fs::create_dir_all(directory)?;
-    let mut staged = NamedTempFile::new_in(directory)?;
-    writeln!(staged, "{}", level.percent())?;
-    staged.as_file().sync_all()?;
-    staged.persist(path)?;
+    atomic_file::stage(path, |file| writeln!(file, "{}", level.percent()))?.persist(path)?;
     Ok(())
 }
 

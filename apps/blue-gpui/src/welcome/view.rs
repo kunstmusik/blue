@@ -309,10 +309,21 @@ fn recent_row(
             let forget_focus = forget_focus.clone();
             move |welcome, _, window, cx| {
                 cx.stop_propagation();
-                if let Err(error) = crate::recents::forget(&forget_path, cx) {
-                    super::files::alert(&error, window, cx);
-                    return;
-                }
+                let window_handle = window.window_handle();
+                let owner = cx.weak_entity();
+                crate::recents::forget(&forget_path, cx, move |cx| {
+                    _ = window_handle.update(cx, |_, window, cx| {
+                        _ = owner.update(cx, |_, cx| {
+                            if Welcome::owns_window(window, cx) {
+                                super::files::alert(
+                                    "Could not remove this recent project. Try again.",
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
+                    });
+                });
                 if forget_focus.is_focused(window) {
                     // No implicit action on a repeated Enter after the row vanishes.
                     window.focus(&welcome.focus, cx);
