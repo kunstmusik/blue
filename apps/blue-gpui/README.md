@@ -214,7 +214,7 @@ cancels an active drag or unfinished input.
 
 ### Move or resize a phrase
 
-Drag a GenericScore horizontally to move it in its layer. Drag its left or right
+Drag a GenericScore horizontally to move it or vertically to change its layer. Drag its left or right
 edge to resize it. Hold **Shift** to bypass the snap grid. The phrase still uses
 the time precision saved in the project. Open a PolyObject to edit its local
 layers. Hover over a bar to inspect its type, start and duration.
@@ -222,6 +222,26 @@ layers. Hover over a bar to inspect its type, start and duration.
 Release inside the score to apply one undoable edit. **Escape** cancels the
 preview. Apply or discard a pending text draft before dragging. Pattern sources,
 including their children, do not support placement edits.
+
+### Arrange several phrases
+
+Shift-click GenericScores to add or remove them. Drag a rectangle from
+empty score space to select phrases. Hold Shift to extend the selection.
+Click an empty area to clear it. Drag a selected phrase to move the group
+in one step. The first beat snaps once. Other phrases keep their offsets
+to the precision of their own time units. Escape cancels the preview.
+
+Right-click a phrase for **Copy**, **Cut** or **Remove**. Right-click an
+empty destination for **Paste**, or Cmd-click it (Ctrl-click on other
+platforms). While the score has keyboard focus, use Cmd/Ctrl+C, X or V
+and Delete or Backspace. Click a blank part of the destination row before
+using the paste shortcut. Text fields keep their own shortcuts.
+
+The score clipboard belongs to this project window. It retains detached
+phrases after a cut. A paste starts at the chosen beat and top row,
+preserving gaps. Each destination must accept a GenericScore. Select
+siblings in the visible score or inside one PolyObject. Pattern sources
+are excluded. Undo restores the group as well as its original placement.
 
 ### Add, duplicate or remove a phrase
 

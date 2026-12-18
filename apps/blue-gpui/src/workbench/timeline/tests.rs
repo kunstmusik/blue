@@ -1358,6 +1358,7 @@ fn project_undo_settles_and_reverses_the_first_inline_marker_edit(cx: &mut TestA
 }
 
 mod placement_tests;
+mod selection_tests;
 
 mod structure_tests;
 

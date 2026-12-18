@@ -7,6 +7,7 @@ mod jmask;
 pub(super) mod layers;
 mod machine;
 pub(super) mod nodes;
+pub(super) mod selection;
 pub(super) mod structure;
 pub(super) mod timeline;
 mod tracker;

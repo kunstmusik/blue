@@ -26,7 +26,7 @@ pub(super) enum Edit<'a> {
         score: String,
         body: Option<String>,
     },
-    Operation(ProjectOperation, &'static str),
+    Operation(ProjectOperation, &'static str, Option<&'a str>),
     Undo,
     Redo,
 }
@@ -45,6 +45,7 @@ pub(super) enum Publication {
 
 pub(super) struct Outcome {
     pub(super) change: Option<ChangeKind>,
+    pub(super) previous_editor: Option<String>,
     pub(super) publication: io::Result<Publication>,
 }
 
@@ -55,6 +56,7 @@ pub(super) struct ProjectSession {
     pub(super) transport: Option<Transport>,
     pub(super) markers: Option<MarkerState>,
     pub(super) targets: Vec<ScoreTarget>,
+    pub(super) selected: Vec<String>,
     pub(super) instruments: Vec<InstrumentTarget>,
     pub(super) diagnostics: Vec<String>,
     pub(super) warnings: usize,
@@ -89,6 +91,7 @@ impl ProjectSession {
             transport: None,
             markers: None,
             targets: vec![],
+            selected: vec![],
             instruments: vec![],
             diagnostics: vec![],
             warnings: 0,
@@ -213,7 +216,11 @@ impl ProjectSession {
         // transport snapshot carries a revision, including after undo.
         let targets = matches!(
             change,
-            None | Some(ChangeKind::Text { score: true, .. } | ChangeKind::Structure(_))
+            None | Some(
+                ChangeKind::Text { score: true, .. }
+                    | ChangeKind::Structure(_)
+                    | ChangeKind::Selection(_)
+            )
         )
         .then(|| document.score_targets());
         let instruments = matches!(
@@ -248,6 +255,7 @@ impl ProjectSession {
         let Project::Editable(history) = &mut self.project else {
             return Err(CommandError::ReadOnly);
         };
+        let undo = matches!(edit, Edit::Undo);
         let change = match edit {
             Edit::Text {
                 base,
@@ -255,10 +263,19 @@ impl ProjectSession {
                 score,
                 body,
             } => history.commit(base, title, score, body),
-            Edit::Operation(operation, label) => history.perform(operation, label),
+            Edit::Operation(operation, label, editor) => {
+                history.perform(operation, label, &self.selected, editor)
+            }
             Edit::Undo => history.travel(false),
             Edit::Redo => history.travel(true),
         }?;
+        let mut previous_editor = None;
+        if change.is_some()
+            && let Some((selected, editor)) = history.selection_after(undo)
+        {
+            self.selected = selected.to_vec();
+            previous_editor = editor.map(str::to_owned);
+        }
         let committed = change.is_some();
         if committed {
             self.replace_generation(None);
@@ -280,6 +297,7 @@ impl ProjectSession {
             self.refresh(change.as_ref());
         }
         Ok(Outcome {
+            previous_editor,
             change,
             publication,
         })
@@ -383,7 +401,7 @@ mod tests {
             ProjectOperation::Structure(doc.structure_patch(StructureEdit::Duplicate { target }));
         let outcome = session
             .execute(
-                Edit::Operation(operation, "Duplicate GenericScore"),
+                Edit::Operation(operation, "Duplicate GenericScore", None),
                 Some(Save::Existing),
                 || {},
             )

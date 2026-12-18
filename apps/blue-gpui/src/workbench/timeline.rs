@@ -10,6 +10,7 @@ mod markers;
 mod marks;
 mod placement;
 mod ruler;
+mod selection;
 mod structure;
 use crate::{engine::Player, project::ProjectEditor};
 use blue_data::project::{
@@ -18,11 +19,17 @@ use blue_data::project::{
 use markers::MarkerActivity;
 use placement::{PlacementGesture, PlacementHit};
 use ruler::Gesture;
+use selection::{BarHit, PastePoint, ScoreLayout};
+pub(super) use selection::{ClipboardCommand, ScoreClipboardRequest, SelectScores};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use structure::StructureMenu;
 
 use blue_data::project::{
     KeyedTimelineGroup as TimelineGroup, KeyedTimelineLayer as TimelineLayer,
-    KeyedTimelineObject as TimelineObject, PlacementKey,
+    KeyedTimelineObject as TimelineObject, LayerKey, PlacementKey,
 };
 use gpui_kit::{
     component::{
@@ -185,13 +192,14 @@ impl Axis {
 
     // Pack painted extents, including minimum-width markers, into temporary
     // lanes. The same layer can contain several objects at exactly one beat.
-    fn lanes(
+    fn lanes<'a>(
         self,
-        objects: &[TimelineObject],
+        objects: impl ExactSizeIterator<Item = &'a TimelineObject>,
         geometry: impl Fn(&TimelineObject) -> (f64, f64),
     ) -> (Vec<usize>, usize) {
-        let mut edges = Vec::with_capacity(objects.len() * 2);
-        for (index, o) in objects.iter().enumerate() {
+        let len = objects.len();
+        let mut edges = Vec::with_capacity(len * 2);
+        for (index, o) in objects.enumerate() {
             let (start, duration) = geometry(o);
             let (left, width) = self.bounds_at(start, duration);
             edges.push((left, true, index));
@@ -199,7 +207,7 @@ impl Axis {
         }
         // Release ending lanes before reusing them for adjacent objects.
         edges.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-        let mut lanes = vec![0; objects.len()];
+        let mut lanes = vec![0; len];
         let mut free = Vec::new();
         let mut count = 0;
         for (_, start, i) in edges {
@@ -230,12 +238,28 @@ impl Axis {
 
 pub(super) struct PickScore(pub String);
 impl EventEmitter<PickScore> for Timeline {}
+impl EventEmitter<SelectScores> for Timeline {}
+impl EventEmitter<ClipboardCommand> for Timeline {}
 impl EventEmitter<ProjectOperation> for Timeline {}
 
 // These indices address a view within one immutable placement snapshot.
 // Only the document's own GenericScore ID is ever used for an edit.
 #[derive(Clone, Copy)]
 struct Location(usize, usize, usize);
+
+struct ScorePaint<'a> {
+    axis: Axis,
+    rem: Pixels,
+    layout: &'a ScoreLayout,
+    selection: &'a Rc<[String]>,
+    highlighted: &'a HashSet<&'a str>,
+}
+
+struct BarPlacement {
+    location: Location,
+    bounds: Bounds<Pixels>,
+    layer: Option<LayerKey>,
+}
 
 pub(super) struct Timeline {
     pub(super) follow_playhead: bool,
@@ -253,7 +277,7 @@ pub(super) struct Timeline {
     structure_generation: u64,
     structure_popup: Option<structure::OpenMenu>,
     layer_activity: Option<LayerActivity>,
-    show_selection: bool,
+    paste_point: Option<PastePoint>,
     last_start: Option<f64>,
     reveal_zero: bool,
     focus: FocusHandle,
@@ -288,15 +312,6 @@ impl Timeline {
             },
         )
         .detach();
-        // The editor initially preloads a draft without a canvas selection.
-        cx.subscribe(
-            &project,
-            |this, _, _: &crate::project::ScoreRevealed, cx| {
-                this.show_selection = true;
-                cx.notify();
-            },
-        )
-        .detach();
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
         cx.observe(&player, |_, _, cx| cx.notify()).detach();
         Self {
@@ -310,7 +325,7 @@ impl Timeline {
             structure_generation: 0,
             structure_popup: None,
             layer_activity: None,
-            show_selection: false,
+            paste_point: None,
             last_start: None,
             reveal_zero: false,
             focus: cx.focus_handle(),
@@ -383,6 +398,10 @@ impl Timeline {
         self.cancel_layer_activity(cx);
         self.structure_generation += 1;
         self.reveal_zero = false;
+        self.paste_point = None;
+        if !self.project.read(cx).score_selection().is_empty() {
+            cx.emit(SelectScores(vec![]));
+        }
         if let Some(location) = location {
             self.path.push(location);
         } else {
@@ -427,16 +446,21 @@ impl Timeline {
 
     fn block(
         &self,
-        location: Location,
-        (lane, lane_height): (usize, f32),
+        placement: BarPlacement,
         item: &TimelineObject,
-        axis: Axis,
+        paint: &ScorePaint<'_>,
         placement_enabled: bool,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        let Location(g, l, i) = location;
+        let BarPlacement {
+            location: Location(g, l, i),
+            bounds,
+            layer,
+        } = placement;
+        let ScorePaint {
+            axis, rem, layout, ..
+        } = *paint;
         let (start, duration) = self.placement_bounds(item);
-        let (left, width) = axis.bounds_at(start, duration);
         let placement_target = item
             .target
             .clone()
@@ -445,15 +469,10 @@ impl Timeline {
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
         let key = item.key.clone();
-        // Highlight the context target while the menu is open. Dismissing
-        // it without a choice must preserve the active editor and its caret.
         let selected = item
             .target
             .as_deref()
-            .is_some_and(|id| match &self.structure_popup {
-                Some(menu) => menu.target.as_deref() == Some(id),
-                None => self.show_selection && self.project.read(cx).selected_score() == Some(id),
-            });
+            .is_some_and(|id| paint.highlighted.contains(id));
         let target = item.target.clone();
         let name = if item.name.is_empty() {
             kind
@@ -476,12 +495,10 @@ impl Timeline {
             .block_mouse_except_scroll()
             .debug_selector(move || format!("timeline-block-{g}-{l}-{i}"))
             .absolute()
-            .left(rems(left))
-            .top(rems(lane_height * lane as f32))
-            .w(rems(width))
-            .h(rems(
-                lane_height - crate::style::rem_value(1.).min(lane_height * 0.1),
-            ))
+            .left(bounds.left())
+            .top(bounds.top())
+            .w(bounds.size.width)
+            .h(bounds.size.height)
             .overflow_hidden()
             .child(bar::paint(
                 item.color,
@@ -492,14 +509,16 @@ impl Timeline {
             .when_some(placement_target, |el, target| {
                 self.placement_input(
                     el,
-                    PlacementHit {
+                    PlacementHit::new(
                         target,
+                        layer,
                         axis,
-                        left,
-                        width,
+                        bounds.left() / rem,
+                        bounds.size.width / rem,
                         start,
                         duration,
-                    },
+                    ),
+                    layout,
                     cx,
                 )
             })
@@ -523,28 +542,65 @@ impl Timeline {
         &self,
         position: LayerPosition,
         layer: &TimelineLayer,
-        axis: Axis,
         section: &Section<'_>,
-        rem: Pixels,
+        objects: Vec<&TimelineObject>,
+        paint: &ScorePaint<'_>,
         cx: &Context<Self>,
     ) -> impl IntoElement + use<> {
         let LayerPosition(g, l) = position;
+        let ScorePaint {
+            axis,
+            rem,
+            layout,
+            selection,
+            ..
+        } = *paint;
         let placement_enabled = section.placement_enabled;
-        let (lanes, count) = axis.lanes(&layer.objects, |item| self.placement_bounds(item));
+        let (lanes, count) =
+            axis.lanes(objects.iter().copied(), |item| self.placement_bounds(item));
         // Keep a full line and a pointer target for each overlapping
         // phrase. The extra space is local layout, never authored height.
-        let minimum = count as u64 * 18;
+        // Row hit testing uses the frame under the original press. Keep
+        // those heights until release so a change in overlap cannot clamp
+        // vertical scrolling and redirect the drop to a neighboring row.
+        let height_lanes = if self.placement.is_some() {
+            axis.lanes(layer.objects.iter(), |item| {
+                (item.start_beat, item.duration_beats)
+            })
+            .1
+        } else {
+            count
+        };
+        let minimum = height_lanes as u64 * 18;
         let row_height = self
             .layer_height(layer)
             .max(crate::style::rem_value(minimum as f32));
         let lane_height = row_height / count as f32;
-        let scope = self.structure_scope(placement_enabled, axis, cx);
+        let scope = self.structure_scope(placement_enabled, axis, selection, cx);
         let layer_id = layer.key.to_opaque_id();
+        let bounds = |item: &TimelineObject, lane| {
+            let (start, duration) = self.placement_bounds(item);
+            let (left, width) = axis.bounds_at(start, duration);
+            Bounds {
+                origin: point(rem * left, rem * (lane_height * lane as f32)),
+                size: size(
+                    rem * width,
+                    rem * (lane_height - crate::style::rem_value(1.).min(lane_height * 0.1)),
+                ),
+            }
+        };
         let blank = div()
             .id(SharedString::from(layer_id.clone()))
             .debug_selector(move || format!("timeline-lane-{g}-{l}"))
             .absolute()
             .inset_0();
+        let blank = self.background_input(
+            blank,
+            axis,
+            layer.accepts_new_phrase.then(|| layer_id.clone()),
+            layout,
+            cx,
+        );
         let blank = if layer.accepts_new_phrase
             && let Some(scope) = &scope
         {
@@ -588,12 +644,36 @@ impl Timeline {
                             .bg(rgb(palette::GRID_LINE))
                     }))
                     .child(blank)
-                    .children(layer.objects.iter().enumerate().map(|(i, item)| {
+                    .child(
+                        layout.measure_row(
+                            layer.key.clone(),
+                            layer.accepts_new_phrase,
+                            objects
+                                .iter()
+                                .zip(&lanes)
+                                .filter_map(|(item, lane)| {
+                                    if !layer.accepts_new_phrase {
+                                        return None;
+                                    }
+                                    Some(BarHit {
+                                        target: item.target.clone()?,
+                                        start: item.start_beat,
+                                        duration: item.duration_beats,
+                                        bounds: bounds(item, *lane),
+                                    })
+                                })
+                                .collect(),
+                        ),
+                    )
+                    .children(objects.iter().enumerate().map(|(i, item)| {
                         let block = self.block(
-                            Location(g, l, i),
-                            (lanes[i], lane_height),
+                            BarPlacement {
+                                location: Location(g, l, i),
+                                bounds: bounds(item, lanes[i]),
+                                layer: layer.accepts_new_phrase.then(|| layer.key.clone()),
+                            },
                             item,
-                            axis,
+                            paint,
                             placement_enabled,
                             cx,
                         );
@@ -603,6 +683,7 @@ impl Timeline {
                                 scope,
                                 StructureMenu::Object {
                                     target: target.clone(),
+                                    eligible: layer.accepts_new_phrase,
                                 },
                                 cx,
                             ),
@@ -757,8 +838,42 @@ impl Render for Timeline {
         {
             self.follow(axis, beat, window.rem_size());
         }
+        let layout = ScoreLayout::default();
+        let selection = Rc::from(project.score_selection());
+        // Highlight the menu's target without changing the accepted selection.
+        let highlighted = self
+            .structure_popup
+            .as_ref()
+            .filter(|menu| !menu.targets.is_empty())
+            .map_or(project.score_selection(), |menu| menu.targets.as_slice())
+            .iter()
+            .map(String::as_str)
+            .collect();
+        let paint = ScorePaint {
+            axis,
+            rem: window.rem_size(),
+            layout: &layout,
+            selection: &selection,
+            highlighted: &highlighted,
+        };
+        let mut arrivals = HashMap::<_, Vec<_>>::new();
+        if self.placement.is_some() {
+            for layer in sections.iter().flat_map(|s| s.layers) {
+                for item in &layer.objects {
+                    if let Some(destination) =
+                        self.placement_layer(item).filter(|d| **d != layer.key)
+                    {
+                        arrivals.entry(destination).or_default().push(item);
+                    }
+                }
+            }
+        }
         let mut body = div()
+            .relative()
             .w(rems(axis.header + axis.width()))
+            .min_h_full()
+            .flex()
+            .flex_col()
             .flex_none()
             .when_some(marker_state.filter(|_| markers_visible), |body, state| {
                 body.child(self.marker_row(axis, state, editable, cx))
@@ -803,14 +918,15 @@ impl Render for Timeline {
                         el.child(div().p_3().child("No layers in this group."))
                     })
                     .children(section.layers.iter().enumerate().map(|(l, layer)| {
-                        self.layer(
-                            LayerPosition(g, l),
-                            layer,
-                            axis,
-                            section,
-                            window.rem_size(),
-                            cx,
-                        )
+                        let objects = layer
+                            .objects
+                            .iter()
+                            .filter(|item| {
+                                self.placement_layer(item).is_none_or(|d| *d == layer.key)
+                            })
+                            .chain(arrivals.get(&layer.key).into_iter().flatten().copied())
+                            .collect();
+                        self.layer(LayerPosition(g, l), layer, section, objects, &paint, cx)
                     })),
             );
         }
@@ -829,6 +945,21 @@ impl Render for Timeline {
                 markers_visible,
             ));
         }
+        body = body
+            .child(
+                self.background_input(
+                    div()
+                        .id("timeline-blank")
+                        .debug_selector(|| "timeline-blank".into())
+                        .ml(rems(axis.header))
+                        .flex_1(),
+                    axis,
+                    None,
+                    &layout,
+                    cx,
+                ),
+            )
+            .children(self.marquee_overlay());
         let marker_controls = marker_state.map(|state| self.marker_controls(state, editable, cx));
         if invalidated || marker_invalidated {
             cx.notify();
@@ -844,6 +975,7 @@ impl Render for Timeline {
         let scroll = self.scroll.clone();
         div()
             .track_focus(&self.placement_focus)
+            .on_key_down(cx.listener(Self::score_shortcut))
             .size_full()
             .flex()
             .flex_col()

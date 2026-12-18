@@ -75,16 +75,20 @@ pub struct EditableScoreLayer {
 }
 
 impl Score {
-    // The path counts groups, layers and placements. The score adds one
-    // level and a track group also writes a <tracks> wrapper. Leave room
-    // for the new soundObject, startTime and its csoundBeats leaf.
     pub(super) fn accepts_new_phrase(&self, path: &[usize]) -> bool {
+        self.accepts_phrase_depth(path, 2)
+    }
+
+    // The path counts groups, layers and placements. The score adds one
+    // level and a track group also writes a <tracks> wrapper. Then allow
+    // for the soundObject itself and its deepest descendant.
+    pub(super) fn accepts_phrase_depth(&self, path: &[usize], depth: usize) -> bool {
         let overhead = match path.first().and_then(|&i| self.groups.get(i)) {
             Some(super::Group::Poly(_)) => 1,
             Some(super::Group::Tracks { .. }) => 2,
             _ => return false,
         };
-        path.len() + overhead + 3 <= MAX_ELEMENT_DEPTH as usize
+        path.len() + overhead + 1 + depth <= MAX_ELEMENT_DEPTH as usize
     }
 }
 
@@ -232,7 +236,7 @@ fn locate(
     Ok((key, layer, slot))
 }
 
-fn edit_layer<'a>(
+pub(super) fn edit_layer<'a>(
     score: &'a mut Score,
     index: &IdentityIndex,
     layer: NodeId,
@@ -259,10 +263,7 @@ fn append(
 ) -> Result<NodeId, EditError> {
     let keys = index.allocate_score_branch(ScoreNode(ScoreNodeKind::Placement(&object)))?;
     let id = keys.id();
-    let position = LayerPosition {
-        slot: layer.objects.len(),
-        clip_split: layer.audio.len(),
-    };
+    let position = layer.append_position();
     layer.insert_placement(position, object);
     index.insert(Some(key), position.slot, keys);
     Ok(id)
@@ -280,8 +281,8 @@ pub(in crate::project) struct DetachedPlacement {
 /// Removing a sound object merges the two adjacent clip gaps. Save their split
 /// so that undo separates the merged gap at the exact original boundary.
 #[derive(Clone, Copy, Debug)]
-struct LayerPosition {
-    slot: usize,
+pub(super) struct LayerPosition {
+    pub(super) slot: usize,
     clip_split: usize,
 }
 
@@ -304,14 +305,21 @@ impl LayerPosition {
 }
 
 impl SoundLayer {
-    fn insert_placement(&mut self, position: LayerPosition, object: Object) {
+    pub(super) fn append_position(&self) -> LayerPosition {
+        LayerPosition {
+            slot: self.objects.len(),
+            clip_split: self.audio.len(),
+        }
+    }
+
+    pub(super) fn insert_placement(&mut self, position: LayerPosition, object: Object) {
         for (gap, _) in &mut self.audio[position.clip_split..] {
             *gap += 1;
         }
         self.objects.insert(position.slot, object);
     }
 
-    fn remove_placement(&mut self, slot: usize) -> (LayerPosition, Object) {
+    pub(super) fn remove_placement(&mut self, slot: usize) -> (LayerPosition, Object) {
         let clip_split = self.audio.partition_point(|(gap, _)| *gap <= slot);
         for (gap, _) in &mut self.audio[clip_split..] {
             *gap -= 1;

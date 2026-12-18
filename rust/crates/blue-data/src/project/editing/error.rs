@@ -30,6 +30,12 @@ pub enum EditError {
     PlacementAlreadyAttached,
     InvalidSavedPlacementSlot,
     PatternPlacement,
+    EmptyScoreSelection,
+    DuplicateScoreTarget,
+    MixedScoreSurfaces,
+    InconsistentSelectionMove,
+    InvalidScoreClipboard,
+    ClipboardLayerOutOfRange,
     InvalidPlacementBounds,
     MarkerIndex,
     InvalidMarkerName,
@@ -68,6 +74,12 @@ impl fmt::Display for EditError {
             Self::PlacementAlreadyAttached => "Restored placement identity is already attached",
             Self::InvalidSavedPlacementSlot => "Saved score placement slot is no longer valid",
             Self::PatternPlacement => "Pattern sources do not support placement edits",
+            Self::EmptyScoreSelection => "No score objects selected",
+            Self::DuplicateScoreTarget => "Score selection contains a duplicate target",
+            Self::MixedScoreSurfaces => "Score selection must stay in one visible timeline",
+            Self::InconsistentSelectionMove => "Score selection must move by one layer offset",
+            Self::InvalidScoreClipboard => "Invalid GenericScore clipboard contents",
+            Self::ClipboardLayerOutOfRange => "Not enough layers to paste the score selection",
             Self::InvalidPlacementBounds => {
                 "Placement must have a finite nonnegative start and a positive span"
             }

@@ -1,3 +1,4 @@
+mod selection;
 use super::{Playback, Workbench};
 use crate::project::{Command, ProjectEditor};
 use blue_data::project::{ProjectDocument, ProjectOperation, StructureEdit};

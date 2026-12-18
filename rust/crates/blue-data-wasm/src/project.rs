@@ -1,5 +1,5 @@
 //! A JS caller owns one handle per open document and frees it on close.
-use blue_data::project::{BlueData, ProjectDocument, ProjectOperation};
+use blue_data::project::{BlueData, ChangeKind, ProjectDocument, ProjectOperation};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
@@ -107,6 +107,26 @@ impl Project {
     pub fn apply_layer(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Layer(serde_json::from_str(patch)?);
         Ok(self.0.submit(operation)?.is_some())
+    }
+
+    /// Copy GenericScore targets into a detached JSON clipboard.
+    #[wasm_bindgen(js_name=copyScoreSelection)]
+    pub fn copy_score_selection(&self, targets: &str) -> Result<String, JsError> {
+        let targets: Vec<String> = serde_json::from_str(targets)?;
+        Ok(serde_json::to_string(
+            &self.0.copy_score_selection(&targets)?,
+        )?)
+    }
+
+    /// Submit a batch operation and return its JSON result, or null for a no-op.
+    #[wasm_bindgen(js_name=applySelection)]
+    pub fn apply_selection(&mut self, patch: &str) -> Result<String, JsError> {
+        let operation = ProjectOperation::Selection(serde_json::from_str(patch)?);
+        let change = self.0.submit(operation)?.map(|change| match change.kind {
+            ChangeKind::Selection(selection) => selection,
+            _ => unreachable!("selection operation returned a different change kind"),
+        });
+        Ok(serde_json::to_string(&change)?)
     }
 
     pub fn revision(&self) -> u32 {

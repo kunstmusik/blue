@@ -131,10 +131,21 @@ impl IdentityIndex {
         self.allocate(|next| DetachedKeys::score_node(node, next))
     }
 
-    fn allocate(
+    pub(in crate::project) fn allocate_placements(
         &self,
-        build: impl Fn(&mut u64) -> Result<DetachedKeys, EditError>,
-    ) -> Result<DetachedKeys, EditError> {
+        count: usize,
+    ) -> Result<Vec<DetachedKeys>, EditError> {
+        self.allocate(|next| {
+            (0..count)
+                .map(|_| DetachedKeys::allocate(Kind::Placement, next))
+                .collect()
+        })
+    }
+
+    fn allocate<T>(
+        &self,
+        build: impl Fn(&mut u64) -> Result<T, EditError>,
+    ) -> Result<T, EditError> {
         let mut base = self.next.load(Ordering::Relaxed);
         loop {
             let mut next = base;

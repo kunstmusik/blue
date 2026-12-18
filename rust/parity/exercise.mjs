@@ -248,6 +248,114 @@ function exerciseLayers(handle, edits, reload) {
   return { before, steps, reopened: capture() };
 }
 
+function exerciseSelection(handle, { group, row, delta = 2 }, reload) {
+  const save = () => handle.saveXml();
+  const readLayers = () => readTimeline(handle).groups[group].layers;
+  const copy = (targets) => JSON.parse(handle.copyScoreSelection(JSON.stringify(targets)));
+  const apply = (patch) => JSON.parse(handle.applySelection(JSON.stringify(patch)));
+  const capture = () => ({
+    xml: save(),
+    timeline: readTimeline(handle),
+    csd: compilePair(handle, save),
+  });
+  const before = capture();
+  const layers = JSON.parse(handle.editableScoreLayers());
+  const layer = (row) => layers.find(({ path }) => path.join('/') === group + '/' + row).id;
+  const targets = [readLayers()[row].objects[0].target, readLayers()[row + 1].objects[0].target];
+  const moves = (offset) =>
+    targets.map((target, index) => ({ target, layer: layer(row + index + offset) }));
+  const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
+  const base = { document, revision };
+  const move = { type: 'move', moves: moves(1), delta };
+  const patch = { ...base, op: move };
+  expectError(() => apply([document, revision, move]));
+  expectError(() => apply({ ...patch, op: ['move', moves(1), 2] }));
+  expectError(() => apply({ ...patch, op: { type: 'restore' } }));
+  expectError(() => apply({ ...patch, history: true }));
+  expectError(() => apply({ ...patch, op: { ...move, history: true } }));
+  expectError(() => apply({ ...patch, op: { ...move, moves: [[targets[0], layer(row + 1)]] } }));
+  expectError(() =>
+    apply({ ...patch, op: { ...move, moves: [{ ...moves(1)[0], destination: layer(row) }] } }),
+  );
+  expectError(() => apply({ ...base, op: { type: 'remove', targets: [targets[0], 'missing'] } }));
+  expectError(() => copy([targets[0], 'missing']));
+  expectError(() => copy([targets[0], targets[0]]));
+  if (
+    apply({ ...base, op: { type: 'move', moves: moves(0), delta: 0 } }) !== null ||
+    save() !== before.xml ||
+    handle.revision() !== revision
+  )
+    throw new Error('Rejected or no-op selection changed the document');
+
+  const commit = (op) => {
+    const revision = handle.revision();
+    const patch = { document, revision, op };
+    const previous = save();
+    const result = apply(patch);
+    const committed = save();
+    expectError(() => apply(patch));
+    if (
+      !result ||
+      previous === committed ||
+      save() !== committed ||
+      handle.revision() !== revision + 1
+    )
+      throw new Error('Selection did not commit exactly once');
+    return result;
+  };
+  const verifyTargets = (result, type, expected) => {
+    if (result.type !== type || JSON.stringify(result.targets) !== JSON.stringify(expected))
+      throw new Error('Wrong selection change or targets');
+  };
+  const lastTargets = (start) =>
+    readLayers()
+      .slice(start, start + 2)
+      .map(({ objects }) => objects.at(-1).target);
+
+  verifyTargets(commit(move), 'moved', targets);
+  if (JSON.stringify(lastTargets(row + 1)) !== JSON.stringify(targets))
+    throw new Error('Move did not preserve the selected IDs');
+  const moved = capture();
+
+  const clipboard = copy(targets);
+  if (
+    handle.revision() !== revision + 1 ||
+    save() !== moved.xml ||
+    JSON.stringify(copy([...targets].reverse())) !== JSON.stringify(clipboard)
+  )
+    throw new Error('Copy changed the document or depended on selection order');
+  verifyTargets(commit({ type: 'remove', targets }), 'removed', targets);
+  const cut = capture();
+  if (cut.timeline.targets.some(({ id }) => targets.includes(id)))
+    throw new Error('Cut retained a removed ID');
+
+  const paste = { type: 'paste', clipboard, layer: layer(row), start: 8 };
+  const beforePaste = { document, revision: handle.revision(), op: paste };
+  expectError(() => apply({ ...beforePaste, op: { ...paste, layer: layer(row + 2) } }));
+  expectError(() =>
+    apply({ ...beforePaste, op: { ...paste, clipboard: { ...clipboard, history: true } } }),
+  );
+  const forged = structuredClone(clipboard);
+  forged.entries[1].xml = forged.entries[1].xml.replace(
+    'blue.soundObject.GenericScore',
+    'blue.soundObject.PolyObject',
+  );
+  expectError(() => apply({ ...beforePaste, op: { ...paste, clipboard: forged } }));
+  const missing = structuredClone(clipboard);
+  missing.entries[0].xml = missing.entries[0].xml.replace(/<score>[\s\S]*?<\/score>/, '');
+  expectError(() => apply({ ...beforePaste, op: { ...paste, clipboard: missing } }));
+  if (save() !== cut.xml || handle.revision() !== beforePaste.revision)
+    throw new Error('Rejected paste changed the document');
+  const added = commit(paste);
+  verifyTargets(added, 'added', lastTargets(row));
+  if (added.targets.some((id) => before.timeline.targets.some((target) => target.id === id)))
+    throw new Error('Paste reused an existing project ID');
+  const pasted = capture();
+  reload(save());
+  expectError(() => apply({ ...beforePaste, revision: handle.revision() }));
+  return { before, moved, cut, pasted, reopened: capture() };
+}
+
 function exerciseStructure(handle, start, reload) {
   const save = () => handle.saveXml();
   const readLayers = () => handle.editableScoreLayers();
@@ -352,6 +460,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         placementEdits,
         structureStart,
         layerSteps,
+        selectionCase,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -483,6 +592,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (structureStart !== undefined)
           result.structure = exerciseStructure(handle, structureStart, reload);
         if (layerSteps) result.layers = exerciseLayers(handle, layerSteps, reload);
+        if (selectionCase) result.selection = exerciseSelection(handle, selectionCase, reload);
         return result;
       },
     );

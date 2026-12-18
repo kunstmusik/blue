@@ -14,6 +14,8 @@ export interface ProjectBindings {
     applyStructure(input: string): boolean;
     scoreLayerTargets(): string;
     applyLayer(input: string): boolean;
+    copyScoreSelection(targets: string): string;
+    applySelection(input: string): string;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -139,6 +141,40 @@ export interface LayerPatch {
   revision: number;
   target: string;
   op: LayerEdit;
+}
+
+export type ClipboardTimeBase = 'BEATS' | 'SECONDS' | 'FRAME' | 'TIME' | 'BBT' | 'BBST' | 'BBF';
+
+export interface ScoreClipboard {
+  entries: {
+    layerOffset: number;
+    startOffset: number;
+    durationBeats: number;
+    startTimeBase: ClipboardTimeBase;
+    durationTimeBase: ClipboardTimeBase;
+    xml: string;
+  }[];
+}
+
+export interface SelectionMove {
+  target: string;
+  layer: string;
+}
+
+export type SelectionEdit =
+  | { type: 'move'; moves: SelectionMove[]; delta: number }
+  | { type: 'remove'; targets: string[] }
+  | { type: 'paste'; clipboard: ScoreClipboard; layer: string; start: number };
+
+export interface SelectionPatch {
+  document: string;
+  revision: number;
+  op: SelectionEdit;
+}
+
+export interface SelectionChange {
+  type: 'moved' | 'removed' | 'added';
+  targets: string[];
 }
 
 export interface LoadReport {
@@ -270,6 +306,8 @@ export class BlueProject {
   applyStructure(patch: StructurePatch): boolean;
   scoreLayerTargets(): ScoreLayerTarget[];
   applyLayer(patch: LayerPatch): boolean;
+  copyScoreSelection(targets: readonly string[]): ScoreClipboard;
+  applySelection(patch: SelectionPatch): SelectionChange | null;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

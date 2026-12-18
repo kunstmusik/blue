@@ -45,6 +45,10 @@ Use `scoreLayerTargets()` for detached layer properties and opaque target IDs, i
 
 `muteSoloAuthority` describes the owner of the projected flags. With event authority, the flags belong to the score layer. With audio authority, they belong to the associated mixer channel. Mute and solo edits on a track with unlinked audio authority throw. A committed edit returns true and cancels pending compilation. An identical edit returns false, and a rejection throws. Both preserve the revision and pending compilation.
 
+Use `copyScoreSelection(targets)` to capture a detached group of GenericScores from one score timeline. Use IDs from `scoreTargets()` or `scoreTimeline()`. This leaves XML, revision and pending compilation intact. Submit `applySelection({ document, revision, op })` with a document and revision from `patch(null, {})`. A move takes `{ type: 'move', moves: [{ target, layer }], delta }` with one delta in local beats and a common displacement between source and destination rows. Remove takes `{ type: 'remove', targets }`. Paste takes `{ type: 'paste', clipboard, layer, start }`, aligning the earliest beat and topmost row to the supplied local beat and destination layer. Read destination IDs from `editableScoreLayers()`.
+
+A committed selection operation returns `{ type, targets }` and cancels pending compilation. The result includes fresh IDs when `type` is `'added'` and existing IDs when it is `'moved'` or `'removed'`. A no-op returns null. A rejected batch throws and preserves the project and pending compilation. For cut, capture a clipboard and publish it to your UI after the remove succeeds.
+
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
 The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure and layer operations return a change flag.

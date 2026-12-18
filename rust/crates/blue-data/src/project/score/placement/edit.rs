@@ -193,7 +193,18 @@ pub(in crate::project::score) fn coordinate_at(
     if beat == previous.beats {
         return Ok(previous);
     }
-    let base = time_base(previous.authored);
+    coordinate_for_beat(time_base(previous.authored), beat, duration, context)
+}
+
+pub(in crate::project::score) fn coordinate_for_beat(
+    base: &str,
+    beat: f64,
+    duration: bool,
+    context: &TimeContext,
+) -> Result<Coordinate, EditError> {
+    if !beat.is_finite() || beat < 0. || (duration && beat == 0.) {
+        return Err(EditError::InvalidPlacementBounds);
+    }
     let authored = match (duration, base) {
         (true, "BBT" | "BBST" | "BBF") => musical_duration(beat, base, context)?,
         // Clock/frame durations are measured from the origin in both the

@@ -144,6 +144,10 @@ impl Score {
         &self,
         path: &[usize],
     ) -> Result<&super::SoundObjectFields, EditError> {
+        Ok(&self.generic_object(path)?.basic)
+    }
+
+    pub(super) fn generic_object(&self, path: &[usize]) -> Result<&Object, EditError> {
         let missing = EditError::MissingScoreTarget;
         let (&slot, rest) = path.split_first().ok_or(missing)?;
         let group = self.groups.get(slot).ok_or(missing)?;
@@ -156,7 +160,7 @@ impl Score {
         }
         match node.0 {
             ScoreNodeKind::Placement(object) if matches!(object.content, Content::Generic(_)) => {
-                Ok(&object.basic)
+                Ok(object)
             }
             _ => Err(missing),
         }

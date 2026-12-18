@@ -35,6 +35,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Layer(p) => p.op.label(),
             ProjectOperation::Placement(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
+            ProjectOperation::Selection(p) => p.op.label(),
         };
         Self::Operation(edit, label)
     }
@@ -53,6 +54,7 @@ impl EventEmitter<ScoreRevealed> for ProjectEditor {}
 
 pub struct ProjectEditor {
     session: ProjectSession,
+    clipboard: Option<blue_data::project::ScoreClipboard>,
     pub(crate) draft: Option<Box<Draft>>,
     pub(crate) message: String,
     prompt: Option<u64>,
@@ -64,6 +66,7 @@ impl ProjectEditor {
         Self {
             session,
             draft: None,
+            clipboard: None,
             message: String::new(),
             prompt: None,
             revision: 0,
@@ -145,6 +148,27 @@ impl ProjectEditor {
         self.session.generated(result);
     }
 
+    pub(crate) fn score_selection(&self) -> &[String] {
+        &self.session.selected
+    }
+
+    pub(crate) fn score_clipboard(&self) -> Option<&blue_data::project::ScoreClipboard> {
+        self.clipboard.as_ref()
+    }
+
+    pub(crate) fn has_score_clipboard(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    pub(crate) fn set_score_clipboard(
+        &mut self,
+        value: blue_data::project::ScoreClipboard,
+        cx: &mut Context<Self>,
+    ) {
+        self.clipboard = Some(value);
+        cx.notify();
+    }
+
     pub(crate) fn can_set_range(&self, cx: &App) -> bool {
         self.history().is_some()
             && self.draft.is_some()
@@ -182,7 +206,9 @@ impl ProjectEditor {
             _ => None,
         };
         let edit = match cmd {
-            Command::Operation(operation, label) => Edit::Operation(operation, label),
+            Command::Operation(operation, label) => {
+                Edit::Operation(operation, label, draft.base.target.as_deref())
+            }
             Command::Undo => Edit::Undo,
             Command::Redo => Edit::Redo,
             _ => Edit::Text {
@@ -217,7 +243,12 @@ impl ProjectEditor {
         }
         if matches!(
             &outcome.change,
-            Some(ChangeKind::Layer | ChangeKind::Placement | ChangeKind::Structure(_))
+            Some(
+                ChangeKind::Layer
+                    | ChangeKind::Placement
+                    | ChangeKind::Structure(_)
+                    | ChangeKind::Selection(_)
+            )
         ) {
             cx.emit(ScoreChanged);
         }
@@ -226,6 +257,17 @@ impl ProjectEditor {
             self.identify(window);
             match &outcome.change {
                 Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),
+                Some(ChangeKind::Selection(_)) => {
+                    self.restore_score_selection(outcome.previous_editor, window, cx)
+                }
+                Some(ChangeKind::Placement)
+                    if self
+                        .score_selection()
+                        .first()
+                        .is_some_and(|id| self.selected_score() != Some(id.as_str())) =>
+                {
+                    self.restore_score_selection(outcome.previous_editor, window, cx)
+                }
                 _ => self.reset_draft(window, cx),
             }
         }

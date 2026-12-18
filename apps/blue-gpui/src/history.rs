@@ -1,6 +1,6 @@
 use blue_data::project::{
     ChangeKind, EditError, HistoryState, InstrumentEdit, ProjectDocument, ProjectEdit,
-    ProjectOperation, ProjectPatch, UndoRecord,
+    ProjectOperation, ProjectPatch, SelectionChange, UndoRecord,
 };
 
 /// Rejections before publication. File errors are a separate outcome because
@@ -39,7 +39,41 @@ impl std::error::Error for CommandError {
     }
 }
 
+/// A single placement can replace an unrelated group. Both ends stay with the
+/// history entry, so later clicks cannot change what Undo or Redo restores.
+struct ScoreSelection {
+    before: Vec<String>,
+    // A blank canvas click clears highlights but keeps the editor open.
+    previous_editor: Option<String>,
+    after: Vec<String>,
+}
+
+impl ScoreSelection {
+    fn new(before: &[String], editor: Option<&str>, change: &SelectionChange) -> Self {
+        let after = match change {
+            SelectionChange::Removed { .. } => Vec::new(),
+            SelectionChange::Added { targets } => targets.clone(),
+            SelectionChange::Moved { targets } => {
+                // Source traversal order may differ from the order clicked.
+                // Keep the first selected editor when the group is unchanged.
+                let moved: std::collections::HashSet<_> = targets.iter().collect();
+                if moved.len() == before.len() && before.iter().all(|t| moved.contains(t)) {
+                    before.to_vec()
+                } else {
+                    targets.clone()
+                }
+            }
+        };
+        Self {
+            before: before.to_vec(),
+            previous_editor: editor.filter(|_| before.is_empty()).map(str::to_owned),
+            after,
+        }
+    }
+}
+
 struct Step {
+    selection: Option<Box<ScoreSelection>>,
     inverse: UndoRecord,
     label: &'static str,
 }
@@ -99,14 +133,26 @@ impl ProjectHistory {
                 instrument,
             },
         };
-        self.perform(ProjectOperation::Text(patch), "Edit project")
+        self.perform(ProjectOperation::Text(patch), "Edit project", &[], None)
     }
 
     pub(crate) fn perform(
         &mut self,
         operation: ProjectOperation,
         label: &'static str,
+        selection: &[String],
+        editor: Option<&str>,
     ) -> Result<Option<ChangeKind>, CommandError> {
+        // A drag on a different bar gives the canvas keyboard focus. Keep
+        // a subsequent Cut or Delete from targeting the old selection.
+        let retarget = match &operation {
+            ProjectOperation::Placement(p)
+                if !selection.is_empty() && !selection.contains(&p.target) =>
+            {
+                Some(p.target.clone())
+            }
+            _ => None,
+        };
         let Some(change) = self.document.submit(operation)? else {
             return Ok(None);
         };
@@ -129,9 +175,24 @@ impl ProjectHistory {
             | ChangeKind::Layer
             | ChangeKind::Marker
             | ChangeKind::Placement
+            | ChangeKind::Selection(_)
             | ChangeKind::Structure(_) => label,
         };
+        let selection = match &change.kind {
+            ChangeKind::Selection(change) => {
+                Some(Box::new(ScoreSelection::new(selection, editor, change)))
+            }
+            ChangeKind::Placement => retarget.map(|id| {
+                Box::new(ScoreSelection {
+                    before: selection.to_vec(),
+                    previous_editor: None,
+                    after: vec![id],
+                })
+            }),
+            _ => None,
+        };
         self.undo.push(Step {
+            selection,
             inverse: change.inverse,
             label,
         });
@@ -149,12 +210,19 @@ impl ProjectHistory {
             return Ok(None);
         };
         let change = self.document.replay(&step.inverse)?;
-        to.push(Step {
-            inverse: change.inverse,
-            label: step.label,
-        });
-        from.pop();
+        let mut step = from.pop().expect("replayed the last step");
+        step.inverse = change.inverse;
+        to.push(step);
         Ok(Some(change.kind))
+    }
+
+    pub(crate) fn selection_after(&self, undo: bool) -> Option<(&[String], Option<&str>)> {
+        if undo {
+            let restored = self.redo.last()?.selection.as_ref()?;
+            Some((&restored.before, restored.previous_editor.as_deref()))
+        } else {
+            Some((&self.undo.last()?.selection.as_ref()?.after, None))
+        }
     }
 
     pub(crate) fn state(&self) -> HistoryState {

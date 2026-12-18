@@ -1,7 +1,8 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 use blue_data::project::{
-    InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState, PlacementEdit,
-    ProjectDocument, ProjectEdit, ProjectOperation, StructureEdit, StructurePatch,
+    ChangeKind, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState,
+    PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation, SelectionChange, SelectionEdit,
+    SelectionMove, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -40,6 +41,8 @@ struct Case {
     structure_start: Option<f64>,
     #[serde(rename = "layerSteps")]
     layer_steps: Option<Vec<LayerStep>>,
+    #[serde(rename = "selectionCase")]
+    selection_case: Option<SelectionCase>,
 }
 
 #[derive(Deserialize)]
@@ -47,6 +50,13 @@ struct LayerStep {
     path: Vec<usize>,
     op: LayerEdit,
     rejected: bool,
+}
+
+#[derive(Deserialize)]
+struct SelectionCase {
+    delta: Option<f64>,
+    group: usize,
+    row: usize,
 }
 
 fn assert_blocked(doc: &ProjectDocument) {
@@ -253,6 +263,179 @@ fn exercise_layers(
     json!({ "before": before, "steps": steps, "reopened": layer_snapshot(doc) })
 }
 
+fn selection_snapshot(doc: &ProjectDocument) -> Value {
+    json!({
+        "xml": doc.project().unwrap().save_xml(),
+        "timeline": timeline(doc),
+        "csd": compile_pair(doc, false, false, false),
+    })
+}
+
+fn commit_selection(doc: &mut ProjectDocument, op: SelectionEdit) -> SelectionChange {
+    let previous = selection_snapshot(doc);
+    let revision = doc.revision();
+    let patch = doc.selection_patch(op);
+    let change = doc
+        .submit(ProjectOperation::Selection(patch.clone()))
+        .unwrap()
+        .unwrap();
+    let ChangeKind::Selection(selection) = change.kind else {
+        panic!("expected a selection change");
+    };
+    assert_eq!(doc.revision(), revision + 1);
+    let committed = selection_snapshot(doc);
+    assert_ne!(committed["xml"], previous["xml"]);
+    assert!(matches!(
+        doc.submit(ProjectOperation::Selection(patch)),
+        Err(EditError::StaleRevision)
+    ));
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!(selection_snapshot(doc), previous);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(selection_snapshot(doc), committed);
+    assert_eq!(doc.revision(), revision + 3);
+    selection
+}
+
+fn exercise_selection(
+    doc: &mut ProjectDocument,
+    SelectionCase { group, row, delta }: SelectionCase,
+    diagnostics: &Value,
+    name: &str,
+) -> Value {
+    let before = selection_snapshot(doc);
+    let layers = doc.editable_score_layers();
+    let layer = |row| {
+        layers
+            .iter()
+            .find(|layer| layer.path == [group, row])
+            .unwrap()
+            .id
+            .clone()
+    };
+    let initial = doc.score_timeline();
+    let target = |row: usize| {
+        initial[group].layers[row].objects[0]
+            .target
+            .clone()
+            .unwrap()
+    };
+    let targets = vec![target(row), target(row + 1)];
+    let moves = |offset| {
+        targets
+            .iter()
+            .enumerate()
+            .map(|(index, target)| SelectionMove {
+                target: target.clone(),
+                layer: layer(row + index + offset),
+            })
+            .collect()
+    };
+
+    let revision = doc.revision();
+    let state = doc.history_state();
+    let invalid = doc.selection_patch(SelectionEdit::Remove {
+        targets: vec![targets[0].clone(), "missing".into()],
+    });
+    assert!(doc.submit(ProjectOperation::Selection(invalid)).is_err());
+    let no_op = doc.selection_patch(SelectionEdit::Move {
+        moves: moves(0),
+        delta: 0.0,
+    });
+    assert!(
+        doc.submit(ProjectOperation::Selection(no_op))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(selection_snapshot(doc), before);
+
+    assert_eq!(
+        commit_selection(
+            doc,
+            SelectionEdit::Move {
+                moves: moves(1),
+                delta: delta.unwrap_or(2.0)
+            }
+        ),
+        SelectionChange::Moved {
+            targets: targets.clone()
+        },
+    );
+    let moved = selection_snapshot(doc);
+    for (index, target) in targets.iter().enumerate() {
+        let timeline = doc.score_timeline();
+        let destination = &timeline[group].layers[row + 1 + index];
+        assert_eq!(
+            destination.objects.last().unwrap().target.as_ref(),
+            Some(target)
+        );
+    }
+
+    let revision = doc.revision();
+    let state = doc.history_state();
+    let clipboard = doc.copy_score_selection(&targets).unwrap();
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(selection_snapshot(doc), moved);
+    assert_eq!(
+        commit_selection(
+            doc,
+            SelectionEdit::Remove {
+                targets: targets.clone()
+            }
+        ),
+        SelectionChange::Removed {
+            targets: targets.clone()
+        },
+    );
+    let cut = selection_snapshot(doc);
+    assert!(!doc.score_targets().iter().any(|t| targets.contains(&t.id)));
+
+    let revision = doc.revision();
+    let invalid = doc.selection_patch(SelectionEdit::Paste {
+        clipboard: clipboard.clone(),
+        layer: layer(row + 2),
+        start: 8.0,
+    });
+    assert!(doc.submit(ProjectOperation::Selection(invalid)).is_err());
+    assert_eq!(doc.revision(), revision);
+    assert_eq!(selection_snapshot(doc), cut);
+
+    let SelectionChange::Added {
+        targets: pasted_ids,
+    } = commit_selection(
+        doc,
+        SelectionEdit::Paste {
+            clipboard,
+            layer: layer(row),
+            start: 8.0,
+        },
+    )
+    else {
+        panic!("paste did not add phrases");
+    };
+    assert_eq!(pasted_ids.len(), targets.len());
+    assert!(pasted_ids.iter().all(|id| !targets.contains(id)));
+    let timeline = doc.score_timeline();
+    for (index, id) in pasted_ids.iter().enumerate() {
+        assert_eq!(
+            timeline[group].layers[row + index]
+                .objects
+                .last()
+                .unwrap()
+                .target
+                .as_ref(),
+            Some(id)
+        );
+    }
+    let pasted = selection_snapshot(doc);
+    let saved = doc.project().unwrap().save_xml();
+    assert_eq!(&reload(doc, &saved, name), diagnostics);
+    json!({ "before": before, "moved": moved, "cut": cut, "pasted": pasted, "reopened": selection_snapshot(doc) })
+}
+
 fn submit_structure(doc: &mut ProjectDocument, op: StructureEdit) {
     let base = doc.patch(None, ProjectEdit::default());
     let patch = StructurePatch {
@@ -448,6 +631,9 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     if let Some(edits) = case.layer_steps {
         result["layers"] = exercise_layers(doc, edits, &reopen, &case.name);
+    }
+    if let Some(selection_case) = case.selection_case {
+        result["selection"] = exercise_selection(doc, selection_case, &reopen, &case.name);
     }
     if let Some(start) = case.structure_start {
         result["structure"] = exercise_structure(doc, start, &reopen, &case.name);

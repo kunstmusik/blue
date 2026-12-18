@@ -4,15 +4,14 @@ Use [current capabilities](specs/) for behavior, [active changes](changes/) for 
 
 ## Starting point
 
-Through Phase 21, the workbench has separate project sessions, stable placement identities, reversible operations, markers and snap, and single GenericScore creation, duplication, removal, movement and resizing. [Layer headers](specs/project-editing/evidence.md#phase-21-layer-controls) support names, colors, mute, solo and row height. See [project editing](specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) and [desktop evidence](specs/desktop-workbench/evidence.md). Electron is still the shipped app and the visual and behavioral reference.
+Through Phase 22, the workbench has separate project sessions, stable placement identities, reversible operations, markers and snap, and GenericScore creation, duplication, removal, movement and resizing. [Group edits](specs/project-editing/evidence.md#phase-22-group-edits) support multiple selection, cross-layer moves and a per-window score clipboard. [Layer headers](specs/project-editing/evidence.md#phase-21-layer-controls) support names, colors, mute, solo and row height. See [project editing](specs/project-editing/evidence.md#phase-20-create-duplicate-and-remove) and [desktop evidence](specs/desktop-workbench/evidence.md). Electron is still the shipped app and the visual and behavioral reference.
 
 ## Proposed sequence
 
-| Phase | Outcome                                             | Dependencies and first proof                                                                                                                                                                   |
-| ----- | --------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 22    | Multiple selection, clipboard and cross-layer moves | Use stable keys and layer ownership. Prove one atomic gesture restores references, selection and audio clip ordering on undo.                                                                  |
-| 23    | Sound object properties and PolyObject editing      | Preserve nested navigation, authored timing units and reference identity after structural changes.                                                                                             |
-| 24    | More object editors and generation coverage         | Choose the next family from demonstrated composition needs and [generation gaps](specs/csd-generation/evidence.md#bundled-project-generation). Pair a real edit with native and WASM fixtures. |
+| Phase | Outcome                                        | Dependencies and first proof                                                                                                                                                                   |
+| ----- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 23    | Sound object properties and PolyObject editing | Preserve nested navigation, authored timing units and reference identity after structural changes.                                                                                             |
+| 24    | More object editors and generation coverage    | Choose the next family from demonstrated composition needs and [generation gaps](specs/csd-generation/evidence.md#bundled-project-generation). Pair a real edit with native and WASM fixtures. |
 
 ## Carry forward
 

@@ -12,21 +12,25 @@ pub(super) struct StructureScope {
     revision: u32,
     path: Vec<PlacementKey>,
     axis: Axis,
+    selection: Rc<[String]>,
 }
 
 pub(super) enum StructureMenu {
     Layer { layer: String },
-    Object { target: String },
+    Object { target: String, eligible: bool },
 }
 
 enum Choices {
-    Create(StructureEdit),
-    Object(String),
+    Create(StructureEdit, Option<ScoreClipboardRequest>),
+    Object {
+        targets: Vec<String>,
+        eligible: bool,
+    },
 }
 
 pub(super) struct OpenMenu {
     popup: WeakEntity<PopupMenu>,
-    pub(super) target: Option<String>,
+    pub(super) targets: Vec<String>,
     scope: StructureScope,
     bounds: Bounds<Pixels>,
     offset: Point<Pixels>,
@@ -71,6 +75,7 @@ impl Timeline {
         &self,
         allowed: bool,
         axis: Axis,
+        selection: &Rc<[String]>,
         cx: &Context<Self>,
     ) -> Option<StructureScope> {
         if !allowed {
@@ -83,6 +88,7 @@ impl Timeline {
             revision: transport.patch.revision,
             path: self.path.clone(),
             axis,
+            selection: selection.clone(),
         })
     }
 
@@ -93,6 +99,7 @@ impl Timeline {
             && self.marker_activity.is_none()
             && self.placement.is_none()
             && self.layer_activity.is_none()
+            && project.score_selection() == scope.selection.as_ref()
             && project.can_set_range(cx)
             && project.transport().is_some_and(|t| {
                 t.patch.document == scope.document && t.patch.revision == scope.revision
@@ -161,12 +168,29 @@ impl Timeline {
                         };
                         let raw = s.pointer_beat(axis, event.position.x, window);
                         let start = t.snap_creation_beat_at_scale(raw, axis.pixels_per_beat());
-                        Choices::Create(StructureEdit::Create {
-                            layer: layer.clone(),
-                            start,
-                        })
+                        let paste =
+                            s.paste_point(axis, layer.clone(), event.position.x, window, cx);
+                        let request = paste.as_ref().and_then(|point| s.paste_command(point, cx));
+                        Choices::Create(
+                            StructureEdit::Create {
+                                layer: layer.clone(),
+                                start,
+                            },
+                            request,
+                        )
                     }
-                    StructureMenu::Object { target } => Choices::Object(target.clone()),
+                    StructureMenu::Object { target, eligible } => {
+                        let selected = s.visible_selection(cx);
+                        let targets = if selected.contains(target) {
+                            selected
+                        } else {
+                            vec![target.clone()]
+                        };
+                        Choices::Object {
+                            targets,
+                            eligible: *eligible,
+                        }
+                    }
                 };
                 pressed.set(Some((s.structure_generation, choices)));
             }),
@@ -196,9 +220,9 @@ impl Timeline {
                 });
                 s.structure_popup = Some(OpenMenu {
                     popup: popup.downgrade(),
-                    target: match &choices {
-                        Choices::Create(_) => None,
-                        Choices::Object(id) => Some(id.clone()),
+                    targets: match &choices {
+                        Choices::Create(..) => vec![],
+                        Choices::Object { targets, .. } => targets.clone(),
                     },
                     scope: menu_scope.clone(),
                     bounds: s.scroll.bounds(),
@@ -212,30 +236,59 @@ impl Timeline {
             let item = |label, op| {
                 structure_item(label, op, timeline.clone(), menu_scope.clone(), generation)
             };
+            let clipboard = |label, request, targets: &[String]| {
+                clipboard_item(
+                    label,
+                    request,
+                    targets.to_vec(),
+                    timeline.clone(),
+                    menu_scope.clone(),
+                    generation,
+                )
+            };
             let menu = menu.min_w(window.rem_size() * 11.);
             match choices {
-                Choices::Create(op) => {
-                    let timeline = timeline.clone();
-                    let scope = menu_scope.clone();
-                    menu.submenu("Add SoundObject", window, cx, move |menu, _, _| {
-                        menu.item(structure_item(
-                            "GenericScore",
-                            op.clone(),
-                            timeline.clone(),
-                            scope.clone(),
-                            generation,
-                        ))
-                    })
+                Choices::Create(op, paste) => {
+                    let menu = menu.submenu("Add SoundObject", window, cx, {
+                        let timeline = timeline.clone();
+                        let scope = menu_scope.clone();
+                        move |menu, _, _| {
+                            menu.item(structure_item(
+                                "GenericScore",
+                                op.clone(),
+                                timeline.clone(),
+                                scope.clone(),
+                                generation,
+                            ))
+                        }
+                    });
+                    match paste {
+                        Some(request) => menu.separator().item(clipboard("Paste", request, &[])),
+                        None => menu,
+                    }
                 }
-                Choices::Object(target) => menu
-                    .item(item(
-                        "Duplicate",
-                        StructureEdit::Duplicate {
-                            target: target.clone(),
-                        },
-                    ))
-                    .separator()
-                    .item(item("Remove", StructureEdit::Delete { target })),
+                Choices::Object { targets, eligible } => {
+                    let menu = if targets.len() == 1 {
+                        let target = targets[0].clone();
+                        menu.item(item(
+                            "Duplicate",
+                            StructureEdit::Duplicate {
+                                target: target.clone(),
+                            },
+                        ))
+                        .separator()
+                        .item(item("Remove", StructureEdit::Delete { target }))
+                    } else {
+                        menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets))
+                    };
+                    if eligible {
+                        menu.separator()
+                            .item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
+                            .item(clipboard("Cut", ScoreClipboardRequest::Cut, &targets))
+                    } else {
+                        menu
+                    }
+                }
             }
         })
         .occlude(true)
@@ -253,6 +306,24 @@ fn structure_item(
     PopupMenuItem::new(label).on_click(move |_, _, cx| {
         let _ = timeline.update(cx, |s, cx| {
             s.choose_structure(&scope, generation, op.clone(), cx);
+        });
+    })
+}
+
+fn clipboard_item(
+    label: &'static str,
+    request: ScoreClipboardRequest,
+    targets: Vec<String>,
+    timeline: WeakEntity<Timeline>,
+    scope: StructureScope,
+    generation: u64,
+) -> PopupMenuItem {
+    PopupMenuItem::new(label).on_click(move |_, _, cx| {
+        let _ = timeline.update(cx, |s, cx| {
+            if s.structure_generation == generation && s.structure_current(&scope, cx) {
+                s.structure_generation += 1;
+                s.clipboard_command(request.clone(), targets.clone(), cx);
+            }
         });
     })
 }

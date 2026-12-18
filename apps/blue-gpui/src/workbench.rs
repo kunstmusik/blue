@@ -1,9 +1,10 @@
+mod clipboard;
 pub(crate) mod files;
 mod orchestra;
 use crate::style::unit;
 use orchestra::Orchestra;
 mod timeline;
-use timeline::{PickScore, Timeline};
+use timeline::{PickScore, SelectScores, Timeline};
 pub(crate) mod transport;
 
 use crate::{
@@ -220,6 +221,24 @@ impl Workbench {
                                 )
                             });
                         },
+                    ));
+                    subscriptions.push(cx.subscribe_in(
+                        &score,
+                        window,
+                        |this, _, event: &SelectScores, window, cx| {
+                            if Self::owns_window(window, cx)
+                                && let Playback::Project(project) = &this.playback
+                            {
+                                project.update(cx, |p, cx| {
+                                    p.request_switch(Target::Scores(event.0.clone()), window, cx)
+                                });
+                            }
+                        },
+                    ));
+                    subscriptions.push(cx.subscribe_in(
+                        &score,
+                        window,
+                        Self::score_clipboard_command,
                     ));
                     subscriptions.push(cx.subscribe_in(
                         &score,

@@ -26,6 +26,10 @@ pub use resource::{
 mod score;
 pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
 pub use score::placement::{PlacementEdit, PlacementPatch};
+pub use score::selection::{
+    ScoreClipboard, ScoreClipboardEntry, SelectionChange, SelectionEdit, SelectionMove,
+    SelectionPatch,
+};
 pub use score::structure::{EditableScoreLayer, StructureChange, StructureEdit, StructurePatch};
 pub use score::timeline::{
     KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup, TimelineLayer,

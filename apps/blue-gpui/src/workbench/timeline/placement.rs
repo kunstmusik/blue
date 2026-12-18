@@ -1,7 +1,9 @@
-//! The timeline owns each press until release or cancellation. Only a click
-//! picks a score. Only a completed drag can publish a revision-bound patch.
-use super::*;
-use blue_data::project::{PlacementEdit, PlacementPatch};
+//! The timeline owns each press through release or cancellation. Sanctioned
+//! moves publish one operation from the revision captured at the press.
+use super::{selection::*, *};
+use blue_data::project::{
+    LayerKey, PlacementEdit, PlacementPatch, SelectionEdit, SelectionMove, SelectionPatch,
+};
 
 const EDGE: f32 = crate::style::rem_value(5.);
 const MIN_DURATION: f64 = 0.25;
@@ -19,88 +21,256 @@ struct Geometry {
     duration: f64,
 }
 
-#[derive(Clone, Copy)]
-enum Phase {
-    Pressed,
-    Dragging(Option<(PlacementEdit, Geometry)>),
+enum Press {
+    Block {
+        hit: PlacementHit,
+        handle: Handle,
+        shift: bool,
+        editable: bool,
+    },
+    Marquee {
+        additive: bool,
+        paste: Option<PastePoint>,
+    },
+}
+
+enum Preview {
+    Placement {
+        edit: PlacementEdit,
+        target: String,
+        geometry: Geometry,
+    },
+    Group {
+        delta: f64,
+        placements: HashMap<String, MovePreview>,
+    },
+    Marquee(Bounds<Pixels>),
+}
+
+struct MovePreview {
+    layer: LayerKey,
+    geometry: Geometry,
 }
 
 pub(super) struct PlacementGesture {
-    target: String,
-    document: String,
-    revision: u32,
-    source: Geometry,
-    handle: Handle,
+    press: Press,
+    base: TransportPatch,
+    path: Vec<PlacementKey>,
     space: DragSpace,
+    viewport: Bounds<Pixels>,
     origin: Point<Pixels>,
-    scroll_x: Pixels,
-    editable: bool,
-    phase: Phase,
+    scroll: Point<Pixels>,
+    rows: Vec<ScoreRow>,
+    selection: Vec<String>,
+    dragged: bool,
+    preview: Option<Preview>,
     focus: FocusHandle,
     _guard: DragGuard,
     _escape: Subscription,
 }
 
 impl PlacementGesture {
-    fn current(&self, project: &ProjectEditor, rem: Pixels, header: f32, cx: &App) -> bool {
-        self.space.matches(rem, header)
-            && (!self.editable || project.can_set_range(cx))
-            && project.transport().is_some_and(|t| {
-                t.patch.document == self.document && t.patch.revision == self.revision
-            })
+    fn current(&self, timeline: &Timeline, window: &Window, cx: &App) -> bool {
+        let project = timeline.project.read(cx);
+        self.focus.is_focused(window)
+            && self.path == timeline.path
+            && self.space.rem == window.rem_size()
+            && self.viewport == timeline.scroll.bounds()
+            && (!matches!(self.press, Press::Block { editable: true, .. })
+                || project.can_set_range(cx))
+            && project.transport().is_some_and(|t| t.patch == self.base)
+            && project.score_selection() == self.selection
     }
 
-    fn preview(&self) -> Option<Geometry> {
-        match self.phase {
-            Phase::Dragging(Some((_, geometry))) => Some(geometry),
-            _ => None,
+    fn preview(
+        &self,
+        pointer: Point<Pixels>,
+        shift: bool,
+        timeline: &Timeline,
+        cx: &App,
+    ) -> Option<Preview> {
+        let scroll_delta = self.scroll - timeline.scroll.offset();
+        let movement = pointer - self.origin + scroll_delta;
+        let corrected = pointer + scroll_delta;
+        let project = timeline.project.read(cx);
+        let transport = project.transport()?;
+        let document = project.history()?.document();
+        let delta = f64::from(movement.x / self.space.rem) * f64::from(crate::style::BASE_REM)
+            / self.space.axis.pixels_per_beat();
+        let snap = |beat: f64| {
+            if shift {
+                beat
+            } else {
+                transport.snap_beat_at_scale(beat, self.space.axis.pixels_per_beat())
+            }
+        };
+        let Press::Block {
+            hit,
+            handle,
+            editable,
+            ..
+        } = &self.press
+        else {
+            return Some(Preview::Marquee(spanning(self.origin, corrected)));
+        };
+        if !editable {
+            return None;
         }
-    }
-
-    fn edit(&self, delta: f64, shift: bool, transport: &Transport) -> Option<PlacementEdit> {
-        let Geometry { start, duration } = self.source;
+        if matches!(handle, Handle::Body) && hit.layer.is_some() {
+            return self.move_preview(hit, delta, corrected, snap, document);
+        }
+        let Geometry { start, duration } = hit.geometry;
         let end = start + duration;
-        let original = match self.handle {
+        let original = match handle {
             Handle::Body | Handle::Left => start,
             Handle::Right => end,
         };
         if delta == 0. {
             return None;
         }
-        let beat = (original + delta).max(0.);
-        let beat = if shift {
-            beat
-        } else {
-            transport.snap_beat_at_scale(beat, self.space.axis.pixels_per_beat())
-        };
-        // Keep the canvas bounded independently of the authored beat range.
+        let beat = snap((original + delta).max(0.));
         let min_span = MIN_DURATION.min(duration);
-        let (edge, edit) = match self.handle {
-            Handle::Body => {
-                let start = beat;
-                (start, PlacementEdit::Move { start })
-            }
-            Handle::Left => {
-                let start = beat.min((end - min_span).max(start));
-                (start, PlacementEdit::ResizeLeft { start })
-            }
-            Handle::Right => {
-                let end = beat.max((start + min_span).min(end));
-                (end, PlacementEdit::ResizeRight { end })
-            }
+        let edit = match handle {
+            Handle::Body => PlacementEdit::Move { start: beat },
+            Handle::Left => PlacementEdit::ResizeLeft {
+                start: beat.min((end - min_span).max(start)),
+            },
+            Handle::Right => PlacementEdit::ResizeRight {
+                end: beat.max((start + min_span).min(end)),
+            },
         };
-        (edge.is_finite() && edge != original).then_some(edit)
+        let (start, duration) = document.preview_placement(&hit.target, edit).ok()??;
+        Some(Preview::Placement {
+            edit,
+            target: hit.target.clone(),
+            geometry: Geometry { start, duration },
+        })
+    }
+
+    fn move_preview(
+        &self,
+        hit: &PlacementHit,
+        delta: f64,
+        pointer: Point<Pixels>,
+        snap: impl Fn(f64) -> f64,
+        document: &blue_data::project::ProjectDocument,
+    ) -> Option<Preview> {
+        let from = self
+            .rows
+            .iter()
+            .position(|row| Some(&row.layer) == hit.layer.as_ref())?;
+        let to = self.rows.iter().position(|row| {
+            pointer.x >= row.bounds.left()
+                && pointer.y >= row.bounds.top()
+                && pointer.y < row.bounds.bottom()
+        })?;
+        let offset = to as isize - from as isize;
+        let selected: HashSet<_> = self.selection.iter().map(String::as_str).collect();
+        let move_group = selected.contains(hit.target.as_str());
+        let sources = self.rows.iter().enumerate().flat_map(|(i, row)| {
+            let selected = &selected;
+            row.bars.iter().filter_map(move |bar| {
+                (bar.target == hit.target || (move_group && selected.contains(bar.target.as_str())))
+                    .then_some((i, bar))
+            })
+        });
+        let earliest = sources.clone().map(|(_, b)| b.start).reduce(f64::min)?;
+        let delta = if delta == 0. {
+            0.
+        } else {
+            snap((earliest + delta).max(0.)) - earliest
+        };
+        let mut changed = false;
+        let mut placements = HashMap::new();
+        for (i, source) in sources {
+            let destination = self.rows.get(i.checked_add_signed(offset)?)?;
+            if !destination.eligible {
+                return None;
+            }
+            let geometry = match document
+                .preview_placement(
+                    &source.target,
+                    PlacementEdit::Move {
+                        start: source.start + delta,
+                    },
+                )
+                .ok()?
+            {
+                Some((start, duration)) => {
+                    changed = true;
+                    Geometry { start, duration }
+                }
+                None => Geometry {
+                    start: source.start,
+                    duration: source.duration,
+                },
+            };
+            changed |= offset != 0;
+            placements.insert(
+                source.target.clone(),
+                MovePreview {
+                    layer: destination.layer.clone(),
+                    geometry,
+                },
+            );
+        }
+        if !changed {
+            return None;
+        }
+        if offset == 0 && placements.len() == 1 {
+            let moved = placements.remove(&hit.target)?;
+            return Some(Preview::Placement {
+                edit: PlacementEdit::Move {
+                    start: earliest + delta,
+                },
+                target: hit.target.clone(),
+                geometry: moved.geometry,
+            });
+        }
+        Some(Preview::Group { delta, placements })
+    }
+
+    fn append_marquee_hits(&self, bounds: Bounds<Pixels>, selected: &mut Vec<String>) {
+        if bounds.size.width <= px(0.) || bounds.size.height <= px(0.) {
+            return;
+        }
+        for bar in self.rows.iter().flat_map(|row| &row.bars) {
+            if bounds.intersects(&bar.bounds) && !selected.contains(&bar.target) {
+                selected.push(bar.target.clone());
+            }
+        }
     }
 }
 
 #[derive(Clone)]
 pub(super) struct PlacementHit {
     pub(super) target: String,
+    pub(super) layer: Option<LayerKey>,
     pub(super) axis: Axis,
     pub(super) left: f32,
     pub(super) width: f32,
-    pub(super) start: f64,
-    pub(super) duration: f64,
+    geometry: Geometry,
+}
+
+impl PlacementHit {
+    pub(super) fn new(
+        target: String,
+        layer: Option<LayerKey>,
+        axis: Axis,
+        left: f32,
+        width: f32,
+        start: f64,
+        duration: f64,
+    ) -> Self {
+        Self {
+            target,
+            layer,
+            axis,
+            left,
+            width,
+            geometry: Geometry { start, duration },
+        }
+    }
 }
 
 impl Timeline {
@@ -108,23 +278,20 @@ impl Timeline {
         &self,
         el: Stateful<Div>,
         hit: PlacementHit,
+        layout: &ScoreLayout,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let project = self.project.read(cx);
         let edge = EDGE.min(hit.width / 3.);
-        // A painted preview can outlive Escape or an undo until the next frame.
-        // A new gesture must begin on the canonical snapshot that was painted.
-        let preview = self
-            .placement
-            .as_ref()
-            .and_then(PlacementGesture::preview)
-            .is_some();
+        let prev = self.placement.is_some();
         let base = project.transport().map(|t| t.patch.clone());
         let path = self.path.clone();
+        let layout = layout.clone();
+        let Geometry { start, duration } = hit.geometry;
         let can_drag = project.can_set_range(cx)
-            && hit.start >= 0.
-            && hit.start + hit.duration > hit.start
-            && (hit.start + hit.duration).is_finite();
+            && start >= 0.
+            && start + duration > start
+            && (start + duration).is_finite();
         el.cursor_pointer()
             .when(can_drag, |el| {
                 el.cursor_move().children([true, false].map(|left| {
@@ -144,46 +311,105 @@ impl Timeline {
                     window.prevent_default();
                     cx.stop_propagation();
                     s.cancel_placement(cx);
-                    if preview
+                    if prev
                         || s.path != path
                         || s.project.read(cx).transport().map(|t| &t.patch) != base.as_ref()
+                        || s.settle_timeline_draft_on_press(window, cx)
                     {
                         return;
                     }
-                    if s.settle_timeline_draft_on_press(window, cx) {
-                        return;
-                    }
-                    s.start_placement(&hit, edge, can_drag, e, window, cx);
+                    let rem = window.rem_size();
+                    let x = (e.position.x - s.scroll.bounds().left() - s.scroll.offset().x) / rem
+                        - hit.axis.header
+                        - hit.left;
+                    let handle = if x < edge {
+                        Handle::Left
+                    } else if x >= hit.width - edge {
+                        Handle::Right
+                    } else {
+                        Handle::Body
+                    };
+                    let editable = can_drag && s.project.read(cx).can_set_range(cx);
+                    s.begin_placement(
+                        Press::Block {
+                            hit: hit.clone(),
+                            handle,
+                            shift: e.modifiers.shift,
+                            editable,
+                        },
+                        hit.axis,
+                        &layout,
+                        e,
+                        window,
+                        cx,
+                    );
                 }),
             )
     }
 
-    fn start_placement(
+    pub(super) fn background_input(
+        &self,
+        el: Stateful<Div>,
+        axis: Axis,
+        layer: Option<String>,
+        layout: &ScoreLayout,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let base = self.project.read(cx).transport().map(|t| t.patch.clone());
+        let path = self.path.clone();
+        let layout = layout.clone();
+        el.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |s, e: &MouseDownEvent, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+                s.cancel_placement(cx);
+                if s.path != path
+                    || s.project.read(cx).transport().map(|t| &t.patch) != base.as_ref()
+                    || s.settle_timeline_draft_on_press(window, cx)
+                {
+                    return;
+                }
+                let paste = layer
+                    .as_ref()
+                    .and_then(|id| s.paste_point(axis, id.clone(), e.position.x, window, cx));
+                if e.modifiers.secondary(cx)
+                    && let Some(request) =
+                        paste.as_ref().and_then(|point| s.paste_command(point, cx))
+                {
+                    window.focus(&s.placement_focus, cx);
+                    s.clipboard_command(request, vec![], cx);
+                    return;
+                }
+                s.begin_placement(
+                    Press::Marquee {
+                        paste,
+                        additive: e.modifiers.shift,
+                    },
+                    axis,
+                    &layout,
+                    e,
+                    window,
+                    cx,
+                );
+            }),
+        )
+    }
+
+    fn begin_placement(
         &mut self,
-        hit: &PlacementHit,
-        edge: f32,
-        can_drag: bool,
+        press: Press,
+        axis: Axis,
+        layout: &ScoreLayout,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let project = self.project.read(cx);
         let Some(t) = project.transport() else { return };
-        let document = t.patch.document.clone();
-        let revision = t.patch.revision;
-        let editable = can_drag && project.can_set_range(cx);
-        let rem = window.rem_size();
-        let scroll_x = self.scroll.offset().x;
-        let x = (event.position.x - self.scroll.bounds().left() - scroll_x) / rem
-            - hit.axis.header
-            - hit.left;
-        let handle = if x < edge {
-            Handle::Left
-        } else if x >= hit.width - edge {
-            Handle::Right
-        } else {
-            Handle::Body
-        };
+        let base = t.patch.clone();
+        let selection = project.score_selection().to_vec();
+        let editable = project.can_set_range(cx);
         let own_window = window.window_handle();
         let timeline = cx.weak_entity();
         let escape = cx.intercept_keystrokes(move |e, w, cx| {
@@ -196,8 +422,7 @@ impl Timeline {
                 });
             }
         });
-        // A pending draft can be picked but cannot be dragged. Keep its
-        // editor focused so Cancel returns typing to the same text buffer.
+        // Cancel at a pending-draft prompt should restore the existing text focus.
         let focus = if !editable && let Some(current) = window.focused(cx) {
             current
         } else {
@@ -207,22 +432,20 @@ impl Timeline {
         self.gesture = None;
         self.marker_activity = None;
         self.placement = Some(PlacementGesture {
-            target: hit.target.clone(),
-            document,
-            revision,
-            source: Geometry {
-                start: hit.start,
-                duration: hit.duration,
-            },
-            handle,
+            press,
+            base,
+            selection,
+            path: self.path.clone(),
             space: DragSpace {
-                axis: hit.axis,
-                rem,
+                axis,
+                rem: window.rem_size(),
             },
+            viewport: self.scroll.bounds(),
             origin: event.position,
-            scroll_x,
-            editable,
-            phase: Phase::Pressed,
+            scroll: self.scroll.offset(),
+            rows: layout.rows(),
+            dragged: false,
+            preview: None,
             focus: focus.clone(),
             _guard: DragGuard::new(&focus, window, cx, Self::cancel_placement),
             _escape: escape,
@@ -230,17 +453,11 @@ impl Timeline {
     }
 
     pub(super) fn invalidate_placement(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let Some(gesture) = &self.placement else {
-            return;
-        };
-        // The focus notification can arrive a frame after mouse-up.
-        if !gesture.focus.is_focused(window) {
-            self.cancel_placement(cx);
-            return;
-        }
-        let rem = window.rem_size();
-        let header = Self::header_width(self.scroll.bounds().size.width / rem);
-        if !gesture.current(self.project.read(cx), rem, header, cx) {
+        if self
+            .placement
+            .as_ref()
+            .is_some_and(|g| !g.current(self, window, cx))
+        {
             self.cancel_placement(cx);
         }
     }
@@ -259,37 +476,19 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         self.invalidate_placement(window, cx);
-        let Some(g) = self.placement.as_mut() else {
-            return;
-        };
+        let Some(g) = &self.placement else { return };
         let movement = pointer - g.origin;
-        if matches!(g.phase, Phase::Pressed)
+        if !g.dragged
             && !g
                 .space
                 .past_threshold(movement.x.abs().max(movement.y.abs()))
         {
             return;
         }
-        let scroll_delta = g.scroll_x - self.scroll.offset().x;
-        let delta = f64::from((movement.x + scroll_delta) / g.space.rem)
-            * f64::from(crate::style::BASE_REM)
-            / g.space.axis.pixels_per_beat();
-        let project = self.project.read(cx);
-        let edit = project.transport().and_then(|t| {
-            if g.editable {
-                g.edit(delta, shift, t)
-            } else {
-                None
-            }
-        });
-        g.phase = Phase::Dragging(edit.and_then(|edit| {
-            let (start, duration) = project
-                .history()?
-                .document()
-                .preview_placement(&g.target, edit)
-                .ok()??;
-            Some((edit, Geometry { start, duration }))
-        }));
+        let preview = g.preview(pointer, shift, self, cx);
+        let g = self.placement.as_mut().unwrap();
+        g.dragged = true;
+        g.preview = preview;
         cx.notify();
     }
 
@@ -302,44 +501,134 @@ impl Timeline {
         let Some(g) = self.placement.take() else {
             return;
         };
-        match g.phase {
-            Phase::Pressed => cx.emit(PickScore(g.target)),
-            Phase::Dragging(Some((edit, _))) => {
+        match g.preview {
+            Some(Preview::Placement { edit, target, .. }) => {
                 cx.emit(ProjectOperation::Placement(PlacementPatch::new(
-                    g.document, g.revision, g.target, edit,
+                    g.base.document,
+                    g.base.revision,
+                    target,
+                    edit,
                 )));
             }
-            Phase::Dragging(None) => {}
+            Some(Preview::Group { delta, placements }) => {
+                cx.emit(ProjectOperation::Selection(SelectionPatch {
+                    document: g.base.document,
+                    revision: g.base.revision,
+                    op: SelectionEdit::Move {
+                        moves: placements
+                            .into_iter()
+                            .map(|(target, p)| SelectionMove {
+                                target,
+                                layer: p.layer.to_opaque_id(),
+                            })
+                            .collect(),
+                        delta,
+                    },
+                }));
+            }
+            _ => match &g.press {
+                Press::Block { hit, shift, .. } if !g.dragged => {
+                    if *shift && hit.layer.is_some() {
+                        let selected = toggle(self.visible_selection(cx), hit.target.clone());
+                        cx.emit(SelectScores(selected));
+                    } else if g.selection.len() < 2 || !g.selection.contains(&hit.target) {
+                        cx.emit(PickScore(hit.target.clone()));
+                    }
+                }
+                Press::Marquee { additive, paste } => {
+                    if !g.dragged {
+                        self.paste_point.clone_from(paste);
+                    }
+                    let mut selected = if *additive {
+                        self.visible_selection(cx)
+                    } else {
+                        vec![]
+                    };
+                    if let Some(Preview::Marquee(bounds)) = g.preview {
+                        g.append_marquee_hits(bounds, &mut selected);
+                    }
+                    if selected != g.selection {
+                        cx.emit(SelectScores(selected));
+                    }
+                }
+                _ => {}
+            },
         }
         cx.notify();
     }
 
     pub(super) fn placement_bounds(&self, item: &TimelineObject) -> (f64, f64) {
-        self.placement
+        let geometry = match self.placement.as_ref().and_then(|g| g.preview.as_ref()) {
+            Some(Preview::Placement {
+                target, geometry, ..
+            }) if item.target.as_ref() == Some(target) => Some(*geometry),
+            Some(Preview::Group { placements, .. }) => item
+                .target
+                .as_ref()
+                .and_then(|target| placements.get(target))
+                .map(|p| p.geometry),
+            _ => None,
+        };
+        geometry.map_or((item.start_beat, item.duration_beats), |g| {
+            (g.start, g.duration)
+        })
+    }
+
+    pub(super) fn placement_layer(&self, item: &TimelineObject) -> Option<&LayerKey> {
+        let Some(Preview::Group { placements, .. }) =
+            self.placement.as_ref().and_then(|g| g.preview.as_ref())
+        else {
+            return None;
+        };
+        item.target
             .as_ref()
-            .filter(|g| item.target.as_deref() == Some(g.target.as_str()))
-            .and_then(PlacementGesture::preview)
-            .map_or((item.start_beat, item.duration_beats), |g| {
-                (g.start, g.duration)
-            })
+            .and_then(|target| placements.get(target))
+            .map(|p| &p.layer)
     }
 
     pub(super) fn placement_axis(&self) -> Option<Axis> {
         let g = self.placement.as_ref()?;
         let mut axis = g.space.axis;
-        if let Some(Geometry { start, duration }) = g.preview() {
-            // Clip the preview at the canvas limit. Release fits the new extent
-            // by rebuilding the axis without changing pointer scale mid-drag.
-            let ticks = ((start + duration) / axis.interval - axis.first).ceil() as usize;
+        let mut fit = |geometry: Geometry| {
+            let end = geometry.start + geometry.duration;
+            let ticks = (end / axis.interval - axis.first).ceil() as usize;
+            // Extend the paint without changing pointer scale during the press.
             axis.ticks = axis.ticks.max(ticks.min(axis.slots() - 1));
+        };
+        match &g.preview {
+            Some(Preview::Placement { geometry, .. }) => fit(*geometry),
+            Some(Preview::Group { placements, .. }) => {
+                for moved in placements.values() {
+                    fit(moved.geometry);
+                }
+            }
+            _ => {}
         }
         Some(axis)
     }
 
+    pub(super) fn marquee_overlay(&self) -> Option<impl IntoElement> {
+        let g = self.placement.as_ref()?;
+        let Some(Preview::Marquee(bounds)) = &g.preview else {
+            return None;
+        };
+        let content_origin = g.viewport.origin + g.scroll;
+        Some(
+            div()
+                .absolute()
+                .left(bounds.left() - content_origin.x)
+                .top(bounds.top() - content_origin.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .border_1()
+                .border_color(rgb(palette::BRIGHT).opacity(0.5))
+                .bg(rgb(palette::BRIGHT).opacity(0.06)),
+        )
+    }
+
     pub(super) fn placement_pointer_events(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let timeline = cx.weak_entity();
-        // The block changes hitboxes while dragging. Register against the
-        // owning window during paint so motion and release survive that change.
+        // Keep capture on the owning window while preview bars change hitboxes.
         canvas(
             |_, _, _| {},
             move |_, (), window, _| {

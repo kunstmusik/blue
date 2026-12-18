@@ -68,6 +68,32 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       // @ts-expect-error layer operations cannot restore history records
       project.applyLayer({ ...patch, op: { type: 'restore' } });
     }
+    const selectionTarget = project.scoreTargets()[0]?.id;
+    const selectionLayer = project.editableScoreLayers()[0]?.id;
+    if (selectionTarget && selectionLayer) {
+      const { document, revision } = project.patch(null, {});
+      const clipboard = project.copyScoreSelection([selectionTarget]);
+      const result = project.applySelection({
+        document,
+        revision,
+        op: { type: 'paste', clipboard, layer: selectionLayer, start: 2 },
+      });
+      if (result?.type === 'added') {
+        for (const target of result.targets) project.patch(target, {});
+      }
+      project.applySelection({
+        document,
+        revision,
+        // @ts-expect-error history-only operations are not public
+        op: { type: 'restore', targets: [selectionTarget] },
+      });
+      project.applySelection({
+        document,
+        revision,
+        // @ts-expect-error a group movement requires a shared delta
+        op: { type: 'move', moves: [{ target: selectionTarget, layer: selectionLayer }] },
+      });
+    }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({
       document,

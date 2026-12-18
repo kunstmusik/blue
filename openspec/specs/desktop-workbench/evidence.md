@@ -138,3 +138,7 @@ The [integrated run](../rust-development/evidence.md#rust-editing-and-desktop-re
 ## Phase 21 score headers
 
 See [layer controls](../project-editing/evidence.md#phase-21-layer-controls) for the Electron and GPUI screenshots compared, remaining visual differences, desktop interaction tests and playback checks.
+
+## Phase 22 score selection
+
+The [group editing evidence](../project-editing/evidence.md#phase-22-group-edits) records the paired Electron and GPUI captures, focus rules, keyboard tests, scope of the clipboard and undo behavior.

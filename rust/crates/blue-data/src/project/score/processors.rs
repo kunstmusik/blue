@@ -27,6 +27,20 @@ pub(super) enum Op {
 }
 
 impl Chain {
+    // Relative to the soundObject that writes this chain. An embedded
+    // tuning can reach noteProcessorChain/noteProcessor/scale/ratios/ratio.
+    pub(super) fn phrase_xml_depth(&self) -> usize {
+        self.0
+            .iter()
+            .map(|processor| match processor {
+                Processor::Retrograde => 2,
+                Processor::Tune(_, Tuning::Embedded(_)) => 5,
+                _ => 3,
+            })
+            .max()
+            .unwrap_or(2)
+    }
+
     pub fn read(node: &Element) -> Result<Self> {
         let Some(chain) = node.one(PROCESSORS) else {
             return Ok(Self::default());

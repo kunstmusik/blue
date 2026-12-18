@@ -134,6 +134,10 @@ pub(super) struct Coordinate {
 }
 
 impl Coordinate {
+    pub(super) fn authoring_base(self) -> &'static str {
+        crate::project::timing::time_base(self.authored)
+    }
+
     pub(super) fn beats(beats: f64) -> Self {
         Self {
             authored: TimeValue::Beats(beats),

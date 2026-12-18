@@ -23,6 +23,7 @@ pub(crate) struct EditSnapshot {
 
 pub(crate) enum Target {
     Score(String),
+    Scores(Vec<String>),
     Instrument(String),
 }
 
@@ -284,6 +285,9 @@ impl ProjectEditor {
     fn matches_target(&self, target: &Target) -> bool {
         match target {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
+            Target::Scores(ids) => ids
+                .first()
+                .is_none_or(|id| self.selected_score() == Some(id.as_str())),
             Target::Instrument(id) => self.selected_instrument() == Some(id.as_str()),
         }
     }
@@ -293,6 +297,11 @@ impl ProjectEditor {
             && self.draft.is_some()
             && match target {
                 Target::Score(id) => self.session.targets.iter().any(|score| score.id == *id),
+                Target::Scores(ids) => {
+                    let mut available: std::collections::HashSet<_> =
+                        self.session.targets.iter().map(|score| &score.id).collect();
+                    ids.iter().all(|id| available.remove(id))
+                }
                 Target::Instrument(id) => self
                     .instruments()
                     .iter()
@@ -326,10 +335,24 @@ impl ProjectEditor {
         if !self.can_select(target) {
             return;
         }
+        if let Target::Scores(ids) = target {
+            // A marquee and Shift-click leave keyboard focus on the score.
+            // Clearing selection alone must never replace an unsaved buffer.
+            let switch = !self.matches_target(target);
+            self.session.selected.clone_from(ids);
+            if switch {
+                self.restore_score_selection(None, window, cx);
+            } else {
+                self.revision += 1;
+                cx.notify();
+            }
+            return;
+        }
         if !self.matches_target(target) {
             self.build_draft(Some(target), window, cx);
         }
-        if matches!(target, Target::Score(_)) {
+        if let Target::Score(id) = target {
+            self.session.selected = vec![id.clone()];
             self.focus_score(window, cx);
         } else if let Some(body) = self.draft.as_ref().and_then(|d| d.body.as_ref()) {
             body.update(cx, |editor, cx| editor.focus(window, cx));
@@ -392,6 +415,26 @@ impl ProjectEditor {
             .detach();
     }
 
+    pub(super) fn restore_score_selection(
+        &mut self,
+        previous_editor: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let primary = self
+            .session
+            .selected
+            .first()
+            .cloned()
+            .or(previous_editor)
+            .map(Target::Score);
+        self.build_draft(primary.as_ref(), window, cx);
+        if primary.is_some() {
+            cx.emit(ScoreRevealed);
+        }
+        cx.notify();
+    }
+
     pub(super) fn reconcile_structure(
         &mut self,
         change: &StructureChange,
@@ -405,9 +448,11 @@ impl ProjectEditor {
                 cx.emit(self.selection(target, cx));
             }
             StructureChange::Removed { target } => {
+                self.session.selected.retain(|id| id != target);
                 let removed_selection = self.selected_score() == Some(target.as_str());
                 self.reset_draft(window, cx);
-                if removed_selection && self.selected_score().is_some() {
+                if removed_selection && let Some(selected) = self.selected_score() {
+                    self.session.selected = vec![selected.to_owned()];
                     cx.emit(ScoreRevealed);
                 }
             }

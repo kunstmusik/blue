@@ -128,6 +128,16 @@ export class BlueProject {
     return changed;
   }
 
+  copyScoreSelection(targets) {
+    return JSON.parse(this.#current().copyScoreSelection(JSON.stringify(targets)));
+  }
+
+  applySelection(patch) {
+    const changed = JSON.parse(this.#current().applySelection(JSON.stringify(patch)));
+    if (changed !== null) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

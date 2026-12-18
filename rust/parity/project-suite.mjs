@@ -12,6 +12,7 @@ import { markerCases, markerReference } from './markers18.mjs';
 import { placementCases, placementReference } from './placement19.mjs';
 import { structureCases, structureReference } from './structure20.mjs';
 import { layerCases, layerReference } from './layers21.mjs';
+import { selectionEditCases, selectionReference } from './selections22.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
@@ -199,6 +200,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       placementEdits,
       structureStart,
       layerSteps,
+      selectionCase,
     } = {},
   ) {
     if (
@@ -233,6 +235,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       placementEdits,
       structureStart,
       layerSteps,
+      selectionCase,
     });
     const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
     if (report.ok) {
@@ -334,6 +337,14 @@ export function projectSuite(matches, prefixes = new Map()) {
           result.layers = layerReference(
             saved,
             layerSteps,
+            (text) => load(text, result.reopen),
+            timelineReference,
+          );
+        }
+        if (selectionCase) {
+          result.selection = selectionReference(
+            saved,
+            selectionCase,
             (text) => load(text, result.reopen),
             timelineReference,
           );
@@ -668,6 +679,7 @@ for (const [category, suites] of Object.entries({
     placementCases,
     structureCases,
     layerCases,
+    selectionEditCases,
     scoreCases,
     processorCases7,
     objectCases,
@@ -811,6 +823,15 @@ function verifyProjects(host, results, cases, expected) {
     }
     if (reference.structure) verifyStructure(result.structure, reference.structure, label);
     if (reference.layers) verifyLayerChanges(result.layers, reference.layers, label);
+    if (reference.selection) {
+      for (const [stage, expected] of Object.entries(reference.selection)) {
+        const { timeline, ...fields } = result.selection[stage];
+        const { timeline: expectedTimeline, ...expectedFields } = expected;
+        const step = label + ' selection ' + stage;
+        assert.deepEqual(fields, expectedFields, step);
+        verifyTimeline(timeline, expectedTimeline, step);
+      }
+    }
     const fromRust = load(result.edited, reference.reopen);
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');

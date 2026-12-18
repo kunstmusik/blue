@@ -322,6 +322,78 @@ test(
 );
 
 test(
+  'selection copy and rejected batches preserve compilation, while cut and paste commit once',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
+      'utf8',
+    );
+    assert.throws(() => doc.copyScoreSelection(['missing']), /no project loaded/i);
+    assert.ok(doc.load(xml, 'example.blue', 'selection').ok);
+    const [{ id: target }] = doc.scoreTargets();
+    const [{ id: layer }] = doc.editableScoreLayers();
+    const { document, revision } = doc.patch(null, {});
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const current = doc.compile();
+    const clipboard = doc.copyScoreSelection([target]);
+    const detached = doc.copyScoreSelection([target]);
+    detached.entries[0].xml = '';
+    assert.deepEqual(doc.copyScoreSelection([target]), clipboard);
+    assert.equal(
+      doc.applySelection({
+        document,
+        revision,
+        op: { type: 'move', moves: [{ target, layer }], delta: 0 },
+      }),
+      null,
+    );
+    assert.throws(() =>
+      doc.applySelection({
+        document,
+        revision,
+        op: { type: 'remove', targets: [target, 'missing'] },
+      }),
+    );
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+    assert.equal(await current, originalCsd);
+
+    const pending = doc.compile();
+    const remove = { document, revision, op: { type: 'remove', targets: [target] } };
+    assert.deepEqual(doc.applySelection(remove), { type: 'removed', targets: [target] });
+    await assert.rejects(pending, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.deepEqual(doc.scoreTargets(), []);
+    assert.throws(() => doc.applySelection(remove), /stale/i);
+
+    assert.ok(doc.load(doc.saveXml(), 'example.blue', 'selection-reloaded').ok);
+    const destination = doc.editableScoreLayers()[0].id;
+    const base = doc.patch(null, {});
+    const result = doc.applySelection({
+      document: base.document,
+      revision: base.revision,
+      op: { type: 'paste', clipboard, layer: destination, start: 4 },
+    });
+    const [pasted] = doc.scoreTimeline()[0].layers[0].objects;
+    assert.deepEqual(result, { type: 'added', targets: [pasted.target] });
+    assert.notEqual(pasted.target, target);
+    assert.equal(pasted.startBeat, 4);
+    assert.equal(pasted.durationBeats, 2);
+    assert.equal(doc.revision(), base.revision + 1);
+  },
+);
+
+test(
   'nested layer targets are detached and only layer commits cancel compilation',
   {
     skip:
