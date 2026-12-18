@@ -1,0 +1,261 @@
+//! Detached piano roll projections and reversible moves in authored note order.
+use super::{
+    super::{Content, nodes::ScoreNodeMut},
+    Event, Piano,
+};
+use crate::project::{
+    ChangeKind, EditError, ProjectDocument,
+    operation::{named, named_patch},
+    timing::snap_step,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PianoRollTarget {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PianoRollProjection {
+    pub id: String,
+    /// Notes in authored order. Each index is valid only at this revision.
+    pub notes: Vec<PianoNoteProjection>,
+    pub degrees: usize,
+    pub midi: bool,
+    pub duration_beats: f64,
+    /// Authored horizontal scale in pixels per beat.
+    pub pixel_second: i64,
+    pub note_height: i64,
+    pub snap_enabled: bool,
+    pub snap_value: String,
+    pub snap_beats: Option<f64>,
+    pub template: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PianoNoteProjection {
+    pub start: f64,
+    pub duration: f64,
+    pub octave: i64,
+    pub scale_degree: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum PianoRollEdit {
+    /// Move one note to an absolute pitch and start in roll-local beats.
+    MoveNote {
+        index: usize,
+        start: f64,
+        octave: i64,
+        scale_degree: i64,
+    },
+}
+
+impl PianoRollEdit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::MoveNote { .. } => "Move Piano Roll Note",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PianoRollPatch {
+    pub document: String,
+    pub revision: u32,
+    /// The opaque placement ID from the roll projection or keyed timeline.
+    pub target: String,
+    pub op: PianoRollEdit,
+}
+
+named_patch! { PianoRollPatch {
+    target: String,
+    #[serde(deserialize_with = "named")]
+    op: PianoRollEdit,
+} }
+
+#[derive(Clone, Debug)]
+pub(in crate::project) struct PianoRollAction(Action);
+
+#[derive(Clone, Debug)]
+enum Action {
+    Edit(PianoRollEdit),
+    Restore {
+        index: usize,
+        position: NotePosition,
+    },
+}
+
+impl From<PianoRollEdit> for PianoRollAction {
+    fn from(edit: PianoRollEdit) -> Self {
+        Self(Action::Edit(edit))
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct NotePosition {
+    start: f64,
+    octave: i64,
+    degree: i64,
+}
+
+impl From<&Event> for NotePosition {
+    fn from(note: &Event) -> Self {
+        Self {
+            start: note.start,
+            octave: note.octave,
+            degree: note.degree,
+        }
+    }
+}
+
+impl Piano {
+    fn editor_snap_beats(&self) -> Option<f64> {
+        if !self.snap {
+            return None;
+        }
+        // The piano roll has local snapping independent of project tempo,
+        // frame rate and sample rate. Match the maintained Electron editor.
+        if self.snap_value == "FRAME" {
+            return Some(1. / 24.);
+        }
+        snap_step(&self.snap_value, 44_100., 1., self.pixel as f64)
+    }
+}
+
+impl ProjectDocument {
+    pub fn piano_roll_patch(&self, target: String, op: PianoRollEdit) -> PianoRollPatch {
+        PianoRollPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            target,
+            op,
+        }
+    }
+
+    pub fn piano_roll(&self, target: &str) -> Result<PianoRollProjection, EditError> {
+        let path = self.piano_roll_path(target)?;
+        let project = self.current.as_ref().ok_or(EditError::NoProject)?;
+        let object = project
+            .score
+            .placed_object(&path)
+            .ok_or(EditError::MissingPianoRollTarget)?;
+        let Content::Piano(piano) = &object.content else {
+            return Err(EditError::UnsupportedPianoRollTarget);
+        };
+        Ok(PianoRollProjection {
+            id: target.into(),
+            notes: piano
+                .events
+                .iter()
+                .map(|note| PianoNoteProjection {
+                    start: note.start,
+                    duration: note.duration,
+                    octave: note.octave,
+                    scale_degree: note.degree,
+                })
+                .collect(),
+            degrees: piano.degree_count(),
+            midi: piano.uses_midi(),
+            duration_beats: object.basic.duration.beats,
+            pixel_second: piano.pixel,
+            note_height: piano.height,
+            snap_enabled: piano.snap,
+            snap_value: piano.snap_value.clone(),
+            snap_beats: piano.editor_snap_beats(),
+            template: piano.template.clone(),
+        })
+    }
+
+    pub fn piano_roll_targets(&self) -> Vec<PianoRollTarget> {
+        self.placed_object_targets(|key, object| {
+            matches!(object.content, Content::Piano(_)).then(|| PianoRollTarget {
+                id: key.to_opaque_id(),
+                name: object.basic.name.clone(),
+            })
+        })
+    }
+
+    fn piano_roll_path(&self, target: &str) -> Result<Vec<usize>, EditError> {
+        self.placed_object_path(
+            target,
+            EditError::InvalidPianoRollTarget,
+            EditError::MissingPianoRollTarget,
+            EditError::UnsupportedPianoRollTarget,
+        )
+    }
+
+    pub(in crate::project) fn swap_piano_roll(
+        &mut self,
+        target: &str,
+        action: &mut PianoRollAction,
+    ) -> Result<Option<ChangeKind>, EditError> {
+        let path = self.piano_roll_path(target)?;
+        let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
+        let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
+            return Err(EditError::MissingPianoRollTarget);
+        };
+        let Content::Piano(piano) = &mut object.content else {
+            return Err(EditError::UnsupportedPianoRollTarget);
+        };
+        let (index, position) = match action.0 {
+            Action::Edit(PianoRollEdit::MoveNote {
+                index,
+                start,
+                octave,
+                scale_degree,
+            }) => {
+                let position = NotePosition {
+                    start,
+                    octave,
+                    degree: scale_degree,
+                };
+                let note = piano.events.get(index).ok_or(EditError::PianoNoteIndex)?;
+                validate_move(piano, note, position)?;
+                (index, position)
+            }
+            Action::Restore { index, position } => (index, position),
+        };
+        let event = piano
+            .events
+            .get_mut(index)
+            .ok_or(EditError::PianoNoteIndex)?;
+        let previous = NotePosition::from(&*event);
+        if position == previous {
+            return Ok(None);
+        }
+        event.start = position.start;
+        event.octave = position.octave;
+        event.degree = position.degree;
+        action.0 = Action::Restore {
+            index,
+            position: previous,
+        };
+        Ok(Some(ChangeKind::PianoRoll))
+    }
+}
+
+fn validate_move(piano: &Piano, note: &Event, position: NotePosition) -> Result<(), EditError> {
+    if position.start != note.start
+        && (!position.start.is_finite() || !(position.start + note.duration).is_finite())
+    {
+        return Err(EditError::InvalidPianoNoteTime);
+    }
+    if (position.octave, position.degree) != (note.octave, note.degree)
+        && (!(0..16).contains(&position.octave)
+            || !(0..piano.degree_count() as i64).contains(&position.degree)
+            || (piano.uses_midi() && position.octave * 12 + position.degree >= 128))
+    {
+        return Err(EditError::InvalidPianoNotePitch);
+    }
+    Ok(())
+}

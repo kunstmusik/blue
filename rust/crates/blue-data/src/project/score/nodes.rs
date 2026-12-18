@@ -1,8 +1,13 @@
 //! Shared topology for identity allocation, projections and target resolution.
 use super::{Content, Group, Object, Score, SoundLayer, patterns::Row};
-use crate::project::EditError;
-use crate::project::editing::identity::{IdentityIndex, Kind, NodeId};
-use std::ops::ControlFlow;
+use crate::project::{
+    EditError, PlacementKey, ProjectDocument,
+    editing::{
+        identity::{IdentityIndex, Kind, NodeId},
+        target_key,
+    },
+};
+use std::{ops::ControlFlow, sync::Arc};
 
 #[derive(Clone, Copy)]
 pub(in crate::project) struct ScoreNode<'a>(pub(super) ScoreNodeKind<'a>);
@@ -234,6 +239,59 @@ impl Score {
             node = node.child(slot)?;
         }
         Some(node)
+    }
+}
+
+impl ProjectDocument {
+    /// Collect placed editor targets in score order, omitting pattern sources.
+    pub(super) fn placed_object_targets<T>(
+        &self,
+        mut project_target: impl FnMut(PlacementKey, &Object) -> Option<T>,
+    ) -> Vec<T> {
+        let Some(project) = self.project() else {
+            return vec![];
+        };
+        let mut targets = vec![];
+        let document = Arc::from(self.document.as_str());
+        for group in project.score.keyed_groups(&self.identities) {
+            if matches!(group.node.0, ScoreNodeKind::Group(Group::Patterns(_))) {
+                continue;
+            }
+            let _: ControlFlow<()> = group.visit(&mut |node| {
+                if let ScoreNodeKind::Placement(object) = node.node.0
+                    && let Some(target) =
+                        project_target(PlacementKey::new(&document, node.key), object)
+                {
+                    targets.push(target);
+                }
+                ControlFlow::Continue(())
+            });
+        }
+        targets
+    }
+
+    /// Resolve a placed editor target outside pattern source groups. Each
+    /// editor retains its own diagnostic for the three rejection cases.
+    pub(super) fn placed_object_path(
+        &self,
+        target: &str,
+        invalid: EditError,
+        missing: EditError,
+        pattern_source: EditError,
+    ) -> Result<Vec<usize>, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let key = target
+            .strip_prefix("placement:")
+            .and_then(|id| target_key(&self.document, id))
+            .ok_or(invalid)?;
+        let path = self
+            .identities
+            .score_path(key, Kind::Placement)
+            .ok_or(missing)?;
+        if project.score.in_pattern_group(&path) {
+            return Err(pattern_source);
+        }
+        Ok(path)
     }
 }
 

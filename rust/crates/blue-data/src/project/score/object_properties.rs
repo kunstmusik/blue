@@ -1,22 +1,21 @@
 //! Reversible edits to shared properties of placed scores and groups.
 use super::{
-    Content, Group, Object,
+    Content, Object,
     layers::opaque_color,
-    nodes::{ScoreNodeKind, ScoreNodeMut},
+    nodes::ScoreNodeMut,
     placement::{
         Coordinate, SoundObjectFields, TimeBehavior,
         edit::{checked_end, coordinate_for_beat},
     },
 };
 use crate::project::{
-    ChangeKind, EditError, ObjectTimeBase, PlacementKey, ProjectDocument,
-    editing::{identity::Kind, target_key},
+    ChangeKind, EditError, ObjectTimeBase, ProjectDocument,
     operation::{named, named_patch},
     valid_text,
 };
 use crate::time::TimeContext;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{mem, ops::ControlFlow, sync::Arc};
+use std::{mem, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,6 +23,7 @@ pub enum ObjectPropertiesKind {
     GenericScore,
     PolyObject,
     PatternObject,
+    PianoRoll,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -202,42 +202,23 @@ impl ProjectDocument {
     }
 
     pub fn object_properties_targets(&self) -> Vec<ObjectProperties> {
-        let Some(project) = self.project() else {
-            return vec![];
-        };
-        let mut targets = vec![];
-        let document = Arc::from(self.document.as_str());
-        for group in project.score.keyed_groups(&self.identities) {
-            if matches!(group.node.0, ScoreNodeKind::Group(Group::Patterns(_))) {
-                continue;
-            }
-            let _: ControlFlow<()> = group.visit(&mut |node| {
-                if let ScoreNodeKind::Placement(object) = node.node.0
-                    && let Ok(kind) = properties_kind(object)
-                {
-                    let id = PlacementKey::new(&document, node.key).to_opaque_id();
-                    targets.push(ObjectProperties::new(id, kind, &object.basic));
-                }
-                ControlFlow::Continue(())
-            });
-        }
-        targets
+        self.placed_object_targets(|key, object| {
+            let kind = properties_kind(object).ok()?;
+            Some(ObjectProperties::new(
+                key.to_opaque_id(),
+                kind,
+                &object.basic,
+            ))
+        })
     }
 
     fn object_properties_path(&self, target: &str) -> Result<Vec<usize>, EditError> {
-        let project = self.current.as_ref().ok_or(EditError::NoProject)?;
-        let key = target
-            .strip_prefix("placement:")
-            .and_then(|id| target_key(&self.document, id))
-            .ok_or(EditError::InvalidObjectPropertiesTarget)?;
-        let path = self
-            .identities
-            .score_path(key, Kind::Placement)
-            .ok_or(EditError::MissingObjectPropertiesTarget)?;
-        if project.score.in_pattern_group(&path) {
-            return Err(EditError::PatternPlacement);
-        }
-        Ok(path)
+        self.placed_object_path(
+            target,
+            EditError::InvalidObjectPropertiesTarget,
+            EditError::MissingObjectPropertiesTarget,
+            EditError::PatternPlacement,
+        )
     }
 
     pub(in crate::project) fn swap_object_property(
@@ -288,6 +269,7 @@ fn properties_kind(object: &Object) -> Result<ObjectPropertiesKind, EditError> {
         Content::Generic(_) => Ok(ObjectPropertiesKind::GenericScore),
         Content::Poly(_) => Ok(ObjectPropertiesKind::PolyObject),
         Content::Pattern(_) => Ok(ObjectPropertiesKind::PatternObject),
+        Content::Piano(_) => Ok(ObjectPropertiesKind::PianoRoll),
         _ => Err(EditError::UnsupportedObjectProperties),
     }
 }

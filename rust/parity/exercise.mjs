@@ -305,6 +305,72 @@ function exercisePatternGrid(handle, edits) {
   return { before, steps, reopened: capture(reopenedId), diagnostics: report.diagnostics };
 }
 
+function exercisePianoRoll(handle, edits) {
+  const save = () => handle.saveXml();
+  const { document } = JSON.parse(handle.patch(undefined, '{}'));
+  const targets = () => JSON.parse(handle.pianoRollTargets());
+  const originalTargets = targets();
+  const [target] = originalTargets;
+  const ids = originalTargets.map(({ id }) => id);
+  if (ids.length !== 3 || new Set(ids).size !== ids.length)
+    throw new Error('Unexpected PianoRoll targets');
+  const apply = (patch) => handle.applyPianoRoll(JSON.stringify(patch));
+  const capture = (currentTargets) => {
+    const rolls = currentTargets.map(({ id, name }, index) => {
+      const { id: reported, ...roll } = JSON.parse(handle.pianoRoll(id));
+      const props = JSON.parse(handle.scoreObjectProperties(id));
+      if (
+        reported !== id ||
+        name !== 'PianoRoll' ||
+        props.kind !== 'pianoRoll' ||
+        props.start.beats !== [5, 0, 2][index]
+      )
+        throw new Error('Wrong PianoRoll placement');
+      return roll;
+    });
+    return { rolls, xml: save(), csd: compilePair(handle, save) };
+  };
+  const before = capture(originalTargets);
+  const messages = {
+    index: 'Piano roll note index outside the authored list',
+    pitch: 'Piano roll note pitch outside the authored grid',
+  };
+  let lastPatch;
+  const steps = edits.map(({ op, invalid }) => {
+    const revision = handle.revision();
+    const patch = { document, revision, target: target.id, op };
+    let changed = false;
+    if (invalid) {
+      const error = expectError(() => apply(patch));
+      if (error.message !== messages[invalid]) throw error;
+    } else {
+      changed = apply(patch);
+    }
+    if (changed) {
+      const stale = expectError(() => apply(patch));
+      if (!/stale/i.test(stale.message)) throw stale;
+    }
+    if (
+      handle.revision() !== revision + Number(changed) ||
+      JSON.stringify(targets()) !== JSON.stringify(originalTargets)
+    )
+      throw new Error('Wrong PianoRoll revision or target after a move');
+    lastPatch = patch;
+    return { changed, ...capture(originalTargets) };
+  });
+
+  const xml = save();
+  const report = JSON.parse(handle.loadXml(xml, 'saved.blue', 'reload'));
+  if (!report.ok || save() !== xml) throw new Error('PianoRoll canonical reload failed');
+  const reopenedTargets = targets();
+  if (reopenedTargets.length !== ids.length || reopenedTargets.some(({ id }) => ids.includes(id)))
+    throw new Error('PianoRoll targets survived document replacement');
+  for (const id of ids) expectError(() => handle.pianoRoll(id));
+  const foreign = expectError(() => apply(lastPatch));
+  if (!/wrong document/i.test(foreign.message)) throw foreign;
+  return { before, steps, reopened: capture(reopenedTargets), diagnostics: report.diagnostics };
+}
+
 function exerciseObjectProperties(handle, edits, reload) {
   const save = () => handle.saveXml();
   const read = () => JSON.parse(handle.scoreObjectPropertiesTargets());
@@ -587,6 +653,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         selectionCase,
         objectPropertySteps,
         patternGridSteps,
+        pianoRollSteps,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -608,6 +675,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         }
         if (patternGridSteps)
           return { report, patternGrid: exercisePatternGrid(handle, patternGridSteps) };
+        if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         let reopen;
         function reload(saved) {
           const status = JSON.parse(handle.loadXml(saved, 'saved.blue', 'reload'));

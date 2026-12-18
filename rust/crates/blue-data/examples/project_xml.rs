@@ -1,9 +1,9 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 use blue_data::project::{
     ChangeKind, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState,
-    ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit, PlacementEdit, ProjectDocument,
-    ProjectEdit, ProjectOperation, SelectionChange, SelectionEdit, SelectionMove, StructureEdit,
-    StructurePatch,
+    ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit, PianoRollEdit, PianoRollTarget,
+    PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation, SelectionChange, SelectionEdit,
+    SelectionMove, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -48,6 +48,8 @@ struct Case {
     object_property_steps: Option<Vec<ObjectPropertyStep>>,
     #[serde(rename = "patternGridSteps")]
     pattern_grid_steps: Option<Vec<PatternGridStep>>,
+    #[serde(rename = "pianoRollSteps")]
+    piano_roll_steps: Option<Vec<PianoRollStep>>,
 }
 
 #[derive(Deserialize)]
@@ -86,6 +88,19 @@ enum InvalidPatternGridEdit {
     Row,
     Step,
     Text,
+}
+
+#[derive(Deserialize)]
+struct PianoRollStep {
+    op: PianoRollEdit,
+    invalid: Option<InvalidPianoRollMove>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum InvalidPianoRollMove {
+    Index,
+    Pitch,
 }
 
 #[derive(Deserialize)]
@@ -416,6 +431,103 @@ fn exercise_pattern_grid(
         Err(EditError::WrongDocument)
     ));
     let reopened = pattern_grid_snapshot(doc, &reopened_id);
+    assert_eq!(reopened, previous);
+    json!({ "before": before, "steps": steps, "reopened": reopened, "diagnostics": diagnostics })
+}
+
+fn piano_roll_snapshot(doc: &ProjectDocument, targets: &[PianoRollTarget]) -> Value {
+    assert_eq!(targets.len(), 3);
+    let rolls = targets
+        .iter()
+        .zip([5.0, 0.0, 2.0])
+        .map(|(target, start)| {
+            let properties = doc.object_properties(&target.id).unwrap();
+            assert!(matches!(properties.kind, ObjectPropertiesKind::PianoRoll));
+            assert_eq!(target.name, "PianoRoll");
+            assert_eq!(properties.start.beats, start);
+            let roll = doc.piano_roll(&target.id).unwrap();
+            assert_eq!(roll.id, target.id);
+            let mut projection = json!(roll);
+            projection.as_object_mut().unwrap().remove("id");
+            projection
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "rolls": rolls,
+        "xml": doc.project().unwrap().save_xml(),
+        "csd": compile_pair(doc, false, false, false),
+    })
+}
+
+fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, name: &str) -> Value {
+    let targets = doc.piano_roll_targets();
+    let id = &targets[0].id;
+    let before = piano_roll_snapshot(doc, &targets);
+    let mut previous = before.clone();
+    let mut last_patch = None;
+    let mut steps = Vec::new();
+    for PianoRollStep { op, invalid } in edits {
+        let patch = doc.piano_roll_patch(id.clone(), op);
+        let revision = doc.revision();
+        let history = doc.history_state();
+        let result = doc.submit(ProjectOperation::PianoRoll(patch.clone()));
+        let change = match invalid {
+            Some(invalid) => {
+                let expected = match invalid {
+                    InvalidPianoRollMove::Index => EditError::PianoNoteIndex,
+                    InvalidPianoRollMove::Pitch => EditError::InvalidPianoNotePitch,
+                };
+                assert_eq!(result.unwrap_err(), expected);
+                None
+            }
+            None => result.unwrap(),
+        };
+        let changed = change.is_some();
+        let mut snapshot = piano_roll_snapshot(doc, &targets);
+        assert_eq!(doc.revision(), revision + u32::from(changed));
+        assert_eq!(snapshot["xml"] != previous["xml"], changed);
+        if let Some(change) = change {
+            assert!(matches!(change.kind, ChangeKind::PianoRoll));
+            assert_eq!(
+                doc.submit(ProjectOperation::PianoRoll(patch.clone()))
+                    .unwrap_err(),
+                EditError::StaleRevision
+            );
+            let committed = doc.history_state();
+            let redo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(doc.history_state(), history);
+            assert_eq!(piano_roll_snapshot(doc, &targets), previous);
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(doc.history_state(), committed);
+            assert_eq!(doc.revision(), revision + 3);
+            assert_eq!(piano_roll_snapshot(doc, &targets), snapshot);
+        } else {
+            assert_eq!(doc.history_state(), history);
+            assert_eq!(snapshot, previous);
+        }
+        assert_eq!(doc.piano_roll_targets(), targets);
+        previous = snapshot.clone();
+        snapshot["changed"] = json!(changed);
+        steps.push(snapshot);
+        last_patch = Some(patch);
+    }
+
+    let diagnostics = reload(doc, previous["xml"].as_str().unwrap(), name);
+    let reopened_targets = doc.piano_roll_targets();
+    for target in targets {
+        assert!(
+            reopened_targets
+                .iter()
+                .all(|reopened| reopened.id != target.id)
+        );
+        assert!(doc.piano_roll(&target.id).is_err());
+    }
+    assert_eq!(
+        doc.submit(ProjectOperation::PianoRoll(last_patch.unwrap()))
+            .unwrap_err(),
+        EditError::WrongDocument
+    );
+    let reopened = piano_roll_snapshot(doc, &reopened_targets);
     assert_eq!(reopened, previous);
     json!({ "before": before, "steps": steps, "reopened": reopened, "diagnostics": diagnostics })
 }
@@ -786,6 +898,12 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         return json!({
             "report": report,
             "patternGrid": exercise_pattern_grid(doc, edits, &case.name),
+        });
+    }
+    if let Some(edits) = case.piano_roll_steps {
+        return json!({
+            "report": report,
+            "pianoRoll": exercise_piano_roll(doc, edits, &case.name),
         });
     }
     let project = doc.project().unwrap();

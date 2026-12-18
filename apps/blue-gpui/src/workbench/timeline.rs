@@ -474,7 +474,11 @@ impl Timeline {
         let placement_available = placement_target.is_some();
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
-        let pattern = placement_enabled && kind == "PatternObject";
+        let editor = match kind {
+            "PianoRoll" if placement_enabled => Some("Edit piano roll"),
+            "PatternObject" if placement_enabled => Some("Edit pattern"),
+            _ => None,
+        };
         let key = item.key.clone();
         let selected = self.project.read(cx).inspected_object() == Some(&key)
             || item
@@ -489,8 +493,8 @@ impl Timeline {
         };
         let action = if nested {
             "Inspect group · Double-click to open layers"
-        } else if pattern {
-            "Edit pattern"
+        } else if let Some(editor) = editor {
+            editor
         } else if target.is_some() {
             "Edit score"
         } else {
@@ -533,7 +537,7 @@ impl Timeline {
                 )
             })
             .when(
-                !placement_available && (nested || pattern || target.is_some()),
+                !placement_available && (nested || editor.is_some() || target.is_some()),
                 |el| {
                     el.cursor_pointer().on_mouse_down(
                         MouseButton::Left,

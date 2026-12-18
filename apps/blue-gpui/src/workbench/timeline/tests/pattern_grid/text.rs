@@ -3,17 +3,6 @@ use super::*;
 const NAME: &str = "pattern-row-name";
 const SCORE: &str = "pattern-row-score";
 
-pub(super) fn replace(view: &mut VisualTestContext, id: &'static str, value: &'static str) {
-    click(view, id);
-    view.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    });
-    view.simulate_input(value);
-    view.run_until_parked();
-}
-
 #[gpui::test]
 fn row_name_and_multiline_score_save_once_and_preserve_history(cx: &mut TestAppContext) {
     let (dir, shell, project, mut view) = setup(cx, &fixture());
@@ -22,7 +11,7 @@ fn row_name_and_multiline_score_save_once_and_preserve_history(cx: &mut TestAppC
     let csd = |cx: &App| project.read(cx).csd().unwrap();
     let original = cx.read(grid);
     let initial = cx.read(csd);
-    replace(&mut view, NAME, "Pulse & Line");
+    replace_field(&mut view, NAME, "Pulse & Line");
     assert!(cx.read(|cx| shell.read(cx).pattern_draft(cx)));
     assert_eq!(cx.read(grid), original);
     view.simulate_keystrokes("enter");
@@ -33,7 +22,7 @@ fn row_name_and_multiline_score_save_once_and_preserve_history(cx: &mut TestAppC
     assert_eq!(cx.read(csd), initial);
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
-    replace(&mut view, SCORE, "i1 0 0.25 247 0.1");
+    replace_field(&mut view, SCORE, "i1 0 0.25 247 0.1");
     view.simulate_keystrokes("enter");
     view.simulate_input("i1 0.125 0.125 440 0.1");
     view.run_until_parked();
@@ -74,17 +63,17 @@ fn cancel_switch_rows_and_leave_the_pattern_without_retargeting(cx: &mut TestApp
     click(&mut view, PATTERN);
     let grid = |cx: &App| project.read(cx).inspected_pattern().unwrap();
     let original = cx.read(grid);
-    replace(&mut view, SCORE, "draft");
+    replace_field(&mut view, SCORE, "draft");
     view.simulate_keystrokes("escape");
     view.run_until_parked();
     assert_eq!(cx.read(grid), original);
     assert!(!cx.read(|cx| shell.read(cx).pattern_draft(cx)));
-    replace(&mut view, NAME, "Kick");
+    replace_field(&mut view, NAME, "Kick");
     click(&mut view, "pattern-row-1");
     let next = cx.read(grid);
     assert_eq!(next.grid.rows[0].name, "Kick");
     assert_eq!(next.grid.rows[1], original.grid.rows[1]);
-    replace(&mut view, SCORE, "i1 0 0.25 555 0.1");
+    replace_field(&mut view, SCORE, "i1 0 0.25 555 0.1");
     click(&mut view, FIRST);
     assert!(view.debug_bounds("project-score").is_some());
     click(&mut view, PATTERN);
@@ -99,7 +88,7 @@ fn pending_inline_name_is_settled_before_the_close_prompt(cx: &mut TestAppContex
     let (_dir, _, project, mut view) = setup(cx, &fixture());
     click(&mut view, PATTERN);
     double_click(&mut view, "pattern-row-1");
-    replace(&mut view, "pattern-row-inline-name", "Bass ostinato");
+    replace_field(&mut view, "pattern-row-inline-name", "Bass ostinato");
     view.dispatch_action(crate::CloseWindow);
     view.run_until_parked();
     assert!(cx.has_pending_prompt());
@@ -126,11 +115,11 @@ fn historical_row_whitespace_is_not_a_user_edit(cx: &mut TestAppContext) {
     };
     assert_eq!(cx.read(name), "A\tB\nC");
     assert!(!cx.read(|cx| shell.read(cx).pattern_draft(cx)));
-    replace(&mut view, NAME, "Temporary");
+    replace_field(&mut view, NAME, "Temporary");
     view.simulate_keystrokes("escape");
     view.run_until_parked();
     assert!(!cx.read(|cx| shell.read(cx).pattern_draft(cx)));
-    replace(&mut view, SCORE, "i1 0 0.25 330 0.1");
+    replace_field(&mut view, SCORE, "i1 0 0.25 330 0.1");
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
@@ -149,15 +138,15 @@ fn invalid_inspector_field_keeps_row_text_read_only_until_corrected(cx: &mut Tes
     click(&mut view, PATTERN);
     let binding = |cx: &App| project.read(cx).inspected_pattern().unwrap();
     let initial = cx.read(binding);
-    replace(&mut view, "score-properties-duration", "0");
-    replace(&mut view, NAME, "Must wait");
+    replace_field(&mut view, "score-properties-duration", "0");
+    replace_field(&mut view, NAME, "Must wait");
     assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
     assert!(!cx.read(|cx| shell.read(cx).pattern_draft(cx)));
     assert_eq!(cx.read(binding), initial);
-    replace(&mut view, "score-properties-duration", "3");
+    replace_field(&mut view, "score-properties-duration", "3");
     view.simulate_keystrokes("enter");
     view.run_until_parked();
-    replace(&mut view, NAME, "Accepted");
+    replace_field(&mut view, NAME, "Accepted");
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     assert_eq!(cx.read(binding).grid.rows[0].name, "Accepted");
@@ -170,7 +159,7 @@ fn pending_pattern_text_cannot_consume_redo(cx: &mut TestAppContext) {
     click(&mut view, "pattern-row-mute-0");
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
-    replace(&mut view, NAME, "Tentative");
+    replace_field(&mut view, NAME, "Tentative");
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
     assert!(cx.read(|cx| shell.read(cx).pattern_draft(cx)));
@@ -267,7 +256,7 @@ fn stale_inspector_event_cannot_publish_new_pattern_text(cx: &mut TestAppContext
         ))
     });
     click(&mut view, "pattern-row-mute-0");
-    replace(&mut view, SCORE, "i1 0 0.5 220 0.1");
+    replace_field(&mut view, SCORE, "i1 0 0.5 220 0.1");
     let revision = cx.read(|cx| project.read(cx).inspected_pattern().unwrap().revision);
     view.update(|window, cx| {
         shell.update(cx, |s, cx| s.apply_property(&stale, window, cx));

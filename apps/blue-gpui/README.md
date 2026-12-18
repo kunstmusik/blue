@@ -142,7 +142,7 @@ Rows follow document order, including nested scores.
 
 ### Edit score object properties
 
-Click a placed GenericScore, PolyObject or PatternObject to inspect its **Score Object Properties**
+Click a placed GenericScore, PolyObject, PatternObject or PianoRoll to inspect its **Score Object Properties**
 in the right dock. Double-click a group to work inside it. Change the name,
 start, duration, color or time behavior. The end follows the start and
 duration. The time display can show frames without changing the saved unit.
@@ -175,6 +175,23 @@ and Escape cancels. Changing Beats keeps the first steps that still fit
 and appends silence when growing. **Changing Sub clears all steps**.
 Undo restores them. These controls edit placed patterns only. Pattern
 layer group sources and library references are separate.
+
+### Move a piano roll note
+
+Click a placed PianoRoll in the score to open **Notes**. Try the first
+layer at beat 5 in [pianoRoll.blue](../../examples/soundObjects/pianoRoll.blue).
+Its scale has 13 degrees. The row below 8.00 is degree 12 of the previous
+octave.
+
+Click a note to select it. Drag left or right for timing and up or down
+for pitch. The roll uses its own snap interval and preserves the note's
+offset from the grid. Release over a pitch row to commit one move, or
+press Escape to cancel. Scroll through pitches and Shift-scroll through
+time. If space is tight, expand the bottom dock to see the template and
+snap setting.
+
+The ruler shows local beats. The template and snap setting are read-only.
+Creating, deleting, resizing and editing groups of notes are still pending.
 
 ### Audition a passage
 

@@ -1,5 +1,6 @@
 mod object_properties;
 mod pattern_grid;
+mod piano_roll;
 use super::{Axis, MAX_ZOOM, ProjectEditor};
 use crate::{
     workbench::{Playback, Workbench},
@@ -40,6 +41,17 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
         .unwrap_or_else(|| panic!("missing {id}"));
     assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
     view.simulate_click(bounds.center(), Modifiers::default());
+    view.run_until_parked();
+}
+
+fn replace_field(view: &mut VisualTestContext, field: &'static str, value: &'static str) {
+    click(view, field);
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input(value);
     view.run_until_parked();
 }
 

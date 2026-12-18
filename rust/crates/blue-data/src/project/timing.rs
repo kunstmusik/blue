@@ -728,32 +728,46 @@ impl TimeState {
         if !self.snap_enabled {
             return None;
         }
-        Some(match self.snap_value {
-            "BAR" => 4.,
-            "HALF" => 2.,
-            "BEAT" => 1.,
-            "EIGHTH" => 0.5,
-            "SIXTEENTH" => 0.25,
-            "THIRTY_SECOND" => 0.125,
-            "SIXTY_FOURTH" => 0.0625,
-            "QUARTER_TRIPLET" => 1. / 3.,
-            "EIGHTH_TRIPLET" => 1. / 6.,
-            "SIXTEENTH_TRIPLET" => 1. / 12.,
-            "ONE_SECOND" => 1. / seconds_per_beat,
-            "HUNDRED_MS" => 0.1 / seconds_per_beat,
-            "TEN_MS" => 0.01 / seconds_per_beat,
-            "ONE_MS" => 0.001 / seconds_per_beat,
-            "SAMPLE" => 1. / sample_rate / seconds_per_beat,
-            "AUTO" => {
-                let target = 60. / pixels_per_beat;
-                [4., 2., 1., 0.5, 0.25, 0.125]
-                    .into_iter()
-                    .find(|step| *step <= target)
-                    .unwrap_or(0.0625)
-            }
-            _ => return None,
-        })
+        snap_step(
+            self.snap_value,
+            sample_rate,
+            seconds_per_beat,
+            pixels_per_beat,
+        )
     }
+}
+
+pub(super) fn snap_step(
+    snap_value: &str,
+    sample_rate: f64,
+    seconds_per_beat: f64,
+    pixels_per_beat: f64,
+) -> Option<f64> {
+    Some(match snap_value {
+        "BAR" => 4.,
+        "HALF" => 2.,
+        "BEAT" => 1.,
+        "EIGHTH" => 0.5,
+        "SIXTEENTH" => 0.25,
+        "THIRTY_SECOND" => 0.125,
+        "SIXTY_FOURTH" => 0.0625,
+        "QUARTER_TRIPLET" => 1. / 3.,
+        "EIGHTH_TRIPLET" => 1. / 6.,
+        "SIXTEENTH_TRIPLET" => 1. / 12.,
+        "ONE_SECOND" => 1. / seconds_per_beat,
+        "HUNDRED_MS" => 0.1 / seconds_per_beat,
+        "TEN_MS" => 0.01 / seconds_per_beat,
+        "ONE_MS" => 0.001 / seconds_per_beat,
+        "SAMPLE" => 1. / sample_rate / seconds_per_beat,
+        "AUTO" => {
+            let target = 60. / pixels_per_beat;
+            [4., 2., 1., 0.5, 0.25, 0.125]
+                .into_iter()
+                .find(|step| *step <= target)
+                .unwrap_or(0.0625)
+        }
+        _ => return None,
+    })
 }
 
 pub(super) fn time_base(time: crate::time::TimeValue) -> &'static str {

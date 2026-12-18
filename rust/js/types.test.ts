@@ -157,6 +157,27 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'restore' },
       });
     }
+    for (const { id: target } of project.pianoRollTargets()) {
+      const { document, revision } = project.patch(null, {});
+      const { notes } = project.pianoRoll(target);
+      const note = notes[0];
+      if (!note) continue;
+      const { start, octave, scaleDegree } = note;
+      const changed: boolean = project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        op: { type: 'moveNote', index: 0, start, octave, scaleDegree },
+      });
+      if (changed) throw new Error('Reapplying the same note coordinates changed the project');
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error moveNote takes individual named coordinates
+        op: { type: 'moveNote', index: 0, coordinates: [start, octave, scaleDegree] },
+      });
+    }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({
       document,

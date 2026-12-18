@@ -171,6 +171,27 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    /// Return a detached PianoRoll snapshot in authored note order.
+    #[wasm_bindgen(js_name=pianoRoll)]
+    pub fn piano_roll(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.piano_roll(target)?)?)
+    }
+
+    /// List placed PianoRolls in timeline order.
+    #[wasm_bindgen(js_name=pianoRollTargets)]
+    pub fn piano_roll_targets(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.piano_roll_targets())?)
+    }
+
+    /// Apply a revision-bound note move. Return whether it changed the project.
+    #[wasm_bindgen(js_name=applyPianoRoll)]
+    pub fn apply_piano_roll(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::PianoRoll(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     pub fn revision(&self) -> u32 {
         self.0.revision()
     }

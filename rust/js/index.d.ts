@@ -22,6 +22,9 @@ export interface ProjectBindings {
     patternGrid(target: string): string;
     patternGridTargets(): string;
     applyPatternGrid(input: string): boolean;
+    pianoRoll(target: string): string;
+    pianoRollTargets(): string;
+    applyPianoRoll(input: string): boolean;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -197,7 +200,7 @@ export interface ScoreObjectProperties {
   /** Opaque placement identifier. */
   id: string;
   name: string;
-  kind: 'genericScore' | 'polyObject' | 'patternObject';
+  kind: 'genericScore' | 'polyObject' | 'patternObject' | 'pianoRoll';
   /** Opaque signed 32-bit ARGB. */
   backgroundColor: number;
   start: ScoreObjectTime;
@@ -271,6 +274,49 @@ export interface PatternGridPatch {
   revision: number;
   target: string;
   op: PatternGridEdit;
+}
+
+export interface PianoRollTarget {
+  id: string;
+  name: string;
+}
+
+export interface PianoNoteProjection {
+  start: number;
+  duration: number;
+  octave: number;
+  scaleDegree: number;
+}
+
+export interface PianoRollProjection {
+  id: string;
+  notes: PianoNoteProjection[];
+  degrees: number;
+  midi: boolean;
+  durationBeats: number;
+  pixelSecond: number;
+  noteHeight: number;
+  snapEnabled: boolean;
+  snapValue: MarkerSnapValue;
+  snapBeats: number | null;
+  template: string;
+}
+
+export type PianoRollEdit = {
+  type: 'moveNote';
+  /** Zero-based index in the roll's authored note order at the patch revision. */
+  index: number;
+  /** Start in local Csound beats. */
+  start: number;
+  octave: number;
+  scaleDegree: number;
+};
+
+export interface PianoRollPatch {
+  document: string;
+  revision: number;
+  target: string;
+  op: PianoRollEdit;
 }
 
 export interface LoadReport {
@@ -410,6 +456,9 @@ export class BlueProject {
   patternGrid(target: string): PatternGridProjection;
   patternGridTargets(): PatternGridTarget[];
   applyPatternGrid(patch: PatternGridPatch): boolean;
+  pianoRoll(target: string): PianoRollProjection;
+  pianoRollTargets(): PianoRollTarget[];
+  applyPianoRoll(patch: PianoRollPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

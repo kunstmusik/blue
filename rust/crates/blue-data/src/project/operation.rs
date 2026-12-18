@@ -2,13 +2,13 @@
 //! Public wire patches carry a revision. Only an opaque inverse can revisit
 //! its previous history state, and only from its exact successor.
 use super::{
-    EditError, PatternGridPatch, PatternRowChange, ProjectDocument, ProjectEdit, ProjectPatch,
-    RenderRange, TransportPatch,
+    EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectDocument, ProjectEdit,
+    ProjectPatch, RenderRange, TransportPatch,
     markers::MarkerAction,
     score::{
         layers::LayerAction, object_properties::ObjectPropertiesAction,
-        pattern_grid::PatternGridAction, placement::PlacementAction, selection::SelectionAction,
-        structure::StructureAction,
+        pattern_grid::PatternGridAction, piano::PianoRollAction, placement::PlacementAction,
+        selection::SelectionAction, structure::StructureAction,
     },
 };
 use serde::{Deserialize, Deserializer};
@@ -84,6 +84,7 @@ pub enum ProjectOperation {
     Selection(super::SelectionPatch),
     ObjectProperties(super::ObjectPropertiesPatch),
     PatternGrid(PatternGridPatch),
+    PianoRoll(PianoRollPatch),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -101,6 +102,7 @@ pub enum ChangeKind {
     Layer,
     ObjectProperties,
     PatternGrid,
+    PianoRoll,
     PatternRows {
         target: String,
         change: PatternRowChange,
@@ -162,6 +164,10 @@ enum UndoOperation {
         target: String,
         action: PatternGridAction,
     },
+    PianoRoll {
+        target: String,
+        action: PianoRollAction,
+    },
 }
 
 impl ProjectOperation {
@@ -213,6 +219,14 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::PatternGrid {
+                    target: patch.target,
+                    action: patch.op.into(),
+                },
+            ),
+            Self::PianoRoll(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::PianoRoll {
                     target: patch.target,
                     action: patch.op.into(),
                 },
@@ -291,6 +305,7 @@ impl ProjectDocument {
             UndoOperation::PatternGrid { target, action } => {
                 self.swap_pattern_grid(target, action)?
             }
+            UndoOperation::PianoRoll { target, action } => self.swap_piano_roll(target, action)?,
         };
         let Some(kind) = kind else {
             return Ok(None);

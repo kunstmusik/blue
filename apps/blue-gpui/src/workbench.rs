@@ -1,8 +1,10 @@
 mod clipboard;
 mod inspector;
 pub(crate) mod pattern_editor;
+pub(crate) mod piano_roll;
 mod properties;
 mod score_panel;
+mod snap;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 pub(crate) mod files;
@@ -619,11 +621,8 @@ impl Workbench {
                 .and_then(|p| p.inspector.as_ref())
         {
             self.show_panel(inspector.id, window, cx);
-            if project.read(cx).inspected_pattern().is_some()
-                && let Some(editor) = self
-                    .project_panels
-                    .as_ref()
-                    .and_then(|p| p.score_editor.as_ref())
+            if project.read(cx).has_object_editor()
+                && let Some(editor) = self.score_panel()
             {
                 self.show_panel(editor.id, window, cx);
             }
@@ -678,6 +677,11 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return;
         };
+        if !matches!(cmd, Command::Operation(..))
+            && let Some(panel) = self.score_panel()
+        {
+            panel.cancel_preview(cx);
+        }
         // Publishing new row text would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
         if matches!(cmd, Command::Redo) && self.pattern_draft(cx) {
@@ -685,8 +689,13 @@ impl Workbench {
         }
         // Publishing a property changes the revision. A previously prepared
         // gesture must then wait for a new press on the current geometry.
-        if matches!(cmd, Command::Operation(ProjectOperation::PatternGrid(_), _))
-            && self.timeline_renaming(cx)
+        if matches!(
+            cmd,
+            Command::Operation(
+                ProjectOperation::PatternGrid(_) | ProjectOperation::PianoRoll(_),
+                _
+            )
+        ) && self.timeline_renaming(cx)
         {
             self.settle_timeline_edits(window, cx);
             return;
@@ -770,14 +779,8 @@ impl Workbench {
         if changed {
             // Coalesced observations may skip individual undo steps. Rebind
             // now so each row transition applies exactly once.
-            if let Some(panel) = self
-                .project_panels
-                .as_ref()
-                .and_then(|p| p.score_editor.as_ref())
-            {
-                panel
-                    .pattern
-                    .update(cx, |editor, cx| editor.sync_project(window, cx));
+            if let Some(panel) = self.score_panel() {
+                panel.sync_project(window, cx);
             }
             self.update_project_pane(window, cx);
         }

@@ -2,7 +2,7 @@ mod details;
 mod draft;
 mod file;
 mod inspection;
-pub(crate) use inspection::PatternBinding;
+pub(crate) use inspection::{PatternBinding, PianoRollBinding};
 mod session;
 
 use crate::history::ProjectHistory;
@@ -38,6 +38,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Placement(p) => p.op.label(),
             ProjectOperation::ObjectProperties(p) => p.op.label(),
             ProjectOperation::PatternGrid(p) => p.op.label(),
+            ProjectOperation::PianoRoll(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
             ProjectOperation::Selection(p) => p.op.label(),
         };
@@ -278,7 +279,7 @@ impl ProjectEditor {
             ) {
                 self.inspection = None;
             } else if changed {
-                self.refresh_pattern(outcome.change.as_ref());
+                self.refresh_inspection(outcome.change.as_ref());
             }
             match &outcome.change {
                 Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),

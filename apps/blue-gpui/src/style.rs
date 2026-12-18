@@ -43,6 +43,21 @@ pub(crate) mod palette {
     pub(crate) const SYNTAX_RECOVERY: u32 = 0xf8bb65;
     pub(crate) const SYNTAX_VALID: u32 = 0x66d6b2;
 
+    // PianoRollCanvas and PitchHeader use translucent lines over alternating octaves.
+    pub(crate) const PIANO_OCTAVE_EDGE: u32 = 0x6496ff40;
+    pub(crate) const PIANO_DEGREE_EDGE: u32 = 0xffffff0f;
+    pub(crate) const PIANO_OCTAVE_NUMBER: u32 = 0xc6e2ffe6;
+    pub(crate) const PIANO_DEGREE_NUMBER: u32 = 0xc6e2ff73;
+    pub(crate) const PIANO_SELECTED_PITCH: u32 = 0x22c55e;
+    pub(crate) const PIANO_OCTAVE_EVEN: u32 = 0x1e233266;
+    pub(crate) const PIANO_OCTAVE_ODD: u32 = 0x14192866;
+    pub(crate) const PIANO_OCTAVE_LINE: u32 = 0xa0c6ff8c;
+    pub(crate) const PIANO_GRID: u32 = 0xffffff1f;
+    pub(crate) const PIANO_BAR: u32 = 0xffffff47;
+    pub(crate) const PIANO_NOTE: u32 = 0x6b7280;
+    pub(crate) const PIANO_NOTE_EDGE: u32 = 0x4b5563;
+    pub(crate) const PIANO_SELECTED_EDGE: u32 = 0xd1d5db;
+
     pub(crate) const LAYER_HEADER: u32 = 0x101828;
     pub(crate) const LAYER_TEXT: u32 = 0xdce4f0;
     pub(crate) const LAYER_DETAIL: u32 = 0x9daac2;

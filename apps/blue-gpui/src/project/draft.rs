@@ -357,8 +357,13 @@ impl ProjectEditor {
             return;
         }
         if let Target::Object(key) = target {
+            // Revealing a covered editor for the same object preserves its
+            // cached projection and selection. Commits refresh it separately.
+            if self.matches_target(target) {
+                return;
+            }
             // Only a confirmed discard may reset the previous text buffer.
-            if !self.matches_target(target) && self.pending(cx) {
+            if self.pending(cx) {
                 self.reset_draft(window, cx);
             }
             self.inspection = self.inspect(key, None);

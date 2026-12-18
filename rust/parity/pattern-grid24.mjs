@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { matchExampleParameterIds } from './example-parameter-ids.mjs';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
@@ -204,30 +205,9 @@ export function verifyPatternGrid(actual, expected, label) {
   const expectedGrid = expected.patternGrid;
   assert.deepEqual(diagnostics, expectedGrid.diagnostics, label + ' canonical diagnostics');
 
-  // The legacy example has authored volume IDs but no panning parameter IDs.
-  // Match the newly allocated IDs in each parameter's canonical XML position,
-  // and reuse that fixed mapping for every edit and reload.
-  const parameters = /(<parameter uniqueId=")([^"]+)(" name="([^"]+)")/g;
-  const actualParameters = Array.from(before.xml.matchAll(parameters));
-  const expectedParameters = Array.from(expectedGrid.before.xml.matchAll(parameters));
-  assert.equal(actualParameters.length, expectedParameters.length, label);
-  assert.equal(
-    new Set(actualParameters.map((match) => match[2])).size,
-    actualParameters.length,
-    label,
-  );
-  const ids = new Map();
-  for (const [index, [, , id, , name]] of actualParameters.entries()) {
-    const [, , reference, , referenceName] = expectedParameters[index];
-    assert.equal(name, referenceName, label);
-    if (name === 'Volume') assert.equal(id, reference, label + ' authored volume ID');
-    else ids.set(id, reference);
-  }
+  const normalize = matchExampleParameterIds(before.xml, expectedGrid.before.xml, label);
   function compare(snapshot, reference, stage) {
-    const xml = snapshot.xml.replace(
-      parameters,
-      (_, head, id, tail) => head + (ids.get(id) ?? id) + tail,
-    );
+    const xml = normalize(snapshot.xml);
     assert.deepEqual({ ...snapshot, xml }, reference, label + ' ' + stage);
   }
 

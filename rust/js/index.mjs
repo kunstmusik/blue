@@ -166,6 +166,20 @@ export class BlueProject {
     return changed;
   }
 
+  pianoRoll(target) {
+    return JSON.parse(this.#current().pianoRoll(target));
+  }
+
+  pianoRollTargets() {
+    return JSON.parse(this.#current().pianoRollTargets());
+  }
+
+  applyPianoRoll(patch) {
+    const changed = this.#current().applyPianoRoll(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

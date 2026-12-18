@@ -48,7 +48,7 @@ impl Inspector {
                     inspector.active = activity.0;
                 }
                 this.refresh_inspector(w, cx);
-                this.guard_pattern_fields(cx);
+                this.guard_score_editors(cx);
             },
         ));
         subscriptions.push(cx.subscribe_in(
@@ -60,7 +60,7 @@ impl Inspector {
         ));
         subscriptions.push(cx.observe_in(&view, window, |this, _, window, cx| {
             if Workbench::owns_window(window, cx) {
-                this.guard_pattern_fields(cx);
+                this.guard_score_editors(cx);
                 this.sync_native_menu(window, cx);
                 cx.notify();
             }

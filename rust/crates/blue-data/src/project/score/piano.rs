@@ -1,4 +1,10 @@
 //! PianoRoll pitch and template expansion. The scale is shared with MIDI input.
+mod editing;
+pub(in crate::project) use editing::PianoRollAction;
+pub use editing::{
+    PianoNoteProjection, PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
+};
+
 use super::super::{
     CompileError,
     midi::Scale,
@@ -303,21 +309,32 @@ impl Piano {
         }
     }
 
-    pub fn lines(&self) -> impl Iterator<Item = std::result::Result<String, CompileError>> + '_ {
-        let count = if self.method == 2 {
+    fn uses_midi(&self) -> bool {
+        self.method == 2
+    }
+
+    fn degree_count(&self) -> usize {
+        if self.uses_midi() {
             12
         } else {
-            self.scale.ratios.len() as i64
-        };
+            self.scale.ratios.len()
+        }
+    }
+
+    pub fn lines(&self) -> impl Iterator<Item = std::result::Result<String, CompileError>> + '_ {
+        let count = self.degree_count() as i64;
         self.events.iter().map(move |n| {
             let pitch = n.degree + self.transpose;
             let octave = n.octave + pitch.div_euclid(count);
             let degree = pitch.rem_euclid(count);
             let frequency = match self.method {
+                // Blue's PCH spelling retains the terminal degree at an
+                // exact downward wrap. Frequency and MIDI use normalized pitch.
+                1 if pitch < 0 && degree == 0 => format!("{}.{count}", octave - 1),
                 1 => format!("{octave}.{degree}"),
                 2 => (octave * 12 + degree).to_string(),
                 _ => {
-                    let hz = self.scale.octave.powf((octave - 8) as f64)
+                    let hz = octave_factor(self.scale.octave, octave - 8)
                         * self.scale.base
                         * self.scale.ratios[degree as usize];
                     if !hz.is_finite() {
@@ -347,4 +364,24 @@ impl Piano {
             Ok(text)
         })
     }
+}
+
+fn octave_factor(ratio: f64, offset: i64) -> f64 {
+    exact_integral_power(ratio, offset).unwrap_or_else(|| ratio.powf(offset as f64))
+}
+
+fn exact_integral_power(ratio: f64, offset: i64) -> Option<f64> {
+    let base = ratio as u32;
+    if base == 0 || f64::from(base) != ratio {
+        return None;
+    }
+    let exponent = u32::try_from(offset.unsigned_abs()).ok()?;
+    let power = u64::from(base).checked_pow(exponent)?;
+    let exact = power as f64;
+    if exact as u128 != u128::from(power) {
+        return None;
+    }
+    // Round the reciprocal of the exact power once so CSD pitch is stable
+    // across native and WebAssembly math implementations.
+    Some(if offset < 0 { exact.recip() } else { exact })
 }

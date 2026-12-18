@@ -49,7 +49,7 @@ Use `copyScoreSelection(targets)` to capture a detached group of GenericScores f
 
 A committed selection operation returns `{ type, targets }` and cancels pending compilation. The result includes fresh IDs when `type` is `'added'` and existing IDs when it is `'moved'` or `'removed'`. A no-op returns null. A rejected batch throws and preserves the project and pending compilation. For cut, capture a clipboard and publish it to your UI after the remove succeeds.
 
-Use `scoreObjectPropertiesTargets()` to find placed GenericScores, PolyObjects and PatternObjects, including nested items. Use the returned placement ID with `scoreObjectProperties(id)` to read a detached snapshot. Start, duration and repeat point report local beats and the authored unit. An absent repeat point is `null`.
+Use `scoreObjectPropertiesTargets()` to find placed GenericScores, PolyObjects, PatternObjects and PianoRolls, including nested items. Use the returned placement ID with `scoreObjectProperties(id)` to read a detached snapshot. Start, duration and repeat point report local beats and the authored unit. An absent repeat point is `null`.
 
 Submit `applyScoreObjectProperties({ document, revision, target: id, op })` with the document and revision from `patch(null, {})`. Timing edits use local beats and the requested time base. `SMPTE` input is stored as `TIME`. In Repeat or Repeat Classic, enabling the repeat point uses the authored duration, and disabling it or entering zero clears it. A dormant repeat point survives a behavior change. A committed edit returns true and cancels pending compilation. An identical edit returns false, and a rejected edit throws. Both leave the revision and pending compilation intact.
 
@@ -57,9 +57,11 @@ Use `patternGridTargets()` to find directly placed PatternObjects. `patternGrid(
 
 Use `{ type: 'addRow' }` to append a row named `pattern` with an empty score and inactive steps. Use `{ type: 'removeRow', row }` to remove a row, or `{ type: 'moveRow', row, to }` to move it to its final zero-based index. `{ type: 'setBeats', beats }` and `{ type: 'setSubdivisions', subdivisions }` accept integers from 1 through 64. Changing beats keeps the existing step prefix and fills new steps with zeroes. Changing subdivisions clears every row's steps. Read a fresh snapshot and revision after each committed edit.
 
+Use `pianoRollTargets()` to find directly placed PianoRolls. `pianoRoll(id)` returns the notes in authored order and the roll's pitch and grid settings. Submit `applyPianoRoll({ document, revision, target: id, op })` with a document and revision from `patch(null, {})`. Use `{ type: 'moveNote', index, start, octave, scaleDegree }` to set one note's start in local Csound beats and its pitch. The zero-based index is valid at the patch revision. Only a committed move advances the revision and cancels pending compilation.
+
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
-The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure, layer, score object property and pattern grid operations return a change flag.
+The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure, layer, score object property, pattern grid and piano roll operations return a change flag.
 
 ## Interface limits
 

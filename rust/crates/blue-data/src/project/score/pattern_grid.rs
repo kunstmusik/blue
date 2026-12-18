@@ -1,17 +1,15 @@
 //! Grid views and reversible row and step edits for placed PatternObjects.
 use super::{
-    Content, Group,
+    Content,
     generators::{PatternGrid, Row},
-    nodes::{ScoreNodeKind, ScoreNodeMut},
+    nodes::ScoreNodeMut,
 };
 use crate::project::{
-    ChangeKind, EditError, PlacementKey, ProjectDocument,
-    editing::{identity::Kind, target_key},
+    ChangeKind, EditError, ProjectDocument,
     operation::{named, named_patch},
     valid_text,
 };
 use serde::{Deserialize, Deserializer, Serialize};
-use std::{ops::ControlFlow, sync::Arc};
 
 /// A direct PatternObject placement in score order.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -191,44 +189,21 @@ impl ProjectDocument {
     }
 
     pub fn pattern_grid_targets(&self) -> Vec<PatternGridTarget> {
-        let Some(project) = self.project() else {
-            return vec![];
-        };
-        let mut targets = vec![];
-        let document = Arc::from(self.document.as_str());
-        for group in project.score.keyed_groups(&self.identities) {
-            if matches!(group.node.0, ScoreNodeKind::Group(Group::Patterns(_))) {
-                continue;
-            }
-            let _: ControlFlow<()> = group.visit(&mut |node| {
-                if let ScoreNodeKind::Placement(object) = node.node.0
-                    && matches!(object.content, Content::Pattern(_))
-                {
-                    targets.push(PatternGridTarget {
-                        id: PlacementKey::new(&document, node.key).to_opaque_id(),
-                        name: object.basic.name.clone(),
-                    });
-                }
-                ControlFlow::Continue(())
-            });
-        }
-        targets
+        self.placed_object_targets(|key, object| {
+            matches!(object.content, Content::Pattern(_)).then(|| PatternGridTarget {
+                id: key.to_opaque_id(),
+                name: object.basic.name.clone(),
+            })
+        })
     }
 
     fn pattern_grid_path(&self, target: &str) -> Result<Vec<usize>, EditError> {
-        let project = self.current.as_ref().ok_or(EditError::NoProject)?;
-        let key = target
-            .strip_prefix("placement:")
-            .and_then(|id| target_key(&self.document, id))
-            .ok_or(EditError::InvalidPatternGridTarget)?;
-        let path = self
-            .identities
-            .score_path(key, Kind::Placement)
-            .ok_or(EditError::MissingPatternGridTarget)?;
-        if project.score.in_pattern_group(&path) {
-            return Err(EditError::UnsupportedPatternGridTarget);
-        }
-        Ok(path)
+        self.placed_object_path(
+            target,
+            EditError::InvalidPatternGridTarget,
+            EditError::MissingPatternGridTarget,
+            EditError::UnsupportedPatternGridTarget,
+        )
     }
 
     pub(in crate::project) fn swap_pattern_grid(

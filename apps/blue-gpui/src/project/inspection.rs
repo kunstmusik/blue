@@ -1,15 +1,21 @@
 //! A placed object can share the inspector without owning a score text buffer.
-//! Cache the selected pattern once per revision, never per paint or player tick.
+//! Cache the selected editor projection once per revision, never per paint or player tick.
 use super::ProjectEditor;
 use blue_data::project::{
     ChangeKind, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch, PatternGridProjection,
-    PatternRowChange, PlacementKey,
+    PatternRowChange, PianoRollEdit, PianoRollPatch, PianoRollProjection, PlacementKey,
 };
 use std::rc::Rc;
 
 pub(super) struct Inspection {
     key: PlacementKey,
-    pattern: Option<Rc<PatternBinding>>,
+    editor: ObjectEditor,
+}
+
+enum ObjectEditor {
+    Group,
+    Pattern(Rc<PatternBinding>),
+    PianoRoll(Rc<PianoRollBinding>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +45,24 @@ impl PatternBinding {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct PianoRollBinding {
+    pub(crate) document: String,
+    pub(crate) revision: u32,
+    pub(crate) roll: PianoRollProjection,
+}
+
+impl PianoRollBinding {
+    pub(crate) fn patch(&self, op: PianoRollEdit) -> PianoRollPatch {
+        PianoRollPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            target: self.roll.id.clone(),
+            op,
+        }
+    }
+}
+
 impl ProjectEditor {
     pub(super) fn inspect(
         &self,
@@ -47,12 +71,17 @@ impl ProjectEditor {
     ) -> Option<Inspection> {
         let doc = self.history()?.document();
         let id = key.to_opaque_id();
-        let pattern = match doc.object_properties(&id).ok()?.kind {
+        let editor = match doc.object_properties(&id).ok()?.kind {
             ObjectPropertiesKind::GenericScore => return None,
-            ObjectPropertiesKind::PolyObject => None,
+            ObjectPropertiesKind::PolyObject => ObjectEditor::Group,
+            ObjectPropertiesKind::PianoRoll => ObjectEditor::PianoRoll(Rc::new(PianoRollBinding {
+                document: self.draft.as_ref()?.base.document.clone(),
+                revision: doc.revision(),
+                roll: doc.piano_roll(&id).ok()?,
+            })),
             ObjectPropertiesKind::PatternObject => {
                 let base = &self.draft.as_ref()?.base;
-                Some(Rc::new(PatternBinding {
+                ObjectEditor::Pattern(Rc::new(PatternBinding {
                     document: base.document.clone(),
                     revision: doc.revision(),
                     grid: doc.pattern_grid(&id).ok()?,
@@ -67,20 +96,36 @@ impl ProjectEditor {
         };
         Some(Inspection {
             key: key.clone(),
-            pattern,
+            editor,
         })
     }
 
-    pub(super) fn refresh_pattern(&mut self, change: Option<&ChangeKind>) {
+    pub(super) fn refresh_inspection(&mut self, change: Option<&ChangeKind>) {
         if let Some(inspection) = &self.inspection
-            && inspection.pattern.is_some()
+            && !matches!(inspection.editor, ObjectEditor::Group)
         {
             self.inspection = self.inspect(&inspection.key, change);
         }
     }
 
     pub(crate) fn inspected_pattern(&self) -> Option<Rc<PatternBinding>> {
-        self.inspection.as_ref()?.pattern.clone()
+        match &self.inspection.as_ref()?.editor {
+            ObjectEditor::Pattern(binding) => Some(binding.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn inspected_piano_roll(&self) -> Option<Rc<PianoRollBinding>> {
+        match &self.inspection.as_ref()?.editor {
+            ObjectEditor::PianoRoll(binding) => Some(binding.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn has_object_editor(&self) -> bool {
+        self.inspection
+            .as_ref()
+            .is_some_and(|i| !matches!(i.editor, ObjectEditor::Group))
     }
 
     pub(crate) fn inspected_object(&self) -> Option<&PlacementKey> {

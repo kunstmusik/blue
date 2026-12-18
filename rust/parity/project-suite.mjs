@@ -15,6 +15,7 @@ import { layerCases, layerReference } from './layers21.mjs';
 import { selectionEditCases, selectionReference } from './selections22.mjs';
 import { objectPropertyCases, objectPropertiesReference } from './object-properties23.mjs';
 import { patternGridCases, patternGridReference, verifyPatternGrid } from './pattern-grid24.mjs';
+import { pianoRollCases, pianoRollReference, verifyPianoRoll } from './piano-roll27.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
@@ -182,6 +183,15 @@ export function projectSuite(matches, prefixes = new Map()) {
         patternGridSteps: options.patternGridSteps,
       });
       expected.push(patternGridReference(name, xml, options.patternGridSteps));
+    } else if (options?.pianoRollSteps) {
+      cases.push({
+        name,
+        xml,
+        edit: {},
+        prefix: prefixes.get(name) ?? randomUUID(),
+        pianoRollSteps: options.pianoRollSteps,
+      });
+      expected.push(pianoRollReference(name, xml, options.pianoRollSteps));
     } else evaluate(name, xml, options);
   }
   return {
@@ -703,6 +713,7 @@ for (const [category, suites] of Object.entries({
     selectionEditCases,
     objectPropertyCases,
     patternGridCases,
+    pianoRollCases,
     scoreCases,
     processorCases7,
     objectCases,
@@ -815,6 +826,10 @@ function verifyProjects(host, results, cases, expected) {
       verifyPatternGrid(result, reference, label);
       continue;
     }
+    if (reference?.pianoRoll) {
+      verifyPianoRoll(result, reference, label);
+      continue;
+    }
     if (!reference) {
       assert.equal(result.report.ok, false, label);
       const error = result.report.diagnostics.at(-1);
@@ -881,7 +896,9 @@ function verifyProjects(host, results, cases, expected) {
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');
   }
-  const compiled = cases.filter((test) => test.compile || test.patternGridSteps).length;
+  const compiled = cases.filter(
+    (test) => test.compile || test.patternGridSteps || test.pianoRollSteps,
+  ).length;
   console.log(
     host +
       ' passed ' +

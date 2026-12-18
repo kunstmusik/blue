@@ -51,6 +51,12 @@ pub enum EditError {
     PatternGridDimension,
     PatternGridLimit,
     PatternGridXmlLimit,
+    InvalidPianoRollTarget,
+    MissingPianoRollTarget,
+    UnsupportedPianoRollTarget,
+    PianoNoteIndex,
+    InvalidPianoNoteTime,
+    InvalidPianoNotePitch,
     MarkerIndex,
     InvalidMarkerName,
     InvalidProjectPosition,
@@ -115,6 +121,12 @@ impl fmt::Display for EditError {
             Self::PatternGridXmlLimit => {
                 "Pattern grid does not support new rows within project XML limits"
             }
+            Self::InvalidPianoRollTarget => "Invalid PianoRoll target",
+            Self::MissingPianoRollTarget => "Missing placed PianoRoll",
+            Self::UnsupportedPianoRollTarget => "Target is not an editable placed PianoRoll",
+            Self::PianoNoteIndex => "Piano roll note index outside the authored list",
+            Self::InvalidPianoNoteTime => "Piano roll note start and end must be finite",
+            Self::InvalidPianoNotePitch => "Piano roll note pitch outside the authored grid",
             Self::MarkerIndex => "Marker index outside the authored list",
             Self::InvalidMarkerName => "Marker name contains an invalid XML character",
             Self::InvalidProjectPosition => "Invalid project position",

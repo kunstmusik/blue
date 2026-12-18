@@ -92,6 +92,10 @@ node rust/parity/generation.mjs --print-manifest | pnpm exec vp fmt --stdin-file
 
 Review changes to inputs, generated text or diagnostics before updating the affected records, including newly supported projects. A hash pins observed output. Keep independent fixtures for intended behavior and review executable content separately before changing any TypeScript comparison allowlist.
 
+### Piano roll pitch regressions
+
+The [placed note comparisons](../../../rust/parity/piano-roll27.mjs) exercise [note edits](../project-editing/evidence.md#phase-27-piano-roll-note-movement) in the original Bohlen–Pierce example and a transposed pitch-class variant. Compare both full profiles against TypeScript on native Rust, Node WASM and Chromium WASM. At octave 2 the period of 3 gives a multiplier of 1/729 and a frequency of `0.3588828257887517`. At octave 8, degree 4 with transposition −17, the PCH representation is `6.13`. This spelling is specific to PCH. The same edit retains normalized MIDI and frequency handling. The example generation manifest is unchanged.
+
 ## Verification
 
 The [native runner](../../../rust/crates/blue-data/examples/project_xml.rs), Node WASM and Chromium WASM exercised the following comparisons at the reference revision on macOS arm64.

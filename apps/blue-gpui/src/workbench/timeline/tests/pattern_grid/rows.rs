@@ -51,7 +51,7 @@ fn moves_follow_the_same_row_through_history_and_save(cx: &mut TestAppContext) {
     click(&mut view, UP);
     assert_eq!(cx.read(binding).grid, initial.grid);
     assert_eq!(cx.read(selected), Some(0));
-    text::replace(&mut view, "pattern-row-name", "First");
+    replace_field(&mut view, "pattern-row-name", "First");
     click(&mut view, DOWN);
     let renamed = cx.read(binding);
     assert_eq!(renamed.grid.rows[1].name, "First");
@@ -88,7 +88,7 @@ fn remove_the_final_row_and_edit_the_empty_pattern(cx: &mut TestAppContext) {
     assert!(view.debug_bounds("pattern-row-name").is_none());
     assert!(view.debug_bounds("pattern-row-score").is_none());
     assert!(cx.read(binding).grid.rows.is_empty());
-    text::replace(&mut view, BEATS, "5");
+    replace_field(&mut view, BEATS, "5");
     view.simulate_keystrokes("enter");
     view.run_until_parked();
     click(&mut view, ADD);
@@ -114,23 +114,23 @@ fn resize_accepts_one_axis_and_restores_displaced_steps(cx: &mut TestAppContext)
     click(&mut view, PATTERN);
     let binding = |cx: &App| pattern(&project, cx);
     let initial = cx.read(binding);
-    text::replace(&mut view, BEATS, "3");
+    replace_field(&mut view, BEATS, "3");
     view.simulate_keystrokes("escape");
     view.run_until_parked();
     assert_eq!(cx.read(binding), initial);
     for value in ["0", "65"] {
-        text::replace(&mut view, SUB, value);
+        replace_field(&mut view, SUB, value);
         view.simulate_keystrokes("enter");
         view.run_until_parked();
         assert_eq!(cx.read(binding), initial);
     }
-    text::replace(&mut view, BEATS, "2");
+    replace_field(&mut view, BEATS, "2");
     view.simulate_keystrokes("enter");
     view.run_until_parked();
     let short = cx.read(binding);
     assert_eq!(short.grid.beats, 2);
     assert_eq!(short.grid.rows[0].steps, "10001000");
-    text::replace(&mut view, SUB, "3");
+    replace_field(&mut view, SUB, "3");
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     let resized = cx.read(binding);
@@ -242,7 +242,7 @@ fn dimension_arrows_stop_after_enter(cx: &mut TestAppContext) {
     assert_eq!(cx.read(binding).grid.beats, 5);
     click(&mut view, "pattern-beats-decrement");
     assert_eq!(cx.read(binding).grid, initial.grid);
-    text::replace(&mut view, BEATS, "6");
+    replace_field(&mut view, BEATS, "6");
     view.simulate_keystrokes("enter");
     view.run_until_parked();
     view.simulate_keystrokes("down");

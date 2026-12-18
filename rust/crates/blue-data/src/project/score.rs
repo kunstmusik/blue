@@ -15,7 +15,7 @@ pub(super) mod timeline;
 mod tracker;
 use super::{bsb::Line, xml::Issue};
 mod patterns;
-mod piano;
+pub(super) mod piano;
 pub(super) mod placement;
 use group::Group;
 mod processors;

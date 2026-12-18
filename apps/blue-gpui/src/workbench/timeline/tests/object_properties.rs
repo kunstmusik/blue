@@ -4,17 +4,6 @@ use std::sync::atomic::Ordering;
 
 const NAME: &str = "score-properties-name";
 
-fn text(view: &mut VisualTestContext, field: &'static str, value: &'static str) {
-    click(view, field);
-    view.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    });
-    view.simulate_input(value);
-    view.run_until_parked();
-}
-
 fn group(editor: &Entity<ProjectEditor>, cx: &App) -> PlacementKey {
     editor
         .read(cx)
@@ -58,7 +47,7 @@ fn inspect_group_then_edit_children_and_restore_keys(cx: &mut TestAppContext) {
     assert!(view.debug_bounds(NAME).is_some());
     assert!(cx.read(|cx| editor.read(cx).score_selection().is_empty()));
     assert_eq!(cx.read(name), "Nested");
-    text(&mut view, NAME, "Variation");
+    replace_field(&mut view, NAME, "Variation");
     assert!(!token.load(Ordering::Acquire));
     view.simulate_keystrokes("enter");
     view.run_until_parked();
@@ -74,7 +63,7 @@ fn inspect_group_then_edit_children_and_restore_keys(cx: &mut TestAppContext) {
         cx.read(|cx| editor.read(cx).selected_score().unwrap().to_string()),
         initial[1].id
     );
-    text(&mut view, NAME, "Inner variation");
+    replace_field(&mut view, NAME, "Inner variation");
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     assert_eq!(cx.read(objects)[1].name, "Inner variation");
@@ -139,7 +128,7 @@ fn inspector_retains_its_tab_and_never_redirects_an_old_property_command(cx: &mu
         assert!(!shell.update(cx, |s, cx| s.property_current(&operation, window, cx)))
     });
     let before = cx.read(|cx| editor.read(cx).csd().unwrap());
-    text(&mut view, "score-properties-start", "1");
+    replace_field(&mut view, "score-properties-start", "1");
     view.simulate_keystrokes("enter");
     view.run_until_parked();
     let after = cx.read(|cx| editor.read(cx).csd().unwrap());
@@ -177,7 +166,7 @@ fn reveal_inspector_after_phrase_click(cx: &mut TestAppContext) {
     view.run_until_parked();
     assert!(cx.read(|cx| editor.read(cx).inspected_placement().is_some()));
     assert!(view.debug_bounds(NAME).is_some());
-    text(&mut view, NAME, "Revised");
+    replace_field(&mut view, NAME, "Revised");
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(
@@ -192,7 +181,7 @@ fn stop_cancels_preparation_even_with_an_invalid_duration(cx: &mut TestAppContex
     click(&mut view, SECOND);
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
-    text(&mut view, "score-properties-duration", "0");
+    replace_field(&mut view, "score-properties-duration", "0");
     assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
     view.dispatch_action(crate::ToggleCsd);
     view.run_until_parked();
@@ -223,7 +212,7 @@ fn inspect_group_settles_the_previous_name_and_releases_text_focus(cx: &mut Test
     click(&mut view, FIRST);
     let score = cx.read(|cx| editor.read(cx).draft.as_ref().unwrap().score.clone());
     view.update(|window, cx| assert!(score.focus_handle(cx).is_focused(window)));
-    text(&mut view, NAME, "New title");
+    replace_field(&mut view, NAME, "New title");
     click(&mut view, SECOND);
     assert_eq!(
         cx.read(|cx| editor

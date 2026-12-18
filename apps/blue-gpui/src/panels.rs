@@ -1,5 +1,5 @@
 use crate::style::{palette, unit};
-use crate::workbench::pattern_editor::PatternEditor;
+use crate::workbench::{pattern_editor::PatternEditor, piano_roll::PianoRollEditor};
 use crate::{editor::Source, engine::Player, project::ProjectEditor};
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle};
@@ -101,19 +101,22 @@ pub struct ScoreEditor {
     project: Entity<ProjectEditor>,
     viewport: CodeViewport,
     pattern: Entity<PatternEditor>,
+    piano_roll: Entity<PianoRollEditor>,
 }
 
 impl ScoreEditor {
     pub fn new(
         project: Entity<ProjectEditor>,
         pattern: Entity<PatternEditor>,
+        piano_roll: Entity<PianoRollEditor>,
         cx: &mut Context<Self>,
     ) -> Self {
-        // A pattern pick switches editors without replacing the text draft.
+        // Picking a placed object switches editors without replacing the text draft.
         cx.observe(&project, |_, _, cx| cx.notify()).detach();
         Self {
             project,
             pattern,
+            piano_roll,
             viewport: Default::default(),
         }
     }
@@ -124,6 +127,9 @@ impl Render for ScoreEditor {
         let p = self.project.read(cx);
         let selected = p.selected_phrase();
         let panel = div().size_full().flex().flex_col().bg(rgb(palette::CANVAS));
+        if p.inspected_piano_roll().is_some() {
+            return panel.child(self.piano_roll.clone());
+        }
         if p.inspected_pattern().is_some() {
             return panel.child(self.pattern.clone());
         }
