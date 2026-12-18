@@ -1,21 +1,19 @@
 mod output;
-use gpui_kit::{Context, Task};
+use gpui_kit::{Context, SharedString, Task};
+use output::{Log, capture};
 use std::{
-    collections::VecDeque,
     env,
     io::{self, Read, Write},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
     time::{Duration, Instant},
 };
 use tempfile::{Builder, TempPath};
-
-const LOG_LIMIT: usize = 32 * 1024;
 
 fn executable() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("BLUE_ENGINE_PATH") {
@@ -47,22 +45,6 @@ fn executable() -> io::Result<PathBuf> {
                 "Build blue-engine or set BLUE_ENGINE_PATH to its executable.",
             )
         })
-}
-
-type Log = Arc<Mutex<VecDeque<u8>>>;
-
-// Drain stderr off the UI thread even if the Output dock is hidden.
-fn capture(mut pipe: impl Read, log: Log) {
-    let mut block = [0; 4096];
-    while let Ok(count) = pipe.read(&mut block) {
-        if count == 0 {
-            break;
-        }
-        let mut tail = log.lock().unwrap();
-        let discard = (tail.len() + count).saturating_sub(LOG_LIMIT);
-        tail.drain(..discard);
-        tail.extend(&block[..count]);
-    }
 }
 
 // Zero means no clock yet. One is the first report at audio time zero.
@@ -206,6 +188,7 @@ pub struct Player {
     pub(crate) generation: Arc<Mutex<()>>,
     monitor: Option<Task<()>>,
     log: Log,
+    messages: SharedString,
     outcome: Option<String>,
     pub failed: bool,
 }
@@ -222,7 +205,7 @@ impl Player {
     pub fn prepare(&mut self) -> Arc<AtomicBool> {
         self.stop();
         self.failed = false;
-        self.log = Log::default();
+        self.reset_messages();
         self.outcome = Some("Generating CSD…".into());
         self.pending.insert(Arc::default()).clone()
     }
@@ -232,17 +215,27 @@ impl Player {
         token: &Arc<AtomicBool>,
         result: &Result<String, String>,
     ) -> bool {
-        if !self
-            .pending
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, token))
-        {
+        if !self.is_preparing(token) {
             return false;
         }
         self.pending = None;
         if let Err(message) = result {
             self.fail(message.clone());
         }
+        true
+    }
+
+    fn is_preparing(&self, token: &Arc<AtomicBool>) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, token))
+    }
+
+    pub(crate) fn cancel_preparation(&mut self, token: &Arc<AtomicBool>) -> bool {
+        if !self.is_preparing(token) {
+            return false;
+        }
+        self.stop();
         true
     }
 
@@ -268,9 +261,20 @@ impl Player {
         }
     }
 
-    pub fn messages(&self) -> String {
-        let mut log = self.log.lock().unwrap();
-        String::from_utf8_lossy(log.make_contiguous()).into_owned()
+    pub fn messages(&self) -> SharedString {
+        self.messages.clone()
+    }
+
+    fn reset_messages(&mut self) {
+        self.log = Log::default();
+        self.messages = SharedString::default();
+    }
+
+    fn refresh_messages(&mut self) {
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(snapshot) = log.snapshot() {
+            self.messages = snapshot;
+        }
     }
 
     pub fn stop(&mut self) {
@@ -283,6 +287,7 @@ impl Player {
         if self.run.take().is_some() {
             self.outcome = Some("Stopped".into());
         }
+        self.refresh_messages();
     }
 
     pub fn start(&mut self, source: &str, cwd: Option<&Path>, cx: &mut Context<Self>) {
@@ -301,7 +306,7 @@ impl Player {
             return;
         }
         self.failed = false;
-        self.log = Log::default();
+        self.reset_messages();
         let launch = executable().and_then(|path| {
             Performance::launch(&path, source, cwd, looping, "-odac", self.log.clone())
         });
@@ -335,9 +340,15 @@ impl Player {
         self.failed = true;
         self.outcome = Some("Failed".into());
         capture(format!("\n{error}").as_bytes(), self.log.clone());
+        self.refresh_messages();
     }
 
     fn poll(&mut self) {
+        self.poll_process();
+        self.refresh_messages();
+    }
+
+    fn poll_process(&mut self) {
         let Some(run) = self.run.as_mut() else {
             return;
         };
@@ -394,6 +405,7 @@ mod tests {
         player.stop();
         assert!(old.load(Ordering::Acquire));
         let new = player.prepare();
+        assert!(!player.cancel_preparation(&old));
         assert!(!player.finish_preparation(&old, &Ok("stale".into())));
         assert!(player.active());
         assert!(player.finish_preparation(&new, &Err("unavailable".into())));
@@ -425,7 +437,7 @@ mod tests {
     fn offline_project_repeats_one_snapshot_and_stops() {
         let mut doc = blue_data::project::ProjectDocument::default();
         assert!(
-            doc.load_xml(include_str!("../samples/Untitled.blue"), "test", "test")
+            doc.load_xml(crate::test_support::UNTITLED, "test", "test")
                 .ok
         );
         let mut patch = doc.transport().unwrap().patch;
@@ -549,13 +561,36 @@ mod tests {
     }
 
     #[test]
-    fn output_retains_the_tail() {
-        let log = Log::default();
-        let mut bytes = vec![b'a'; LOG_LIMIT + 5000];
+    fn output_retains_the_tail_and_reuses_unchanged_snapshots() {
+        let mut player = Player::default();
+        let mut bytes = vec![b'a'; output::LOG_LIMIT + 5000];
         bytes.extend_from_slice(b"done");
-        capture(&bytes[..], log.clone());
-        let mut log = log.lock().unwrap();
-        assert_eq!(log.len(), LOG_LIMIT);
-        assert!(log.make_contiguous().ends_with(b"done"));
+        capture(&bytes[..], player.log.clone());
+        assert!(player.messages().is_empty());
+        player.poll();
+        let snapshot = player.messages();
+        assert_eq!(snapshot.len(), output::LOG_LIMIT);
+        assert!(snapshot.ends_with("done"));
+        player.poll();
+        assert_eq!(snapshot.as_ptr(), player.messages().as_ptr());
+        capture(&b" after poll"[..], player.log.clone());
+        player.stop();
+        assert!(player.messages().ends_with("done after poll"));
+        player.prepare();
+        assert!(player.messages().is_empty());
+    }
+
+    #[test]
+    fn diagnostic_log_recovers_after_poisoning() {
+        let mut player = Player::default();
+        let log = player.log.clone();
+        let poisoned = thread::spawn(move || {
+            let _lock = log.lock().unwrap();
+            panic!("poison the diagnostic log");
+        });
+        assert!(poisoned.join().is_err());
+        capture(&b"still available"[..], player.log.clone());
+        player.poll();
+        assert_eq!(player.messages(), "still available");
     }
 }

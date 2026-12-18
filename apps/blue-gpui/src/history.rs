@@ -168,7 +168,7 @@ impl ProjectHistory {
 #[cfg(test)]
 mod tests {
     use super::*;
-    const SINE: &str = include_str!("../../../skills/blue-projects/assets/example.blue");
+    use crate::test_support::SINE;
     fn opened() -> ProjectHistory {
         let mut doc = ProjectDocument::default();
         assert!(doc.load_xml(SINE, "test", "test").ok);

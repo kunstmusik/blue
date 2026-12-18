@@ -1,11 +1,5 @@
-use super::{
-    Playback, Workbench,
-    zoom_test::{init, open},
-};
-use crate::{
-    Input,
-    project::{Command, Preview},
-};
+use super::{Playback, Workbench};
+use crate::project::{Command, ProjectEditor};
 use blue_data::project::{ProjectDocument, ProjectOperation, StructureEdit};
 use gpui_kit::{
     self as gpui, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext,
@@ -13,7 +7,7 @@ use gpui_kit::{
     px, size,
 };
 
-const TARGETS: &str = include_str!("../../../../rust/crates/blue-data/tests/targets.blue");
+use crate::test_support::TARGETS;
 const FIRST: &str = "timeline-block-0-0-0";
 
 fn setup(
@@ -23,16 +17,10 @@ fn setup(
 ) -> (
     tempfile::TempDir,
     Entity<Workbench>,
-    Entity<Preview>,
+    Entity<ProjectEditor>,
     VisualTestContext,
 ) {
-    init(cx);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("score.blue");
-    std::fs::write(&path, xml).unwrap();
-    let (shell, view) = open(cx, Input::from(Preview::open(path, edit)));
-    view.simulate_resize(size(px(1300.), px(920.)));
-    view.run_until_parked();
+    let (dir, shell, view) = crate::test_support::open_score(cx, xml, edit);
     let preview = cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
@@ -50,7 +38,7 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     view.run_until_parked();
 }
 
-fn assert_editor(view: &mut VisualTestContext, p: &Entity<Preview>, text: &str) {
+fn assert_editor(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &str) {
     let bounds = view.debug_bounds("project-score").unwrap();
     assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
     view.update(|window, cx| {
@@ -175,13 +163,13 @@ fn read_only_project_keeps_output_only(cx: &mut TestAppContext) {
     assert_output_only(&shell, &mut view);
 }
 
-fn document<'a>(project: &'a Entity<Preview>, cx: &'a gpui::App) -> &'a ProjectDocument {
+fn document<'a>(project: &'a Entity<ProjectEditor>, cx: &'a gpui::App) -> &'a ProjectDocument {
     project.read(cx).history().unwrap().document()
 }
 
 fn structure(
     shell: &Entity<Workbench>,
-    project: &Entity<Preview>,
+    project: &Entity<ProjectEditor>,
     edit: StructureEdit,
     label: &'static str,
     view: &mut VisualTestContext,
@@ -410,7 +398,7 @@ fn duplicate_cannot_replace_a_draft_and_late_switch_cannot_apply_it(cx: &mut Tes
 
 fn assert_editor_text_is_uncommitted(
     cx: &TestAppContext,
-    project: &Entity<Preview>,
+    project: &Entity<ProjectEditor>,
     id: &str,
     original: &str,
 ) {
@@ -455,7 +443,7 @@ fn score_columns_and_selection_survive_commit_save_and_layout_changes(cx: &mut T
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     cx.read(verify);
-    let saved = Preview::open(dir.path().join("score.blue"), true);
+    let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
     assert_eq!(
         saved.history().unwrap().document().score_targets()[0].text,
         line
@@ -492,7 +480,7 @@ fn identical_score_text_has_independent_editors(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn score_caret_stays_in_view_when_the_dock_is_constrained(cx: &mut TestAppContext) {
-    let (_dir, _shell, p, mut view) = setup(cx, include_str!("../../samples/Untitled.blue"), true);
+    let (_dir, _shell, p, mut view) = setup(cx, crate::test_support::UNTITLED, true);
     let editor = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().score.clone());
     let before = view.debug_bounds("project-score").unwrap();
     view.update(|window, cx| {
@@ -548,7 +536,7 @@ fn score_caret_stays_in_view_when_the_dock_is_constrained(cx: &mut TestAppContex
 
 #[gpui::test]
 fn picking_the_same_score_reveals_a_caret_resized_while_unfocused(cx: &mut TestAppContext) {
-    let (_dir, _shell, p, mut view) = setup(cx, include_str!("../../samples/Untitled.blue"), true);
+    let (_dir, _shell, p, mut view) = setup(cx, crate::test_support::UNTITLED, true);
     let editor = cx.read(|cx| p.read(cx).draft.as_ref().unwrap().score.clone());
     let end = view.update(|window, cx| {
         editor.update(cx, |e, cx| {

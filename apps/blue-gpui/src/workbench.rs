@@ -1,5 +1,6 @@
 pub(crate) mod files;
 mod orchestra;
+use crate::style::unit;
 use orchestra::Orchestra;
 mod timeline;
 use timeline::{PickScore, SetMarker, SetPlacement, SetRange, SetStructure, Timeline};
@@ -10,20 +11,27 @@ use crate::{
     editor::Source,
     engine::Player,
     panels::{Output, ScoreEditor, Syntax},
-    project::{Command, Preview, ProjectDetails, Selection, Target, Unavailable},
+    project::{Command, ProjectDetails, ProjectEditor, Selection, Target, Unavailable},
 };
 use blue_data::project::ProjectOperation;
 use gpui_kit::{
-    component::{ActiveTheme, dock::*},
+    component::{ActiveTheme, Theme, dock::*},
     prelude::FluentBuilder,
     *,
 };
 use std::path::PathBuf;
 
+#[derive(Clone, Copy)]
+enum PaneFocus {
+    TrackContainer,
+    LeaveUntracked,
+}
+
 struct Pane {
     title: &'static str,
     focus: FocusHandle,
     content: AnyView,
+    focus_policy: PaneFocus,
 }
 
 impl EventEmitter<PanelEvent> for Pane {}
@@ -56,30 +64,33 @@ impl Render for Pane {
         div()
             .size_full()
             .overflow_hidden()
-            .text_size(rems(13. / 16.))
+            .text_size(unit(13.))
             .when(
-                self.content.entity_type() == std::any::TypeId::of::<Unavailable>()
-                    || self.content.entity_type() == std::any::TypeId::of::<Timeline>()
-                    || self.content.entity_type() == std::any::TypeId::of::<ScoreEditor>()
-                    || self.content.entity_type() == std::any::TypeId::of::<Orchestra>(),
+                matches!(self.focus_policy, PaneFocus::TrackContainer),
                 |el| el.track_focus(&self.focus),
             )
             .child(self.content.clone())
     }
 }
 
-fn pane(title: &'static str, view: impl Into<AnyView>, cx: &mut App) -> Entity<Pane> {
+fn pane(
+    title: &'static str,
+    view: impl Into<AnyView>,
+    focus_policy: PaneFocus,
+    cx: &mut App,
+) -> Entity<Pane> {
     cx.new(|cx| Pane {
         title,
         content: view.into(),
         focus: cx.focus_handle(),
+        focus_policy,
     })
 }
 
 enum Playback {
     SourceOnly(Entity<Source>),
     Editor(Entity<Source>, Option<PathBuf>),
-    Project(Entity<Preview>),
+    Project(Entity<ProjectEditor>),
 }
 
 // The kit stores absolute dock sizes. Keep the desired extent separate from
@@ -120,6 +131,7 @@ pub struct Workbench {
     output: PanelId,
     picking: bool,
     focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Workbench {
@@ -152,13 +164,23 @@ impl Workbench {
             .detach();
             Player::default()
         });
-        cx.observe_in(&player, window, |this, player, window, cx| {
-            if player.read(cx).failed {
-                this.show_output(window, cx);
+        let mut subscriptions = vec![cx.observe_in(&player, window, |this, player, window, cx| {
+            if Self::owns_window(window, cx) {
+                if player.read(cx).failed {
+                    this.show_output(window, cx);
+                }
+                cx.notify();
             }
-            cx.notify();
-        })
-        .detach();
+        })];
+        // A close approved by a prompt can bypass the direct close command.
+        // Cancel on actual removal even if another handle still owns the player.
+        let window_id = window.window_handle().window_id();
+        let closing_player = player.downgrade();
+        subscriptions.push(cx.on_window_closed(move |cx, closed| {
+            if closed == window_id {
+                let _ = closing_player.update(cx, |player, _| player.stop());
+            }
+        }));
         let mut timeline = None;
         let mut project_panels = None;
         let playback = match input {
@@ -180,39 +202,54 @@ impl Workbench {
                     let groups = history.document().keyed_score_timeline();
                     let score =
                         cx.new(|cx| Timeline::new(preview.clone(), groups, player.clone(), cx));
-                    cx.subscribe_in(&score, window, |this, _, event: &PickScore, window, cx| {
-                        let Playback::Project(preview) = &this.playback else {
-                            return;
-                        };
-                        preview.update(cx, |p, cx| {
-                            p.request_switch(
-                                crate::project::Target::Score(event.0.clone()),
+                    subscriptions.push(cx.subscribe_in(
+                        &score,
+                        window,
+                        |this, _, event: &PickScore, window, cx| {
+                            if !Self::owns_window(window, cx) {
+                                return;
+                            }
+                            let Playback::Project(preview) = &this.playback else {
+                                return;
+                            };
+                            preview.update(cx, |p, cx| {
+                                p.request_switch(
+                                    crate::project::Target::Score(event.0.clone()),
+                                    window,
+                                    cx,
+                                )
+                            });
+                        },
+                    ));
+                    subscriptions.push(cx.subscribe_in(
+                        &score,
+                        window,
+                        |this, _, event: &SetRange, window, cx| {
+                            let label = if event.0.range.end < 0. {
+                                "Set render start"
+                            } else {
+                                "Set render range"
+                            };
+                            this.project_command(
+                                Command::Operation(
+                                    ProjectOperation::Transport(event.0.clone()),
+                                    label,
+                                ),
                                 window,
                                 cx,
-                            )
-                        });
-                    })
-                    .detach();
-                    cx.subscribe_in(&score, window, |this, _, event: &SetRange, window, cx| {
-                        let label = if event.0.range.end < 0. {
-                            "Set render start"
-                        } else {
-                            "Set render range"
-                        };
-                        this.project_command(
-                            Command::Operation(ProjectOperation::Transport(event.0.clone()), label),
-                            window,
-                            cx,
-                        );
-                    })
-                    .detach();
-                    cx.subscribe_in(&score, window, |this, _, event: &SetMarker, window, cx| {
-                        let label = event.0.op.label();
-                        let edit = ProjectOperation::Marker(event.0.clone());
-                        this.project_command(Command::Operation(edit, label), window, cx);
-                    })
-                    .detach();
-                    cx.subscribe_in(
+                            );
+                        },
+                    ));
+                    subscriptions.push(cx.subscribe_in(
+                        &score,
+                        window,
+                        |this, _, event: &SetMarker, window, cx| {
+                            let label = event.0.op.label();
+                            let edit = ProjectOperation::Marker(event.0.clone());
+                            this.project_command(Command::Operation(edit, label), window, cx);
+                        },
+                    ));
+                    subscriptions.push(cx.subscribe_in(
                         &score,
                         window,
                         |this, _, event: &SetPlacement, window, cx| {
@@ -220,9 +257,8 @@ impl Workbench {
                             let edit = ProjectOperation::Placement(event.0.clone());
                             this.project_command(Command::Operation(edit, label), window, cx);
                         },
-                    )
-                    .detach();
-                    cx.subscribe_in(
+                    ));
+                    subscriptions.push(cx.subscribe_in(
                         &score,
                         window,
                         |this, _, event: &SetStructure, window, cx| {
@@ -230,36 +266,45 @@ impl Workbench {
                             let edit = ProjectOperation::Structure(event.0.clone());
                             this.project_command(Command::Operation(edit, label), window, cx);
                         },
-                    )
-                    .detach();
-                    cx.observe(&score, |_, _, cx| cx.notify()).detach();
+                    ));
+                    subscriptions.push(cx.observe_in(&score, window, |this, _, window, cx| {
+                        this.sync_native_menu(window, cx);
+                        cx.notify();
+                    }));
                     timeline = Some(score.clone());
-                    let tab = pane("Score", score, cx);
+                    let tab = pane("Score", score, PaneFocus::TrackContainer, cx);
                     timeline_pane = Some(tab.clone());
                     center.push(tab);
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
-                    center.push(pane("Orchestra", orchestra, cx));
+                    center.push(pane("Orchestra", orchestra, PaneFocus::TrackContainer, cx));
                     let editor = cx.new(|cx| ScoreEditor::new(preview.clone(), cx));
-                    let editor = pane("Score Object Editor", editor, cx);
+                    let editor = pane("Score Object Editor", editor, PaneFocus::TrackContainer, cx);
                     score_editor = Some(editor.entity_id().into());
                     bottom.push(editor);
-                    cx.subscribe_in(&preview, window, Self::select_project_target)
-                        .detach();
-                    cx.observe_in(&preview, window, |_, project, window, cx| {
-                        let p = project.read(cx);
-                        window.set_window_edited(
-                            p.pending(cx) || p.history().is_some_and(|h| h.dirty()),
-                        );
-                        cx.notify();
-                    })
-                    .detach();
+                    subscriptions.push(cx.subscribe_in(
+                        &preview,
+                        window,
+                        Self::select_project_target,
+                    ));
                 }
+                subscriptions.push(
+                    cx.observe_in(&preview, window, |this, project, window, cx| {
+                        if Self::owns_window(window, cx) {
+                            let p = project.read(cx);
+                            window.set_window_edited(
+                                p.pending(cx) || p.history().is_some_and(|h| h.dirty()),
+                            );
+                            this.sync_native_menu(window, cx);
+                            cx.notify();
+                        }
+                    }),
+                );
                 let generated = cx.new(|cx| Self::project_pane(&preview, window, cx));
                 let first = timeline_pane.as_ref().unwrap_or(&generated);
                 window.focus(&Focusable::focus_handle(first, cx), cx);
                 center.push(generated.clone());
                 let details = cx.new(|cx| ProjectDetails::new(preview.clone(), cx));
-                let details = pane("Project details", details, cx);
+                let details = pane("Project details", details, PaneFocus::LeaveUntracked, cx);
                 project_panels = Some(ProjectPanels {
                     generated,
                     details: details.entity_id().into(),
@@ -284,12 +329,13 @@ impl Workbench {
                     title: if playable { "CSD" } else { "Source" },
                     focus,
                     content: source.clone().into(),
+                    focus_policy: PaneFocus::LeaveUntracked,
                 }));
                 let syntax = cx.new(|cx| {
                     cx.observe(&source, |_, _, cx| cx.notify()).detach();
                     Syntax(source.clone())
                 });
-                bottom.push(pane("Syntax", syntax, cx));
+                bottom.push(pane("Syntax", syntax, PaneFocus::LeaveUntracked, cx));
                 if playable {
                     Playback::Editor(source, directory)
                 } else {
@@ -297,11 +343,8 @@ impl Workbench {
                 }
             }
         };
-        let output = cx.new(|cx| {
-            cx.observe(&player, |_, _, cx| cx.notify()).detach();
-            Output(player.clone())
-        });
-        let output_pane = pane("Output", output, cx);
+        let output = cx.new(|cx| Output::new(&player, cx));
+        let output_pane = pane("Output", output, PaneFocus::LeaveUntracked, cx);
         let output = PanelId::from(output_pane.entity_id());
         bottom.push(output_pane);
         let groups = [
@@ -309,6 +352,24 @@ impl Workbench {
             (DockPlacement::Right, right),
             (DockPlacement::Bottom, bottom),
         ];
+        subscriptions.extend([
+            cx.observe_window_bounds(window, Self::geometry_changed),
+            cx.observe_global_in::<Theme>(window, Self::geometry_changed),
+            cx.on_focus_lost(window, |this, window, cx| {
+                if Self::owns_window(window, cx) {
+                    // The previous focus handle may still be alive inside a hidden dock.
+                    window.focus(&this.focus, cx);
+                    window.defer(cx, |window, _| window.refresh());
+                }
+            }),
+        ]);
+        if cfg!(any(target_os = "macos", test)) {
+            subscriptions.push(cx.observe_window_activation(window, |this, window, cx| {
+                this.sync_native_menu(window, cx);
+            }));
+            // The Kit root is installed after the workbench is constructed.
+            cx.defer_in(window, |this, window, cx| this.sync_native_menu(window, cx));
+        }
         let mut this = Self {
             extents: Self::default_extents(&playback, cx),
             geometry: None,
@@ -321,26 +382,50 @@ impl Workbench {
             output,
             picking: false,
             focus: cx.focus_handle(),
+            _subscriptions: subscriptions,
         };
         let shell = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             shell
-                .update(cx, |s, cx| s.should_close(window, cx))
+                .update(cx, |this, cx| {
+                    !Self::owns_window(window, cx) || this.should_close(window, cx)
+                })
                 .unwrap_or(true)
         });
-        if cfg!(target_os = "macos") {
-            // Only the active workbench owns the native Playback checkmarks.
-            cx.observe_window_activation(window, |_, _, cx| cx.notify())
-                .detach();
-        }
-        cx.on_focus_lost(window, |s, window, cx| {
-            // The previous focus handle may still be alive inside a hidden dock.
-            window.focus(&s.focus, cx);
-            window.defer(cx, |window, _| window.refresh());
-        })
-        .detach();
         this.layout(window, cx);
         this
+    }
+
+    fn owns_window(window: &Window, cx: &Context<Self>) -> bool {
+        crate::window_content_id(window, cx) == Some(cx.entity_id())
+    }
+
+    fn geometry_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::owns_window(window, cx) {
+            self.reflow(window, cx);
+        }
+    }
+
+    fn playback_checks(&self, cx: &App) -> crate::menus::PlaybackChecks {
+        crate::menus::PlaybackChecks {
+            follow: self.follow(cx),
+            looping: match &self.playback {
+                Playback::Project(project) => project
+                    .read(cx)
+                    .transport()
+                    .is_some_and(|t| t.patch.range.looping),
+                _ => false,
+            },
+        }
+    }
+
+    fn sync_native_menu(&self, window: &Window, cx: &mut Context<Self>) {
+        if cfg!(any(target_os = "macos", test))
+            && window.is_window_active()
+            && Self::owns_window(window, cx)
+        {
+            crate::menus::sync_native(self.playback_checks(cx), cx);
+        }
     }
 
     // Keep each view alive across moves and resets, including its local undo stack.
@@ -385,15 +470,19 @@ impl Workbench {
 
     fn reflow(&mut self, window: &mut Window, cx: &mut App) {
         let viewport = window.viewport_size();
-        let scale = window.rem_size() / px(16.);
+        // Kit applies the theme's rem size during frame preparation. A
+        // theme notification can arrive before the window has drawn that frame.
+        let rem = cx.theme().font_size;
+        let scale = crate::style::scale(rem);
         let previous = self.geometry.replace((viewport, scale));
         if previous == self.geometry {
             return;
         }
         let old_scale = previous.map_or(scale, |(_, factor)| factor);
         self.area.update(cx, |area, cx| {
-            let top = transport::Layout::new(window).height_rem() + crate::menus::ROW_REM;
-            let height = (viewport.height - window.rem_size() * top).max(px(0.));
+            let top =
+                transport::Layout::for_viewport(viewport, rem).height_rem() + crate::menus::ROW_REM;
+            let height = (viewport.height - rem * top).max(px(0.));
             // Kit's unscaled minimum is 100px. Reserve space for the editor
             // during edge drags too, without consuming a small viewport.
             let reserve = |available: Pixels| (px(100.) * scale).min(available * 0.5);
@@ -438,13 +527,14 @@ impl Workbench {
         });
     }
 
-    fn project_pane(preview: &Entity<Preview>, window: &mut Window, cx: &mut App) -> Pane {
+    fn project_pane(preview: &Entity<ProjectEditor>, window: &mut Window, cx: &mut App) -> Pane {
         if let Some(csd) = preview.read(cx).csd() {
             let source = cx.new(|cx| Source::generated(&csd, window, cx));
             Pane {
                 title: "Generated CSD",
                 focus: source.read(cx).editor.focus_handle(cx),
                 content: source.into(),
+                focus_policy: PaneFocus::LeaveUntracked,
             }
         } else {
             let error = cx.new(|_| Unavailable(preview.clone()));
@@ -456,18 +546,19 @@ impl Workbench {
                 },
                 focus: cx.focus_handle(),
                 content: error.into(),
+                focus_policy: PaneFocus::TrackContainer,
             }
         }
     }
 
     fn select_project_target(
         &mut self,
-        project: &Entity<Preview>,
+        project: &Entity<ProjectEditor>,
         selection: &Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !project.read(cx).selection_is_current(selection, cx) {
+        if !Self::owns_window(window, cx) || !project.read(cx).selection_is_current(selection, cx) {
             return;
         }
         if selection.apply {
@@ -506,6 +597,9 @@ impl Workbench {
     }
 
     fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
+        if !Self::owns_window(window, cx) {
+            return;
+        }
         let Playback::Project(preview) = &self.playback else {
             return;
         };
@@ -601,6 +695,14 @@ impl Workbench {
         cx: &mut Context<Self>,
         start: impl FnOnce(&mut Player, &str, Option<&std::path::Path>, &mut Context<Player>),
     ) {
+        if !Self::owns_window(window, cx) {
+            self.player.update(cx, |player, cx| {
+                if player.cancel_preparation(token) {
+                    cx.notify();
+                }
+            });
+            return;
+        }
         let Playback::Project(preview) = &self.playback else {
             return;
         };
@@ -730,12 +832,11 @@ impl Workbench {
 
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.reflow(window, cx);
         let p = match &self.playback {
             Playback::Project(project) => Some(project.read(cx)),
             _ => None,
         };
-        let history = p.and_then(Preview::history);
+        let history = p.and_then(ProjectEditor::history);
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
@@ -746,15 +847,7 @@ impl Render for Workbench {
         let can_undo =
             !pending && (marker_renaming || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());
-        let checks = crate::menus::PlaybackChecks {
-            follow: self.follow(cx),
-            looping: p
-                .and_then(Preview::transport)
-                .is_some_and(|t| t.patch.range.looping),
-        };
-        if cfg!(target_os = "macos") && window.is_window_active() {
-            crate::menus::sync_native(checks, cx);
-        }
+        let checks = self.playback_checks(cx);
         let area = self.area.read(cx);
         div()
             .track_focus(&self.focus)

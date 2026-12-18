@@ -1,5 +1,6 @@
 //! Match the two fixed-width cards in Electron's ToolbarDisplays.
-use super::{BORDER, Layout, details, format, unit};
+use super::{Layout, details, format};
+use crate::style::{palette, unit};
 use blue_data::project::{RenderRange, Transport};
 use gpui_kit::{
     component::{ActiveTheme, tooltip::Tooltip},
@@ -114,9 +115,9 @@ fn card(layout: Layout, label: &'static str, width: f32, cx: &App) -> Div {
         .w(unit(width))
         .h(unit(layout.card_height()))
         .rounded(unit(12.))
-        .bg(rgba(0x0d0d1ad9))
+        .bg(rgba(palette::READOUT))
         .border_1()
-        .border_color(Hsla::from(rgb(BORDER)).opacity(0.8))
+        .border_color(Hsla::from(rgb(palette::SURFACE_EDGE)).opacity(0.8))
         .px(unit(12.))
         .py(unit(if layout.values_only() { 1. } else { 6. }))
         .gap(unit(2.))
@@ -141,7 +142,7 @@ fn card(layout: Layout, label: &'static str, width: f32, cx: &App) -> Div {
             )
         })
         .font_family(cx.theme().mono_font_family.clone())
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(palette::BRIGHT))
         .text_size(unit(13.))
         .line_height(unit(16.25))
 }

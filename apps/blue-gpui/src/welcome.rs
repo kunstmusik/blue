@@ -6,7 +6,7 @@ mod tests;
 use crate::{
     CloseWindow, Input, NewProject, OpenProject, Workbench,
     menus::{self, PlaybackChecks},
-    project::Preview,
+    project::ProjectEditor,
     workbench::{files, transport},
 };
 use gpui_kit::{
@@ -19,6 +19,7 @@ use std::path::PathBuf;
 pub(crate) struct Welcome {
     focus: FocusHandle,
     picking: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl Welcome {
@@ -27,33 +28,38 @@ impl Welcome {
         window.set_window_title("Blue");
         window.focus(&focus, cx);
         crate::recents::observe(cx);
-        if cfg!(target_os = "macos") {
-            cx.observe_window_activation(window, |_, _, cx| cx.notify())
-                .detach();
-        }
-        cx.on_focus_lost(window, |this, window, cx| {
+        let mut subscriptions = vec![cx.on_focus_lost(window, |this, window, cx| {
             if Self::owns_window(window, cx) {
                 window.focus(&this.focus, cx);
                 window.defer(cx, |window, _| window.refresh());
             }
-        })
-        .detach();
+        })];
+        if cfg!(any(target_os = "macos", test)) {
+            subscriptions.push(cx.observe_window_activation(window, |_, window, cx| {
+                Self::sync_native_menu(window, cx);
+            }));
+            cx.defer_in(window, |_, window, cx| Self::sync_native_menu(window, cx));
+        }
         Self {
             focus,
             picking: false,
+            _subscriptions: subscriptions,
         }
     }
 
     fn owns_window(window: &Window, cx: &Context<Self>) -> bool {
-        window
-            .root::<Root>()
-            .flatten()
-            .is_some_and(|root| root.read(cx).view().entity_id() == cx.entity_id())
+        crate::window_content_id(window, cx) == Some(cx.entity_id())
+    }
+
+    fn sync_native_menu(window: &Window, cx: &mut Context<Self>) {
+        if window.is_window_active() && Self::owns_window(window, cx) {
+            menus::sync_native(PlaybackChecks::default(), cx);
+        }
     }
 
     fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.picking && Self::owns_window(window, cx) {
-            Self::enter_workbench(Preview::untitled(), window, cx);
+            Self::enter_workbench(ProjectEditor::untitled(), window, cx);
         }
     }
 
@@ -97,7 +103,7 @@ impl Welcome {
     }
 
     fn load_project(path: PathBuf, window: &mut Window, cx: &mut App) {
-        let preview = Preview::open(path.clone(), true);
+        let preview = ProjectEditor::open(path.clone(), true);
         if preview.history().is_some() {
             Self::enter_workbench(preview, window, cx);
         } else {
@@ -110,7 +116,7 @@ impl Welcome {
         }
     }
 
-    fn enter_workbench(preview: Preview, window: &mut Window, cx: &mut App) {
+    fn enter_workbench(preview: ProjectEditor, window: &mut Window, cx: &mut App) {
         window.replace_root(cx, |window, cx| {
             let view = cx.new(|cx| Workbench::new(Input::from(preview), window, cx));
             Root::new(view, window, cx)
@@ -121,9 +127,6 @@ impl Welcome {
 impl Render for Welcome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let checks = PlaybackChecks::default();
-        if cfg!(target_os = "macos") && window.is_window_active() {
-            menus::sync_native(checks, cx);
-        }
         div()
             .id("welcome")
             .debug_selector(|| "welcome".into())

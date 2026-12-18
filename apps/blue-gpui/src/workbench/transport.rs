@@ -2,7 +2,8 @@
 //! guarded document operations, even when high zoom moves controls off the bar.
 mod display;
 pub(super) mod format;
-use super::{Command, Playback, Preview, Workbench};
+use super::{Command, Playback, ProjectEditor, Workbench};
+use crate::style::{palette, unit};
 use blue_data::project::{ProjectOperation, RenderRange, Transport};
 use gpui_kit::{
     assets::IconName,
@@ -14,16 +15,9 @@ use gpui_kit::{
     *,
 };
 
-// At 100% these rem lengths match the Electron renderer's CSS pixels.
-fn unit(value: f32) -> Rems {
-    rems(value / 16.)
-}
-
 const BUTTON: f32 = 36.;
 const CARD: f32 = 46.25;
 const GAP: f32 = 10.;
-const BORDER: u32 = 0x0f3460;
-const SURFACE: u32 = 0x16213e;
 
 // Determine the rows once from the effective viewport. Dock sizing and the
 // actual header must agree, including after a zoom change in a short window.
@@ -35,12 +29,16 @@ pub(super) struct Layout {
 
 impl Layout {
     pub(super) fn new(window: &Window) -> Self {
-        let size = window.viewport_size();
-        let scale = window.rem_size() / px(16.);
+        Self::for_viewport(window.viewport_size(), window.rem_size())
+    }
+
+    pub(super) fn for_viewport(size: Size<Pixels>, rem: Pixels) -> Self {
+        let scale = crate::style::scale(rem);
         let width = f32::from(size.width) / scale;
         Self {
             width,
-            height_available: f32::from(size.height) / scale - 16. * crate::menus::ROW_REM,
+            height_available: f32::from(size.height) / scale
+                - crate::style::BASE_REM * crate::menus::ROW_REM,
         }
     }
 
@@ -77,7 +75,7 @@ impl Layout {
         height
     }
     pub(super) fn height_rem(self) -> f32 {
-        self.height() / 16.
+        crate::style::rem_value(self.height())
     }
 }
 
@@ -127,7 +125,7 @@ impl Cue {
         (id, name, button)
     }
 
-    fn selected(self, p: &Preview, follow: bool) -> bool {
+    fn selected(self, p: &ProjectEditor, follow: bool) -> bool {
         match self {
             Self::Follow => follow,
             Self::Loop => p.transport().is_some_and(|t| t.patch.range.looping),
@@ -135,7 +133,7 @@ impl Cue {
         }
     }
 
-    fn enabled(self, p: &Preview, cx: &App) -> bool {
+    fn enabled(self, p: &ProjectEditor, cx: &App) -> bool {
         if p.transport().is_none() {
             return false;
         }
@@ -232,7 +230,7 @@ impl Workbench {
         );
     }
 
-    fn cue_button(&self, cue: Cue, project: Option<&Preview>, cx: &Context<Self>) -> Div {
+    fn cue_button(&self, cue: Cue, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {
         let selected = project.is_some_and(|p| cue.selected(p, self.follow(cx)));
         let enabled = project.is_some_and(|p| cue.enabled(p, cx));
         let (id, name, button) = cue.button(selected, cx);
@@ -253,12 +251,12 @@ impl Workbench {
         control(id, button, enabled)
     }
 
-    fn controls(&self, layout: Layout, project: Option<&Preview>, cx: &Context<Self>) -> Div {
+    fn controls(&self, layout: Layout, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {
         let active = self.player.read(cx).active();
         let blocked = !self.can_toggle_playback(cx);
         let tip = if blocked {
             "Open a playable CSD or Blue project"
-        } else if project.is_some_and(Preview::java_enabled) {
+        } else if project.is_some_and(ProjectEditor::java_enabled) {
             "Play runs Java scripts with your permissions"
         } else if cfg!(target_os = "macos") {
             "Play or stop (⌘R)"
@@ -302,7 +300,7 @@ impl Workbench {
         let controls = self.controls(layout, project, cx);
         let cards = display::cards(
             layout,
-            project.and_then(Preview::transport),
+            project.and_then(ProjectEditor::transport),
             self.preview_range(cx),
             self.player.read(cx).elapsed(),
             cx,
@@ -363,9 +361,9 @@ fn bar(layout: Layout, controls: Div, cards: impl IntoElement, cx: &App) -> Div 
         .gap(unit(layout.spacing()))
         .px(unit(layout.horizontal_padding()))
         .py(unit(layout.spacing()))
-        .bg(rgb(SURFACE))
+        .bg(rgb(palette::SURFACE))
         .border_b_1()
-        .border_color(rgb(BORDER));
+        .border_color(rgb(palette::SURFACE_EDGE));
     if layout.single_row() {
         // Equal tracks on both sides of the readouts, regardless of which
         // engine capabilities are available in the left and right groups.
@@ -401,14 +399,18 @@ fn button(name: &'static str, selected: bool, cx: &App) -> Button {
     } else {
         accent.opacity(0.2)
     };
-    let fill = if selected { accent } else { rgb(BORDER).into() };
-    let fg = if selected {
-        rgb(0x08101e)
+    let fill = if selected {
+        accent
     } else {
-        rgb(0xffffff)
+        rgb(palette::SURFACE_EDGE).into()
+    };
+    let fg = if selected {
+        rgb(palette::ON_PRIMARY)
+    } else {
+        rgb(palette::BRIGHT)
     };
     let hover = if selected {
-        rgb(0x598cd6).into()
+        rgb(palette::PRIMARY_HOVER).into()
     } else {
         accent.opacity(0.2)
     };
@@ -440,7 +442,12 @@ fn icon_button(name: &'static str, glyph: Glyph, selected: bool, cx: &App) -> Bu
                 .child("F"),
         ),
         // The 16px Lucide Square with its stroke and currentColor fill.
-        Glyph::Stop => b.child(div().size(unit(13.333)).rounded(unit(2.)).bg(rgb(0xffffff))),
+        Glyph::Stop => b.child(
+            div()
+                .size(unit(13.333))
+                .rounded(unit(2.))
+                .bg(rgb(palette::BRIGHT)),
+        ),
     }
 }
 

@@ -1,15 +1,50 @@
 // Each reader is the sole consumer of its stream. Check cancellation even when
 // output never stops, and avoid a blocking read when a descendant holds it open.
+use gpui_kit::SharedString;
 use std::{
+    collections::VecDeque,
     io::{self, Read},
     process::{Child, Command, Stdio},
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
 };
+
+pub(super) const LOG_LIMIT: usize = 32 * 1024;
+pub(super) type Log = Arc<Mutex<LogTail>>;
+
+#[derive(Default)]
+pub(super) struct LogTail {
+    bytes: VecDeque<u8>,
+    changed: bool,
+}
+
+impl LogTail {
+    pub(super) fn snapshot(&mut self) -> Option<SharedString> {
+        if !std::mem::take(&mut self.changed) {
+            return None;
+        }
+        Some(String::from_utf8_lossy(self.bytes.make_contiguous()).into())
+    }
+}
+
+// Drain stderr off the UI thread even if the Output dock is hidden.
+pub(super) fn capture(mut pipe: impl Read, log: Log) {
+    let mut block = [0; 4096];
+    while let Ok(count) = pipe.read(&mut block) {
+        if count == 0 {
+            break;
+        }
+        let mut tail = log.lock().unwrap_or_else(PoisonError::into_inner);
+        let discard = (tail.bytes.len() + count).saturating_sub(LOG_LIMIT);
+        tail.bytes.drain(..discard);
+        tail.bytes.extend(&block[..count]);
+        tail.changed = true;
+    }
+}
 
 pub(super) struct Output<T>(T, Arc<AtomicBool>);
 

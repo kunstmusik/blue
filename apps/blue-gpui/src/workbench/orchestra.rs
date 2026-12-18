@@ -1,6 +1,7 @@
 //! The draft owns the body editor. This dock only selects and displays it.
 use crate::panels::CodeViewport;
-use crate::project::{Preview, Target};
+use crate::project::{ProjectEditor, Target};
+use crate::style::palette;
 use gpui_kit::{
     component::{ActiveTheme, tooltip::Tooltip},
     prelude::FluentBuilder,
@@ -8,13 +9,16 @@ use gpui_kit::{
 };
 
 pub(super) struct Orchestra {
-    project: Entity<Preview>,
+    project: Entity<ProjectEditor>,
     viewport: CodeViewport,
 }
 
 impl Orchestra {
-    pub(super) fn new(project: Entity<Preview>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&project, |_, _, cx| cx.notify()).detach();
+    pub(super) fn new(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
+        cx.subscribe(&project, |_, _, _: &crate::project::DraftReplaced, cx| {
+            cx.notify()
+        })
+        .detach();
         Self {
             project,
             viewport: Default::default(),
@@ -47,7 +51,7 @@ impl Render for Orchestra {
                     .w(relative(0.32))
                     .max_w(rems(15.))
                     .min_w_0()
-                    .bg(rgb(0x10192a))
+                    .bg(rgb(palette::SIDEBAR))
                     .border_r_1()
                     .border_color(border)
                     .child(
@@ -84,11 +88,11 @@ impl Render for Orchestra {
                                     .cursor_pointer()
                                     .overflow_hidden()
                                     .border_l_2()
-                                    .border_color(rgb(0x10192a))
+                                    .border_color(rgb(palette::SIDEBAR))
                                     .when(selected == Some(id.as_str()), |row| {
-                                        row.bg(rgb(0x203556)).border_color(cx.theme().primary)
+                                        row.bg(rgb(palette::SELECTED_TAB)).border_color(cx.theme().primary)
                                     })
-                                    .hover(|row| row.bg(rgb(0x29466d)))
+                                    .hover(|row| row.bg(rgb(palette::BUTTON_HOVER)))
                                     .child(div().truncate().child(name))
                                     .child(
                                         div()
@@ -121,14 +125,14 @@ impl Render for Orchestra {
                     .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .bg(rgb(0x0d0d1a))
+                    .bg(rgb(palette::CANVAS))
                     .when_some(current, |el, item| {
                         el.child(
                             div()
                                 .px_3()
                                 .py_2()
                                 .truncate()
-                                .bg(rgb(0x151f36))
+                                .bg(rgb(palette::PANEL_HEADER))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child(format!(
                                     "{}   {}  ·  {}",

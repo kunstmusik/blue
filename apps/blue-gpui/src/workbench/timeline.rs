@@ -1,12 +1,15 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
 mod bar;
+mod drag;
+use crate::style::{palette, unit};
+use drag::{DragGuard, DragSpace};
 mod marker_controls;
 mod markers;
 mod marks;
 mod placement;
 mod ruler;
 mod structure;
-use crate::{engine::Player, project::Preview};
+use crate::{engine::Player, project::ProjectEditor};
 use blue_data::project::{MarkerEdit, MarkerPatch, MarkerState, Transport, TransportPatch};
 use markers::MarkerActivity;
 pub(super) use placement::SetPlacement;
@@ -33,13 +36,13 @@ use gpui_kit::{
     *,
 };
 
-const HEADER: f32 = (200. + 12.) / 16.;
+const HEADER: f32 = crate::style::rem_value(200. + 12.);
 const FIT_TICK: f32 = 4.;
 const MAX_TICKS: usize = 1024;
 const MAX_AXIS_WIDTH: f32 = (MAX_TICKS + 1) as f32 * FIT_TICK;
-const MAX_CUE_X: f32 = MAX_AXIS_WIDTH - 4. / 16.;
-const RULER_HEIGHT: f32 = 20. / 16.;
-const ROW: f32 = 22. / 16.;
+const MAX_CUE_X: f32 = MAX_AXIS_WIDTH - crate::style::rem_value(4.);
+const RULER_HEIGHT: f32 = crate::style::rem_value(20.);
+const ROW: f32 = crate::style::rem_value(22.);
 const MAX_ZOOM: u8 = 5;
 
 // The beat interval grows with the score. Even extreme coordinates must
@@ -80,7 +83,7 @@ impl Axis {
             )
         });
         if let Some(t) = transport.filter(|_| low == 0.) {
-            let base = t.ruler_pixels_per_beat() / 16.;
+            let base = t.ruler_pixels_per_beat() / f64::from(crate::style::BASE_REM);
             let limit = (f64::from(MAX_AXIS_WIDTH - FIT_TICK) / (high.ceil() + 1.))
                 .min(f64::from(MAX_CUE_X) / extent);
             if base > 0. && base <= limit {
@@ -152,7 +155,7 @@ impl Axis {
     }
 
     fn pixels_per_beat(self) -> f64 {
-        f64::from(self.spacing) * 16. / self.interval
+        f64::from(self.spacing) * f64::from(crate::style::BASE_REM) / self.interval
     }
 
     fn grid_beat(self, tick: usize) -> f64 {
@@ -237,7 +240,7 @@ struct Location(usize, usize, usize);
 
 pub(super) struct Timeline {
     pub(super) follow_playhead: bool,
-    project: Entity<Preview>,
+    project: Entity<ProjectEditor>,
     groups: Vec<TimelineGroup>,
     path: Vec<PlacementKey>,
     zoom: u8,
@@ -265,7 +268,7 @@ struct Section<'a> {
 
 impl Timeline {
     pub(super) fn new(
-        project: Entity<Preview>,
+        project: Entity<ProjectEditor>,
         groups: Vec<TimelineGroup>,
         player: Entity<Player>,
         cx: &mut Context<Self>,
@@ -473,7 +476,7 @@ impl Timeline {
             .left(rems(left))
             .top(rems(ROW * lane as f32))
             .w(rems(width))
-            .h(rems(ROW - 1. / 16.))
+            .h(rems(ROW - crate::style::rem_value(1.)))
             .overflow_hidden()
             .child(bar::paint(
                 item.color,
@@ -556,17 +559,17 @@ impl Timeline {
             .h(rems(ROW * count as f32))
             .flex_none()
             .border_b_1()
-            .border_color(rgb(0x2a2a2a))
+            .border_color(rgb(palette::LAYER_EDGE))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .w(rems(axis.header))
                     .flex_none()
-                    .pr(rems(12. / 16.))
-                    .text_size(rems(12. / 16.))
+                    .pr(unit(12.))
+                    .text_size(unit(12.))
                     .line_height(rems(1.))
-                    .bg(rgb(0x101828))
+                    .bg(rgb(palette::LAYER_HEADER))
                     .child(
                         div()
                             .flex()
@@ -574,7 +577,7 @@ impl Timeline {
                             .h_full()
                             .flex_1()
                             .min_w_0()
-                            .bg(rgb(0x16213e))
+                            .bg(rgb(palette::SURFACE))
                             .px_2()
                             .gap_1()
                             .font_weight(if cfg!(target_os = "macos") {
@@ -582,14 +585,14 @@ impl Timeline {
                             } else {
                                 FontWeight::NORMAL
                             })
-                            .text_color(rgb(0xdce4f0))
+                            .text_color(rgb(palette::LAYER_TEXT))
                             .child(div().truncate().flex_1().child(name))
                             .when(!flags.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .text_size(rems(11. / 16.))
+                                        .text_size(unit(11.))
                                         .truncate()
-                                        .text_color(rgb(0x9daac2))
+                                        .text_color(rgb(palette::LAYER_DETAIL))
                                         .child(flags.join("  ")),
                                 )
                             }),
@@ -600,7 +603,7 @@ impl Timeline {
                     .relative()
                     .w(rems(axis.width()))
                     .h_full()
-                    .bg(rgb(0x0d0d1a))
+                    .bg(rgb(palette::CANVAS))
                     .children((0..=axis.ticks).map(|i| {
                         // Fixed one-pixel grid lines are separators only.
                         div()
@@ -609,7 +612,7 @@ impl Timeline {
                             .bottom_0()
                             .left(rems(i as f32 * axis.spacing))
                             .w(px(1.))
-                            .bg(rgb(0x404040))
+                            .bg(rgb(palette::GRID_LINE))
                     }))
                     .child(blank)
                     .children(layer.objects.iter().enumerate().map(|(i, item)| {
@@ -660,11 +663,11 @@ impl Timeline {
                     .ghost()
                     .compact()
                     .min_w_0()
-                    .size(rems(22. / 16.))
+                    .size(unit(22.))
                     .p_0()
                     .child(
                         div()
-                            .text_size(rems(14. / 16.))
+                            .text_size(unit(14.))
                             .line_height(rems(1.))
                             .child(label),
                     )
@@ -726,8 +729,7 @@ impl Render for Timeline {
         let invalidated = self.gesture.as_ref().is_some_and(|g| {
             !editable
                 || transport.map(|t| &t.patch) != Some(&g.base)
-                || window.rem_size() != g.rem
-                || header != g.axis.header
+                || !g.space.matches(window.rem_size(), header)
         });
         if invalidated {
             self.gesture = None;
@@ -759,7 +761,7 @@ impl Render for Timeline {
         let axis = self
             .gesture
             .as_ref()
-            .map(|g| g.axis)
+            .map(|g| g.space.axis)
             .or(self
                 .marker_activity
                 .as_ref()
@@ -809,12 +811,12 @@ impl Render for Timeline {
                     .when(show_group, |el| {
                         el.child(
                             div()
-                                .bg(rgb(0x16213e))
-                                .text_size(rems(12. / 16.))
+                                .bg(rgb(palette::SURFACE))
+                                .text_size(unit(12.))
                                 .line_height(rems(ROW))
                                 .px_2()
                                 .truncate()
-                                .text_color(rgb(0xdce4f0))
+                                .text_color(rgb(palette::LAYER_TEXT))
                                 .child(if section.name.is_empty() {
                                     label.to_owned()
                                 } else {
@@ -857,7 +859,7 @@ impl Render for Timeline {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(0x0d0d1a))
+            .bg(rgb(palette::CANVAS))
             .child(
                 div()
                     .flex()
@@ -865,12 +867,12 @@ impl Render for Timeline {
                     .items_center()
                     .gap_1()
                     .px_2()
-                    .h(rems(28. / 16.))
-                    .text_size(rems(12. / 16.))
+                    .h(unit(28.))
+                    .text_size(unit(12.))
                     .line_height(rems(1.))
-                    .bg(rgb(0x16213e))
+                    .bg(rgb(palette::SURFACE))
                     .border_b_1()
-                    .border_color(rgba(0x0f346066))
+                    .border_color(rgba(palette::DIVIDER))
                     .when(nested, |el| {
                         el.child(
                             div().debug_selector(|| "timeline-back".into()).child(
@@ -878,7 +880,7 @@ impl Render for Timeline {
                                     .label("Back")
                                     .ghost()
                                     .compact()
-                                    .h(rems(22. / 16.))
+                                    .h(unit(22.))
                                     .on_click(cx.listener(|s, _, _, cx| s.navigate(None, cx))),
                             ),
                         )
@@ -891,10 +893,10 @@ impl Render for Timeline {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .rounded(rems(3. / 16.))
+                                        .rounded(unit(3.))
                                         .px_2()
-                                        .py(rems(2. / 16.))
-                                        .bg(rgba(0x6b9ee833))
+                                        .py(unit(2.))
+                                        .bg(rgba(palette::SELECTION))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child("Score"),
                                 )

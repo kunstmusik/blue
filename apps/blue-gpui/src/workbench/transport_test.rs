@@ -1,20 +1,20 @@
 use super::{
-    Command, Playback, Preview, Workbench,
+    Command, Playback, ProjectEditor, Workbench,
     transport::format::{clock, playhead},
-    zoom_test::{init, open},
 };
 use crate::Input;
+use crate::test_support::{init, open};
 use gpui_kit::{self as gpui, App, Entity, Modifiers, TestAppContext, VisualTestContext, px, size};
 use std::sync::atomic::Ordering;
 
-const XML: &str = include_str!("../../samples/Untitled.blue");
+use crate::test_support::UNTITLED as XML;
 
 fn setup(
     cx: &mut TestAppContext,
 ) -> (
     tempfile::TempDir,
     Entity<Workbench>,
-    Entity<Preview>,
+    Entity<ProjectEditor>,
     VisualTestContext,
 ) {
     init(cx);
@@ -23,7 +23,7 @@ fn setup(
     let xml = XML.replacen("<score>", r#"<markersList><marker name="A" time="1"/><marker name="B" time="3"/></markersList>
     <score><timeContext><tempoMap><enabled>true</enabled><beatTempoPair beat="0" tempo="120"/></tempoMap></timeContext>"#,1);
     std::fs::write(&path, xml).unwrap();
-    let (shell, view) = open(cx, Input::from(Preview::open(path, true)));
+    let (shell, view) = open(cx, Input::from(ProjectEditor::open(path, true)));
     view.run_until_parked();
     let p = cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
@@ -98,7 +98,7 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     assert!(!cx.read(dirty));
-    let saved = Preview::open(dir.path().join("cues.blue"), false);
+    let saved = ProjectEditor::open(dir.path().join("cues.blue"), false);
     assert_eq!(saved.transport().unwrap().patch.range, cx.read(patch).range);
     assert_eq!(saved.csd(), cx.read(|cx| project.read(cx).csd()));
     let undo = prepare(&mut view);
@@ -286,7 +286,7 @@ fn clock_carries_milliseconds_across_minutes() {
 
 #[test]
 fn details_preserve_large_coordinates_and_display_the_effective_clock() {
-    let mut t = Preview::untitled().transport().unwrap().clone();
+    let mut t = ProjectEditor::untitled().transport().unwrap().clone();
     t.patch.range.start = 100_000.;
     t.patch.range.end = 100_001.;
     let lines = super::transport::details(&t, t.patch.range, Some(0.25));

@@ -1,0 +1,98 @@
+//! Blue's existing Electron palette and 100% CSS-pixel baseline.
+//! Authored score colors are computed separately by the score bar renderer.
+use gpui_kit::{component::Theme, *};
+
+pub(crate) const BASE_REM: f32 = 16.;
+
+pub(crate) const fn rem_value(design_px: f32) -> f32 {
+    design_px / BASE_REM
+}
+
+pub(crate) fn unit(design_px: f32) -> Rems {
+    rems(rem_value(design_px))
+}
+
+pub(crate) fn scale(rem: Pixels) -> f32 {
+    rem / px(BASE_REM)
+}
+
+pub(crate) mod palette {
+    pub(crate) const BACKGROUND: u32 = 0x1a1a2e;
+    pub(crate) const CANVAS: u32 = 0x0d0d1a;
+    pub(crate) const ACTIVE_LINE: u32 = 0x141d33;
+    pub(crate) const SURFACE: u32 = 0x16213e;
+    pub(crate) const SIDEBAR: u32 = 0x10192a;
+    pub(crate) const PANEL_HEADER: u32 = 0x151f36;
+    pub(crate) const SELECTED_TAB: u32 = 0x203556;
+    pub(crate) const BORDER: u32 = 0x273c5e;
+    pub(crate) const SURFACE_EDGE: u32 = 0x0f3460;
+    pub(crate) const FOREGROUND: u32 = 0xdbe2ef;
+    pub(crate) const MUTED: u32 = 0x9aa8c2;
+    pub(crate) const EMPHASIS: u32 = 0xeef4ff;
+    pub(crate) const PRIMARY: u32 = 0x6b9ee8;
+    pub(crate) const ON_PRIMARY: u32 = 0x08101e;
+    pub(crate) const PRIMARY_HOVER: u32 = 0x598cd6;
+    pub(crate) const BRIGHT: u32 = 0xffffff;
+    pub(crate) const POPOVER: u32 = 0x1e1e3a;
+    pub(crate) const BUTTON: u32 = 0x172b49;
+    pub(crate) const BUTTON_HOVER: u32 = 0x29466d;
+    pub(crate) const FOCUS: u32 = 0x60a5fa;
+    pub(crate) const DANGER: u32 = 0xf87171;
+    pub(crate) const WARNING: u32 = 0xfac875;
+    pub(crate) const SYNTAX_PAUSED: u32 = 0xabb6cc;
+    pub(crate) const SYNTAX_RECOVERY: u32 = 0xf8bb65;
+    pub(crate) const SYNTAX_VALID: u32 = 0x66d6b2;
+
+    pub(crate) const LAYER_HEADER: u32 = 0x101828;
+    pub(crate) const LAYER_TEXT: u32 = 0xdce4f0;
+    pub(crate) const LAYER_DETAIL: u32 = 0x9daac2;
+    pub(crate) const LAYER_EDGE: u32 = 0x2a2a2a;
+    pub(crate) const GRID_LINE: u32 = 0x404040;
+    pub(crate) const MARKER_LABEL: u32 = 0xe1bb6f;
+    pub(crate) const MARKER_FLAG: u32 = 0xffd68a;
+    pub(crate) const RANGE_START: u32 = 0x05df72;
+    pub(crate) const RANGE_END: u32 = 0xfdc700;
+    pub(crate) const PLAYHEAD: u32 = 0xff6900;
+
+    // RGBA, with the alpha byte last.
+    pub(crate) const ACCENT: u32 = 0x5677b675;
+    pub(crate) const READOUT: u32 = 0x0d0d1ad9;
+    pub(crate) const SELECTION: u32 = 0x6b9ee833;
+    pub(crate) const SELECTION_EDGE: u32 = 0x6b9ee866;
+    pub(crate) const DIVIDER: u32 = 0x0f346066;
+    pub(crate) const FAINT_DIVIDER: u32 = 0x0f346033;
+    pub(crate) const TICK_MAJOR: u32 = 0xffffff2e;
+    pub(crate) const TICK_MINOR: u32 = 0xffffff14;
+    pub(crate) const MARKER_FILL: u32 = 0xf59e0bb3;
+    pub(crate) const MARKER_EDGE: u32 = 0xf59e0bcc;
+    pub(crate) const LOOP_FILL: u32 = 0x00c9501a;
+    pub(crate) const LOOP_EDGE: u32 = 0x00c95033;
+    pub(crate) const RANGE_FILL: u32 = 0x00c9500d;
+}
+
+pub(crate) fn apply_theme(cx: &mut App) {
+    Theme::update(cx, |t| {
+        t.background = rgb(palette::BACKGROUND).into();
+        t.foreground = rgb(palette::FOREGROUND).into();
+        t.muted_foreground = rgb(palette::MUTED).into();
+        t.border = rgb(palette::BORDER).into();
+        t.primary = rgb(palette::PRIMARY).into();
+        t.popover = rgb(palette::POPOVER).into();
+        t.popover_foreground = rgb(palette::EMPHASIS).into();
+        t.accent = rgba(palette::ACCENT).into();
+        t.tokens.accent = t.accent.into();
+        t.accent_foreground = rgb(palette::BRIGHT).into();
+        t.tab_bar = rgb(palette::SIDEBAR).into();
+        t.tab = t.tab_bar;
+        t.tab_active = rgb(palette::SELECTED_TAB).into();
+        t.tab_active_foreground = rgb(palette::EMPHASIS).into();
+        t.tab_foreground = rgb(palette::MUTED).into();
+        t.button = rgb(palette::BUTTON).into();
+        t.button_hover = rgb(palette::BUTTON_HOVER).into();
+        t.button_foreground = t.foreground;
+        let style = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
+        style.editor_background = Some(rgb(palette::CANVAS).into());
+        style.editor_active_line = Some(rgb(palette::ACTIVE_LINE).into());
+        style.editor_gutter_background = style.editor_background;
+    });
+}

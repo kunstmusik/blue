@@ -61,7 +61,7 @@ fn create_first_phrase_at_a_snapped_pointer_and_restore_its_key(cx: &mut TestApp
     assert_eq!(cx.read(state), (created, selection, true));
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
-    let reopened = Preview::open(dir.path().join("score.blue"), true);
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
     let groups = reopened.history().unwrap().document().score_timeline();
     assert_eq!(groups[0].layers[0].objects[0].start_beat, 1.);
     assert_eq!(groups[0].layers[0].objects[0].name, "GenericScore");

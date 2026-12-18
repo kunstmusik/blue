@@ -1,5 +1,6 @@
 //! Project snap controls and the marker row entry in the ruler menu.
 use super::{markers::MarkerRevision, *};
+use crate::style::{palette, unit};
 use blue_data::project::MARKER_SNAP_VALUES;
 use gpui_kit::component::{
     Icon, IconName,
@@ -22,18 +23,18 @@ impl Timeline {
         let ruler_timeline = timeline.clone();
         let ruler_revision = revision.clone();
         let color = if enabled {
-            rgb(0xdbe2ef)
+            rgb(palette::FOREGROUND)
         } else {
-            rgb(0x9aa8c2)
+            rgb(palette::MUTED)
         };
         let border = if enabled {
-            rgba(0x6b9ee866)
+            rgba(palette::SELECTION_EDGE)
         } else {
-            rgba(0x0f346066)
+            rgba(palette::DIVIDER)
         };
         let label = |text: String| {
             div()
-                .text_size(rems(12. / 16.))
+                .text_size(unit(12.))
                 .line_height(rems(1.))
                 .font_weight(if cfg!(target_os = "macos") {
                     FontWeight::LIGHT
@@ -54,11 +55,11 @@ impl Timeline {
         let split = div()
             .flex()
             .items_center()
-            .h(rems(22. / 16.))
-            .rounded(rems(4. / 16.))
+            .h(unit(22.))
+            .rounded(unit(4.))
             .border_1()
             .border_color(border)
-            .when(enabled, |el| el.bg(rgba(0x6b9ee833)))
+            .when(enabled, |el| el.bg(rgba(palette::SELECTION)))
             .child(
                 div()
                     .debug_selector(|| "timeline-snap-toggle".into())
@@ -66,7 +67,7 @@ impl Timeline {
                     .child(
                         button("timeline-snap-toggle")
                             .toggled(enabled)
-                            .px(rems(6. / 16.))
+                            .px(unit(6.))
                             .child(
                                 label(format!("Snap: {}", snap_label(value).1)).text_color(color),
                             )
@@ -90,12 +91,12 @@ impl Timeline {
                     .child(
                         button("timeline-snap-menu")
                             .min_w_0()
-                            .w(rems(20. / 16.))
+                            .w(unit(20.))
                             .accessibility_label("Configure snap value")
-                            .px(rems(4. / 16.))
+                            .px(unit(4.))
                             .child(
                                 Icon::new(IconName::ChevronDown)
-                                    .size(rems(12. / 16.))
+                                    .size(unit(12.))
                                     .text_color(color),
                             )
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |mut menu, w, cx| {
@@ -129,20 +130,20 @@ impl Timeline {
             .flex()
             .flex_none()
             .items_center()
-            .text_size(rems(12. / 16.))
-            .gap(rems(6. / 16.))
+            .text_size(unit(12.))
+            .gap(unit(6.))
             .child(split)
             .child(
                 div()
                     .debug_selector(|| "timeline-ruler-menu".into())
-                    .h(rems(22. / 16.))
-                    .rounded(rems(4. / 16.))
+                    .h(unit(22.))
+                    .rounded(unit(4.))
                     .border_1()
-                    .border_color(rgba(0x0f346066))
+                    .border_color(rgba(palette::DIVIDER))
                     .child(
                         button("timeline-ruler-menu")
-                            .px(rems(8. / 16.))
-                            .child(label("Ruler".to_string()).text_color(rgb(0xdbe2ef)))
+                            .px(unit(8.))
+                            .child(label("Ruler".to_string()).text_color(rgb(palette::FOREGROUND)))
                             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
                                 let (timeline, revision) =
                                     (ruler_timeline.clone(), ruler_revision.clone());

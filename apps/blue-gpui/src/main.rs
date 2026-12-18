@@ -10,6 +10,9 @@ mod menus;
 mod panels;
 mod project;
 mod recents;
+mod style;
+#[cfg(test)]
+mod test_support;
 mod welcome;
 mod workbench;
 mod zoom;
@@ -110,7 +113,7 @@ fn bind_actions(cx: &mut App) {
         KeyBinding::new(redo, RedoProject, None),
     ]);
     cx.on_action(|_: &NewProject, cx| {
-        open_workbench(Input::from(project::Preview::untitled()), cx)
+        open_workbench(Input::from(project::ProjectEditor::untitled()), cx)
     })
     .on_action(|_: &OpenDemo, cx| open_workbench(csd_demo(), cx))
     .on_action(|_: &Quit, cx| Workbench::quit(cx));
@@ -122,11 +125,11 @@ enum Input {
         text: String,
         directory: Option<PathBuf>,
     },
-    Project(Box<project::Preview>),
+    Project(Box<project::ProjectEditor>),
 }
 
-impl From<project::Preview> for Input {
-    fn from(preview: project::Preview) -> Self {
+impl From<project::ProjectEditor> for Input {
+    fn from(preview: project::ProjectEditor) -> Self {
         Self::Project(Box::new(preview))
     }
 }
@@ -145,12 +148,12 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("blue"))
     {
-        return Ok(Input::from(project::Preview::load(std::path::absolute(
-            path,
-        )?)));
+        return Ok(Input::from(project::ProjectEditor::load(
+            std::path::absolute(path)?,
+        )));
     }
     let Some(path) = path else {
-        return Ok(Input::from(project::Preview::untitled()));
+        return Ok(Input::from(project::ProjectEditor::untitled()));
     };
     let path = path.canonicalize()?;
     Ok(Input::Editor {
@@ -199,7 +202,7 @@ fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Inpu
     {
         return Err(usage());
     }
-    Ok(Input::from(project::Preview::with_runtime(
+    Ok(Input::from(project::ProjectEditor::with_runtime(
         std::path::absolute(path)?,
         edit,
         java,
@@ -219,31 +222,16 @@ fn configure(cx: &mut App) {
     csound::register();
     Theme::change(ThemeMode::Dark, None, cx);
     fonts::install(cx);
-    Theme::update(cx, |t| {
-        t.background = rgb(0x1a1a2e).into();
-        t.foreground = rgb(0xdbe2ef).into();
-        t.muted_foreground = rgb(0x9aa8c2).into();
-        t.border = rgb(0x273c5e).into();
-        t.primary = rgb(0x6b9ee8).into();
-        t.popover = rgb(0x1e1e3a).into();
-        t.popover_foreground = rgb(0xeef4ff).into();
-        t.accent = rgba(0x5677b675).into();
-        t.tokens.accent = t.accent.into();
-        t.accent_foreground = rgb(0xffffff).into();
-        t.tab_bar = rgb(0x10192a).into();
-        t.tab = t.tab_bar;
-        t.tab_active = rgb(0x203556).into();
-        t.tab_active_foreground = rgb(0xeef4ff).into();
-        t.tab_foreground = rgb(0x9aa8c2).into();
-        t.button = rgb(0x172b49).into();
-        t.button_hover = rgb(0x29466d).into();
-        t.button_foreground = t.foreground;
-        let style = &mut std::sync::Arc::make_mut(&mut t.highlight_theme).style;
-        style.editor_background = Some(rgb(0x0d0d1a).into());
-        style.editor_active_line = Some(rgb(0x141d33).into());
-        style.editor_gutter_background = style.editor_background;
-    });
+    style::apply_theme(cx);
     bind_actions(cx);
+}
+
+// A native window outlives its Kit content when replace_root is used.
+fn window_content_id(window: &Window, cx: &App) -> Option<EntityId> {
+    window
+        .root::<gpui::component::Root>()
+        .flatten()
+        .map(|root| root.read(cx).view().entity_id())
 }
 
 fn open_app_window<V: Render>(

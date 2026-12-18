@@ -1,26 +1,114 @@
-use super::{Preview, ScoreRevealed, Target};
+use super::{ProjectEditor, ScoreRevealed, Target};
+use crate::style::{palette, unit};
 use gpui_kit::{
     base::ElementExt,
     component::{ActiveTheme, input::Editor},
     prelude::FluentBuilder,
     *,
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 type CaretLocation = (EntityId, usize, Size<Pixels>, Pixels);
 
 pub(crate) struct ProjectDetails {
-    project: Entity<Preview>,
+    project: Entity<ProjectEditor>,
+    text: DetailsText,
     scroll: ScrollHandle,
     score_scroll: ScrollHandle,
     revealed: Rc<Cell<Option<CaretLocation>>>,
     _subscriptions: [Subscription; 2],
 }
 
+#[derive(Default)]
+struct DetailsText {
+    // One editor owns one document for the lifetime of this pane. Paths can
+    // change on Save As without changing the document's committed revision.
+    revision: Option<u32>,
+    has_draft: bool,
+    java_enabled: bool,
+    path: Option<PathBuf>,
+    fields: Vec<(&'static str, SharedString)>,
+    score_rows: Vec<(String, SharedString)>,
+    diagnostics: Vec<SharedString>,
+}
+
+impl DetailsText {
+    fn refresh(&mut self, project: &ProjectEditor) {
+        let document = project.session.document();
+        let revision = document.map(|doc| doc.revision());
+        let has_draft = project.draft.is_some();
+        let java_enabled = project.java_enabled();
+        let path = project.path();
+        if self.fields.is_empty()
+            || self.revision != revision
+            || self.has_draft != has_draft
+            || self.java_enabled != java_enabled
+            || self.path.as_deref() != path
+        {
+            let source = path.map_or_else(
+                || SharedString::from("Untitled"),
+                |p| p.display().to_string().into(),
+            );
+            self.fields.clear();
+            self.fields.push(("FILE", source));
+            if !has_draft && let Some(data) = document.and_then(|doc| doc.project()) {
+                let view = data.view();
+                self.fields.extend([
+                    ("TITLE", view.title.into()),
+                    (
+                        "FIRST INSTRUMENT ASSIGNMENT",
+                        view.arrangement_id.unwrap_or("None").into(),
+                    ),
+                    ("SCORE", view.score_text.into()),
+                ]);
+            }
+            if java_enabled {
+                self.fields.push((
+                    "JAVA",
+                    SharedString::new_static("Play runs project scripts with your permissions."),
+                ));
+            }
+            self.path = path.map(PathBuf::from);
+            self.java_enabled = java_enabled;
+        }
+        if self.revision != revision || self.has_draft != has_draft {
+            self.score_rows.clear();
+            if has_draft {
+                self.score_rows
+                    .extend(
+                        project
+                            .session
+                            .targets
+                            .iter()
+                            .enumerate()
+                            .map(|(index, target)| {
+                                (
+                                    target.id.clone(),
+                                    format!("{} · {}", index + 1, target.name).into(),
+                                )
+                            }),
+                    );
+            }
+            self.revision = revision;
+            self.has_draft = has_draft;
+        }
+        if self.diagnostics != project.diagnostics() {
+            self.diagnostics.clear();
+            self.diagnostics
+                .extend(project.diagnostics().iter().map(SharedString::from));
+        }
+    }
+}
+
 impl ProjectDetails {
-    pub(crate) fn new(project: Entity<Preview>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
+        let mut text = DetailsText::default();
+        text.refresh(project.read(cx));
         let subscriptions = [
-            cx.observe(&project, |_, _, cx| cx.notify()),
+            cx.observe(&project, |view, project, cx| {
+                view.text.refresh(project.read(cx));
+                cx.notify();
+            }),
             cx.subscribe(&project, |view, project, _: &ScoreRevealed, cx| {
                 view.revealed.set(None);
                 if let Some((index, _)) = project.read(cx).selected_phrase() {
@@ -31,39 +119,12 @@ impl ProjectDetails {
         ];
         Self {
             project,
+            text,
             scroll: Default::default(),
             score_scroll: Default::default(),
             revealed: Default::default(),
             _subscriptions: subscriptions,
         }
-    }
-
-    fn fields(project: &Preview) -> Vec<(&'static str, String)> {
-        let source = project
-            .path()
-            .map_or_else(|| "Untitled".into(), |p| p.display().to_string());
-        let mut fields = vec![("FILE", source)];
-        if project.draft.is_none()
-            && let Some(document) = project.session.document()
-            && let Some(data) = document.project()
-        {
-            let view = data.view();
-            fields.extend([
-                ("TITLE", view.title.into()),
-                (
-                    "FIRST INSTRUMENT ASSIGNMENT",
-                    view.arrangement_id.unwrap_or("None").into(),
-                ),
-                ("SCORE", view.score_text.into()),
-            ]);
-        }
-        if project.java_enabled() {
-            fields.push((
-                "JAVA",
-                "Play runs project scripts with your permissions.".into(),
-            ));
-        }
-        fields
     }
 }
 
@@ -75,7 +136,6 @@ impl Render for ProjectDetails {
         let revealed = self.revealed.clone();
         let project = self.project.read(cx);
         let title = project.draft.as_ref().map(|d| d.title.clone());
-        let fields = Self::fields(project);
         let editor = self.project.clone();
         div()
             .id("project-details")
@@ -102,41 +162,47 @@ impl Render for ProjectDetails {
                             .track_scroll(&self.score_scroll)
                             .max_h(rems(8.))
                             .overflow_y_scroll()
-                            .children(project.session.targets.iter().enumerate().map(|(i, t)| {
-                                let editor = editor.clone();
-                                let id = t.id.clone();
-                                let selected = draft.base.target.as_ref() == Some(&id);
-                                div()
-                                    .id(id.clone())
-                                    .debug_selector(|| format!("score-{i}"))
-                                    .h(row_height)
-                                    .line_height(row_height)
-                                    .text_size(rems(0.875))
-                                    .px(rems(0.5))
-                                    .truncate()
-                                    .cursor_pointer()
-                                    .when(selected, |row| {
-                                        row.bg(cx.theme().accent)
-                                            .text_color(cx.theme().accent_foreground)
-                                    })
-                                    .hover(|row| row.bg(cx.theme().muted))
-                                    .child(format!("{} · {}", i + 1, t.name))
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
-                                    })
-                                    .on_click(move |_, window, cx| {
-                                        editor.update(cx, |p, cx| {
-                                            p.request_switch(Target::Score(id.clone()), window, cx)
-                                        });
-                                    })
-                            })),
+                            .children(self.text.score_rows.iter().enumerate().map(
+                                |(i, (id, label))| {
+                                    let editor = editor.clone();
+                                    let id = id.clone();
+                                    let selected = draft.base.target.as_ref() == Some(&id);
+                                    div()
+                                        .id(id.clone())
+                                        .debug_selector(|| format!("score-{i}"))
+                                        .h(row_height)
+                                        .line_height(row_height)
+                                        .text_size(rems(0.875))
+                                        .px(rems(0.5))
+                                        .truncate()
+                                        .cursor_pointer()
+                                        .when(selected, |row| {
+                                            row.bg(cx.theme().accent)
+                                                .text_color(cx.theme().accent_foreground)
+                                        })
+                                        .hover(|row| row.bg(cx.theme().muted))
+                                        .child(label.clone())
+                                        .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                            window.prevent_default()
+                                        })
+                                        .on_click(move |_, window, cx| {
+                                            editor.update(cx, |p, cx| {
+                                                p.request_switch(
+                                                    Target::Score(id.clone()),
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                        })
+                                },
+                            )),
                     )
-                    .when(project.session.targets.is_empty(), |el| {
+                    .when(self.text.score_rows.is_empty(), |el| {
                         el.child("No GenericScore to edit.")
                     })
                     .child(
                         div()
-                            .text_color(rgb(0xfac875))
+                            .text_color(rgb(palette::WARNING))
                             .child(project.message.clone()),
                     )
                     .child(if project.java_enabled() {
@@ -145,24 +211,24 @@ impl Render for ProjectDetails {
                         "Apply to refresh playback. Save writes to disk."
                     })
             }))
-            .children(fields.into_iter().map(|(label, value)| {
+            .children(self.text.fields.iter().cloned().map(|(label, value)| {
                 div()
                     .pb_3()
                     .child(
                         div()
-                            .text_size(rems(11. / 16.))
+                            .text_size(unit(11.))
                             .text_color(cx.theme().muted_foreground)
                             .child(label),
                     )
                     .child(div().pt_1().child(value))
             }))
-            .children(project.diagnostics().iter().map(|message| {
+            .children(self.text.diagnostics.iter().map(|message| {
                 div()
                     .pb_2()
                     .text_color(if project.session.csd.is_none() {
-                        rgb(0xf87171)
+                        rgb(palette::DANGER)
                     } else {
-                        rgb(0xfac875)
+                        rgb(palette::WARNING)
                     })
                     .child(message.clone())
             }))
@@ -205,7 +271,7 @@ impl Render for ProjectDetails {
     }
 }
 
-pub struct Unavailable(pub Entity<Preview>);
+pub struct Unavailable(pub Entity<ProjectEditor>);
 
 impl Render for Unavailable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -217,11 +283,11 @@ impl Render for Unavailable {
             .size_full()
             .overflow_y_scroll()
             .p_4()
-            .bg(rgb(0x0d0d1a))
+            .bg(rgb(palette::CANVAS))
             .child(
                 div()
                     .text_size(rems(1.))
-                    .text_color(if waiting { cx.theme().foreground } else { rgb(0xf87171).into() })
+                    .text_color(if waiting { cx.theme().foreground } else { rgb(palette::DANGER).into() })
                     .child(if waiting {
                         "Java enabled for this project. Play runs scripts with your permissions and generates the CSD."
                     } else { "Project playback unavailable" }),
@@ -238,7 +304,7 @@ impl Render for Unavailable {
 
 #[cfg(test)]
 mod tests {
-    use super::{Preview, ProjectDetails};
+    use super::{DetailsText, ProjectDetails, ProjectEditor};
     use gpui_kit::{
         self as gpui, AppContext, Focusable, TestAppContext,
         component::{Root, Theme},
@@ -246,13 +312,33 @@ mod tests {
     };
     use std::path::PathBuf;
 
+    #[test]
+    fn details_reuse_shared_strings_until_the_project_projection_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a long project name for shared text.blue");
+        let mut preview = ProjectEditor::load(path.clone());
+        let mut text = DetailsText::default();
+        text.refresh(&preview);
+        let file = text.fields[0].1.clone();
+        let failure = text.diagnostics[0].clone();
+        text.refresh(&preview);
+        assert_eq!(file.as_ptr(), text.fields[0].1.as_ptr());
+        assert_eq!(failure.as_ptr(), text.diagnostics[0].as_ptr());
+
+        std::fs::write(&path, crate::test_support::UNTITLED).unwrap();
+        preview = ProjectEditor::load(path);
+        text.refresh(&preview);
+        assert!(text.diagnostics.is_empty());
+        assert!(text.fields.iter().any(|(label, _)| *label == "TITLE"));
+    }
+
     #[gpui::test]
     fn constrained_project_reveals_the_title_caret_after_reflow(cx: &mut TestAppContext) {
         cx.update(gpui::init);
         let mut editor = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
             let project = cx.new(|cx| {
-                let mut preview = Preview::open(
+                let mut preview = ProjectEditor::open(
                     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                         .join("../../rust/crates/blue-data/tests/targets.blue"),
                     true,

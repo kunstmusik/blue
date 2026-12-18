@@ -1,10 +1,6 @@
-use super::{Axis, MAX_ZOOM, Preview};
+use super::{Axis, MAX_ZOOM, ProjectEditor};
 use crate::{
-    Input,
-    workbench::{
-        Playback, Workbench,
-        zoom_test::{init, open},
-    },
+    workbench::{Playback, Workbench},
     zoom,
 };
 use gpui_kit::{
@@ -12,7 +8,7 @@ use gpui_kit::{
     component::dock::DockPlacement, point, px, size,
 };
 
-const TARGETS: &str = include_str!("../../../../../rust/crates/blue-data/tests/targets.blue");
+use crate::test_support::TARGETS;
 const FIRST: &str = "timeline-block-0-0-0";
 const SECOND: &str = "timeline-block-0-0-1";
 
@@ -22,16 +18,10 @@ fn setup(
 ) -> (
     tempfile::TempDir,
     Entity<Workbench>,
-    Entity<Preview>,
+    Entity<ProjectEditor>,
     VisualTestContext,
 ) {
-    init(cx);
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("score.blue");
-    std::fs::write(&path, xml).unwrap();
-    let (shell, view) = open(cx, Input::from(Preview::open(path, true)));
-    view.simulate_resize(size(px(1300.), px(920.)));
-    view.run_until_parked();
+    let (dir, shell, view) = crate::test_support::open_score(cx, xml, true);
     let p = cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
@@ -56,7 +46,7 @@ fn ruler_point(view: &mut VisualTestContext, x: f32) -> gpui::Point<gpui::Pixels
     point(ruler.left() + px(x), ruler.center().y)
 }
 
-fn edit(view: &mut VisualTestContext, p: &Entity<Preview>, text: &'static str) {
+fn edit(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &'static str) {
     view.update(|window, cx| {
         let score = p.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |e, cx| {
@@ -142,7 +132,7 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
     view.dispatch_action(crate::RedoProject);
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
-    let saved = Preview::open(dir.path().join("score.blue"), true);
+    let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
     let after = saved.history().unwrap().document().score_targets();
     assert_eq!(after[0].text, targets[0].text);
     assert!(after[1].text.contains("660"));
@@ -246,7 +236,7 @@ fn generation_failure_leaves_the_score_available_for_repair(cx: &mut TestAppCont
 
 #[test]
 fn ruler_is_bounded_for_negative_and_large_authored_positions() {
-    let p = Preview::untitled();
+    let p = ProjectEditor::untitled();
     let mut groups = p.history().unwrap().document().keyed_score_timeline();
     let layer = &mut groups[0].layers[0];
     for (start, duration) in [
@@ -1269,7 +1259,7 @@ fn save_and_save_as_publish_the_active_marker_name(cx: &mut TestAppContext) {
     let original = dir.path().join("score.blue");
     let copy = dir.path().join("copy.blue");
     let disk_name = |path: &std::path::Path| {
-        Preview::open(path.to_owned(), true)
+        ProjectEditor::open(path.to_owned(), true)
             .marker_state()
             .unwrap()
             .markers[0]
@@ -1336,7 +1326,7 @@ fn clean_project_close_and_quit_guard_an_active_marker_rename(cx: &mut TestAppCo
             assert!(p.history().unwrap().dirty());
         });
         assert_ne!(
-            Preview::open(file.clone(), true)
+            ProjectEditor::open(file.clone(), true)
                 .marker_state()
                 .unwrap()
                 .markers[0]

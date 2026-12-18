@@ -1,12 +1,12 @@
 //! Timeline owns a transient selection until a matching left release.
 //! Losing focus, capture, the original revision or the coordinate system cancels it.
 use super::*;
+use crate::style::{palette, unit};
 use blue_data::project::RenderRange;
 
 pub(super) struct Gesture {
     pub(super) base: TransportPatch,
-    pub(super) rem: Pixels,
-    pub(super) axis: Axis,
+    pub(super) space: DragSpace,
     _scroll: Task<()>,
     cursor: Point<Pixels>,
     shift: bool,
@@ -14,8 +14,7 @@ pub(super) struct Gesture {
     anchor: f64,
     preview: RenderRange,
     dragging: bool,
-    _blur: Subscription,
-    _activation: Subscription,
+    _guard: DragGuard,
 }
 
 impl Timeline {
@@ -39,8 +38,10 @@ impl Timeline {
         let t = p.transport()?;
         if let Some(g) = &self.gesture
             && (t.patch != g.base
-                || g.rem != window.rem_size()
-                || g.axis.header != Self::header_width(self.scroll.bounds().size.width / g.rem))
+                || !g.space.matches(
+                    window.rem_size(),
+                    Self::header_width(self.scroll.bounds().size.width / window.rem_size()),
+                ))
         {
             return None;
         }
@@ -77,7 +78,7 @@ impl Timeline {
             return self.cancel(cx);
         };
         let g = self.gesture.as_mut().unwrap();
-        g.dragging |= (x - g.x).abs() > g.rem * (5. / 16.);
+        g.dragging |= g.space.past_threshold(x - g.x);
         if g.dragging {
             g.preview.start = beat.min(g.anchor);
             g.preview.end = if beat == g.anchor {
@@ -95,7 +96,7 @@ impl Timeline {
             return;
         }
         let bounds = self.scroll.bounds();
-        let edge = g.rem * 1.5;
+        let edge = g.space.rem * 1.5;
         let x = g.cursor.x;
         let delta =
             (bounds.left() + edge - x).max(px(0.)) - (x - bounds.right() + edge).max(px(0.));
@@ -104,7 +105,7 @@ impl Timeline {
         if next != offset.x {
             offset.x = next;
             self.scroll.set_offset(offset);
-            self.preview(g.axis, x, g.shift, w, cx);
+            self.preview(g.space.axis, x, g.shift, w, cx);
         }
     }
 
@@ -141,13 +142,17 @@ impl Timeline {
                         } else {
                             RULER_HEIGHT / 2.
                         }))
-                        .bg(rgba(if major { 0xffffff2e } else { 0xffffff14 })),
+                        .bg(rgba(if major {
+                            palette::TICK_MAJOR
+                        } else {
+                            palette::TICK_MINOR
+                        })),
                 )
                 .children(label.map(|label: String| {
                     div()
                         .absolute()
-                        .top(rems(1. / 16.))
-                        .left(rems(5. / 16.))
+                        .top(unit(1.))
+                        .left(unit(5.))
                         .whitespace_nowrap()
                         .child(label)
                 }))
@@ -197,10 +202,14 @@ impl Timeline {
             .flex_none()
             .h(rems(RULER_HEIGHT))
             .items_center()
-            .bg(rgb(if secondary { 0x16213e } else { 0x1a1a2e }))
-            .text_size(rems(11. / 16.))
-            .line_height(rems(14. / 16.))
-            .text_color(rgb(0x9aa8c2))
+            .bg(rgb(if secondary {
+                palette::SURFACE
+            } else {
+                palette::BACKGROUND
+            }))
+            .text_size(unit(11.))
+            .line_height(unit(14.))
+            .text_color(rgb(palette::MUTED))
             // CoreGraphics adds weight to light text set on dark surfaces.
             .when(cfg!(target_os = "macos"), |el| {
                 el.font_weight(FontWeight::LIGHT)
@@ -214,7 +223,7 @@ impl Timeline {
                     .left_0()
                     .right_0()
                     .h(px(1.))
-                    .bg(rgba(0x0f346033)),
+                    .bg(rgba(palette::FAINT_DIVIDER)),
             )
     }
 
@@ -249,7 +258,10 @@ impl Timeline {
                             ..base.range
                         },
                         base,
-                        axis,
+                        space: DragSpace {
+                            axis,
+                            rem: w.rem_size(),
+                        },
                         cursor: e.position,
                         shift: e.modifiers.shift,
                         // The gesture owns this task. Release, cancellation and
@@ -269,10 +281,8 @@ impl Timeline {
                         }),
                         anchor,
                         x: e.position.x,
-                        rem: w.rem_size(),
                         dragging: false,
-                        _blur: cx.on_blur(&s.focus, w, |s, _, cx| s.cancel(cx)),
-                        _activation: cx.observe_window_activation(w, |s, _, cx| s.cancel(cx)),
+                        _guard: DragGuard::new(&s.focus, w, cx, Self::cancel),
                     });
                     cx.notify();
                 }),
@@ -362,19 +372,23 @@ impl Timeline {
                     .child(split(
                         div()
                             .debug_selector(|| "timeline-primary-range".into())
-                            .bg(rgba(0x00c9501a))
+                            .bg(rgba(palette::LOOP_FILL))
                             .border_y_1()
-                            .border_color(rgba(0x00c95033)),
+                            .border_color(rgba(palette::LOOP_EDGE)),
                         div()
                             .debug_selector(|| "timeline-score-range".into())
-                            .bg(rgba(0x00c9500d)),
+                            .bg(rgba(palette::RANGE_FILL)),
                     )),
             );
-            marks.push(line(range.end, rgb(0xfdc700)).debug_selector(|| "timeline-end".into()));
+            marks.push(
+                line(range.end, rgb(palette::RANGE_END)).debug_selector(|| "timeline-end".into()),
+            );
         }
-        marks.push(line(range.start, rgb(0x05df72)).debug_selector(|| "timeline-start".into()));
+        marks.push(
+            line(range.start, rgb(palette::RANGE_START)).debug_selector(|| "timeline-start".into()),
+        );
         if let Some(beat) = pointer.filter(|b| b.is_finite() && *b >= 0.) {
-            let color = rgb(0xff6900);
+            let color = rgb(palette::PLAYHEAD);
             marks.push(
                 at(beat)
                     .debug_selector(|| "timeline-playhead".into())

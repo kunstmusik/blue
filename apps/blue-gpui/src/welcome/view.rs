@@ -1,4 +1,5 @@
 use super::Welcome;
+use crate::style::{palette, unit};
 use gpui_kit::{
     assets::IconName,
     base::A11yDisabledExt,
@@ -17,11 +18,6 @@ fn path_label(name: &OsStr) -> SharedString {
     }
 }
 
-fn unit(pixels: f32) -> Rems {
-    rems(pixels / 16.)
-}
-
-const FOCUS: u32 = 0x60a5fa;
 const RADIUS: f32 = 6.;
 
 impl Welcome {
@@ -166,7 +162,7 @@ fn project_button(
         .border(unit(2.))
         .border_color(transparent_black())
         .bg(theme.primary)
-        .text_color(rgb(0x08101e))
+        .text_color(rgb(palette::ON_PRIMARY))
         .text_size(unit(13.))
         .line_height(unit(16.))
         .font_weight(FontWeight::MEDIUM)
@@ -179,10 +175,10 @@ fn project_button(
         .when(enabled, |button| {
             button
                 .tab_index(0)
-                .hover(|style| style.bg(rgb(0x598cd6)))
+                .hover(|style| style.bg(rgb(palette::PRIMARY_HOVER)))
                 .focus_visible(move |style| {
                     style.shadow(vec![
-                        BoxShadow::new(px(0.), px(0.), rgb(FOCUS).into())
+                        BoxShadow::new(px(0.), px(0.), rgb(palette::FOCUS).into())
                             .spread_radius(ring_width * 2.),
                         BoxShadow::new(px(0.), px(0.), gap_color).spread_radius(ring_width),
                     ])
@@ -252,7 +248,7 @@ fn recent_row(
                 .text_size(unit(13.))
                 .line_height(unit(16.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(palette::BRIGHT))
                 .child(filename),
         )
         .child(
@@ -270,7 +266,7 @@ fn recent_row(
             button
                 .track_focus(open_focus)
                 .cursor_pointer()
-                .focus_visible(|style| style.border_color(rgb(FOCUS)))
+                .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_recent(open_path.clone(), window, cx);
                 }))
@@ -302,8 +298,8 @@ fn recent_row(
         .text_size(unit(13.))
         .line_height(unit(16.))
         .group_hover(group.clone(), |style| style.text_color(muted))
-        .hover(|style| style.text_color(rgb(0xf87171)).cursor_pointer())
-        .focus_visible(|style| style.text_color(muted).border_color(rgb(FOCUS)))
+        .hover(|style| style.text_color(rgb(palette::DANGER)).cursor_pointer())
+        .focus_visible(|style| style.text_color(muted).border_color(rgb(palette::FOCUS)))
         .tooltip(|window, cx| Tooltip::new("Remove from recent files").build(window, cx))
         .on_click(cx.listener({
             let forget_focus = forget_focus.clone();
@@ -339,7 +335,7 @@ fn recent_row(
         .flex()
         .items_center()
         .rounded(unit(RADIUS))
-        .hover(|style| style.bg(rgb(0x16213e)))
+        .hover(|style| style.bg(rgb(palette::SURFACE)))
         .child(open)
         .child(forget)
 }

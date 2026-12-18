@@ -36,6 +36,7 @@ impl EventEmitter<Selection> for ProjectEditor {}
 
 pub(crate) struct Draft {
     pub(super) base: ProjectPatch,
+    announced_pending: bool,
     _subscriptions: Vec<Subscription>,
     pub(super) title: Entity<EditorState>,
     pub(crate) score: Entity<EditorState>,
@@ -194,8 +195,16 @@ impl ProjectEditor {
             .map(|e| {
                 cx.subscribe(e, |this, _, event: &InputEvent, cx| {
                     if matches!(event, InputEvent::Change) {
+                        // Keep prompt replies revision-bound even while the draft
+                        // stays dirty. The buffer paints its own intermediate text.
                         this.revision += 1;
-                        cx.notify();
+                        let pending = this.pending(cx);
+                        if let Some(draft) = &mut this.draft
+                            && draft.announced_pending != pending
+                        {
+                            draft.announced_pending = pending;
+                            cx.notify();
+                        }
                     }
                 })
             })
@@ -207,8 +216,10 @@ impl ProjectEditor {
             score,
             body,
             instrument_id,
+            announced_pending: false,
             _subscriptions: subscriptions,
         }));
+        cx.emit(super::DraftReplaced);
         cx.notify();
     }
 
@@ -342,6 +353,7 @@ impl ProjectEditor {
         }
         let snapshot = self.begin_prompt(cx).unwrap();
         let project = cx.weak_entity();
+        let owner = crate::window_content_id(window, cx);
         let focus = window.focused(cx);
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -357,7 +369,9 @@ impl ProjectEditor {
                 let answer = answer.await;
                 let _ = cx.update(|window, cx| {
                     let _ = project.update(cx, |p, cx| {
-                        if !p.finish_prompt(snapshot, cx) {
+                        if !p.finish_prompt(snapshot, cx)
+                            || owner != crate::window_content_id(window, cx)
+                        {
                             return;
                         }
                         match answer {
@@ -421,6 +435,7 @@ impl ProjectEditor {
         }
         let snapshot = self.begin_prompt(cx).unwrap();
         let project = cx.weak_entity();
+        let owner = crate::window_content_id(window, cx);
         let answer = window.prompt(
             PromptLevel::Warning,
             "Discard unsaved project changes?",
@@ -433,7 +448,10 @@ impl ProjectEditor {
                 let discard = matches!(answer.await, Ok(1));
                 let _ = cx.update(|window, cx| {
                     let _ = project.update(cx, |p, cx| {
-                        if p.finish_prompt(snapshot, cx) && discard {
+                        if p.finish_prompt(snapshot, cx)
+                            && discard
+                            && owner == crate::window_content_id(window, cx)
+                        {
                             window.remove_window();
                         }
                     });

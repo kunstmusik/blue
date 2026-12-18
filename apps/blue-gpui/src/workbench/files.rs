@@ -1,5 +1,5 @@
 //! Native menus, project paths and file pickers shared by document and welcome windows.
-use super::{Command, Input, Playback, Preview, Workbench};
+use super::{Command, Input, Playback, ProjectEditor, Workbench};
 use gpui_kit::*;
 use std::{future::Future, path::PathBuf};
 
@@ -113,7 +113,7 @@ impl Workbench {
     }
 
     pub(super) fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking {
+        if self.picking || !Self::owns_window(window, cx) {
             return;
         }
         self.picking = true;
@@ -122,9 +122,12 @@ impl Workbench {
             let result = selection.await;
             _ = shell.update_in(cx, |shell, window, cx| {
                 shell.picking = false;
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
                 match result {
                     Ok(Some(path)) => {
-                        crate::open_workbench(Input::from(Preview::open(path, true)), cx)
+                        crate::open_workbench(Input::from(ProjectEditor::open(path, true)), cx)
                     }
                     Ok(None) => {}
                     Err(e) => alert(&e, window, cx),
@@ -138,7 +141,7 @@ impl Workbench {
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        if self.picking || project.read(cx).history().is_none() {
+        if self.picking || !Self::owns_window(window, cx) || project.read(cx).history().is_none() {
             return;
         }
         let project = project.clone();
@@ -168,6 +171,9 @@ impl Workbench {
                     return;
                 };
                 let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
                 match result {
                     Ok(None) => {}
                     Ok(Some(path)) if current => {

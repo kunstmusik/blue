@@ -181,11 +181,11 @@ fn wait_for_exit(
     cx.update(|_, cx| {
         let player = player.read(cx);
         eprintln!("{}", player.messages());
-        (player.status(), player.messages())
+        (player.status(), player.messages().to_string())
     })
 }
 
-const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+use crate::test_support::SINE;
 
 fn project_input(xml: &str) -> (tempfile::TempDir, crate::Input) {
     let dir = tempfile::tempdir().unwrap();
@@ -427,9 +427,9 @@ fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &m
 
 #[gpui::test]
 fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppContext) {
-    use crate::project::{Command, Preview};
+    use crate::project::{Command, ProjectEditor};
 
-    let (shell, cx) = open_input(cx, crate::Input::from(Preview::untitled()));
+    let (shell, cx) = open_input(cx, crate::Input::from(ProjectEditor::untitled()));
     cx.run_until_parked();
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
@@ -641,11 +641,11 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
     assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
 }
 
-const TARGETS: &str = include_str!("../../../../rust/crates/blue-data/tests/targets.blue");
+use crate::test_support::TARGETS;
 
 #[gpui::test]
 fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppContext) {
-    use crate::project::{Command, Preview};
+    use crate::project::{Command, ProjectEditor};
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("multi.blue");
     std::fs::write(&path, TARGETS).unwrap();
@@ -736,7 +736,7 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
             assert!(!dirty(cx));
         });
     });
-    let reopened = Preview::open(path, true);
+    let reopened = ProjectEditor::open(path, true);
     let targets = reopened.history().unwrap().document().score_targets();
     assert_eq!(targets[0].text, "i1 0 2 440 0.2");
     assert_eq!(targets[1].text, "i1 0 2 660 0.2");
@@ -744,7 +744,7 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
 
 #[gpui::test]
 fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mut TestAppContext) {
-    use crate::project::{Command, Preview};
+    use crate::project::{Command, ProjectEditor};
     let before = SINE.split_once("<arrangement>").unwrap().0;
     let after = SINE.split_once("</soundLayer>").unwrap().1;
     let xml = format!(
@@ -756,7 +756,7 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("lines.blue");
     std::fs::write(&path, &xml).unwrap();
-    let ready = Preview::open(path.clone(), true);
+    let ready = ProjectEditor::open(path.clone(), true);
     assert!(
         ready
             .csd()
@@ -766,7 +766,10 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
     // A render error must not disable history or saving the rest of the project.
     let xml = xml.replace("name=\"gain\"", "name=\"bad name\"");
     std::fs::write(&path, &xml).unwrap();
-    let (shell, cx) = open_input(cx, crate::Input::from(Preview::open(path.clone(), true)));
+    let (shell, cx) = open_input(
+        cx,
+        crate::Input::from(ProjectEditor::open(path.clone(), true)),
+    );
     cx.run_until_parked();
     let preview = cx.update(|_, cx| {
         let super::Playback::Project(p) = &shell.read(cx).playback else {
@@ -819,7 +822,7 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
             s.project_command(Command::Save, window, cx);
             assert!(!state(cx).1);
             assert!(!s.player.read(cx).active());
-            let reopened = Preview::open(path.clone(), true);
+            let reopened = ProjectEditor::open(path.clone(), true);
             let saved = reopened.history().unwrap();
             assert_eq!(saved.document().project().unwrap().save_xml(), edited.0);
         });
@@ -961,4 +964,128 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             assert!(preview.read(cx).diagnostics().is_empty());
         })
     });
+}
+
+#[gpui::test]
+fn playback_menu_observes_state_and_respects_the_active_root(cx: &mut TestAppContext) {
+    use super::transport::Cue;
+    use crate::menus::PlaybackChecks;
+
+    let (shell, cx) = open_input(cx, crate::project::ProjectEditor::untitled().into());
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    let checks = |cx: &gpui::App| cx.global::<PlaybackChecks>().to_owned();
+    cx.update(|window, cx| {
+        assert!(window.is_window_active());
+        assert!(checks(cx).follow);
+        shell.update(cx, |shell, cx| {
+            shell.toggle_follow(cx);
+            shell.cue(Cue::Loop, window, cx);
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(
+            checks(cx),
+            PlaybackChecks {
+                follow: false,
+                looping: true
+            }
+        );
+    });
+
+    cx.deactivate_window();
+    cx.update(|_, cx| shell.update(cx, |shell, cx| shell.toggle_follow(cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(!checks(cx).follow);
+        window.activate_window();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert!(checks(cx).follow);
+        window.replace_root(cx, |window, cx| {
+            let welcome = cx.new(|cx| crate::welcome::Welcome::new(window, cx));
+            Root::new(welcome, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_eq!(checks(cx), PlaybackChecks::default());
+        // Keep the detached workbench alive and deliver one of its notifications.
+        let timeline = shell.read(cx).timeline.clone().unwrap();
+        timeline.update(cx, |_, cx| cx.notify());
+        assert!(window.is_window_active());
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| assert_eq!(checks(cx), PlaybackChecks::default()));
+}
+
+#[gpui::test]
+fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) {
+    let (shell, cx) = open_input(cx, crate::project::ProjectEditor::untitled().into());
+    cx.run_until_parked();
+    let token = cx.update(|window, cx| {
+        let shell = shell.read(cx);
+        let super::Playback::Project(project) = &shell.playback else {
+            panic!("expected project");
+        };
+        let project = project.clone();
+        let player = shell.player.clone();
+        let score = project.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |draft, cx| {
+            draft.set_value("i1 0 1 550 0.2", window, cx)
+        });
+        assert!(project.read(cx).pending(cx));
+        assert!(!project.update(cx, |p, cx| p.should_close(window, cx)));
+        player.update(cx, |player, _| player.prepare())
+    });
+    cx.update(|window, cx| {
+        window.replace_root(cx, |window, cx| {
+            let welcome = cx.new(|cx| crate::welcome::Welcome::new(window, cx));
+            Root::new(welcome, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.finish_java(&token, Ok("detached".into()), window, cx, |_, _, _, _| {
+                panic!("detached shell started audio");
+            });
+            assert!(!shell.player.read(cx).active());
+        });
+    });
+    assert!(token.load(std::sync::atomic::Ordering::Acquire));
+    assert!(cx.simulate_close());
+}
+
+#[gpui::test]
+fn discard_of_detached_source_preserves_the_replacement_window(cx: &mut TestAppContext) {
+    let (shell, cx) = open(cx);
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let super::Playback::Editor(source, _) = &shell.read(cx).playback else {
+            panic!("expected editable CSD");
+        };
+        let source = source.clone();
+        let editor = source.read(cx).editor.clone();
+        editor.update(cx, |state, cx| state.set_value("edited", window, cx));
+        assert!(!source.update(cx, |s, cx| s.should_close(window, cx)));
+        window.replace_root(cx, |window, cx| {
+            let welcome = cx.new(|cx| crate::welcome::Welcome::new(window, cx));
+            Root::new(welcome, window, cx)
+        });
+    });
+    cx.run_until_parked();
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        assert_ne!(
+            crate::window_content_id(window, cx),
+            Some(shell.entity_id())
+        );
+    });
+    assert!(cx.simulate_close());
 }

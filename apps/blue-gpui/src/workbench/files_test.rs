@@ -1,8 +1,6 @@
 //! Exercise the native picker boundary with GPUI's simulated OS.
-use super::{
-    Playback, Preview, Workbench,
-    zoom_test::{init, open},
-};
+use super::{Playback, ProjectEditor, Workbench};
+use crate::test_support::{init, open};
 use crate::{Input, recents, welcome::Welcome};
 use gpui_kit::{
     self as gpui, AppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext,
@@ -10,13 +8,13 @@ use gpui_kit::{
 };
 use std::{fs, path::Path};
 
-const START: &str = include_str!("../../samples/Untitled.blue");
+use crate::test_support::UNTITLED as START;
 
 fn install_recents(cx: &mut TestAppContext, path: &Path) {
     cx.update(|cx| recents::install_at(path.to_owned(), cx));
 }
 
-fn launch(cx: &mut TestAppContext) -> (Entity<Preview>, VisualTestContext) {
+fn launch(cx: &mut TestAppContext) -> (Entity<ProjectEditor>, VisualTestContext) {
     init(cx);
     let (shell, view) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
     (project(cx, &shell), view)
@@ -45,7 +43,7 @@ fn workbench(view: &mut VisualTestContext) -> Entity<Workbench> {
     })
 }
 
-fn project(cx: &TestAppContext, shell: &Entity<Workbench>) -> Entity<Preview> {
+fn project(cx: &TestAppContext, shell: &Entity<Workbench>) -> Entity<ProjectEditor> {
     cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
             panic!("expected project")
@@ -54,7 +52,7 @@ fn project(cx: &TestAppContext, shell: &Entity<Workbench>) -> Entity<Preview> {
     })
 }
 
-fn edit(view: &mut VisualTestContext, p: &Entity<Preview>, text: &'static str) {
+fn edit(view: &mut VisualTestContext, p: &Entity<ProjectEditor>, text: &'static str) {
     view.update(|window, cx| {
         let score = p.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |s, cx| {
@@ -115,14 +113,14 @@ fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContex
     view.dispatch_action(crate::RedoProject);
     check(false);
     assert!(
-        Preview::load(file.clone())
+        ProjectEditor::load(file.clone())
             .csd()
             .unwrap()
             .contains("523.25")
     );
     let newer = dir.path().join("newer.blue");
     fs::write(&newer, START).unwrap();
-    open(cx, Input::from(Preview::open(newer.clone(), true)));
+    open(cx, Input::from(ProjectEditor::open(newer.clone(), true)));
     cx.read(|cx| assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]));
 
     key(&mut view, "s");
@@ -176,7 +174,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     install_recents(cx, &dir.path().join("recents"));
     let file = dir.path().join("original.blue");
     fs::write(&file, START).unwrap();
-    let input = Input::from(Preview::with_runtime(
+    let input = Input::from(ProjectEditor::with_runtime(
         file.clone(),
         true,
         Some(dir.path().join("unused.jar")),
@@ -185,7 +183,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     let p = project(cx, &shell);
     let newer = dir.path().join("newer.blue");
     fs::write(&newer, START).unwrap();
-    open(cx, Input::from(Preview::open(newer.clone(), true)));
+    open(cx, Input::from(ProjectEditor::open(newer.clone(), true)));
     cx.read(|cx| assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]));
     edit(&mut view, &p, "i1 0 2 600");
     key(&mut view, "shift-s");
@@ -321,7 +319,7 @@ fn save_stops_the_old_revision_before_replacing_the_file(cx: &mut TestAppContext
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("old.blue");
     fs::write(&file, START).unwrap();
-    let (shell, mut view) = open(cx, Input::from(Preview::open(file.clone(), true)));
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
     let p = project(cx, &shell);
     edit(&mut view, &p, "i1 0 1 660");
     let mut calls = 0;
@@ -523,4 +521,59 @@ fn quit_from_welcome_closes_it_and_respects_other_windows_drafts(cx: &mut TestAp
         assert!(p.read(cx).pending(cx));
     });
     assert!(editor.window_title().unwrap().contains("Untitled"));
+}
+
+#[gpui::test]
+fn continued_typing_keeps_other_panels_quiet_but_invalidates_prompt_replies(
+    cx: &mut TestAppContext,
+) {
+    use std::{cell::Cell, rc::Rc};
+    let (p, mut view) = launch(cx);
+    let notifications = Rc::new(Cell::new(0));
+    let count = notifications.clone();
+    let _subscription = cx.update(|cx| cx.observe(&p, move |_, _| count.set(count.get() + 1)));
+    // set_value is programmatic. Deliver the same Change event as user input.
+    let change = |view: &mut VisualTestContext, text: &'static str| {
+        view.update(|window, cx| {
+            let score = p.read(cx).draft.as_ref().unwrap().score.clone();
+            score.update(cx, |buffer, cx| {
+                buffer.set_value(text, window, cx);
+                cx.emit(gpui::component::input::InputEvent::Change);
+            });
+        });
+        view.run_until_parked();
+    };
+    change(&mut view, "i1 0 1 440");
+    assert!(cx.read(|cx| p.read(cx).pending(cx)));
+    assert_eq!(notifications.get(), 1);
+    let prompt = cx.update(|cx| p.update(cx, |editor, cx| editor.begin_prompt(cx).unwrap()));
+    view.run_until_parked();
+    let before = notifications.get();
+    change(&mut view, "i1 0 1 550");
+    change(&mut view, "i1 0 1 440");
+    assert_eq!(notifications.get(), before);
+    assert!(!cx.update(|cx| p.update(cx, |editor, cx| editor.finish_prompt(prompt, cx))));
+}
+
+#[gpui::test]
+fn actual_window_removal_stops_a_retained_player(cx: &mut TestAppContext) {
+    init(cx);
+    let (workbench, mut view) = open(cx, Input::from(ProjectEditor::untitled()));
+    let (other, mut other_view) = open(cx, Input::from(ProjectEditor::untitled()));
+    let prepare = |shell: &Entity<Workbench>, cx: &mut gpui::App| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |player, _| player.prepare())
+    };
+    let first = cx.update(|cx| prepare(&workbench, cx));
+    let second = cx.update(|cx| prepare(&other, cx));
+    view.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(first.load(std::sync::atomic::Ordering::Acquire));
+    assert!(!second.load(std::sync::atomic::Ordering::Acquire));
+    other_view.update(|window, _| window.remove_window());
+    cx.run_until_parked();
+    assert!(second.load(std::sync::atomic::Ordering::Acquire));
 }

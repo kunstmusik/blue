@@ -1,4 +1,5 @@
 use crate::csound;
+use crate::style::{palette, unit};
 use gpui_kit::{
     component::{
         ActiveTheme,
@@ -78,6 +79,7 @@ impl Source {
             return true;
         }
         self.closing = true;
+        let owner = crate::window_content_id(window, cx);
         let answer = window.prompt(
             PromptLevel::Warning,
             "Discard unsaved source edits?",
@@ -89,7 +91,10 @@ impl Source {
             let discard = matches!(answer.await, Ok(1));
             _ = source.update_in(cx, |source, window, cx| {
                 source.closing = false;
-                if discard && source.editor.read(cx).value() == text {
+                if discard
+                    && owner == crate::window_content_id(window, cx)
+                    && source.editor.read(cx).value() == text
+                {
                     window.remove_window();
                 }
             });
@@ -100,9 +105,12 @@ impl Source {
 
     pub fn status(&self) -> (String, Rgba) {
         match (&self.tree, self.issue) {
-            (None, _) => ("Inspector paused".into(), rgb(0xabb6cc)),
-            (_, Some(line)) => (format!("Recovery on line {line}"), rgb(0xf8bb65)),
-            _ => ("Parsed".into(), rgb(0x66d6b2)),
+            (None, _) => ("Inspector paused".into(), rgb(palette::SYNTAX_PAUSED)),
+            (_, Some(line)) => (
+                format!("Recovery on line {line}"),
+                rgb(palette::SYNTAX_RECOVERY),
+            ),
+            _ => ("Parsed".into(), rgb(palette::SYNTAX_VALID)),
         }
     }
 }
@@ -123,8 +131,8 @@ impl Render for Source {
         let (status, color) = self.status();
         let theme = cx.theme();
         // On the shortest windows prefer a source line over secondary metadata.
-        let show_status =
-            window.viewport_size().height / window.rem_size() >= crate::menus::ROW_REM + 174. / 16.;
+        let show_status = window.viewport_size().height / window.rem_size()
+            >= crate::menus::ROW_REM + crate::style::rem_value(174.);
         div()
             .flex()
             .flex_col()
@@ -142,7 +150,7 @@ impl Render for Source {
                             .bordered(false)
                             .h(relative(1.))
                             // Keep the source editor's 14px default relative to Kit's 13px mono baseline.
-                            .gutter_style(GutterStyle::default().with_gap(rems(6. / 16.)))
+                            .gutter_style(GutterStyle::default().with_gap(unit(6.)))
                             .text_size(theme.mono_font_size * (14. / 13.)),
                     ),
             )
@@ -155,9 +163,9 @@ impl Render for Source {
                     .px_3()
                     .id("source-status")
                     .debug_selector(|| "source-status".into())
-                    .h(rems(27. / 16.))
+                    .h(unit(27.))
                     .text_size(rems(0.75))
-                    .bg(rgb(0x10192a))
+                    .bg(rgb(palette::SIDEBAR))
                     .border_t_1()
                     .border_color(theme.border)
                     .text_color(theme.muted_foreground)

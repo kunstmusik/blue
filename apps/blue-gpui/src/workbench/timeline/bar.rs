@@ -104,12 +104,12 @@ pub(super) fn paint(argb: i32, selected: bool, label: String) -> impl IntoElemen
         .child(
             div()
                 .absolute()
-                .left(rems(6. / 16.))
-                .right(rems(3. / 16.))
-                .top(rems(2. / 16.))
+                .left(crate::style::unit(6.))
+                .right(crate::style::unit(3.))
+                .top(crate::style::unit(2.))
                 .truncate()
-                .text_size(rems(11. / 16.))
-                .line_height(rems(14. / 16.))
+                .text_size(crate::style::unit(11.))
+                .line_height(crate::style::unit(14.))
                 .font_weight(if cfg!(target_os = "macos") {
                     FontWeight::SEMIBOLD
                 } else {

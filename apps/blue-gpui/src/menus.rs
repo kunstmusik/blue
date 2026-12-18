@@ -1,4 +1,5 @@
 //! Share the native command list with the separate menu row on Linux and Windows.
+use crate::style::palette;
 use crate::zoom::{ActualSize, ZoomIn, ZoomOut};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
@@ -110,7 +111,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         .flex_none()
         .items_center()
         .h(rems(MENU_HEIGHT))
-        .bg(rgb(0x16213e));
+        .bg(rgb(palette::SURFACE));
     for (index, id, title) in [
         (1, "blue-file", "File"),
         (2, "blue-edit", "Edit"),

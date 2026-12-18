@@ -19,8 +19,7 @@ const CHANGING: &str = r#"<timeContext><meterMap>
 </meterMap></timeContext>"#;
 
 fn transport(timing: &str, rate: u32) -> Transport {
-    const PROJECT: &str =
-        include_str!("../../../../../../rust/crates/blue-data/tests/targets.blue");
+    use crate::test_support::TARGETS as PROJECT;
     let xml = PROJECT
         .replacen("<score>", &format!("<score>{timing}"), 1)
         .replacen("<sampleRate>44100", &format!("<sampleRate>{rate}"), 1);

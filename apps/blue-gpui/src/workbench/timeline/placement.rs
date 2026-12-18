@@ -3,8 +3,7 @@
 use super::*;
 use blue_data::project::{PlacementEdit, PlacementPatch};
 
-const EDGE: f32 = 5. / 16.;
-const DRAG_THRESHOLD: f32 = 5. / 16.;
+const EDGE: f32 = crate::style::rem_value(5.);
 const MIN_DURATION: f64 = 0.25;
 
 pub(in crate::workbench) struct SetPlacement(pub PlacementPatch);
@@ -35,22 +34,19 @@ pub(super) struct PlacementGesture {
     revision: u32,
     source: Geometry,
     handle: Handle,
-    axis: Axis,
-    rem: Pixels,
+    space: DragSpace,
     origin: Point<Pixels>,
     scroll_x: Pixels,
     editable: bool,
     phase: Phase,
     focus: FocusHandle,
-    _blur: Subscription,
-    _activation: Subscription,
+    _guard: DragGuard,
     _escape: Subscription,
 }
 
 impl PlacementGesture {
-    fn current(&self, project: &Preview, rem: Pixels, header: f32, cx: &App) -> bool {
-        rem == self.rem
-            && header == self.axis.header
+    fn current(&self, project: &ProjectEditor, rem: Pixels, header: f32, cx: &App) -> bool {
+        self.space.matches(rem, header)
             && (!self.editable || project.can_set_range(cx))
             && project.transport().is_some_and(|t| {
                 t.patch.document == self.document && t.patch.revision == self.revision
@@ -78,7 +74,7 @@ impl PlacementGesture {
         let beat = if shift {
             beat
         } else {
-            transport.snap_beat_at_scale(beat, self.axis.pixels_per_beat())
+            transport.snap_beat_at_scale(beat, self.space.axis.pixels_per_beat())
         };
         // Keep the canvas bounded independently of the authored beat range.
         let min_span = MIN_DURATION.min(duration);
@@ -222,15 +218,16 @@ impl Timeline {
                 duration: hit.duration,
             },
             handle,
-            axis: hit.axis,
-            rem,
+            space: DragSpace {
+                axis: hit.axis,
+                rem,
+            },
             origin: event.position,
             scroll_x,
             editable,
             phase: Phase::Pressed,
             focus: focus.clone(),
-            _blur: cx.on_blur(&focus, window, |s, _, cx| s.cancel_placement(cx)),
-            _activation: cx.observe_window_activation(window, |s, _, cx| s.cancel_placement(cx)),
+            _guard: DragGuard::new(&focus, window, cx, Self::cancel_placement),
             _escape: escape,
         });
     }
@@ -270,12 +267,16 @@ impl Timeline {
         };
         let movement = pointer - g.origin;
         if matches!(g.phase, Phase::Pressed)
-            && movement.x.abs().max(movement.y.abs()) <= g.rem * DRAG_THRESHOLD
+            && !g
+                .space
+                .past_threshold(movement.x.abs().max(movement.y.abs()))
         {
             return;
         }
         let scroll_delta = g.scroll_x - self.scroll.offset().x;
-        let delta = f64::from((movement.x + scroll_delta) / g.rem) * 16. / g.axis.pixels_per_beat();
+        let delta = f64::from((movement.x + scroll_delta) / g.space.rem)
+            * f64::from(crate::style::BASE_REM)
+            / g.space.axis.pixels_per_beat();
         let project = self.project.read(cx);
         let edit = project.transport().and_then(|t| {
             if g.editable {
@@ -328,7 +329,7 @@ impl Timeline {
 
     pub(super) fn placement_axis(&self) -> Option<Axis> {
         let g = self.placement.as_ref()?;
-        let mut axis = g.axis;
+        let mut axis = g.space.axis;
         if let Some(Geometry { start, duration }) = g.preview() {
             // Clip the preview at the canvas limit. Release fits the new extent
             // by rebuilding the axis without changing pointer scale mid-drag.

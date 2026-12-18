@@ -25,6 +25,10 @@ pub enum Command<'a> {
     Discard,
 }
 
+/// Changes the buffer entities or their selection, not the text inside an editor.
+pub(crate) struct DraftReplaced;
+impl EventEmitter<DraftReplaced> for ProjectEditor {}
+
 pub(crate) struct ScoreChanged;
 impl EventEmitter<ScoreChanged> for ProjectEditor {}
 
@@ -39,8 +43,6 @@ pub struct ProjectEditor {
     prompt: Option<u64>,
     revision: u64,
 }
-
-pub type Preview = ProjectEditor;
 
 impl ProjectEditor {
     fn new(session: ProjectSession) -> Self {

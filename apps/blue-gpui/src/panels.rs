@@ -1,14 +1,49 @@
-use crate::{editor::Source, engine::Player, project::Preview};
+use crate::style::{palette, unit};
+use crate::{editor::Source, engine::Player, project::ProjectEditor};
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle};
 use gpui_kit::{component::ActiveTheme, *};
 use std::{cell::Cell, rc::Rc};
 
-pub struct Output(pub Entity<Player>);
+pub struct Output {
+    status: String,
+    heading: SharedString,
+    messages: SharedString,
+    failed: bool,
+    _subscription: Subscription,
+}
+
+impl Output {
+    pub fn new(player: &Entity<Player>, cx: &mut Context<Self>) -> Self {
+        let status = player.read(cx).status();
+        let subscription = cx.observe(player, |this, player, cx| {
+            let player = player.read(cx);
+            let status = player.status();
+            let messages = player.messages();
+            let failed = player.failed;
+            if this.status == status && this.messages == messages && this.failed == failed {
+                return;
+            }
+            if this.status != status {
+                this.heading = format!("blue-engine  /  {status}").into();
+                this.status = status;
+            }
+            this.messages = messages;
+            this.failed = failed;
+            cx.notify();
+        });
+        Self {
+            heading: format!("blue-engine  /  {status}").into(),
+            status,
+            messages: player.read(cx).messages(),
+            failed: player.read(cx).failed,
+            _subscription: subscription,
+        }
+    }
+}
 
 impl Render for Output {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let player = self.0.read(cx);
         div()
             .id("output-log")
             .overflow_y_scroll()
@@ -17,21 +52,21 @@ impl Render for Output {
             .child(
                 div()
                     .debug_selector(|| "output-status".into())
-                    .text_color(if player.failed {
-                        rgb(0xf87171)
+                    .text_color(if self.failed {
+                        rgb(palette::DANGER)
                     } else {
-                        rgb(0x6b9ee8)
+                        rgb(palette::PRIMARY)
                     })
-                    .child(format!("blue-engine  /  {}", player.status())),
+                    .child(self.heading.clone()),
             )
             .child(
                 div()
                     .debug_selector(|| "output-messages".into())
                     .py_2()
                     .text_size(cx.theme().mono_font_size * (12. / 13.))
-                    .child(player.messages()),
+                    .child(self.messages.clone()),
             )
-            .bg(rgb(0x0d0d1a))
+            .bg(rgb(palette::CANVAS))
             .font_family(cx.theme().mono_font_family.clone())
     }
 }
@@ -47,7 +82,7 @@ impl Render for Syntax {
             .overflow_y_scroll()
             .size_full()
             .p_3()
-            .bg(rgb(0x0d0d1a))
+            .bg(rgb(palette::CANVAS))
             .font_family(cx.theme().mono_font_family.clone())
             .child(div().truncate().child(source.name.clone()))
             .child(div().py_2().text_color(color).child(label))
@@ -62,13 +97,16 @@ impl Render for Syntax {
 // The view never owns a second copy of the score. History and selection can
 // replace the draft while the pane is hidden behind Output or in another dock.
 pub struct ScoreEditor {
-    project: Entity<Preview>,
+    project: Entity<ProjectEditor>,
     viewport: CodeViewport,
 }
 
 impl ScoreEditor {
-    pub fn new(project: Entity<Preview>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&project, |_, _, cx| cx.notify()).detach();
+    pub fn new(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
+        cx.subscribe(&project, |_, _, _: &crate::project::DraftReplaced, cx| {
+            cx.notify()
+        })
+        .detach();
         Self {
             project,
             viewport: Default::default(),
@@ -80,7 +118,7 @@ impl Render for ScoreEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.project.read(cx);
         let selected = p.selected_phrase();
-        let panel = div().size_full().flex().flex_col().bg(rgb(0x0d0d1a));
+        let panel = div().size_full().flex().flex_col().bg(rgb(palette::CANVAS));
         let (Some(draft), Some((index, target))) = (&p.draft, selected) else {
             return panel
                 .debug_selector(|| "project-score-empty".into())
@@ -97,7 +135,7 @@ impl Render for ScoreEditor {
                     .min_h_0()
                     .overflow_hidden()
                     .truncate()
-                    .bg(rgb(0x151f36))
+                    .bg(rgb(palette::PANEL_HEADER))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(div().px_3().py_1().truncate().child(format!(
                         "{}   {}  ·  GenericScore",
@@ -140,7 +178,7 @@ impl CodeViewport {
                     .aria_label(label)
                     .bordered(false)
                     .h(relative(1.))
-                    .gutter_style(GutterStyle::default().with_gap(rems(6. / 16.))),
+                    .gutter_style(GutterStyle::default().with_gap(unit(6.))),
             )
             .on_prepaint(move |bounds, window, cx| {
                 if !editor.focus_handle(cx).is_focused(window) {

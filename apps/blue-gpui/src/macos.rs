@@ -12,10 +12,10 @@ use objc2::{
 };
 use objc2_app_kit::{NSApplication, NSControlStateValueOff, NSControlStateValueOn};
 use objc2_foundation::NSString;
-use std::{cell::RefCell, io};
+use std::{cell::RefCell, io, panic};
 
 pub(crate) fn sync_playback_checks(checks: PlaybackChecks) {
-    let main_thread = MainThreadMarker::new().expect("GPUI renders on the main thread");
+    let main_thread = MainThreadMarker::new().expect("AppKit menu updates run on the main thread");
     let application = NSApplication::sharedApplication(main_thread);
     let Some(playback) = application
         .mainMenu()
@@ -60,7 +60,19 @@ fn request_quit() -> usize {
 }
 
 extern "C-unwind" fn should_terminate(_: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
-    request_quit()
+    guarded_termination(request_quit)
+}
+
+fn guarded_termination(request: impl FnOnce() -> usize + panic::UnwindSafe) -> usize {
+    match panic::catch_unwind(request) {
+        Ok(reply) => reply,
+        Err(payload) => {
+            // A panic payload can itself panic on drop. Do not unwind into AppKit
+            // or allow termination to discard unsaved changes on this path.
+            std::mem::forget(payload);
+            0 // NSTerminateCancel
+        }
+    }
 }
 
 // AppKit sends Dock Quit to the delegate without asking each NSWindow to close.
@@ -91,6 +103,18 @@ pub fn install() -> io::Result<()> {
 mod tests {
     use super::*;
     use gpui_kit::{self as gpui, TestAppContext};
+
+    #[test]
+    fn panicking_quit_request_cancels_native_termination() {
+        struct PanicOnDrop;
+        impl Drop for PanicOnDrop {
+            fn drop(&mut self) {
+                panic!("panic payload dropped");
+            }
+        }
+        assert_eq!(guarded_termination(|| panic::panic_any(PanicOnDrop)), 0);
+        assert_eq!(guarded_termination(|| 1), 1);
+    }
 
     #[gpui::test]
     fn native_quit_is_deferred_until_the_last_window_closes(cx: &mut TestAppContext) {

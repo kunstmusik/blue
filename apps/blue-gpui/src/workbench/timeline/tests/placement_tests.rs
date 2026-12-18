@@ -6,7 +6,7 @@ fn setup_snapped(
 ) -> (
     tempfile::TempDir,
     Entity<Workbench>,
-    Entity<Preview>,
+    Entity<ProjectEditor>,
     VisualTestContext,
 ) {
     let xml = TARGETS.replacen(

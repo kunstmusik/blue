@@ -8,7 +8,7 @@ use std::{
     io::{self, BufRead, BufReader, Read, Write},
     process::{Child, Command, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, Sender},
     },
@@ -111,7 +111,7 @@ impl Helper {
                     if n == 0 {
                         break;
                     }
-                    let mut tail = log.lock().unwrap();
+                    let mut tail = log.lock().unwrap_or_else(PoisonError::into_inner);
                     let discard = (tail.len() + n).saturating_sub(LOG_LIMIT);
                     tail.drain(..discard);
                     tail.extend(&block[..n]);
@@ -208,7 +208,7 @@ impl Helper {
     }
 
     fn failure(&self, message: &str) -> String {
-        let mut log = self.log.lock().unwrap();
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
         let text = String::from_utf8_lossy(log.make_contiguous());
         format!(
             "{message}. Check Java 17+ and rebuild blue-java.jar. {}",

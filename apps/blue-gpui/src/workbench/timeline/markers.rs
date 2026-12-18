@@ -1,6 +1,7 @@
 //! Timeline owns the preview until a release or a settled rename can produce
 //! a revision-bound operation. Focus loss cancels drags and settles renames.
 use super::*;
+use crate::style::{palette, unit};
 use blue_data::project::MarkerSnapshot;
 use gpui_kit::component::{
     input::{Input, InputEvent, InputState},
@@ -36,10 +37,8 @@ impl MarkerRevision {
 
 pub(super) struct MarkerActivity {
     revision: MarkerRevision,
-    rem: Pixels,
-    axis: Axis,
+    space: DragSpace,
     mode: MarkerMode,
-    _activation: Subscription,
 }
 
 enum MarkerMode {
@@ -49,7 +48,7 @@ enum MarkerMode {
         offset: f64,
         beat: f64,
         moved: bool,
-        _blur: Subscription,
+        _guard: DragGuard,
     },
     Rename {
         index: usize,
@@ -68,7 +67,7 @@ enum MarkerDrag {
 impl MarkerActivity {
     pub(super) fn is_current(&self, state: Option<&MarkerState>, rem: Pixels, header: f32) -> bool {
         state.is_some_and(|state| self.revision.matches(state) && state.markers_visible)
-            && (self.is_rename() || self.rem == rem && self.axis.header == header)
+            && (self.is_rename() || self.space.matches(rem, header))
     }
 
     fn is_rename(&self) -> bool {
@@ -76,7 +75,7 @@ impl MarkerActivity {
     }
 
     pub(super) fn drag_axis(&self) -> Option<Axis> {
-        (!self.is_rename()).then_some(self.axis)
+        (!self.is_rename()).then_some(self.space.axis)
     }
 }
 
@@ -239,20 +238,14 @@ impl Timeline {
                 },
                 beat,
                 moved: false,
-                _blur: cx.on_blur(&self.marker_focus, window, |s, _, cx| s.cancel_marker(cx)),
+                _guard: DragGuard::new(&self.marker_focus, window, cx, Self::cancel_marker),
             }
         };
         self.gesture = None;
         self.marker_activity = Some(MarkerActivity {
             revision: revision.clone(),
-            rem,
-            axis,
+            space: DragSpace { axis, rem },
             mode,
-            _activation: cx.observe_window_activation(window, |s, _, cx| {
-                if s.marker_dragging() {
-                    s.cancel_marker(cx);
-                }
-            }),
         });
         cx.notify();
     }
@@ -294,18 +287,18 @@ impl Timeline {
         }
         // Keeping clicks separate from moves preserves an off-grid marker
         // when a user grabs it and then releases without dragging.
-        let moved = moved || (x - origin).abs() > g.rem * (5. / 16.);
+        let moved = moved || g.space.past_threshold(x - origin);
         if !moved {
             return;
         }
-        let raw = (self.pointer_beat(g.axis, x, window) + offset).max(0.);
+        let raw = (self.pointer_beat(g.space.axis, x, window) + offset).max(0.);
         let beat = if shift {
             raw
         } else {
             let Some(t) = self.project.read(cx).transport() else {
                 return self.cancel_marker(cx);
             };
-            t.snap_beat_at_scale(raw, g.axis.pixels_per_beat())
+            t.snap_beat_at_scale(raw, g.space.axis.pixels_per_beat())
         };
         if let Some(g) = &mut self.marker_activity {
             g.mode.set_drag_preview(beat);
@@ -389,7 +382,7 @@ impl Timeline {
             .w(rems(axis.width()))
             .h_full()
             .overflow_hidden()
-            .bg(rgb(0x0d0d1a));
+            .bg(rgb(palette::CANVAS));
         for marker in &state.markers {
             if moving.is_some_and(|(index, _)| index == marker.source_index) {
                 continue;
@@ -460,7 +453,7 @@ impl Timeline {
             .flex()
             .flex_none()
             .h(rems(RULER_HEIGHT))
-            .bg(rgb(0x16213e))
+            .bg(rgb(palette::SURFACE))
             .child(
                 div()
                     .flex_none()
@@ -469,11 +462,11 @@ impl Timeline {
                     .flex()
                     .items_center()
                     .justify_end()
-                    .pr(rems(21. / 16.))
-                    .text_size(rems(12. / 16.))
-                    .text_color(rgb(0x9aa8c2))
+                    .pr(unit(21.))
+                    .text_size(unit(12.))
+                    .text_color(rgb(palette::MUTED))
                     .border_b_1()
-                    .border_color(rgb(0x2a2a2a))
+                    .border_color(rgb(palette::LAYER_EDGE))
                     .child("Markers"),
             )
             .child(row)
@@ -497,8 +490,8 @@ impl Timeline {
                     .debug_selector(|| "timeline-marker-name".into())
                     .w(rems((marker.name.chars().count() as f32 * 0.5).max(4.5)))
                     .h(rems(1.))
-                    .rounded(rems(2. / 16.))
-                    .bg(rgb(0xe1bb6f))
+                    .rounded(unit(2.))
+                    .bg(rgb(palette::MARKER_LABEL))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         Input::new(input)
@@ -572,11 +565,11 @@ fn marker_flag() -> Div {
         .flex()
         .items_center()
         .h(rems(RULER_HEIGHT))
-        .pl(rems(4. / 16.))
-        .pr(rems(3. / 16.))
+        .pl(unit(4.))
+        .pr(unit(3.))
         .border_1()
-        .border_color(rgba(0xf59e0bcc))
-        .bg(rgba(0xf59e0bb3))
+        .border_color(rgba(palette::MARKER_EDGE))
+        .bg(rgba(palette::MARKER_FILL))
         .child(
             canvas(
                 |_, _, _| {},
@@ -587,21 +580,21 @@ fn marker_flag() -> Div {
                     path.line_to(bounds.bottom_left());
                     path.close();
                     if let Ok(path) = path.build() {
-                        window.paint_path(path, rgb(0xffd68a));
+                        window.paint_path(path, rgb(palette::MARKER_FLAG));
                     }
                 },
             )
             .absolute()
             .top_0()
             .left_0()
-            .size(rems(10. / 16.)),
+            .size(unit(10.)),
         )
 }
 
 fn marker_text(name: &str) -> Div {
     div()
         .relative()
-        .text_size(rems(12. / 16.))
+        .text_size(unit(12.))
         .text_color(rgb(0))
         .whitespace_nowrap()
         .child(name.to_owned())

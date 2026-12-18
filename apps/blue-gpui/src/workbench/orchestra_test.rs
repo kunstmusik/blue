@@ -1,7 +1,5 @@
-use super::{
-    Playback, Preview, Workbench,
-    zoom_test::{init, open},
-};
+use super::{Playback, ProjectEditor, Workbench};
+use crate::test_support::{init, open};
 use crate::{Input, zoom};
 use gpui_kit::component::dock::DockPlacement;
 use gpui_kit::{
@@ -9,7 +7,7 @@ use gpui_kit::{
 };
 use std::{fs, sync::atomic::Ordering};
 
-const XML: &str = include_str!("../../samples/Untitled.blue");
+use crate::test_support::UNTITLED as XML;
 const VOICES: &str = r#"<instrumentAssignment arrangementId="2" isEnabled="true">
     <instrument type="blue.orchestra.GenericInstrument"><name>Soft Sine</name>
       <instrumentText>aTone poscil 0.02, 220
@@ -28,14 +26,14 @@ fn setup(
 ) -> (
     tempfile::TempDir,
     Entity<Workbench>,
-    Entity<Preview>,
+    Entity<ProjectEditor>,
     VisualTestContext,
 ) {
     init(cx);
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("voices.blue");
     fs::write(&path, XML.replace("</arrangement>", VOICES)).unwrap();
-    let (shell, mut view) = open(cx, Input::from(Preview::open(path, true)));
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(path, true)));
     view.simulate_resize(size(px(1300.), px(920.)));
     view.run_until_parked();
     let p = cx.read(|cx| {
@@ -65,7 +63,7 @@ fn click(view: &mut VisualTestContext, selector: &'static str) {
     view.run_until_parked();
 }
 
-fn edit(view: &mut VisualTestContext, project: &Entity<Preview>, text: &'static str) {
+fn edit(view: &mut VisualTestContext, project: &Entity<ProjectEditor>, text: &'static str) {
     view.update(|window, cx| {
         let editor = project
             .read(cx)
@@ -138,7 +136,7 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
     });
     view.run_until_parked();
     let file = dir.path().join("voices.blue");
-    let saved = Preview::open(file.clone(), true);
+    let saved = ProjectEditor::open(file.clone(), true);
     let doc = saved.history().unwrap().document();
     assert_eq!(doc.instrument_targets()[1].text.as_deref(), Some(BODY));
     assert_eq!(doc.score_targets()[0].text, "i2 0 2 330");
@@ -339,7 +337,7 @@ fn project_without_assignments_shows_orchestra_guidance(cx: &mut TestAppContext)
         "<arrangement/>",
     );
     fs::write(&file, xml).unwrap();
-    let (shell, mut view) = open(cx, Input::from(Preview::open(file, true)));
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(file, true)));
     show(&mut view, &shell);
     assert!(view.debug_bounds("instrument-info").is_some());
     assert!(view.debug_bounds("instrument-body").is_none());

@@ -325,7 +325,7 @@ mod tests {
     use blue_data::project::ProjectEdit;
     use std::fs;
 
-    const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+    use crate::test_support::SINE;
 
     fn base(session: &ProjectSession) -> ProjectPatch {
         let doc = session.document().unwrap();

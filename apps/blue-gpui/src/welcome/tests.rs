@@ -6,7 +6,7 @@ use gpui_kit::{
 };
 use std::{fs, path::Path};
 
-const START: &str = include_str!("../../samples/Untitled.blue");
+use crate::test_support::UNTITLED as START;
 
 fn init(cx: &mut TestAppContext, storage: &Path) {
     cx.update(|cx| {
