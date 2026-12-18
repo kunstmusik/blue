@@ -2,6 +2,7 @@ export interface ProjectBindings {
   Project: new () => {
     loadXml(xml: string, label: string, idPrefix: string): string;
     inspect(): string;
+    scoreTimeline(): string;
     scoreTargets(): string;
     revision(): number;
     patch(target: string | null, input: string): string;
@@ -43,6 +44,30 @@ export interface ScoreTarget {
   id: string;
   name: string;
   text: string;
+}
+
+export interface TimelineGroup {
+  name: string;
+  kind: 'poly' | 'tracks' | 'patterns';
+  layers: TimelineLayer[];
+}
+
+export interface TimelineLayer {
+  name: string;
+  muted: boolean;
+  solo: boolean;
+  audioClipCount: number;
+  objects: TimelineObject[];
+}
+
+export interface TimelineObject {
+  name: string;
+  kind: string;
+  startBeat: number;
+  durationBeats: number;
+  color: number;
+  target: string | null;
+  layers: TimelineLayer[];
 }
 
 export interface ProjectPatch {
@@ -96,6 +121,7 @@ export class BlueProject {
   constructor(bindings: ProjectBindings);
   load(xml: string, label: string, idPrefix: string): LoadReport;
   inspect(): ProjectView;
+  scoreTimeline(): TimelineGroup[];
   scoreTargets(): ScoreTarget[];
   revision(): number;
   patch(target: string | null, change: ProjectEdit): ProjectPatch;

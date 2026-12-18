@@ -18,6 +18,8 @@ struct Case {
     edit: ProjectEdit,
     #[serde(default)]
     nested: bool,
+    #[serde(default)]
+    timeline: bool,
     compile: Option<Compile>,
     #[serde(default)]
     playback: bool,
@@ -88,6 +90,9 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     let project = doc.project().unwrap();
     let before = project.save_xml();
+    let timeline = case
+        .timeline
+        .then(|| json!({"groups": doc.score_timeline(), "targets": doc.score_targets()}));
     let tables = project.table_numbers().take(4).collect::<Vec<_>>();
     if case.requires_host {
         assert!(doc.to_csd().is_err());
@@ -155,7 +160,7 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     assert!(reloaded.table_numbers().take(4).eq(tables.iter().copied()));
     json!({
         "report": report, "csd": csd, "before": before, "edited": edited,
-        "view": reloaded.view(), "reopen": reopen, "tables": tables
+        "view": reloaded.view(), "reopen": reopen, "tables": tables, "timeline": timeline
     })
 }
 

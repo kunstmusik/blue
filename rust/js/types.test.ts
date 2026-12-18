@@ -7,6 +7,9 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const title: string = project.inspect().title;
     const undo = project.edit({ title });
     project.edit(undo);
+    for (const { target } of project.scoreTimeline()[0].layers[0].objects) {
+      if (target !== null) project.patch(target, { scoreText: '' });
+    }
     for (const { id, text } of project.scoreTargets()) {
       const patch = project.patch(id, { scoreText: text });
       if (patch.revision === project.revision()) project.applyPatch(patch);

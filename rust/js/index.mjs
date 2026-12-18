@@ -74,6 +74,10 @@ export class BlueProject {
     return JSON.parse(this.#current().scoreTargets());
   }
 
+  scoreTimeline() {
+    return JSON.parse(this.#current().scoreTimeline());
+  }
+
   revision() {
     return this.#current().revision();
   }

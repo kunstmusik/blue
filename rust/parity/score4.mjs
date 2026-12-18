@@ -123,6 +123,7 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
   add(
     'interleaved muted audio clip',
     group(tracks.replace('uniqueId="right">', 'uniqueId="right">' + clip)),
+    { timeline: true },
   );
   add('event track mute', group(tracks));
   add(
@@ -157,7 +158,7 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
     place(seeded.replace('jmask.Random', 'jmask.Unknown')),
   );
   const repeated = `<patternsLayerGroup name="Parts"><patternBeatsLength>2</patternBeatsLength><patternLayers><patternLayer name="Arp">${phrase(0, 480)}<patternData>1011</patternData></patternLayer><patternLayer muted="true"><patternData>1</patternData></patternLayer></patternLayers>${chain('Multiply', 2)}</patternsLayerGroup>`;
-  add('pattern layer repeated source and processor', group(repeated));
+  add('pattern layer repeated source and processor', group(repeated), { timeline: true });
   add(
     'pattern layer solo render window',
     group(repeated.replace('name="Arp"', 'name="Arp" solo="true"'))
@@ -234,6 +235,7 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
     positioned(bbt, span)
       .replace('<numBeats>4', '<numBeats>7')
       .replace('<beatLength>4', '<beatLength>8'),
+    { timeline: true },
   );
   add(
     'BBF pattern-length repeat',
@@ -249,6 +251,7 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
   add(
     'frame position with project sample rate',
     positioned(frames, seconds).replace('<sampleRate>44100', '<sampleRate>48000'),
+    { timeline: true },
   );
   add(
     'clock position under enabled tempo',
@@ -258,6 +261,7 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
     )
       .replace('<tempoMap>\n        <enabled>false', '<tempoMap>\n        <enabled>true')
       .replace('tempo="60" curve="CONSTANT"', 'tempo="120" curve="CONSTANT"'),
+    { timeline: true },
   );
   add(
     'frame duration and time aliases',

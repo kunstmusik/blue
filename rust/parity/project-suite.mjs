@@ -19,13 +19,89 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { referenceRequire } from './reference-build.mjs';
 const { appendFtgenTableNumbers } = referenceRequire('blue-data/csd-parameter-score.js');
-const { Tables, readProjectXml } = referenceRequire('index.js');
+const {
+  Tables,
+  readProjectXml,
+  AudioClip,
+  GenericScore,
+  PolyObject,
+  TrackLayerGroup,
+  PatternsLayerGroup,
+} = referenceRequire('index.js');
 
 const sparse = readFileSync(
   new URL('../../skills/blue-projects/assets/example.blue', import.meta.url),
   'utf8',
 );
 const edit = { title: 'Rust & Blue', scoreText: 'i1 0 2 660 0.25' };
+
+function timelineReference(score) {
+  const context = score.getTimeContext();
+  const targets = [];
+  function object(item) {
+    const name = item.getName();
+    const generic = item instanceof GenericScore;
+    assert.ok(generic || item instanceof PolyObject);
+    return {
+      name,
+      kind: generic ? 'blue.soundObject.GenericScore' : 'blue.soundObject.PolyObject',
+      startBeat: item.getStartTime().toBeats(context),
+      durationBeats: item.getSubjectiveDuration().toBeats(context),
+      color: item.getBackgroundColor() | 0,
+      target: generic ? targets.push({ name, text: item.getScoreText() }) - 1 : null,
+      layers: generic ? [] : layers(item),
+    };
+  }
+  function layers(group) {
+    return Array.from(group, (layer) => {
+      const items =
+        group instanceof PatternsLayerGroup ? [layer.getSoundObject()] : Array.from(layer);
+      const objects = items.filter((item) => !(item instanceof AudioClip)).map(object);
+      return {
+        name: layer.getName(),
+        muted: layer.isMuted(),
+        solo: layer.isSolo(),
+        audioClipCount: items.length - objects.length,
+        objects,
+      };
+    });
+  }
+  const groups = Array.from(score, (group) => ({
+    name: group.getName(),
+    kind:
+      group instanceof TrackLayerGroup
+        ? 'tracks'
+        : group instanceof PatternsLayerGroup
+          ? 'patterns'
+          : 'poly',
+    layers: layers(group),
+  }));
+  return { groups, targets };
+}
+
+function verifyTimeline({ groups, targets }, reference, label) {
+  const ids = targets.map((t) => t.id);
+  assert.ok(
+    ids.every((id) => typeof id === 'string' && id.length),
+    label,
+  );
+  assert.equal(new Set(ids).size, ids.length, label);
+  function normalize(layers) {
+    for (const layer of layers) {
+      for (const object of layer.objects) {
+        if (object.target !== null) object.target = ids.indexOf(object.target);
+        normalize(object.layers);
+      }
+    }
+  }
+  for (const group of groups) normalize(group.layers);
+  assert.deepEqual(
+    targets.map(({ name, text }) => ({ name, text })),
+    reference.targets,
+    label + ' score targets',
+  );
+  assert.deepEqual(groups, reference.groups, label + ' timeline');
+}
 
 function parameters(project) {
   const master = project.getMixer().getMaster();
@@ -93,6 +169,7 @@ export function projectSuite(matches, prefixes = new Map()) {
     {
       reject = false,
       nested = false,
+      timeline = false,
       change = edit,
       missingId,
       missingLiveId = false,
@@ -123,6 +200,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       prefix,
       edit: change,
       nested,
+      timeline,
       compile: compile || null,
       playback,
       runtime,
@@ -131,6 +209,7 @@ export function projectSuite(matches, prefixes = new Map()) {
     const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
     if (report.ok) {
       const p = report.value;
+      if (timeline) result.timeline = timelineReference(p.getScore());
       if (!xml.includes('<mixer')) assignIds(p, prefix);
       if (missingLiveId) {
         // Supply the same fresh identity for this historical object on both hosts.
@@ -511,7 +590,7 @@ family = 'score';
 add(
   'address second nested score',
   readFileSync(new URL('../crates/blue-data/tests/targets.blue', import.meta.url), 'utf8'),
-  { nested: true },
+  { nested: true, timeline: true },
 );
 for (const [category, suites] of Object.entries({
   project: [projectCases4],
@@ -571,6 +650,7 @@ function verifyProjects(host, results, cases, expected) {
     assert.deepEqual(comparable(result.report, label), comparable(reference.report, label), label);
     if (!result.report.ok) continue;
     assert.deepEqual(result.reopen, reference.reopen, label + ' canonical diagnostics');
+    if (reference.timeline) verifyTimeline(result.timeline, reference.timeline, label);
     assert.deepEqual(result.tables, reference.tables, label + ' table reservations');
     assert.deepEqual(result.csd, reference.csd, label + ' initial, edited and reloaded CSD');
     assert.equal(result.before, reference.before, label + ' initial XML');

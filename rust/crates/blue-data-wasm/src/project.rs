@@ -34,6 +34,12 @@ impl Project {
         Ok(serde_json::to_string(&self.0.score_targets())?)
     }
 
+    #[wasm_bindgen(js_name=scoreTimeline)]
+    pub fn score_timeline(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.score_timeline())?)
+    }
+
     pub fn revision(&self) -> u32 {
         self.0.revision()
     }

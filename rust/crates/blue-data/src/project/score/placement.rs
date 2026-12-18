@@ -7,7 +7,7 @@ pub(super) struct SoundObjectFields {
     pub(super) name: String,
     pub(super) start: Coordinate,
     pub(super) duration: Coordinate,
-    background_color: i32,
+    pub(super) background_color: i32,
     pub(super) behavior: TimeBehavior,
     pub(super) repeat: Option<Coordinate>,
     pub(super) chain: Chain,

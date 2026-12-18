@@ -306,6 +306,59 @@ test(
   },
 );
 
+test(
+  'nested timeline snapshots link to editable targets for one document lifetime',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.throws(() => doc.scoreTimeline(), /No project loaded/);
+    const xml = readFileSync(
+      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'targets.blue', 'original').ok);
+    const saved = doc.saveXml();
+    const [group] = doc.scoreTimeline();
+    assert.equal(group.kind, 'poly');
+    const [first, parent] = group.layers[0].objects;
+    assert.equal(parent.kind, 'blue.soundObject.PolyObject');
+    assert.equal(parent.target, null);
+    assert.equal(parent.startBeat, 2);
+    const nested = parent.layers[0].objects[0];
+    assert.equal(nested.startBeat, 0);
+    assert.equal(nested.durationBeats, 2);
+    assert.deepEqual(
+      [first.target, nested.target],
+      doc.scoreTargets().map(({ id }) => id),
+    );
+    const patch = doc.patch(nested.target, { scoreText: 'i1 0 2 880 0.2' });
+    nested.name = 'detached';
+    const timeline = doc.scoreTimeline();
+    assert.equal(timeline[0].layers[0].objects[1].layers[0].objects[0].name, 'Sine Phrase');
+    assert.equal(doc.revision(), 0);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(doc.load('<', 'invalid.blue', 'failed').ok, false);
+    assert.deepEqual(doc.scoreTimeline(), timeline);
+    assert.ok(doc.load(xml, 'targets.blue', 'replacement').ok);
+    assert.notEqual(
+      doc.scoreTimeline()[0].layers[0].objects[1].layers[0].objects[0].target,
+      nested.target,
+    );
+    const replacement = doc.saveXml();
+    assert.throws(() => doc.applyPatch(patch), /wrong document/i);
+    assert.equal(doc.saveXml(), replacement);
+    doc.close();
+    assert.throws(() => doc.scoreTimeline(), /closed/);
+  },
+);
+
 test('processor replay snapshots a reused host note buffer', async (t) => {
   const shared = {
     kind: 'notes',

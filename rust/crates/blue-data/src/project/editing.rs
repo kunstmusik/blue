@@ -31,7 +31,7 @@ impl ProjectDocument {
         self.revision
     }
 
-    fn target_id(&self, index: usize) -> String {
+    pub(super) fn target_id(&self, index: usize) -> String {
         format!("{}:{index}", self.document)
     }
 

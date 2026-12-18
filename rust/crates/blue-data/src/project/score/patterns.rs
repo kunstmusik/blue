@@ -4,14 +4,14 @@ use super::{Chain, Element, Object, PROCESSORS, Result, Writer};
 
 #[derive(Clone, Debug)]
 pub(super) struct Patterns {
-    name: String,
+    pub(super) name: String,
     pub length: i64,
     pub rows: Vec<Row>,
     pub chain: Chain,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Row {
-    name: String,
+    pub(super) name: String,
     pub solo: bool,
     pub muted: bool,
     color: i64,

@@ -5,6 +5,7 @@ mod generators;
 mod group;
 mod jmask;
 mod machine;
+pub(super) mod timeline;
 mod tracker;
 use super::{bsb::Line, xml::Issue};
 mod patterns;

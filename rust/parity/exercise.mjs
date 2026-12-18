@@ -137,7 +137,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
     }
     expectBlocked(handle);
     const results = cases.map(
-      ({ name, xml, prefix, edit, compile, playback, runtime, requiresHost, nested }) => {
+      ({ name, xml, prefix, edit, compile, playback, runtime, requiresHost, nested, timeline }) => {
         const profiles = (p) => ({
           ...(playback && {
             realtimePlayback: JSON.parse(p.toRealtimePlaybackCSD()),
@@ -169,6 +169,12 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
           }
         }
         const before = save();
+        const projection = timeline
+          ? {
+              groups: JSON.parse(handle.scoreTimeline()),
+              targets: JSON.parse(handle.scoreTargets()),
+            }
+          : null;
         const tables = tableNumbers();
         if (requiresHost) {
           expectError(() => handle.toCSD());
@@ -212,7 +218,16 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (compile) csd.push(compilePair(handle, save, compile === 'invalidEdit', profiles));
         if (tableNumbers().some((n, i) => n !== tables[i]))
           throw new Error('Unstable table reservations for ' + name);
-        return { report, before, edited, csd, tables, reopen, view: JSON.parse(handle.inspect()) };
+        return {
+          report,
+          before,
+          edited,
+          csd,
+          tables,
+          reopen,
+          timeline: projection,
+          view: JSON.parse(handle.inspect()),
+        };
       },
     );
     if (independent.saveXml() !== canonical) throw new Error('Projects interfered');

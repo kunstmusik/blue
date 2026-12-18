@@ -22,6 +22,7 @@ pub use resource::{
     read_resource_xml,
 };
 mod score;
+pub use score::timeline::{TimelineGroup, TimelineLayer, TimelineObject};
 mod tables;
 pub use tables::TableNumbers;
 mod editing;
