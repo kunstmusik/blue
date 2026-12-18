@@ -33,8 +33,18 @@ function playback(result, project) {
           c.getDualPanRightParameter(),
         );
     }
+  // CompileData appends private voices after instruments and mixer controls.
+  // Match their fresh UUIDs by compiled position.
+  const ids = owners.map((p) => p.getUniqueId());
+  if (result.parameters.length < ids.length)
+    throw new Error('Missing authored playback parameters');
+  for (let i = ids.length; i < result.parameters.length; i++) {
+    let id = 'private:' + i;
+    while (ids.includes(id)) id += '_';
+    ids.push(id);
+  }
   const parameters = result.parameters.map((p, i) => ({
-    uniqueId: owners[i].getUniqueId(),
+    uniqueId: ids[i],
     name: p.getName(),
     compilationVarName: p.getCompilationVarName(),
     value: p.getValue(start),

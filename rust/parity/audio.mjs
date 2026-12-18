@@ -28,6 +28,7 @@ const cases = [
   'historical absolute ramp',
   'address second nested score',
   'tracker tones with line gain',
+  'automated Machine tone',
 ].map((name) => {
   const fixture = projectCases.find((c) => c.name === name);
   assert.ok(fixture?.compile, name);
@@ -119,14 +120,25 @@ try {
       let peak = 0;
       for (let j = 0; j < reference.length; j += 2)
         peak = Math.max(peak, Math.abs(reference.readInt16LE(j)));
+      if (name === 'automated Machine tone') {
+        const peakAt = (start) => {
+          let sample = 0;
+          for (let frame = start; frame < start + 4410; frame++) {
+            sample = Math.max(sample, Math.abs(reference.readInt16LE(frame * 4)));
+          }
+          return sample;
+        };
+        const middle = peakAt(41895);
+        assert.ok(middle > 6 * peakAt(0) && middle > 6 * peakAt(83790), 'Missing gain envelope');
+      }
       console.log(name, reference.length / 4, 'frames, peak', peak);
       return peak;
     } finally {
       project.free();
     }
   });
-  const [bus, chain, muted, synth, ramp, nested, tracker] = peaks;
-  assert.ok(bus > 0 && synth > 0 && ramp > 0 && nested > 0 && tracker > 0);
+  const [bus, chain, muted, synth, ramp, nested, tracker, machine] = peaks;
+  assert.ok(bus > 0 && synth > 0 && ramp > 0 && nested > 0 && tracker > 0 && machine > 0);
   assert.ok(Math.abs(bus * 0.25 - chain) <= 1);
   assert.equal(muted, 0);
 
