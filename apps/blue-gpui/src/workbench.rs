@@ -493,7 +493,7 @@ impl Workbench {
         })
     }
 
-    fn overflow(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+    fn overflow(&self, include_file_menu: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
         let shell = cx.weak_entity();
         control("More actions", IconName::Ellipsis).dropdown_menu(move |menu, window, cx| {
             let Some(entity) = shell.upgrade() else {
@@ -515,7 +515,7 @@ impl Workbench {
                     ));
                 }
             }
-            if window.viewport_size().width / window.rem_size() < 18. {
+            if include_file_menu {
                 menu = files::entries(menu, this.project_controls(cx).is_some()).separator();
             }
             let output = shell.clone();
@@ -667,6 +667,9 @@ impl Render for Workbench {
         let available = window.viewport_size().width / window.rem_size();
         let compact = available < if project.is_some() { 69. } else { 41. };
         let narrow = available < 14.;
+        // macOS already presents File in the system menu bar.
+        let window_file_menu = !cfg!(target_os = "macos");
+        let file_button = window_file_menu && available >= 18.;
         let editable = project.is_some();
         let player = self.player.read(cx);
         let (play_label, stop_label, blocked) = match &self.playback {
@@ -796,7 +799,7 @@ impl Render for Workbench {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .bg(rgb(0x16213e))
-                    .when(available >= 18., |el| {
+                    .when(file_button, |el| {
                         el.child(
                             div()
                                 .debug_selector(|| "blue-file".into())
@@ -855,7 +858,7 @@ impl Render for Workbench {
                         el.child(
                             div()
                                 .debug_selector(|| "blue-more".into())
-                                .child(self.overflow(cx)),
+                                .child(self.overflow(window_file_menu && !file_button, cx)),
                         )
                     })
                     .when(!compact, |el| el.child(toggles)),

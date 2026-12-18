@@ -189,10 +189,21 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
     });
     view.run_until_parked();
     assert_eq!(cx.read(|cx| cx.windows().len()), 2);
-    let button = view.debug_bounds("blue-file").unwrap();
-    view.simulate_click(button.center(), Modifiers::default());
-    view.run_until_parked();
-    view.simulate_keystrokes("down enter");
+    if cfg!(target_os = "macos") {
+        assert!(view.debug_bounds("blue-file").is_none());
+        let menus = cx.read(|cx| cx.get_menus().unwrap());
+        let file = menus.iter().find(|menu| menu.name == "File").unwrap();
+        let gpui::OwnedMenuItem::Action { name, action, .. } = &file.items[0] else {
+            panic!("Expected New Project in the native File menu");
+        };
+        assert_eq!(name, "New Project");
+        view.update(|window, cx| window.dispatch_action(action.boxed_clone(), cx));
+    } else {
+        let button = view.debug_bounds("blue-file").unwrap();
+        view.simulate_click(button.center(), Modifiers::default());
+        view.run_until_parked();
+        view.simulate_keystrokes("down enter");
+    }
     view.run_until_parked();
     let handles = cx.read(|cx| cx.windows());
     assert_eq!(handles.len(), 3);

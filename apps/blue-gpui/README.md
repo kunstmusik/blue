@@ -66,7 +66,9 @@ can change its share of the phrase while the overall length stays fixed.
 | Save As          | Cmd+Shift+S | Ctrl+Shift+S      |
 | Close Window     | Cmd+W       | Ctrl+W            |
 
-New and Open each create a separate window. In a narrow window look under **More actions**.
+On macOS, use **File** in the system menu bar. On Windows and Linux, use
+**File** in the window toolbar or **More actions** in narrow windows.
+New and Open each create a separate window.
 Opening a positional `.blue` path from the command line remains read-only unless you add
 `--edit-project`. The File menu opens projects for editing with Java disabled.
 
