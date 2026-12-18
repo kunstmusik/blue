@@ -103,3 +103,19 @@ Each tree opens the following 30 files. Names below omit the `.blue` extension. 
 The canonical probe also exposes BSBLineObject and BSBFileSelector. Each result describes only the first blocker. Existing [score fixtures](../../../rust/parity/score4.mjs) and [instrument fixtures](../../../rust/parity/project4.mjs) keep these unsupported cases closed. Review their Java loader, writer and execution behavior before extending support.
 
 Run `pnpm rust:corpus` or add `--out <new-file.json>` for per-file diagnostics. The [reviewed exceptions](../../../rust/parity/corpus-baseline.json) bind each probe to its expected issue code, type or member and original indexed path. Remove resolved entries. New inputs and regressions on previously accepted files fail the inventory.
+
+### Compatibility beyond the first diagnostic
+
+On December 18, 2026, `pnpm rust:corpus` reproduced the Phase 6 baseline in native Rust and Node WASM. A separate read-only scan of the 77 original documents found multiple known gaps in 16 of the 43 rejected documents. Each row below counts a document once per family, regardless of which diagnostic appears first. These counts guide implementation order. They cannot predict the number of new successful imports.
+
+| Family             | Original XML markers                                               | Contain family | Only flagged family |
+| ------------------ | ------------------------------------------------------------------ | -------------: | ------------------: |
+| Blue Synth Builder | BSBDropdown, BSBSubChannelDropdown, BSBLineObject, BSBFileSelector |             24 |                  14 |
+| Sound objects      | LineObject, ObjectBuilder, TrackerObject, Sound                    |             18 |                   8 |
+| Processors         | TuningProcessor, PythonProcessor, SwitchProcessor                  |              7 |                   2 |
+| Layer automation   | parameterId under soundLayer                                       |              7 |                   2 |
+| Arrangement        | No instrumentAssignment under arrangement                          |              5 |                   1 |
+
+Start with the dropdowns and sound objects. Recheck the originals after each extension and investigate newly exposed diagnostics. Preserve strict rejection until each form has a typed model and documented Java read/write behavior.
+
+The first milestone is stable import, history copy, save, reopen and TypeScript cross-read for all 77 originals without conversion. Broader compatibility also needs independent projects and historical resources, [CSD and offline audio comparisons](../csd-generation/evidence.md), [opt-in host behavior](../host-execution/evidence.md) and [editing and undo checks](../project-editing/evidence.md) for each supported family. Never run embedded code during the read-only inventory.
