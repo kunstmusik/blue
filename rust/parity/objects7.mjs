@@ -1,0 +1,118 @@
+// Exercise only XML, edits and reload. Never invoke authored score generators.
+export function objectCases({ add, canonical, replace }) {
+  const fixture = (name, kind, body, reject = false, attrs = '') => {
+    const object = `<soundObject type="blue.soundObject.${kind}"${attrs}>${body}</soundObject>`;
+    add('objects7 ' + name, replace(canonical, '</soundLayer>', object + '</soundLayer>'), {
+      compile: null,
+      reject,
+    });
+  };
+  fixture('empty sound', 'Sound', '');
+  fixture(
+    'builder script',
+    'ObjectBuilder',
+    '<languageType> JAVASCRIPT </languageType><code>  text  </code>',
+  );
+  fixture(
+    'builder invalid language',
+    'ObjectBuilder',
+    '<languageType>UNSUPPORTED</languageType>',
+    true,
+  );
+  fixture(
+    'sound wrong template',
+    'Sound',
+    '<instrument type="blue.orchestra.GenericInstrument"/>',
+    true,
+  );
+  const line =
+    '<line name="gain" version="2" max="2" min="-1" resolution="-1"><linePoint x="0" y="1"/></line>';
+  fixture('line points', 'LineObject', line);
+  fixture('duplicate line', 'LineObject', line + line, true);
+  fixture(
+    'sound text',
+    'Sound',
+    '<instrumentText>  body &amp; text\n </instrumentText><comment> old </comment>',
+  );
+  fixture(
+    'sound template',
+    'Sound',
+    '<instrument type="blue.orchestra.BlueSynthBuilder"><name>Voice</name></instrument>',
+  );
+  fixture(
+    'sound conflict',
+    'Sound',
+    '<instrumentText>old</instrumentText><instrument type="blue.orchestra.BlueSynthBuilder"><name>other</name></instrument>',
+    true,
+  );
+  fixture(
+    'builder',
+    'ObjectBuilder',
+    '<code>  code\n </code><comment> text </comment><isExternal>true</isExternal><commandLine> command </commandLine><graphicInterface/>',
+    false,
+    ' editEnabled="false"',
+  );
+  fixture(
+    'builder language conflict',
+    'ObjectBuilder',
+    '<languageType>PYTHON</languageType><isExternal>true</isExternal>',
+    true,
+  );
+  const grid =
+    '<steps>1</steps><track><columns><track><type>2</type></track></columns><trackerNotes><trackerNote><tied>true</tied><otherField val="64"/></trackerNote></trackerNotes></track>';
+  fixture(
+    'tracker',
+    'TrackerObject',
+    '<stepsPerBeat>4</stepsPerBeat><tracks>' + grid + '</tracks>',
+  );
+  fixture(
+    'tracker duration and surplus',
+    'TrackerObject',
+    '<duration>4.5</duration><trackList>' +
+      grid.replace('</trackerNote>', '<field val="  extra "/></trackerNote>') +
+      '</trackList>',
+  );
+  for (const [kind, token] of [
+    [0, '8'],
+    [1, '8.01'],
+    [2, '128'],
+    [4, '5'],
+  ]) {
+    const numeric = kind === 4 ? '<usingRange>true</usingRange><rangeMax>4</rangeMax>' : '';
+    const invalid = grid
+      .replace('<type>2</type>', '<type>' + kind + '</type>' + numeric)
+      .replace('val="64"', 'val="' + token + '"');
+    fixture(
+      'tracker invalid cell ' + kind,
+      'TrackerObject',
+      '<trackList>' + invalid + '</trackList>',
+      true,
+    );
+  }
+  fixture(
+    'tracker invalid steps',
+    'TrackerObject',
+    '<trackList>' + grid.replace('1</steps>', '2</steps>') + '</trackList>',
+    true,
+  );
+  fixture(
+    'tracker conflicting grids',
+    'TrackerObject',
+    '<tracks/><trackList><steps>2</steps></trackList>',
+    true,
+  );
+}
+
+// Standalone loader coverage for each origin, independent of project migrations.
+export const objectResources = [
+  ['LineObject', '<line min="0" max="1"><linePoint x="0" y="0.5"/></line>'],
+  ['Sound', '<instrumentText>  voice  </instrumentText>'],
+  ['ObjectBuilder', '<syntaxType>Python</syntaxType><code>  score  </code>'],
+  ['TrackerObject', '<tracks><steps>0</steps><track/></tracks>'],
+  ['TrackerObject', '<stepsPerBeat>0</stepsPerBeat>', true],
+  ['ObjectBuilder', '<syntaxType>unknown</syntaxType>', true],
+].map(([kind, body, reject]) => [
+  'soundObject',
+  `<soundObject type="blue.soundObject.${kind}">${body}</soundObject>`,
+  reject,
+]);

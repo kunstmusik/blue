@@ -9,8 +9,10 @@ import { prepareReference } from './reference-build.mjs';
 const cwd = fileURLToPath(new URL('../', import.meta.url));
 const args = process.argv.slice(2);
 const setup = args.length === 1 && args[0] === '--setup';
-const corpus = args.length === 1 && args[0] === '--corpus';
-const options = selection(corpus ? ['--target', 'node'] : setup ? [] : args);
+const corpus = args[0] === '--corpus';
+const options = selection(
+  corpus ? ['--target', args.includes('--chromium') ? 'all' : 'node'] : setup ? [] : args,
+);
 const target = join(cwd, 'target');
 const compiler = execFileSync('rustup', ['which', 'rustc'], { cwd, encoding: 'utf8' }).trim();
 process.env.PATH = [dirname(compiler), join(target, 'tools', 'bin'), process.env.PATH].join(

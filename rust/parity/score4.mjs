@@ -13,12 +13,31 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
   const group = (body) => replace(canonical, '  </score>', body + '  </score>');
   const chain = (kind, v) =>
     `<noteProcessorChain><noteProcessor type="blue.noteProcessor.${kind}Processor"><pfield>4</pfield><value>${v}</value></noteProcessor></noteProcessorChain>`;
-  for (const kind of ['TrackerObject', 'LineObject', 'ObjectBuilder', 'Sound']) {
-    rejectSubset('preserve unsupported ' + kind, place(object(kind)));
+  const params =
+    '<parameterId>Zed</parameterId><parameterId>alpha</parameterId><parameterId>ALPHA</parameterId>';
+  add(
+    'layer automation sorted and selected',
+    place(params).replace('automationSelectedIndex="-1"', 'automationSelectedIndex="1"'),
+  );
+  add('layer automation absent selection', extra(layer(params)));
+  add('layer automation clamped selection', extra(layer(params, ' automationSelectedIndex="42"')));
+  add('layer automation empty clamped', extra(layer('', ' automationSelectedIndex="0"')));
+  add(
+    'track automation',
+    group(
+      '<trackLayerGroup uniqueId="group"><tracks><track uniqueId="left">' +
+        params +
+        '</track></tracks></trackLayerGroup>',
+    ),
+  );
+  for (const [reason, fields] of [
+    ['duplicate', params + '<parameterId>alpha</parameterId>'],
+    ['blank', '<parameterId> </parameterId>'],
+  ]) {
+    add('layer automation invalid ' + reason, place(fields), { reject: true });
   }
-  rejectSubset('preserve layer automation', place('<parameterId>source-gain</parameterId>'));
-  rejectSubset(
-    'preserve empty arrangement',
+  add(
+    'empty arrangement',
     replace(canonical, /<arrangement>[\s\S]*?<\/arrangement>/, '<arrangement/>'),
   );
   const nested = object(
@@ -192,12 +211,7 @@ export function scoreCases({ add, canonical, replace, rejectSubset }) {
           '</noteProcessorChain><score>i1 1 1 8.05 0.1&#10;i1 0 0.5 8.09 0.2&#10;i1 2 0.25 9.01 0.2</score>',
       ),
     );
-  for (const [name, body] of [
-    ['Python', '<code>score = notes</code>'],
-    ['Tuning', '<scale/>'],
-    ['Switch', '<pfield1>4</pfield1><pfield2>5</pfield2>'],
-  ])
-    rejectSubset('preserve unsupported ' + name + ' processor', effect(processor(name, body)));
+
   add(
     'rotated event order and retrograde',
     effect(processor('Rotate', '<noteIndex>-1</noteIndex>') + processor('Retrograde', '')),

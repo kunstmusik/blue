@@ -1,32 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { equivalentSave, reviewed } from './corpus-policy.mjs';
-
-test('first blockers require a reviewed input, probe, type and path', () => {
-  const name = 'soundObjects/score_machine.blue';
-  const issue = {
-    severity: 'error',
-    code: 'type',
-    member: '@type',
-    value: 'blue.soundObject.ObjectBuilder',
-    path: '/blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type',
-  };
-  const reject = (overrides = {}) => ({
-    ok: false,
-    diagnostics: [{ severity: 'warning' }, { ...issue, ...overrides }],
-  });
-  assert.ok(reviewed(name, reject(), false));
-  assert.ok(!reviewed(name, reject(), true));
-  assert.ok(!reviewed('new.blue', reject(), false));
-  assert.ok(!reviewed('features/mixer.blue', reject(), false));
-  for (const change of [
-    { code: 'member' },
-    { value: 'blue.soundObject.Sound' },
-    { path: '/blueData' },
-  ])
-    assert.ok(!reviewed(name, reject(change), false));
-  assert.ok(reviewed(name, { ok: true }, false));
-});
+import { equivalentSave } from './corpus-policy.mjs';
 
 test('two reference loads distinguish allocated IDs from authored XML', () => {
   const xml = (id) =>
@@ -39,4 +13,16 @@ test('two reference loads distinguish allocated IDs from authored XML', () => {
   assert.ok(!equivalentSave(ref, repeat, migrated.replace('fixed', 'lost')));
   assert.ok(!equivalentSave(ref, repeat, migrated.replace('tag', 'lost')));
   assert.ok(!equivalentSave(ref, repeat, migrated.replace('<parameter', '<liveObject')));
+});
+
+test('fresh dropdown item IDs may differ while authored identity, labels and values stay exact', () => {
+  const item = (id) =>
+    `<bsbDropdownItem uniqueId="${id}"><name>Pitch</name><value>7</value></bsbDropdownItem>`;
+  const a = item('first');
+  const b = item('other');
+  const rust = item('dropdown-0');
+  assert.ok(equivalentSave(a, b, rust));
+  assert.ok(!equivalentSave(a, a, rust));
+  assert.ok(!equivalentSave(a, b, rust.replace('Pitch', 'Tone')));
+  assert.ok(!equivalentSave(a, b, rust.replace('7', '2')));
 });

@@ -182,12 +182,6 @@ export function projectCases4({ add, canonical, sparse, replace, rejectSubset })
     'malformed retired widget state',
     instrument(historicalLabels.replace('bsbObj"', 'unknown"')),
   );
-  for (const family of ['Dropdown', 'SubChannelDropdown', 'FileSelector', 'LineObject']) {
-    rejectSubset(
-      'preserve unsupported BSB' + family,
-      instrument(builder(widget(family, 'x', ''), '')),
-    );
-  }
   add(
     'BSB literal controls and nested presets',
     instrument(
@@ -211,6 +205,12 @@ export function projectCases4({ add, canonical, sparse, replace, rejectSubset })
     instrument(builder(slider, 'a1 oscili &lt;level&gt;, 660&#10;outs a1, a1', params));
   add('BSB slider and exact resolution', voiceWith(fixed));
   add('BSB automation and disk helper', voiceWith(auto));
+  const bounded = auto.replace('<line min=', '<line rightBound="true" name="level" min=');
+  add('BSB historical bounded parameter line', voiceWith(bounded));
+  rejectSubset(
+    'BSB conflicting bounded line name',
+    voiceWith(bounded.replace('name="level" min=', 'name="other" min=')),
+  );
   add(
     'BSB automation clipped',
     voiceWith(auto).replace('<renderStartTime>0', '<renderStartTime>0.5'),

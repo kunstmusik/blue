@@ -1,3 +1,6 @@
+import { objectCases } from './objects7.mjs';
+import { widgetCases } from './widgets7.mjs';
+import { processorCases7 } from './processors7.mjs';
 import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
@@ -37,11 +40,12 @@ function load(xml, warnings = []) {
   return result.value;
 }
 function inspect(project) {
+  const arrangement = project.getArrangement();
   return {
     title: project.getProjectProperties().title,
     scoreText: project.getScore()[0][0][0].getScoreText(),
-    instrumentText: project.getArrangement().getInstrument(0).getText(),
-    arrangementId: project.getArrangement().getInstrumentId(0),
+    instrumentText: arrangement.size() ? arrangement.getInstrument(0).getText() : null,
+    arrangementId: arrangement.size() ? arrangement.getInstrumentId(0) : null,
     parameterIds: parameters(project).map((p) => p.getUniqueId()),
   };
 }
@@ -141,13 +145,20 @@ export function projectSuite(matches, prefixes = new Map()) {
       appendFtgenTableNumbers(p.getGlobalOrcSco().getGlobalOrc(), tables);
       result.tables = Array.from({ length: 4 }, () => tables.getOpenFTableNumber());
       result.before = p.saveToString();
-      // Historical ruler metadata persists. Reopen must reproduce the exact
-      // canonical warning (with the new source path), on all three hosts.
+      // Only persistent historical metadata should warn on a canonical reload.
       result.reopen = readProjectXml(result.before, {
         kind: 'project',
         label: 'saved.blue',
       }).diagnostics;
-      for (const d of result.reopen) assert.equal(d.code, 'P-TIME-STATE-HISTORICAL-RULER');
+      for (const d of result.reopen)
+        assert.ok(
+          [
+            'P-TIME-STATE-HISTORICAL-RULER',
+            'SL-TRACKER-OBJECTIVE-DURATION',
+            'SL-TRACKER-CELL-COUNT',
+          ].includes(d.code),
+          name + ' ' + d.code,
+        );
       result.csd = [];
       if (compile) {
         const initial = compilePair(p, () => p.saveToString(), false, profiles);
@@ -498,15 +509,15 @@ add(
   readFileSync(new URL('../crates/blue-data/tests/targets.blue', import.meta.url), 'utf8'),
   { nested: true },
 );
-for (const [category, register] of Object.entries({
-  project: projectCases4,
-  score: scoreCases,
-  orchestra: orchestraCases,
-  playback: playbackCases,
-  'blue-x7': blueX7Cases,
+for (const [category, suites] of Object.entries({
+  project: [projectCases4],
+  score: [scoreCases, processorCases7, objectCases],
+  orchestra: [orchestraCases, widgetCases],
+  playback: [playbackCases],
+  'blue-x7': [blueX7Cases],
 })) {
   family = category;
-  register({ add, canonical, sparse, replace, rejectSubset });
+  for (const register of suites) register({ add, canonical, sparse, replace, rejectSubset });
 }
 family = 'project';
 add('recovery', canonical);

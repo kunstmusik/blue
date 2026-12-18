@@ -1,3 +1,5 @@
+import { widgetResources } from './widgets7.mjs';
+import { objectResources } from './objects7.mjs';
 import { historicalResources } from './historical.mjs';
 import { selectResources } from './selection.mjs';
 // Resource entry points accept one item at a time. Provenance never selects
@@ -52,6 +54,23 @@ const inputs = [
   ['preset', preset.replace('name="z"', 'name="a"'), true],
   ['preset', '<udo/>', true],
   ...historicalResources,
+  ...objectResources,
+  ...widgetResources,
+  [
+    'soundObject',
+    phrase.replace(
+      '<scoreText>',
+      '<noteProcessorChain><noteProcessor type="blue.noteProcessor.TuningProcessor"><scale>media/temperament.scl</scale></noteProcessor><noteProcessor type="blue.noteProcessor.PythonProcessor"><code>  # never execute  </code></noteProcessor><noteProcessor type="blue.noteProcessor.SwitchProcessor"><pfield1>4</pfield1><pfield2>5</pfield2></noteProcessor></noteProcessorChain><scoreText>',
+    ),
+  ],
+  [
+    'soundObject',
+    phrase.replace(
+      '<scoreText>',
+      '<noteProcessorChain><noteProcessor type="blue.noteProcessor.SwitchProcessor"><pfield1>0</pfield1></noteProcessor></noteProcessorChain><scoreText>',
+    ),
+    true,
+  ],
 ];
 
 export function resourceSuite(matches) {

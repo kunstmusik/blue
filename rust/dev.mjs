@@ -61,7 +61,7 @@ switch (task) {
     break;
   case 'corpus':
     // Build the matching bindings and native reader before accessing the corpus.
-    parity('--corpus');
+    parity('--corpus', ...args.filter((arg) => arg === '--chromium'));
     run(node, 'rust/parity/corpus.mjs', ...args);
     break;
   case 'wasm':
@@ -93,7 +93,7 @@ switch (task) {
     cargo('test', '--workspace');
     tests('rust/parity');
     parity();
-    run(node, 'rust/parity/corpus.mjs');
+    run(node, 'rust/parity/corpus.mjs', '--chromium');
     // The optional consumer tests use the exact release bindings just built.
     env.BLUE_WASM_REQUIRED = '1';
     tests('rust/js');

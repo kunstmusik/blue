@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { withChromium } from './chromium.mjs';
 import timing from './vectors.mjs';
 import { selection, checkCounts } from './selection.mjs';
 import { exerciseSelected, measureCalls } from './exercise.mjs';
@@ -141,32 +142,7 @@ function node() {
 }
 
 async function chromiumHost() {
-  const { chromium } = await import('playwright');
-  const browser = await chromium.launch();
-  try {
-    const page = await browser.newPage();
-    // Serve exactly the generated ES module, its WASM and the shared test driver.
-    // Playwright fulfills these requests in memory. No local server or file URLs.
-    const files = new Map([
-      ['/exercise.mjs', new URL('exercise.mjs', import.meta.url)],
-      ['/blue_data_wasm.js', new URL('web/blue_data_wasm.js', target)],
-      ['/blue_data_wasm_bg.wasm', new URL('web/blue_data_wasm_bg.wasm', target)],
-    ]);
-    await page.route('**/*', (route) => {
-      const path = new URL(route.request().url()).pathname;
-      if (path === '/')
-        return route.fulfill({
-          contentType: 'text/html',
-          body: '<!doctype html><title>Blue data parity</title>',
-        });
-      const file = files.get(path);
-      if (!file) return route.abort();
-      return route.fulfill({
-        contentType: path.endsWith('.wasm') ? 'application/wasm' : 'text/javascript',
-        body: readFileSync(file),
-      });
-    });
-    await page.goto('https://blue.test/');
+  await withChromium(async (page) => {
     const result = await page.evaluate(
       async ({ input, measuring }) => {
         const driver = await import('/exercise.mjs');
@@ -184,9 +160,7 @@ async function chromiumHost() {
     );
     verifySelected('Chromium WASM', result);
     if (measuring) report('Chromium', 'web', result.initMs, result.callUs);
-  } finally {
-    await browser.close();
-  }
+  });
 }
 for (const name of options.targets) {
   const since = performance.now();
