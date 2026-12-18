@@ -830,6 +830,7 @@ dependencies = [
  "blue-host",
  "gpui-kit",
  "gpui_platform_apple",
+ "objc2 0.6.5",
  "tempfile",
  "tree-sitter",
  "tree-sitter-csound",

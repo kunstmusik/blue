@@ -1,0 +1,47 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Untitled</title>
+    <sampleRate>44100</sampleRate>
+    <ksmps>64</ksmps>
+    <channels>2</channels>
+    <useZeroDbFS>true</useZeroDbFS>
+    <zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate>
+    <diskKsmps>1</diskKsmps>
+    <diskChannels>2</diskChannels>
+    <diskUseZeroDbFS>true</diskUseZeroDbFS>
+    <diskZeroDbFS>1</diskZeroDbFS>
+    <useAudioOut>true</useAudioOut>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Soft Sine</name>
+        <instrumentText>aEnv linseg 0, p3 * 0.08, 0.08, p3 * 0.92, 0
+aTone poscil aEnv, p4
+out aTone, aTone</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <name>SoundObject Layer Group</name>
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>4</csoundBeats></subjectiveDuration>
+      <timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.GenericScore">
+          <name>Sine Melody</name>
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>4</csoundBeats></subjectiveDuration>
+          <score>;    Start  Duration  Frequency (Hz)
+i1   0      0.5       293.66
+i1   0.5    0.5       440
+i1   1      1         554.37
+i1   2      0.5       493.88
+i1   2.5    1.5       440</score>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

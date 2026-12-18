@@ -148,9 +148,10 @@ pub(crate) fn view_menu(narrow: bool, cx: &App) -> impl IntoElement + use<> {
         })
 }
 
-fn menus() -> [Menu; 3] {
+fn menus() -> [Menu; 4] {
     [
         Menu::new("Blue").items([MenuItem::action("Quit Blue", crate::Quit)]),
+        crate::workbench::files::menu(),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", input::Undo, OsAction::Undo),
             MenuItem::os_action("Redo", input::Redo, OsAction::Redo),

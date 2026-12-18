@@ -101,14 +101,36 @@ impl ProjectHistory {
         Ok(true)
     }
 
+    fn stage(&self, path: &Path) -> io::Result<(String, tempfile::NamedTempFile)> {
+        let parent = path.parent().ok_or_else(|| {
+            io::Error::new(io::ErrorKind::InvalidInput, "Expected a project file path")
+        })?;
+        let xml = self.document.project().unwrap().save_xml();
+        let mut stage = tempfile::NamedTempFile::new_in(parent)?;
+        stage.write_all(xml.as_bytes())?;
+        stage.flush()?;
+        Ok((xml, stage))
+    }
+
+    fn checkpoint(&mut self, xml: String) {
+        self.on_disk = xml;
+        self.saved = self.current;
+    }
+
+    /// First Save and Save As always publish a new file, even at a clean checkpoint.
+    pub fn save_new(&mut self, path: &Path) -> io::Result<()> {
+        let (xml, stage) = self.stage(path)?;
+        stage.as_file().sync_all()?;
+        stage.persist_noclobber(path).map_err(|e| e.error)?;
+        self.checkpoint(xml);
+        Ok(())
+    }
+
     pub fn save(&mut self, path: &Path) -> io::Result<()> {
         if !self.dirty() {
             return Ok(());
         }
-        let xml = self.document.project().unwrap().save_xml();
-        let mut stage = tempfile::NamedTempFile::new_in(path.parent().unwrap())?;
-        stage.write_all(xml.as_bytes())?;
-        stage.flush()?;
+        let (xml, stage) = self.stage(path)?;
         let metadata = fs::symlink_metadata(path)?;
         if !metadata.is_file() || metadata.permissions().readonly() {
             return Err(io::Error::other("Expected a writable regular project file"));
@@ -119,8 +141,7 @@ impl ProjectHistory {
             return Err(io::Error::other("Project changed on disk. Save cancelled."));
         }
         stage.persist(path).map_err(|e| e.error)?;
-        self.on_disk = xml;
-        self.saved = self.current;
+        self.checkpoint(xml);
         Ok(())
     }
 }
@@ -206,6 +227,80 @@ mod tests {
         assert!(h.dirty());
         assert!(!h.travel(true).unwrap());
     }
+    #[test]
+    fn first_save_writes_clean_document_and_tracks_the_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new.blue");
+        let mut h = opened();
+        let xml = h.document().project().unwrap().save_xml();
+        h.save_new(&file).unwrap();
+        assert_eq!(fs::read_to_string(&file).unwrap(), xml);
+        assert!(!h.dirty());
+        h.commit(&base(&h), "Changed".into(), "".into()).unwrap();
+        h.save(&file).unwrap();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            h.document().project().unwrap().save_xml()
+        );
+        h.travel(false).unwrap();
+        fs::write(&file, "external").unwrap();
+        assert!(h.save(&file).is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "external");
+        assert!(h.dirty());
+    }
+
+    #[test]
+    fn save_as_collision_and_retry_preserve_both_history_directions() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("taken.blue");
+        fs::write(&file, "other").unwrap();
+        let mut h = opened();
+        h.commit(&base(&h), "First".into(), "".into()).unwrap();
+        let first = base(&h);
+        h.commit(&first, "Second".into(), "".into()).unwrap();
+        h.travel(false).unwrap();
+        let revision = h.document().revision();
+        assert_eq!(
+            h.save_new(&file).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&file).unwrap(), "other");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(h.on_disk, SINE);
+        assert!(h.dirty());
+
+        let copy = dir.path().join("copy.blue");
+        h.save_new(&copy).unwrap();
+        assert_eq!(
+            fs::read_to_string(&copy).unwrap(),
+            h.document().project().unwrap().save_xml()
+        );
+        assert_eq!(h.document().revision(), revision);
+        assert!(!h.dirty());
+        for redo in [false, true] {
+            assert!(h.travel(redo).unwrap());
+            assert!(h.dirty());
+            assert!(h.travel(!redo).unwrap());
+            assert!(!h.dirty());
+            let restored = base(&h);
+            assert_eq!(restored.document, first.document);
+            assert_eq!(restored.target, first.target);
+            assert_eq!(restored.edit.title, first.edit.title);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn first_save_refuses_a_dangling_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("link.blue");
+        let target = dir.path().join("missing.blue");
+        std::os::unix::fs::symlink(&target, &file).unwrap();
+        assert!(opened().save_new(&file).is_err());
+        assert_eq!(fs::read_link(file).unwrap(), target);
+        assert!(!target.exists());
+    }
+
     #[test]
     fn failed_save_leaves_competing_write_intact_and_cleans_stage() {
         let dir = tempfile::tempdir().unwrap();

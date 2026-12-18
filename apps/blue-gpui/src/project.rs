@@ -6,18 +6,25 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{component::ActiveTheme, *};
 use std::{
     cell::Cell,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 #[derive(Clone, Copy)]
-pub enum Command {
+pub enum Command<'a> {
     Apply,
     Undo,
     Redo,
     Save,
+    SaveAs(&'a Path),
     Discard,
+}
+
+#[derive(PartialEq)]
+pub(crate) struct EditSnapshot {
+    revision: u64,
+    values: Option<(SharedString, SharedString)>,
 }
 
 pub struct ApplyAndSelect(pub String);
@@ -34,7 +41,7 @@ type CaretLocation = (EntityId, usize, Size<Pixels>, Pixels);
 
 // Only the CSD generated from committed content can reach the player.
 pub struct Preview {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
     pub history: Option<Box<ProjectHistory>>,
     // Only one owner of the loaded document. Read-only Java playback also
     // needs a snapshot but has no edit history.
@@ -44,7 +51,7 @@ pub struct Preview {
     scroll: ScrollHandle,
     revealed: Rc<Cell<Option<CaretLocation>>>,
     warnings: usize,
-    message: String,
+    pub(crate) message: String,
     prompting: bool,
     targets: Vec<ScoreTarget>,
     revision: u64,
@@ -61,6 +68,48 @@ impl Preview {
         Self::with_runtime(path, edit, None)
     }
     pub fn with_runtime(path: PathBuf, edit: bool, jar: Option<PathBuf>) -> Self {
+        let xml = std::fs::read_to_string(&path);
+        Self::from_xml(Some(path), xml, edit, jar)
+    }
+
+    pub fn untitled() -> Self {
+        Self::from_xml(
+            None,
+            Ok(include_str!("../samples/Untitled.blue").into()),
+            true,
+            None,
+        )
+    }
+
+    pub fn directory(&self) -> Option<&Path> {
+        self.path.as_deref().and_then(Path::parent)
+    }
+
+    pub fn identify(&self, window: &mut Window) {
+        let name = self
+            .path
+            .as_deref()
+            .and_then(Path::file_name)
+            .map(|name| name.to_string_lossy())
+            .unwrap_or("Untitled".into());
+        let mode = if self.history.is_some() {
+            ""
+        } else {
+            "  ·  Read only"
+        };
+        window.set_window_title(&format!("{name}{mode}  —  Blue"));
+        window.set_document_path(self.path.as_deref());
+    }
+
+    fn from_xml(
+        path: Option<PathBuf>,
+        xml: std::io::Result<String>,
+        edit: bool,
+        jar: Option<PathBuf>,
+    ) -> Self {
+        let source = path
+            .as_deref()
+            .map_or_else(|| "Untitled".to_string(), |p| p.display().to_string());
         let mut preview = Self {
             java: None,
             playback_document: None,
@@ -73,12 +122,12 @@ impl Preview {
             prompting: false,
             targets: vec![],
             revision: 0,
-            fields: vec![("FILE", path.display().to_string())],
+            fields: vec![("FILE", source.clone())],
             path,
             diagnostics: vec![],
             csd: None,
         };
-        let xml = match std::fs::read_to_string(&preview.path) {
+        let xml = match xml {
             Err(error) => {
                 preview
                     .diagnostics
@@ -100,7 +149,7 @@ impl Preview {
             NEXT.fetch_add(1, Ordering::Relaxed)
         );
         let mut document = ProjectDocument::default();
-        let report = document.load_xml(&xml, &preview.path.to_string_lossy(), &prefix);
+        let report = document.load_xml(&xml, &source, &prefix);
         for diagnostic in report.diagnostics {
             let issue = diagnostic.issue;
             let mut location = issue.path;
@@ -121,11 +170,8 @@ impl Preview {
         if !report.ok {
             return preview;
         }
-        if let Some(jar) = jar {
-            preview.java = Some(blue_host::JavaConfig::new(
-                jar,
-                preview.path.parent().unwrap(),
-            ));
+        if let (Some(jar), Some(directory)) = (jar, preview.directory()) {
+            preview.java = Some(blue_host::JavaConfig::new(jar, directory));
         }
         preview.warnings = preview.diagnostics.len();
         preview.refresh(&document);
@@ -259,6 +305,22 @@ impl Preview {
             || d.score.read(cx).value().as_ref() != d.base.edit.score_text.as_deref().unwrap()
     }
 
+    pub(crate) fn begin_prompt(&mut self, cx: &App) -> Option<EditSnapshot> {
+        if self.prompting {
+            return None;
+        }
+        self.prompting = true;
+        Some(EditSnapshot {
+            revision: self.revision,
+            values: self.draft_values(cx),
+        })
+    }
+
+    pub(crate) fn finish_prompt(&mut self, snapshot: EditSnapshot, cx: &App) -> bool {
+        self.prompting = false;
+        snapshot.revision == self.revision && snapshot.values == self.draft_values(cx)
+    }
+
     // One window prompt at a time. Selection and input changes invalidate late answers.
     fn request_switch(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
         if self.prompting
@@ -273,9 +335,7 @@ impl Preview {
             self.select(Some(&id), window, cx);
             return;
         }
-        self.prompting = true;
-        let revision = self.revision;
-        let values = self.draft_values(cx);
+        let snapshot = self.begin_prompt(cx).unwrap();
         let project = cx.weak_entity();
         let focus = window.focused(cx);
         let answer = window.prompt(
@@ -290,8 +350,7 @@ impl Preview {
                 let answer = answer.await;
                 let _ = cx.update(|window, cx| {
                     let _ = project.update(cx, |p, cx| {
-                        p.prompting = false;
-                        if revision != p.revision || values != p.draft_values(cx) {
+                        if !p.finish_prompt(snapshot, cx) {
                             return;
                         }
                         match answer {
@@ -324,9 +383,7 @@ impl Preview {
         if !self.pending(cx) && !self.history.as_ref().is_some_and(|h| h.dirty()) {
             return true;
         }
-        self.prompting = true;
-        let revision = self.revision;
-        let values = self.draft_values(cx);
+        let snapshot = self.begin_prompt(cx).unwrap();
         let project = cx.weak_entity();
         let answer = window.prompt(
             PromptLevel::Warning,
@@ -340,8 +397,7 @@ impl Preview {
                 let discard = matches!(answer.await, Ok(1));
                 let _ = cx.update(|window, cx| {
                     let _ = project.update(cx, |p, cx| {
-                        p.prompting = false;
-                        if discard && p.revision == revision && p.draft_values(cx) == values {
+                        if p.finish_prompt(snapshot, cx) && discard {
                             window.remove_window();
                         }
                     });
@@ -353,8 +409,8 @@ impl Preview {
 
     pub fn command(
         &mut self,
-        cmd: Command,
-        stop: impl FnOnce(&mut App),
+        cmd: Command<'_>,
+        mut stop: impl FnMut(&mut App),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -381,16 +437,42 @@ impl Preview {
         };
         let changed = match result {
             Ok(changed) => {
+                // Cancel old audio and generation before the first blocking write.
                 if changed {
                     stop(cx);
+                }
+                let save = match cmd {
+                    Command::Save => self
+                        .path
+                        .as_deref()
+                        .ok_or_else(|| std::io::Error::other("Choose a filename first."))
+                        .and_then(|path| h.save(path)),
+                    Command::SaveAs(path) => h.save_new(path),
+                    _ => Ok(()),
+                };
+                let mut moved = false;
+                match save {
+                    Ok(()) => {
+                        if let Command::SaveAs(path) = cmd {
+                            self.path = Some(path.to_owned());
+                            self.fields[0].1 = path.display().to_string();
+                            self.java = None;
+                            moved = true;
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                        self.message =
+                            "File already exists. Choose an unused name with Save As.".into();
+                    }
+                    Err(e) => self.message = format!("Save failed: {e}"),
+                }
+                if moved && !changed {
+                    stop(cx);
+                }
+                if changed || moved {
                     self.refresh(h.document());
                 }
-                if matches!(cmd, Command::Save)
-                    && let Err(e) = h.save(&self.path)
-                {
-                    self.message = format!("Save failed: {e}");
-                }
-                changed
+                changed || moved
             }
             Err(e) => {
                 self.message = e.into();
@@ -399,6 +481,7 @@ impl Preview {
         };
         self.history = Some(h);
         if changed {
+            self.identify(window);
             self.reset_draft(window, cx);
         }
         changed

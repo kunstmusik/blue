@@ -12,7 +12,7 @@ use gpui_kit::{
 use std::time::{Duration, Instant};
 
 fn open(cx: &mut TestAppContext) -> (Entity<Workbench>, &mut VisualTestContext) {
-    open_input(cx, crate::open_input(None).unwrap())
+    open_input(cx, crate::csd_demo())
 }
 
 fn open_input(
@@ -22,7 +22,7 @@ fn open_input(
     cx.update(|cx| {
         gpui::init(cx);
         csound::register();
-        crate::bind_playback(cx);
+        crate::bind_actions(cx);
     });
     let mut shell = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
@@ -34,7 +34,7 @@ fn open_input(
 }
 
 #[gpui::test]
-fn startup_focuses_the_csd_used_for_playback(cx: &mut TestAppContext) {
+fn demo_focuses_the_csd_used_for_playback(cx: &mut TestAppContext) {
     let (shell, cx) = open(cx);
     cx.run_until_parked();
     cx.update(|window, cx| {
@@ -160,7 +160,9 @@ fn real_csd_playback(cx: &mut TestAppContext) {
 }
 
 fn click_play(cx: &mut VisualTestContext) {
-    cx.simulate_click(point(px(48.), px(31.)), Modifiers::default());
+    cx.run_until_parked();
+    let play = cx.debug_bounds("blue-play").unwrap();
+    cx.simulate_click(play.center(), Modifiers::default());
     cx.run_until_parked();
 }
 
@@ -242,7 +244,7 @@ fn project_opens_with_warnings_without_starting_audio(cx: &mut TestAppContext) {
     let crate::Input::Project(preview) = &input else {
         panic!()
     };
-    assert_eq!(preview.path.parent(), Some(dir.path()));
+    assert_eq!(preview.directory(), Some(dir.path()));
     assert!(preview.diagnostics.join("\n").contains("P-PPQ"));
     assert!(
         preview
@@ -304,7 +306,7 @@ fn standalone_source_opens_without_unrelated_playback(cx: &mut TestAppContext) {
         assert_eq!(shell.groups[2].1.len(), 2);
         assert_eq!(shell.groups[2].1[0].read(cx).title, "Syntax");
         assert_eq!(shell.groups[2].1[1].read(cx).title, "Output");
-        assert!(matches!(shell.playback, super::Playback::SourceOnly));
+        assert!(matches!(shell.playback, super::Playback::SourceOnly(_)));
         assert!(!shell.area.read(cx).has_dock(DockPlacement::Right));
     });
     cx.simulate_keystrokes(crate::RUN_KEY);
@@ -340,7 +342,7 @@ fn unreadable_project_never_reuses_the_previous_snapshot() {
     };
     assert!(first.csd.is_some());
     dir.close().unwrap();
-    let crate::Input::Project(second) = crate::open_input(Some(first.path)).unwrap() else {
+    let crate::Input::Project(second) = crate::open_input(first.path).unwrap() else {
         panic!()
     };
     assert!(second.csd.is_none());

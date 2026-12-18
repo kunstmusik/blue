@@ -3,6 +3,8 @@ mod editor;
 mod engine;
 mod fonts;
 mod history;
+#[cfg(target_os = "macos")]
+mod macos;
 mod panels;
 mod project;
 mod workbench;
@@ -22,6 +24,11 @@ gpui::actions!(
     blue,
     [
         Quit,
+        NewProject,
+        OpenProject,
+        OpenDemo,
+        CloseWindow,
+        SaveAsProject,
         ToggleCsd,
         ApplyProject,
         UndoProject,
@@ -40,9 +47,47 @@ const QUIT_KEY: &str = if cfg!(target_os = "macos") {
 } else {
     "ctrl-q"
 };
-fn bind_playback(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new(QUIT_KEY, Quit, None)]);
-    cx.bind_keys([KeyBinding::new(RUN_KEY, ToggleCsd, None)]);
+fn bind_actions(cx: &mut App) {
+    let [new, open, close, save, save_as, apply, undo, redo] = if cfg!(target_os = "macos") {
+        [
+            "cmd-n",
+            "cmd-o",
+            "cmd-w",
+            "cmd-s",
+            "cmd-shift-s",
+            "cmd-enter",
+            "cmd-alt-z",
+            "cmd-alt-shift-z",
+        ]
+    } else {
+        [
+            "ctrl-n",
+            "ctrl-o",
+            "ctrl-w",
+            "ctrl-s",
+            "ctrl-shift-s",
+            "ctrl-enter",
+            "ctrl-alt-z",
+            "ctrl-alt-shift-z",
+        ]
+    };
+    cx.bind_keys([
+        KeyBinding::new(QUIT_KEY, Quit, None),
+        KeyBinding::new(RUN_KEY, ToggleCsd, None),
+        KeyBinding::new(new, NewProject, None),
+        KeyBinding::new(open, OpenProject, None),
+        KeyBinding::new(close, CloseWindow, None),
+        KeyBinding::new(save, SaveProject, None),
+        KeyBinding::new(save_as, SaveAsProject, None),
+        KeyBinding::new(apply, ApplyProject, None),
+        KeyBinding::new(undo, UndoProject, None),
+        KeyBinding::new(redo, RedoProject, None),
+    ]);
+    cx.on_action(|_: &NewProject, cx| {
+        open_workbench(Input::Project(project::Preview::untitled()), cx)
+    })
+    .on_action(|_: &OpenDemo, cx| open_workbench(csd_demo(), cx))
+    .on_action(|_: &Quit, cx| Workbench::quit(cx));
 }
 
 enum Input {
@@ -52,6 +97,14 @@ enum Input {
         directory: Option<PathBuf>,
     },
     Project(project::Preview),
+}
+
+fn csd_demo() -> Input {
+    Input::Editor {
+        name: "Glass.csd".into(),
+        text: csound::STARTER.into(),
+        directory: None,
+    }
 }
 
 fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
@@ -65,11 +118,7 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
         )?)));
     }
     let Some(path) = path else {
-        return Ok(Input::Editor {
-            name: "Glass.csd".into(),
-            text: csound::STARTER.into(),
-            directory: None,
-        });
+        return Ok(Input::Project(project::Preview::untitled()));
     };
     let path = path.canonicalize()?;
     Ok(Input::Editor {
@@ -149,10 +198,31 @@ fn configure(cx: &mut App) {
         style.editor_active_line = Some(rgb(0x141d33).into());
         style.editor_gutter_background = style.editor_background;
     });
-    bind_playback(cx);
+    bind_actions(cx);
+}
+
+fn open_workbench(input: Input, cx: &mut App) {
+    let options = WindowOptions {
+        titlebar: Some(TitlebarOptions::default()),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+            None,
+            size(px(1230.), px(800.)),
+            cx,
+        ))),
+        ..Default::default()
+    };
+    gpui::open_window(options, cx, move |window, cx| {
+        let workbench = cx.new(|cx| Workbench::new(input, window, cx));
+        #[cfg(target_os = "macos")]
+        macos::guard(Some(cx.to_async()));
+        workbench
+    })
+    .detach_and_log_err(cx);
 }
 
 fn main() -> std::io::Result<()> {
+    #[cfg(target_os = "macos")]
+    macos::install()?;
     #[cfg(feature = "zoom-probe")]
     if zoom_probe::run_if_requested()? {
         return Ok(());
@@ -163,31 +233,15 @@ fn main() -> std::io::Result<()> {
         .run(move |cx| {
             configure(cx);
             zoom::install(cx, Some(zoom::preferences::Preferences::open()));
-            if !matches!(&input,Input::Project(p) if p.history.is_some()) {
-                cx.on_action(|_: &Quit, cx| cx.quit());
-            }
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
+                    #[cfg(target_os = "macos")]
+                    macos::guard(None);
                     cx.quit();
                 }
             })
             .detach();
-            let options = WindowOptions {
-                titlebar: Some(TitlebarOptions {
-                    title: Some("Blue  ·  GPUI  —  Csound".into()),
-                    ..Default::default()
-                }),
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-                    None,
-                    size(px(1230.), px(800.)),
-                    cx,
-                ))),
-                ..Default::default()
-            };
-            gpui::open_window(options, cx, move |window, cx| {
-                cx.new(|cx| Workbench::new(input, window, cx))
-            })
-            .detach_and_log_err(cx);
+            open_workbench(input, cx);
             cx.activate(true);
         });
     Ok(())

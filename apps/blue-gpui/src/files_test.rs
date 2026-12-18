@@ -1,0 +1,357 @@
+//! Exercise the native picker boundary with GPUI's simulated OS.
+use super::{
+    Playback, Preview, Workbench,
+    zoom_test::{init, open},
+};
+use crate::Input;
+use gpui_kit::{
+    self as gpui, Entity, Modifiers, TestAppContext, VisualTestContext, component::Root,
+};
+use std::fs;
+
+const START: &str = include_str!("../samples/Untitled.blue");
+
+fn launch(cx: &mut TestAppContext) -> (Entity<Preview>, VisualTestContext) {
+    init(cx);
+    let (shell, view) = open(cx, crate::parse_input(std::iter::empty()).unwrap());
+    (project(cx, &shell), view)
+}
+
+fn project(cx: &TestAppContext, shell: &Entity<Workbench>) -> Entity<Preview> {
+    cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!("expected project")
+        };
+        p.clone()
+    })
+}
+
+fn edit(view: &mut VisualTestContext, p: &Entity<Preview>, text: &'static str) {
+    view.update(|window, cx| {
+        let score = p.read(cx).draft.as_ref().unwrap().score.clone();
+        score.update(cx, |s, cx| {
+            s.set_value(text, window, cx);
+            s.focus(window, cx);
+        });
+    });
+    view.run_until_parked();
+}
+
+fn key(view: &mut VisualTestContext, suffix: &str) {
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    view.simulate_keystrokes(&format!("{modifier}-{suffix}"));
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (project, mut view) = launch(cx);
+    assert!(view.window_title().unwrap().contains("Untitled"));
+    assert_eq!(view.document_path(), None);
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert!(!p.java_enabled());
+        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
+        assert!(p.csd.as_ref().unwrap().contains("293.66"));
+        assert_eq!(
+            p.history.as_ref().unwrap().document().score_targets().len(),
+            1
+        );
+    });
+    edit(&mut view, &project, "i1 0 2 523.25");
+    key(&mut view, "s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("First study")));
+    view.run_until_parked();
+    let file = dir.path().join("First study.blue");
+    assert_eq!(view.document_path().as_ref(), Some(&file));
+    assert!(view.window_title().unwrap().contains("First study.blue"));
+    let saved = fs::read_to_string(&file).unwrap();
+    let check = |dirty: bool| {
+        cx.read(|cx| {
+            let p = project.read(cx);
+            assert!(!p.pending(cx));
+            let h = p.history.as_ref().unwrap();
+            assert_eq!(h.dirty(), dirty);
+            assert_eq!(h.document().project().unwrap().save_xml() == saved, !dirty);
+        })
+    };
+    check(false);
+    view.dispatch_action(crate::UndoProject);
+    check(true);
+    view.dispatch_action(crate::RedoProject);
+    check(false);
+    assert!(Preview::load(file.clone()).csd.unwrap().contains("523.25"));
+    edit(&mut view, &project, "i1 0 3 330");
+    key(&mut view, "s");
+    assert!(!cx.did_prompt_for_new_path());
+    assert!(fs::read_to_string(file).unwrap().contains("i1 0 3 330"));
+}
+
+#[gpui::test]
+fn cancelled_duplicate_and_stale_pickers_preserve_the_draft(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, mut view) = launch(cx);
+    edit(&mut view, &p, "i1 0 1 440");
+    key(&mut view, "s");
+    key(&mut view, "shift-s");
+    key(&mut view, "w");
+    assert!(!cx.has_pending_prompt());
+    cx.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+    assert!(!cx.did_prompt_for_new_path());
+    cx.read(|cx| assert!(p.read(cx).pending(cx)));
+    key(&mut view, "shift-s");
+    edit(&mut view, &p, "i1 0 1 330");
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("stale.blue")));
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("changed"));
+    cx.simulate_prompt_answer("OK");
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    cx.read(|cx| {
+        let p = p.read(cx);
+        assert!(p.path.is_none());
+        assert!(p.pending(cx));
+        assert_eq!(
+            p.draft.as_ref().unwrap().score.read(cx).value().as_ref(),
+            "i1 0 1 330"
+        );
+        assert!(p.history.as_ref().unwrap().undo_label().is_none());
+    });
+}
+
+#[gpui::test]
+fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    let file = dir.path().join("original.blue");
+    fs::write(&file, START).unwrap();
+    let input = Input::Project(Preview::with_runtime(
+        file.clone(),
+        true,
+        Some(dir.path().join("unused.jar")),
+    ));
+    let (shell, mut view) = open(cx, input);
+    let p = project(cx, &shell);
+    edit(&mut view, &p, "i1 0 2 600");
+    key(&mut view, "shift-s");
+    cx.simulate_new_path_selection(|dir| {
+        assert_eq!(dir, file.parent().unwrap());
+        Some(file.clone())
+    });
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("already exists"));
+    cx.simulate_prompt_answer("OK");
+    assert_eq!(view.document_path(), Some(file.clone()));
+    let token = view.update(|_, cx| {
+        assert!(p.read(cx).java_enabled());
+        assert!(p.read(cx).history.as_ref().unwrap().dirty());
+        shell.read(cx).player.clone().update(cx, |s, _| s.prepare())
+    });
+    key(&mut view, "shift-s");
+    let copy = dest.path().join("copy.BLUE");
+    cx.simulate_new_path_selection(|_| Some(copy.clone()));
+    view.run_until_parked();
+    assert!(token.load(std::sync::atomic::Ordering::Acquire));
+    assert_eq!(view.document_path(), Some(copy.clone()));
+    assert_eq!(fs::read_to_string(file).unwrap(), START);
+    assert!(fs::read_to_string(copy).unwrap().contains("i1 0 2 600"));
+    cx.read(|cx| {
+        let p = p.read(cx);
+        assert!(!p.java_enabled());
+        assert_eq!(p.directory(), Some(dest.path()));
+        assert!(p.csd.as_ref().unwrap().contains("600"));
+        assert!(!p.history.as_ref().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("opened.blue");
+    fs::write(&file, START).unwrap();
+    let (p, mut view) = launch(cx);
+    edit(&mut view, &p, "i1 0 2 440");
+    key(&mut view, "o");
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    key(&mut view, "o");
+    cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        Some(vec![file.clone()])
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    let button = view.debug_bounds("blue-file").unwrap();
+    view.simulate_click(button.center(), Modifiers::default());
+    view.run_until_parked();
+    view.simulate_keystrokes("down enter");
+    view.run_until_parked();
+    let handles = cx.read(|cx| cx.windows());
+    assert_eq!(handles.len(), 3);
+    let mut opened = None;
+    for handle in handles {
+        let mut window = VisualTestContext::from_window(handle, cx);
+        let shell = cx.read(|cx| {
+            handle
+                .downcast::<Root>()
+                .unwrap()
+                .read(cx)
+                .unwrap()
+                .view()
+                .clone()
+                .downcast::<Workbench>()
+                .ok()
+                .unwrap()
+        });
+        let current = project(cx, &shell);
+        cx.read(|cx| {
+            let project = current.read(cx);
+            assert!(!project.java_enabled());
+            assert!(project.history.is_some());
+            assert_eq!(project.pending(cx), current == p);
+        });
+        if window.document_path().as_ref() == Some(&file) {
+            opened = Some(window);
+        }
+    }
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    let mut opened = opened.unwrap();
+    key(&mut opened, "q");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(p.read(cx).pending(cx));
+        assert_eq!(cx.windows().len(), 1);
+    });
+}
+
+#[gpui::test]
+fn read_only_preview_and_invalid_file_choices_cannot_save(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("read.blue");
+    fs::write(&file, START).unwrap();
+    let (_, mut view) = open(cx, crate::open_input(Some(file.clone())).unwrap());
+    key(&mut view, "s");
+    key(&mut view, "shift-s");
+    assert!(!cx.did_prompt_for_new_path());
+    key(&mut view, "o");
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("other.csd")]));
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains(".blue"));
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    assert_eq!(fs::read_to_string(file).unwrap(), START);
+}
+
+#[gpui::test]
+fn save_stops_the_old_revision_before_replacing_the_file(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("old.blue");
+    fs::write(&file, START).unwrap();
+    let (shell, mut view) = open(cx, Input::Project(Preview::open(file.clone(), true)));
+    let p = project(cx, &shell);
+    edit(&mut view, &p, "i1 0 1 660");
+    let mut calls = 0;
+    view.update(|window, cx| {
+        p.update(cx, |p, cx| {
+            assert!(p.command(
+                Command::Save,
+                |_| {
+                    calls += 1;
+                    assert_eq!(fs::read_to_string(&file).unwrap(), START);
+                },
+                window,
+                cx
+            ));
+            assert!(!p.command(
+                Command::SaveAs(&file),
+                |_| panic!("unchanged failed save"),
+                window,
+                cx
+            ));
+        })
+    });
+    assert_eq!(calls, 1);
+    assert!(fs::read_to_string(&file).unwrap().contains("i1 0 1 660"));
+}
+
+#[gpui::test]
+fn invalid_draft_does_not_create_the_requested_file(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, mut view) = launch(cx);
+    edit(&mut view, &p, "invalid\0character");
+    key(&mut view, "s");
+    cx.simulate_new_path_selection(|_| Some(dir.path().join("invalid.blue")));
+    view.run_until_parked();
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(cx.pending_prompt().unwrap().1.contains("XML"));
+    assert_eq!(view.document_path(), None);
+    cx.read(|cx| {
+        let p = p.read(cx);
+        assert!(p.pending(cx));
+        assert!(!p.history.as_ref().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+fn save_and_close_work_after_focus_is_lost(cx: &mut TestAppContext) {
+    let (_, mut view) = launch(cx);
+    let hidden = view.update(|window, cx| {
+        let hidden = cx.focus_handle();
+        window.focus(&hidden, cx);
+        hidden
+    });
+    view.run_until_parked();
+    key(&mut view, "o");
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+    drop(hidden);
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    key(&mut view, "s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+    key(&mut view, "w");
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+}
+
+#[gpui::test]
+fn quit_cannot_drop_another_windows_memory_only_source(cx: &mut TestAppContext) {
+    init(cx);
+    let (shell, mut view) = open(cx, crate::csd_demo());
+    let (_, mut other) = open(cx, crate::open_input(None).unwrap());
+    let editor = view.update(|window, cx| {
+        let Playback::Editor(source, _) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let editor = source.read(cx).editor.clone();
+        editor.update(cx, |s, cx| s.set_value("edited", window, cx));
+        editor
+    });
+    key(&mut other, "q");
+    assert!(cx.has_pending_prompt());
+    view.update(|window, cx| {
+        editor.update(cx, |s, cx| s.set_value("newer", window, cx));
+    });
+    cx.simulate_prompt_answer("Discard");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    key(&mut view, "w");
+    cx.simulate_prompt_answer("Discard");
+    view.run_until_parked();
+    assert!(cx.read(|cx| cx.windows().is_empty()));
+}

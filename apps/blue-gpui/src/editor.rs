@@ -10,6 +10,8 @@ use gpui_kit::{
 pub struct Source {
     pub name: String,
     readonly: bool,
+    original: Option<SharedString>,
+    closing: bool,
     pub editor: Entity<EditorState>,
     tree: Option<tree_sitter::Tree>,
     issue: Option<usize>,
@@ -44,6 +46,8 @@ impl Source {
         Self {
             name,
             readonly: false,
+            original: Some(editor.read(cx).value()),
+            closing: false,
             editor,
             tree,
             issue,
@@ -54,10 +58,44 @@ impl Source {
     pub fn generated(csd: &str, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut source = Self::new("Generated realtime CSD".into(), csd.into(), window, cx);
         source.readonly = true;
+        source.original = None;
         source
             .editor
             .update(cx, |editor, cx| editor.set_selected_range(0..0, cx));
         source
+    }
+
+    pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.closing {
+            return false;
+        }
+        let text = self.editor.read(cx).value();
+        if self
+            .original
+            .as_ref()
+            .is_none_or(|original| original == &text)
+        {
+            return true;
+        }
+        self.closing = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Discard unsaved source edits?",
+            Some("Standalone source edits are only in memory. Cancel to copy your changes."),
+            &["Cancel", "Discard"],
+            cx,
+        );
+        cx.spawn_in(window, async move |source, cx| {
+            let discard = matches!(answer.await, Ok(1));
+            _ = source.update_in(cx, |source, window, cx| {
+                source.closing = false;
+                if discard && source.editor.read(cx).value() == text {
+                    window.remove_window();
+                }
+            });
+        })
+        .detach();
+        false
     }
 
     pub fn status(&self) -> (String, Rgba) {

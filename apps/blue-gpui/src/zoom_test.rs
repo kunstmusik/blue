@@ -14,14 +14,17 @@ use gpui_kit::{
     point, px, size,
 };
 
-fn init(cx: &mut TestAppContext) {
+pub(super) fn init(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::configure(cx);
         zoom::install(cx, None);
     });
 }
 
-fn open(cx: &mut TestAppContext, input: Input) -> (Entity<Workbench>, VisualTestContext) {
+pub(super) fn open(
+    cx: &mut TestAppContext,
+    input: Input,
+) -> (Entity<Workbench>, VisualTestContext) {
     let mut shell = None;
     let handle = cx.open_window(size(px(1100.), px(800.)), |window, cx| {
         let view = cx.new(|cx| Workbench::new(input, window, cx));
@@ -34,7 +37,7 @@ fn open(cx: &mut TestAppContext, input: Input) -> (Entity<Workbench>, VisualTest
 }
 
 fn starter() -> Input {
-    crate::open_input(None).unwrap()
+    crate::csd_demo()
 }
 
 fn approx(actual: Pixels, expected: Pixels) {
@@ -126,11 +129,12 @@ fn zoom_shortcuts_and_menu_preserve_focused_input(cx: &mut TestAppContext) {
     check(&mut view, 110);
     view.dispatch_action(ActualSize);
     let menus = cx.read(|cx| cx.get_menus().unwrap());
-    assert_eq!(menus[1].name.as_ref(), "Edit");
-    assert_eq!(menus[2].name.as_ref(), "View");
+    assert_eq!(menus[1].name.as_ref(), "File");
+    assert_eq!(menus[2].name.as_ref(), "Edit");
+    assert_eq!(menus[3].name.as_ref(), "View");
     let expected = [("Zoom In", 110), ("Zoom Out", 100), ("Actual Size", 100)];
-    assert_eq!(menus[2].items.len(), expected.len());
-    for (entry, (label, level)) in menus[2].items.iter().zip(expected) {
+    assert_eq!(menus[3].items.len(), expected.len());
+    for (entry, (label, level)) in menus[3].items.iter().zip(expected) {
         let OwnedMenuItem::Action { name, action, .. } = entry else {
             panic!()
         };

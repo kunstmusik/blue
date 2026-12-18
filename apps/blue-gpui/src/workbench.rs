@@ -1,3 +1,6 @@
+#[path = "files.rs"]
+pub(crate) mod files;
+
 use crate::{
     Input, ToggleCsd,
     editor::Source,
@@ -72,7 +75,7 @@ fn pane(title: &'static str, view: impl Into<AnyView>, cx: &mut App) -> Entity<P
 }
 
 enum Playback {
-    SourceOnly,
+    SourceOnly(Entity<Source>),
     Editor(Entity<Source>, Option<PathBuf>),
     Project(Entity<Preview>),
 }
@@ -85,7 +88,7 @@ const DOCK_CONTROLS: [(&str, IconName, DockPlacement); 2] = [
 
 struct ProjectControls {
     status: &'static str,
-    buttons: [(&'static str, Command, bool, &'static str); 5],
+    buttons: [(&'static str, Command<'static>, bool, &'static str); 5],
 }
 
 // The kit stores absolute dock sizes. Keep the desired extent separate from
@@ -116,6 +119,8 @@ pub struct Workbench {
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
+    picking: bool,
+    focus: FocusHandle,
 }
 
 impl Workbench {
@@ -127,6 +132,7 @@ impl Workbench {
         let mut right = vec![];
         let playback = match input {
             Input::Project(preview) => {
+                preview.identify(window);
                 let preview = cx.new(|cx| {
                     let mut preview = preview;
                     preview.reset_draft(window, cx);
@@ -144,37 +150,14 @@ impl Workbench {
                         },
                     )
                     .detach();
-                    cx.observe(&preview, |_, _, cx| cx.notify()).detach();
-                    let [apply, save, undo, redo, close] = if cfg!(target_os = "macos") {
-                        [
-                            "cmd-enter",
-                            "cmd-s",
-                            "cmd-alt-z",
-                            "cmd-alt-shift-z",
-                            "cmd-w",
-                        ]
-                    } else {
-                        [
-                            "ctrl-enter",
-                            "ctrl-s",
-                            "ctrl-alt-z",
-                            "ctrl-alt-shift-z",
-                            "ctrl-w",
-                        ]
-                    };
-                    cx.bind_keys([
-                        KeyBinding::new(apply, crate::ApplyProject, None),
-                        KeyBinding::new(save, crate::SaveProject, None),
-                        KeyBinding::new(undo, crate::UndoProject, None),
-                        KeyBinding::new(redo, crate::RedoProject, None),
-                        KeyBinding::new(close, crate::Quit, None),
-                    ]);
-                    let project = preview.downgrade();
-                    window.on_window_should_close(cx, move |window, cx| {
-                        project
-                            .update(cx, |p, cx| p.should_close(window, cx))
-                            .unwrap_or(true)
-                    });
+                    cx.observe_in(&preview, window, |_, project, window, cx| {
+                        let p = project.read(cx);
+                        window.set_window_edited(
+                            p.pending(cx) || p.history.as_ref().is_some_and(|h| h.dirty()),
+                        );
+                        cx.notify();
+                    })
+                    .detach();
                 }
                 let tab = cx.new(|cx| Self::project_pane(&preview, window, cx));
                 window.focus(&Focusable::focus_handle(&tab, cx), cx);
@@ -187,6 +170,7 @@ impl Workbench {
                 text,
                 directory,
             } => {
+                window.set_window_title(&format!("{name}  —  Blue"));
                 let playable = std::path::Path::new(&name)
                     .extension()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("csd"));
@@ -206,7 +190,7 @@ impl Workbench {
                 if playable {
                     Playback::Editor(source, directory)
                 } else {
-                    Playback::SourceOnly
+                    Playback::SourceOnly(source)
                 }
             }
         };
@@ -244,7 +228,21 @@ impl Workbench {
             playback,
             player,
             output,
+            picking: false,
+            focus: cx.focus_handle(),
         };
+        let shell = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            shell
+                .update(cx, |s, cx| s.should_close(window, cx))
+                .unwrap_or(true)
+        });
+        cx.on_focus_lost(window, |s, window, cx| {
+            // The previous focus handle may still be alive inside a hidden dock.
+            window.focus(&s.focus, cx);
+            window.defer(cx, |window, _| window.refresh());
+        })
+        .detach();
         this.layout(window, cx);
         this
     }
@@ -352,10 +350,19 @@ impl Workbench {
         }
     }
 
-    fn project_command(&mut self, cmd: Command, window: &mut Window, cx: &mut Context<Self>) {
+    fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
         let Playback::Project(preview) = &self.playback else {
             return;
         };
+        if matches!(cmd, Command::Save) {
+            if self.picking {
+                return;
+            }
+            if preview.read(cx).path.is_none() {
+                self.save_as(window, cx);
+                return;
+            }
+        }
         let changed = preview.update(cx, |p, cx| {
             p.command(
                 cmd,
@@ -369,6 +376,11 @@ impl Workbench {
                 cx,
             )
         });
+        if matches!(cmd, Command::Save | Command::SaveAs(_)) && !preview.read(cx).message.is_empty()
+        {
+            let message = preview.read(cx).message.clone();
+            files::alert(&message, window, cx);
+        }
         if changed {
             self.update_project_pane(window, cx);
         }
@@ -415,7 +427,7 @@ impl Workbench {
             (
                 "Save",
                 Command::Save,
-                pending || h.dirty(),
+                pending || h.dirty() || p.path.is_none(),
                 "Apply and save project",
             ),
         ];
@@ -424,6 +436,8 @@ impl Workbench {
                 "Draft"
             } else if h.dirty() {
                 "Unsaved"
+            } else if p.path.is_none() {
+                "Untitled"
             } else {
                 "Saved"
             },
@@ -452,6 +466,9 @@ impl Workbench {
                         },
                     ));
                 }
+            }
+            if window.viewport_size().width / window.rem_size() < 18. {
+                menu = files::entries(menu, this.project_controls(cx).is_some()).separator();
             }
             let output = shell.clone();
             menu = menu.item(
@@ -494,11 +511,7 @@ impl Workbench {
                 return false;
             }
             if let Ok(csd) = &result {
-                let dir = preview
-                    .read(cx)
-                    .path
-                    .parent()
-                    .map(std::path::Path::to_path_buf);
+                let dir = preview.read(cx).directory().map(PathBuf::from);
                 start(player, csd, dir.as_deref(), cx);
             }
             cx.notify();
@@ -554,7 +567,7 @@ impl Workbench {
                 cx.notify();
             } else {
                 match &self.playback {
-                    Playback::SourceOnly => {}
+                    Playback::SourceOnly(_) => {}
                     Playback::Editor(source, dir) => {
                         let text = source.read(cx).editor.read(cx).value();
                         player.start(&text, dir.as_deref(), cx);
@@ -562,7 +575,7 @@ impl Workbench {
                     Playback::Project(preview) => {
                         let preview = preview.read(cx);
                         if let Some(csd) = preview.csd.clone() {
-                            let dir = preview.path.parent().map(std::path::Path::to_path_buf);
+                            let dir = preview.directory().map(PathBuf::from);
                             player.start(&csd, dir.as_deref(), cx);
                         }
                     }
@@ -600,11 +613,12 @@ impl Render for Workbench {
         self.reflow(window, cx);
         let project = self.project_controls(cx);
         let available = window.viewport_size().width / window.rem_size();
-        let compact = available < if project.is_some() { 64. } else { 36. };
+        let compact = available < if project.is_some() { 69. } else { 41. };
         let narrow = available < 14.;
+        let editable = project.is_some();
         let player = self.player.read(cx);
         let (play_label, stop_label, blocked) = match &self.playback {
-            Playback::SourceOnly => ("Play CSD", "Stop CSD", true),
+            Playback::SourceOnly(_) => ("Play CSD", "Stop CSD", true),
             Playback::Editor(..) => ("Play CSD", "Stop CSD", false),
             Playback::Project(preview) => (
                 if preview.read(cx).java_enabled() {
@@ -637,7 +651,7 @@ impl Render for Workbench {
                         }))
                         .accessibility_label(play)
                         .when(!compact, |b| b.label(play))
-                        .tooltip(if matches!(self.playback, Playback::SourceOnly) {
+                        .tooltip(if matches!(self.playback, Playback::SourceOnly(_)) {
                             "Open a CSD or Blue project to play"
                         } else if matches!(&self.playback, Playback::Project(p) if p.read(cx).java_enabled()) {
                             "Play runs Java scripts with your permissions. Press again to stop."
@@ -686,13 +700,14 @@ impl Render for Workbench {
                 ),
             );
         div()
-            .on_action(cx.listener(|this, _: &crate::Quit, window, cx| {
-                if let Playback::Project(preview) = &this.playback
-                    && !preview.update(cx, |p, cx| p.should_close(window, cx))
-                {
-                    return;
-                }
-                window.remove_window();
+            .track_focus(&self.focus)
+            .on_action(
+                cx.listener(|this, _: &crate::OpenProject, window, cx| {
+                    this.open_project(window, cx)
+                }),
+            )
+            .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| {
+                this.close(window, cx);
             }))
             .on_action(cx.listener(|this, _: &crate::UndoProject, window, cx| {
                 this.project_command(Command::Undo, window, cx)
@@ -700,9 +715,14 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &crate::RedoProject, window, cx| {
                 this.project_command(Command::Redo, window, cx)
             }))
-            .on_action(cx.listener(|this, _: &crate::SaveProject, window, cx| {
-                this.project_command(Command::Save, window, cx)
-            }))
+            .when(editable, |el| {
+                el.on_action(cx.listener(|this, _: &crate::SaveProject, window, cx| {
+                    this.project_command(Command::Save, window, cx)
+                }))
+                .on_action(cx.listener(
+                    |this, _: &crate::SaveAsProject, window, cx| this.save_as(window, cx),
+                ))
+            })
             .on_action(cx.listener(|this, _: &crate::ApplyProject, window, cx| {
                 this.project_command(Command::Apply, window, cx)
             }))
@@ -724,6 +744,13 @@ impl Render for Workbench {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .bg(rgb(0x16213e))
+                    .when(available >= 18., |el| {
+                        el.child(
+                            div()
+                                .debug_selector(|| "blue-file".into())
+                                .child(files::button(editable)),
+                        )
+                    })
                     .child(audio)
                     .when_some(project.filter(|_| !compact), |el, project| {
                         el.child(
@@ -750,7 +777,11 @@ impl Render for Workbench {
                             Playback::Project(preview)
                                 if !compact && preview.read(cx).history.is_none() =>
                             {
-                                preview.read(cx).path.file_name()
+                                preview
+                                    .read(cx)
+                                    .path
+                                    .as_deref()
+                                    .and_then(std::path::Path::file_name)
                             }
                             _ => None,
                         },
@@ -784,6 +815,10 @@ impl Render for Workbench {
 #[cfg(test)]
 #[path = "docking_test.rs"]
 mod docking_test;
+
+#[cfg(test)]
+#[path = "files_test.rs"]
+mod files_test;
 
 #[cfg(test)]
 #[path = "zoom_test.rs"]
