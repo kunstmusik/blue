@@ -1,4 +1,4 @@
-use blue_data::project::{ProjectDocument, ProjectEdit, ProjectPatch};
+use blue_data::project::{InstrumentEdit, ProjectDocument, ProjectEdit, ProjectPatch};
 use std::{
     fs,
     io::{self, Write},
@@ -54,18 +54,35 @@ impl ProjectHistory {
         base: &ProjectPatch,
         title: String,
         score: String,
+        body: Option<String>,
     ) -> Result<bool, &'static str> {
+        let instrument = match (&base.edit.instrument, body) {
+            (Some(old), Some(text)) if old.text != text => Some(InstrumentEdit {
+                target: old.target.clone(),
+                text,
+            }),
+            (None, None) | (Some(_), Some(_)) => None,
+            _ => return Err("Instrument draft does not match its target"),
+        };
         let mut patch = base.clone();
         patch.edit = ProjectEdit {
-            instrument: None,
             title: (base.edit.title.as_ref() != Some(&title)).then_some(title),
             score_text: (base.edit.score_text.as_ref() != Some(&score)).then_some(score),
+            instrument,
         };
-        let label = match (patch.edit.title.is_some(), patch.edit.score_text.is_some()) {
-            (true, true) => "Edit project title and score",
-            (true, false) => "Rename project",
-            (false, true) => "Edit GenericScore text",
-            _ => return Ok(false),
+        let label = match (
+            patch.edit.title.is_some(),
+            patch.edit.score_text.is_some(),
+            patch.edit.instrument.is_some(),
+        ) {
+            (false, false, true) => "Edit GenericInstrument body",
+            (false, true, true) => "Edit score and instrument",
+            (true, false, true) => "Edit project title and instrument",
+            (true, true, true) => "Edit project title, score and instrument",
+            (true, true, false) => "Edit project title and score",
+            (true, false, false) => "Rename project",
+            (false, true, false) => "Edit GenericScore text",
+            (false, false, false) => return Ok(false),
         };
         let inverse = self.document.apply_patch(patch)?;
         self.undo.push(Step {
@@ -162,9 +179,9 @@ mod tests {
         doc.patch(
             Some(score.id),
             ProjectEdit {
-                instrument: None,
                 title: Some(doc.project().unwrap().view().title.into()),
                 score_text: Some(score.text),
+                instrument: None,
             },
         )
     }
@@ -172,12 +189,12 @@ mod tests {
     fn stale_and_replaced_drafts_do_not_branch_history() {
         let mut h = opened();
         let stale = base(&h);
-        h.commit(&stale, "First".into(), "".into()).unwrap();
+        h.commit(&stale, "First".into(), "".into(), None).unwrap();
         h.travel(false).unwrap();
         let before = h.document().project().unwrap().save_xml();
         for rejected in [stale, base(&opened())] {
             assert!(
-                h.commit(&rejected, "Later".into(), "changed".into())
+                h.commit(&rejected, "Later".into(), "changed".into(), None)
                     .is_err()
             );
             assert!(!h.dirty());
@@ -204,7 +221,7 @@ mod tests {
         };
         let before = ids(&h);
         assert!(
-            h.commit(&base(&h), "New".into(), "i1 0 2 660 0.25".into())
+            h.commit(&base(&h), "New".into(), "i1 0 2 660 0.25".into(), None)
                 .unwrap()
         );
         assert_eq!(h.undo_label(), Some("Edit project title and score"));
@@ -216,7 +233,10 @@ mod tests {
         h.travel(false).unwrap();
         assert_eq!(xml(&h), original);
         assert!(h.dirty());
-        assert!(h.commit(&base(&h), "bad\0".into(), "".into()).is_err());
+        assert!(
+            h.commit(&base(&h), "bad\0".into(), "".into(), None)
+                .is_err()
+        );
         assert_eq!(xml(&h), original);
         h.travel(true).unwrap();
         assert_eq!(xml(&h), edited);
@@ -224,7 +244,7 @@ mod tests {
         assert!(!h.dirty());
         h.travel(false).unwrap();
         let score = h.document.project().unwrap().view().score_text.to_owned();
-        h.commit(&base(&h), "Branch".into(), score).unwrap();
+        h.commit(&base(&h), "Branch".into(), score, None).unwrap();
         assert_eq!(h.undo_label(), Some("Rename project"));
         assert!(h.dirty());
         assert!(!h.travel(true).unwrap());
@@ -238,7 +258,8 @@ mod tests {
         h.save_new(&file).unwrap();
         assert_eq!(fs::read_to_string(&file).unwrap(), xml);
         assert!(!h.dirty());
-        h.commit(&base(&h), "Changed".into(), "".into()).unwrap();
+        h.commit(&base(&h), "Changed".into(), "".into(), None)
+            .unwrap();
         h.save(&file).unwrap();
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
@@ -257,9 +278,10 @@ mod tests {
         let file = dir.path().join("taken.blue");
         fs::write(&file, "other").unwrap();
         let mut h = opened();
-        h.commit(&base(&h), "First".into(), "".into()).unwrap();
+        h.commit(&base(&h), "First".into(), "".into(), None)
+            .unwrap();
         let first = base(&h);
-        h.commit(&first, "Second".into(), "".into()).unwrap();
+        h.commit(&first, "Second".into(), "".into(), None).unwrap();
         h.travel(false).unwrap();
         let revision = h.document().revision();
         assert_eq!(
@@ -309,7 +331,7 @@ mod tests {
         let file = dir.path().join("one.blue");
         fs::write(&file, "other").unwrap();
         let mut h = opened();
-        h.commit(&base(&h), "new".into(), "".into()).unwrap();
+        h.commit(&base(&h), "new".into(), "".into(), None).unwrap();
         assert!(h.save(&file).is_err());
         assert!(h.dirty());
         assert_eq!(fs::read_to_string(file).unwrap(), "other");

@@ -1,7 +1,10 @@
 use crate::history::ProjectHistory;
-use blue_data::project::{ProjectDocument, ProjectEdit, ProjectPatch, ScoreTarget};
+use blue_data::project::{InstrumentTarget, ProjectDocument, ScoreTarget};
+mod draft;
+use draft::Draft;
+pub(crate) use draft::{Selection, Target};
 use gpui_kit::base::ElementExt;
-use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::input::Editor;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{component::ActiveTheme, *};
 use std::{
@@ -19,26 +22,6 @@ pub enum Command<'a> {
     Save,
     SaveAs(&'a Path),
     Discard,
-}
-
-#[derive(PartialEq)]
-pub(crate) struct EditSnapshot {
-    revision: u64,
-    values: Option<(SharedString, SharedString)>,
-}
-
-pub struct SelectScore {
-    pub id: String,
-    pub apply: bool,
-    pub reveal: bool,
-}
-impl EventEmitter<SelectScore> for Preview {}
-
-pub(crate) struct Draft {
-    base: ProjectPatch,
-    _subscriptions: [Subscription; 2],
-    title: Entity<EditorState>,
-    pub(crate) score: Entity<EditorState>,
 }
 
 type CaretLocation = (EntityId, usize, Size<Pixels>, Pixels);
@@ -59,6 +42,7 @@ pub struct Preview {
     pub(crate) message: String,
     prompting: bool,
     targets: Vec<ScoreTarget>,
+    pub(crate) instruments: Vec<InstrumentTarget>,
     revision: u64,
     fields: Vec<(&'static str, String)>,
     pub diagnostics: Vec<String>,
@@ -127,6 +111,7 @@ impl Preview {
             message: String::new(),
             prompting: false,
             targets: vec![],
+            instruments: vec![],
             revision: 0,
             fields: vec![("FILE", source.clone())],
             path,
@@ -216,6 +201,7 @@ impl Preview {
     }
     fn refresh(&mut self, document: &ProjectDocument) {
         self.targets = document.score_targets();
+        self.instruments = document.instrument_targets();
         self.fields.truncate(1);
         self.diagnostics.truncate(self.warnings);
         self.csd = None;
@@ -223,7 +209,7 @@ impl Preview {
         self.fields.extend([
             ("TITLE", view.title.to_owned()),
             (
-                "INSTRUMENT ASSIGNMENT",
+                "FIRST INSTRUMENT ASSIGNMENT",
                 view.arrangement_id.unwrap_or("None").to_owned(),
             ),
             ("SCORE", view.score_text.to_owned()),
@@ -242,210 +228,6 @@ impl Preview {
                 .push(format!("Cannot generate CSD: {error}")),
         }
     }
-    pub fn reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = self
-            .draft
-            .as_ref()
-            .and_then(|d| d.base.target.clone())
-            .or_else(|| self.targets.first().map(|t| t.id.clone()));
-        self.select(id.as_deref(), window, cx);
-    }
-
-    pub(super) fn select(&mut self, id: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(h) = &self.history else { return };
-        let target = id.and_then(|id| self.targets.iter().find(|t| t.id == id));
-        if id.is_some() && target.is_none() {
-            return;
-        }
-        let text = target.map_or("", |t| t.text.as_str());
-        self.revision += 1;
-        let focus = self
-            .draft
-            .as_ref()
-            .map(|d| {
-                (
-                    d.title.focus_handle(cx).is_focused(window),
-                    d.score.focus_handle(cx).is_focused(window),
-                )
-            })
-            .unwrap_or_default();
-        let view = h.document().project().unwrap().view();
-        let mut make =
-            |value: &str| cx.new(|cx| EditorState::new(window, cx).default_value(value.to_owned()));
-        let title = make(view.title);
-        let score = make(text);
-        if focus.0 || focus.1 {
-            let editor = if focus.0 { &title } else { &score };
-            editor.update(cx, |e, cx| e.focus(window, cx));
-        }
-        let base = h.document().patch(
-            id.map(str::to_owned),
-            ProjectEdit {
-                instrument: None,
-                title: Some(view.title.into()),
-                score_text: Some(text.to_owned()),
-            },
-        );
-        let subscriptions = [&title, &score].map(|e| {
-            cx.subscribe(
-                e,
-                |this, _, event: &gpui_kit::component::input::InputEvent, cx| {
-                    if matches!(event, gpui_kit::component::input::InputEvent::Change) {
-                        this.revision += 1;
-                        cx.notify();
-                    }
-                },
-            )
-        });
-        cx.notify();
-        self.draft = Some(Box::new(Draft {
-            base,
-            title,
-            score,
-            _subscriptions: subscriptions,
-        }));
-    }
-
-    pub fn pending(&self, cx: &App) -> bool {
-        let Some(d) = &self.draft else { return false };
-        d.title.read(cx).value().as_ref() != d.base.edit.title.as_deref().unwrap()
-            || d.score.read(cx).value().as_ref() != d.base.edit.score_text.as_deref().unwrap()
-    }
-
-    pub(crate) fn begin_prompt(&mut self, cx: &App) -> Option<EditSnapshot> {
-        if self.prompting {
-            return None;
-        }
-        self.prompting = true;
-        Some(EditSnapshot {
-            revision: self.revision,
-            values: self.draft_values(cx),
-        })
-    }
-
-    pub(crate) fn finish_prompt(&mut self, snapshot: EditSnapshot, cx: &App) -> bool {
-        self.prompting = false;
-        snapshot.revision == self.revision && snapshot.values == self.draft_values(cx)
-    }
-
-    pub(crate) fn selected_score(&self) -> Option<&str> {
-        self.draft.as_ref()?.base.target.as_deref()
-    }
-
-    pub(crate) fn focus_score(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(draft) = &self.draft
-            && let Some(index) = self
-                .targets
-                .iter()
-                .position(|t| Some(t.id.as_str()) == self.selected_score())
-        {
-            self.revealed.set(None);
-            self.score_scroll.scroll_to_item(index);
-            draft
-                .score
-                .update(cx, |editor, cx| editor.focus(window, cx));
-            cx.notify();
-        }
-    }
-
-    // One window prompt at a time. Reveal the editor only after acceptance.
-    pub(crate) fn request_switch(
-        &mut self,
-        id: String,
-        reveal: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.prompting || self.draft.is_none() {
-            return;
-        }
-        let same = self.selected_score() == Some(id.as_str());
-        let selection = SelectScore {
-            id,
-            apply: false,
-            reveal,
-        };
-        if same || !self.pending(cx) {
-            if reveal || !same {
-                cx.emit(selection);
-            }
-            return;
-        }
-        let snapshot = self.begin_prompt(cx).unwrap();
-        let project = cx.weak_entity();
-        let focus = window.focused(cx);
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Switch scores with pending edits?",
-            Some("Apply or discard the current title and score edits before switching."),
-            &["Cancel", "Apply", "Discard"],
-            cx,
-        );
-        window
-            .spawn(cx, async move |cx| {
-                let answer = answer.await;
-                let _ = cx.update(|window, cx| {
-                    let _ = project.update(cx, |p, cx| {
-                        if !p.finish_prompt(snapshot, cx) {
-                            return;
-                        }
-                        match answer {
-                            Ok(1) => cx.emit(SelectScore {
-                                apply: true,
-                                ..selection
-                            }),
-                            Ok(2) => cx.emit(selection),
-                            _ => {
-                                if let Some(focus) = focus {
-                                    window.focus(&focus, cx);
-                                }
-                            }
-                        }
-                    });
-                });
-            })
-            .detach();
-    }
-
-    // Programmatic buffer replacements can bypass InputEvent::Change.
-    fn draft_values(&self, cx: &App) -> Option<(SharedString, SharedString)> {
-        let draft = self.draft.as_ref()?;
-        Some((draft.title.read(cx).value(), draft.score.read(cx).value()))
-    }
-
-    // The window owns the prompt. Coalesce close requests and never apply an
-    // answer to edits made after the prompt was opened.
-    pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.prompting {
-            return false;
-        }
-        if !self.pending(cx) && !self.history.as_ref().is_some_and(|h| h.dirty()) {
-            return true;
-        }
-        let snapshot = self.begin_prompt(cx).unwrap();
-        let project = cx.weak_entity();
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            "Discard unsaved project changes?",
-            Some("Cancel to keep editing or save the project."),
-            &["Cancel", "Discard"],
-            cx,
-        );
-        window
-            .spawn(cx, async move |cx| {
-                let discard = matches!(answer.await, Ok(1));
-                let _ = cx.update(|window, cx| {
-                    let _ = project.update(cx, |p, cx| {
-                        if p.finish_prompt(snapshot, cx) && discard {
-                            window.remove_window();
-                        }
-                    });
-                });
-            })
-            .detach();
-        false
-    }
-
     pub fn command(
         &mut self,
         cmd: Command<'_>,
@@ -472,6 +254,9 @@ impl Preview {
                 &d.base,
                 d.title.read(cx).value().to_string(),
                 d.score.read(cx).value().to_string(),
+                d.body
+                    .as_ref()
+                    .map(|body| body.read(cx).value().to_string()),
             ),
         };
         let changed = match result {
@@ -584,7 +369,12 @@ impl Render for Preview {
                                         window.prevent_default()
                                     })
                                     .on_click(cx.listener(move |p, _, window, cx| {
-                                        p.request_switch(id.clone(), false, window, cx)
+                                        p.request_switch(
+                                            Target::Score(id.clone()),
+                                            false,
+                                            window,
+                                            cx,
+                                        )
                                     }))
                             })),
                     )
@@ -610,10 +400,7 @@ impl Render for Preview {
             .children(
                 self.fields
                     .iter()
-                    .filter(|(label, _)| {
-                        self.draft.is_none()
-                            || matches!(*label, "FILE" | "INSTRUMENT ASSIGNMENT" | "JAVA")
-                    })
+                    .filter(|(label, _)| self.draft.is_none() || matches!(*label, "FILE" | "JAVA"))
                     .map(|(label, value)| {
                         div()
                             .pb_3()

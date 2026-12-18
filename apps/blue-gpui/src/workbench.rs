@@ -1,5 +1,8 @@
 #[path = "files.rs"]
 pub(crate) mod files;
+#[path = "orchestra.rs"]
+mod orchestra;
+use orchestra::Orchestra;
 #[path = "timeline.rs"]
 mod timeline;
 use timeline::{PickScore, Timeline};
@@ -63,7 +66,8 @@ impl Render for Pane {
             .text_size(rems(13. / 16.))
             .when(
                 self.content.entity_type() == std::any::TypeId::of::<Unavailable>()
-                    || self.content.entity_type() == std::any::TypeId::of::<Timeline>(),
+                    || self.content.entity_type() == std::any::TypeId::of::<Timeline>()
+                    || self.content.entity_type() == std::any::TypeId::of::<Orchestra>(),
                 |el| el.track_focus(&self.focus),
             )
             .child(self.content.clone())
@@ -152,32 +156,32 @@ impl Workbench {
                             return;
                         };
                         preview.update(cx, |p, cx| {
-                            p.request_switch(event.0.clone(), true, window, cx)
+                            p.request_switch(
+                                crate::project::Target::Score(event.0.clone()),
+                                true,
+                                window,
+                                cx,
+                            )
                         });
                     })
                     .detach();
                     center.push(pane("Score", score, cx));
+                    let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
+                    center.push(pane("Orchestra", orchestra, cx));
                     cx.subscribe_in(
                         &preview,
                         window,
-                        |this, preview, event: &crate::project::SelectScore, window, cx| {
+                        |this, preview, event: &crate::project::Selection, window, cx| {
                             if event.apply {
                                 this.project_command(Command::Apply, window, cx);
                                 if preview.read(cx).pending(cx) {
                                     return;
                                 }
                             }
-                            if event.reveal {
+                            if event.reveal_score {
                                 this.show_panel(this.groups[1].1[0].entity_id().into(), window, cx);
                             }
-                            preview.update(cx, |p, cx| {
-                                if p.selected_score() != Some(event.id.as_str()) {
-                                    p.select(Some(&event.id), window, cx);
-                                }
-                                if event.reveal {
-                                    p.focus_score(window, cx);
-                                }
-                            });
+                            preview.update(cx, |p, cx| p.accept_selection(event, window, cx));
                         },
                     )
                     .detach();
@@ -407,7 +411,8 @@ impl Workbench {
                 cx,
             )
         });
-        if matches!(cmd, Command::Save | Command::SaveAs(_)) && !preview.read(cx).message.is_empty()
+        if matches!(cmd, Command::Apply | Command::Save | Command::SaveAs(_))
+            && !preview.read(cx).message.is_empty()
         {
             let message = preview.read(cx).message.clone();
             files::alert(&message, window, cx);
@@ -856,6 +861,10 @@ mod docking_test;
 #[cfg(test)]
 #[path = "files_test.rs"]
 mod files_test;
+
+#[cfg(test)]
+#[path = "orchestra_test.rs"]
+mod orchestra_test;
 
 #[cfg(test)]
 #[path = "zoom_test.rs"]
