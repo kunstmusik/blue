@@ -38,7 +38,7 @@ For [local measurements](../openspec/specs/rust-development/evidence.md), run `p
 
 The [sine example](../skills/blue-projects/assets/example.blue) remains the smallest starting point. The model also reads nested scores, shared library objects, MIDI and markers, typed plugin data, arrangements, Blue Synth Builder, BlueX7, mixer routing, Blue Live and clip scenes. The [coverage matrix](../openspec/specs/csd-generation/evidence.md#coverage-and-boundaries) lists supported forms and limits. The [migration evidence](../openspec/specs/project-xml/evidence.md) records the limits.
 
-Run `pnpm rust:corpus` for the read-only [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory) in native Rust and Node WASM. Add `--chromium` for the browser checks included in `pnpm rust:verify` or `--out <new-file.json>` for per-path results. All 77 distinct originals across 134 paths and their TypeScript re-saves must load, save and reopen. The scan never requests script execution, media or playback. See the [separate CSD results](../openspec/specs/csd-generation/evidence.md#bundled-project-generation) for execution limits.
+Run `pnpm rust:corpus` for the read-only [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory) in native Rust and Node WASM. Add `--chromium` for the browser checks included in `pnpm rust:verify` or `--out <new-file.json>` for per-path results. All 77 distinct originals across 134 paths and their TypeScript re-saves must load, save and reopen. The scan never requests script execution, media or playback. After building the Node bindings, run `node rust/parity/generation.mjs` for the separate realtime and disk CSD check without hosts. Full verification includes both checks. See the [separate CSD results](../openspec/specs/csd-generation/evidence.md#bundled-project-generation) for execution limits.
 
 A host supplies XML, a diagnostic label and a fresh ID prefix for each load. Only missing parameter IDs use the prefix. Check the report before using the document. Failed loads leave the last successful project available for recovery and block generation until a valid load. Saving returns an owned string and performs no file I/O.
 
@@ -114,7 +114,7 @@ After `pnpm rust:verify`, set `BLUE_ENGINE_PATH` to an absolute path to the exis
 BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" pnpm --dir rust/parity run test:audio
 ```
 
-The [audio check](parity/audio.mjs) renders five trusted fixtures including a scripted instrument and score to temporary stereo WAV files using TypeScript, native and Node WASM disk CSD. It compares PCM samples, checks gain and silence, and cleans up after itself. It does not open the audio device.
+The [audio check](parity/audio.mjs) renders trusted fixtures including a line-controlled tracker, a scripted instrument and a score to temporary stereo WAV files using TypeScript, native and Node WASM disk CSD. It compares PCM samples, checks gain and silence, and cleans up after itself. It does not open the audio device.
 
 ## Optional hosts and editing
 
@@ -201,9 +201,9 @@ The JS constructor takes JSON settings. Defaults are 44100 Hz, disabled tempo (6
 
 ## Verification and local measurements
 
-Each Rust target runs 293 project XML cases, including 183 successful round trips, and 114 standalone cases, including 60 successful reads. Rejections check diagnostics and atomic replacement. Successful project cases cover canonical XML, fresh table reservations, independent handles, edit, undo, redo, reload and TypeScript cross-reading.
+Each Rust target runs 304 project XML cases, including 194 successful round trips, and 114 standalone cases, including 60 successful reads. Rejections check diagnostics and atomic replacement. Successful project cases cover canonical XML, fresh table reservations, independent handles, edit, undo, redo, reload and TypeScript cross-reading.
 
-168 cases compare complete standard and disk CSD before and after reload, with repeated generation and an invalid edit. 167 compare realtime playback and Blue Live results. 30 additionally compare both scheduled and shared startup results. See the [evidence and limits](../openspec/specs/csd-generation/evidence.md#verification).
+179 cases compare complete standard and disk CSD before and after reload, with repeated generation and an invalid edit. 178 compare realtime playback and Blue Live results. 30 additionally compare both scheduled and shared startup results. See the [evidence and limits](../openspec/specs/csd-generation/evidence.md#verification).
 
 69 timing cases check the live TypeScript build and each Rust target against the same reviewed expectations. Compare frames, musical tuples and labels exactly. For beats and seconds allow absolute error up to `1e-12 * max(1, abs(expected))`. Error cases require rejection. Additional binding tests cover malformed input, independent contexts, recovery and use after release. The TypeScript reference is the checked-out source, initially `d88265794`. Java Blue `3ca3f4057` was consulted for behavior. Java does not run in this harness.
 
