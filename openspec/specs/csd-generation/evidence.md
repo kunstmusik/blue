@@ -40,19 +40,24 @@ The live [TypeScript generator](../../../packages/blue-data/src/blue-data/csd-po
 
 The [native runner](../../../rust/crates/blue-data/examples/project_xml.rs), Node WASM and Chromium WASM exercised the following comparisons at the reference revision on macOS arm64.
 
-- 137 cases compare complete realtime and disk CSD text, including repeated generation, stable source XML and an invalid edit. Three more XML cases exercise blocked generation for active media, scripts and scripted Machine on each Rust target.
-- 136 cases compare both realtime playback and Blue Live. 30 also compare scheduled and shared startup, events, enabled targets and dependency signatures. The [reference adapter](../../../rust/parity/playback4.mjs) relates transient channel and cloned parameter identities to authored parameter IDs. Generated variable names, ordering, routing, values and CSD text remain part of the comparison.
+- 151 cases compare complete realtime and disk CSD text, including repeated generation, stable source XML and an invalid edit. Three more XML cases exercise blocked generation for active media, scripts and scripted Machine on each Rust target.
+- 150 cases compare both realtime playback and Blue Live. 30 also compare scheduled and shared startup, events, enabled targets and dependency signatures. The [reference adapter](../../../rust/parity/playback4.mjs) relates transient channel and cloned parameter identities to authored parameter IDs. Generated variable names, ordering, routing, values and CSD text remain part of the comparison.
 
 The [Rust tests](../../../rust/crates/blue-data/tests/csd.rs) exercise profile-specific settings, snapshot isolation, inverse edits and failed replacement. The sine fixture uses realtime ksmps 64 and disk ksmps 1. The edited event contains `i1 0.0 2 660 0.25`. A local render through Blue Engine with Csound 7.1.0 on macOS produced 88,200 stereo frames at 44,100 Hz, a sustained 660.00 Hz and normalized peak 0.250.
 
-The [offline comparison](../../../rust/parity/audio.mjs) ran 12 disk renders through Blue Engine 0.1.0, protocol 2, built from `d88265794`. TypeScript, native Rust and Node WASM produced identical 16-bit stereo PCM within each row. Container metadata is excluded. The browser suite compares CSD without invoking a local engine.
+The [offline comparison](../../../rust/parity/audio.mjs) tested seven disk snapshots from each of three generators through Blue Engine 0.1.0, protocol 2, built from `d88265794`. TypeScript, native Rust and Node WASM produced identical 16-bit stereo PCM within each row. Container metadata is excluded. The browser suite compares CSD without invoking a local engine.
 
-| Render                           |  Frames | Absolute peak |
-| -------------------------------- | ------: | ------------: |
-| Routed source, submix and tail   | 154,350 |         3,904 |
-| Two half-gain effects            | 154,350 |           976 |
-| Muted source with mixer readback | 154,350 |             0 |
-| BlueX7 direct controls           | 751,905 |        11,753 |
+| Render                            |  Frames | Absolute peak |
+| --------------------------------- | ------: | ------------: |
+| Routed source, submix and tail    | 154,350 |         3,904 |
+| Two half-gain effects             | 154,350 |           976 |
+| Muted source with mixer readback  | 154,350 |             0 |
+| BlueX7 direct controls            | 751,905 |        11,753 |
+| Historical absolute tempo ramp    |  65,461 |         6,554 |
+| Two nested phrases before editing | 176,400 |         6,554 |
+| Two nested phrases after editing  | 176,400 |         6,554 |
+
+For [the targeted score edit](../project-editing/evidence.md), the first 88,200 stereo frames matched before and after the change. The following 88,200 frames differed. All three generators agreed on every sample in each version. A separate JavaScript case rendered 88,200 frames. Use `BLUE_ENGINE_PATH="$PWD/native/blue-engine/dist/darwin-arm64/blue-engine" pnpm --dir rust/parity run test:audio` on macOS arm64 after `pnpm rust:verify`, or point the variable at another supported build. This check renders to temporary files without a DAC.
 
 The routing cases check the expected quarter amplitude and exact silence independently of textual parity. These results apply to the listed fixtures. They do not establish corpus-wide parity, realtime audio performance or support for all projects.
 

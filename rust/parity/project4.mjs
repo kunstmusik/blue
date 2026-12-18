@@ -163,6 +163,31 @@ export function projectCases4({ add, canonical, sparse, replace, rejectSubset })
       '</arrangement>',
       '<instrumentAssignment arrangementId="2">' + body + '</instrumentAssignment></arrangement>',
     );
+  const retired = '<uniqueNameManager defaultPrefix="bsbObj" nameIndex="-1"/>';
+  const historicalLabels = builder(
+    widget(
+      'Label',
+      'verb',
+      '<label>&lt;html&gt;&lt;font size="+1"&gt;ReverbSC&lt;/font&gt;&lt;/html&gt;</label>',
+    ) +
+      widget(
+        'Label',
+        'free',
+        '<label>&lt;html&gt;&lt;b&gt;&lt;font size="+3"&gt;Freeverbw&lt;/font&gt;&lt;/b&gt;&lt;/html&gt;</label>',
+      ),
+    'a1 = 0&#10;outs a1,a1',
+  ).replace('<graphicInterface>', '<graphicInterface>' + retired);
+  add('historical widget naming and label fonts', instrument(historicalLabels));
+  bad(
+    'malformed retired widget state',
+    instrument(historicalLabels.replace('bsbObj"', 'unknown"')),
+  );
+  for (const family of ['Dropdown', 'SubChannelDropdown', 'FileSelector', 'LineObject']) {
+    rejectSubset(
+      'preserve unsupported BSB' + family,
+      instrument(builder(widget(family, 'x', ''), '')),
+    );
+  }
   add(
     'BSB literal controls and nested presets',
     instrument(

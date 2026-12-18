@@ -24,6 +24,8 @@ pub use resource::{
 mod score;
 mod tables;
 pub use tables::TableNumbers;
+mod editing;
+pub use editing::{ProjectPatch, ScoreTarget};
 mod timing;
 mod xml;
 
@@ -74,6 +76,8 @@ pub struct LoadReport {
 #[derive(Clone, Debug, Default)]
 pub struct ProjectDocument {
     current: Option<BlueData>,
+    document: String,
+    revision: u32,
     // Recovery may still inspect or save the previous project after a rejected
     // replacement. Playback must target a successfully loaded document.
     load_failed: bool,
@@ -88,7 +92,11 @@ impl ProjectDocument {
         let ok = candidate.is_ok();
         self.load_failed = !ok;
         match candidate {
-            Ok(value) => self.current = Some(value),
+            Ok(value) => {
+                self.document = editing::document_id(id_prefix);
+                self.revision = 0;
+                self.current = Some(value);
+            }
             Err(issue) => issues.push(*issue),
         }
         let diagnostics = issues
@@ -106,29 +114,6 @@ impl ProjectDocument {
 
     pub fn project(&self) -> Option<&BlueData> {
         self.current.as_ref()
-    }
-
-    /// Apply an isolated title or phrase edit, returning the inverse edit.
-    /// The desktop application still owns its own history and active document.
-    pub fn edit(&mut self, edit: ProjectEdit) -> std::result::Result<ProjectEdit, &'static str> {
-        let project = self.current.as_mut().ok_or("No project loaded")?;
-        if edit.title.as_deref().is_some_and(|s| !valid_text(s))
-            || edit.score_text.as_deref().is_some_and(|s| !valid_text(s))
-        {
-            return Err("Project text contains a character forbidden in XML 1.0");
-        }
-        if edit.score_text.is_some() && !project.score.has_text() {
-            return Err("The score has no GenericScore to edit");
-        }
-        let title = edit
-            .title
-            .map(|new| std::mem::replace(&mut project.properties.title, new));
-        let score_text = edit.score_text.map(|new| {
-            let old = project.score.text().to_owned();
-            project.score.set_text(new);
-            old
-        });
-        Ok(ProjectEdit { title, score_text })
     }
 }
 
@@ -180,7 +165,7 @@ impl BlueData {
         let mut root = Element::parse(xml)?;
         migration::prepare(&mut root, warnings)?;
         let opcodes = OpcodeList::project(&root, warnings)?;
-        let properties = Properties::read(root.required("projectProperties")?)?;
+        let properties = Properties::read(root.required("projectProperties")?, warnings)?;
         let global = root
             .take("globalOrcSco")
             .unwrap_or_else(|| Element::container("globalOrcSco", root.path.clone()));

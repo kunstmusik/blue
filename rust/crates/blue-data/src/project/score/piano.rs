@@ -2,7 +2,7 @@
 use super::super::{
     CompileError,
     midi::Scale,
-    timing::{DISPLAYS, SNAP_VALUES},
+    timing::{DISPLAYS, SNAP_VALUES, nearest_snap, ruler_interval},
     xml::number,
 };
 use super::{Element, Result, Writer};
@@ -17,6 +17,9 @@ pub(super) const FIELDS: &[&str] = &[
     "noteHeight",
     "snapEnabled",
     "snapValueEnum",
+    "snapValue",
+    "timeDisplay",
+    "timeUnit",
     "useGlobalRuler",
     "primaryTimeDisplay",
     "secondaryTimeDisplay",
@@ -35,6 +38,7 @@ pub(super) struct Piano {
     height: i64,
     snap: bool,
     snap_value: String,
+    historical_ruler: Option<i32>,
     global: bool,
     primary: String,
     secondary: String,
@@ -178,7 +182,54 @@ impl Piano {
             snap_value = "SIXTEENTH".into();
         }
         if !SNAP_VALUES.contains(&snap_value.as_str()) {
-            return Err(n.unsupported("snap value"));
+            return Err(n.required("snapValueEnum")?.issue(
+                "value",
+                None,
+                Some(&snap_value),
+                "Unsupported piano-roll snap value.",
+                "Choose a supported snap enum.",
+            ));
+        }
+        if let Some(old) = n.one("snapValue") {
+            let value = old.number()?;
+            if value <= 0.0 {
+                return Err(old.issue(
+                    "value",
+                    None,
+                    Some(&number(value)),
+                    "Historical snap interval must be positive.",
+                    "Supply a positive snap interval.",
+                ));
+            }
+            let converted = nearest_snap(value);
+            if n.one("snapValueEnum").is_some() && converted != snap_value {
+                return Err(old.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Conflicting snap representations.",
+                    "Keep equivalent snap settings.",
+                ));
+            }
+            snap_value = converted.into();
+        }
+        let mut primary = display("primaryTimeDisplay", "BBF")?;
+        if let Some(old) = n.one("timeDisplay") {
+            let converted = if old.integer(0, 1)? == 0 {
+                "TIME"
+            } else {
+                "BEATS"
+            };
+            if n.one("primaryTimeDisplay").is_some() && converted != primary {
+                return Err(old.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Conflicting ruler display representations.",
+                    "Keep equivalent primary ruler settings.",
+                ));
+            }
+            primary = converted.into();
         }
         Ok(Self {
             template,
@@ -195,7 +246,8 @@ impl Piano {
             snap: n.bool_or("snapEnabled", true)?,
             snap_value,
             global: n.bool_or("useGlobalRuler", false)?,
-            primary: display("primaryTimeDisplay", "BBF")?,
+            primary,
+            historical_ruler: n.one("timeUnit").map(ruler_interval).transpose()?,
             secondary: display("secondaryTimeDisplay", "TIME")?,
             secondary_enabled: n.bool_or("secondaryRulerEnabled", false)?,
             defs,
@@ -216,6 +268,9 @@ impl Piano {
         w.leaf("primaryTimeDisplay", &self.primary);
         w.leaf("secondaryTimeDisplay", &self.secondary);
         w.leaf("secondaryRulerEnabled", self.secondary_enabled);
+        if let Some(interval) = self.historical_ruler {
+            w.leaf("timeUnit", interval);
+        }
         for d in &self.defs {
             w.empty(
                 "fieldDef",

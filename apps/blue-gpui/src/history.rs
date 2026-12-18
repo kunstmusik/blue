@@ -1,4 +1,4 @@
-use blue_data::project::{ProjectDocument, ProjectEdit};
+use blue_data::project::{ProjectDocument, ProjectEdit, ProjectPatch};
 use std::{
     fs,
     io::{self, Write},
@@ -6,7 +6,7 @@ use std::{
 };
 
 struct Step {
-    patch: ProjectEdit,
+    patch: ProjectPatch,
     label: &'static str,
     destination: u64,
 }
@@ -49,19 +49,24 @@ impl ProjectHistory {
         self.redo.last().map(|s| s.label)
     }
 
-    pub fn commit(&mut self, title: String, score: String) -> Result<bool, &'static str> {
-        let view = self.document.project().unwrap().view();
-        let patch = ProjectEdit {
-            title: (view.title != title).then_some(title),
-            score_text: (view.score_text != score).then_some(score),
+    pub fn commit(
+        &mut self,
+        base: &ProjectPatch,
+        title: String,
+        score: String,
+    ) -> Result<bool, &'static str> {
+        let mut patch = base.clone();
+        patch.edit = ProjectEdit {
+            title: (base.edit.title.as_ref() != Some(&title)).then_some(title),
+            score_text: (base.edit.score_text.as_ref() != Some(&score)).then_some(score),
         };
-        let label = match (patch.title.is_some(), patch.score_text.is_some()) {
+        let label = match (patch.edit.title.is_some(), patch.edit.score_text.is_some()) {
             (true, true) => "Edit project title and score",
             (true, false) => "Rename project",
             (false, true) => "Edit GenericScore text",
             _ => return Ok(false),
         };
-        let inverse = self.document.edit(patch)?;
+        let inverse = self.document.apply_patch(patch)?;
         self.undo.push(Step {
             patch: inverse,
             label,
@@ -82,7 +87,10 @@ impl ProjectHistory {
         let Some(step) = from.last() else {
             return Ok(false);
         };
-        let inverse = self.document.edit(step.patch.clone())?;
+        // Only trusted inverses follow the linear history across revisions.
+        let mut patch = step.patch.clone();
+        patch.revision = self.document.revision();
+        let inverse = self.document.apply_patch(patch)?;
         to.push(Step {
             patch: inverse,
             label: step.label,
@@ -126,6 +134,35 @@ mod tests {
         assert!(doc.load_xml(SINE, "test", "test").ok);
         ProjectHistory::new(doc, SINE.into())
     }
+    fn base(h: &ProjectHistory) -> ProjectPatch {
+        let doc = h.document();
+        let score = doc.score_targets().remove(0);
+        doc.patch(
+            Some(score.id),
+            ProjectEdit {
+                title: Some(doc.project().unwrap().view().title.into()),
+                score_text: Some(score.text),
+            },
+        )
+    }
+    #[test]
+    fn stale_and_replaced_drafts_do_not_branch_history() {
+        let mut h = opened();
+        let stale = base(&h);
+        h.commit(&stale, "First".into(), "".into()).unwrap();
+        h.travel(false).unwrap();
+        let before = h.document().project().unwrap().save_xml();
+        for rejected in [stale, base(&opened())] {
+            assert!(
+                h.commit(&rejected, "Later".into(), "changed".into())
+                    .is_err()
+            );
+            assert!(!h.dirty());
+            assert_eq!(h.undo_label(), None);
+            assert_eq!(h.redo_label(), Some("Edit project title and score"));
+            assert_eq!(h.document().project().unwrap().save_xml(), before);
+        }
+    }
     #[test]
     fn branch_and_checkpoint_preserve_identity() {
         let dir = tempfile::tempdir().unwrap();
@@ -143,7 +180,10 @@ mod tests {
                 .map(str::to_owned)
         };
         let before = ids(&h);
-        assert!(h.commit("New".into(), "i1 0 2 660 0.25".into()).unwrap());
+        assert!(
+            h.commit(&base(&h), "New".into(), "i1 0 2 660 0.25".into())
+                .unwrap()
+        );
         assert_eq!(h.undo_label(), Some("Edit project title and score"));
         assert!(h.dirty());
         let edited = xml(&h);
@@ -153,7 +193,7 @@ mod tests {
         h.travel(false).unwrap();
         assert_eq!(xml(&h), original);
         assert!(h.dirty());
-        assert!(h.commit("bad\0".into(), "".into()).is_err());
+        assert!(h.commit(&base(&h), "bad\0".into(), "".into()).is_err());
         assert_eq!(xml(&h), original);
         h.travel(true).unwrap();
         assert_eq!(xml(&h), edited);
@@ -161,7 +201,7 @@ mod tests {
         assert!(!h.dirty());
         h.travel(false).unwrap();
         let score = h.document.project().unwrap().view().score_text.to_owned();
-        h.commit("Branch".into(), score).unwrap();
+        h.commit(&base(&h), "Branch".into(), score).unwrap();
         assert_eq!(h.undo_label(), Some("Rename project"));
         assert!(h.dirty());
         assert!(!h.travel(true).unwrap());
@@ -172,7 +212,7 @@ mod tests {
         let file = dir.path().join("one.blue");
         fs::write(&file, "other").unwrap();
         let mut h = opened();
-        h.commit("new".into(), "".into()).unwrap();
+        h.commit(&base(&h), "new".into(), "".into()).unwrap();
         assert!(h.save(&file).is_err());
         assert!(h.dirty());
         assert_eq!(fs::read_to_string(file).unwrap(), "other");

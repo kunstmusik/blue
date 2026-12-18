@@ -1,3 +1,4 @@
+import { historicalResources } from './historical.mjs';
 import { selectResources } from './selection.mjs';
 // Resource entry points accept one item at a time. Provenance never selects
 // a more permissive parser, even with a resource from an older library.
@@ -50,6 +51,7 @@ const inputs = [
   ],
   ['preset', preset.replace('name="z"', 'name="a"'), true],
   ['preset', '<udo/>', true],
+  ...historicalResources,
 ];
 
 export function resourceSuite(matches) {
@@ -72,12 +74,17 @@ export function resourceSuite(matches) {
     const { label } = source;
     const value = reference(source, xml);
     assert.equal(value.ok, !reject, label + ' ' + JSON.stringify(value.diagnostics));
-    if (value.ok)
+    if (value.ok) {
+      const reopen = reference(source, value.xml);
+      for (const d of reopen.diagnostics)
+        assert.ok(['P-TIME-STATE-HISTORICAL-RULER', 'SL-H06'].includes(d.code));
       assert.deepEqual(
-        reference(source, value.xml),
-        { ...value, diagnostics: [] },
+        reopen,
+        { ...value, diagnostics: reopen.diagnostics },
         label + ' stable reference',
       );
+      value.reopen = reopen.diagnostics;
+    }
     resources.push({ source, xml });
     expected.push(value);
   }
@@ -86,12 +93,14 @@ export function resourceSuite(matches) {
     for (const [i, actual] of results.entries()) {
       const { source } = resources[i];
       assert.deepEqual(actual, expected[i], host + ' ' + source.label);
-      if (actual.ok)
+      if (actual.ok) {
+        const { reopen, ...loaded } = actual;
         assert.deepEqual(
           reference(source, actual.xml),
-          { ...actual, diagnostics: [] },
+          { ...loaded, diagnostics: reopen },
           host + ' cross-read ' + source.label,
         );
+      }
     }
     console.log(host + ' passed ' + results.length + ' standalone resource cases');
   }

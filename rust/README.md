@@ -38,7 +38,7 @@ For [local measurements](../openspec/specs/rust-development/evidence.md), run `p
 
 The [sine example](../skills/blue-projects/assets/example.blue) remains the smallest starting point. The model also reads nested scores, shared library objects, MIDI and markers, typed plugin data, arrangements, Blue Synth Builder, BlueX7, mixer routing, Blue Live and clip scenes. The [coverage matrix](../openspec/specs/csd-generation/evidence.md#coverage-and-boundaries) lists supported forms and limits. The [migration evidence](../openspec/specs/project-xml/evidence.md) records the limits.
 
-Run `pnpm rust:corpus` for the [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory). It hashes both example trees, checks live TypeScript copies and reloads and compares Rust diagnostics or stable saves. A passing inventory allows reviewed rejections. Only the original-file count measures real project acceptance. Use `--out <new-file.json>` for local results.
+Run `pnpm rust:corpus` for the [inventory](../openspec/specs/project-xml/evidence.md#bundled-project-inventory). It hashes both example trees, checks live TypeScript copies and reloads and compares Rust diagnostics or stable saves. A passing inventory allows reviewed rejections. In the Phase 6 run, 34 of 77 distinct originals passed (60 of 134 paths). Two further files passed only after TypeScript conversion. Loading a project does not imply its scripts, media or CSD can run. Use `--out <new-file.json>` for local results.
 
 A host supplies XML, a diagnostic label and a fresh ID prefix for each load. Only missing parameter IDs use the prefix. Check the report before using the document. Failed loads leave the last successful project available for recovery and block generation until a valid load. Saving returns an owned string and performs no file I/O.
 
@@ -86,7 +86,7 @@ try {
 }
 ```
 
-`inspect()` returns a detached JSON projection of the title, first editable GenericScore, first assignment and ordered Master parameter IDs. Edits accept the title, score text or both and return the inverse operation. The host owns each handle and frees it once.
+`inspect()` returns a detached JSON projection of the title, first editable GenericScore, first assignment and ordered Master parameter IDs. Edits accept the title, score text or both and return the inverse operation. For a specific object, use `scoreTargets()` and capture a revision-bound `patch` when the draft opens. `applyPatch` returns the inverse. See [the editing lifecycle](../openspec/specs/project-editing/evidence.md) and [the JS caller](js/README.md). The host owns each handle and frees it once.
 
 ### Standalone resources
 
@@ -181,9 +181,9 @@ The JS constructor takes JSON settings. Defaults are 44100 Hz, disabled tempo (6
 
 ## Verification and local measurements
 
-Each Rust target runs 214 project XML cases, including 141 successful round trips, and 63 standalone cases, including 33 successful reads. Rejections check diagnostics and atomic replacement. Successful project cases cover canonical XML, fresh table reservations, independent handles, edit, undo, redo, reload and TypeScript cross-reading.
+Each Rust target runs 256 project XML cases, including 155 successful round trips, and 78 standalone cases, including 39 successful reads. Rejections check diagnostics and atomic replacement. Successful project cases cover canonical XML, fresh table reservations, independent handles, edit, undo, redo, reload and TypeScript cross-reading.
 
-137 cases compare complete standard and disk CSD before and after reload, with repeated generation and an invalid edit. 136 compare realtime playback and Blue Live results. 30 additionally compare both scheduled and shared startup results. See the [evidence and limits](../openspec/specs/csd-generation/evidence.md#verification).
+151 cases compare complete standard and disk CSD before and after reload, with repeated generation and an invalid edit. 150 compare realtime playback and Blue Live results. 30 additionally compare both scheduled and shared startup results. See the [evidence and limits](../openspec/specs/csd-generation/evidence.md#verification).
 
 69 timing cases check the live TypeScript build and each Rust target against the same reviewed expectations. Compare frames, musical tuples and labels exactly. For beats and seconds allow absolute error up to `1e-12 * max(1, abs(expected))`. Error cases require rejection. Additional binding tests cover malformed input, independent contexts, recovery and use after release. The TypeScript reference is the checked-out source, initially `d88265794`. Java Blue `3ca3f4057` was consulted for behavior. Java does not run in this harness.
 

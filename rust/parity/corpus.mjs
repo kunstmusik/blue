@@ -7,7 +7,7 @@ import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { referenceRequire } from './reference-build.mjs';
-import { reviewed } from './corpus-policy.mjs';
+import { reviewed, equivalentSave } from './corpus-policy.mjs';
 import { Project } from '../target/node/blue_data_wasm.js';
 
 const { values } = parseArgs({ options: { out: { type: 'string' } } });
@@ -19,7 +19,7 @@ const native = join(
   process.platform === 'win32' ? 'corpus.exe' : 'corpus',
 );
 
-function rust(input, canonical = false) {
+function rust(input, reference) {
   const { report, saved } = JSON.parse(
     execFileSync(native, [], {
       input,
@@ -32,7 +32,17 @@ function rust(input, canonical = false) {
     assert.deepEqual(JSON.parse(wasm.loadXml(input, 'example', 'corpus')), report);
     if (report.ok) {
       assert.ok(wasm.saveXml() === saved, 'native/WASM save mismatch');
-      if (canonical) assert.ok(saved === input, 'Rust changed canonical TypeScript XML');
+      if (reference === undefined) {
+        assert.ok(saved === input, 'Rust changed canonical TypeScript XML');
+      } else {
+        const second = readProjectXml(input).value.saveToString();
+        assert.ok(equivalentSave(reference, second, saved), 'Rust changed content on migration');
+        const crossRead = readProjectXml(saved);
+        assert.ok(
+          crossRead.ok && crossRead.value.saveToString() === saved,
+          'TypeScript cannot reopen the Rust save unchanged',
+        );
+      }
       assert.ok(JSON.parse(wasm.loadXml(saved, 'saved', 'reload')).ok, 'WASM reopen failed');
       assert.ok(wasm.saveXml() === saved, 'unstable WASM save');
     }
@@ -49,7 +59,7 @@ function inspect(xml) {
   assert.ok(ts.value.historyCopy().saveToString() === saved, 'unstable TypeScript history copy');
   const reopened = readProjectXml(saved);
   assert.ok(reopened.ok && reopened.value.saveToString() === saved, 'unstable TypeScript save');
-  return { typescript: ts.diagnostics, original: rust(xml), canonical: rust(saved, true) };
+  return { typescript: ts.diagnostics, original: rust(xml, saved), canonical: rust(saved) };
 }
 
 const unique = new Map();
@@ -103,7 +113,9 @@ for (const key of ['original', 'canonical']) {
     'Rust native and Node WASM',
     key,
     accepted + '/' + unique.size,
-    'unique accepted, by path',
+    'unique accepted,',
+    (counts.get('accepted') ?? 0) + '/' + rows.length,
+    'paths accepted, first results by path',
     Object.fromEntries(counts),
   );
 }

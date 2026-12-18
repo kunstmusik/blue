@@ -10,7 +10,7 @@ A title and the first score can already be edited. Multiple targets require an e
 
 ## Sequence and risks
 
-Finish both Phase 6 changes before implementing [application zoom](../add-app-zoom/proposal.md) in Phase 6.5. Exercise selection, zoom, save, reopen, undo and playback together before expanding the score timeline. Prioritize the remaining Score workflows, then Orchestra and Mixer. Propose each separately against observed gaps. Avoid creating standalone plans for unverified features.
+Finish both Phase 6 changes before implementing [application zoom](../../../specs/project-editing/evidence.md#verification) in Phase 6.5. Exercise selection, zoom, save, reopen, undo and playback together before expanding the score timeline. Prioritize the remaining Score workflows, then Orchestra and Mixer. Propose each separately against observed gaps. Avoid creating standalone plans for unverified features.
 
 ## Constitution review
 

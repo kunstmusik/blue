@@ -257,3 +257,51 @@ test(
     }
   },
 );
+
+test(
+  'target projections are detached and only successful patches cancel compilation',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'targets.blue', 'test').ok);
+    const initialCsd = await doc.compile();
+    const initialXml = doc.saveXml();
+    assert.match(initialCsd, /550/);
+    const [first, second] = doc.scoreTargets();
+    assert.equal(first.name, second.name);
+    second.text = 'detached';
+    assert.equal(doc.scoreTargets()[1].text, 'i1 0 2 550 0.2');
+    const patch = doc.patch(second.id, { scoreText: 'i1 0 2 880 0.2' });
+    const pending = doc.compile();
+    const undo = doc.applyPatch(patch);
+    await assert.rejects(pending, aborted);
+    assert.equal(doc.revision(), 1);
+    assert.deepEqual(doc.scoreTargets()[0], first);
+    const current = doc.compile();
+    assert.throws(() => doc.applyPatch(patch), /stale/i);
+    const editedCsd = await current;
+    const editedXml = doc.saveXml();
+    assert.match(editedCsd, /880/);
+    assert.doesNotMatch(editedCsd, /550/);
+    const redo = doc.applyPatch(undo);
+    assert.equal(await doc.compile(), initialCsd);
+    assert.equal(doc.saveXml(), initialXml);
+    assert.equal(doc.scoreTargets()[1].text, 'i1 0 2 550 0.2');
+    doc.applyPatch(redo);
+    assert.equal(await doc.compile(), editedCsd);
+    assert.equal(doc.saveXml(), editedXml);
+    assert.ok(doc.load(xml, 'targets.blue', 'test').ok);
+    assert.throws(() => doc.applyPatch(patch), /wrong document/i);
+  },
+);

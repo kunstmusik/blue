@@ -66,6 +66,26 @@ export class BlueProject {
     return JSON.parse(this.#current().inspect());
   }
 
+  scoreTargets() {
+    return JSON.parse(this.#current().scoreTargets());
+  }
+
+  revision() {
+    return this.#current().revision();
+  }
+
+  patch(target, change) {
+    const input = JSON.stringify(change);
+    return JSON.parse(this.#current().patch(target, input));
+  }
+
+  applyPatch(patch) {
+    const input = JSON.stringify(patch);
+    const inverse = this.#current().applyPatch(input);
+    this.#active?.abort();
+    return JSON.parse(inverse);
+  }
+
   saveXml() {
     return this.#current().saveXml();
   }

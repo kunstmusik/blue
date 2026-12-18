@@ -1,3 +1,4 @@
+mod label;
 use super::{Element, Result, Writer};
 use crate::project::mixer::{Parameter, Resolution};
 use crate::project::xml::{double, number};
@@ -129,6 +130,32 @@ enum Dial {
 impl Widget {
     pub(super) fn root(node: &Element) -> Result<Self> {
         let mut ids = HashSet::new();
+        let mut root = Self::read_root(node, &mut ids)?;
+        // Java's basic widget writer omitted IDs. Reserve all authored IDs
+        // first, including later siblings. The interface root is not a control.
+        root.assign_child_ids(&mut ids, &mut 0);
+        Ok(root)
+    }
+
+    fn assign_child_ids(&mut self, ids: &mut HashSet<String>, next: &mut usize) {
+        if let Settings::Group { children, .. } = &mut self.settings {
+            for child in children {
+                if child.id.is_none() {
+                    loop {
+                        let candidate = format!("bsb-{next}");
+                        *next += 1;
+                        if ids.insert(candidate.clone()) {
+                            child.id = Some(candidate);
+                            break;
+                        }
+                    }
+                }
+                child.assign_child_ids(ids, next);
+            }
+        }
+    }
+
+    fn read_root(node: &Element, ids: &mut HashSet<String>) -> Result<Self> {
         if node.many("bsbObject").count() > 1
             && node
                 .many("bsbObject")
@@ -147,13 +174,13 @@ impl Widget {
             && root.attr("type") == Some("blue.orchestra.blueSynthBuilder.BSBGroup")
             && children.next().is_none()
         {
-            return Self::read(root, &mut ids, true);
+            return Self::read(root, ids, true);
         }
         let root = Element::container("bsbObject", node.path.clone());
-        let mut out = Self::read(&root, &mut ids, true)?;
+        let mut out = Self::read(&root, ids, true)?;
         if let Settings::Group { children, .. } = &mut out.settings {
             for n in node.many("bsbObject") {
-                children.push(Self::read(n, &mut ids, false)?)
+                children.push(Self::read(n, ids, false)?)
             }
         }
         Ok(out)
@@ -168,16 +195,14 @@ impl Widget {
         let Some(tag) = kind.strip_prefix(PREFIX) else {
             return Err(n.unsupported("widget type"));
         };
-        let id = n
-            .attr("uniqueId")
-            .filter(|id| !id.is_empty())
-            .map(str::to_owned);
+        let id = n.attr("uniqueId").map(str::to_owned);
         if let Some(id) = &id {
+            if id.trim().is_empty() {
+                return Err(n.unsupported("empty widget identity"));
+            }
             if !ids.insert(id.clone()) {
                 return Err(n.unsupported("duplicate widget identity"));
             }
-        } else if !root {
-            return Err(n.unsupported("widget without a stable uniqueId"));
         }
         let mut fields = vec!["objectName", "x", "y", "comment"];
         let extra: &[&str] = match tag {
@@ -220,7 +245,15 @@ impl Widget {
                 "sliderHeight",
             ],
             "CheckBox" => &["automationAllowed", "label", "selected", "randomizable"],
-            _ => return Err(n.unsupported("widget family")),
+            _ => {
+                return Err(n.issue(
+                    "unsupported",
+                    Some("@type"),
+                    Some(kind),
+                    "Unsupported Blue Synth Builder widget family.",
+                    "Keep the original project and open it in the full Blue editor.",
+                ));
+            }
         };
         fields.extend(extra);
         n.shape(&["type", "uniqueId", "version"], &fields, &["bsbObject"])?;
@@ -247,7 +280,7 @@ impl Widget {
                     .map(|c| Self::read(c, ids, false))
                     .collect::<Result<Vec<_>>>()?,
             },
-            "Label" => Settings::Label(n.string_or("label", "")?, Font::read(n)?),
+            "Label" => label::read(n)?,
             "TextField" => Settings::Text(
                 n.string_or("value", "")?,
                 integer(n, "textFieldWidth", 100)?,

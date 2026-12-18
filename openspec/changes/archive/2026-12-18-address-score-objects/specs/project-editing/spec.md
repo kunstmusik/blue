@@ -31,3 +31,19 @@ New score controls SHALL use rem-relative sizing or a shared conversion for pixe
 
 - **WHEN** a score row is laid out with a larger rem baseline
 - **THEN** the row scales and clicking its visible center selects the same object without changing timeline or editor zoom
+
+## MODIFIED Requirements
+
+### Requirement: Typed project changes
+
+The document SHALL expose detached data and validated, reversible patches for the title and any supported timeline GenericScore text. It MUST preserve the first-score convenience operation. The desktop host MUST group a committed edit under a semantic label, keep drafts separate and preserve identity and savepoint state through undo and redo.
+
+#### Scenario: Combined edit
+
+- **WHEN** a user changes the title and score text together and applies them
+- **THEN** one undo restores both fields and their earlier dirty state and redo restores the edit
+
+#### Scenario: Uncommitted text
+
+- **WHEN** a user discards a pending draft
+- **THEN** canonical data and history remain unchanged

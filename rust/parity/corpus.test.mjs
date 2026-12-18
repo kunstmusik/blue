@@ -1,33 +1,42 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { reviewed } from './corpus-policy.mjs';
+import { equivalentSave, reviewed } from './corpus-policy.mjs';
 
-const path = 'soundObjects/score_machine.blue';
-function rejection(member) {
-  const path = {
-    pixelSecond: '/blueData/soundObject[1]/pixelSecond[1]',
-    timeUnit: '/blueData/score[1]/timeState[1]/timeUnit[1]',
-    tempo: '/blueData/score[1]/tempo[1]',
-  }[member];
-  return { ok: false, diagnostics: [{ severity: 'error', code: 'member', member, path }] };
-}
-
-test('reviewed first errors distinguish original XML from reference saves', () => {
-  assert.ok(reviewed(path, rejection('tempo'), false));
-  assert.ok(!reviewed('new.blue', rejection('tempo'), false));
-  assert.ok(!reviewed('features/automation1.blue', rejection('tempo'), false));
-  assert.ok(!reviewed(path, rejection('timeUnit'), true));
-  assert.ok(!reviewed(path, rejection('pixelSecond'), false));
-  assert.ok(reviewed('noteProcessors/pythonProcessor.blue', rejection('pixelSecond'), false));
-  assert.ok(reviewed('noteProcessors/pythonProcessor.blue', rejection('timeUnit'), true));
+test('first blockers require a reviewed input, probe, type and path', () => {
+  const name = 'soundObjects/score_machine.blue';
+  const issue = {
+    severity: 'error',
+    code: 'type',
+    member: '@type',
+    value: 'blue.soundObject.ObjectBuilder',
+    path: '/blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type',
+  };
+  const reject = (overrides = {}) => ({
+    ok: false,
+    diagnostics: [{ severity: 'warning' }, { ...issue, ...overrides }],
+  });
+  assert.ok(reviewed(name, reject(), false));
+  assert.ok(!reviewed(name, reject(), true));
+  assert.ok(!reviewed('new.blue', reject(), false));
+  assert.ok(!reviewed('features/mixer.blue', reject(), false));
+  for (const change of [
+    { code: 'member' },
+    { value: 'blue.soundObject.Sound' },
+    { path: '/blueData' },
+  ])
+    assert.ok(!reviewed(name, reject(change), false));
+  assert.ok(reviewed(name, { ok: true }, false));
 });
 
-test('node limits are scoped to large fixtures and improvements are allowed', () => {
-  const limit = {
-    ok: false,
-    diagnostics: [{ severity: 'error', code: 'syntax', message: 'nodes limit reached' }],
-  };
-  assert.ok(!reviewed(path, limit, false));
-  assert.ok(reviewed('techniques/tapePiece.blue', limit, false));
-  assert.ok(reviewed('techniques/tapePiece.blue', { ok: true }, true));
+test('two reference loads distinguish allocated IDs from authored XML', () => {
+  const xml = (id) =>
+    `<bsbObject uniqueId="fixed"><label>&lt;tag&gt;</label><parameter uniqueId="${id}"/></bsbObject>`;
+  const ref = xml('param-one');
+  const repeat = xml('param-two');
+  const migrated = xml('corpus-1');
+  assert.ok(equivalentSave(ref, repeat, migrated));
+  assert.ok(!equivalentSave(ref, ref, migrated));
+  assert.ok(!equivalentSave(ref, repeat, migrated.replace('fixed', 'lost')));
+  assert.ok(!equivalentSave(ref, repeat, migrated.replace('tag', 'lost')));
+  assert.ok(!equivalentSave(ref, repeat, migrated.replace('<parameter', '<liveObject')));
 });

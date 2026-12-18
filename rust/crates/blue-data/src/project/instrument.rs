@@ -262,7 +262,7 @@ impl GenericInstrument {
                     parameters.push(parameter);
                 }
             }
-            let mut interface = Interface::read(node.one("graphicInterface"))?;
+            let mut interface = Interface::read(node.one("graphicInterface"), warnings)?;
             interface.sync(&mut parameters, prefix);
             let mut seen = std::collections::HashSet::new();
             if parameters

@@ -99,6 +99,17 @@ impl Workbench {
                     preview
                 });
                 if preview.read(cx).history.is_some() {
+                    cx.subscribe_in(
+                        &preview,
+                        window,
+                        |this, preview, event: &crate::project::ApplyAndSelect, window, cx| {
+                            this.project_command(Command::Apply, window, cx);
+                            if !preview.read(cx).pending(cx) {
+                                preview.update(cx, |p, cx| p.select(Some(&event.0), window, cx));
+                            }
+                        },
+                    )
+                    .detach();
                     cx.observe(&preview, |_, _, cx| cx.notify()).detach();
                     let [apply, save, undo, redo, close] = if cfg!(target_os = "macos") {
                         [
@@ -267,15 +278,16 @@ impl Workbench {
                 cx,
             )
         });
-        if changed || matches!(cmd, Command::Discard) {
+        if changed {
             let tab = &self.groups[0].1[0];
-            if changed {
-                tab.update(cx, |pane, cx| {
-                    *pane = Self::project_pane(preview, window, cx);
-                    cx.notify();
-                });
+            let focused = Focusable::focus_handle(tab, cx).is_focused(window);
+            tab.update(cx, |pane, cx| {
+                *pane = Self::project_pane(preview, window, cx);
+                cx.notify();
+            });
+            if focused {
+                window.focus(&Focusable::focus_handle(tab, cx), cx);
             }
-            window.focus(&Focusable::focus_handle(tab, cx), cx);
         }
         cx.notify();
     }

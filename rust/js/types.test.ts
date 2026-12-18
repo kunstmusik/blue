@@ -7,6 +7,10 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const title: string = project.inspect().title;
     const undo = project.edit({ title });
     project.edit(undo);
+    for (const { id, text } of project.scoreTargets()) {
+      const patch = project.patch(id, { scoreText: text });
+      if (patch.revision === project.revision()) project.applyPatch(patch);
+    }
     const csd: string = await project.compile({ openSession: async () => host });
     // @ts-expect-error title must be text
     project.edit({ title: 12 });

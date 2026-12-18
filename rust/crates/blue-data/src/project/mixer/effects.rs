@@ -143,7 +143,7 @@ impl Effect {
                 parameters.push(Parameter::read(item, "")?);
             }
         }
-        let interface = Interface::read(node.one("graphicInterface"))?;
+        let interface = Interface::read(node.one("graphicInterface"), warnings)?;
         Ok(Self {
             interface,
             parameters,

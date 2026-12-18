@@ -21,7 +21,7 @@ impl Preset {
     pub(in crate::project) fn read(node: &Element) -> Result<Self> {
         let mut ids = HashSet::new();
         let mut selections = Vec::new();
-        let result = Self::parse(node, node, &mut ids, &mut selections)?;
+        let mut result = Self::parse(node, node, &mut ids, &mut selections)?;
         for id in selections {
             if !ids.contains(&id) {
                 return Err(node.issue(
@@ -33,7 +33,29 @@ impl Preset {
                 ));
             }
         }
+        // Resolve selections only against authored IDs. An absent ID must
+        // never turn a dangling selection into a valid one.
+        result.assign_missing_ids(
+            &mut (1..)
+                .map(|i: usize| format!("preset-{i}"))
+                .filter(|id| !ids.contains(id)),
+        );
         Ok(result)
+    }
+
+    fn assign_missing_ids(&mut self, available: &mut impl Iterator<Item = String>) {
+        match self {
+            Self::Value { id, .. } => {
+                if id.is_empty() {
+                    *id = available.next().expect("finite preset tree");
+                }
+            }
+            Self::Group { children, .. } => {
+                for child in children {
+                    child.assign_missing_ids(available);
+                }
+            }
+        }
     }
     fn parse(
         node: &Element,
@@ -43,11 +65,17 @@ impl Preset {
     ) -> Result<Self> {
         if node.name == "preset" {
             node.shape(&["name", "uniqueId"], &["setting"], &["setting"])?;
-            let id = node.require_attr("uniqueId")?.to_owned();
-            if id.is_empty() {
-                return Err(node.unsupported("empty preset identity"));
+            let id = node.attr("uniqueId").unwrap_or_default().to_owned();
+            if node.attr("uniqueId").is_some() && id.trim().is_empty() {
+                return Err(node.issue(
+                    "value",
+                    Some("@uniqueId"),
+                    Some(&id),
+                    "Preset ID must be nonempty.",
+                    "Supply a nonempty ID or omit a historical ID.",
+                ));
             }
-            if !ids.insert(id.clone()) {
+            if !id.is_empty() && !ids.insert(id.clone()) {
                 return Err(root.issue(
                     "conflict",
                     Some("@uniqueId"),

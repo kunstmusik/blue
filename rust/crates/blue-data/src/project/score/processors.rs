@@ -35,7 +35,8 @@ impl Chain {
                     .transpose()
                     .map(|v| v.unwrap_or(default))
             };
-            match p.require_attr("type")? {
+            let kind = p.require_attr("type")?;
+            match kind {
                 "blue.noteProcessor.RetrogradeProcessor" => {
                     p.shape(&["type"], &[], &[])?;
                     processors.push(Processor::Retrograde);
@@ -56,24 +57,37 @@ impl Chain {
                 }
                 _ => {}
             }
-            p.shape(&["type"], &["pfield", "value"], &[])?;
+            let value = || p.one("value").map(Element::number).transpose();
             let field = p
                 .one("pfield")
                 .map(|n| n.integer(1, i32::MAX.into()))
                 .transpose()?
                 .unwrap_or(4) as usize;
-            let v = p.one("value").map(Element::number).transpose()?;
-            let op = match p.require_attr("type")? {
+            let op = match kind {
                 "blue.noteProcessor.PchAddProcessor" => {
                     Op::PitchAdd(index("value", i32::MIN.into(), 0)?)
                 }
-                "blue.noteProcessor.PchInversionProcessor" => Op::PitchInvert(v.unwrap_or(8.)),
-                "blue.noteProcessor.AddProcessor" => Op::Add(v.unwrap_or(0.)),
-                "blue.noteProcessor.MultiplyProcessor" => Op::Multiply(v.unwrap_or(1.)),
-                "blue.noteProcessor.InversionProcessor" => Op::Invert(v.unwrap_or(10.)),
-                "blue.noteProcessor.EqualsProcessor" => Op::Equals(p.string_or("value", "2.0")?),
-                _ => return Err(p.unsupported("this note processor")),
+                "blue.noteProcessor.PchInversionProcessor" => {
+                    Op::PitchInvert(value()?.unwrap_or(8.))
+                }
+                "blue.noteProcessor.AddProcessor" => Op::Add(value()?.unwrap_or(0.)),
+                "blue.noteProcessor.MultiplyProcessor" => Op::Multiply(value()?.unwrap_or(1.)),
+                "blue.noteProcessor.InversionProcessor" => Op::Invert(value()?.unwrap_or(10.)),
+                "blue.noteProcessor.EqualsProcessor" => {
+                    value()?;
+                    Op::Equals(p.string_or("value", "2.0")?)
+                }
+                _ => {
+                    return Err(p.issue(
+                        "unsupported",
+                        Some("@type"),
+                        Some(kind),
+                        "Unsupported note processor.",
+                        "Keep the original project and open it in the full Blue editor.",
+                    ));
+                }
             };
+            p.shape(&["type"], &["pfield", "value"], &[])?;
             processors.push(Processor::Field { field, op });
         }
         Ok(Self(processors))

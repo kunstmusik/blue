@@ -238,28 +238,31 @@ impl Score {
         writer.close("score");
     }
 
-    pub(super) fn has_text(&self) -> bool {
+    pub(super) fn phrases(&self) -> impl Iterator<Item = (&str, &str)> {
         self.groups
             .iter()
             .flat_map(Group::objects)
-            .any(|o| o.text().is_some())
+            .flat_map(Object::phrases)
     }
+
     pub(super) fn text(&self) -> &str {
-        self.groups
-            .iter()
-            .flat_map(Group::objects)
-            .find_map(Object::text)
+        self.phrases()
+            .next()
+            .map(|(_, text)| text)
             .unwrap_or_default()
     }
-    pub(super) fn set_text(&mut self, text: String) {
-        if let Some(target) = self
-            .groups
+
+    pub(super) fn phrase_mut(&mut self, index: usize) -> Option<&mut String> {
+        self.groups
             .iter_mut()
             .flat_map(Group::objects_mut)
-            .find_map(Object::text_mut)
-        {
-            *target = text;
-        }
+            .flat_map(Object::phrases_mut)
+            .nth(index)
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_text(&mut self, text: String) {
+        *self.phrase_mut(0).unwrap() = text;
     }
 }
 
@@ -369,26 +372,31 @@ impl Object {
         self.write(w, None)
     }
 
-    fn text(&self) -> Option<&str> {
+    fn phrases(&self) -> Box<dyn Iterator<Item = (&str, &str)> + '_> {
         match &self.content {
-            Content::Generic(t) => Some(t),
-            Content::Poly(p) => p
-                .layers
-                .iter()
-                .flat_map(|l| &l.objects)
-                .find_map(Self::text),
-            _ => None,
+            Content::Generic(t) => {
+                Box::new(std::iter::once((self.basic.name.as_str(), t.as_str())))
+            }
+            Content::Poly(p) => Box::new(
+                p.layers
+                    .iter()
+                    .flat_map(|l| &l.objects)
+                    .flat_map(Self::phrases),
+            ),
+            _ => Box::new(std::iter::empty()),
         }
     }
-    fn text_mut(&mut self) -> Option<&mut String> {
+
+    fn phrases_mut(&mut self) -> Box<dyn Iterator<Item = &mut String> + '_> {
         match &mut self.content {
-            Content::Generic(t) => Some(t),
-            Content::Poly(p) => p
-                .layers
-                .iter_mut()
-                .flat_map(|l| &mut l.objects)
-                .find_map(Self::text_mut),
-            _ => None,
+            Content::Generic(t) => Box::new(std::iter::once(t)),
+            Content::Poly(p) => Box::new(
+                p.layers
+                    .iter_mut()
+                    .flat_map(|l| &mut l.objects)
+                    .flat_map(Self::phrases_mut),
+            ),
+            _ => Box::new(std::iter::empty()),
         }
     }
 
@@ -492,7 +500,13 @@ impl Object {
             "PolyObject" => (
                 "polyObject",
                 TimeBehavior::Scale,
-                &["defaultHeightIndex", "timeState", "soundLayer", "isRoot"],
+                &[
+                    "defaultHeightIndex",
+                    "heightIndex",
+                    "timeState",
+                    "soundLayer",
+                    "isRoot",
+                ],
             ),
             "GenericScore" => (kind, TimeBehavior::Scale, &["score", "scoreText"]),
             "Instance" => ("Instance: ", TimeBehavior::Scale, &["soundObjectReference"]),
@@ -537,6 +551,9 @@ impl Object {
         if library {
             attrs.push("objRefId");
         }
+        if kind == "PolyObject" {
+            attrs.push("defaultHeightIndex");
+        }
         if matches!(kind, "JavaScriptObject" | "PythonObject" | "ClojureObject") {
             attrs.push("onLoadProcessable");
         }
@@ -557,18 +574,7 @@ impl Object {
                 if node.bool_or("isRoot", false)? || root {
                     basic.behavior = TimeBehavior::None;
                 }
-                Content::Poly(PolyObject {
-                    default_height_index: node
-                        .one("defaultHeightIndex")
-                        .map(|f| f.integer(0, i64::from(i32::MAX)))
-                        .transpose()?
-                        .unwrap_or(0),
-                    time_state: TimeState::read(node.one("timeState"))?,
-                    layers: node
-                        .many("soundLayer")
-                        .map(|layer| SoundLayer::read(layer, context))
-                        .collect::<Result<_>>()?,
-                })
+                Content::Poly(PolyObject::read(node, context)?)
             }
             "GenericScore" => Content::Generic(read_text(node)?),
             "JavaScriptObject" | "PythonObject" | "ClojureObject" => {
@@ -696,6 +702,102 @@ struct PolyObject {
     default_height_index: i64,
     time_state: TimeState,
     layers: Vec<SoundLayer>,
+}
+
+impl PolyObject {
+    fn read(node: &Element, context: &TimeContext) -> Result<Self> {
+        let default = node.one("defaultHeightIndex");
+        let child = default
+            .map(|field| field.integer(0, i32::MAX.into()))
+            .transpose()?;
+        let attr = node
+            .attr("defaultHeightIndex")
+            .map(|_| node.attr_int("defaultHeightIndex", 0, i32::MAX.into()))
+            .transpose()?;
+        if let (Some(field), Some(a), Some(b)) = (default, child, attr)
+            && a != b
+        {
+            return Err(field.issue(
+                "conflict",
+                Some("defaultHeightIndex"),
+                None,
+                "PolyObject attribute and child aliases disagree.",
+                "Make both forms agree.",
+            ));
+        }
+        let current = child.or(attr);
+        let shared = node
+            .one("heightIndex")
+            .map(Self::shared_height)
+            .transpose()?;
+        if let (Some(old), Some(new)) = (shared, current)
+            && new != old
+        {
+            return Err(default.unwrap_or(node).issue(
+                "conflict",
+                Some("defaultHeightIndex"),
+                None,
+                "Historical and current PolyObject default heights disagree.",
+                "Keep one matching height representation.",
+            ));
+        }
+        let time_state = TimeState::read(node.one("timeState"))?;
+        let mut layers = Vec::new();
+        for field in node.many("soundLayer") {
+            let mut layer = SoundLayer::read(field, context)?;
+            if let Some(height) = shared {
+                if let Some(value) = field.attr("heightIndex")
+                    && layer.height_index != height
+                {
+                    return Err(field.issue(
+                        "conflict",
+                        Some("@heightIndex"),
+                        Some(value),
+                        "Historical shared height conflicts with a current layer height.",
+                        "Keep one matching height representation.",
+                    ));
+                }
+                layer.height_index = height;
+            }
+            layers.push(layer);
+        }
+        Ok(Self {
+            default_height_index: shared.or(current).unwrap_or(0),
+            time_state,
+            layers,
+        })
+    }
+
+    fn shared_height(field: &Element) -> Result<i64> {
+        field.validate(&["version"], &[], &[], true)?;
+        let version = field.attr("version");
+        if let Some(value) = version
+            && value != "2"
+        {
+            return Err(field.issue(
+                "value",
+                Some("@version"),
+                Some(value),
+                "Unsupported historical PolyObject heightIndex version.",
+                "Use a versionless legacy height or version 2 current index.",
+            ));
+        }
+        let index = field.parse_int(&field.content, "#text", i32::MIN.into(), i32::MAX.into())?;
+        // Older Java files stored the layer count one higher. Version 2 uses zero-based indices.
+        if version.is_none() {
+            Ok((index - 1).max(0))
+        } else if index >= 0 {
+            Ok(index)
+        } else {
+            Err(field.issue(
+                "value",
+                Some("#text"),
+                Some(&index.to_string()),
+                "Historical PolyObject height index must resolve to a nonnegative value.",
+                "Use a valid nonnegative height index.",
+            ))
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

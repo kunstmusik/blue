@@ -1,6 +1,6 @@
 //! Project settings retain editable numeric strings in exactly the same way
 //! as ProjectProperties. Keep field name, type, default and write order together.
-use super::xml::{Element, Result, Writer};
+use super::xml::{Element, Issue, Result, Writer};
 
 macro_rules! properties {
     ($($name:literal => $field:ident : $ty:ty = $default:expr),+ $(,)?) => {
@@ -8,8 +8,8 @@ macro_rules! properties {
         pub(super) struct Properties { $(pub $field: $ty),+ }
 
         impl Properties {
-            pub fn read(node: &Element) -> Result<Self> {
-                node.shape(&[], &[$($name,)+ "copyToMediaFolderOnImport"], &[])?;
+            pub fn read(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
+                node.shape(&[], &[$($name,)+ "copyToMediaFolderOnImport", "csladspaSettings"], &[])?;
                 let mut props = Self {
                     $($field: node.one($name)
                         .map(<$ty as Setting>::read)
@@ -28,6 +28,9 @@ macro_rules! properties {
                     }
                     props.copy_to_media = value;
                 }
+                if let Some(old) = node.one("csladspaSettings") {
+                    warnings.push(retired_ladspa(old)?);
+                }
                 Ok(props)
             }
 
@@ -38,6 +41,50 @@ macro_rules! properties {
             }
         }
     };
+}
+
+// Java removed this writer in 8d2b7c5. Only its complete inactive default
+// can be omitted without losing user settings (ProjectProperties contract).
+fn retired_ladspa(node: &Element) -> Result<Issue> {
+    let fields = [
+        "name",
+        "maker",
+        "uniqueId",
+        "copyright",
+        "portDefinitionList",
+        "enabled",
+    ];
+    node.shape(&[], &fields, &[])?;
+    for name in ["name", "maker", "copyright"] {
+        let field = node.required(name)?;
+        let value = field.text()?;
+        if !value.is_empty() {
+            return Err(field.issue(
+                "value", None, Some(value),
+                "Retired csladspaSettings contains populated metadata.",
+                "Migrate this content in a compatible editor; it cannot be saved by the current model.",
+            ));
+        }
+    }
+    node.required("uniqueId")?.integer(0, 0)?;
+    node.required("portDefinitionList")?.shape(&[], &[], &[])?;
+    let enabled = node.required("enabled")?;
+    if enabled.boolean()? {
+        return Err(enabled.issue(
+            "value",
+            None,
+            Some(enabled.text()?),
+            "Retired csladspaSettings is enabled.",
+            "Migrate the active LADSPA settings in a compatible editor.",
+        ));
+    }
+    Ok(node.issue(
+        "PP-LADSPA-RETIRED-DEFAULT",
+        Some("csladspaSettings"),
+        None,
+        "The retired inactive default LADSPA settings have no current model representation.",
+        "This exact empty default is omitted on save; migrate any active or populated settings in a compatible editor.",
+    ).warning())
 }
 
 trait Setting: Sized {

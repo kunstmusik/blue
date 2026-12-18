@@ -124,7 +124,7 @@ pub fn read_resource_xml(xml: &str, source: &ResourceSource) -> ResourceLoad {
 
 impl Resource {
     fn read(xml: &str, source: &ResourceSource, warnings: &mut Vec<Issue>) -> Result<Self> {
-        let node = Element::parse(xml)?;
+        let mut node = Element::parse(xml)?;
         let roots = source.kind.roots();
         if !roots.contains(&node.name.as_str()) {
             return Err(node.issue(
@@ -151,7 +151,10 @@ impl Resource {
             ResourceKind::Effect => {
                 Payload::Effect(Box::new(Effect::read(&node, warnings, &source.id_prefix)?))
             }
-            ResourceKind::SoundObject => Payload::Sound(Box::new(Object::read_live(&node)?)),
+            ResourceKind::SoundObject => {
+                super::timing::prepare_states(&mut node, warnings)?;
+                Payload::Sound(Box::new(Object::read_live(&node)?))
+            }
             ResourceKind::Preset => Payload::Preset(Preset::read(&node)?),
             ResourceKind::Udo => Payload::Udo(Opcode::read(&node, warnings)?),
         }))

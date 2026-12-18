@@ -576,3 +576,112 @@ fn close_protects_drafts_and_unsaved_history(cx: &mut TestAppContext) {
     cx.update(|_, cx| assert!(preview.read(cx).pending(cx)));
     assert_eq!(std::fs::read_to_string(path).unwrap(), SINE);
 }
+
+const TARGETS: &str = include_str!("../../../rust/crates/blue-data/tests/targets.blue");
+
+#[gpui::test]
+fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppContext) {
+    use crate::project::{Command, Preview};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("multi.blue");
+    std::fs::write(&path, TARGETS).unwrap();
+    let input =
+        crate::parse_input(["--edit-project".into(), path.clone().into_os_string()].into_iter())
+            .unwrap();
+    let (shell, cx) = open_input(cx, input);
+    cx.run_until_parked();
+    let preview = cx.update(|_, cx| {
+        let super::Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.clone()
+    });
+    let score = |cx: &gpui::App| preview.read(cx).draft.as_ref().unwrap().score.clone();
+    let click = |cx: &mut VisualTestContext, row| {
+        let bounds = cx.debug_bounds(row).unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        cx.run_until_parked();
+    };
+    for rem in [14., 18.] {
+        cx.update(|window, cx| {
+            gpui::component::Theme::global_mut(cx).font_size = px(rem);
+            window.refresh();
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.debug_bounds("score-1").unwrap().size.height,
+            px(2. * rem)
+        );
+        click(cx, "score-1");
+        cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 550 0.2"));
+        click(cx, "score-0");
+        cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 440 0.2"));
+    }
+    click(cx, "score-1");
+    let edit = |cx: &mut VisualTestContext, value: &'static str| {
+        cx.update(|window, cx| {
+            score(cx).update(cx, |e, cx| {
+                e.set_value(value, window, cx);
+                e.focus(window, cx);
+            })
+        });
+        cx.run_until_parked();
+    };
+    let answer = |cx: &mut VisualTestContext, choice: &str| {
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer(choice);
+        cx.run_until_parked();
+    };
+    edit(cx, "draft");
+    click(cx, "score-0");
+    answer(cx, "Cancel");
+    cx.update(|window, cx| {
+        assert!(score(cx).focus_handle(cx).is_focused(window));
+        assert_eq!(score(cx).read(cx).value().as_ref(), "draft");
+        assert!(
+            preview
+                .read(cx)
+                .history
+                .as_ref()
+                .unwrap()
+                .undo_label()
+                .is_none()
+        );
+    });
+    click(cx, "score-0");
+    edit(cx, "later");
+    answer(cx, "Discard");
+    cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "later"));
+    click(cx, "score-0");
+    answer(cx, "Discard");
+    click(cx, "score-1");
+    cx.update(|_, cx| assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 550 0.2"));
+    edit(cx, "i1 0 2 660 0.2");
+    click(cx, "score-0");
+    answer(cx, "Apply");
+    cx.update(|window, cx| {
+        assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 440 0.2");
+        let generated = preview.read(cx).csd.clone().unwrap();
+        assert!(generated.contains("660"));
+        let dirty = |cx: &gpui::App| preview.read(cx).history.as_ref().unwrap().dirty();
+        assert!(dirty(cx));
+        shell.update(cx, |s, cx| {
+            s.project_command(Command::Undo, window, cx);
+            assert!(!dirty(cx));
+            assert!(preview.read(cx).csd.as_ref().unwrap().contains("550"));
+            s.project_command(Command::Redo, window, cx);
+            assert_eq!(preview.read(cx).csd.as_ref(), Some(&generated));
+            std::fs::write(&path, "other").unwrap();
+            s.project_command(Command::Save, window, cx);
+            assert!(dirty(cx));
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "other");
+            std::fs::write(&path, TARGETS).unwrap();
+            s.project_command(Command::Save, window, cx);
+            assert!(!dirty(cx));
+        });
+    });
+    let reopened = Preview::open(path, true);
+    let targets = reopened.history.unwrap().document().score_targets();
+    assert_eq!(targets[0].text, "i1 0 2 440 0.2");
+    assert_eq!(targets[1].text, "i1 0 2 660 0.2");
+}

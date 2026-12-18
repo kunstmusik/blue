@@ -5,6 +5,7 @@ The Rust reader rejects all 77 distinct bundled files at the Phase 5.5 baseline.
 ## What Changes
 
 - Recognize legacy tempo locations, inline timing state and historical ruler fields with explicit validation and conflict handling.
+- Handle the documented inactive settings, shared height, historical labels and missing IDs revealed by the first successful timing migrations. Preserve authored data, detect collisions and reject unsupported families.
 - Compare original files and independently normalized inputs. Preserve a bounded reader and expose the next unsupported forms.
 - Treat CSD compatibility and interactive editing as separate checks.
 

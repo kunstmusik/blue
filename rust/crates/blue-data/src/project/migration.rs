@@ -58,7 +58,7 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
         ));
     }
     let mut raw = SECTIONS.to_vec();
-    raw.extend(["timeContext", "soundObject", "instrumentLibrary"]);
+    raw.extend(["tempo", "timeContext", "soundObject", "instrumentLibrary"]);
     root.shape(&["version"], &raw, &[])?;
     let token = root.attr("version").unwrap_or("0");
     let (parts, preview) = version(token).ok_or_else(|| {
@@ -77,8 +77,8 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
     }
 
     // The 2.3 upgrader wrapped a root PolyObject in Score. Older per-object
-    // zoom and snap fields require separate conversion, so refuse those here.
-    if let Some(group) = root.take("soundObject") {
+    // timing fields belong to the new Score, independently of nested state.
+    if let Some(mut group) = root.take("soundObject") {
         if root.one("score").is_some() {
             return Err(group.issue(
                 "conflict",
@@ -101,7 +101,10 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
                 "Save the PolyObject inside the canonical Score structure in a compatible editor.",
             ));
         }
-        if group.attr("type") != Some("blue.soundObject.PolyObject") {
+        if !matches!(
+            group.attr("type"),
+            Some("blue.soundObject.PolyObject" | "PolyObject")
+        ) {
             return Err(group.issue(
                 "type",
                 Some("@type"),
@@ -111,6 +114,9 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
             ));
         }
         let mut score = Element::container("score", group.path.clone());
+        score
+            .children
+            .push(timing::extract_state(&mut group, true)?);
         score.children.push(group);
         root.children.push(score);
     }
@@ -118,6 +124,12 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
     let mut props = root.take("projectProperties").unwrap_or_else(|| {
         Element::container("projectProperties", "/blueData/projectProperties[1]".into())
     });
+    if root.one("score").is_none()
+        && let Some(source) = root.one("timeContext").or_else(|| root.one("tempo"))
+    {
+        root.children
+            .push(Element::container("score", source.path.clone()));
+    }
     let mut score = root
         .take("score")
         .ok_or_else(|| root.unsupported("project without a score"))?;
@@ -149,7 +161,9 @@ pub(super) fn prepare(root: &mut Element, warnings: &mut Vec<Issue>) -> Result<(
     if let Some(context) = current.or(old) {
         score.children.push(context);
     }
+    timing::migrate_tempo(root, &mut score)?;
     root.children.extend([props, score]);
+    timing::prepare_states(root, warnings)?;
     root.shape(&["version"], SECTIONS, &[])
 }
 
@@ -271,7 +285,7 @@ fn upgrade_full_scale(root: &mut Element) -> Result<()> {
     let mut props = root
         .take("projectProperties")
         .unwrap_or_else(|| Element::container("projectProperties", path.clone()));
-    super::properties::Properties::read(&props)?;
+    super::properties::Properties::read(&props, &mut vec![])?;
     for (key, enabled) in [
         ("zeroDbFS", false),
         ("diskZeroDbFS", false),

@@ -1,6 +1,11 @@
 //! Timing XML follows the MIT TypeScript contract in `packages/blue-data/src/time/`
 //! at `d88265794`. The score reader preserves the authored order of both maps.
 
+mod historical;
+pub(super) use historical::{
+    extract_state, migrate_tempo, nearest_snap, prepare_states, ruler_interval,
+};
+
 use crate::time::{Curve, TempoPoint};
 
 use super::xml::{Element, Result, Writer, double, number};
@@ -179,11 +184,31 @@ impl Default for TempoSettings {
 
 impl TempoSettings {
     fn read(map: &Element) -> Result<Self> {
-        map.shape(&[], &["enabled", "visible", "tempoPoint"], &["tempoPoint"])?;
+        map.shape(
+            &[],
+            &["enabled", "visible", "tempoPoint", "beatTempoPair"],
+            &["tempoPoint", "beatTempoPair"],
+        )?;
+        let pairs = map.one("beatTempoPair");
+        if let Some(pair) = pairs
+            && map.one("tempoPoint").is_some()
+        {
+            return Err(pair.issue(
+                "conflict",
+                None,
+                None,
+                "Historical and current tempo points coexist.",
+                "Keep one point representation.",
+            ));
+        }
         let mut points = Vec::new();
         let mut previous = -1.0;
-        for node in map.many("tempoPoint") {
-            let point = read_tempo_point(node)?;
+        for node in map.many("tempoPoint").chain(map.many("beatTempoPair")) {
+            let point = if pairs.is_some() {
+                historical::read_pair(node)?
+            } else {
+                read_tempo_point(node)?
+            };
             if point.beat <= previous {
                 return Err(node.issue(
                     "conflict",
@@ -200,7 +225,7 @@ impl TempoSettings {
             points.push(DEFAULT_TEMPO);
         }
         Ok(Self {
-            enabled: map.bool_or("enabled", false)?,
+            enabled: map.bool_or("enabled", pairs.is_some())?,
             visible: map.bool_or("visible", false)?,
             points,
         })
@@ -421,6 +446,7 @@ pub(super) const DISPLAYS: &[&str] = &[
 
 #[derive(Clone, Debug)]
 pub(super) struct TimeState {
+    historical_ruler: Option<i32>,
     zoom: i64,
     snap_enabled: bool,
     snap_value: &'static str,
@@ -437,6 +463,7 @@ pub(super) struct TimeState {
 impl Default for TimeState {
     fn default() -> Self {
         Self {
+            historical_ruler: None,
             zoom: 0,
             snap_enabled: false,
             snap_value: "BEAT",
@@ -461,6 +488,8 @@ impl TimeState {
             &["version"],
             &[
                 "zoomIterations",
+                "pixelSecond",
+                "timeUnit",
                 "snapEnabled",
                 "snapValue",
                 "timeDisplay",
@@ -507,28 +536,19 @@ impl TimeState {
         let snap_value = if let Some(snap) = node.one("snapValue") {
             let raw = snap.text()?.trim();
             let token = if raw == "QUARTER" { "SIXTEENTH" } else { raw };
-            SNAP_VALUES
-                .iter()
-                .copied()
-                .find(|value| *value == token)
-                .ok_or_else(|| {
-                    snap.issue(
-                        "value",
-                        Some("#text"),
-                        Some(raw),
-                        "Expected a supported snap value name.",
-                        "Use a named snap interval.",
-                    )
-                })?
+            match SNAP_VALUES.iter().copied().find(|value| *value == token) {
+                Some(name) => name,
+                None => historical::numeric_snap(snap)?,
+            }
         } else {
             "BEAT"
         };
         Ok(Self {
-            zoom: node
-                .one("zoomIterations")
-                .map(|field| field.integer(-MAX_SAFE_INTEGER, MAX_SAFE_INTEGER))
-                .transpose()?
-                .unwrap_or(0),
+            historical_ruler: node
+                .one("timeUnit")
+                .map(historical::ruler_interval)
+                .transpose()?,
+            zoom: historical::zoom(node)?,
             snap_enabled: node.bool_or("snapEnabled", false)?,
             snap_value,
             time_display: read_display(node, "timeDisplay", "BEATS")?,
@@ -556,6 +576,9 @@ impl TimeState {
         writer.leaf("smpteFrameRate", double(self.frame_rate));
         if self.drop_frame {
             writer.leaf("smpteDropFrame", true);
+        }
+        if let Some(interval) = self.historical_ruler {
+            writer.leaf("timeUnit", interval);
         }
         writer.close("timeState");
     }

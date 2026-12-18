@@ -137,7 +137,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
     }
     expectBlocked(handle);
     const results = cases.map(
-      ({ name, xml, prefix, edit, compile, playback, runtime, requiresHost }) => {
+      ({ name, xml, prefix, edit, compile, playback, runtime, requiresHost, nested }) => {
         const profiles = (p) => ({
           ...(playback && {
             realtimePlayback: JSON.parse(p.toRealtimePlaybackCSD()),
@@ -156,9 +156,15 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
             throw new Error('Failed load changed project for ' + name);
           return { report };
         }
+        let reopen;
         function reload(saved) {
           const status = JSON.parse(handle.loadXml(saved, 'saved.blue', 'reload'));
-          if (!status.ok || status.diagnostics.length || save() !== saved) {
+          reopen ??= status.diagnostics;
+          if (
+            !status.ok ||
+            JSON.stringify(status.diagnostics) !== JSON.stringify(reopen) ||
+            save() !== saved
+          ) {
             throw new Error('Unstable save for ' + name + ' ' + JSON.stringify(status));
           }
         }
@@ -179,18 +185,34 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         expectError(() => handle.edit(JSON.stringify({ title: 'rejected', scoreText: '\u0001' })));
         expectError(() => handle.edit('{"unknown":1}'));
         if (handle.saveXml() !== before) throw new Error('Rejected edit changed project');
-        const undo = handle.edit(JSON.stringify(edit));
+        const apply = (patch) => (nested ? handle.applyPatch(patch) : handle.edit(patch));
+        const update = JSON.stringify(edit);
+        const id = nested && JSON.parse(handle.scoreTargets())[1].id;
+        const patch = nested ? handle.patch(id, update) : update;
+        const undo = apply(patch);
+        if (nested) expectError(() => apply(patch));
         const edited = handle.saveXml();
         if (compile) csd.push(compilePair(handle, save, compile === 'invalidEdit', profiles));
-        const redo = handle.edit(undo);
+        const redo = apply(undo);
         if (handle.saveXml() !== before) throw new Error('Undo failed');
-        handle.edit(redo);
+        if (
+          nested &&
+          JSON.stringify(compilePair(handle, save, false, profiles)) !== JSON.stringify(csd[0])
+        )
+          throw new Error('Undo CSD mismatch');
+        apply(redo);
+        if (
+          nested &&
+          (JSON.parse(handle.scoreTargets())[1].id !== id ||
+            JSON.stringify(compilePair(handle, save, false, profiles)) !== JSON.stringify(csd[2]))
+        )
+          throw new Error('Redo target or CSD mismatch');
         if (handle.saveXml() !== edited) throw new Error('Redo failed');
         reload(edited);
         if (compile) csd.push(compilePair(handle, save, compile === 'invalidEdit', profiles));
         if (tableNumbers().some((n, i) => n !== tables[i]))
           throw new Error('Unstable table reservations for ' + name);
-        return { report, before, edited, csd, tables, view: JSON.parse(handle.inspect()) };
+        return { report, before, edited, csd, tables, reopen, view: JSON.parse(handle.inspect()) };
       },
     );
     if (independent.saveXml() !== canonical) throw new Error('Projects interfered');
@@ -208,12 +230,8 @@ export function exerciseResources(readResourceXml, cases) {
     const result = load(xml);
     if (result.ok) {
       const reload = load(result.xml);
-      if (
-        !reload.ok ||
-        reload.diagnostics.length ||
-        reload.xml !== result.xml ||
-        reload.opcodeCsd !== result.opcodeCsd
-      )
+      result.reopen = reload.diagnostics;
+      if (!reload.ok || reload.xml !== result.xml || reload.opcodeCsd !== result.opcodeCsd)
         throw new Error('Unstable resource ' + source.label);
     }
     return result;

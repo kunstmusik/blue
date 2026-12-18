@@ -2,6 +2,10 @@ export interface ProjectBindings {
   Project: new () => {
     loadXml(xml: string, label: string, idPrefix: string): string;
     inspect(): string;
+    scoreTargets(): string;
+    revision(): number;
+    patch(target: string | null, input: string): string;
+    applyPatch(input: string): string;
     saveXml(): string;
     edit(input: string): string;
     toCSD(): string;
@@ -33,6 +37,19 @@ export interface ProjectView {
   instrumentText: string;
   arrangementId: string;
   parameterIds: [string, string, string, string, string];
+}
+
+export interface ScoreTarget {
+  id: string;
+  name: string;
+  text: string;
+}
+
+export interface ProjectPatch {
+  document: string;
+  revision: number;
+  target: string | null;
+  edit: ProjectEdit;
 }
 
 export interface ProjectEdit {
@@ -69,6 +86,10 @@ export class BlueProject {
   constructor(bindings: ProjectBindings);
   load(xml: string, label: string, idPrefix: string): LoadReport;
   inspect(): ProjectView;
+  scoreTargets(): ScoreTarget[];
+  revision(): number;
+  patch(target: string | null, change: ProjectEdit): ProjectPatch;
+  applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;
   compile(options?: CompileOptions): Promise<string>;

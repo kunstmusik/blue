@@ -56,17 +56,33 @@ run the following commands.
 
 ```sh
 project_dir="$(mktemp -d)"
-cp skills/blue-projects/assets/example.blue "$project_dir/study.blue"
+cp rust/crates/blue-data/tests/targets.blue "$project_dir/study.blue"
 pnpm rust:ui --edit-project "$project_dir/study.blue"
 ```
 
-Edit **Title** or the first **GenericScore** in **Project details**.
+Edit **Title** or select a numbered **GenericScore** in **Project details**.
+Rows follow document order, including nested scores. Switching with pending
+edits offers **Apply**, **Discard** and **Cancel**. Cancel keeps the editor
+focused on the same draft.
 **Apply** commits changes together in one history entry, stops active
 playback and regenerates the CSD. **Discard** restores the last committed
 values. Apply or discard drafts before using project undo or redo.
 **Save** applies pending edits and writes the project. It refuses symlinks,
 read-only files and detected external changes. Failed saves retain history.
 Closing with unsaved work asks for confirmation.
+
+To check the copy above, select **2 · Sine Phrase** and change 550 to 660.
+Click the first row, cancel and check that the second editor still has 660.
+Switch again and apply. Verify the first row still has 440. Undo and redo
+should restore 550 and 660 in the generated CSD. Save and reopen the copy
+to verify both rows. With audio available, play the project and check the
+second tone changes after replay. Applying an edit during playback stops it.
+
+The project panel uses rem units. Each score row resolves its two-rem
+height once for the GPUI element that both paints and handles clicks.
+There are no fixed pixel dimensions or new hairlines in the selector.
+The headless selection test changes the theme baseline from 14 to 18 px
+and clicks the rendered row centers without adjusting editor zoom.
 
 On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Option+Z to undo and
 Cmd+Option+Shift+Z to redo. Elsewhere substitute Ctrl and Alt for Cmd and Option.

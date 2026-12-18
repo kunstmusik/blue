@@ -75,7 +75,7 @@ impl LiveData {
             live.bins = read_live_grid(bins, &mut ids)?;
         }
         if node.one("liveObject").is_some() {
-            if !ids.is_empty() {
+            if live.bins.iter().flatten().any(Option::is_some) {
                 return Err(node.required("liveObjectBins")?.issue(
                     "conflict",
                     None,
@@ -123,6 +123,18 @@ impl LiveData {
                     name: set.attr("name").unwrap_or_default().into(),
                     ids: refs,
                 });
+            }
+        }
+
+        // Reserve all authored IDs and stale references before filling empty
+        // slots. A new ID must not change which objects a saved set activates.
+        ids.extend(live.sets.iter().flat_map(|set| set.ids.iter().cloned()));
+        let mut available = (1..)
+            .map(|i: usize| format!("live-{i}"))
+            .filter(|id| !ids.contains(id));
+        for object in live.bins.iter_mut().flatten().flatten() {
+            if object.id.is_empty() {
+                object.id = available.next().expect("finite Live grid");
             }
         }
 
@@ -220,10 +232,8 @@ impl LiveObject {
             &["keyTrigger", "midiTrigger", "enabled", "soundObject"],
             &[],
         )?;
-        let Some(id) = node.attr("uniqueId") else {
-            return Err(node.unsupported("Live objects without persistent IDs"));
-        };
-        if id.trim().is_empty() {
+        let id = node.attr("uniqueId").unwrap_or_default();
+        if node.attr("uniqueId").is_some() && id.trim().is_empty() {
             return Err(node.issue(
                 "value",
                 Some("@uniqueId"),
@@ -232,7 +242,7 @@ impl LiveObject {
                 "Supply a nonempty ID or omit a historical ID.",
             ));
         }
-        if !ids.insert(id.into()) {
+        if !id.is_empty() && !ids.insert(id.into()) {
             return Err(node.issue(
                 "reference",
                 Some("@uniqueId"),

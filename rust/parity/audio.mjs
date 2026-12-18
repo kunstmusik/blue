@@ -25,6 +25,8 @@ const cases = [
   'ordered classic and modern effect UDOs',
   'muted source with readback',
   'BlueX7 direct controls and inline algorithm',
+  'historical absolute ramp',
+  'address second nested score',
 ].map((name) => {
   const fixture = projectCases.find((c) => c.name === name);
   assert.ok(fixture?.compile, name);
@@ -81,8 +83,9 @@ function render(file, csd) {
 }
 
 try {
-  const peaks = cases.map(({ xml, prefix, name }, i) => {
-    const expected = readProjectXml(xml).value.toDiskCSD();
+  const peaks = cases.map(({ xml, prefix, name, nested, edit }, i) => {
+    const model = readProjectXml(xml).value;
+    const expected = model.toDiskCSD();
     const project = new Project();
     try {
       assert.ok(JSON.parse(project.loadXml(xml, name, prefix)).ok);
@@ -94,6 +97,24 @@ try {
         assert.equal(csd, expected, name + ' ' + target + ' CSD');
         assert.ok(render(i + '-' + target, csd).equals(reference), name + ' ' + target + ' PCM');
       }
+      if (nested) {
+        model.getProjectProperties().title = edit.title;
+        model.getScore()[0][0][1][0][0].setScoreText(edit.scoreText);
+        const id = JSON.parse(project.scoreTargets())[1].id;
+        project.applyPatch(project.patch(id, JSON.stringify(edit)));
+        const edited = render('nested-edited-ts', model.toDiskCSD());
+        const boundary = 2 * 44100 * 4; // The second stereo 16-bit phrase starts at 2 s.
+        assert.ok(edited.subarray(0, boundary).equals(reference.subarray(0, boundary)));
+        assert.ok(!edited.subarray(boundary).equals(reference.subarray(boundary)));
+        for (const [target, csd] of [
+          ['native', native[i].csd[2].toDiskCSD],
+          ['wasm', project.toDiskCSD()],
+        ]) {
+          assert.equal(csd, model.toDiskCSD());
+          assert.ok(render('nested-edited-' + target, csd).equals(edited), target + ' edited PCM');
+        }
+        console.log('Edited nested phrase matches across engines, first two seconds unchanged');
+      }
       let peak = 0;
       for (let j = 0; j < reference.length; j += 2)
         peak = Math.max(peak, Math.abs(reference.readInt16LE(j)));
@@ -103,8 +124,8 @@ try {
       project.free();
     }
   });
-  const [bus, chain, muted, synth] = peaks;
-  assert.ok(bus > 0 && synth > 0);
+  const [bus, chain, muted, synth, ramp, nested] = peaks;
+  assert.ok(bus > 0 && synth > 0 && ramp > 0 && nested > 0);
   assert.ok(Math.abs(bus * 0.25 - chain) <= 1);
   assert.equal(muted, 0);
 

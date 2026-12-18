@@ -1,78 +1,166 @@
 {
-  "rootTempo": [
-    "features/automation1.blue",
-    "features/blueLiveMidi.blue",
-    "features/mixer.blue",
-    "features/soundObjectLibrary_twelveTone.blue",
-    "pieces/brianWong/FMbot-00.blue",
-    "pieces/brianWong/Pythongorean Wanderers.blue",
-    "pieces/brianWong/Slendronica#1.blue",
-    "pieces/brianWong/Tintinnabulation#1.blue",
-    "pieces/brianWong/Tintinnabulation#2.blue",
-    "pieces/brianWong/Tutunwun.blue",
-    "pieces/daveSeidel/01_theGeminiNebula/GeminiNebula.blue",
-    "pieces/daveSeidel/02_timewaveCanon/TimewaveCanon.blue",
-    "pieces/daveSeidel/03_Owllight/Owllight.blue",
-    "pieces/daveSeidel/05_Aurora/Aurora.blue",
-    "pieces/daveSeidel/06_SecondSleep/SecondSleep.blue",
-    "pieces/daveSeidel/07_UnstillLight/UnstillLight.blue",
-    "pieces/daveSeidel/08_herald/Herald.blue",
-    "pieces/daveSeidel/09_gyre/Gyre.blue",
-    "pieces/daveSeidel/10_CloudStudies/centaur-pelog_cloud_study.blue",
-    "pieces/daveSeidel/10_CloudStudies/meta-slendro_cloud_study_1.blue",
-    "pieces/daveSeidel/10_CloudStudies/meta-slendro_cloud_study_2.blue",
-    "pieces/daveSeidel/11_DriftStudyIII/DriftStudyIII.blue",
-    "pieces/daveSeidel/12_AnsibleCathedral/ansible_cathedral.blue",
-    "pieces/stevenYi/02_etude/etude_part1.blue",
-    "pieces/stevenYi/02_etude/etude_part2.blue",
-    "pieces/stevenYi/02_etude/etude_part3.blue",
-    "pieces/stevenYi/02_etude/etude_part4.blue",
-    "pieces/stevenYi/03_distantStars/distantStars.blue",
-    "pieces/stevenYi/04_phenomena/phenomena.blue",
-    "pieces/stevenYi/05_reminiscences/reminiscences.blue",
-    "pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue",
-    "scripting/feldman.blue",
-    "scripting/mikelsonPmask.blue",
-    "soundObjects/lineObject.blue",
-    "soundObjects/lineObject2.blue",
-    "soundObjects/line_object_audio_machine.blue",
-    "soundObjects/objectBuilder2.blue",
-    "soundObjects/patternObject.blue",
-    "soundObjects/pianoRoll.blue",
-    "soundObjects/score_machine_2.blue",
-    "soundObjects/tracker.blue",
-    "techniques/pvoc.blue",
-    "techniques/surfaces.blue",
-    "techniques/twelveTone.blue"
-  ],
-  "scoreTempo": [
-    "general/clojure-piano-phase.blue",
-    "general/patternsLayerGroupExample.blue",
-    "pieces/brianWong/Falltan.blue",
-    "pieces/brianWong/TritiumTea.blue",
-    "pieces/daveSeidel/04_Palimpsest/Palimpsest.blue",
-    "pieces/daveSeidel/13_Triune/disquiet0062-lifeofsine.blue",
-    "pieces/stevenYi/07_timeSphere/timeSphere.blue",
-    "pieces/stevenYi/08_transit/transit.blue",
-    "pieces/stevenYi/09_hidden_laws/hidden_laws.blue",
-    "soundObjects/clojureSoundObject.blue",
-    "soundObjects/external_AthenaCL1.blue",
-    "soundObjects/external_AthenaCL2.blue",
-    "soundObjects/external_AthenaCL3.blue",
-    "soundObjects/external_AthenaCL4.blue",
-    "soundObjects/external_ngen1a.blue",
-    "soundObjects/external_ngen1b.blue",
-    "soundObjects/objectBuilder.blue",
-    "techniques/pvoc2.blue",
-    "techniques/pvoc2_audio_machine.blue"
-  ],
-  "legacyZoom": [
-    "noteProcessors/pythonProcessor.blue",
-    "pieces/stevenYi/01_onTheSensationsOfTone/onTheSensationsOfTone_final.blue",
-    "soundObjects/external_commonMusic.blue",
-    "soundObjects/external_commonMusic2.blue",
-    "soundObjects/external_commonMusic3.blue"
-  ],
-  "limit": ["pieces/brianWong/syzygr/syzygyr.blue", "techniques/tapePiece.blue"],
-  "canonicalAccepted": ["soundObjects/score_machine.blue"]
+  "features/automation1.blue": {
+    "original": "unsupported parameterId /blueData/soundObject[1]/soundLayer[1]/parameterId[1]",
+    "canonical": "unsupported parameterId /blueData/score[1]/soundObject[1]/soundLayer[1]/parameterId[1]"
+  },
+  "features/blueLiveMidi.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "general/clojure-piano-phase.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "general/patternsLayerGroupExample.blue": {
+    "original": "type blue.soundObject.TrackerObject /blueData/score[1]/patternsLayerGroup[2]/patternLayers[1]/patternLayer[1]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.TrackerObject /blueData/score[1]/patternsLayerGroup[2]/patternLayers[1]/patternLayer[1]/soundObject[1]/@type"
+  },
+  "noteProcessors/pythonProcessor.blue": {
+    "original": "unsupported blue.noteProcessor.PythonProcessor /blueData/soundObject[1]/soundLayer[1]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type",
+    "canonical": "unsupported blue.noteProcessor.PythonProcessor /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type"
+  },
+  "pieces/brianWong/Slendronica#1.blue": {
+    "original": "unsupported blue.noteProcessor.TuningProcessor /blueData/soundObject[1]/soundLayer[2]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type",
+    "canonical": "unsupported blue.noteProcessor.TuningProcessor /blueData/score[1]/soundObject[1]/soundLayer[2]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type"
+  },
+  "pieces/brianWong/Tintinnabulation#1.blue": {
+    "original": "unsupported blue.noteProcessor.TuningProcessor /blueData/soundObject[1]/soundLayer[2]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type",
+    "canonical": "unsupported blue.noteProcessor.TuningProcessor /blueData/score[1]/soundObject[1]/soundLayer[2]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type"
+  },
+  "pieces/brianWong/Tintinnabulation#2.blue": {
+    "original": "unsupported blue.noteProcessor.TuningProcessor /blueData/soundObject[1]/soundLayer[2]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type",
+    "canonical": "unsupported blue.noteProcessor.TuningProcessor /blueData/score[1]/soundObject[1]/soundLayer[2]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type"
+  },
+  "pieces/brianWong/TritiumTea.blue": {
+    "original": "unsupported parameterId /blueData/score[1]/soundObject[1]/soundLayer[1]/parameterId[1]",
+    "canonical": "unsupported parameterId /blueData/score[1]/soundObject[1]/soundLayer[1]/parameterId[1]"
+  },
+  "pieces/brianWong/Tutunwun.blue": {
+    "original": "unsupported blue.noteProcessor.TuningProcessor /blueData/soundObject[1]/soundLayer[1]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type",
+    "canonical": "unsupported blue.noteProcessor.TuningProcessor /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/noteProcessorChain[1]/noteProcessor[1]/@type"
+  },
+  "pieces/brianWong/syzygr/syzygyr.blue": {
+    "original": "type blue.soundObject.TrackerObject /blueData/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.TrackerObject /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type"
+  },
+  "pieces/daveSeidel/06_SecondSleep/SecondSleep.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[18]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[18]/@type"
+  },
+  "pieces/daveSeidel/08_herald/Herald.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[14]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[14]/@type"
+  },
+  "pieces/daveSeidel/12_AnsibleCathedral/ansible_cathedral.blue": {
+    "original": "type blue.soundObject.LineObject /blueData/soundObject[1]/soundLayer[3]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.LineObject /blueData/score[1]/soundObject[1]/soundLayer[3]/soundObject[1]/@type"
+  },
+  "pieces/daveSeidel/13_Triune/disquiet0062-lifeofsine.blue": {
+    "original": "type blue.soundObject.LineObject /blueData/score[1]/soundObject[1]/soundLayer[5]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.LineObject /blueData/score[1]/soundObject[1]/soundLayer[5]/soundObject[1]/@type"
+  },
+  "pieces/stevenYi/02_etude/etude_part1.blue": {
+    "original": "unsupported blue.noteProcessor.SwitchProcessor /blueData/soundObject[1]/soundLayer[17]/soundObject[5]/noteProcessorChain[1]/noteProcessor[1]/@type",
+    "canonical": "unsupported blue.noteProcessor.SwitchProcessor /blueData/score[1]/soundObject[1]/soundLayer[17]/soundObject[5]/noteProcessorChain[1]/noteProcessor[1]/@type"
+  },
+  "pieces/stevenYi/02_etude/etude_part2.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "pieces/stevenYi/02_etude/etude_part3.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "pieces/stevenYi/02_etude/etude_part4.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "pieces/stevenYi/03_distantStars/distantStars.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "pieces/stevenYi/04_phenomena/phenomena.blue": {
+    "original": "type blue.soundObject.ObjectBuilder /blueData/soundObject[1]/soundLayer[6]/soundObject[1]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/score[1]/soundObject[1]/soundLayer[6]/soundObject[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[1]/@type"
+  },
+  "pieces/stevenYi/05_reminiscences/reminiscences.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[4]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[4]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "pieces/stevenYi/06_theLivingOcean/the_living_ocean.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "pieces/stevenYi/07_timeSphere/timeSphere.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "pieces/stevenYi/08_transit/transit.blue": {
+    "original": "unsupported parameterId /blueData/score[1]/soundObject[1]/soundLayer[2]/parameterId[1]",
+    "canonical": "unsupported parameterId /blueData/score[1]/soundObject[1]/soundLayer[2]/parameterId[1]"
+  },
+  "pieces/stevenYi/09_hidden_laws/hidden_laws.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBSubChannelDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[1]/bsbObject[4]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBSubChannelDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[1]/bsbObject[4]/@type"
+  },
+  "scripting/feldman.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[1]/@type"
+  },
+  "soundObjects/clojureSoundObject.blue": {
+    "original": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[20]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBDropdown /blueData/arrangement[1]/instrumentAssignment[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[20]/@type"
+  },
+  "soundObjects/external_commonMusic2.blue": {
+    "original": "cardinality instrumentAssignment /blueData/arrangement[1]",
+    "canonical": "cardinality instrumentAssignment /blueData/arrangement[1]"
+  },
+  "soundObjects/lineObject.blue": {
+    "original": "type blue.soundObject.LineObject /blueData/soundObject[1]/soundLayer[2]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.LineObject /blueData/score[1]/soundObject[1]/soundLayer[2]/soundObject[1]/@type"
+  },
+  "soundObjects/lineObject2.blue": {
+    "original": "type blue.soundObject.LineObject /blueData/soundObject[1]/soundLayer[2]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.LineObject /blueData/score[1]/soundObject[1]/soundLayer[2]/soundObject[1]/@type"
+  },
+  "soundObjects/objectBuilder.blue": {
+    "original": "type blue.soundObject.ObjectBuilder /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": null
+  },
+  "soundObjects/objectBuilder2.blue": {
+    "original": "type blue.soundObject.ObjectBuilder /blueData/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBLineObject /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[1]/@type"
+  },
+  "soundObjects/tracker.blue": {
+    "original": "type blue.soundObject.TrackerObject /blueData/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.TrackerObject /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type"
+  },
+  "techniques/pvoc.blue": {
+    "original": "unsupported parameterId /blueData/soundObject[1]/soundLayer[1]/parameterId[1]",
+    "canonical": "unsupported parameterId /blueData/score[1]/soundObject[1]/soundLayer[1]/parameterId[1]"
+  },
+  "techniques/pvoc2.blue": {
+    "original": "type blue.soundObject.Sound /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBFileSelector /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[6]/@type"
+  },
+  "techniques/surfaces.blue": {
+    "original": "type blue.soundObject.ObjectBuilder /blueData/soundObject[1]/soundLayer[4]/soundObject[1]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBLineObject /blueData/score[1]/soundObject[1]/soundLayer[4]/soundObject[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[1]/@type"
+  },
+  "soundObjects/line_object_audio_machine.blue": {
+    "original": "type blue.soundObject.LineObject /blueData/soundObject[1]/soundLayer[2]/soundObject[1]/@type",
+    "canonical": "type blue.soundObject.LineObject /blueData/score[1]/soundObject[1]/soundLayer[2]/soundObject[1]/@type"
+  },
+  "soundObjects/score_machine.blue": {
+    "original": "type blue.soundObject.ObjectBuilder /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": null
+  },
+  "soundObjects/score_machine_2.blue": {
+    "original": "type blue.soundObject.ObjectBuilder /blueData/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBLineObject /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[1]/@type"
+  },
+  "techniques/pvoc2_audio_machine.blue": {
+    "original": "type blue.soundObject.Sound /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/@type",
+    "canonical": "unsupported blue.orchestra.blueSynthBuilder.BSBFileSelector /blueData/score[1]/soundObject[1]/soundLayer[1]/soundObject[1]/instrument[1]/graphicInterface[1]/bsbObject[1]/bsbObject[6]/@type"
+  }
 }

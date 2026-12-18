@@ -1,3 +1,4 @@
+import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
@@ -29,9 +30,9 @@ function parameters(project) {
     master.getDualPanRightParameter(),
   ];
 }
-function load(xml) {
-  const result = readProjectXml(xml);
-  assert.deepEqual(result.diagnostics, []);
+function load(xml, warnings = []) {
+  const result = readProjectXml(xml, { kind: 'project', label: 'saved.blue' });
+  assert.deepEqual(result.diagnostics, warnings);
   assert.ok(result.ok);
   return result.value;
 }
@@ -83,8 +84,10 @@ export function projectSuite(matches, prefixes = new Map()) {
     xml,
     {
       reject = false,
+      nested = false,
       change = edit,
       missingId,
+      missingLiveId = false,
       legacyX7,
       requiresHost = false,
       compile = reject || requiresHost ? undefined : 'both',
@@ -111,6 +114,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       xml,
       prefix,
       edit: change,
+      nested,
       compile: compile || null,
       playback,
       runtime,
@@ -120,6 +124,10 @@ export function projectSuite(matches, prefixes = new Map()) {
     if (report.ok) {
       const p = report.value;
       if (!xml.includes('<mixer')) assignIds(p, prefix);
+      if (missingLiveId) {
+        // Supply the same fresh identity for this historical object on both hosts.
+        p.getLiveData().getLiveObjectBins().getLiveObject(0, 0).setUniqueId('live-1');
+      }
       if (missingId !== undefined) parameters(p)[missingId].setUniqueId(prefix + '-' + missingId);
       if (legacyX7 !== undefined) {
         const voice = p.getArrangement().getInstrument(legacyX7);
@@ -133,10 +141,17 @@ export function projectSuite(matches, prefixes = new Map()) {
       appendFtgenTableNumbers(p.getGlobalOrcSco().getGlobalOrc(), tables);
       result.tables = Array.from({ length: 4 }, () => tables.getOpenFTableNumber());
       result.before = p.saveToString();
+      // Historical ruler metadata persists. Reopen must reproduce the exact
+      // canonical warning (with the new source path), on all three hosts.
+      result.reopen = readProjectXml(result.before, {
+        kind: 'project',
+        label: 'saved.blue',
+      }).diagnostics;
+      for (const d of result.reopen) assert.equal(d.code, 'P-TIME-STATE-HISTORICAL-RULER');
       result.csd = [];
       if (compile) {
         const initial = compilePair(p, () => p.saveToString(), false, profiles);
-        const reloaded = load(result.before);
+        const reloaded = load(result.before, result.reopen);
         assert.deepEqual(
           compilePair(reloaded, () => reloaded.saveToString(), false, profiles),
           initial,
@@ -145,10 +160,16 @@ export function projectSuite(matches, prefixes = new Map()) {
         result.csd.push(initial, initial);
       }
       p.getProjectProperties().title = change.title;
-      p.getScore()[0][0][0].setScoreText(change.scoreText);
+      const layer = p.getScore()[0][0];
+      const target = nested ? layer[1][0][0] : layer[0];
+      if (nested) {
+        assert.equal(target.getName(), layer[0].getName());
+        assert.notEqual(target.getScoreText(), layer[0].getScoreText());
+      }
+      target.setScoreText(change.scoreText);
       result.edited = p.saveToString();
       result.view = inspect(p);
-      const saved = load(result.edited);
+      const saved = load(result.edited, result.reopen);
       assert.equal(saved.saveToString(), result.edited, name);
       if (compile) {
         const invalid = compile === 'invalidEdit';
@@ -159,6 +180,12 @@ export function projectSuite(matches, prefixes = new Map()) {
           name,
         );
         result.csd.push(after, after);
+        if (nested) {
+          for (const csd of [after.toCSD, after.toDiskCSD]) {
+            assert.match(csd, /^i1\t0\.0\t2\t440\t0\.2$/m);
+            assert.match(csd, /^i1\t2\.0\t2\t660\t0\.25$/m);
+          }
+        }
         if (name === 'sparse' || name === 'canonical') {
           for (const pair of result.csd) {
             assert.match(pair.toCSD, /^ksmps=64$/m);
@@ -441,7 +468,7 @@ for (const [name, xml] of invalid) add(name, xml, { reject: true });
 // Rust supports a smaller domain. Never allow an accepted partial save.
 const subset = [
   ['duplicate parameter identity', canonical.replace('fixture-master-1', 'fixture-master-0')],
-  ['live content', canonical.replace('<null/>', '<liveObject/>')],
+  ['invalid live identity', canonical.replace('<null/>', '<liveObject uniqueId=" "/>')],
   ['unknown parameter child', canonical.replace('<line ', '<extra/><line ')],
   [
     'second instrument',
@@ -461,6 +488,16 @@ const subset = [
   ],
 ];
 for (const [name, xml] of subset) rejectSubset(name, xml);
+add('historical live object without ID', canonical.replace('<null/>', '<liveObject/>'), {
+  missingLiveId: true,
+});
+historicalCases({ add, sparse });
+family = 'score';
+add(
+  'address second nested score',
+  readFileSync(new URL('../crates/blue-data/tests/targets.blue', import.meta.url), 'utf8'),
+  { nested: true },
+);
 for (const [category, register] of Object.entries({
   project: projectCases4,
   score: scoreCases,
@@ -510,12 +547,13 @@ function verifyProjects(host, results, cases, expected) {
     }
     assert.deepEqual(comparable(result.report, label), comparable(reference.report, label), label);
     if (!result.report.ok) continue;
+    assert.deepEqual(result.reopen, reference.reopen, label + ' canonical diagnostics');
     assert.deepEqual(result.tables, reference.tables, label + ' table reservations');
     assert.deepEqual(result.csd, reference.csd, label + ' initial, edited and reloaded CSD');
     assert.equal(result.before, reference.before, label + ' initial XML');
     assert.equal(result.edited, reference.edited, label + ' edited XML');
     assert.deepEqual(result.view, reference.view, label + ' after Rust reload');
-    const fromRust = load(result.edited);
+    const fromRust = load(result.edited, reference.reopen);
     assert.deepEqual(inspect(fromRust), reference.view, label + ' after TS reload');
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');
   }

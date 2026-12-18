@@ -2,7 +2,7 @@
 mod preset;
 mod widget;
 use super::mixer::Parameter;
-use super::xml::{Element, Result, Writer};
+use super::xml::{Element, Issue, Result, Writer};
 pub(super) use preset::Preset;
 use widget::Widget;
 
@@ -17,16 +17,36 @@ pub(super) struct Interface {
 }
 
 impl Interface {
-    pub(super) fn read(node: Option<&Element>) -> Result<Self> {
+    pub(super) fn read(node: Option<&Element>, warnings: &mut Vec<Issue>) -> Result<Self> {
         let default = Element::container("graphicInterface", String::new());
         let supplied = node.is_some();
         let node = node.unwrap_or(&default);
         node.shape(
             &["editEnabled"],
-            &["gridSettings", "bsbObject"],
+            &["gridSettings", "uniqueNameManager", "bsbObject"],
             &["bsbObject"],
         )?;
         let editable = node.attr("editEnabled").is_none() || node.attr_bool("editEnabled")?;
+        if let Some(helper) = node.one("uniqueNameManager") {
+            helper.shape(&["defaultPrefix", "nameIndex"], &[], &[])?;
+            if helper.attr("defaultPrefix") != Some("bsbObj") || helper.attr("nameIndex").is_none()
+            {
+                return Err(helper.issue(
+                    "value",
+                    Some("uniqueNameManager"),
+                    None,
+                    "Unsupported retired widget naming state.",
+                    "Keep only the recognized empty bsbObj naming helper.",
+                ));
+            }
+            helper.attr_int("nameIndex", -1, i32::MAX.into())?;
+            warnings.push(helper.issue(
+                "R-BSB-UNIQUE-NAME-STATE",
+                Some("uniqueNameManager"), helper.attr("nameIndex"),
+                "Retired widget naming state is rebuilt from the loaded widget names.",
+                "The empty helper is omitted on save; loaded widget names remain unchanged.",
+            ).warning());
+        }
         let grid = node.one("gridSettings");
         let missing = supplied && grid.is_none();
         let mut width = 10;

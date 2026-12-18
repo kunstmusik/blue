@@ -25,7 +25,11 @@ try {
 }
 ```
 
-Supply a fresh ID prefix per load. A failed replacement preserves the last good XML for inspection and recovery. Load valid XML again before compiling. Keep the original input for fallback. The projection is detached and covers the first voice and score phrase. Edits cover title and score text, with an inverse for each operation. The caller owns undo history, persistence and playback. Disk mode generates text without writing a file.
+Supply a fresh ID prefix per load. A failed replacement preserves the last good XML for inspection and recovery. Load valid XML again before compiling. Keep the original input for fallback. `inspect()` and `edit()` retain their first-phrase behavior. Use `scoreTargets()` for detached snapshots of all timeline GenericScores in depth-first order, including nested PolyObjects. Select by opaque `id` even when names repeat. A successful load replaces the IDs.
+
+Capture the revision when a draft starts with `const draft = project.patch(target.id, { scoreText: target.text })`. Update `draft.edit.scoreText` locally, then commit with `const undo = project.applyPatch(draft)`. Use a null target for title-only changes. A successful patch cancels outstanding compilation and returns an inverse for the new revision. Rejected patches preserve pending compilation and document state. Apply the inverse to redo or undo at its expected revision. For a linear history stack, refresh the revision of the next trusted inverse after each undo or redo with `inverse.revision = project.revision()`. Never refresh a pending draft. Clear history on replacement and discard the redo stack after a new commit.
+
+The caller owns undo history, persistence and playback. Disk mode generates text without writing a file.
 
 ## Optional execution
 

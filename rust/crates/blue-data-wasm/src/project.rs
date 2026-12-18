@@ -28,6 +28,32 @@ impl Project {
         Ok(serde_json::to_string(&self.current()?.view())?)
     }
 
+    #[wasm_bindgen(js_name=scoreTargets)]
+    pub fn score_targets(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.score_targets())?)
+    }
+
+    pub fn revision(&self) -> u32 {
+        self.0.revision()
+    }
+
+    pub fn patch(&self, target: Option<String>, edit: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(
+            &self.0.patch(target, serde_json::from_str(edit)?),
+        )?)
+    }
+
+    #[wasm_bindgen(js_name=applyPatch)]
+    pub fn apply_patch(&mut self, patch: &str) -> Result<String, JsError> {
+        let inverse = self
+            .0
+            .apply_patch(serde_json::from_str(patch)?)
+            .map_err(JsError::new)?;
+        Ok(serde_json::to_string(&inverse)?)
+    }
+
     /// Return a detached allocation cursor. Free it after one compilation.
     #[wasm_bindgen(js_name=tableNumbers)]
     pub fn table_numbers(&self) -> Result<TableNumbers, JsError> {

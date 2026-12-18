@@ -16,6 +16,8 @@ struct Case {
     xml: String,
     prefix: String,
     edit: ProjectEdit,
+    #[serde(default)]
+    nested: bool,
     compile: Option<Compile>,
     #[serde(default)]
     playback: bool,
@@ -63,15 +65,12 @@ fn compile_pair(doc: &ProjectDocument, reject: bool, playback: bool, runtime: bo
     outputs
 }
 
-fn reload(doc: &mut ProjectDocument, xml: &str, name: &str) {
+fn reload(doc: &mut ProjectDocument, xml: &str, name: &str) -> Value {
     let reload = doc.load_xml(xml, "saved.blue", "reload");
-    assert!(
-        reload.ok && reload.diagnostics.is_empty(),
-        "{}: {reload:?}",
-        name
-    );
+    assert!(reload.ok, "{}: {reload:?}", name);
     let project = doc.project().unwrap();
     assert_eq!(xml, project.save_xml(), "unstable save for {}", name);
+    json!(reload.diagnostics)
 }
 
 fn run(doc: &mut ProjectDocument, case: Case) -> Value {
@@ -98,13 +97,27 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     let mut csd = Vec::new();
     let reject = matches!(case.compile, Some(Compile::InvalidEdit));
-    if case.compile.is_some() {
+    let first_reload = case.compile.as_ref().map(|_| {
         csd.push(compile_pair(doc, false, case.playback, case.runtime));
-        reload(doc, &before, &case.name);
+        let issues = reload(doc, &before, &case.name);
         csd.push(compile_pair(doc, false, case.playback, case.runtime));
-    }
+        issues
+    });
     let copy = doc.clone();
-    let inverse = doc.edit(case.edit).unwrap();
+    let id = case.nested.then(|| doc.score_targets()[1].id.clone());
+    let inverse = if let Some(target) = &id {
+        let patch = doc.patch(Some(target.clone()), case.edit);
+        let inverse = doc.apply_patch(patch.clone()).unwrap();
+        assert!(doc.apply_patch(patch).is_err());
+        inverse
+    } else {
+        let undo = doc.edit(case.edit).unwrap();
+        let target = undo
+            .score_text
+            .as_ref()
+            .map(|_| doc.score_targets()[0].id.clone());
+        doc.patch(target, undo)
+    };
     assert_eq!(
         copy.project().unwrap().save_xml(),
         before,
@@ -114,11 +127,27 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     if case.compile.is_some() {
         csd.push(compile_pair(doc, reject, case.playback, case.runtime));
     }
-    let redo = doc.edit(inverse).unwrap();
+    let redo = doc.apply_patch(inverse).unwrap();
     assert_eq!(doc.project().unwrap().save_xml(), before, "undo");
-    doc.edit(redo).unwrap();
+    if case.nested {
+        assert_eq!(
+            compile_pair(doc, false, case.playback, case.runtime),
+            csd[0]
+        );
+    }
+    doc.apply_patch(redo).unwrap();
     assert_eq!(doc.project().unwrap().save_xml(), edited, "redo");
-    reload(doc, &edited, &case.name);
+    if let Some(target) = id {
+        assert_eq!(doc.score_targets()[1].id, target);
+        assert_eq!(
+            compile_pair(doc, false, case.playback, case.runtime),
+            csd[2]
+        );
+    }
+    let reopen = reload(doc, &edited, &case.name);
+    if let Some(issues) = first_reload {
+        assert_eq!(issues, reopen, "canonical warnings changed");
+    }
     if case.compile.is_some() {
         csd.push(compile_pair(doc, reject, case.playback, case.runtime));
     }
@@ -126,7 +155,7 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     assert!(reloaded.table_numbers().take(4).eq(tables.iter().copied()));
     json!({
         "report": report, "csd": csd, "before": before, "edited": edited,
-        "view": reloaded.view(), "tables": tables
+        "view": reloaded.view(), "reopen": reopen, "tables": tables
     })
 }
 

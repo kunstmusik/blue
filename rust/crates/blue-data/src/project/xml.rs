@@ -51,19 +51,30 @@ pub(super) struct Element {
     pub content: String,
 }
 
+// Whitespace and text count as nodes. The largest bundled canonical project
+// has 315,771. Limit aggregate path expansion as well as any single path.
+const MAX_NODES: u32 = 350_000;
+const MAX_PATH_BYTES: usize = 24 * 1024 * 1024;
+
 impl Element {
     pub fn parse(xml: &str) -> Result<Self> {
         let doc = roxmltree::Document::parse_with_options(
             xml,
             roxmltree::ParsingOptions {
                 allow_dtd: false,
-                nodes_limit: 100_000,
+                nodes_limit: MAX_NODES,
                 ..Default::default()
             },
         )
         .map_err(|err| Issue::syntax(err.to_string(), err.pos()))?;
         let root = doc.root_element();
-        Self::build(root, format!("/{}", root.tag_name().name()), 0)
+        let mut path_budget = MAX_PATH_BYTES;
+        Self::build(
+            root,
+            format!("/{}", root.tag_name().name()),
+            0,
+            &mut path_budget,
+        )
     }
 
     pub fn container(name: &str, path: String) -> Self {
@@ -76,11 +87,22 @@ impl Element {
         }
     }
 
-    fn build(node: roxmltree::Node<'_, '_>, path: String, depth: u32) -> Result<Self> {
+    fn build(
+        node: roxmltree::Node<'_, '_>,
+        path: String,
+        depth: u32,
+        path_budget: &mut usize,
+    ) -> Result<Self> {
         let mut element = Self::container(node.tag_name().name(), path);
         if depth > 64 || element.path.len() > 4096 {
             return Err(element.unsupported("project nesting or element name length"));
         }
+        *path_budget = path_budget.checked_sub(element.path.len()).ok_or_else(|| {
+            Issue::syntax(
+                "XML diagnostic path budget exceeded".into(),
+                node.document().text_pos_at(node.range().start),
+            )
+        })?;
         if node.namespaces().next().is_some()
             || node.tag_name().namespace().is_some()
             || node.attributes().any(|a| a.namespace().is_some())
@@ -100,7 +122,7 @@ impl Element {
                 let child_path = format!("{}/{name}[{index}]", element.path);
                 element
                     .children
-                    .push(Self::build(child, child_path, depth + 1)?);
+                    .push(Self::build(child, child_path, depth + 1, path_budget)?);
             } else if child.is_text() {
                 element.content.push_str(child.text().unwrap_or_default());
             }
@@ -305,7 +327,7 @@ impl Element {
     pub fn attr_int(&self, name: &str, min: i64, max: i64) -> Result<i64> {
         self.parse_int(self.require_attr(name)?, &format!("@{name}"), min, max)
     }
-    fn parse_int(&self, value: &str, member: &str, min: i64, max: i64) -> Result<i64> {
+    pub(super) fn parse_int(&self, value: &str, member: &str, min: i64, max: i64) -> Result<i64> {
         value
             .trim()
             .parse::<i64>()
