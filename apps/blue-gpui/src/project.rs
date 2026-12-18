@@ -27,8 +27,12 @@ pub(crate) struct EditSnapshot {
     values: Option<(SharedString, SharedString)>,
 }
 
-pub struct ApplyAndSelect(pub String);
-impl EventEmitter<ApplyAndSelect> for Preview {}
+pub struct SelectScore {
+    pub id: String,
+    pub apply: bool,
+    pub reveal: bool,
+}
+impl EventEmitter<SelectScore> for Preview {}
 
 pub(crate) struct Draft {
     base: ProjectPatch,
@@ -49,6 +53,7 @@ pub struct Preview {
     java: Option<blue_host::JavaConfig>,
     pub(crate) draft: Option<Box<Draft>>,
     scroll: ScrollHandle,
+    score_scroll: ScrollHandle,
     revealed: Rc<Cell<Option<CaretLocation>>>,
     warnings: usize,
     pub(crate) message: String,
@@ -116,6 +121,7 @@ impl Preview {
             history: None,
             draft: None,
             scroll: Default::default(),
+            score_scroll: Default::default(),
             revealed: Default::default(),
             warnings: 0,
             message: String::new(),
@@ -321,18 +327,47 @@ impl Preview {
         snapshot.revision == self.revision && snapshot.values == self.draft_values(cx)
     }
 
-    // One window prompt at a time. Selection and input changes invalidate late answers.
-    fn request_switch(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.prompting
-            || self
-                .draft
-                .as_ref()
-                .is_none_or(|d| d.base.target.as_ref() == Some(&id))
+    pub(crate) fn selected_score(&self) -> Option<&str> {
+        self.draft.as_ref()?.base.target.as_deref()
+    }
+
+    pub(crate) fn focus_score(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.draft
+            && let Some(index) = self
+                .targets
+                .iter()
+                .position(|t| Some(t.id.as_str()) == self.selected_score())
         {
+            self.revealed.set(None);
+            self.score_scroll.scroll_to_item(index);
+            draft
+                .score
+                .update(cx, |editor, cx| editor.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    // One window prompt at a time. Reveal the editor only after acceptance.
+    pub(crate) fn request_switch(
+        &mut self,
+        id: String,
+        reveal: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.prompting || self.draft.is_none() {
             return;
         }
-        if !self.pending(cx) {
-            self.select(Some(&id), window, cx);
+        let same = self.selected_score() == Some(id.as_str());
+        let selection = SelectScore {
+            id,
+            apply: false,
+            reveal,
+        };
+        if same || !self.pending(cx) {
+            if reveal || !same {
+                cx.emit(selection);
+            }
             return;
         }
         let snapshot = self.begin_prompt(cx).unwrap();
@@ -354,8 +389,11 @@ impl Preview {
                             return;
                         }
                         match answer {
-                            Ok(1) => cx.emit(ApplyAndSelect(id)),
-                            Ok(2) => p.select(Some(&id), window, cx),
+                            Ok(1) => cx.emit(SelectScore {
+                                apply: true,
+                                ..selection
+                            }),
+                            Ok(2) => cx.emit(selection),
                             _ => {
                                 if let Some(focus) = focus {
                                     window.focus(&focus, cx);
@@ -519,6 +557,8 @@ impl Render for Preview {
                     .child(
                         div()
                             .id("score-list")
+                            .debug_selector(|| "score-list".into())
+                            .track_scroll(&self.score_scroll)
                             .max_h(rems(8.))
                             .overflow_y_scroll()
                             .children(self.targets.iter().enumerate().map(|(i, t)| {
@@ -543,7 +583,7 @@ impl Render for Preview {
                                         window.prevent_default()
                                     })
                                     .on_click(cx.listener(move |p, _, window, cx| {
-                                        p.request_switch(id.clone(), window, cx)
+                                        p.request_switch(id.clone(), false, window, cx)
                                     }))
                             })),
                     )

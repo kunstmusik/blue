@@ -84,7 +84,7 @@ fn bind_actions(cx: &mut App) {
         KeyBinding::new(redo, RedoProject, None),
     ]);
     cx.on_action(|_: &NewProject, cx| {
-        open_workbench(Input::Project(project::Preview::untitled()), cx)
+        open_workbench(Input::from(project::Preview::untitled()), cx)
     })
     .on_action(|_: &OpenDemo, cx| open_workbench(csd_demo(), cx))
     .on_action(|_: &Quit, cx| Workbench::quit(cx));
@@ -96,7 +96,13 @@ enum Input {
         text: String,
         directory: Option<PathBuf>,
     },
-    Project(project::Preview),
+    Project(Box<project::Preview>),
+}
+
+impl From<project::Preview> for Input {
+    fn from(preview: project::Preview) -> Self {
+        Self::Project(Box::new(preview))
+    }
 }
 
 fn csd_demo() -> Input {
@@ -113,12 +119,12 @@ fn open_input(path: Option<PathBuf>) -> std::io::Result<Input> {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("blue"))
     {
-        return Ok(Input::Project(project::Preview::load(std::path::absolute(
+        return Ok(Input::from(project::Preview::load(std::path::absolute(
             path,
         )?)));
     }
     let Some(path) = path else {
-        return Ok(Input::Project(project::Preview::untitled()));
+        return Ok(Input::from(project::Preview::untitled()));
     };
     let path = path.canonicalize()?;
     Ok(Input::Editor {
@@ -167,7 +173,7 @@ fn parse_input(mut args: impl Iterator<Item = std::ffi::OsString>) -> std::io::R
     {
         return Err(usage());
     }
-    Ok(Input::Project(project::Preview::with_runtime(
+    Ok(Input::from(project::Preview::with_runtime(
         std::path::absolute(path)?,
         edit,
         java,

@@ -132,7 +132,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     let dest = tempfile::tempdir().unwrap();
     let file = dir.path().join("original.blue");
     fs::write(&file, START).unwrap();
-    let input = Input::Project(Preview::with_runtime(
+    let input = Input::from(Preview::with_runtime(
         file.clone(),
         true,
         Some(dir.path().join("unused.jar")),
@@ -260,7 +260,7 @@ fn save_stops_the_old_revision_before_replacing_the_file(cx: &mut TestAppContext
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("old.blue");
     fs::write(&file, START).unwrap();
-    let (shell, mut view) = open(cx, Input::Project(Preview::open(file.clone(), true)));
+    let (shell, mut view) = open(cx, Input::from(Preview::open(file.clone(), true)));
     let p = project(cx, &shell);
     edit(&mut view, &p, "i1 0 1 660");
     let mut calls = 0;

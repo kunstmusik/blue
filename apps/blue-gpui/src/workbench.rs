@@ -1,5 +1,8 @@
 #[path = "files.rs"]
 pub(crate) mod files;
+#[path = "timeline.rs"]
+mod timeline;
+use timeline::{PickScore, Timeline};
 
 use crate::{
     Input, ToggleCsd,
@@ -59,7 +62,8 @@ impl Render for Pane {
             .overflow_hidden()
             .text_size(rems(13. / 16.))
             .when(
-                self.content.entity_type() == std::any::TypeId::of::<Unavailable>(),
+                self.content.entity_type() == std::any::TypeId::of::<Unavailable>()
+                    || self.content.entity_type() == std::any::TypeId::of::<Timeline>(),
                 |el| el.track_focus(&self.focus),
             )
             .child(self.content.clone())
@@ -134,19 +138,46 @@ impl Workbench {
             Input::Project(preview) => {
                 preview.identify(window);
                 let preview = cx.new(|cx| {
-                    let mut preview = preview;
+                    let mut preview = *preview;
                     preview.reset_draft(window, cx);
                     preview
                 });
-                if preview.read(cx).history.is_some() {
+                if let Some(history) = preview.read(cx).history.as_ref() {
+                    // Only text edits are supported. The document's placements and IDs
+                    // stay fixed for the lifetime of this workbench.
+                    let groups = history.document().score_timeline();
+                    let score = cx.new(|cx| Timeline::new(preview.clone(), groups, cx));
+                    cx.subscribe_in(&score, window, |this, _, event: &PickScore, window, cx| {
+                        let Playback::Project(preview) = &this.playback else {
+                            return;
+                        };
+                        preview.update(cx, |p, cx| {
+                            p.request_switch(event.0.clone(), true, window, cx)
+                        });
+                    })
+                    .detach();
+                    center.push(pane("Score", score, cx));
                     cx.subscribe_in(
                         &preview,
                         window,
-                        |this, preview, event: &crate::project::ApplyAndSelect, window, cx| {
-                            this.project_command(Command::Apply, window, cx);
-                            if !preview.read(cx).pending(cx) {
-                                preview.update(cx, |p, cx| p.select(Some(&event.0), window, cx));
+                        |this, preview, event: &crate::project::SelectScore, window, cx| {
+                            if event.apply {
+                                this.project_command(Command::Apply, window, cx);
+                                if preview.read(cx).pending(cx) {
+                                    return;
+                                }
                             }
+                            if event.reveal {
+                                this.show_panel(this.groups[1].1[0].entity_id().into(), window, cx);
+                            }
+                            preview.update(cx, |p, cx| {
+                                if p.selected_score() != Some(event.id.as_str()) {
+                                    p.select(Some(&event.id), window, cx);
+                                }
+                                if event.reveal {
+                                    p.focus_score(window, cx);
+                                }
+                            });
                         },
                     )
                     .detach();
@@ -160,8 +191,8 @@ impl Workbench {
                     .detach();
                 }
                 let tab = cx.new(|cx| Self::project_pane(&preview, window, cx));
-                window.focus(&Focusable::focus_handle(&tab, cx), cx);
                 center.push(tab);
+                window.focus(&Focusable::focus_handle(&center[0], cx), cx);
                 right.push(pane("Project details", preview.clone(), cx));
                 Playback::Project(preview)
             }
@@ -389,7 +420,9 @@ impl Workbench {
 
     fn update_project_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let Playback::Project(preview) = &self.playback {
-            let tab = &self.groups[0].1[0];
+            // The generated tab is always last in the default project layout,
+            // even if the user has dragged it elsewhere.
+            let tab = self.groups[0].1.last().unwrap();
             let focused = Focusable::focus_handle(tab, cx).is_focused(window);
             tab.update(cx, |pane, cx| {
                 *pane = Self::project_pane(preview, window, cx);
@@ -585,18 +618,22 @@ impl Workbench {
     }
 
     fn show_output(&self, window: &mut Window, cx: &mut App) {
+        self.show_panel(self.output, window, cx);
+    }
+
+    fn show_panel(&self, panel: PanelId, window: &mut Window, cx: &mut App) {
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             for place in [DockPlacement::Bottom, DockPlacement::Right] {
                 if area
                     .layout(place)
-                    .is_some_and(|tree| tree.contains_panel(self.output))
+                    .is_some_and(|tree| tree.contains_panel(panel))
                     && !area.is_dock_open(place)
                 {
                     area.toggle_dock(place, window, cx);
                 }
             }
-            area.select_panel(self.output, window, cx);
+            area.select_panel(panel, window, cx);
         });
     }
 }

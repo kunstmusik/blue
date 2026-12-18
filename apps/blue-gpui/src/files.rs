@@ -151,7 +151,7 @@ impl Workbench {
                 shell.picking = false;
                 match result {
                     Ok(Some(path)) => {
-                        crate::open_workbench(Input::Project(Preview::open(path, true)), cx)
+                        crate::open_workbench(Input::from(Preview::open(path, true)), cx)
                     }
                     Ok(None) => {}
                     Err(e) => alert(&e, window, cx),
