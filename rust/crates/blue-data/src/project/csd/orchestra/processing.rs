@@ -105,23 +105,9 @@ impl Processing {
         self.names.insert(id.into(), name);
     }
     pub fn register(&mut self, o: &mut Orchestra, c: &Channel, pan: bool) {
-        for entry in c.chains.iter().flatten() {
-            if let Entry::Effect(fx) = entry {
-                for p in &fx.parameters {
-                    self.parameter(o, &p.id, &p.name, &p.automation, p.automation.fixed);
-                }
-            }
-            if let Entry::Send(send) = entry {
-                self.parameter(o, &send.id, "Send Amount", &send.automation, send.level);
-            }
-        }
-        for (i, label) in ["Volume", "Pan", "Width", "Dual Left", "Dual Right"]
-            .into_iter()
-            .enumerate()
-            .take(if pan { 5 } else { 1 })
-        {
-            self.parameter(o, &c.ids[i], label, &c.automation[i], c.values[i]);
-        }
+        c.visit_controls(pan, |id, label, fixed, automation| {
+            self.parameter(o, id, label, automation, fixed);
+        });
     }
     pub fn apply_channel(
         &mut self,

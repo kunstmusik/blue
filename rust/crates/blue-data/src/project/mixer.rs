@@ -26,6 +26,33 @@ pub(super) struct Channel {
     pub chains: [Vec<Entry>; 2],
     pub mode: String,
 }
+impl Channel {
+    // One order for CSD, playback and the first private parameter index.
+    pub(super) fn visit_controls(
+        &self,
+        pan: bool,
+        mut visit: impl FnMut(&str, &str, f64, &Automation),
+    ) {
+        for entry in self.chains.iter().flatten() {
+            match entry {
+                Entry::Effect(fx) => {
+                    for p in &fx.parameters {
+                        visit(&p.id, &p.name, p.automation.fixed, &p.automation);
+                    }
+                }
+                Entry::Send(send) => visit(&send.id, "Send Amount", send.level, &send.automation),
+            }
+        }
+        for (i, label) in ["Volume", "Pan", "Width", "Dual Left", "Dual Right"]
+            .into_iter()
+            .enumerate()
+            .take(if pan { 5 } else { 1 })
+        {
+            visit(&self.ids[i], label, self.values[i], &self.automation[i]);
+        }
+    }
+}
+
 impl Default for Channel {
     fn default() -> Self {
         Self {
@@ -64,6 +91,16 @@ pub(super) struct Mixer {
     pub master: Channel,
 }
 impl Mixer {
+    pub(super) fn control_count(&self) -> usize {
+        let mut count = 0;
+        if self.enabled {
+            for c in self.sources.iter().chain(&self.subs).chain([&self.master]) {
+                c.visit_controls(self.panning, |_, _, _, _| count += 1);
+            }
+        }
+        count
+    }
+
     pub(super) fn read(root: &Element, id_prefix: &str, warnings: &mut Vec<Issue>) -> Result<Self> {
         let node = root.one("mixer");
         let mut result = Self {

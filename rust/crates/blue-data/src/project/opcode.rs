@@ -234,21 +234,25 @@ fn signature(types: &str) -> String {
 
 impl BlueData {
     /// Name allocation and remapping belong to a single compilation.
-    pub(super) fn compile_opcodes(&self) -> (Cow<'_, Arrangement>, Cow<'_, Mixer>, String) {
+    pub(super) fn compile_opcodes<'a>(
+        &'a self,
+        mut arrangement: Cow<'a, Arrangement>,
+    ) -> (Cow<'a, Arrangement>, Cow<'a, Mixer>, String) {
         let mut list = self.opcodes.clone();
         let mut counter = 0;
-        let mut arrangement = Cow::Borrowed(&self.assignment);
-        if self.assignment.iter().any(|a| {
+        if arrangement.iter().any(|a| {
             a.enabled && (!a.instrument.opcodes.0.is_empty() || a.instrument.has_widgets())
         }) {
             let mut base = 0;
+            let mixer_controls = self.mixer.control_count();
             for a in arrangement.to_mut().iter_mut().filter(|a| a.enabled) {
-                a.instrument.expand_widgets(base);
-                base += a.instrument.parameters().len();
-                if let Some(voice) = &a.instrument.blue_x7 {
-                    base += voice.control_count();
-                }
-                names::append(&mut list, &mut a.instrument, &mut counter);
+                a.instrument.expand_widgets(if a.private {
+                    base + mixer_controls
+                } else {
+                    base
+                });
+                base += a.instrument.control_count();
+                names::append(&mut list, &mut a.instrument, &mut counter, a.private);
             }
         }
         let mut mixer = Cow::Borrowed(&self.mixer);

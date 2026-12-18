@@ -179,6 +179,7 @@ impl BlueData {
     pub(super) fn bind_playback(
         &self,
         result: &mut RenderCsdResult,
+        arrangement: &crate::project::instrument::Arrangement,
         gates: &[u8],
         profile: Profile,
     ) -> Result<(), CompileError> {
@@ -192,7 +193,7 @@ impl BlueData {
                 })
                 .collect();
         }
-        for a in self.assignment.iter().filter(|a| a.enabled) {
+        for a in arrangement.iter().filter(|a| a.enabled && !a.private) {
             for p in a.instrument.parameters() {
                 result.parameters.push(PlaybackParameter::control(
                     result.parameters.len(),
@@ -265,6 +266,30 @@ impl BlueData {
                 self.render_start,
                 &mut result.parameters,
             )?);
+        }
+        // Each copy gets a render-local identifier. The same template may
+        // appear twice or carry an ID already used by an authored control.
+        let mut used = result
+            .parameters
+            .iter()
+            .map(|p| p.unique_id.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        for a in arrangement.iter().filter(|a| a.private) {
+            for p in a.instrument.parameters() {
+                let index = result.parameters.len();
+                let mut id = format!("private:{index}");
+                while !used.insert(id.clone()) {
+                    id.push('_');
+                }
+                result.parameters.push(PlaybackParameter::control(
+                    index,
+                    &id,
+                    &p.name,
+                    p.automation.fixed,
+                    &p.automation,
+                    self.render_start,
+                ));
+            }
         }
         Ok(())
     }

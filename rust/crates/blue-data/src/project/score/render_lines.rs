@@ -76,10 +76,10 @@ impl LineResources {
 }
 
 impl Score {
-    // Relative phase cannot be reconstructed from a clipped nested group
+    // Relative phases and envelopes cannot be inferred from a clipped group
     // before the group time transform. Detect it before window filtering can
     // discard a source that would appear in the final selected span.
-    pub(super) fn check_nested_lines(
+    pub(super) fn check_nested_resources(
         &self,
         source: &Object,
         left: &mut usize,
@@ -88,6 +88,12 @@ impl Score {
             .checked_sub(1)
             .ok_or_else(|| CompileError::new(PATH, "Too many nested score objects."))?;
         match &source.content {
+            Content::Machine(m) if m.output == "AUDIO" && !m.template.parameters().is_empty() => {
+                return Err(CompileError::new(
+                    "/blueData/score",
+                    "Machine automation requires an untransformed audio placement.",
+                ));
+            }
             Content::Lines(lines) if lines.iter().any(|l| !l.points.is_empty()) => {
                 return Err(CompileError::new(
                     PATH,
@@ -96,7 +102,7 @@ impl Score {
             }
             Content::Instance(id) if id != "null" => {
                 if let Some((_, target)) = self.library.iter().find(|(key, _)| key == id) {
-                    self.check_nested_lines(target, left)?;
+                    self.check_nested_resources(target, left)?;
                 }
             }
             Content::Poly(group) => {
@@ -107,7 +113,7 @@ impl Score {
                     .filter(|l| !l.muted && (!solo || l.solo))
                 {
                     for child in &layer.objects {
-                        self.check_nested_lines(child, left)?;
+                        self.check_nested_resources(child, left)?;
                     }
                 }
             }
@@ -198,6 +204,7 @@ impl Generation<'_, '_> {
                 id
             };
             notes.push(Note {
+                envelope: None,
                 instrument,
                 start: onset,
                 duration,

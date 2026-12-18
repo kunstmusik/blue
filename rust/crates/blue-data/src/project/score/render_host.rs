@@ -211,6 +211,7 @@ pub(super) fn process_notes(
             return Err(invalid());
         }
         notes.push(Note {
+            envelope: None,
             instrument,
             p2: Some(p2),
             p3,

@@ -49,6 +49,40 @@ impl Orchestra {
 }
 
 impl Orchestra {
+    fn register_parameters(
+        &mut self,
+        parameters: &[crate::project::mixer::Parameter],
+        disk: bool,
+        private: bool,
+    ) {
+        for p in parameters {
+            let control = &p.automation;
+            let symbol = format!("gk_blue_auto{}", self.parameter_base);
+            self.parameter_base += 1;
+            let value = if control.enabled {
+                control.value_at(self.start)
+            } else {
+                control.fixed
+            };
+            if disk && control.enabled && control.points.len() > 1 {
+                self.curves
+                    .push((symbol.clone(), p.name.clone(), control.clone()));
+            }
+            let destination = if private {
+                &mut self.prelude
+            } else {
+                routing::control(
+                    &mut self.live_parameter_init,
+                    &symbol,
+                    &blue_number(control.fixed),
+                    true,
+                );
+                &mut self.parameter_init
+            };
+            routing::control(destination, &symbol, &blue_number(value), !disk);
+        }
+    }
+
     pub fn finish_mixer(
         &mut self,
         lines: &mut Vec<String>,
@@ -124,31 +158,8 @@ pub(super) fn render(
         if mixer.enabled && id == "BlueMixer" {
             return Err(CompileError::new(PATH, "Reserved mixer instrument name."));
         }
-        for p in source.parameters() {
-            let control = &p.automation;
-            let symbol = format!("gk_blue_auto{}", orc.parameter_base);
-            orc.parameter_base += 1;
-            let value = if control.enabled {
-                control.value_at(start)
-            } else {
-                control.fixed
-            };
-            if disk && control.enabled && control.points.len() > 1 {
-                orc.curves
-                    .push((symbol.clone(), p.name.clone(), control.clone()));
-            }
-            routing::control(
-                &mut orc.parameter_init,
-                &symbol,
-                &crate::project::xml::number(value),
-                !disk,
-            );
-            routing::control(
-                &mut orc.live_parameter_init,
-                &symbol,
-                &crate::project::xml::number(control.fixed),
-                true,
-            );
+        if !assignment.private {
+            orc.register_parameters(source.parameters(), disk, false);
         }
         if !source.global_sco.is_empty() {
             scores.push(assignment.expand_target(&source.global_sco));
@@ -177,7 +188,13 @@ pub(super) fn render(
             &source.text
         };
         if !body.is_empty() {
-            let text = routing::rewrite(&assignment.expand_target(body), id, mixer, count)?;
+            let text = routing::rewrite(
+                &assignment.expand_target(body),
+                id,
+                assignment.track.as_deref(),
+                mixer,
+                count,
+            )?;
             let mut block = instrument(id, &source.name, &text);
             if shared {
                 if mixer.enabled {
@@ -202,6 +219,11 @@ pub(super) fn render(
         if !orc.live_prelude.is_empty() {
             orc.live_prelude.insert(0, '\n');
         }
+    }
+    // CompileData allocates private controls after the complete mixer.
+    orc.parameter_base += mixer.control_count();
+    for assignment in arrangement.iter().filter(|a| a.private) {
+        orc.register_parameters(assignment.instrument.parameters(), disk, true);
     }
     Ok(orc)
 }

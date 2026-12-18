@@ -126,7 +126,7 @@ impl BlueData {
             (self.render_start, self.render_end)
         };
         let (header, count) = audio_header(props, profile)?;
-        let (mut arrangement, mixer, opcodes) = self.compile_opcodes();
+        let mut arrangement = std::borrow::Cow::Borrowed(&self.assignment);
         let timeline = if profile == Profile::Live {
             None
         } else {
@@ -140,6 +140,9 @@ impl BlueData {
                 count,
             )?)
         };
+        // Timeline generation appends private voices. Allocate controls and
+        // merge local opcodes in the same order as the rendered orchestra.
+        let (mut arrangement, mixer, opcodes) = self.compile_opcodes(arrangement);
         if session.callback.is_some()
             && arrangement
                 .iter()
@@ -161,6 +164,16 @@ impl BlueData {
         let mut generated_tables = String::new();
         let (score, prelude) = if let Some(mut notes) = timeline {
             generated_tables = std::mem::take(&mut notes.generated_tables);
+            if super::TableNumbers::conflicts_with_globals(
+                &generated_tables,
+                &instruments.global_sco,
+                &instruments.global_orc,
+            ) {
+                return Err(CompileError::new(
+                    "/blueData/score",
+                    "LineObject table conflicts with a private instrument global.",
+                ));
+            }
             (
                 self.timeline_score(&mut instruments, start, end, profile, notes)?,
                 &instruments.prelude,
@@ -209,7 +222,7 @@ impl BlueData {
         output.push_str("\n\n</CsScore>\n\n</CsoundSynthesizer>");
         let mut result = RenderCsdResult::new(output);
         if matches!(profile, Profile::Playback | Profile::Live) {
-            self.bind_playback(&mut result, &instruments.gates, profile)?;
+            self.bind_playback(&mut result, &arrangement, &instruments.gates, profile)?;
         }
         Ok(result)
     }

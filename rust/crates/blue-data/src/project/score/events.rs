@@ -270,6 +270,7 @@ impl FieldBudget {
             };
             let duration = numeric(&p3).ok_or_else(invalid)?;
             notes.push(Note {
+                envelope: None,
                 instrument,
                 p2: Some(p2),
                 p3,

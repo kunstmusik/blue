@@ -21,7 +21,7 @@ impl BlueData {
             next: 1,
         };
         numbers.reserve_score(&self.tables);
-        numbers.reserve_orchestra(&self.global_orc);
+        numbers.reserve_orchestra(&self.global_orc, false);
         numbers
     }
 
@@ -30,15 +30,39 @@ impl BlueData {
     pub(super) fn timeline_table_numbers(&self, arrangement: &Arrangement) -> TableNumbers {
         let mut numbers = self.table_numbers();
         numbers.reserve_score(&self.global_sco);
+        numbers.reserve_orchestra(&self.global_orc, true);
+        let mut base = 0;
         for assignment in arrangement.iter().filter(|a| a.enabled) {
-            numbers.reserve_score(&assignment.expand_target(&assignment.instrument.global_sco));
-            numbers.reserve_orchestra(&assignment.expand_target(&assignment.instrument.global_orc));
+            let voice = &assignment.instrument;
+            let expand = |text| assignment.expand_target(&voice.expand_controls(text, base));
+            if !voice.global_sco.is_empty() {
+                numbers.reserve_score(&expand(&voice.global_sco));
+            }
+            if !voice.global_orc.is_empty() {
+                numbers.reserve_orchestra(&expand(&voice.global_orc), true);
+            }
+            base += voice.control_count();
         }
         numbers
     }
 }
 
 impl TableNumbers {
+    pub(super) fn conflicts_with_globals(generated: &str, score: &str, orchestra: &str) -> bool {
+        if generated.is_empty() {
+            return false;
+        }
+        let mut globals = Self {
+            used: BTreeSet::new(),
+            next: 1,
+        };
+        globals.reserve_score(score);
+        globals.reserve_orchestra(orchestra, true);
+        generated
+            .lines()
+            .filter_map(|line| digits(line.strip_prefix('f')?))
+            .any(|number| globals.used.contains(&number))
+    }
     fn reserve_score(&mut self, score: &str) {
         for line in score.split('\n') {
             if let Some(number) = line
@@ -51,15 +75,20 @@ impl TableNumbers {
         }
     }
 
-    fn reserve_orchestra(&mut self, orchestra: &str) {
+    fn reserve_orchestra(&mut self, orchestra: &str, functional: bool) {
         // Match literal ftgen numbers, including negative fixed-size reservations.
         // Like the reference, scan the raw orchestra, including comments.
         for (i, _) in orchestra.match_indices("ftgen") {
             let tail = &orchestra[i + "ftgen".len()..];
             let arg = tail.trim_start();
-            if tail.len() != arg.len()
-                && let Some(number) = digits(arg.strip_prefix('-').unwrap_or(arg))
-            {
+            let arg = if functional && let Some(rest) = arg.strip_prefix('(') {
+                rest.trim_start()
+            } else if tail.len() != arg.len() {
+                arg
+            } else {
+                continue;
+            };
+            if let Some(number) = digits(arg.strip_prefix('-').unwrap_or(arg)) {
                 self.reserve(number);
             }
         }

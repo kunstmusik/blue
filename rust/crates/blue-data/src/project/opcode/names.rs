@@ -22,16 +22,38 @@ fn equivalent(a: &Opcode, b: &Opcode) -> bool {
     normalized(&a.outputs) == normalized(&b.outputs)
 }
 
+#[derive(Clone, Copy)]
+enum Aliases {
+    Authored,
+    Private,
+}
+
+impl Aliases {
+    fn apply(self, text: &mut String, renames: &[(String, String)], global: bool) {
+        match self {
+            // Java TextUtilities.replaceOpcodeNames and existing Blue projects
+            // apply authored aliases sequentially, including overlapping names.
+            Self::Authored => {
+                for pair in renames {
+                    apply_renames(text, std::slice::from_ref(pair), global);
+                }
+            }
+            // Resolve a Machine template's own definitions against the shared
+            // orchestra without capturing a different local name.
+            Self::Private => apply_renames(text, renames, global),
+        }
+    }
+}
+
 fn merge(
     master: &mut OpcodeList,
     local: &mut OpcodeList,
     counter: &mut usize,
+    aliases: Aliases,
 ) -> Vec<(String, String)> {
     let mut renames = Vec::<(String, String)>::new();
     for mut op in std::mem::take(&mut local.0) {
-        for (from, to) in &renames {
-            op.code = replace(&op.code, from, to, false);
-        }
+        aliases.apply(&mut op.code, &renames, false);
         let original = op.name.clone();
         let resolved = if let Some(existing) = master.0.iter().find(|old| equivalent(old, &op)) {
             existing.name.clone()
@@ -52,53 +74,206 @@ fn merge(
 }
 
 pub(super) fn append_effect(master: &mut OpcodeList, fx: &mut Effect, counter: &mut usize) {
-    for (from, to) in merge(master, &mut fx.opcodes, counter) {
-        fx.code = replace(&fx.code, &from, &to, false);
-    }
+    let renames = merge(master, &mut fx.opcodes, counter, Aliases::Authored);
+    Aliases::Authored.apply(&mut fx.code, &renames, false);
 }
 
 pub(super) fn append(
     master: &mut OpcodeList,
     instrument: &mut GenericInstrument,
     counter: &mut usize,
+    private: bool,
 ) {
-    for (from, to) in merge(master, &mut instrument.opcodes, counter) {
-        instrument.text = replace(&instrument.text, &from, &to, false);
-        instrument.always_on = replace(&instrument.always_on, &from, &to, false);
-        instrument.global_orc = replace(&instrument.global_orc, &from, &to, true);
-    }
+    let aliases = if private {
+        Aliases::Private
+    } else {
+        Aliases::Authored
+    };
+    let renames = merge(master, &mut instrument.opcodes, counter, aliases);
+    aliases.apply(&mut instrument.text, &renames, false);
+    aliases.apply(&mut instrument.always_on, &renames, false);
+    aliases.apply(&mut instrument.global_orc, &renames, true);
 }
 
-fn replace(text: &str, from: &str, to: &str, global: bool) -> String {
-    let declared = global
-        && text.lines().any(|line| {
-            line.trim_start()
-                .strip_prefix("declare")
-                .and_then(|s| s.trim_start().strip_prefix(from))
-                .is_some_and(|tail| tail.trim_start().starts_with('('))
-        });
-    let mut out = String::new();
-    let mut cursor = 0;
-    for (i, _) in text.match_indices(from) {
-        let end = i + from.len();
-        let left = text[..i].chars().next_back();
-        let right = &text[end..];
-        let positional = left.is_none_or(char::is_whitespace)
-            && right.chars().next().is_none_or(char::is_whitespace);
-        let call = declared
-            && !left.is_some_and(|c| c.is_ascii_alphanumeric() || "_.$".contains(c))
-            && (right.trim_start().starts_with('(')
-                || right.strip_prefix(':').is_some_and(|s| {
-                    s.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || "_[]".contains(c))
-                        .trim_start()
-                        .starts_with('(')
-                }));
-        if positional || call {
-            out.push_str(&text[cursor..i]);
-            out.push_str(to);
-            cursor = end;
+// Keep byte offsets and line boundaries so the original spelling of non-code
+// survives replacement. Csound block comments can separate declaration tokens.
+fn active_code(text: &str) -> String {
+    let mut bytes = text.as_bytes().to_vec();
+    let mut i = 0;
+    while i < bytes.len() {
+        let start = i;
+        let tail = &bytes[i..];
+        if tail.starts_with(b"/*") || tail.starts_with(b"{{") {
+            let close = if bytes[i] == b'/' { b"*/" } else { b"}}" };
+            i = tail[2..]
+                .windows(2)
+                .position(|pair| pair == close)
+                .map_or(bytes.len(), |n| start + n + 4);
+        } else if tail.starts_with(b"//") || bytes[i] == b';' {
+            i += tail
+                .iter()
+                .position(|b| matches!(b, b'\r' | b'\n'))
+                .unwrap_or(tail.len());
+        } else if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                let c = bytes[i];
+                i += 1;
+                if c == b'"' {
+                    break;
+                }
+                if c == b'\\' && i < bytes.len() {
+                    i += 1;
+                }
+            }
+        } else {
+            i += 1;
+            continue;
+        }
+        for byte in &mut bytes[start..i] {
+            if !matches!(*byte, b'\r' | b'\n') {
+                *byte = b' ';
+            }
         }
     }
+    String::from_utf8(bytes).expect("ASCII delimiters enclose complete UTF-8 characters")
+}
+
+fn functional_suffix(mut tail: &str) -> bool {
+    if let Some(typed) = tail.strip_prefix(':') {
+        if !typed.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return false;
+        }
+        tail = typed.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+        while let Some(rest) = tail.strip_prefix("[]") {
+            tail = rest;
+        }
+    }
+    tail.trim_start_matches([' ', '\t']).starts_with('(')
+}
+
+// Resolve each original token once. An alias may be the source of another
+// rename, and rewriting the intermediate name would select a different UDO.
+fn apply_renames(text: &mut String, renames: &[(String, String)], global: bool) {
+    if renames.is_empty() || text.is_empty() {
+        return;
+    }
+    let code = active_code(text);
+    let mut changes = Vec::new();
+    for (from, to) in renames {
+        // Global functions can be unrelated to an embedded opcode. Follow Blue's
+        // explicit declaration rule there. In local bodies also resolve functional
+        // syntax, which Java's whitespace-only replacement misses.
+        let functional = !global
+            || code.split(['\r', '\n']).any(|line| {
+                line.trim_start()
+                    .strip_prefix("declare")
+                    .filter(|s| s.starts_with(char::is_whitespace))
+                    .and_then(|s| s.trim_start().strip_prefix(from))
+                    .is_some_and(|tail| tail.trim_start().starts_with('('))
+            });
+        for (i, _) in code.match_indices(from) {
+            let end = i + from.len();
+            let left = code[..i].chars().next_back();
+            let right = &code[end..];
+            let positional = left.is_none_or(char::is_whitespace)
+                && right.chars().next().is_none_or(char::is_whitespace);
+            let call = functional
+                && !left.is_some_and(|c| c.is_alphanumeric() || "_.$".contains(c))
+                && functional_suffix(right);
+            if positional || call {
+                changes.push((i, end, to));
+            }
+        }
+    }
+    if changes.is_empty() {
+        return;
+    }
+    changes.sort_by_key(|change| change.0);
+    let mut out = String::new();
+    let mut cursor = 0;
+    for (i, end, to) in changes {
+        if i < cursor {
+            continue;
+        }
+        out.push_str(&text[cursor..i]);
+        out.push_str(to);
+        cursor = end;
+    }
     out.push_str(&text[cursor..]);
-    out
+    *text = out;
+}
+
+#[cfg(test)]
+fn replace(text: &str, from: &str, to: &str, global: bool) -> String {
+    let mut output = text.to_owned();
+    apply_renames(&mut output, &[(from.into(), to.into())], global);
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_aliases_use_original_names_once() {
+        let mut code = "aOut = Quiet:a(aIn) + Gain:a(aIn)".to_string();
+        let aliases = [
+            ("Quiet".into(), "Gain".into()),
+            ("Gain".into(), "uniqueUDO0".into()),
+        ];
+        super::Aliases::Private.apply(&mut code, &aliases, false);
+        assert_eq!(code, "aOut = Gain:a(aIn) + uniqueUDO0:a(aIn)");
+    }
+
+    #[test]
+    fn collision_redirects_dependency_and_local_calls() {
+        let opcode = |name: &str, code: &str| Opcode {
+            name: name.into(),
+            code: code.into(),
+            modern: false,
+            inputs: "ak".into(),
+            outputs: "a".into(),
+            comments: String::new(),
+        };
+        let mut master = OpcodeList(vec![opcode("Gain", "xout 1")]);
+        let mut local = OpcodeList(vec![
+            opcode("Gain", "xout 2"),
+            opcode("Wrapper", "xout Gain:a(aTone, kLevel)"),
+        ]);
+        let renames = merge(&mut master, &mut local, &mut 0, super::Aliases::Private);
+        assert_eq!(master.0[2].code, "xout uniqueUDO0:a(aTone, kLevel)");
+        let (from, to) = &renames[0];
+        assert_eq!(
+            replace(
+                "aOut = Gain:a(aTone, kLevel) + Gain(Gain:k[] (1))\naSig Gain 1",
+                from,
+                to,
+                false
+            ),
+            "aOut = uniqueUDO0:a(aTone, kLevel) + uniqueUDO0(uniqueUDO0:k[] (1))\naSig uniqueUDO0 1"
+        );
+        let untouched = "myGain(1) _Gain(2) obj.Gain(3) $Gain(4) GainX(5) Gain:label";
+        assert_eq!(replace(untouched, from, to, false), untouched);
+    }
+
+    #[test]
+    fn only_active_global_declarations_enable_functional_replacement() {
+        let inert = concat!(
+            "; declare Gain(i):i\n// Gain 1\n/* é\n declare Gain(i):i */\n",
+            "Smsg = \"escaped \\\" Gain (4)\"\nSblock = {{\ndeclare Gain(i):i\n}}\n",
+        );
+        let call = "giResult = Gain:i (4)";
+        let undeclared = format!("{inert}{call}");
+        assert_eq!(replace(&undeclared, "Gain", "Alias", true), undeclared);
+        let declared = format!(
+            "{inert}declare /* before */ Gain /* after */ (value:i):i\n{call}\ngiPos Gain 5"
+        );
+        assert_eq!(
+            replace(&declared, "Gain", "Alias", true),
+            format!(
+                "{inert}declare /* before */ Alias /* after */ (value:i):i\ngiResult = Alias:i (4)\ngiPos Alias 5"
+            )
+        );
+    }
 }

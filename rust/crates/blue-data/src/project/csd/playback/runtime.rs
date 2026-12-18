@@ -35,7 +35,8 @@ impl BlueData {
             ));
         }
         let (header, count) = audio_header(&self.properties, Profile::Realtime)?;
-        let (arrangement, mixer, opcodes) = self.compile_opcodes();
+        let (arrangement, mixer, opcodes) =
+            self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment));
         let mut instruments = orchestra::render(&arrangement, &mixer, count, false, 0., shared)?;
         let opcodes = super::super::opcode_section(&opcodes, "");
         let mut enabled_targets = vec![];
@@ -117,6 +118,7 @@ impl BlueData {
         let mut startup = RenderCsdResult::new(String::new());
         self.bind_playback(
             &mut startup,
+            &arrangement,
             &[],
             if shared {
                 Profile::Live

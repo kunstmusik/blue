@@ -11,7 +11,17 @@ const PATH: &str = "/blueData/score/soundObject/soundLayer/soundObject/score";
 const MAX_REPEAT_EVENTS: usize = 8192;
 
 #[derive(Clone)]
+struct AudioEnvelope {
+    voice: usize,
+    origin: f64,
+    length: f64,
+    onset: f64,
+    finish: f64,
+}
+
+#[derive(Clone)]
 struct Note {
+    envelope: Option<AudioEnvelope>,
     instrument: String,
     // Java Note retains timing p-fields independently of cached timing.
     // setStartTime replaces p2, but setSubjectiveDuration leaves p3 alone.
@@ -25,6 +35,11 @@ struct Note {
 
 impl Note {
     fn set_start(&mut self, start: f64) {
+        if let Some(envelope) = &mut self.envelope {
+            // Match Note.setStartTime's operation order. Rounding here
+            // affects which side of a step the next interpolation sees.
+            envelope.origin = envelope.origin + start - self.start;
+        }
         self.start = start;
         self.p2 = None;
     }
@@ -272,31 +287,79 @@ struct Generation<'a, 'h> {
     fields: FieldBudget,
     stereo: bool,
     beat_origin: f64,
-
+    envelope_allowed: bool,
+    envelope_points: usize,
     budget: usize,
     next: Option<u32>,
-    private: Vec<(String, GenericInstrument)>,
+    window: (f64, f64),
+    voice_bytes: usize,
+    track: Option<String>,
+    private: Vec<(String, GenericInstrument, Option<String>)>,
 }
 impl Generation<'_, '_> {
+    // Serialize one template at a time to account for all variable-size
+    // widget, preset and local opcode text before making a private copy.
+    fn copy_voice(
+        &mut self,
+        template: &GenericInstrument,
+    ) -> Result<GenericInstrument, CompileError> {
+        let mut writer = crate::project::xml::Writer::default();
+        template.write(&mut writer);
+        self.voice_bytes = self
+            .voice_bytes
+            .checked_sub(writer.finish().len())
+            .ok_or_else(|| {
+                CompileError::new(PATH, "Private instrument templates exceed 64 MiB.")
+            })?;
+        Ok(template.clone())
+    }
     fn reserve(&mut self, template: &GenericInstrument) -> Result<String, CompileError> {
+        if !template.parameters().is_empty() {
+            return Err(CompileError::new(
+                PATH,
+                "Machine parameter bindings require Audio output.",
+            ));
+        }
+        let copy = self.copy_voice(template)?;
+        self.reserve_voice(copy)
+    }
+
+    fn reserve_audio(&mut self, template: &GenericInstrument) -> Result<String, CompileError> {
+        if template.parameters().is_empty() {
+            return self.reserve(template);
+        }
+        if !self.envelope_allowed {
+            return Err(CompileError::new(
+                PATH,
+                "Machine automation requires an untransformed audio placement.",
+            ));
+        }
+        for p in template.parameters() {
+            self.envelope_points = self
+                .envelope_points
+                .checked_sub(p.automation.points.len() + 2)
+                .ok_or_else(|| {
+                    CompileError::new(PATH, "Machine automation exceeds the point limit.")
+                })?;
+        }
+        let voice = self.copy_voice(template)?;
+        self.reserve_voice(voice)
+    }
+
+    fn reserve_voice(&mut self, template: GenericInstrument) -> Result<String, CompileError> {
         let path = "/blueData/score/soundObject/instrument";
         let id = self.next.ok_or_else(|| {
             CompileError::new(path, "Machine private voices require a timeline render.")
         })?;
         self.next = id.checked_add(1);
-        if !template.parameters().is_empty()
-            || template.opcodes != Default::default()
-            || template.text.is_empty()
-            || !template.always_on.is_empty()
-        {
+        if template.text.is_empty() || !template.always_on.is_empty() {
             return Err(CompileError::new(
                 path,
-                "Machine private voices require a nonempty body without parameter bindings, local opcodes or always-on helpers.",
+                "Machine private voices require a nonempty body without always-on helpers.",
             ));
         }
-        let mut voice = template.clone();
-        voice.expand_widgets(0);
-        self.private.push((id.to_string(), voice));
+        self.private
+            .push((id.to_string(), template, self.track.clone()));
         Ok(id.to_string())
     }
 }
@@ -340,11 +403,16 @@ impl Score {
         });
         let mut generation = Generation {
             beat_origin: 0.,
+            envelope_allowed: self.chain.0.is_empty(),
+            envelope_points: 1_000_000,
             budget: MAX_REPEAT_EVENTS,
             session,
             stereo: count == 2 && !mixer_enabled,
             next,
             private: vec![],
+            window: (start, end),
+            voice_bytes: 64 * 1024 * 1024,
+            track: None,
             lines: render_lines::LineResources::new(tables),
             fields: FieldBudget::new(),
         };
@@ -420,6 +488,15 @@ impl Score {
             ..Default::default()
         };
         for note in notes {
+            if let Some(envelope) = note.envelope {
+                let (_, voice, _) = &mut generation.private[envelope.voice];
+                voice.place_envelope(
+                    envelope.origin + start,
+                    envelope.length,
+                    envelope.onset,
+                    envelope.finish,
+                )?;
+            }
             output.duration = output.duration.max(finite(note.start + note.duration)?);
             let sign = if note.tied { "-" } else { "" };
             let mut line = format!(
@@ -435,8 +512,14 @@ impl Score {
             output.lines.push(line);
         }
         if let Some(arrangement) = arrangement {
-            for (id, template) in generation.private {
-                arrangement.to_mut().append_private(id, template);
+            // Blue registers ordinary helpers as they are encountered and
+            // appends Machine builders during finalization, retaining the
+            // numbers reserved at the original placement.
+            generation
+                .private
+                .sort_by_key(|(_, voice, _)| voice.has_widgets());
+            for (id, template, track) in generation.private {
+                arrangement.to_mut().append_private(id, template, track);
             }
         }
         Ok(output)
@@ -450,6 +533,12 @@ impl Score {
         generation: &mut Generation<'_, '_>,
     ) -> Result<Vec<Note>, CompileError> {
         layer.chain.check_dependencies(generation.session)?;
+        let outer_track = layer
+            .id
+            .as_ref()
+            .map(|id| generation.track.replace(id.clone()));
+        let envelope_allowed = generation.envelope_allowed;
+        generation.envelope_allowed &= layer.chain.0.is_empty();
         let mut local = vec![];
         let mut children: Vec<_> = layer.objects.iter().collect();
         if layer.id.is_none() {
@@ -458,7 +547,15 @@ impl Score {
         for child in children {
             let pos = child.basic.start.beats;
             let duration = child.basic.duration.beats;
-            if finite(pos + duration)? <= start || (end > start && pos >= end) {
+            let absolute_audio = generation.envelope_allowed
+                && matches!(&child.content, Content::Machine(m) if m.output == "AUDIO" && !m.template.parameters().is_empty());
+            let (at, left, right) = if absolute_audio {
+                let (left, right) = generation.window;
+                (finite(generation.beat_origin + pos)?, left, right)
+            } else {
+                (pos, start, end)
+            };
+            if finite(at + duration)? <= left || (right > left && at >= right) {
                 continue;
             }
             if let Some(lines) = self.line_source(child)? {
@@ -474,10 +571,15 @@ impl Score {
             } else {
                 -1.
             };
-            append(
-                &mut local,
-                self.generate(child, child_start, child_end, None, generation)?,
-            )?;
+            let mut events = self.generate(child, child_start, child_end, None, generation)?;
+            if pos < start && matches!(&child.content, Content::Machine(m) if m.output == "AUDIO") {
+                for note in &mut events {
+                    if note.envelope.is_none() {
+                        note.set_start(start);
+                    }
+                }
+            }
+            append(&mut local, events)?;
         }
         // Track.finalizeGeneratedNotes schedules audio after score objects.
         for (_, clip) in &layer.audio {
@@ -533,6 +635,7 @@ impl Score {
                 at + duration
             };
             local.push(Note {
+                envelope: None,
                 instrument: generation.voice(name, &path, channels, post)?,
                 start: from,
                 duration: until - from,
@@ -546,10 +649,38 @@ impl Score {
             rebase(&mut local, start)?;
         }
         layer.chain.apply(&mut local, generation)?;
+        if let Some(previous) = outer_track {
+            generation.track = previous;
+        }
+        generation.envelope_allowed = envelope_allowed;
         Ok(local)
     }
 
     fn generate(
+        &self,
+        object: &Object,
+        start: f64,
+        end: f64,
+        global_solo: Option<bool>,
+        generation: &mut Generation<'_, '_>,
+    ) -> Result<Vec<Note>, CompileError> {
+        // Machine curves are in absolute beats. Do not publish a partial
+        // envelope if a later transform can move or duplicate its owner.
+        let previous = generation.envelope_allowed;
+        generation.envelope_allowed &= start >= 0.
+            && match &object.content {
+                Content::Instance(_) => false,
+                Content::Poly(_) => {
+                    object.basic.behavior == TimeBehavior::None && object.basic.chain.0.is_empty()
+                }
+                _ => true,
+            };
+        let result = self.generate_object(object, start, end, global_solo, generation);
+        generation.envelope_allowed = previous;
+        result
+    }
+
+    fn generate_object(
         &self,
         object: &Object,
         start: f64,
@@ -643,21 +774,41 @@ impl Score {
                 ));
             }
             Content::Machine(m) if m.output == "AUDIO" => {
-                let from = start.max(0.);
-                let until = if end > 0. {
-                    end.min(timing.duration.beats)
+                let length = timing.duration.beats;
+                let absolute = generation.envelope_allowed && !m.template.parameters().is_empty();
+                let (onset, finish, placed) = if absolute {
+                    let (left, right) = generation.window;
+                    let origin = finite(generation.beat_origin + timing.start.beats)?;
+                    let onset = origin.max(left);
+                    let finish = finite(origin + length)?;
+                    let finish = if right > left {
+                        finish.min(right)
+                    } else {
+                        finish
+                    };
+                    (onset, finish, finite(timing.start.beats + start.max(0.))?)
                 } else {
-                    timing.duration.beats
+                    let from = start.max(0.);
+                    let until = if end > 0. { end.min(length) } else { length };
+                    (from, until, finite(timing.start.beats + from)?)
                 };
-                if until <= from {
+                if finish <= onset {
                     return Ok(vec![]);
                 }
+                let duration = finite(finish - onset)?;
                 return Ok(vec![Note {
-                    instrument: generation.reserve(&m.template)?,
-                    start: finite(timing.start.beats + from)?,
-                    duration: finite(until - from)?,
+                    envelope: absolute.then_some(AudioEnvelope {
+                        voice: generation.private.len(),
+                        origin: timing.start.beats,
+                        length,
+                        onset,
+                        finish,
+                    }),
+                    instrument: generation.reserve_audio(&m.template)?,
+                    start: placed,
+                    duration,
                     p2: None,
-                    p3: java_double(until - from),
+                    p3: java_double(duration),
                     tied: false,
                     fields: vec![],
                 }]);
@@ -704,6 +855,7 @@ impl Score {
                     .session
                     .audio("/blueData/score/soundObject/soundFileName", file)?;
                 return Ok(vec![Note {
+                    envelope: None,
                     instrument: generation.voice(&timing.name, &path, channels, post)?,
                     start: finite(timing.start.beats + from)?,
                     duration: until - from,
@@ -722,6 +874,10 @@ impl Score {
                     .iter()
                     .find(|(key, _)| key == id)
                     .ok_or_else(|| CompileError::new(PATH, "Unresolved instance."))?;
+                if start > 0. || end > start {
+                    let mut left = MAX_REPEAT_EVENTS;
+                    self.check_nested_resources(&target.1, &mut left)?;
+                }
                 let origin = generation.beat_origin;
                 generation.beat_origin =
                     finite(origin + timing.start.beats - target.1.basic.start.beats)?;
@@ -758,7 +914,7 @@ impl Score {
                     || (timing.behavior != TimeBehavior::None && (start > 0. || end > start))
                 {
                     let mut left = MAX_REPEAT_EVENTS;
-                    self.check_nested_lines(object, &mut left)?;
+                    self.check_nested_resources(object, &mut left)?;
                 }
                 let origin = generation.beat_origin;
                 generation.beat_origin = finite(origin + timing.start.beats)?;
@@ -788,7 +944,7 @@ impl Score {
         }
         transform(&mut notes, timing, length_override, &mut generation.fields)?;
         if matches!(object.content, Content::Poly(_)) && end > start {
-            notes.retain(|n| n.start <= end);
+            notes.retain(|n| n.envelope.is_some() || n.start <= end);
         }
         for n in &mut notes {
             n.set_start(finite(n.start + timing.start.beats)?);
@@ -804,10 +960,16 @@ impl PolyObject {
 }
 
 fn rebase(local: &mut Vec<Note>, start: f64) -> Result<(), CompileError> {
-    if start > 0. {
-        for note in &mut *local {
+    for note in &mut *local {
+        if start > 0. {
             note.set_start(finite(note.start - start)?);
         }
+        if let Some(envelope) = &note.envelope {
+            // Clip independently of accumulated placement rounding.
+            note.start = finite(envelope.onset - start)?;
+        }
+    }
+    if start > 0. {
         local.retain(|n| n.start >= 0.);
     }
     Ok(())

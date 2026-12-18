@@ -207,28 +207,6 @@ fn append_parameters(m: &Mixer, start: f64, parameters: &mut Vec<PlaybackParamet
         ));
     };
     for c in m.sources.iter().chain(&m.subs).chain([&m.master]) {
-        for entry in c.chains.iter().flatten() {
-            match entry {
-                Entry::Effect(fx) => {
-                    for param in &fx.parameters {
-                        append(
-                            &param.id,
-                            &param.name,
-                            param.automation.fixed,
-                            &param.automation,
-                        );
-                    }
-                }
-                Entry::Send(send) => append(&send.id, "Send Amount", send.level, &send.automation),
-            }
-        }
-        let fields = ["Volume", "Pan", "Width", "Dual Left", "Dual Right"];
-        for (i, name) in fields
-            .into_iter()
-            .enumerate()
-            .take(if m.panning { 5 } else { 1 })
-        {
-            append(&c.ids[i], name, c.values[i], &c.automation[i]);
-        }
+        c.visit_controls(m.panning, &mut append);
     }
 }

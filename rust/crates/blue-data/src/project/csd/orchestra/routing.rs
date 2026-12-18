@@ -12,10 +12,11 @@ pub(super) fn error(message: &str) -> CompileError {
 pub(super) fn rewrite(
     input: &str,
     id: &str,
+    track: Option<&str>,
     m: &Mixer,
     count: u32,
 ) -> Result<String, CompileError> {
-    rewrite_bus(input, id, m, count, false)
+    rewrite_bus(input, id, track, m, count, false)
 }
 pub(super) fn rewrite_helper(
     input: &str,
@@ -23,11 +24,12 @@ pub(super) fn rewrite_helper(
     m: &Mixer,
     count: u32,
 ) -> Result<String, CompileError> {
-    rewrite_bus(input, id, m, count, true)
+    rewrite_bus(input, id, None, m, count, true)
 }
 fn rewrite_bus(
     input: &str,
     id: &str,
+    track: Option<&str>,
     m: &Mixer,
     count: u32,
     helper: bool,
@@ -38,7 +40,7 @@ fn rewrite_bus(
     let source = m
         .sources
         .iter()
-        .position(|c| c.association == id)
+        .position(|c| c.association == track.unwrap_or(id))
         .or_else(|| m.sources.iter().position(|c| c.name == id))
         .map_or_else(
             || "ga_bluesub_Master".to_string(),

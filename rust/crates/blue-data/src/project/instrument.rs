@@ -1,3 +1,4 @@
+mod envelope;
 mod library;
 use super::bsb::{Interface, Preset};
 use super::mixer::Parameter;
@@ -25,10 +26,17 @@ impl Arrangement {
                 .collect::<Result<_>>()?,
         ))
     }
-    pub(super) fn append_private(&mut self, id: String, instrument: GenericInstrument) {
+    pub(super) fn append_private(
+        &mut self,
+        id: String,
+        instrument: GenericInstrument,
+        track: Option<String>,
+    ) {
         self.0.push(Assignment {
             id,
             enabled: true,
+            private: true,
+            track,
             instrument,
         });
     }
@@ -56,6 +64,9 @@ pub(super) struct Assignment {
     pub id: String,
     pub(super) enabled: bool,
     pub instrument: GenericInstrument,
+    // Render-only assignments are appended to a disposable arrangement.
+    pub private: bool,
+    pub track: Option<String>,
 }
 
 impl Assignment {
@@ -124,6 +135,8 @@ impl Assignment {
         Ok(Self {
             id,
             enabled,
+            private: false,
+            track: None,
             instrument: GenericInstrument::read(embedded, warnings, prefix)?,
         })
     }
@@ -182,6 +195,21 @@ impl GenericInstrument {
             .as_ref()
             .map_or_else(|| text.to_owned(), |b| b.interface.expand(text))
     }
+    pub(super) fn control_count(&self) -> usize {
+        self.parameters().len()
+            + self
+                .blue_x7
+                .as_ref()
+                .map_or(0, |voice| voice.control_count())
+    }
+
+    pub(super) fn expand_controls(&self, text: &str, base: usize) -> String {
+        self.builder.as_ref().map_or_else(
+            || text.to_string(),
+            |b| b.interface.expand_controls(text, &b.parameters, base),
+        )
+    }
+
     pub(super) fn expand_widgets(&mut self, base: usize) {
         if let Some(b) = &self.builder {
             self.text = b.interface.expand_controls(&self.text, &b.parameters, base);

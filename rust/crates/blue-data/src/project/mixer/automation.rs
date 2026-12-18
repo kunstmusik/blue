@@ -31,6 +31,8 @@ pub(in crate::project) struct Automation {
     pub enabled: bool,
     pub points: Vec<(f64, f64)>,
     pub fixed: f64,
+    // Render-only bounds on a private Machine voice.
+    pub(in crate::project) evaluation_bounds: Option<(f64, f64)>,
     color: Option<i64>,
     resolution: Resolution,
     curve: Curve,
@@ -72,13 +74,16 @@ impl Automation {
         self.resolution.value
     }
     pub fn value_at(&self, time: f64) -> f64 {
+        let time = self
+            .evaluation_bounds
+            .map_or(time, |(start, end)| time.clamp(start, end));
         if time == 0.0 || self.points.len() < 2 {
             return self.points.first().map_or(0.0, |p| p.1);
         }
         let n = self.points.partition_point(|&(x, _)| x <= time);
         let n = n.max(1);
         let (x, y) = self.points[n - 1];
-        if n == self.points.len() || time == x {
+        if n == self.points.len() || (n > 1 && time == x) {
             return y;
         }
         let (end, value) = self.points[n];
