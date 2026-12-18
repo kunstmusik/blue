@@ -371,10 +371,10 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
         assert_eq!(score(cx).read(cx).value().as_ref(), text);
         assert!(score(cx).focus_handle(cx).is_focused(window));
         let p = preview.read(cx);
-        let history = p.history.as_ref().unwrap();
+        let history = p.history().unwrap();
         assert!(!history.dirty());
         assert!(history.undo_label().is_none());
-        assert!(p.csd.as_ref().unwrap().contains("550"));
+        assert!(p.csd().unwrap().contains("550"));
     });
     let menus = cx.read(|cx| cx.get_menus().unwrap());
     let apply = menus[2]
@@ -389,10 +389,10 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
         .unwrap();
     view.update(|window, cx| window.dispatch_action(apply.boxed_clone(), cx));
     view.run_until_parked();
-    let dirty = |cx: &gpui::App| preview.read(cx).history.as_ref().unwrap().dirty();
+    let dirty = |cx: &gpui::App| preview.read(cx).history().unwrap().dirty();
     view.update(|_, cx| {
         assert!(dirty(cx), "Apply from Edit should commit the draft");
-        assert!(preview.read(cx).csd.as_ref().unwrap().contains("660"));
+        assert!(preview.read(cx).csd().unwrap().contains("660"));
     });
     view.dispatch_action(ActualSize);
     check(&mut view, 100);
@@ -401,7 +401,7 @@ fn zoom_scales_score_targets_and_preserves_project_edits(cx: &mut TestAppContext
             assert!(dirty(cx));
             s.project_command(Command::Undo, window, cx);
             assert!(!dirty(cx));
-            assert!(preview.read(cx).csd.as_ref().unwrap().contains("550"));
+            assert!(preview.read(cx).csd().unwrap().contains("550"));
             s.project_command(Command::Redo, window, cx);
             assert!(dirty(cx));
             assert_eq!(score(cx).read(cx).value().as_ref(), text);
@@ -490,7 +490,7 @@ fn zoom_leaves_authored_timeline_and_piano_roll_scales_untouched(cx: &mut TestAp
             let Playback::Project(p) = &shell.read(cx).playback else {
                 panic!()
             };
-            let history = p.read(cx).history.as_ref().unwrap();
+            let history = p.read(cx).history().unwrap();
             assert!(!history.dirty());
             assert!(history.undo_label().is_none());
             history.document().project().unwrap().save_xml()

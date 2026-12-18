@@ -201,11 +201,11 @@ fn rejected(cx: &mut TestAppContext, xml: &str, reason: &str) {
     let crate::Input::Project(preview) = &input else {
         panic!()
     };
-    assert!(preview.csd.is_none());
+    assert!(preview.csd().is_none());
     assert!(
-        preview.diagnostics.join("\n").contains(reason),
+        preview.diagnostics().join("\n").contains(reason),
         "{:?}",
-        preview.diagnostics
+        preview.diagnostics()
     );
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
@@ -248,14 +248,8 @@ fn project_opens_with_warnings_without_starting_audio(cx: &mut TestAppContext) {
         panic!()
     };
     assert_eq!(preview.directory(), Some(dir.path()));
-    assert!(preview.diagnostics.join("\n").contains("P-PPQ"));
-    assert!(
-        preview
-            .csd
-            .as_ref()
-            .unwrap()
-            .contains("i1\t0.0\t2\t440\t0.2")
-    );
+    assert!(preview.diagnostics().join("\n").contains("P-PPQ"));
+    assert!(preview.csd().unwrap().contains("i1\t0.0\t2\t440\t0.2"));
     let (shell, cx) = open_input(cx, input);
     cx.run_until_parked();
     cx.update(|window, cx| assert!(window.is_action_available(&crate::ToggleCsd, cx)));
@@ -359,15 +353,17 @@ fn unreadable_project_never_reuses_the_previous_snapshot() {
     let crate::Input::Project(first) = input else {
         panic!()
     };
-    assert!(first.csd.is_some());
+    assert!(first.csd().is_some());
     dir.close().unwrap();
-    let crate::Input::Project(second) = crate::open_input(first.path).unwrap() else {
+    let crate::Input::Project(second) =
+        crate::open_input(first.path().map(std::path::Path::to_path_buf)).unwrap()
+    else {
         panic!()
     };
-    assert!(second.csd.is_none());
+    assert!(second.csd().is_none());
     assert!(
         second
-            .diagnostics
+            .diagnostics()
             .join("\n")
             .contains("Cannot read project")
     );
@@ -383,7 +379,7 @@ fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &m
             let super::Playback::Project(preview) = &shell.playback else {
                 panic!()
             };
-            let csd = preview.read(cx).csd.clone().unwrap();
+            let csd = preview.read(cx).csd().unwrap();
             let source = shell.groups[0].1[0]
                 .read(cx)
                 .content
@@ -430,6 +426,50 @@ fn project_reset_preserves_readonly_generated_csd_and_only_project_panels(cx: &m
 }
 
 #[gpui::test]
+fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppContext) {
+    use crate::project::{Command, Preview};
+
+    let (shell, cx) = open_input(cx, crate::Input::from(Preview::untitled()));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let super::Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let score = project.read(cx).draft.as_ref().unwrap().score.clone();
+            let generated = shell.project_panels.as_ref().unwrap().generated.clone();
+            let center = &mut shell.groups[0].1;
+            center.rotate_right(1);
+            assert_eq!(center[0], generated);
+            let untouched = center.last().unwrap().clone();
+            let orchestra = untouched.read(cx).content.entity_id();
+            shell.layout(window, cx);
+
+            score.update(cx, |s, cx| s.set_value("i1 0 2 330 0.2", window, cx));
+            shell.project_command(Command::Apply, window, cx);
+
+            let source = generated
+                .read(cx)
+                .content
+                .clone()
+                .downcast::<Source>()
+                .ok()
+                .unwrap();
+            assert!(source.read(cx).editor.read(cx).value().contains("330"));
+            assert_eq!(untouched.read(cx).content.entity_id(), orchestra);
+            assert!(
+                shell
+                    .area
+                    .read(cx)
+                    .layout(DockPlacement::Center)
+                    .unwrap()
+                    .contains_panel(generated.entity_id().into())
+            );
+        });
+    });
+}
+
+#[gpui::test]
 fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppContext) {
     use crate::project::Command;
     let dir = tempfile::tempdir().unwrap();
@@ -452,8 +492,8 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
         shell.update(cx, |shell, cx| {
             shell.project_command(Command::Apply, window, cx)
         });
-        assert!(preview.read(cx).csd.is_none());
-        assert!(preview.read(cx).history.as_ref().unwrap().dirty());
+        assert!(preview.read(cx).csd().is_none());
+        assert!(preview.read(cx).history().unwrap().dirty());
         score
     });
     cx.run_until_parked();
@@ -469,14 +509,13 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
             assert!(
                 preview
                     .read(cx)
-                    .csd
-                    .as_ref()
+                    .csd()
                     .unwrap()
                     .contains("i1\t0.0\t2\t440\t0.2")
             );
-            assert!(!preview.read(cx).history.as_ref().unwrap().dirty());
+            assert!(!preview.read(cx).history().unwrap().dirty());
             shell.project_command(Command::Redo, window, cx);
-            assert!(preview.read(cx).csd.is_none());
+            assert!(preview.read(cx).csd().is_none());
             assert_eq!(shell.player.read(cx).status(), "Ready");
         });
     });
@@ -527,15 +566,15 @@ fn project_reconciles_playback_only_on_committed_changes(cx: &mut TestAppContext
         assert!(!command(Command::Undo, window, cx));
         assert!(preview.read(cx).pending(cx));
         assert!(command(Command::Apply, window, cx));
-        let generated = preview.read(cx).csd.clone().unwrap();
+        let generated = preview.read(cx).csd().unwrap();
         assert!(generated.contains("660"));
         assert!(command(Command::Undo, window, cx));
-        assert_ne!(preview.read(cx).csd.as_ref(), Some(&generated));
+        assert_ne!(preview.read(cx).csd(), Some(generated.clone()));
         assert!(command(Command::Redo, window, cx));
-        assert_eq!(preview.read(cx).csd.as_ref(), Some(&generated));
+        assert_eq!(preview.read(cx).csd(), Some(generated.clone()));
         assert!(!command(Command::Save, window, cx));
         assert_eq!(stops, 3);
-        assert!(!preview.read(cx).history.as_ref().unwrap().dirty());
+        assert!(!preview.read(cx).history().unwrap().dirty());
         assert!(
             std::fs::read_to_string(path)
                 .unwrap()
@@ -663,15 +702,7 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
     cx.update(|window, cx| {
         assert!(score(cx).focus_handle(cx).is_focused(window));
         assert_eq!(score(cx).read(cx).value().as_ref(), "draft");
-        assert!(
-            preview
-                .read(cx)
-                .history
-                .as_ref()
-                .unwrap()
-                .undo_label()
-                .is_none()
-        );
+        assert!(preview.read(cx).history().unwrap().undo_label().is_none());
     });
     click(cx, "score-0");
     edit(cx, "later");
@@ -686,16 +717,16 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
     answer(cx, "Apply");
     cx.update(|window, cx| {
         assert_eq!(score(cx).read(cx).value().as_ref(), "i1 0 2 440 0.2");
-        let generated = preview.read(cx).csd.clone().unwrap();
+        let generated = preview.read(cx).csd().unwrap();
         assert!(generated.contains("660"));
-        let dirty = |cx: &gpui::App| preview.read(cx).history.as_ref().unwrap().dirty();
+        let dirty = |cx: &gpui::App| preview.read(cx).history().unwrap().dirty();
         assert!(dirty(cx));
         shell.update(cx, |s, cx| {
             s.project_command(Command::Undo, window, cx);
             assert!(!dirty(cx));
-            assert!(preview.read(cx).csd.as_ref().unwrap().contains("550"));
+            assert!(preview.read(cx).csd().unwrap().contains("550"));
             s.project_command(Command::Redo, window, cx);
-            assert_eq!(preview.read(cx).csd.as_ref(), Some(&generated));
+            assert_eq!(preview.read(cx).csd(), Some(generated.clone()));
             std::fs::write(&path, "other").unwrap();
             s.project_command(Command::Save, window, cx);
             assert!(dirty(cx));
@@ -706,7 +737,7 @@ fn nested_score_selection_tracks_layout_and_protects_edits(cx: &mut TestAppConte
         });
     });
     let reopened = Preview::open(path, true);
-    let targets = reopened.history.unwrap().document().score_targets();
+    let targets = reopened.history().unwrap().document().score_targets();
     assert_eq!(targets[0].text, "i1 0 2 440 0.2");
     assert_eq!(targets[1].text, "i1 0 2 660 0.2");
 }
@@ -728,7 +759,7 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
     let ready = Preview::open(path.clone(), true);
     assert!(
         ready
-            .csd
+            .csd()
             .as_deref()
             .is_some_and(|csd| csd.contains("gkgain"))
     );
@@ -745,13 +776,13 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
     });
     let state = |cx: &gpui::App| {
         let p = preview.read(cx);
-        assert!(p.csd.is_none());
+        assert!(p.csd().is_none());
         assert!(
-            p.diagnostics.join(" ").contains("control variable"),
+            p.diagnostics().join(" ").contains("control variable"),
             "{:?}",
-            p.diagnostics
+            p.diagnostics()
         );
-        let h = p.history.as_ref().unwrap();
+        let h = p.history().unwrap();
         assert!(h.document().score_targets().is_empty());
         let data = h.document().project().unwrap();
         assert!(data.view().arrangement_id.is_none() && data.view().instrument_text.is_none());
@@ -789,7 +820,7 @@ fn title_history_and_save_work_without_instruments_or_a_renderable_score(cx: &mu
             assert!(!state(cx).1);
             assert!(!s.player.read(cx).active());
             let reopened = Preview::open(path.clone(), true);
-            let saved = reopened.history.unwrap();
+            let saved = reopened.history().unwrap();
             assert_eq!(saved.document().project().unwrap().save_xml(), edited.0);
         });
     });
@@ -820,8 +851,8 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
             panic!()
         };
         assert!(p.read(cx).java_enabled());
-        assert!(p.read(cx).diagnostics.is_empty());
-        assert!(p.read(cx).csd.is_none());
+        assert!(p.read(cx).diagnostics().is_empty());
+        assert!(p.read(cx).csd().is_none());
         assert_eq!(shell.read(cx).player.read(cx).status(), "Ready");
         p.clone()
     });
@@ -846,7 +877,7 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert_eq!(shell.read(cx).player.read(cx).status(), "Stopped");
-        assert!(preview.read(cx).diagnostics.is_empty());
+        assert!(preview.read(cx).diagnostics().is_empty());
         let (_, doc) = preview.read(cx).java_snapshot().unwrap();
         assert_eq!(doc.project().unwrap().view().score_text, "i1 0 2 880 0.2");
     });
@@ -857,11 +888,11 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
         let player = shell.read(cx).player.read(cx);
         assert!(player.failed && !player.active());
         assert!(player.messages().contains("Cannot open Java helper"));
-        assert!(preview.read(cx).csd.is_none());
+        assert!(preview.read(cx).csd().is_none());
         assert!(
             preview
                 .read(cx)
-                .diagnostics
+                .diagnostics()
                 .join(" ")
                 .contains("missing.jar")
         );
@@ -899,7 +930,7 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             let super::Playback::Project(preview) = &shell.playback else {
                 panic!()
             };
-            assert!(preview.read(cx).history.is_none());
+            assert!(preview.read(cx).history().is_none());
             let (_, doc) = preview.read(cx).java_snapshot().unwrap();
             let csd = doc.to_csd().unwrap();
             let prepare = |cx: &mut gpui::App| shell.player.update(cx, |p, _| p.prepare());
@@ -918,7 +949,7 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             shell.finish_java(&stale, Ok("stale".into()), window, cx, |_, _, _, _| {
                 panic!("started stale audio")
             });
-            assert!(preview.read(cx).csd.is_none());
+            assert!(preview.read(cx).csd().is_none());
             let mut starts = 0;
             shell.finish_java(&retry, Ok(csd.clone()), window, cx, |_, text, cwd, _| {
                 assert_eq!(text, csd);
@@ -926,8 +957,8 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
                 starts += 1;
             });
             assert_eq!(starts, 1);
-            assert_eq!(preview.read(cx).csd.as_deref(), Some(csd.as_str()));
-            assert!(preview.read(cx).diagnostics.is_empty());
+            assert_eq!(preview.read(cx).csd().as_deref(), Some(csd.as_str()));
+            assert!(preview.read(cx).diagnostics().is_empty());
         })
     });
 }

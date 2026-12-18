@@ -14,7 +14,7 @@ use crate::{
     editor::Source,
     engine::Player,
     panels::{Output, ScoreEditor, Syntax},
-    project::{Command, Preview, Unavailable},
+    project::{Command, Preview, ProjectDetails, Selection, Target, Unavailable},
 };
 use gpui_kit::{
     component::{ActiveTheme, dock::*},
@@ -105,12 +105,19 @@ impl DockExtent {
     }
 }
 
+struct ProjectPanels {
+    generated: Entity<Pane>,
+    details: PanelId,
+    score_editor: Option<PanelId>,
+}
+
 pub struct Workbench {
     extents: [DockExtent; 2],
     geometry: Option<(Size<Pixels>, f32)>,
     area: Entity<DockArea>,
     groups: [(DockPlacement, Vec<Entity<Pane>>); 3],
     timeline: Option<Entity<Timeline>>,
+    project_panels: Option<ProjectPanels>,
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
@@ -156,11 +163,12 @@ impl Workbench {
         })
         .detach();
         let mut timeline = None;
+        let mut project_panels = None;
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window);
-                if preview.history.is_some()
-                    && let Some(path) = preview.path.as_deref()
+                if preview.history().is_some()
+                    && let Some(path) = preview.path()
                 {
                     crate::recents::record(path, cx);
                 }
@@ -169,7 +177,9 @@ impl Workbench {
                     preview.reset_draft(window, cx);
                     preview
                 });
-                if let Some(history) = preview.read(cx).history.as_ref() {
+                let mut timeline_pane = None;
+                let mut score_editor = None;
+                if let Some(history) = preview.read(cx).history() {
                     // Text and transport edits leave placements and IDs unchanged. They
                     // stay fixed for the lifetime of this workbench.
                     let groups = history.document().score_timeline();
@@ -199,49 +209,41 @@ impl Workbench {
                     .detach();
                     cx.observe(&score, |_, _, cx| cx.notify()).detach();
                     timeline = Some(score.clone());
-                    center.push(pane("Score", score, cx));
+                    let tab = pane("Score", score, cx);
+                    timeline_pane = Some(tab.clone());
+                    center.push(tab);
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
                     center.push(pane("Orchestra", orchestra, cx));
-                    let score_panel = preview.read(cx).selected_score().is_some().then(|| {
+                    score_editor = preview.read(cx).selected_score().is_some().then(|| {
                         let editor = cx.new(|cx| ScoreEditor::new(preview.clone(), cx));
                         let editor = pane("Score Object Editor", editor, cx);
                         let id = PanelId::from(editor.entity_id());
                         bottom.push(editor);
                         id
                     });
-                    cx.subscribe_in(
-                        &preview,
-                        window,
-                        move |this, preview, event: &crate::project::Selection, window, cx| {
-                            if event.apply {
-                                this.project_command(Command::Apply, window, cx);
-                                if preview.read(cx).pending(cx) {
-                                    return;
-                                }
-                            }
-                            if matches!(event.target, crate::project::Target::Score(_))
-                                && let Some(editor) = score_panel
-                            {
-                                this.show_panel(this.groups[1].1[0].entity_id().into(), window, cx);
-                                this.show_panel(editor, window, cx);
-                            }
-                            preview.update(cx, |p, cx| p.accept_selection(event, window, cx));
-                        },
-                    )
-                    .detach();
+                    cx.subscribe_in(&preview, window, Self::select_project_target)
+                        .detach();
                     cx.observe_in(&preview, window, |_, project, window, cx| {
                         let p = project.read(cx);
                         window.set_window_edited(
-                            p.pending(cx) || p.history.as_ref().is_some_and(|h| h.dirty()),
+                            p.pending(cx) || p.history().is_some_and(|h| h.dirty()),
                         );
                         cx.notify();
                     })
                     .detach();
                 }
-                let tab = cx.new(|cx| Self::project_pane(&preview, window, cx));
-                center.push(tab);
-                window.focus(&Focusable::focus_handle(&center[0], cx), cx);
-                right.push(pane("Project details", preview.clone(), cx));
+                let generated = cx.new(|cx| Self::project_pane(&preview, window, cx));
+                let first = timeline_pane.as_ref().unwrap_or(&generated);
+                window.focus(&Focusable::focus_handle(first, cx), cx);
+                center.push(generated.clone());
+                let details = cx.new(|cx| ProjectDetails::new(preview.clone(), cx));
+                let details = pane("Project details", details, cx);
+                project_panels = Some(ProjectPanels {
+                    generated,
+                    details: details.entity_id().into(),
+                    score_editor,
+                });
+                right.push(details);
                 Playback::Project(preview)
             }
             Input::Editor {
@@ -291,6 +293,7 @@ impl Workbench {
             area,
             groups,
             timeline,
+            project_panels,
             playback,
             player,
             output,
@@ -333,9 +336,9 @@ impl Workbench {
                 }
                 area.set_dock(*placement, tabs, window, cx);
             }
-            for (placement, _) in &self.groups[1..] {
-                if area.has_dock(*placement) && !area.is_dock_open(*placement) {
-                    area.toggle_dock(*placement, window, cx);
+            for placement in [DockPlacement::Right, DockPlacement::Bottom] {
+                if area.has_dock(placement) && !area.is_dock_open(placement) {
+                    area.toggle_dock(placement, window, cx);
                 }
             }
         });
@@ -414,7 +417,7 @@ impl Workbench {
     }
 
     fn project_pane(preview: &Entity<Preview>, window: &mut Window, cx: &mut App) -> Pane {
-        if let Some(csd) = preview.read(cx).csd.clone() {
+        if let Some(csd) = preview.read(cx).csd() {
             let source = cx.new(|cx| Source::generated(&csd, window, cx));
             Pane {
                 title: "Generated CSD",
@@ -435,6 +438,32 @@ impl Workbench {
         }
     }
 
+    fn select_project_target(
+        &mut self,
+        project: &Entity<Preview>,
+        selection: &Selection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !project.read(cx).selection_is_current(&selection.target) {
+            return;
+        }
+        if selection.apply {
+            self.project_command(Command::Apply, window, cx);
+            if project.read(cx).pending(cx) {
+                return;
+            }
+        }
+        if matches!(selection.target, Target::Score(_))
+            && let Some(panels) = &self.project_panels
+            && let Some(editor) = panels.score_editor
+        {
+            self.show_panel(panels.details, window, cx);
+            self.show_panel(editor, window, cx);
+        }
+        project.update(cx, |p, cx| p.accept_selection(selection, window, cx));
+    }
+
     fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
         let Playback::Project(preview) = &self.playback else {
             return;
@@ -443,7 +472,7 @@ impl Workbench {
             if self.picking {
                 return;
             }
-            if preview.read(cx).path.is_none() {
+            if preview.read(cx).path().is_none() {
                 self.save_as(window, cx);
                 return;
             }
@@ -477,10 +506,8 @@ impl Workbench {
     }
 
     fn update_project_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Playback::Project(preview) = &self.playback {
-            // The generated tab is always last in the default project layout,
-            // even if the user has dragged it elsewhere.
-            let tab = self.groups[0].1.last().unwrap();
+        if let (Playback::Project(preview), Some(panels)) = (&self.playback, &self.project_panels) {
+            let tab = &panels.generated;
             let focused = Focusable::focus_handle(tab, cx).is_focused(window);
             tab.update(cx, |pane, cx| {
                 *pane = Self::project_pane(preview, window, cx);
@@ -531,7 +558,7 @@ impl Workbench {
                 Playback::Editor(..) => true,
                 Playback::Project(preview) => {
                     let preview = preview.read(cx);
-                    preview.csd.is_some() || preview.java_enabled()
+                    preview.csd().is_some() || preview.java_enabled()
                 }
             }
     }
@@ -564,8 +591,7 @@ impl Workbench {
             });
             let looping = preview
                 .read(cx)
-                .transport
-                .as_ref()
+                .transport()
                 .is_some_and(|t| t.patch.range.looping);
             cx.spawn_in(window, async move |shell, cx| {
                 let result = worker.await;
@@ -591,12 +617,10 @@ impl Workbench {
                     }
                     Playback::Project(preview) => {
                         let preview = preview.read(cx);
-                        if let Some(csd) = preview.csd.clone() {
+                        if let Some(csd) = preview.csd() {
                             let dir = preview.directory().map(PathBuf::from);
-                            let looping = preview
-                                .transport
-                                .as_ref()
-                                .is_some_and(|t| t.patch.range.looping);
+                            let looping =
+                                preview.transport().is_some_and(|t| t.patch.range.looping);
                             player.start_project(&csd, dir.as_deref(), looping, cx);
                         }
                     }
@@ -633,16 +657,16 @@ impl Render for Workbench {
             Playback::Project(project) => Some(project.read(cx)),
             _ => None,
         };
-        let history = p.and_then(|p| p.history.as_ref());
+        let history = p.and_then(Preview::history);
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
-        let can_cue = p.is_some_and(|p| p.transport.is_some() && p.can_set_range(cx));
+        let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
         let can_undo = !pending && history.is_some_and(|h| h.undo_label().is_some());
         let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());
         let checks = crate::menus::PlaybackChecks {
-            follow: p.is_some_and(|p| p.follow),
+            follow: self.follow(cx),
             looping: p
-                .and_then(|p| p.transport.as_ref())
+                .and_then(Preview::transport)
                 .is_some_and(|t| t.patch.range.looping),
         };
         if cfg!(target_os = "macos") && window.is_window_active() {

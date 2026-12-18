@@ -42,7 +42,7 @@ fn setup(
         let Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
         };
-        assert!(p.read(cx).csd.is_some(), "{:?}", p.read(cx).diagnostics);
+        assert!(p.read(cx).csd().is_some(), "{:?}", p.read(cx).diagnostics());
         p.clone()
     });
     show(&mut view, &shell);
@@ -87,7 +87,7 @@ fn edit(view: &mut VisualTestContext, project: &Entity<Preview>, text: &'static 
 fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppContext) {
     let (dir, shell, project, mut view) = setup(cx);
     let (instruments, scores) = cx.read(|cx| {
-        let h = project.read(cx).history.as_ref().unwrap();
+        let h = project.read(cx).history().unwrap();
         (
             h.document().instrument_targets(),
             h.document().score_targets(),
@@ -121,7 +121,7 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
     cx.read(|cx| {
         let p = project.read(cx);
         assert!(!p.pending(cx));
-        let history = p.history.as_ref().unwrap();
+        let history = p.history().unwrap();
         assert!(history.dirty());
         assert_eq!(history.undo_label(), Some("Edit score and instrument"));
         let after = history.document().instrument_targets();
@@ -129,7 +129,7 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
         assert_eq!(after[1].id, instruments[1].id);
         assert_eq!(after[1].text.as_deref(), Some(BODY));
         assert_eq!(after[2], instruments[2]);
-        assert!(p.csd.as_ref().unwrap().contains("poscil 0.02, 330"));
+        assert!(p.csd().unwrap().contains("poscil 0.02, 330"));
     });
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-s"
@@ -139,14 +139,14 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
     view.run_until_parked();
     let file = dir.path().join("voices.blue");
     let saved = Preview::open(file.clone(), true);
-    let doc = saved.history.as_ref().unwrap().document();
+    let doc = saved.history().unwrap().document();
     assert_eq!(doc.instrument_targets()[1].text.as_deref(), Some(BODY));
     assert_eq!(doc.score_targets()[0].text, "i2 0 2 330");
     assert!(fs::read_to_string(file).unwrap().contains("# retained"));
     view.dispatch_action(crate::UndoProject);
     cx.read(|cx| {
         let p = project.read(cx);
-        let h = p.history.as_ref().unwrap();
+        let h = p.history().unwrap();
         assert_eq!(h.document().instrument_targets(), instruments);
         assert_eq!(h.document().score_targets(), scores);
         assert!(h.dirty());
@@ -156,13 +156,13 @@ fn second_instrument_and_score_share_one_undo_and_savepoint(cx: &mut TestAppCont
     view.dispatch_action(crate::RedoProject);
     cx.read(|cx| {
         let p = project.read(cx);
-        let h = p.history.as_ref().unwrap();
+        let h = p.history().unwrap();
         assert!(!h.dirty());
         assert_eq!(
             h.document().project().unwrap().save_xml(),
             doc.project().unwrap().save_xml()
         );
-        assert_eq!(p.csd, saved.csd);
+        assert_eq!(p.csd(), saved.csd());
     });
 }
 
@@ -190,11 +190,11 @@ fn switch_answers_are_bound_to_the_current_body_and_protect_scripts(cx: &mut Tes
         let preview = p.read(cx);
         assert_eq!(
             preview.selected_instrument(),
-            Some(preview.instruments[0].id.as_str())
+            Some(preview.instruments()[0].id.as_str())
         );
         assert_eq!(original.read(cx).value().as_ref(), BODY);
         assert!(preview.pending(cx));
-        assert!(!preview.history.as_ref().unwrap().dirty());
+        assert!(!preview.history().unwrap().dirty());
     });
     click(&mut view, "instrument-1");
     cx.simulate_prompt_answer("Apply");
@@ -209,19 +209,19 @@ fn switch_answers_are_bound_to_the_current_body_and_protect_scripts(cx: &mut Tes
         let preview = p.read(cx);
         assert_eq!(
             preview.selected_instrument(),
-            Some(preview.instruments[2].id.as_str())
+            Some(preview.instruments()[2].id.as_str())
         );
         assert!(preview.draft.as_ref().unwrap().body.is_none());
-        assert_eq!(preview.instruments[0].text.as_deref(), Some(BODY));
+        assert_eq!(preview.instruments()[0].text.as_deref(), Some(BODY));
         assert!(
-            preview.instruments[1]
+            preview.instruments()[1]
                 .text
                 .as_ref()
                 .unwrap()
                 .contains("220")
         );
         assert_eq!(
-            preview.history.as_ref().unwrap().undo_label(),
+            preview.history().unwrap().undo_label(),
             Some("Edit GenericInstrument body")
         );
     });
@@ -252,8 +252,11 @@ fn invalid_body_blocks_switch_without_touching_the_run_or_file(cx: &mut TestAppC
     cx.read(|cx| {
         let p = p.read(cx);
         assert!(p.pending(cx));
-        assert_eq!(p.selected_instrument(), Some(p.instruments[0].id.as_str()));
-        assert!(p.history.as_ref().unwrap().undo_label().is_none());
+        assert_eq!(
+            p.selected_instrument(),
+            Some(p.instruments()[0].id.as_str())
+        );
+        assert!(p.history().unwrap().undo_label().is_none());
     });
     assert_eq!(fs::read_to_string(file).unwrap(), original);
 }
@@ -316,7 +319,7 @@ fn applying_and_saving_keep_the_instrument_selection(cx: &mut TestAppContext) {
         cx.read(|cx| {
             let p = p.read(cx);
             assert!(!p.pending(cx));
-            assert_eq!(p.history.as_ref().unwrap().dirty(), !save);
+            assert_eq!(p.history().unwrap().dirty(), !save);
             let body = p.draft.as_ref().unwrap().body.as_ref().unwrap();
             assert_eq!(body, &editor);
             assert_eq!(body.read(cx).selections(), vec![(5..10, false)]);

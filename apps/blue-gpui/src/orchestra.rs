@@ -27,7 +27,7 @@ impl Render for Orchestra {
         let p = self.project.read(cx);
         let selected = p.selected_instrument();
         let current = p
-            .instruments
+            .instruments()
             .iter()
             .find(|i| Some(i.id.as_str()) == selected);
         let body = p.draft.as_ref().and_then(|d| d.body.as_ref());
@@ -64,7 +64,7 @@ impl Render for Orchestra {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .children(p.instruments.iter().enumerate().map(|(i, assignment)| {
+                            .children(p.instruments().iter().enumerate().map(|(i, assignment)| {
                                 let id = assignment.id.clone();
                                 let kind = assignment
                                     .kind

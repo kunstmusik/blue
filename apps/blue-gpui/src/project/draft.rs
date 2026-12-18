@@ -1,11 +1,12 @@
 //! A single shared draft captures the selected score, assignment and title
 //! against the same document revision. All confirmations check the live buffers.
-use super::Preview;
+use super::{ProjectEditor, ScoreFocused, ScoreTarget};
 use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectPatch};
 use gpui_kit::{
     component::input::{EditorState, InputEvent, TabSize},
     *,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(PartialEq)]
 struct Values {
@@ -15,6 +16,7 @@ struct Values {
 }
 
 pub(crate) struct EditSnapshot {
+    id: u64,
     revision: u64,
     values: Option<Values>,
 }
@@ -28,7 +30,7 @@ pub(crate) struct Selection {
     pub target: Target,
     pub apply: bool,
 }
-impl EventEmitter<Selection> for Preview {}
+impl EventEmitter<Selection> for ProjectEditor {}
 
 pub(crate) struct Draft {
     pub(super) base: ProjectPatch,
@@ -84,7 +86,7 @@ fn score_buffer(
     }
 }
 
-impl Preview {
+impl ProjectEditor {
     pub fn reset_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.build_draft(None, window, cx);
     }
@@ -94,25 +96,26 @@ impl Preview {
     }
 
     fn build_draft(&mut self, next: Option<&Target>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(h) = &self.history else { return };
+        let Some(h) = self.history() else { return };
         let score_id = match next {
             Some(Target::Score(id)) => Some(id.as_str()),
             _ => self
                 .selected_score()
-                .or_else(|| self.targets.first().map(|s| s.id.as_str())),
+                .or_else(|| self.session.targets.first().map(|s| s.id.as_str())),
         };
         let instrument_id = match next {
             Some(Target::Instrument(id)) => Some(id.as_str()),
             _ => self
                 .selected_instrument()
-                .or_else(|| self.instruments.first().map(|i| i.id.as_str())),
+                .or_else(|| self.instruments().first().map(|i| i.id.as_str())),
         };
         let target = self
+            .session
             .targets
             .iter()
             .find(|s| Some(s.id.as_str()) == score_id);
         let instrument = self
-            .instruments
+            .instruments()
             .iter()
             .find(|i| Some(i.id.as_str()) == instrument_id);
         if score_id.is_some() != target.is_some() || instrument_id.is_some() != instrument.is_some()
@@ -128,14 +131,22 @@ impl Preview {
             })
         });
         let title_text = h.document().project().unwrap().view().title;
-        let title = cx.new(|cx| {
-            EditorState::new(window, cx)
-                .line_number(false)
-                .folding(false)
-                .indent_guides(false)
-                .default_value(title_text.to_owned())
-        });
         let previous = self.draft.as_deref();
+        let title = previous
+            .filter(|draft| {
+                draft.base.edit.title.as_deref() == Some(title_text)
+                    && draft.title.read(cx).value().as_ref() == title_text
+            })
+            .map(|draft| draft.title.clone())
+            .unwrap_or_else(|| {
+                cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .line_number(false)
+                        .folding(false)
+                        .indent_guides(false)
+                        .default_value(title_text.to_owned())
+                })
+            });
         let score = score_buffer(previous, score_id, original, window, cx);
         let body = instrument_edit.as_ref().map(|i| {
             previous
@@ -203,19 +214,28 @@ impl Preview {
                 != d.base.edit.instrument.as_ref().map(|i| i.text.as_str())
     }
 
-    pub(crate) fn begin_prompt(&mut self, cx: &App) -> Option<EditSnapshot> {
-        if self.prompting {
+    pub(crate) fn begin_prompt(&mut self, cx: &mut Context<Self>) -> Option<EditSnapshot> {
+        if self.prompt.is_some() {
             return None;
         }
-        self.prompting = true;
+        // The nonce also distinguishes prompts for different project entities.
+        static NEXT_PROMPT: AtomicU64 = AtomicU64::new(0);
+        let id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
+        self.prompt = Some(id);
+        cx.notify();
         Some(EditSnapshot {
+            id,
             revision: self.revision,
             values: self.draft_values(cx),
         })
     }
 
-    pub(crate) fn finish_prompt(&mut self, snapshot: EditSnapshot, cx: &App) -> bool {
-        self.prompting = false;
+    pub(crate) fn finish_prompt(&mut self, snapshot: EditSnapshot, cx: &mut Context<Self>) -> bool {
+        if self.prompt != Some(snapshot.id) {
+            return false;
+        }
+        self.prompt = None;
+        cx.notify();
         snapshot.revision == self.revision && snapshot.values == self.draft_values(cx)
     }
 
@@ -223,9 +243,10 @@ impl Preview {
         self.draft.as_ref()?.base.target.as_deref()
     }
 
-    pub(crate) fn selected_phrase(&self) -> Option<(usize, &super::ScoreTarget)> {
+    pub(crate) fn selected_phrase(&self) -> Option<(usize, &ScoreTarget)> {
         let id = self.selected_score()?;
-        self.targets
+        self.session
+            .targets
             .iter()
             .enumerate()
             .find(|(_, target)| target.id == id)
@@ -235,8 +256,7 @@ impl Preview {
         if let Some(draft) = &self.draft
             && let Some((index, _)) = self.selected_phrase()
         {
-            self.revealed.set(None);
-            self.score_scroll.scroll_to_item(index);
+            cx.emit(ScoreFocused(index));
             draft
                 .score
                 .update(cx, |editor, cx| editor.focus(window, cx));
@@ -251,12 +271,27 @@ impl Preview {
         }
     }
 
+    pub(crate) fn selection_is_current(&self, target: &Target) -> bool {
+        self.prompt.is_none()
+            && self.draft.is_some()
+            && match target {
+                Target::Score(id) => self.session.targets.iter().any(|score| score.id == *id),
+                Target::Instrument(id) => self
+                    .instruments()
+                    .iter()
+                    .any(|instrument| instrument.id == *id),
+            }
+    }
+
     pub(crate) fn accept_selection(
         &mut self,
         selection: &Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !self.selection_is_current(&selection.target) {
+            return;
+        }
         if !self.matches_target(&selection.target) {
             self.build_draft(Some(&selection.target), window, cx);
         }
@@ -273,7 +308,7 @@ impl Preview {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.prompting || self.draft.is_none() {
+        if !self.selection_is_current(&target) {
             return;
         }
         let same = self.matches_target(&target);
@@ -336,10 +371,10 @@ impl Preview {
     // The window owns the prompt. Coalesce close requests and never apply an
     // answer to edits made after the prompt was opened.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.prompting {
+        if self.prompt.is_some() {
             return false;
         }
-        if !self.pending(cx) && !self.history.as_ref().is_some_and(|h| h.dirty()) {
+        if !self.pending(cx) && !self.history().is_some_and(|h| h.dirty()) {
             return true;
         }
         let snapshot = self.begin_prompt(cx).unwrap();
@@ -364,5 +399,79 @@ impl Preview {
             })
             .detach();
         false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ProjectEditor, Selection, Target};
+    use crate::project::ProjectDetails;
+    use gpui_kit::{self as gpui, AppContext, TestAppContext, component::Root};
+    use std::path::PathBuf;
+
+    #[gpui::test]
+    fn selecting_another_score_preserves_the_title_editor(cx: &mut TestAppContext) {
+        cx.update(gpui::init);
+        let mut project = None;
+        let (_, view) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = ProjectEditor::open(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../rust/crates/blue-data/tests/targets.blue"),
+                    true,
+                );
+                editor.reset_draft(window, cx);
+                editor
+            });
+            project = Some(editor.clone());
+            Root::new(cx.new(|cx| ProjectDetails::new(editor, cx)), window, cx)
+        });
+        let project = project.unwrap();
+        view.update(|window, cx| {
+            let draft = project.read(cx).draft.as_ref().unwrap();
+            let title = draft.title.clone();
+            let old_score = draft.score.clone();
+            title.update(cx, |title, cx| {
+                title.focus(window, cx);
+                title.set_selected_range(1..4, cx);
+            });
+
+            let target = project.read(cx).session.targets[1].id.clone();
+            project.update(cx, |project, cx| {
+                project.accept_selection(
+                    &Selection {
+                        target: Target::Score(target.clone()),
+                        apply: false,
+                    },
+                    window,
+                    cx,
+                );
+            });
+
+            let project = project.read(cx);
+            let draft = project.draft.as_ref().unwrap();
+            assert_eq!(project.selected_score(), Some(target.as_str()));
+            assert_ne!(draft.score, old_score);
+            assert_eq!(draft.title, title);
+            assert_eq!(title.read(cx).selections(), vec![(1..4, false)]);
+            assert!(!project.pending(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_reply_for_a_replaced_editor_cannot_clear_the_current_prompt(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let previous = cx.new(|_| ProjectEditor::untitled());
+            let current = cx.new(|_| ProjectEditor::untitled());
+            let previous_reply =
+                previous.update(cx, |project, cx| project.begin_prompt(cx).unwrap());
+            current.update(cx, |project, cx| {
+                let current_reply = project.begin_prompt(cx).unwrap();
+                assert!(!project.finish_prompt(previous_reply, cx));
+                assert!(project.begin_prompt(cx).is_none());
+                assert!(project.finish_prompt(current_reply, cx));
+                assert!(project.begin_prompt(cx).is_some());
+            });
+        });
     }
 }

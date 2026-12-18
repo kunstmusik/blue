@@ -98,13 +98,13 @@ impl Welcome {
 
     fn load_project(path: PathBuf, window: &mut Window, cx: &mut App) {
         let preview = Preview::open(path.clone(), true);
-        if preview.history.is_some() {
+        if preview.history().is_some() {
             Self::enter_workbench(preview, window, cx);
         } else {
             let message = format!(
                 "Could not open {}.\n\n{}",
                 path.display(),
-                preview.diagnostics.join("\n")
+                preview.diagnostics().join("\n")
             );
             files::alert(&message, window, cx);
         }

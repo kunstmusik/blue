@@ -135,7 +135,7 @@ impl Workbench {
         let Playback::Project(project) = &self.playback else {
             return;
         };
-        if self.picking || project.read(cx).history.is_none() {
+        if self.picking || project.read(cx).history().is_none() {
             return;
         }
         let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {

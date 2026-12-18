@@ -29,7 +29,7 @@ fn setup(
         let Playback::Project(p) = &shell.read(cx).playback else {
             panic!()
         };
-        assert!(p.read(cx).csd.is_some(), "{:?}", p.read(cx).diagnostics);
+        assert!(p.read(cx).csd().is_some(), "{:?}", p.read(cx).diagnostics());
         p.clone()
     });
     (dir, shell, p, view)
@@ -44,24 +44,24 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
 #[gpui::test]
 fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
     let (dir, shell, project, mut view) = setup(cx);
-    let patch = |cx: &App| project.read(cx).transport.as_ref().unwrap().patch.clone();
-    let dirty = |cx: &App| project.read(cx).history.as_ref().unwrap().dirty();
+    let patch = |cx: &App| project.read(cx).transport().unwrap().patch.clone();
+    let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
     let start = cx.read(patch);
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let (editor, csd) = cx.read(|cx| {
         let p = project.read(cx);
-        (p.draft.as_ref().unwrap().score.clone(), p.csd.clone())
+        (p.draft.as_ref().unwrap().score.clone(), p.csd())
     });
     assert_eq!(start.range.start, 0.);
     click(&mut view, "blue-follow");
-    assert!(!cx.read(|cx| project.read(cx).follow));
+    assert!(!cx.read(|cx| shell.read(cx).follow(cx)));
     view.simulate_keystrokes(if cfg!(target_os = "macos") {
         "cmd-shift-f"
     } else {
         "ctrl-shift-f"
     });
     view.run_until_parked();
-    assert!(cx.read(|cx| project.read(cx).follow));
+    assert!(cx.read(|cx| shell.read(cx).follow(cx)));
     assert!(!cx.read(dirty));
     let prepare = |v: &mut VisualTestContext| {
         v.update(|_, cx| {
@@ -79,14 +79,14 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let p = project.read(cx);
         assert_eq!(
-            playhead(p.transport.as_ref().unwrap(), one.range.start, Some(0.75)),
+            playhead(p.transport().unwrap(), one.range.start, Some(0.75)),
             ["2.50", "0:01.250"]
         );
         assert_eq!(
-            p.history.as_ref().unwrap().undo_label(),
+            p.history().unwrap().undo_label(),
             Some("Move to next marker")
         );
-        assert_ne!(p.csd, csd);
+        assert_ne!(p.csd(), csd);
         assert_eq!(p.draft.as_ref().unwrap().score, editor);
     });
     click(&mut view, "blue-next");
@@ -99,8 +99,8 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
     view.run_until_parked();
     assert!(!cx.read(dirty));
     let saved = Preview::open(dir.path().join("cues.blue"), false);
-    assert_eq!(saved.transport.unwrap().patch.range, cx.read(patch).range);
-    assert_eq!(saved.csd, cx.read(|cx| project.read(cx).csd.clone()));
+    assert_eq!(saved.transport().unwrap().patch.range, cx.read(patch).range);
+    assert_eq!(saved.csd(), cx.read(|cx| project.read(cx).csd()));
     let undo = prepare(&mut view);
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
@@ -118,13 +118,33 @@ fn cues_undo_save_and_follow_share_one_document(cx: &mut TestAppContext) {
     assert_eq!(rewound.range.end, -1.);
     assert!(rewound.range.looping);
     assert_eq!(rewound.document, start.document);
-    assert_eq!(cx.read(|cx| project.read(cx).csd.clone()), csd);
+    assert_eq!(cx.read(|cx| project.read(cx).csd()), csd);
+}
+
+#[gpui::test]
+fn cancelled_save_as_restores_loop_after_redraw(cx: &mut TestAppContext) {
+    let (_dir, _shell, project, mut view) = setup(cx);
+    let looping = |cx: &App| project.read(cx).transport().unwrap().patch.range.looping;
+    assert!(!cx.read(looping));
+
+    view.dispatch_action(crate::SaveAsProject);
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_new_path());
+    view.simulate_resize(size(px(1100.), px(800.)));
+    view.run_until_parked();
+    click(&mut view, "blue-loop");
+    assert!(!cx.read(looping));
+
+    cx.simulate_new_path_selection(|_| None);
+    view.run_until_parked();
+    click(&mut view, "blue-loop");
+    assert!(cx.read(looping));
 }
 
 #[gpui::test]
 fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut view) = setup(cx);
-    let patch = |cx: &App| project.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| project.read(cx).transport().unwrap().patch.clone();
     let old = cx.read(patch);
     click(&mut view, "blue-next");
     let current = cx.read(patch);
@@ -156,11 +176,11 @@ fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppConte
     view.run_until_parked();
     cx.read(|cx| {
         let preview = project.read(cx);
-        let csd = preview.csd.as_ref().unwrap();
+        let csd = preview.csd().unwrap();
         assert!(csd.contains("660"));
         assert!(!csd.contains("i1 0 1 220"));
         assert!(
-            preview.history.as_ref().unwrap().document().score_targets()[0]
+            preview.history().unwrap().document().score_targets()[0]
                 .text
                 .contains("220")
         );
@@ -169,7 +189,7 @@ fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppConte
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(cx.read(patch).range, old.range);
-    assert!(!cx.read(|cx| project.read(cx).history.as_ref().unwrap().dirty()));
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]
@@ -259,7 +279,7 @@ fn clock_carries_milliseconds_across_minutes() {
 
 #[test]
 fn details_preserve_large_coordinates_and_display_the_effective_clock() {
-    let mut t = Preview::untitled().transport.unwrap();
+    let mut t = Preview::untitled().transport().unwrap().clone();
     t.patch.range.start = 100_000.;
     t.patch.range.end = 100_001.;
     let lines = super::transport::details(&t, t.patch.range, Some(0.25));
@@ -309,7 +329,7 @@ fn compact_playback_menu_respects_no_ops_and_drafts(cx: &mut TestAppContext) {
     for id in ["blue-previous", "blue-next", "blue-rewind"] {
         assert!(view.debug_bounds(id).is_none());
     }
-    let patch = |cx: &App| project.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| project.read(cx).transport().unwrap().patch.clone();
     let initial = cx.read(patch);
     let token = view.update(|_, cx| {
         shell.read(cx).player.clone().update(cx, |p, cx| {
@@ -373,14 +393,7 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     assert!(!open(Bottom));
     menu(&mut view, "Playback", "Next Marker");
     assert_eq!(
-        cx.read(|cx| project
-            .read(cx)
-            .transport
-            .as_ref()
-            .unwrap()
-            .patch
-            .range
-            .start),
+        cx.read(|cx| project.read(cx).transport().unwrap().patch.range.start),
         1.
     );
     assert!(!open(Bottom));

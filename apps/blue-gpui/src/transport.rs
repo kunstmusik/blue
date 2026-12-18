@@ -129,32 +129,41 @@ impl Cue {
         (id, name, button)
     }
 
-    fn selected(self, p: &Preview) -> bool {
+    fn selected(self, p: &Preview, follow: bool) -> bool {
         match self {
-            Self::Follow => p.follow,
-            Self::Loop => p.transport.as_ref().is_some_and(|t| t.patch.range.looping),
+            Self::Follow => follow,
+            Self::Loop => p.transport().is_some_and(|t| t.patch.range.looping),
             _ => false,
         }
     }
 
     fn enabled(self, p: &Preview, cx: &App) -> bool {
-        if p.transport.is_none() {
+        if p.transport().is_none() {
             return false;
         }
         if self == Self::Follow {
-            return p.history.is_some();
+            return p.history().is_some();
         }
         p.can_set_range(cx)
     }
 }
 
 impl Workbench {
+    pub(super) fn follow(&self, cx: &App) -> bool {
+        self.timeline
+            .as_ref()
+            .map_or(matches!(self.playback, Playback::Project(_)), |timeline| {
+                timeline.read(cx).follow_playhead
+            })
+    }
+
     pub(super) fn toggle_follow(&mut self, cx: &mut Context<Self>) {
         if let Playback::Project(project) = &self.playback
             && Cue::Follow.enabled(project.read(cx), cx)
+            && let Some(timeline) = &self.timeline
         {
-            project.update(cx, |p, cx| {
-                p.follow = !p.follow;
+            timeline.update(cx, |timeline, cx| {
+                timeline.follow_playhead = !timeline.follow_playhead;
                 cx.notify();
             });
         }
@@ -165,7 +174,7 @@ impl Workbench {
             return;
         };
         let p = project.read(cx);
-        let Some(t) = &p.transport else { return };
+        let Some(t) = p.transport() else { return };
         if !cue.enabled(p, cx) {
             return;
         }
@@ -186,8 +195,7 @@ impl Workbench {
                 self.project_command(Command::Transport(&patch, "Rewind to start"), window, cx);
                 if project
                     .read(cx)
-                    .transport
-                    .as_ref()
+                    .transport()
                     .is_some_and(|t| t.patch.range == patch.range)
                 {
                     self.reveal_start(cx);
@@ -214,8 +222,8 @@ impl Workbench {
         self.project_command(Command::Transport(&patch, label), window, cx);
     }
 
-    fn cue_button(cue: Cue, project: Option<&Preview>, cx: &Context<Self>) -> Div {
-        let selected = project.is_some_and(|p| cue.selected(p));
+    fn cue_button(&self, cue: Cue, project: Option<&Preview>, cx: &Context<Self>) -> Div {
+        let selected = project.is_some_and(|p| cue.selected(p, self.follow(cx)));
         let enabled = project.is_some_and(|p| cue.enabled(p, cx));
         let (id, name, button) = cue.button(selected, cx);
         let tip = if cue == Cue::Follow {
@@ -269,7 +277,7 @@ impl Workbench {
         });
         control_row(
             layout,
-            |cue| Self::cue_button(cue, project, cx),
+            |cue| self.cue_button(cue, project, cx),
             control("blue-play", play, !blocked && !active),
             control("blue-stop", stop, active),
             audio,
@@ -284,7 +292,7 @@ impl Workbench {
         let controls = self.controls(layout, project, cx);
         let cards = display::cards(
             layout,
-            project.and_then(|p| p.transport.as_ref()),
+            project.and_then(Preview::transport),
             self.preview_range(cx),
             self.player.read(cx).elapsed(),
             cx,

@@ -86,12 +86,9 @@ fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContex
     cx.read(|cx| {
         let p = project.read(cx);
         assert!(!p.java_enabled());
-        assert!(p.diagnostics.is_empty(), "{:?}", p.diagnostics);
-        assert!(p.csd.as_ref().unwrap().contains("293.66"));
-        assert_eq!(
-            p.history.as_ref().unwrap().document().score_targets().len(),
-            1
-        );
+        assert!(p.diagnostics().is_empty(), "{:?}", p.diagnostics());
+        assert!(p.csd().unwrap().contains("293.66"));
+        assert_eq!(p.history().unwrap().document().score_targets().len(), 1);
     });
     edit(&mut view, &project, "i1 0 2 523.25");
     key(&mut view, "s");
@@ -107,7 +104,7 @@ fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContex
         cx.read(|cx| {
             let p = project.read(cx);
             assert!(!p.pending(cx));
-            let h = p.history.as_ref().unwrap();
+            let h = p.history().unwrap();
             assert_eq!(h.dirty(), dirty);
             assert_eq!(h.document().project().unwrap().save_xml() == saved, !dirty);
         })
@@ -117,7 +114,12 @@ fn untitled_is_playable_and_saves_from_the_focused_editor(cx: &mut TestAppContex
     check(true);
     view.dispatch_action(crate::RedoProject);
     check(false);
-    assert!(Preview::load(file.clone()).csd.unwrap().contains("523.25"));
+    assert!(
+        Preview::load(file.clone())
+            .csd()
+            .unwrap()
+            .contains("523.25")
+    );
     let newer = dir.path().join("newer.blue");
     fs::write(&newer, START).unwrap();
     open(cx, Input::from(Preview::open(newer.clone(), true)));
@@ -156,13 +158,13 @@ fn cancelled_duplicate_and_stale_pickers_preserve_the_draft(cx: &mut TestAppCont
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     cx.read(|cx| {
         let p = p.read(cx);
-        assert!(p.path.is_none());
+        assert!(p.path().is_none());
         assert!(p.pending(cx));
         assert_eq!(
             p.draft.as_ref().unwrap().score.read(cx).value().as_ref(),
             "i1 0 1 330"
         );
-        assert!(p.history.as_ref().unwrap().undo_label().is_none());
+        assert!(p.history().unwrap().undo_label().is_none());
     });
 }
 
@@ -198,7 +200,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
     let token = view.update(|_, cx| {
         assert_eq!(recents::paths(cx), [newer.clone(), file.clone()]);
         assert!(p.read(cx).java_enabled());
-        assert!(p.read(cx).history.as_ref().unwrap().dirty());
+        assert!(p.read(cx).history().unwrap().dirty());
         shell.read(cx).player.clone().update(cx, |s, _| s.prepare())
     });
     key(&mut view, "shift-s");
@@ -214,8 +216,8 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
         let p = p.read(cx);
         assert!(!p.java_enabled());
         assert_eq!(p.directory(), Some(dest.path()));
-        assert!(p.csd.as_ref().unwrap().contains("600"));
-        assert!(!p.history.as_ref().unwrap().dirty());
+        assert!(p.csd().unwrap().contains("600"));
+        assert!(!p.history().unwrap().dirty());
     });
 }
 
@@ -274,7 +276,7 @@ fn new_and_open_keep_independent_projects_and_quit_guards_drafts(cx: &mut TestAp
         cx.read(|cx| {
             let project = current.read(cx);
             assert!(!project.java_enabled());
-            assert!(project.history.is_some());
+            assert!(project.history().is_some());
             assert_eq!(project.pending(cx), current == p);
         });
         if window.document_path().as_ref() == Some(&file) {
@@ -360,7 +362,7 @@ fn invalid_draft_does_not_create_the_requested_file(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let p = p.read(cx);
         assert!(p.pending(cx));
-        assert!(!p.history.as_ref().unwrap().dirty());
+        assert!(!p.history().unwrap().dirty());
     });
 }
 
@@ -445,9 +447,9 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     let p = project(cx, &readonly);
     cx.read(|cx| {
         let p = p.read(cx);
-        assert!(p.history.is_none());
+        assert!(p.history().is_none());
         assert!(!p.java_enabled());
-        assert!(p.csd.is_some());
+        assert!(p.csd().is_some());
     });
     assert_eq!(view.document_path().as_deref(), Some(file.as_path()));
     let (source_shell, _) = open(cx, start(&[], &source));
@@ -460,7 +462,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
         let Playback::Project(invalid) = &invalid_shell.read(cx).playback else {
             panic!()
         };
-        assert!(invalid.read(cx).history.is_none());
+        assert!(invalid.read(cx).history().is_none());
         assert!(recents::paths(cx).is_empty());
     });
     assert!(!storage.exists());
@@ -479,7 +481,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     let readonly = project(cx, &trusted_readonly);
     cx.read(|cx| {
         assert!(readonly.read(cx).java_enabled());
-        assert!(readonly.read(cx).history.is_none());
+        assert!(readonly.read(cx).history().is_none());
         assert!(recents::paths(cx).is_empty());
     });
 
@@ -487,7 +489,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     let trusted_project = project(cx, &trusted);
     cx.read(|cx| {
         assert!(trusted_project.read(cx).java_enabled());
-        assert!(trusted_project.read(cx).history.is_some());
+        assert!(trusted_project.read(cx).history().is_some());
         assert_eq!(recents::paths(cx), std::slice::from_ref(&file));
     });
 
@@ -501,7 +503,7 @@ fn startup_modes_track_only_editable_projects_and_recent_open_disables_java(
     cx.read(|cx| {
         assert!(trusted_project.read(cx).java_enabled());
         assert!(!reopened_project.read(cx).java_enabled());
-        assert!(reopened_project.read(cx).history.is_some());
+        assert!(reopened_project.read(cx).history().is_some());
         assert!(!reopened.read(cx).player.read(cx).active());
         assert_eq!(recents::paths(cx), [file]);
     });

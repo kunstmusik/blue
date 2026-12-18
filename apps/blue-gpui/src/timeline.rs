@@ -213,6 +213,7 @@ impl EventEmitter<PickScore> for Timeline {}
 struct Location(usize, usize, usize);
 
 pub(super) struct Timeline {
+    pub(super) follow_playhead: bool,
     project: Entity<Preview>,
     groups: Vec<TimelineGroup>,
     path: Vec<Location>,
@@ -242,6 +243,7 @@ impl Timeline {
         cx.observe(&player, |_, _, cx| cx.notify()).detach();
         Self {
             player,
+            follow_playhead: true,
             gesture: None,
             last_start: None,
             reveal_zero: false,
@@ -541,8 +543,7 @@ impl Timeline {
                             let transport = this
                                 .project
                                 .read(cx)
-                                .transport
-                                .as_ref()
+                                .transport()
                                 .filter(|_| this.path.is_empty());
                             let pointer = transport.and_then(|t| {
                                 this.player.read(cx).elapsed().map(|e| t.playhead(e))
@@ -566,7 +567,7 @@ impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
-        let transport = project.transport.as_ref().filter(|_| !nested);
+        let transport = project.transport().filter(|_| !nested);
         let editable = transport.is_some() && project.can_set_range(cx);
         let viewport_rem = self.scroll.bounds().size.width / window.rem_size();
         let header = Self::header_width(viewport_rem);
@@ -604,7 +605,9 @@ impl Render for Timeline {
             |gesture| gesture.axis,
         );
         let secondary = transport.is_some_and(Transport::secondary_ruler_enabled);
-        if can_reveal && let Some(beat) = cue.or(pointer.filter(|_| project.follow)).or(reveal) {
+        if can_reveal
+            && let Some(beat) = cue.or(pointer.filter(|_| self.follow_playhead)).or(reveal)
+        {
             self.follow(axis, beat, window.rem_size());
         }
         let mut body = div()

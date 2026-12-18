@@ -183,8 +183,7 @@ fn project_without_generic_score_keeps_output_only(cx: &mut TestAppContext) {
     cx.read(|cx| {
         assert!(
             p.read(cx)
-                .history
-                .as_ref()
+                .history()
                 .unwrap()
                 .document()
                 .score_targets()
@@ -227,10 +226,10 @@ fn score_columns_and_selection_survive_commit_save_and_layout_changes(cx: &mut T
     cx.read(verify);
     let saved = Preview::open(dir.path().join("score.blue"), true);
     assert_eq!(
-        saved.history.unwrap().document().score_targets()[0].text,
+        saved.history().unwrap().document().score_targets()[0].text,
         line
     );
-    cx.read(|cx| assert!(!p.read(cx).history.as_ref().unwrap().dirty()));
+    cx.read(|cx| assert!(!p.read(cx).history().unwrap().dirty()));
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(
@@ -241,7 +240,7 @@ fn score_columns_and_selection_survive_commit_save_and_layout_changes(cx: &mut T
     view.run_until_parked();
     cx.read(|cx| {
         assert_eq!(score(cx).read(cx).value().as_ref(), line);
-        assert!(!p.read(cx).history.as_ref().unwrap().dirty());
+        assert!(!p.read(cx).history().unwrap().dirty());
     });
 }
 

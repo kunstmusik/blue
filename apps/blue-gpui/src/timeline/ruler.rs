@@ -22,8 +22,7 @@ impl Timeline {
     pub(in super::super) fn preview_range(&self, cx: &App) -> Option<RenderRange> {
         let g = self.gesture.as_ref()?;
         let project = self.project.read(cx);
-        (project.can_set_range(cx) && project.transport.as_ref()?.patch == g.base)
-            .then_some(g.preview)
+        (project.can_set_range(cx) && project.transport()?.patch == g.base).then_some(g.preview)
     }
 
     fn cancel(&mut self, cx: &mut Context<Self>) {
@@ -37,7 +36,7 @@ impl Timeline {
         if !self.path.is_empty() || !p.can_set_range(cx) {
             return None;
         }
-        let t = p.transport.as_ref()?;
+        let t = p.transport()?;
         if let Some(g) = &self.gesture
             && (t.patch != g.base
                 || g.rem != window.rem_size()
@@ -234,7 +233,7 @@ impl Timeline {
                         return;
                     };
                     w.focus(&s.focus, cx);
-                    let base = s.project.read(cx).transport.as_ref().unwrap().patch.clone();
+                    let base = s.project.read(cx).transport().unwrap().patch.clone();
                     s.gesture = Some(Gesture {
                         preview: RenderRange {
                             start: anchor,

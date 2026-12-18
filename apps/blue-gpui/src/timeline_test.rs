@@ -70,14 +70,7 @@ fn edit(view: &mut VisualTestContext, p: &Entity<Preview>, text: &'static str) {
 #[gpui::test]
 fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut TestAppContext) {
     let (dir, shell, p, mut view) = setup(cx, TARGETS);
-    let targets = cx.read(|cx| {
-        p.read(cx)
-            .history
-            .as_ref()
-            .unwrap()
-            .document()
-            .score_targets()
-    });
+    let targets = cx.read(|cx| p.read(cx).history().unwrap().document().score_targets());
     let selected = |cx: &App| p.read(cx).selected_score().unwrap().to_string();
     let first = view
         .debug_bounds(FIRST)
@@ -96,7 +89,7 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
         assert_eq!(selected(cx), targets[0].id);
         let p = p.read(cx);
         assert!(p.pending(cx));
-        assert!(p.history.as_ref().unwrap().undo_label().is_none());
+        assert!(p.history().unwrap().undo_label().is_none());
         assert!(
             p.draft
                 .as_ref()
@@ -119,24 +112,19 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
     cx.read(|cx| {
         assert_eq!(selected(cx), targets[0].id);
         let p = p.read(cx);
-        let history = p.history.as_ref().unwrap();
+        let history = p.history().unwrap();
         let after = history.document().score_targets();
         assert_eq!(after[0], targets[0]);
         assert_eq!(after[1].id, targets[1].id);
         assert!(after[1].text.contains("660"));
         assert_eq!(history.undo_label(), Some("Edit GenericScore text"));
-        assert!(p.csd.as_ref().unwrap().contains("660"));
+        assert!(p.csd().unwrap().contains("660"));
         assert!(!shell.read(cx).player.read(cx).active());
     });
     view.dispatch_action(crate::UndoProject);
     cx.read(|cx| {
         assert_eq!(
-            p.read(cx)
-                .history
-                .as_ref()
-                .unwrap()
-                .document()
-                .score_targets(),
+            p.read(cx).history().unwrap().document().score_targets(),
             targets
         )
     });
@@ -144,7 +132,7 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     let saved = Preview::open(dir.path().join("score.blue"), true);
-    let after = saved.history.unwrap().document().score_targets();
+    let after = saved.history().unwrap().document().score_targets();
     assert_eq!(after[0].text, targets[0].text);
     assert!(after[1].text.contains("660"));
     assert!(view.debug_bounds(FIRST).is_some());
@@ -155,8 +143,7 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
     let original = cx.read(|cx| {
         p.read(cx)
-            .history
-            .as_ref()
+            .history()
             .unwrap()
             .document()
             .project()
@@ -197,7 +184,7 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
                 .value()
                 .contains("550")
         );
-        let h = p.history.as_ref().unwrap();
+        let h = p.history().unwrap();
         assert!(!h.dirty());
         assert_eq!(h.document().project().unwrap().save_xml(), original);
     });
@@ -236,20 +223,20 @@ fn capped_zoom_does_not_change_the_axis_twice(cx: &mut TestAppContext) {
 fn generation_failure_leaves_the_score_available_for_repair(cx: &mut TestAppContext) {
     let broken = TARGETS.replace("i1 0 2 550 0.2", "i1 0 invalid");
     let (_dir, _, p, mut view) = setup(cx, &broken);
-    assert!(cx.read(|cx| p.read(cx).csd.is_none()));
+    assert!(cx.read(|cx| p.read(cx).csd().is_none()));
     click(&mut view, SECOND);
     click(&mut view, FIRST);
     edit(&mut view, &p, "i1 0 2 550 0.2");
     view.dispatch_action(crate::ApplyProject);
     view.run_until_parked();
-    assert!(cx.read(|cx| p.read(cx).csd.is_some()));
+    assert!(cx.read(|cx| p.read(cx).csd().is_some()));
     assert!(view.debug_bounds("timeline-back").is_some());
 }
 
 #[test]
 fn ruler_is_bounded_for_negative_and_large_authored_positions() {
-    let mut p = Preview::untitled();
-    let mut groups = p.history.take().unwrap().document().score_timeline();
+    let p = Preview::untitled();
+    let mut groups = p.history().unwrap().document().score_timeline();
     let layer = &mut groups[0].layers[0];
     for (start, duration) in [
         (-2.5, 4.),
@@ -317,7 +304,7 @@ fn overlapping_poly_objects_open_one_level_per_click(cx: &mut TestAppContext) {
         assert!(view.debug_bounds(SECOND).is_some());
         assert!(view.debug_bounds("timeline-back").is_none());
     }
-    assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]
@@ -417,7 +404,7 @@ fn distant_beat_stays_aligned_at_fractional_app_zoom(cx: &mut TestAppContext) {
 fn ruler_previews_then_commits_once_or_cancels(cx: &mut TestAppContext) {
     use gpui::MouseButton::Left;
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
-    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| p.read(cx).transport().unwrap().patch.clone();
     let preview = |cx: &App| shell.read(cx).preview_range(cx);
     let before = cx.read(patch);
     let a = ruler_point(&mut view, 150.);
@@ -466,7 +453,7 @@ fn ruler_previews_then_commits_once_or_cancels(cx: &mut TestAppContext) {
 fn app_zoom_cancels_the_active_selection_without_editing(cx: &mut TestAppContext) {
     use gpui::MouseButton::Left;
     let (_dir, shell, p, mut view) = setup(cx, TARGETS);
-    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| p.read(cx).transport().unwrap().patch.clone();
     let preview = |cx: &App| shell.read(cx).preview_range(cx);
     let before = cx.read(patch);
     let a = ruler_point(&mut view, 100.);
@@ -484,7 +471,7 @@ fn app_zoom_cancels_the_active_selection_without_editing(cx: &mut TestAppContext
     view.simulate_mouse_up(b, Left, mods);
     view.run_until_parked();
     assert_eq!(cx.read(patch), before);
-    assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]
@@ -503,17 +490,14 @@ fn secondary_ruler_is_passive_and_range_and_playhead_skip_it(cx: &mut TestAppCon
     </soundObject>"#,
         );
     let (_dir, shell, p, mut view) = setup(cx, &xml);
-    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| p.read(cx).transport().unwrap().patch.clone();
     let before = cx.read(patch);
     let primary = view.debug_bounds("timeline-ruler").unwrap();
     let secondary = view.debug_bounds("timeline-secondary-row").unwrap();
     assert_eq!(primary.size.height, px(20.));
     assert_eq!(secondary.size.height, px(20.));
     assert_eq!(primary.bottom(), secondary.top());
-    assert_eq!(
-        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().score_end),
-        11.
-    );
+    assert_eq!(cx.read(|cx| p.read(cx).transport().unwrap().score_end), 11.);
     for (music, time, distance) in [
         ("timeline-tick-0", "timeline-secondary-tick-0", 0.),
         ("timeline-tick-1", "timeline-secondary-tick-1", 100.),
@@ -554,7 +538,7 @@ fn secondary_ruler_is_passive_and_range_and_playhead_skip_it(cx: &mut TestAppCon
     assert_eq!(cx.read(patch), after);
     view.dispatch_action(crate::UndoProject);
     assert_eq!(cx.read(patch).range, before.range);
-    assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
     view.dispatch_action(crate::RedoProject);
     assert_eq!(cx.read(patch).range, after.range);
     let player = cx.read(|cx| shell.read(cx).player.clone());
@@ -592,10 +576,7 @@ fn padded_grid_cells_do_not_change_time_tick_spacing(cx: &mut TestAppContext) {
     </soundObject>"#,
         );
     let (_dir, _, p, mut view) = setup(cx, &xml);
-    assert_eq!(
-        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().score_end),
-        84.
-    );
+    assert_eq!(cx.read(|cx| p.read(cx).transport().unwrap().score_end), 84.);
     let origin = view.debug_bounds("timeline-tick-0").unwrap();
     let one_second = view.debug_bounds("timeline-tick-1").unwrap();
     assert_eq!(one_second.left() - origin.left(), px(100.));
@@ -642,7 +623,7 @@ fn range_extending_past_the_score_keeps_the_axis_in_place(cx: &mut TestAppContex
     );
     view.run_until_parked();
     assert_eq!(
-        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().patch.range.start),
+        cx.read(|cx| p.read(cx).transport().unwrap().patch.range.start),
         9.
     );
     assert_eq!(view.debug_bounds(FIRST).unwrap(), old);
@@ -657,7 +638,7 @@ fn root_snap_uses_project_tempo_and_shift_bypasses_it(cx: &mut TestAppContext) {
     let xml=TARGETS.replacen("<score>",r#"<score><timeState><snapEnabled>true</snapEnabled><snapValue>ONE_SECOND</snapValue></timeState><timeContext><tempoMap><enabled>true</enabled><beatTempoPair beat="0" tempo="120"/></tempoMap></timeContext>"#,1);
     let (_dir, _shell, p, mut view) = setup(cx, &xml);
     let pos = ruler_point(&mut view, 150.);
-    let start = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.range.start;
+    let start = |cx: &App| p.read(cx).transport().unwrap().patch.range.start;
     view.simulate_click(pos, Modifiers::default());
     view.run_until_parked();
     assert_eq!(cx.read(start), 2.);
@@ -692,7 +673,7 @@ fn bar_snap_aligns_the_selection_with_the_authored_measure(cx: &mut TestAppConte
     view.simulate_click(point, Modifiers::default());
     view.run_until_parked();
     assert_eq!(
-        cx.read(|cx| p.read(cx).transport.as_ref().unwrap().patch.range.start),
+        cx.read(|cx| p.read(cx).transport().unwrap().patch.range.start),
         3.
     );
     assert_eq!(
@@ -727,7 +708,7 @@ fn rewind_clears_a_range_at_zero_and_reveals_it_in_a_narrow_score(cx: &mut TestA
     view.run_until_parked();
     assert!(scroll.bounds().size.width < px(144.));
 
-    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| p.read(cx).transport().unwrap().patch.clone();
     let before = cx.read(patch);
     assert_eq!((before.range.start, before.range.end), (0., 3.));
     view.update(|_, cx| {
@@ -749,16 +730,16 @@ fn rewind_clears_a_range_at_zero_and_reveals_it_in_a_narrow_score(cx: &mut TestA
             .contains(&view.debug_bounds("timeline-start").unwrap().center())
     );
     cx.read(|cx| {
-        let history = p.read(cx).history.as_ref().unwrap();
+        let history = p.read(cx).history().unwrap();
         assert!(history.dirty());
         assert_eq!(history.undo_label(), Some("Rewind to start"));
     });
     view.dispatch_action(crate::UndoProject);
     assert_eq!(cx.read(patch).range, before.range);
-    assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
     view.dispatch_action(crate::RedoProject);
     assert_eq!(cx.read(patch).range, after.range);
-    assert!(cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+    assert!(cx.read(|cx| p.read(cx).history().unwrap().dirty()));
 }
 
 #[gpui::test]
@@ -769,12 +750,12 @@ fn rewind_and_previous_reveal_zero_without_a_range_edit(cx: &mut TestAppContext)
         let t = timeline.read(cx);
         (t.player.clone(), t.scroll.clone())
     });
-    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| p.read(cx).transport().unwrap().patch.clone();
     let before = cx.read(patch);
     assert_eq!((before.range.start, before.range.end), (0., -1.));
     view.update(|_, cx| {
-        p.update(cx, |p, cx| {
-            p.follow = false;
+        timeline.update(cx, |t, cx| {
+            t.follow_playhead = false;
             cx.notify();
         });
         player.update(cx, |player, cx| {
@@ -791,7 +772,7 @@ fn rewind_and_previous_reveal_zero_without_a_range_edit(cx: &mut TestAppContext)
                 .contains(&view.debug_bounds("timeline-start").unwrap().center())
         );
         assert_eq!(cx.read(patch), before);
-        assert!(!cx.read(|cx| p.read(cx).history.as_ref().unwrap().dirty()));
+        assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
         assert_eq!(cx.read(|cx| player.read(cx).elapsed()), Some(1.));
     }
 }
@@ -807,7 +788,7 @@ fn drag_scrolls_both_edges_without_moving_anchor(cx: &mut TestAppContext) {
         shift: true,
         ..Default::default()
     };
-    let patch = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.clone();
+    let patch = |cx: &App| p.read(cx).transport().unwrap().patch.clone();
     for forward in [true, false] {
         view.update(|_, cx| {
             timeline.update(cx, |_, cx| {
@@ -862,12 +843,12 @@ fn playback_extends_past_last_tick_and_follow_is_optional(cx: &mut TestAppContex
         (
             t.player.clone(),
             t.scroll.clone(),
-            p.read(cx).transport.as_ref().unwrap().seconds_at(10.),
+            p.read(cx).transport().unwrap().seconds_at(10.),
         )
     });
     view.update(|_, cx| {
-        p.update(cx, |p, cx| {
-            p.follow = false;
+        timeline.update(cx, |t, cx| {
+            t.follow_playhead = false;
             cx.notify();
         });
         player.update(cx, |p, cx| {
@@ -878,8 +859,8 @@ fn playback_extends_past_last_tick_and_follow_is_optional(cx: &mut TestAppContex
     view.run_until_parked();
     assert_eq!(scroll.offset().x, px(0.));
     view.update(|_, cx| {
-        p.update(cx, |p, cx| {
-            p.follow = true;
+        timeline.update(cx, |t, cx| {
+            t.follow_playhead = true;
             cx.notify();
         })
     });
@@ -889,7 +870,7 @@ fn playback_extends_past_last_tick_and_follow_is_optional(cx: &mut TestAppContex
     assert!((head.left() - view.debug_bounds("timeline-tick-320").unwrap().left()).abs() <= px(1.));
 
     view.update(|_, cx| {
-        let elapsed = p.read(cx).transport.as_ref().unwrap().seconds_at(20.);
+        let elapsed = p.read(cx).transport().unwrap().seconds_at(20.);
         player.update(cx, |p, cx| {
             p.set_test_elapsed(Some(elapsed));
             cx.notify();
@@ -905,7 +886,7 @@ fn playback_extends_past_last_tick_and_follow_is_optional(cx: &mut TestAppContex
     // A long Global Score note still has the correct cue after the local
     // magnification hits the maximum canvas width.
     view.update(|_, cx| {
-        let elapsed = p.read(cx).transport.as_ref().unwrap().seconds_at(60.);
+        let elapsed = p.read(cx).transport().unwrap().seconds_at(60.);
         player.update(cx, |p, cx| {
             p.set_test_elapsed(Some(elapsed));
             cx.notify();
@@ -934,7 +915,7 @@ fn auto_snap_uses_local_magnification(cx: &mut TestAppContext) {
     let (_dir, shell, p, mut view) = setup(cx, &xml);
     let _timeline = magnified(&shell, &mut view);
     let pos = ruler_point(&mut view, 150.);
-    let start = |cx: &App| p.read(cx).transport.as_ref().unwrap().patch.range.start;
+    let start = |cx: &App| p.read(cx).transport().unwrap().patch.range.start;
     view.simulate_click(pos, Modifiers::default());
     view.run_until_parked();
     assert_eq!(cx.read(start), 0.0625);

@@ -1,0 +1,502 @@
+use super::file::ProjectFile;
+use crate::history::ProjectHistory;
+use blue_data::project::{
+    InstrumentTarget, ProjectDocument, ProjectPatch, ScoreTarget, Transport, TransportPatch,
+};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
+
+enum Project {
+    Editable(Box<ProjectHistory>),
+    ReadOnly(Box<ProjectDocument>),
+    LoadFailure,
+}
+
+pub(super) enum Edit<'a> {
+    Text {
+        base: &'a ProjectPatch,
+        title: String,
+        score: String,
+        body: Option<String>,
+    },
+    Transport(&'a TransportPatch, &'static str),
+    Undo,
+    Redo,
+}
+
+pub(super) enum Save<'a> {
+    Existing,
+    New(&'a Path),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Publication {
+    Skipped,
+    Saved,
+    Retargeted,
+}
+
+pub(super) struct Outcome {
+    pub(super) committed: bool,
+    pub(super) publication: io::Result<Publication>,
+}
+
+pub(super) struct ProjectSession {
+    project: Project,
+    file: ProjectFile,
+    java: Option<blue_host::JavaConfig>,
+    pub(super) transport: Option<Transport>,
+    pub(super) targets: Vec<ScoreTarget>,
+    pub(super) instruments: Vec<InstrumentTarget>,
+    pub(super) diagnostics: Vec<String>,
+    pub(super) warnings: usize,
+    pub(super) csd: Option<Arc<str>>,
+}
+
+impl ProjectSession {
+    pub(super) fn open(path: PathBuf, editable: bool, jar: Option<PathBuf>) -> Self {
+        let (file, xml) = ProjectFile::open(path);
+        Self::from_xml(file, xml, editable, jar)
+    }
+
+    pub(super) fn untitled() -> Self {
+        Self::from_xml(
+            ProjectFile::default(),
+            Ok(include_str!("../../samples/Untitled.blue").into()),
+            true,
+            None,
+        )
+    }
+
+    fn from_xml(
+        file: ProjectFile,
+        xml: io::Result<String>,
+        editable: bool,
+        jar: Option<PathBuf>,
+    ) -> Self {
+        let mut session = Self {
+            project: Project::LoadFailure,
+            file,
+            java: None,
+            transport: None,
+            targets: vec![],
+            instruments: vec![],
+            diagnostics: vec![],
+            warnings: 0,
+            csd: None,
+        };
+        let xml = match xml {
+            Ok(xml) => xml,
+            Err(error) => {
+                session
+                    .diagnostics
+                    .push(format!("Cannot read project: {error}"));
+                return session;
+            }
+        };
+        let source = session
+            .path()
+            .map_or_else(|| "Untitled".into(), |p| p.display().to_string());
+        // A later save persists newly allocated parameter IDs. Give each
+        // load a fresh namespace across processes and repeated opens.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let timestamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let prefix = format!(
+            "gpui-{timestamp}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        );
+        let mut document = ProjectDocument::default();
+        let report = document.load_xml(&xml, &source, &prefix);
+        for diagnostic in report.diagnostics {
+            let issue = diagnostic.issue;
+            let mut location = issue.path;
+            if let Some(line) = issue.line {
+                location.push_str(&format!(" at line {line}"));
+                if let Some(column) = issue.column {
+                    location.push_str(&format!(", column {column}"));
+                }
+            }
+            if let Some(value) = issue.value {
+                location.push_str(&format!(" = {value:?}"));
+            }
+            session.diagnostics.push(format!(
+                "{} · {} · {}\n{} {}",
+                issue.severity, issue.code, location, issue.message, issue.recovery
+            ));
+        }
+        if !report.ok {
+            return session;
+        }
+        if let (Some(jar), Some(directory)) = (jar, session.directory()) {
+            session.java = Some(blue_host::JavaConfig::new(jar, directory));
+        }
+        session.warnings = session.diagnostics.len();
+        session.project = if editable {
+            Project::Editable(Box::new(ProjectHistory::new(document)))
+        } else {
+            Project::ReadOnly(Box::new(document))
+        };
+        session.refresh();
+        session
+    }
+
+    pub(super) fn path(&self) -> Option<&Path> {
+        self.file.path()
+    }
+
+    pub(super) fn directory(&self) -> Option<&Path> {
+        self.path().and_then(Path::parent)
+    }
+
+    pub(super) fn history(&self) -> Option<&ProjectHistory> {
+        match &self.project {
+            Project::Editable(history) => Some(history),
+            _ => None,
+        }
+    }
+
+    pub(super) fn document(&self) -> Option<&ProjectDocument> {
+        match &self.project {
+            Project::Editable(history) => Some(history.document()),
+            Project::ReadOnly(document) => Some(document),
+            Project::LoadFailure => None,
+        }
+    }
+
+    pub(super) fn java_enabled(&self) -> bool {
+        self.java.is_some()
+    }
+
+    pub(super) fn java_snapshot(&self) -> Option<(blue_host::JavaConfig, ProjectDocument)> {
+        Some((self.java.clone()?, self.document()?.clone()))
+    }
+
+    // The Player matches the run's cancellation token before delivering Java output.
+    pub(super) fn generated(&mut self, result: Option<&Result<String, String>>) {
+        match result {
+            Some(Ok(csd)) => self.replace_generation(Some(Ok(csd.as_str().into()))),
+            Some(Err(e)) => self.replace_generation(Some(Err(e.clone()))),
+            None => self.replace_generation(None),
+        }
+    }
+
+    fn replace_generation(&mut self, result: Option<Result<Arc<str>, String>>) {
+        self.csd = None;
+        self.diagnostics.truncate(self.warnings);
+        match result {
+            Some(Ok(csd)) => self.csd = Some(csd),
+            Some(Err(error)) => self
+                .diagnostics
+                .push(format!("Cannot generate CSD: {error}")),
+            None => {}
+        }
+    }
+
+    fn refresh(&mut self) {
+        let document = self.document().unwrap();
+        let transport = document.transport();
+        let targets = document.score_targets();
+        let instruments = document.instrument_targets();
+        let generated = self
+            .java
+            .is_none()
+            .then(|| document.to_csd().map(Arc::from).map_err(|e| e.to_string()));
+        self.transport = transport;
+        self.targets = targets;
+        self.instruments = instruments;
+        self.replace_generation(generated);
+    }
+
+    pub(super) fn execute(
+        &mut self,
+        edit: Edit<'_>,
+        save: Option<Save<'_>>,
+        mut stop: impl FnMut(),
+    ) -> Result<Outcome, &'static str> {
+        let Project::Editable(history) = &mut self.project else {
+            return Err("Project is read only");
+        };
+        let committed = match edit {
+            Edit::Text {
+                base,
+                title,
+                score,
+                body,
+            } => history.commit(base, title, score, body),
+            Edit::Transport(patch, label) => history.set_transport(patch, label),
+            Edit::Undo => history.travel(false),
+            Edit::Redo => history.travel(true),
+        }?;
+        if committed {
+            self.replace_generation(None);
+            stop();
+        }
+        let publication = match save {
+            Some(save) => self.publish(save),
+            None => Ok(Publication::Skipped),
+        };
+        let retargeted = matches!(publication, Ok(Publication::Retargeted));
+        if retargeted {
+            self.java = None;
+            if !committed {
+                self.replace_generation(None);
+                stop();
+            }
+        }
+        if committed || retargeted {
+            self.refresh();
+        }
+        Ok(Outcome {
+            committed,
+            publication,
+        })
+    }
+
+    fn publish(&mut self, save: Save<'_>) -> io::Result<Publication> {
+        let Project::Editable(history) = &mut self.project else {
+            unreachable!("Only editable sessions publish project files");
+        };
+        if matches!(save, Save::Existing) {
+            if self.file.path().is_none() {
+                return Err(io::Error::other("Choose a filename first."));
+            }
+            if !history.dirty() {
+                return Ok(Publication::Skipped);
+            }
+        }
+        let state = history.state();
+        let xml = history.document().project().unwrap().save_xml();
+        let publication = match save {
+            Save::Existing => {
+                self.file.save(xml)?;
+                Publication::Saved
+            }
+            Save::New(path) => {
+                self.file.save_new(path, xml)?;
+                Publication::Retargeted
+            }
+        };
+        history.mark_saved(state);
+        Ok(publication)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blue_data::project::ProjectEdit;
+    use std::fs;
+
+    const SINE: &str = include_str!("../../../../skills/blue-projects/assets/example.blue");
+
+    fn base(session: &ProjectSession) -> ProjectPatch {
+        let doc = session.document().unwrap();
+        let score = doc.score_targets().remove(0);
+        doc.patch(
+            Some(score.id),
+            ProjectEdit {
+                title: Some(doc.project().unwrap().view().title.into()),
+                score_text: Some(score.text),
+                instrument: None,
+            },
+        )
+    }
+
+    fn text<'a>(base: &'a ProjectPatch, title: &str) -> Edit<'a> {
+        Edit::Text {
+            base,
+            title: title.into(),
+            score: base.edit.score_text.clone().unwrap(),
+            body: None,
+        }
+    }
+
+    fn current_title(base: &ProjectPatch) -> &str {
+        base.edit.title.as_deref().unwrap()
+    }
+
+    fn xml(session: &ProjectSession) -> String {
+        session.document().unwrap().project().unwrap().save_xml()
+    }
+
+    #[test]
+    fn conflicting_save_commits_once_and_stops_before_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("one.blue");
+        fs::write(&file, SINE).unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None);
+        let original = base(&session);
+        let mut stops = 0;
+        // A replacement observed before publication must survive, even when
+        // it arrives after the draft was opened and the edit was accepted.
+        let outcome = session
+            .execute(text(&original, "New"), Some(Save::Existing), || {
+                stops += 1;
+                fs::write(&file, "external").unwrap();
+            })
+            .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(
+            outcome.publication.unwrap_err().to_string(),
+            "Project changed on disk. Save cancelled."
+        );
+        assert_eq!(stops, 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "external");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(session.path(), Some(file.as_path()));
+        let after_commit = base(&session);
+        assert_eq!(current_title(&after_commit), "New");
+        let history = session.history().unwrap();
+        assert!(history.dirty());
+        assert_eq!(history.undo_label(), Some("Rename project"));
+
+        fs::write(&file, SINE).unwrap();
+        let outcome = session
+            .execute(text(&after_commit, "New"), Some(Save::Existing), || {
+                panic!("unchanged edit")
+            })
+            .unwrap();
+        assert!(!outcome.committed);
+        assert_eq!(outcome.publication.unwrap(), Publication::Saved);
+        assert_eq!(fs::read_to_string(&file).unwrap(), xml(&session));
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(base(&session).revision, after_commit.revision);
+
+        assert!(session.execute(Edit::Undo, None, || {}).unwrap().committed);
+        assert_eq!(current_title(&base(&session)), current_title(&original));
+        assert!(session.history().unwrap().dirty());
+        assert!(session.execute(Edit::Redo, None, || {}).unwrap().committed);
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(base(&session).target, original.target);
+    }
+
+    #[test]
+    fn first_save_writes_a_clean_document_and_tracks_the_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("new.blue");
+        let mut session = ProjectSession::untitled();
+        let original = base(&session);
+        let mut stops = 0;
+        let result = session
+            .execute(
+                text(&original, current_title(&original)),
+                Some(Save::New(&file)),
+                || stops += 1,
+            )
+            .unwrap();
+        assert_eq!(result.publication.unwrap(), Publication::Retargeted);
+        assert!(!result.committed);
+        assert_eq!(stops, 1);
+        assert_eq!(fs::read_to_string(&file).unwrap(), xml(&session));
+        assert_eq!(session.path(), Some(file.as_path()));
+        assert!(!session.history().unwrap().dirty());
+
+        fs::write(&file, "external").unwrap();
+        let result = session
+            .execute(
+                text(&original, current_title(&original)),
+                Some(Save::Existing),
+                || panic!("clean Save must not stop playback"),
+            )
+            .unwrap();
+        assert_eq!(result.publication.unwrap(), Publication::Skipped);
+        assert_eq!(fs::read_to_string(&file).unwrap(), "external");
+    }
+
+    #[test]
+    fn save_as_collision_and_retry_keep_history_and_scope_java() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("one.blue");
+        let taken = dir.path().join("taken.blue");
+        let copy = dir.path().join("copy.blue");
+        fs::write(&file, SINE).unwrap();
+        fs::write(&taken, "other").unwrap();
+        let mut session =
+            ProjectSession::open(file.clone(), true, Some(dir.path().join("java.jar")));
+        let original = base(&session);
+        session
+            .execute(text(&original, "First"), None, || {})
+            .unwrap();
+        let first = base(&session);
+        session
+            .execute(text(&first, "Second"), None, || {})
+            .unwrap();
+        session.execute(Edit::Undo, None, || {}).unwrap();
+        let first = base(&session);
+        session.generated(Some(&Ok("latest Java CSD".into())));
+        let result = session
+            .execute(text(&first, "First"), Some(Save::New(&taken)), || {
+                panic!("failed path-only change must not invalidate playback");
+            })
+            .unwrap();
+        assert!(!result.committed);
+        assert_eq!(
+            result.publication.unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read_to_string(&taken).unwrap(), "other");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+        assert_eq!(session.path(), Some(file.as_path()));
+        assert_eq!(session.csd.as_deref(), Some("latest Java CSD"));
+        assert!(session.java_enabled());
+        assert!(session.history().unwrap().dirty());
+
+        let mut stops = 0;
+        let result = session
+            .execute(text(&first, "First"), Some(Save::New(&copy)), || {
+                stops += 1;
+                assert!(copy.is_file());
+            })
+            .unwrap();
+        assert!(!result.committed);
+        assert_eq!(result.publication.unwrap(), Publication::Retargeted);
+        assert_eq!(stops, 1);
+        assert_eq!(session.path(), Some(copy.as_path()));
+        assert_eq!(fs::read_to_string(&copy).unwrap(), xml(&session));
+        assert!(!session.java_enabled());
+        assert_ne!(session.csd.as_deref(), Some("latest Java CSD"));
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(base(&session).revision, first.revision);
+        for (away, back) in [(Edit::Undo, Edit::Redo), (Edit::Redo, Edit::Undo)] {
+            assert!(session.execute(away, None, || {}).unwrap().committed);
+            assert!(session.history().unwrap().dirty());
+            assert!(session.execute(back, None, || {}).unwrap().committed);
+            assert!(!session.history().unwrap().dirty());
+            let restored = base(&session);
+            assert_eq!(restored.document, first.document);
+            assert_eq!(restored.target, first.target);
+            assert_eq!(restored.edit.title, first.edit.title);
+        }
+    }
+
+    #[test]
+    fn read_only_java_session_can_snapshot_but_never_edit_or_publish() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("one.blue");
+        let copy = dir.path().join("copy.blue");
+        fs::write(&file, SINE).unwrap();
+        let mut session = ProjectSession::open(file, false, Some(dir.path().join("java.jar")));
+        assert!(session.history().is_none());
+        assert!(session.csd.is_none());
+        assert!(session.java_snapshot().is_some());
+        let base = base(&session);
+        assert!(
+            session
+                .execute(text(&base, "No"), Some(Save::New(&copy)), || {
+                    panic!("rejected edit must not stop playback");
+                })
+                .is_err()
+        );
+        assert!(!copy.exists());
+    }
+}
