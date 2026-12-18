@@ -152,9 +152,11 @@ RuntimeScoreHostStatus loadScoreHost(void *handle,
   };
   int32_t (*sampleBytes)() = nullptr;
   int32_t (*calculationBytes)() = nullptr;
+  // One-shot playback also uses this counter without the optional score host.
+  const bool hasErrorCount = bind("csoundErrCnt", CsoundLoader::csoundErrCnt);
   const bool available = bind("csoundGetSizeOfCsFloat", sampleBytes) && bind("csoundGetSizeOfCsDouble", calculationBytes) &&
       bind("csoundGetChannels", CsoundLoader::csoundGetChannels) &&
-      bind("csoundErrCnt", CsoundLoader::csoundErrCnt) &&
+      hasErrorCount &&
       bind("csoundEvent", CsoundLoader::csoundEvent) &&
       bind("csoundGetParams", CsoundLoader::csoundGetParams) &&
       bind("csoundGetInstrNumber", CsoundLoader::csoundGetInstrNumber) &&

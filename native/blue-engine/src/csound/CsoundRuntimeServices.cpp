@@ -3,6 +3,7 @@
 #include "CsoundLoader.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <utility>
 
@@ -286,7 +287,8 @@ int CsoundRuntimeServices::runUtility(
 
 int CsoundRuntimeServices::runPerformance(
     csound::CSOUND *csound, const std::vector<std::string> &arguments,
-    const CsoundMessageCallback &onMessage) {
+    const CsoundMessageCallback &onMessage,
+    CsoundProgressCallback progress) {
   if (!csound || !CsoundLoader::csoundCompile || !CsoundLoader::csoundStart ||
       !CsoundLoader::csoundPerformKsmps) {
     return csound::CSOUND_ERROR;
@@ -304,11 +306,12 @@ int CsoundRuntimeServices::runPerformance(
 
   int result = CsoundLoader::csoundCompile(
       csound, static_cast<int32_t>(argv.size()), argv.data());
-  return performCompiled(csound, result, onMessage);
+  return performCompiled(csound, result, onMessage, progress);
 }
 
 int CsoundRuntimeServices::performCompiled(
-    csound::CSOUND *csound, int result, const CsoundMessageCallback &onMessage) {
+    csound::CSOUND *csound, int result, const CsoundMessageCallback &onMessage,
+    CsoundProgressCallback progress) {
   while (CsoundLoader::csoundGetMessageCnt &&
          CsoundLoader::csoundGetMessageCnt(csound) > 0) {
     drainMessages(csound, onMessage);
@@ -325,17 +328,36 @@ int CsoundRuntimeServices::performCompiled(
     return result;
   }
 
-  size_t kcycle = 0;
+  const bool checkErrors = progress != nullptr;
+  const double rate = progress ? CsoundLoader::csoundGetSr(csound) : 0;
+  const int block = progress ? CsoundLoader::csoundGetKsmps(csound) : 0;
+  if (!std::isfinite(rate) || rate <= 0 || block <= 0) progress = nullptr;
+  const auto interval = progress
+      ? static_cast<uint64_t>(std::ceil(rate * 0.04 / block)) : 0;
+  uint64_t kcycle = 0;
+  uint64_t lastReport = 0;
+  const auto report = [&] {
+    progress(static_cast<uint64_t>(std::llround(kcycle * 1e6 * block / rate)));
+    lastReport = kcycle;
+  };
+  if (progress) report();
   while ((result = CsoundLoader::csoundPerformKsmps(csound)) == 0) {
-    if ((++kcycle & 127) == 0 && CsoundLoader::csoundGetMessageCnt &&
+    ++kcycle;
+    if (progress && kcycle - lastReport >= interval) report();
+    if ((kcycle & 127) == 0 && CsoundLoader::csoundGetMessageCnt &&
         CsoundLoader::csoundGetMessageCnt(csound) > 0) {
       drainMessages(csound, onMessage);
     }
   }
+  if (progress && kcycle != lastReport) report();
   while (CsoundLoader::csoundGetMessageCnt &&
          CsoundLoader::csoundGetMessageCnt(csound) > 0) {
     drainMessages(csound, onMessage);
   }
+  // End of score can still mean Csound deleted notes with init errors.
+  if (result > 0 && checkErrors &&
+      (!CsoundLoader::csoundErrCnt || CsoundLoader::csoundErrCnt(csound) != 0))
+    return csound::CSOUND_ERROR;
   return result > 0 ? csound::CSOUND_SUCCESS : result;
 }
 

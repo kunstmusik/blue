@@ -37,6 +37,8 @@ struct CsoundIoReport {
 
 using CsoundMessageCallback = std::function<void(const std::string &)>;
 
+using CsoundProgressCallback = void (*)(uint64_t microseconds);
+
 class CsoundRuntimeServices {
 public:
   static bool queryIo(csound::CSOUND *csound,
@@ -52,10 +54,12 @@ public:
 
   static int runPerformance(csound::CSOUND *csound,
                             const std::vector<std::string> &arguments,
-                            const CsoundMessageCallback &onMessage);
+                            const CsoundMessageCallback &onMessage,
+                            CsoundProgressCallback progress = nullptr);
 
   static int performCompiled(csound::CSOUND *csound, int compileResult,
-                             const CsoundMessageCallback &onMessage);
+                             const CsoundMessageCallback &onMessage,
+                            CsoundProgressCallback progress = nullptr);
 
   static void drainMessages(csound::CSOUND *csound,
                             const CsoundMessageCallback &onMessage);

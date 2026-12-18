@@ -26,6 +26,7 @@ bool utilityModulesLoaded = false;
 std::string message;
 std::deque<std::string> messageQueue;
 int performCalls = 0;
+std::vector<uint64_t> progressTimes;
 int audioCountOverride = 0;
 int midiCountOverride = 0;
 int utilityResultOverride = 0;
@@ -227,6 +228,35 @@ int main() {
              [&output](const std::string &value) { output += value; }) == 0);
   assert(output.find("compile message") != std::string::npos);
   assert(output.find("perform message") != std::string::npos);
+
+  blue::CsoundLoader::csoundGetSr = [](blue::csound::CSOUND *) { return 48000.0; };
+  blue::CsoundLoader::csoundGetKsmps = [](blue::csound::CSOUND *) { return 480; };
+  blue::CsoundLoader::csoundErrCnt = [](blue::csound::CSOUND *) { return 0; };
+  const auto progress = [](uint64_t time) { progressTimes.push_back(time); };
+  blue::CsoundLoader::csoundPerformKsmps = [](blue::csound::CSOUND *) {
+    return performCalls++ < 9 ? 0 : 1;
+  };
+  performCalls = 0;
+  const auto result = blue::CsoundRuntimeServices::runPerformance(
+      csound, {"fixture.csd"}, {}, progress);
+  if (result != 0 || progressTimes != std::vector<uint64_t>{0, 40000, 80000, 90000})
+    return 1;
+  // A deleted note can leave an error even when perform returns end-of-score.
+  blue::CsoundLoader::csoundErrCnt = [](blue::csound::CSOUND *) { return 1; };
+  if (blue::CsoundRuntimeServices::runPerformance(
+          csound, {"fixture.csd"}, {}, progress) == 0 ||
+      blue::CsoundRuntimeServices::runPerformance(csound, {"fixture.csd"}, {}) != 0)
+    return 1;
+  blue::CsoundLoader::csoundErrCnt = nullptr;
+  if (blue::CsoundRuntimeServices::runPerformance(
+          csound, {"fixture.csd"}, {}, progress) == 0)
+    return 1;
+  progressTimes.clear();
+  blue::CsoundLoader::csoundStart = [](blue::csound::CSOUND *) { return -1; };
+  if (blue::CsoundRuntimeServices::runPerformance(
+          csound, {"fixture.csd"}, {}, progress) != -1 || !progressTimes.empty())
+    return 1;
+  installFakeSymbols();
 
   // Offline renders can produce far more than one k-cycle's worth of
   // diagnostics. Verify that the batched drain keeps every line instead of

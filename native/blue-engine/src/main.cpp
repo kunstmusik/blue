@@ -19,8 +19,10 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
+#include <windows.h>
 #else
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #endif
 
@@ -38,6 +40,42 @@ enum class OneShotMode {
   ALLOCATE_CONFINED_STAGING,
   CLEANUP_CONFINED_RENDER,
 };
+
+// One-shot stdout belongs to the caller. Drop a report if its pipe is full.
+void writeProgress(uint64_t micros) {
+  char line[64];
+  const int length = std::snprintf(line, sizeof(line), "BLUE_PROGRESS %llu\n",
+                                   static_cast<unsigned long long>(micros));
+#ifdef _WIN32
+  DWORD written;
+  WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), line, length, &written, nullptr);
+#else
+  const auto written = write(STDOUT_FILENO, line, length);
+  (void)written;
+#endif
+}
+
+blue::CsoundProgressCallback progressOutput() {
+  const char *enabled = std::getenv("BLUE_ENGINE_REPORT_PROGRESS");
+  if (!enabled || std::strcmp(enabled, "1") != 0) return nullptr;
+  const auto discard = [](uint64_t) {};
+#ifdef _WIN32
+  HANDLE output = GetStdHandle(STD_OUTPUT_HANDLE);
+  DWORD mode = PIPE_NOWAIT;
+  if (GetFileType(output) == FILE_TYPE_PIPE &&
+      !SetNamedPipeHandleState(output, &mode, nullptr, nullptr)) return discard;
+#else
+  struct stat status{};
+  if (fstat(STDOUT_FILENO, &status) != 0) return discard;
+  if (S_ISFIFO(status.st_mode) || S_ISSOCK(status.st_mode)) {
+    const int flags = fcntl(STDOUT_FILENO, F_GETFL);
+    if (flags < 0 || fcntl(STDOUT_FILENO, F_SETFL, flags | O_NONBLOCK) < 0)
+      return discard;
+    std::signal(SIGPIPE, SIG_IGN);
+  }
+#endif
+  return writeProgress;
+}
 
 bool isAbsolutePath(const std::string &value) {
   return !value.empty() && std::filesystem::path(value).is_absolute();
@@ -170,7 +208,7 @@ int runOneShot(OneShotMode mode, const std::string &csoundLibraryPath,
                    ? blue::CsoundRuntimeServices::runUtility(
                          csound, utilityName, arguments, onMessage)
                    : blue::CsoundRuntimeServices::runPerformance(
-                         csound, arguments, onMessage);
+                         csound, arguments, onMessage, progressOutput());
   blue::CsoundLoader::csoundReset(csound);
   blue::CsoundLoader::csoundDestroyMessageBuffer(csound);
   blue::CsoundLoader::csoundDestroy(csound);

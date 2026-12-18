@@ -169,6 +169,16 @@ machine-readable response. Empty device arrays are successful results.
 | ---------------- | -------------------------------- |
 | `LIBCSOUND_PATH` | Override Csound library location |
 
+Set `BLUE_ENGINE_REPORT_PROGRESS=1` for `--run-csound` to receive
+`BLUE_PROGRESS <microseconds>` lines on stdout. The first value is zero after
+successful startup. Subsequent values count completed audio blocks at the active
+sample rate, approximately every 40 ms of rendered audio and at completion.
+This clock excludes device latency. Reports are best effort and may be dropped
+when a pipe is full or cannot be configured for nonblocking writes. Drain stderr
+separately for diagnostics and use the process exit status to detect completion.
+With progress enabled, a nonzero Csound error count or an unavailable
+`csoundErrCnt` also yields a failing exit status, even at end of score.
+
 ## Testing
 
 ```bash
