@@ -6,5 +6,5 @@
 - Keep differential coverage on native Rust, Node WASM and Chromium. Use live TypeScript expectations. Keep examples in their licensed locations.
 - From the repository root, start with `pnpm rust:check`, `pnpm rust:test`, `pnpm rust:parity --category midi` or `pnpm rust:wasm --category midi`. Substitute the relevant category. Run `pnpm rust:verify` for the complete portable and host checks. See `rust/README.md` for setup, offline audio and measurement commands.
 
-- Use `pnpm rust:corpus` for the read-only example inventory. Distinguish accepted originals from diagnostic re-serialization. Require review for changed failures, retire resolved exceptions and keep regression fixtures in ordinary CI.
+- Use `pnpm rust:corpus` for the read-only example inventory. Distinguish accepted originals from diagnostic re-serialization. Every original and canonical copy must load and round-trip. Keep regression fixtures in ordinary CI.
 - Preserve the separate app build. Commit `rust/Cargo.lock`. Keep generated bindings, caches and local reports under `rust/target/`. Keep speed measurements separate from functional checks.

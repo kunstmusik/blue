@@ -33,10 +33,10 @@ Java class paths are relative to `blue-core/src/main/java/blue/` unless otherwis
 
 ## Verification and provenance
 
-The [native tests](../../../rust/crates/blue-data/tests/project.rs) and [differential fixtures](../../../rust/parity/project-suite.mjs) use the [GPL sine project](../../../skills/blue-projects/assets/example.blue) in place. Compare sparse and complete saves, a missing Pan ID, isolated loads, edits and reversals, CDATA, character references, whitespace and Unicode. With the reference at Blue `6836632ac`, the native, Node WASM and Chromium WASM comparisons covered the following cases.
+The [native tests](../../../rust/crates/blue-data/tests/project.rs) and [differential fixtures](../../../rust/parity/project-suite.mjs) use the [GPL sine project](../../../skills/blue-projects/assets/example.blue) in place. Compare sparse and complete saves, a missing Pan ID, isolated loads, edits and reversals, CDATA, character references, whitespace and Unicode. With the reference at Blue `d88265794`, the native, Node WASM and Chromium WASM comparisons covered the following cases.
 
-- 256 project XML cases cover 155 successful round trips and 101 rejections, including intentionally unsupported inputs. Successful cases compare full canonical XML before and after an edit, undo, redo, reload and TypeScript cross-reading. Shared rejection cases compare structured diagnostics apart from XML parser wording. Rust-specific rejections must preserve prior state.
-- 78 standalone item cases cover 39 successes and 39 failures across three origins. Compare complete XML and standalone opcode text when applicable.
+- 293 project XML cases cover 183 successful round trips and 110 rejections, including intentionally unsupported inputs. Successful cases compare full canonical XML before and after an edit, undo, redo, reload and TypeScript cross-reading. Shared rejection cases compare structured diagnostics apart from XML parser wording. Rust-specific rejections must preserve prior state.
+- 114 standalone item cases cover 60 successes and 54 failures across three origins. Compare complete XML and standalone opcode text when applicable.
 
 The repository GPL-3.0-or-later scope retains the [MIT notice](../../../rust/LICENSE-blue-data-MIT) for TypeScript adaptations including 12TET numeric defaults. See the [dependency inventory](../../../rust/README.md#provenance) and [lockfile](../../../rust/Cargo.lock) for [roxmltree 0.21.3](https://crates.io/crates/roxmltree/0.21.3) under MIT, ego-tree attribution under ISC and ryu-js under Boost 1.0. The libraries include no example XML.
 
@@ -52,7 +52,7 @@ The [migration fixtures](../../../rust/parity/historical.mjs) and [native tests]
 
 ## Reader limits
 
-The old 100,000-node ceiling excluded both large projects. Counts include whitespace and text nodes. On macOS arm64 the [native inventory driver](../../../rust/crates/blue-data/examples/corpus.rs) used a debug build and `/usr/bin/time -l`. Each Node run created one release WASM handle, loaded the input, saved on success and sampled `process.resourceUsage().maxRSS`. The figures below are whole-process peak MiB, rounded, without subtracting host startup. Native runs also check copy and reload on success.
+The Phase 6 measurements below predate TrackerObject support. The old 100,000-node ceiling excluded both large projects. Counts include whitespace and text nodes. On macOS arm64 the [native inventory driver](../../../rust/crates/blue-data/examples/corpus.rs) used a debug build and `/usr/bin/time -l`. Each Node run created one release WASM handle, loaded the input, saved on success and sampled `process.resourceUsage().maxRSS`. The figures below are whole-process peak MiB, rounded, without subtracting host startup. Native runs also check copy and reload on success.
 
 | Input                                 |   Nodes | Native before → after | Node before → after | After                     |
 | ------------------------------------- | ------: | --------------------: | ------------------: | ------------------------- |
@@ -62,51 +62,26 @@ The old 100,000-node ceiling excluded both large projects. Counts include whites
 | tapePiece canonical                   | 165,878 |               16 → 81 |            85 → 124 | Accepted                  |
 | 200,000 empty siblings under blueData | 200,002 |               11 → 53 |            72 → 104 | Unknown member rejected   |
 
-The new ceiling includes all four input forms. The independent path budget limits amplification from repeatedly copying a long ancestor name. [Limit tests](../../../rust/crates/blue-data/tests/xml_limits.rs) exceed each of the node, aggregate path and nesting limits separately and verify atomic failure. These measurements apply only to the sampled inputs. Total process memory depends on the project and host.
+The 350,000-node ceiling includes all four input forms. Both versions of `syzygyr.blue` now pass. The independent path budget limits amplification from repeatedly copying a long ancestor name. [Limit tests](../../../rust/crates/blue-data/tests/xml_limits.rs) exceed each of the node, aggregate path and nesting limits separately and verify atomic failure. These measurements apply only to the sampled inputs. Total process memory depends on the project and host.
 
 ## Bundled project inventory
 
-On December 17, 2026, [the inventory](../../../rust/parity/corpus.mjs) scanned 67 paths each in `examples/` and `packages/blue-app/assets/examples/`. SHA-256 deduplication yields 77 distinct byte sequences. TypeScript accepted all 77, with stable saves, reloads and history copies. Native Rust and Node WASM agreed on load reports and canonical saves. The scanner checks source bytes after every read and never executes embedded code or plays examples.
+On December 18, 2026, the [inventory](../../../rust/parity/corpus.mjs) passed for **all 77 distinct original projects** in native Rust, Node WASM and Chromium WASM. There are 67 paths each in `examples/` and `packages/blue-app/assets/examples/`. The driver groups identical bytes by SHA-256 and checks that the source files stay unchanged. No project needs conversion before opening.
 
-| Probe                    | Before, distinct | After, distinct | Before, paths | After, paths |
-| ------------------------ | ---------------: | --------------: | ------------: | -----------: |
-| Original XML             |           0 / 77 |     **34 / 77** |       0 / 134 | **60 / 134** |
-| TypeScript canonical XML |           1 / 77 |         36 / 77 |       1 / 134 |     62 / 134 |
+| Input                    | Before Phase 6, distinct | Phase 6, distinct | Phase 7, distinct | Phase 6, paths | Phase 7, paths |
+| ------------------------ | -----------------------: | ----------------: | ----------------: | -------------: | -------------: |
+| Original XML             |                   0 / 77 |           34 / 77 |       **77 / 77** |       60 / 134 |  **134 / 134** |
+| TypeScript canonical XML |                   1 / 77 |           36 / 77 |       **77 / 77** |       62 / 134 |  **134 / 134** |
 
-Before migration the first failures were 84 root tempo, 36 score tempo, 10 inline pixelSecond and four parser-limit failures by path. Each newly accepted original now requires a stable Rust copy, save and reopen, and a byte-identical TypeScript re-save. Two independent TypeScript imports identify only newly allocated ID attributes during comparison. Authored IDs and all other XML remain exact. Canonical input must re-save byte for byte. `examples/soundObjects/objectBuilder.blue` and `packages/blue-app/assets/examples/soundObjects/score_machine.blue` pass only as converted input. The separate [CSD suite](../csd-generation/evidence.md#verification) uses trusted fixtures.
+Run `pnpm rust:corpus` for native Rust and Node WASM. Add `--chromium` to include browser WASM, as in `pnpm rust:verify`. Use `--out <new-file.json>` for per-path diagnostics. Any rejection now fails the check. The scan never executes embedded code or plays examples.
 
-### Accepted originals
-
-Each tree opens the following 30 files. Names below omit the `.blue` extension. Four Dave Seidel files have different source bytes in the two trees.
-
-| Directory                                          | Projects                                                                                                                                                                                |
-| -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| features                                           | mixer, soundObjectLibrary_twelveTone                                                                                                                                                    |
-| pieces/brianWong                                   | FMbot-00, Falltan, Pythongorean Wanderers                                                                                                                                               |
-| pieces/daveSeidel                                  | GeminiNebula, TimewaveCanon, Owllight, Palimpsest, Aurora, UnstillLight, Gyre                                                                                                           |
-| pieces/daveSeidel, different versions in each tree | centaur-pelog_cloud_study, meta-slendro_cloud_study_1, meta-slendro_cloud_study_2, DriftStudyIII                                                                                        |
-| pieces/stevenYi                                    | onTheSensationsOfTone_final                                                                                                                                                             |
-| scripting                                          | mikelsonPmask                                                                                                                                                                           |
-| soundObjects                                       | external_AthenaCL1, external_AthenaCL2, external_AthenaCL3, external_AthenaCL4, external_commonMusic, external_commonMusic3, external_ngen1a, external_ngen1b, patternObject, pianoRoll |
-| techniques                                         | tapePiece, twelveTone                                                                                                                                                                   |
-
-### First remaining blockers
-
-| Original XML                                      | Distinct | Paths |
-| ------------------------------------------------- | -------: | ----: |
-| LineObject, ObjectBuilder, TrackerObject or Sound |       18 |    24 |
-| BSB dropdown or subchannel dropdown               |       14 |    28 |
-| Tuning, Python or Switch processor                |        6 |    12 |
-| Sound layer automation                            |        4 |     8 |
-| Empty arrangement                                 |        1 |     2 |
-
-The canonical probe also exposes BSBLineObject and BSBFileSelector. Each result describes only the first blocker. Existing [score fixtures](../../../rust/parity/score4.mjs) and [instrument fixtures](../../../rust/parity/project4.mjs) keep these unsupported cases closed. Review their Java loader, writer and execution behavior before extending support.
-
-Run `pnpm rust:corpus` or add `--out <new-file.json>` for per-file diagnostics. The [reviewed exceptions](../../../rust/parity/corpus-baseline.json) bind each probe to its expected issue code, type or member and original indexed path. Remove resolved entries. New inputs and regressions on previously accepted files fail the inventory.
+- TypeScript must save, reload and make a history copy without drift. Native Rust must copy, save and reopen. WASM load reports, saves and reloads must agree with native results. TypeScript must read and write each Rust save unchanged.
+- Two independent TypeScript imports identify fresh parameter, widget, dropdown item, preset and Live IDs. The [comparison](../../../rust/parity/corpus-policy.mjs) aligns only those generated attributes. Authored IDs and all other XML must match exactly. Canonical input must re-save byte for byte.
+- A separate Node WASM check applied a title patch and its inverse on every distinct original, restoring the full saved XML in all 77. Twenty-nine projects exposed a timeline GenericScore and five had no assignments. A [headless GPUI test](../../../apps/blue-gpui/src/docking_test.rs) also changed a title with no instruments, no GenericScore and unavailable generation, exercised undo and redo, then saved and reopened the file. See the [separate generation probe](../csd-generation/evidence.md#bundled-project-generation) for playback limits.
 
 ### Compatibility beyond the first diagnostic
 
-On December 18, 2026, `pnpm rust:corpus` reproduced the Phase 6 baseline in native Rust and Node WASM. A separate read-only scan of the 77 original documents found multiple known gaps in 16 of the 43 rejected documents. Each row below counts a document once per family, regardless of which diagnostic appears first. These counts guide implementation order. They cannot predict the number of new successful imports.
+Before Phase 6 the first failures by path were 84 root tempo, 36 score tempo, 10 inline pixelSecond and four parser-limit failures. In Phase 6, `objectBuilder.blue` and `score_machine.blue` passed only after TypeScript conversion. Among the 43 remaining distinct originals, the first diagnostic identified 18 sound objects, 14 dropdowns, six processors, four layer automation cases and one empty arrangement. A second scan of the **Phase 6** inputs found multiple gaps in 16 of those 43. Each row counts a document once per family. Phase 7 covers every listed family.
 
 | Family             | Original XML markers                                               | Contain family | Only flagged family |
 | ------------------ | ------------------------------------------------------------------ | -------------: | ------------------: |
@@ -116,6 +91,15 @@ On December 18, 2026, `pnpm rust:corpus` reproduced the Phase 6 baseline in nati
 | Layer automation   | parameterId under soundLayer                                       |              7 |                   2 |
 | Arrangement        | No instrumentAssignment under arrangement                          |              5 |                   1 |
 
-Start with the dropdowns and sound objects. Recheck the originals after each extension and investigate newly exposed diagnostics. Preserve strict rejection until each form has a typed model and documented Java read/write behavior.
+### Phase 7 readers and writers
 
-The first milestone is stable import, history copy, save, reopen and TypeScript cross-read for all 77 originals without conversion. Broader compatibility also needs independent projects and historical resources, [CSD and offline audio comparisons](../csd-generation/evidence.md), [opt-in host behavior](../host-execution/evidence.md) and [editing and undo checks](../project-editing/evidence.md) for each supported family. Never run embedded code during the read-only inventory.
+Class names below refer to the [Java core at 3ca3f4057](https://github.com/kunstmusik/blue/tree/3ca3f40579c48a023299a68130d8ab6b9e950974/blue-core/src/main/java/blue). The live TypeScript comparison uses the revision above. These extensions use original Rust and the existing [MIT attribution](../../../rust/LICENSE-blue-data-MIT) for TypeScript adaptations. No new dependencies or bundled material. Project, disk, library and BlueShare callers share the same class readers, exercised by [standalone cases](../../../rust/parity/resources.mjs).
+
+- [Builder controls](../../../rust/parity/widgets7.mjs) follow Java `orchestra/blueSynthBuilder` dropdown, subchannel, file and line classes, `components/lines/Line` and [TypeScript BSB XML](../../../packages/blue-data/src/instruments/blue-synth-builder/bsb-xml.ts). Preserve authored item IDs and reserve them before filling missing ones. Migrate historical point coordinates and retain line bounds, names and resolutions. Dropdown automation uses the selected index. Repeated widget line names use the last value for substitution. Duplicate names on a score LineObject fail validation.
+- Java `automation/Parameter` and [the TypeScript parameter reader](../../../packages/blue-data/src/automation/parameter.ts) inform the historical nested automation lines in `pvoc2.blue`. Normalize the redundant control name and right bound, preserving the binding, color and points. Reject unrelated names. Java `SoundLayer` and [the parameter ID list](../../../packages/blue-data/src/automation/parameter-id-list.ts) inform layer and track references. Reject blank or duplicate IDs, sort stably by case-folded key and clamp the selection to the available range including −1. The bundled IDs agree. Rust lowercasing can order punctuation and non-ASCII names differently from locale-aware TypeScript.
+- [Object cases](../../../rust/parity/objects7.mjs) follow Java `soundObject/LineObject`, `ObjectBuilder`, `Sound` and [TypeScript Machine XML](../../../packages/blue-data/src/sound-objects/machine-xml.ts). Migrate ObjectBuilder to score mode and Sound to audio mode, keeping inactive source text. Check template, language, historical `syntaxType` and external-command forms together before publishing the candidate.
+- Java `soundObject/TrackerObject` and `soundObject/tracker` track, column and note classes plus [TypeScript TrackerObject](../../../packages/blue-data/src/sound-objects/tracker-object.ts) inform the two grid spellings. Validate step counts and typed cells. Diagnose historical objective duration and mismatched field counts with `SL-TRACKER-OBJECTIVE-DURATION` and `SL-TRACKER-CELL-COUNT`. Retain surplus fields through reload.
+- [Processor cases](../../../rust/parity/processors7.mjs) follow Java `noteProcessor/TuningProcessor`, `SwitchProcessor` and `PythonProcessor`. Preserve external filenames and Python source without accessing a host. Parse embedded scales and legacy ratio lists. Derive missing tuning ratios as `2^(i/12)`. Reject conflicting base frequencies, unknown members and invalid fields.
+- Java `Arrangement` can have zero assignments. `ProjectView` exposes optional first-assignment fields. JS `inspect()` returns null for `instrumentText` and `arrangementId` in this case. GPUI displays the absence without creating a dummy instrument.
+
+These results cover the bundled inputs and the focused fixtures. Wider compatibility needs independent historical projects, [host execution](../host-execution/evidence.md), [editing and undo](../project-editing/evidence.md) and [audio comparisons](../csd-generation/evidence.md#verification) for each supported family.
