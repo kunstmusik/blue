@@ -16,6 +16,9 @@ export interface ProjectBindings {
     applyLayer(input: string): boolean;
     copyScoreSelection(targets: string): string;
     applySelection(input: string): string;
+    scoreObjectProperties(target: string): string;
+    scoreObjectPropertiesTargets(): string;
+    applyScoreObjectProperties(input: string): boolean;
     revision(): number;
     patch(target: string | null, input: string): string;
     applyPatch(input: string): string;
@@ -177,6 +180,49 @@ export interface SelectionChange {
   targets: string[];
 }
 
+export type ScoreObjectTimeBase = 'BEATS' | 'BBT' | 'BBST' | 'BBF' | 'TIME' | 'SECONDS' | 'FRAME';
+
+export type ScoreObjectTimeBehavior = 'SCALE' | 'REPEAT_CLASSIC' | 'NONE' | 'REPEAT';
+
+export interface ScoreObjectTime {
+  /** Local position or span in beats, even when authored in another unit. */
+  beats: number;
+  timeBase: ScoreObjectTimeBase;
+}
+
+export interface ScoreObjectProperties {
+  /** Opaque placement identifier. */
+  id: string;
+  name: string;
+  kind: 'genericScore' | 'polyObject';
+  /** Opaque signed 32-bit ARGB. */
+  backgroundColor: number;
+  start: ScoreObjectTime;
+  duration: ScoreObjectTime;
+  timeBehavior: ScoreObjectTimeBehavior;
+  repeatPoint: ScoreObjectTime | null;
+}
+
+export type ScoreObjectPropertyEdit =
+  | { type: 'rename'; name: string }
+  | { type: 'setColor'; color: number }
+  | { type: 'setTimeBehavior'; behavior: ScoreObjectTimeBehavior }
+  | { type: 'enableRepeatPoint' }
+  | { type: 'disableRepeatPoint' }
+  | {
+      type: 'setStart' | 'setDuration' | 'setRepeatPoint';
+      beats: number;
+      /** SMPTE is saved as TIME. */
+      timeBase: ScoreObjectTimeBase | 'SMPTE';
+    };
+
+export interface ScoreObjectPropertiesPatch {
+  document: string;
+  revision: number;
+  target: string;
+  op: ScoreObjectPropertyEdit;
+}
+
 export interface LoadReport {
   ok: boolean;
   diagnostics: {
@@ -308,6 +354,9 @@ export class BlueProject {
   applyLayer(patch: LayerPatch): boolean;
   copyScoreSelection(targets: readonly string[]): ScoreClipboard;
   applySelection(patch: SelectionPatch): SelectionChange | null;
+  scoreObjectProperties(target: string): ScoreObjectProperties;
+  scoreObjectPropertiesTargets(): ScoreObjectProperties[];
+  applyScoreObjectProperties(patch: ScoreObjectPropertiesPatch): boolean;
   applyPatch(patch: ProjectPatch): ProjectPatch;
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;

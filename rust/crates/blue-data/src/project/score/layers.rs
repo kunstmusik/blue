@@ -456,6 +456,6 @@ fn effective_height(index: i64, custom: Option<i64>, track: bool) -> i64 {
     custom.unwrap_or_else(|| preset_height(index))
 }
 
-fn opaque_color(value: i64) -> i32 {
+pub(super) fn opaque_color(value: i64) -> i32 {
     (value | !RGB_MASK) as i32
 }

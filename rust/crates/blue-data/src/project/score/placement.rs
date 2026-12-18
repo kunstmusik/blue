@@ -96,8 +96,9 @@ impl SoundObjectFields {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum TimeBehavior {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TimeBehavior {
     Scale = 0,
     RepeatClassic = 1,
     None = 2,
@@ -129,7 +130,7 @@ impl TimeBehavior {
 // coordinate for XML and cache its resolved beat value for all render passes.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Coordinate {
-    authored: TimeValue,
+    pub(super) authored: TimeValue,
     pub(super) beats: f64,
 }
 

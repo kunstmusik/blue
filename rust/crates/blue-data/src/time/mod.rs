@@ -7,7 +7,7 @@ mod tempo;
 pub use meter::{MeterChange, MusicalPosition};
 use serde::{Deserialize, Serialize};
 pub use smpte::format_smpte;
-pub(crate) use smpte::snap_smpte_frame_seconds;
+pub(crate) use smpte::{parse_smpte, snap_smpte_frame_seconds};
 pub use tempo::{Curve, TempoMap, TempoPoint};
 
 const MAX_FRAME: i64 = (1_i64 << 53) - 1;

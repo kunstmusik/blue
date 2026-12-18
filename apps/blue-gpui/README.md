@@ -124,7 +124,7 @@ pnpm rust:ui --edit-project "$project_dir/study.blue"
 
 For editable projects, the central **Score** tab shows sound objects by layer.
 Overlapping objects stack within their layer so each can be picked separately.
-Open a PolyObject to see its local beats. **Back** returns to its parent.
+Double-click a PolyObject to see its local beats. **Back** returns to its parent.
 Click a GenericScore block to select the matching row in **Project details**
 and focus its text in **Score Object Editor**.
 The root timeline uses the project's horizontal scale, normally 100 logical
@@ -135,11 +135,23 @@ zoom alone. **Generated CSD** remains a separate tab.
 
 The score shows source material. Pattern rows display their source objects,
 and tracks report audio clip counts. Playback transformations, pattern triggers,
-automation and audio waveforms are outside this view. Objects other than
-GenericScores support inspection only.
+automation and audio waveforms are outside this view.
 
 Edit **Title** or select a numbered **GenericScore** in **Project details**.
 Rows follow document order, including nested scores.
+
+### Edit score object properties
+
+Click a placed GenericScore or PolyObject to inspect its **Score Object Properties**
+in the right dock. Double-click a group to work inside it. Change the name,
+start, duration, color or time behavior. The end follows the start and
+duration. The time display can show frames without changing the saved unit.
+Use the repeat control to start with the current duration, or enter zero
+to clear the repeat point.
+
+Press Return or move focus to apply a valid value. Correct an incomplete
+entry before saving, or cancel it with Escape. **Undo** and **Redo** restore
+the saved timing units as well as the value. Stop always remains available.
 
 ### Audition a passage
 
@@ -216,7 +228,7 @@ cancels an active drag or unfinished input.
 
 Drag a GenericScore horizontally to move it or vertically to change its layer. Drag its left or right
 edge to resize it. Hold **Shift** to bypass the snap grid. The phrase still uses
-the time precision saved in the project. Open a PolyObject to edit its local
+the time precision saved in the project. Double-click a PolyObject to edit its local
 layers. Hover over a bar to inspect its type, start and duration.
 
 Release inside the score to apply one undoable edit. **Escape** cancels the

@@ -138,6 +138,20 @@ export class BlueProject {
     return changed;
   }
 
+  scoreObjectProperties(target) {
+    return JSON.parse(this.#current().scoreObjectProperties(target));
+  }
+
+  scoreObjectPropertiesTargets() {
+    return JSON.parse(this.#current().scoreObjectPropertiesTargets());
+  }
+
+  applyScoreObjectProperties(patch) {
+    const changed = this.#current().applyScoreObjectProperties(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   revision() {
     return this.#current().revision();
   }

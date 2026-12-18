@@ -25,7 +25,10 @@ pub use resource::{
 };
 mod score;
 pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
-pub use score::placement::{PlacementEdit, PlacementPatch};
+pub use score::object_properties::{
+    ObjectProperties, ObjectPropertiesKind, ObjectPropertiesPatch, ObjectPropertyEdit, ObjectTime,
+};
+pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
 pub use score::selection::{
     ScoreClipboard, ScoreClipboardEntry, SelectionChange, SelectionEdit, SelectionMove,
     SelectionPatch,
@@ -35,6 +38,7 @@ pub use score::timeline::{
     KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup, TimelineLayer,
     TimelineObject,
 };
+pub use timing::ObjectTimeBase;
 mod tables;
 pub use tables::TableNumbers;
 mod editing;

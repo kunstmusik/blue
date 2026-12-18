@@ -5,8 +5,8 @@ use super::{
     EditError, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
     markers::MarkerAction,
     score::{
-        layers::LayerAction, placement::PlacementAction, selection::SelectionAction,
-        structure::StructureAction,
+        layers::LayerAction, object_properties::ObjectPropertiesAction, placement::PlacementAction,
+        selection::SelectionAction, structure::StructureAction,
     },
 };
 use serde::{Deserialize, Deserializer};
@@ -80,6 +80,7 @@ pub enum ProjectOperation {
     Marker(super::MarkerPatch),
     Layer(super::LayerPatch),
     Selection(super::SelectionPatch),
+    ObjectProperties(super::ObjectPropertiesPatch),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -95,6 +96,7 @@ pub enum ChangeKind {
     Structure(super::StructureChange),
     Selection(super::SelectionChange),
     Layer,
+    ObjectProperties,
 }
 
 #[derive(Debug)]
@@ -144,6 +146,10 @@ enum UndoOperation {
         target: String,
         action: LayerAction,
     },
+    ObjectProperties {
+        target: String,
+        action: ObjectPropertiesAction,
+    },
 }
 
 impl ProjectOperation {
@@ -181,6 +187,14 @@ impl ProjectOperation {
                 UndoOperation::Layer {
                     target: patch.target,
                     action: LayerAction::Edit(patch.op),
+                },
+            ),
+            Self::ObjectProperties(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ObjectProperties {
+                    target: patch.target,
+                    action: ObjectPropertiesAction::Edit(patch.op),
                 },
             ),
             Self::Selection(patch) => (
@@ -251,6 +265,9 @@ impl ProjectDocument {
             UndoOperation::Structure(action) => self.swap_structure(action)?,
             UndoOperation::Selection(action) => self.swap_selection(action)?,
             UndoOperation::Layer { target, action } => self.swap_layer(target, action)?,
+            UndoOperation::ObjectProperties { target, action } => {
+                self.swap_object_property(target, action)?
+            }
         };
         let Some(kind) = kind else {
             return Ok(None);

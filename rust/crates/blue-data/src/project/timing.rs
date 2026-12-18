@@ -2,9 +2,12 @@
 //! at `d88265794`. The score reader preserves the authored order of both maps.
 
 mod historical;
+mod object_time;
 pub(super) use historical::{
     extract_state, migrate_tempo, nearest_snap, prepare_states, ruler_interval,
 };
+pub use object_time::ObjectTimeBase;
+pub(super) use object_time::{authored_time_for_beat, format_object_time, parse_object_time};
 
 use crate::time::{Curve, TempoPoint};
 
@@ -754,16 +757,7 @@ impl TimeState {
 }
 
 pub(super) fn time_base(time: crate::time::TimeValue) -> &'static str {
-    use crate::time::TimeValue;
-    match time {
-        TimeValue::Beats(_) => "BEATS",
-        TimeValue::Bbt(..) => "BBT",
-        TimeValue::Bbst(..) => "BBST",
-        TimeValue::Bbf(..) => "BBF",
-        TimeValue::Time(..) => "TIME",
-        TimeValue::Seconds(_) => "SECONDS",
-        TimeValue::Frame(_) => "FRAME",
-    }
+    ObjectTimeBase::from(time).as_str()
 }
 
 // Electron chooses the primary display for add and the existing time base

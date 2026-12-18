@@ -1,3 +1,4 @@
+mod object_properties;
 use super::{Axis, MAX_ZOOM, ProjectEditor};
 use crate::{
     workbench::{Playback, Workbench},
@@ -41,6 +42,25 @@ fn click(view: &mut VisualTestContext, id: &'static str) {
     view.run_until_parked();
 }
 
+fn open_group(view: &mut VisualTestContext, id: &'static str) {
+    let position = view.debug_bounds(id).unwrap().center();
+    let modifiers = Modifiers::default();
+    view.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Left,
+        position,
+        modifiers,
+        click_count: 2,
+        first_mouse: false,
+    });
+    view.simulate_event(gpui::MouseUpEvent {
+        button: gpui::MouseButton::Left,
+        position,
+        modifiers,
+        click_count: 2,
+    });
+    view.run_until_parked();
+}
+
 fn ruler_point(view: &mut VisualTestContext, x: f32) -> gpui::Point<gpui::Pixels> {
     let ruler = view.debug_bounds("timeline-ruler").unwrap();
     point(ruler.left() + px(x), ruler.center().y)
@@ -68,7 +88,7 @@ fn nested_selection_guards_drafts_and_edits_only_the_clicked_target(cx: &mut Tes
     let second = view.debug_bounds(SECOND).unwrap();
     assert_eq!(first.right(), second.left());
     edit(&mut view, &p, "i1 0 2 330 0.2");
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     let inner = view.debug_bounds(FIRST).unwrap();
     assert_eq!(first.left(), inner.left());
     click(&mut view, FIRST);
@@ -163,7 +183,7 @@ fn independent_zoom_and_revealed_inspector_use_the_painted_block(cx: &mut TestAp
     assert!((f32::from(width(&mut view)) - f32::from(initial) * 2.2).abs() <= 1.);
     click(&mut view, "timeline-out");
     assert_eq!(cx.read(zoom::percent), 110);
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     let area = cx.read(|cx| shell.read(cx).area.clone());
     view.update(|window, cx| {
         area.update(cx, |area, cx| {
@@ -204,7 +224,7 @@ fn capped_zoom_does_not_change_the_axis_twice(cx: &mut TestAppContext) {
 
     // Navigating out of a locally magnified nested view must respect the
     // root's lower cap. The root has to fit its explicit render end.
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     for _ in 0..MAX_ZOOM {
         click(&mut view, "timeline-in");
     }
@@ -225,7 +245,7 @@ fn generation_failure_leaves_the_score_available_for_repair(cx: &mut TestAppCont
     let broken = TARGETS.replace("i1 0 2 550 0.2", "i1 0 invalid");
     let (_dir, _, p, mut view) = setup(cx, &broken);
     assert!(cx.read(|cx| p.read(cx).csd().is_none()));
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     click(&mut view, FIRST);
     edit(&mut view, &p, "i1 0 2 550 0.2");
     view.dispatch_action(crate::ApplyProject);
@@ -286,7 +306,7 @@ fn coarse_grid_keeps_project_scale_without_exceeding_the_canvas_cap() {
 }
 
 #[gpui::test]
-fn overlapping_poly_objects_open_one_level_per_click(cx: &mut TestAppContext) {
+fn overlapping_poly_objects_open_one_level_per_double_click(cx: &mut TestAppContext) {
     let poly =
         r#"<soundObject type="blue.soundObject.PolyObject"><name>Overlay</name></soundObject>"#;
     let xml = TARGETS.replacen(
@@ -299,7 +319,7 @@ fn overlapping_poly_objects_open_one_level_per_click(cx: &mut TestAppContext) {
     let second = view.debug_bounds(SECOND).unwrap();
     assert!(first.bottom() <= second.top());
     for clip in [FIRST, SECOND] {
-        click(&mut view, clip);
+        open_group(&mut view, clip);
         assert!(view.debug_bounds(FIRST).is_none());
         click(&mut view, "timeline-back");
         assert!(view.debug_bounds(SECOND).is_some());
@@ -319,7 +339,7 @@ fn cancelling_a_pick_keeps_the_inspector_hidden(cx: &mut TestAppContext) {
         })
     });
     view.run_until_parked();
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     click(&mut view, FIRST);
     cx.simulate_prompt_answer("Cancel");
     view.run_until_parked();
@@ -557,7 +577,7 @@ fn secondary_ruler_is_passive_and_range_and_playhead_skip_it(cx: &mut TestAppCon
     assert_eq!(primary_head.bottom(), secondary.top());
     assert_eq!(score_head.top(), secondary.bottom());
 
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     assert!(view.debug_bounds("timeline-secondary-row").is_none());
     assert!(view.debug_bounds("timeline-primary-playhead").is_none());
     assert!(view.debug_bounds("timeline-ruler").is_none());
@@ -652,7 +672,7 @@ fn root_snap_uses_project_tempo_and_shift_bypasses_it(cx: &mut TestAppContext) {
     );
     view.run_until_parked();
     assert!((cx.read(start) - 1.5).abs() < 0.02);
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     assert!(view.debug_bounds("timeline-ruler").is_none());
     assert!(view.debug_bounds("timeline-start").is_none());
 }

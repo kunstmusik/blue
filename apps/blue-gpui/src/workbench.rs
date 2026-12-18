@@ -1,4 +1,7 @@
 mod clipboard;
+mod inspector;
+mod properties;
+use inspector::{Inspector, PaneActivity};
 pub(crate) mod files;
 mod orchestra;
 use crate::style::unit;
@@ -42,6 +45,10 @@ impl Focusable for Pane {
     }
 }
 impl BasePanel for Pane {
+    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(PaneActivity(active));
+    }
+
     fn panel_name(&self) -> &'static str {
         self.title
     }
@@ -117,6 +124,7 @@ impl DockExtent {
 struct ProjectPanels {
     generated: Entity<Pane>,
     details: PanelId,
+    inspector: Option<Inspector>,
     score_editor: Option<PanelId>,
 }
 
@@ -238,6 +246,19 @@ impl Workbench {
                     subscriptions.push(cx.subscribe_in(
                         &score,
                         window,
+                        |this, _, event: &timeline::InspectGroup, window, cx| {
+                            if Self::owns_window(window, cx)
+                                && let Playback::Project(project) = &this.playback
+                            {
+                                project.update(cx, |p, cx| {
+                                    p.request_switch(Target::Group(event.0.clone()), window, cx)
+                                });
+                            }
+                        },
+                    ));
+                    subscriptions.push(cx.subscribe_in(
+                        &score,
+                        window,
                         Self::score_clipboard_command,
                     ));
                     subscriptions.push(cx.subscribe_in(
@@ -270,6 +291,7 @@ impl Workbench {
                 subscriptions.push(
                     cx.observe_in(&preview, window, |this, project, window, cx| {
                         if Self::owns_window(window, cx) {
+                            this.refresh_inspector(window, cx);
                             let p = project.read(cx);
                             window.set_window_edited(
                                 p.pending(cx) || p.history().is_some_and(|h| h.dirty()),
@@ -285,12 +307,17 @@ impl Workbench {
                 center.push(generated.clone());
                 let details = cx.new(|cx| ProjectDetails::new(preview.clone(), cx));
                 let details = pane("Project details", details, PaneFocus::LeaveUntracked, cx);
+                let details_id = details.entity_id().into();
+                right.push(details);
+                let inspector = score_editor
+                    .is_some()
+                    .then(|| Inspector::install(&mut right, &mut subscriptions, window, cx));
                 project_panels = Some(ProjectPanels {
                     generated,
-                    details: details.entity_id().into(),
+                    details: details_id,
                     score_editor,
+                    inspector,
                 });
-                right.push(details);
                 Playback::Project(preview)
             }
             Input::Editor {
@@ -410,6 +437,15 @@ impl Workbench {
 
     // Keep each view alive across moves and resets, including its local undo stack.
     fn layout(&mut self, window: &mut Window, cx: &mut App) {
+        // Replacing the dock tree doesn't send deactivation to the old tab.
+        if let Some(inspector) = self
+            .project_panels
+            .as_mut()
+            .and_then(|p| p.inspector.as_mut())
+        {
+            inspector.active = false;
+            self.refresh_inspector(window, cx);
+        }
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             for (placement, group) in &self.groups {
@@ -541,6 +577,9 @@ impl Workbench {
         if !Self::owns_window(window, cx) || !project.read(cx).selection_is_current(selection, cx) {
             return;
         }
+        if !self.settle_properties(window, cx) {
+            return;
+        }
         if selection.apply {
             self.project_command(Command::Apply, window, cx);
             if project.read(cx).pending(cx) {
@@ -551,17 +590,33 @@ impl Workbench {
             && let Some(panels) = &self.project_panels
             && let Some(editor) = panels.score_editor
         {
-            self.show_panel(panels.details, window, cx);
+            if !panels.inspector.as_ref().is_some_and(|i| i.active) {
+                self.show_panel(panels.details, window, cx);
+            }
             self.show_panel(editor, window, cx);
         }
         project.update(cx, |p, cx| {
             p.accept_selection(&selection.target, window, cx)
         });
+        if matches!(selection.target, Target::Group(_))
+            && let Some(inspector) = self
+                .project_panels
+                .as_ref()
+                .and_then(|p| p.inspector.as_ref())
+        {
+            self.show_panel(inspector.id, window, cx);
+            if let Some(timeline) = self.timeline.as_ref() {
+                window.focus(&timeline.read(cx).surface_focus(), cx);
+            }
+        }
     }
 
     // Take a snapshot outside Timeline's update so the document command can
     // complete synchronously before a pending save, history move or close.
     fn settle_timeline_edits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.settle_properties(window, cx) {
+            return false;
+        }
         let Some(timeline) = self.timeline.clone() else {
             return true;
         };
@@ -594,6 +649,12 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return;
         };
+        // Publishing a property changes the revision. A previously prepared
+        // gesture must then wait for a new press on the current geometry.
+        if matches!(cmd, Command::Operation(..)) && self.property_draft(cx) {
+            self.settle_properties(window, cx);
+            return;
+        }
         if matches!(cmd, Command::Save) {
             if self.picking {
                 return;
@@ -738,14 +799,19 @@ impl Workbench {
     }
 
     fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let was_playing = self.player.read(cx).active();
-        if !self.settle_timeline_edits(window, cx)
-            || (was_playing && !self.player.read(cx).active())
-        {
+        // Stopping a running or preparing performance must always work,
+        // including while an inspector field is incomplete.
+        if self.player.read(cx).active() {
+            self.player.update(cx, |player, cx| {
+                player.stop();
+                cx.notify();
+            });
             return;
         }
-        if !self.player.read(cx).active()
-            && let Playback::Project(preview) = &self.playback
+        if !self.settle_timeline_edits(window, cx) {
+            return;
+        }
+        if let Playback::Project(preview) = &self.playback
             && let Some((config, document)) = preview.read(cx).java_snapshot()
         {
             preview.update(cx, |preview, cx| {
@@ -784,26 +850,18 @@ impl Workbench {
             .detach();
             return;
         }
-        self.player.update(cx, |player, cx| {
-            if player.active() {
-                player.stop();
-                cx.notify();
-            } else {
-                match &self.playback {
-                    Playback::SourceOnly(_) => {}
-                    Playback::Editor(source, dir) => {
-                        let text = source.read(cx).editor.read(cx).value();
-                        player.start(&text, dir.as_deref(), cx);
-                    }
-                    Playback::Project(preview) => {
-                        let preview = preview.read(cx);
-                        if let Some(csd) = preview.csd() {
-                            let dir = preview.directory().map(PathBuf::from);
-                            let looping =
-                                preview.transport().is_some_and(|t| t.patch.range.looping);
-                            player.start_project(&csd, dir.as_deref(), looping, cx);
-                        }
-                    }
+        self.player.update(cx, |player, cx| match &self.playback {
+            Playback::SourceOnly(_) => {}
+            Playback::Editor(source, dir) => {
+                let text = source.read(cx).editor.read(cx).value();
+                player.start(&text, dir.as_deref(), cx);
+            }
+            Playback::Project(preview) => {
+                let preview = preview.read(cx);
+                if let Some(csd) = preview.csd() {
+                    let dir = preview.directory().map(PathBuf::from);
+                    let looping = preview.transport().is_some_and(|t| t.patch.range.looping);
+                    player.start_project(&csd, dir.as_deref(), looping, cx);
                 }
             }
         });
@@ -840,10 +898,11 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
-        let inline_edit = self.timeline.as_ref().is_some_and(|timeline| {
-            let timeline = timeline.read(cx);
-            timeline.marker_renaming() || timeline.layer_renaming()
-        });
+        let inline_edit = self.property_draft(cx)
+            || self.timeline.as_ref().is_some_and(|timeline| {
+                let timeline = timeline.read(cx);
+                timeline.marker_renaming() || timeline.layer_renaming()
+            });
         let can_undo =
             !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending && history.is_some_and(|h| h.redo_label().is_some());
@@ -890,9 +949,11 @@ impl Render for Workbench {
             .on_action(
                 cx.listener(|this, _: &crate::ShowOutput, window, cx| this.show_output(window, cx)),
             )
-            .on_action(
-                cx.listener(|this, _: &crate::ResetLayout, window, cx| this.layout(window, cx)),
-            )
+            .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
+                if this.settle_properties(window, cx) {
+                    this.layout(window, cx);
+                }
+            }))
             .when(area.has_dock(DockPlacement::Right), |el| {
                 el.on_action(cx.listener(|this, _: &crate::ToggleRightDock, window, cx| {
                     this.area.update(cx, |area, cx| {

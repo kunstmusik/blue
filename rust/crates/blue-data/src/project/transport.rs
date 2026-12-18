@@ -82,6 +82,38 @@ impl Transport {
         crate::time::format_smpte(seconds, &self.state.smpte_rate()).ok()
     }
 
+    /// Format an object position or first-meter duration against the score clock.
+    pub fn format_object_time(
+        &self,
+        beats: f64,
+        base: super::ObjectTimeBase,
+        duration: bool,
+    ) -> Result<String, EditError> {
+        super::timing::format_object_time(
+            beats,
+            base,
+            duration,
+            &self.context,
+            &self.state.smpte_rate(),
+        )
+    }
+
+    /// Parse an inspector value to local beats without changing the document.
+    pub fn parse_object_time(
+        &self,
+        text: &str,
+        base: super::ObjectTimeBase,
+        duration: bool,
+    ) -> Result<f64, EditError> {
+        super::timing::parse_object_time(
+            text,
+            base,
+            duration,
+            &self.context,
+            &self.state.smpte_rate(),
+        )
+    }
+
     pub fn musical_position(&self, beat: f64) -> Option<crate::time::MusicalPosition> {
         self.context.musical_position(beat).ok()
     }

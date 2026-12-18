@@ -13,6 +13,7 @@ import { placementCases, placementReference } from './placement19.mjs';
 import { structureCases, structureReference } from './structure20.mjs';
 import { layerCases, layerReference } from './layers21.mjs';
 import { selectionEditCases, selectionReference } from './selections22.mjs';
+import { objectPropertyCases, objectPropertiesReference } from './object-properties23.mjs';
 import { blueX7Cases } from './blue-x7.mjs';
 // Host-side oracle only. Each implementation receives the same XML and edit.
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
@@ -201,6 +202,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       structureStart,
       layerSteps,
       selectionCase,
+      objectPropertySteps,
     } = {},
   ) {
     if (
@@ -236,6 +238,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       structureStart,
       layerSteps,
       selectionCase,
+      objectPropertySteps,
     });
     const result = { report: { ok: report.ok, diagnostics: report.diagnostics } };
     if (report.ok) {
@@ -345,6 +348,14 @@ export function projectSuite(matches, prefixes = new Map()) {
           result.selection = selectionReference(
             saved,
             selectionCase,
+            (text) => load(text, result.reopen),
+            timelineReference,
+          );
+        }
+        if (objectPropertySteps) {
+          result.objectProperties = objectPropertiesReference(
+            saved,
+            objectPropertySteps,
             (text) => load(text, result.reopen),
             timelineReference,
           );
@@ -680,6 +691,7 @@ for (const [category, suites] of Object.entries({
     structureCases,
     layerCases,
     selectionEditCases,
+    objectPropertyCases,
     scoreCases,
     processorCases7,
     objectCases,
@@ -762,6 +774,22 @@ function verifyLayerChanges(actual, expected, label) {
   verify(actual.reopened, expected.reopened, 'reopened');
 }
 
+function verifyObjectProperties(actual, expected, label) {
+  function verify(snapshot, reference, stage) {
+    const step = label + ' score object properties ' + stage;
+    const { timeline, ...contents } = snapshot;
+    const { timeline: expectedTimeline, ...expectedContents } = reference;
+    assert.deepEqual(contents, expectedContents, step);
+    verifyTimeline(timeline, expectedTimeline, step);
+  }
+  verify(actual.before, expected.before, 'before');
+  assert.equal(actual.steps.length, expected.steps.length, label);
+  for (const [index, snapshot] of actual.steps.entries()) {
+    verify(snapshot, expected.steps[index], index);
+  }
+  verify(actual.reopened, expected.reopened, 'reopened');
+}
+
 function verifyProjects(host, results, cases, expected) {
   assert.equal(results.length, cases.length, host);
   const allIds = ['sparse', 'fresh sparse'].flatMap((name) => {
@@ -823,6 +851,8 @@ function verifyProjects(host, results, cases, expected) {
     }
     if (reference.structure) verifyStructure(result.structure, reference.structure, label);
     if (reference.layers) verifyLayerChanges(result.layers, reference.layers, label);
+    if (reference.objectProperties)
+      verifyObjectProperties(result.objectProperties, reference.objectProperties, label);
     if (reference.selection) {
       for (const [stage, expected] of Object.entries(reference.selection)) {
         const { timeline, ...fields } = result.selection[stage];

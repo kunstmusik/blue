@@ -4,7 +4,7 @@ use crate::project::{
     ChangeKind, EditError, ProjectDocument,
     editing::{identity::Kind, target_key},
     operation::{named, named_patch},
-    timing::{time_base, time_for_beat},
+    timing::{authored_time_for_beat, time_base},
 };
 use crate::time::{TimeContext, TimeInput, TimePosition, TimeValue};
 use serde::{Deserialize, Serialize};
@@ -205,50 +205,8 @@ pub(in crate::project::score) fn coordinate_for_beat(
     if !beat.is_finite() || beat < 0. || (duration && beat == 0.) {
         return Err(EditError::InvalidPlacementBounds);
     }
-    let authored = match (duration, base) {
-        (true, "BBT" | "BBST" | "BBF") => musical_duration(beat, base, context)?,
-        // Clock/frame durations are measured from the origin in both the
-        // project model and Electron. A move does not recalculate duration.
-        _ => time_for_beat(beat, base, context).map_err(|_| EditError::InvalidPlacementBounds)?,
-    };
+    let authored = authored_time_for_beat(beat, base, duration, context)
+        .map_err(|_| EditError::InvalidPlacementBounds)?;
     Coordinate::from_authored(authored, duration, context)
         .map_err(|_| EditError::InvalidPlacementBounds)
-}
-
-/// Musical durations use the first meter and zero-based units even when the
-/// placement starts after a meter change. Decompose into authored whole and
-/// fractional units without using a position's bar index.
-fn musical_duration(beats: f64, base: &str, context: &TimeContext) -> Result<TimeValue, EditError> {
-    let (meter, _) = context.meter_starts()[0];
-    let per_bar = f64::from(meter.numerator);
-    let scaled = beats * f64::from(meter.denominator) / 4.;
-    let bars = (scaled / per_bar).floor();
-    if !bars.is_finite() || bars > f64::from(u32::MAX) {
-        return Err(EditError::InvalidPlacementBounds);
-    }
-    let local = (scaled - bars * per_bar).clamp(0., per_bar);
-    let unit = local.floor();
-    let parts = if base == "BBF" { 100. } else { 960. };
-    let mut fraction = ((local - unit) * parts).round() as u32;
-    let mut bars = bars as u32;
-    let mut units = unit as u64;
-    if base == "BBST" && fraction == parts as u32 {
-        units += 1;
-        fraction = 0;
-    } else {
-        // Electron caps BBT ticks and BBF hundredths within the final beat.
-        fraction = fraction.min(parts as u32 - 1);
-    }
-    if units >= u64::from(meter.numerator) {
-        bars = bars
-            .checked_add(1)
-            .ok_or(EditError::InvalidPlacementBounds)?;
-        units = 0;
-    }
-    let units = units as u32;
-    Ok(match base {
-        "BBF" => TimeValue::Bbf(bars, units, fraction),
-        "BBT" => TimeValue::Bbt(bars, units, fraction),
-        _ => TimeValue::Bbst(bars, units, fraction / 240, fraction % 240),
-    })
 }

@@ -547,7 +547,8 @@ impl Timeline {
                     if let Some(Preview::Marquee(bounds)) = g.preview {
                         g.append_marquee_hits(bounds, &mut selected);
                     }
-                    if selected != g.selection {
+                    if selected != g.selection || self.project.read(cx).inspected_group().is_some()
+                    {
                         cx.emit(SelectScores(selected));
                     }
                 }

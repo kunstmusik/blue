@@ -142,3 +142,7 @@ See [layer controls](../project-editing/evidence.md#phase-21-layer-controls) for
 ## Phase 22 score selection
 
 The [group editing evidence](../project-editing/evidence.md#phase-22-group-edits) records the paired Electron and GPUI captures, focus rules, keyboard tests, scope of the clipboard and undo behavior.
+
+## Phase 23 score object properties
+
+See [object inspector checks](../project-editing/evidence.md#phase-23-score-object-properties) for matched captures, editable properties, nested selection, stale focus and the playback cancellation regression.

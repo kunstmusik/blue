@@ -37,6 +37,12 @@ pub enum EditError {
     InvalidScoreClipboard,
     ClipboardLayerOutOfRange,
     InvalidPlacementBounds,
+    InvalidObjectPropertiesTarget,
+    MissingObjectPropertiesTarget,
+    UnsupportedObjectProperties,
+    InvalidObjectColor,
+    InvalidObjectTime,
+    RepeatPointUnavailable,
     MarkerIndex,
     InvalidMarkerName,
     InvalidProjectPosition,
@@ -83,6 +89,14 @@ impl fmt::Display for EditError {
             Self::InvalidPlacementBounds => {
                 "Placement must have a finite nonnegative start and a positive span"
             }
+            Self::InvalidObjectPropertiesTarget => "Invalid object properties target",
+            Self::MissingObjectPropertiesTarget => "Missing placed score object",
+            Self::UnsupportedObjectProperties => {
+                "Object does not support these placement properties"
+            }
+            Self::InvalidObjectColor => "Object color must be a signed or unsigned 32-bit integer",
+            Self::InvalidObjectTime => "Invalid score object time",
+            Self::RepeatPointUnavailable => "Repeat point requires Repeat or Repeat (Classic)",
             Self::MarkerIndex => "Marker index outside the authored list",
             Self::InvalidMarkerName => "Marker name contains an invalid XML character",
             Self::InvalidProjectPosition => "Invalid project position",

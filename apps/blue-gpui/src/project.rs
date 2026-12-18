@@ -34,6 +34,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Marker(p) => p.op.label(),
             ProjectOperation::Layer(p) => p.op.label(),
             ProjectOperation::Placement(p) => p.op.label(),
+            ProjectOperation::ObjectProperties(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
             ProjectOperation::Selection(p) => p.op.label(),
         };
@@ -55,6 +56,7 @@ impl EventEmitter<ScoreRevealed> for ProjectEditor {}
 pub struct ProjectEditor {
     session: ProjectSession,
     clipboard: Option<blue_data::project::ScoreClipboard>,
+    inspected_group: Option<blue_data::project::PlacementKey>,
     pub(crate) draft: Option<Box<Draft>>,
     pub(crate) message: String,
     prompt: Option<u64>,
@@ -67,6 +69,7 @@ impl ProjectEditor {
             session,
             draft: None,
             clipboard: None,
+            inspected_group: None,
             message: String::new(),
             prompt: None,
             revision: 0,
@@ -146,6 +149,21 @@ impl ProjectEditor {
 
     pub fn generated(&mut self, result: Option<&Result<String, String>>) {
         self.session.generated(result);
+    }
+
+    /// Groups have a placement identity but no GenericScore buffer.
+    pub(crate) fn inspected_group(&self) -> Option<&blue_data::project::PlacementKey> {
+        self.inspected_group.as_ref()
+    }
+
+    pub(crate) fn inspected_placement(&self) -> Option<blue_data::project::PlacementKey> {
+        if let Some(group) = self.inspected_group() {
+            return Some(group.clone());
+        }
+        let [id] = self.score_selection() else {
+            return None;
+        };
+        self.history()?.document().score_placement_key(id)
     }
 
     pub(crate) fn score_selection(&self) -> &[String] {
@@ -245,6 +263,7 @@ impl ProjectEditor {
             &outcome.change,
             Some(
                 ChangeKind::Layer
+                    | ChangeKind::ObjectProperties
                     | ChangeKind::Placement
                     | ChangeKind::Structure(_)
                     | ChangeKind::Selection(_)
@@ -255,6 +274,12 @@ impl ProjectEditor {
         let changed = outcome.change.is_some();
         if changed || retargeted {
             self.identify(window);
+            if matches!(
+                outcome.change,
+                Some(ChangeKind::Structure(_) | ChangeKind::Selection(_) | ChangeKind::Placement)
+            ) {
+                self.inspected_group = None;
+            }
             match &outcome.change {
                 Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),
                 Some(ChangeKind::Selection(_)) => {

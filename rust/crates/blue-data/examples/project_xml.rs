@@ -1,8 +1,8 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 use blue_data::project::{
     ChangeKind, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState,
-    PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation, SelectionChange, SelectionEdit,
-    SelectionMove, StructureEdit, StructurePatch,
+    ObjectPropertyEdit, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
+    SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,12 +43,21 @@ struct Case {
     layer_steps: Option<Vec<LayerStep>>,
     #[serde(rename = "selectionCase")]
     selection_case: Option<SelectionCase>,
+    #[serde(rename = "objectPropertySteps")]
+    object_property_steps: Option<Vec<ObjectPropertyStep>>,
 }
 
 #[derive(Deserialize)]
 struct LayerStep {
     path: Vec<usize>,
     op: LayerEdit,
+    rejected: bool,
+}
+
+#[derive(Deserialize)]
+struct ObjectPropertyStep {
+    index: usize,
+    op: ObjectPropertyEdit,
     rejected: bool,
 }
 
@@ -269,6 +278,103 @@ fn selection_snapshot(doc: &ProjectDocument) -> Value {
         "timeline": timeline(doc),
         "csd": compile_pair(doc, false, false, false),
     })
+}
+
+fn object_properties_snapshot(doc: &ProjectDocument) -> Value {
+    let mut objects = json!(doc.object_properties_targets());
+    for object in objects.as_array_mut().unwrap() {
+        object.as_object_mut().unwrap().remove("id");
+    }
+    json!({
+        "objects": objects,
+        "xml": doc.project().unwrap().save_xml(),
+        "timeline": timeline(doc),
+        "csd": compile_pair(doc, false, false, false),
+    })
+}
+
+fn exercise_object_properties(
+    doc: &mut ProjectDocument,
+    edits: Vec<ObjectPropertyStep>,
+    diagnostics: &Value,
+    name: &str,
+) -> Value {
+    let before = object_properties_snapshot(doc);
+    let objects = doc.object_properties_targets();
+    let ids: Vec<_> = objects.iter().map(|object| object.id.as_str()).collect();
+    assert!(doc.object_properties("missing").is_err());
+    let mut previous = before.clone();
+    let mut steps = Vec::new();
+    let mut last_patch = None;
+    for ObjectPropertyStep {
+        index,
+        op,
+        rejected,
+    } in edits
+    {
+        let patch = doc.object_properties_patch(ids[index].to_owned(), op);
+        let revision = doc.revision();
+        let state = doc.history_state();
+        let outcome = doc.submit(ProjectOperation::ObjectProperties(patch.clone()));
+        let change = if rejected {
+            assert!(outcome.is_err());
+            None
+        } else {
+            outcome.unwrap()
+        };
+        let changed = change.is_some();
+        let mut snapshot = object_properties_snapshot(doc);
+        assert_eq!(snapshot["xml"] != previous["xml"], changed);
+        assert_eq!(doc.revision(), revision + u32::from(changed));
+        if let Some(change) = change {
+            assert!(matches!(
+                doc.submit(ProjectOperation::ObjectProperties(patch.clone())),
+                Err(EditError::StaleRevision)
+            ));
+            let committed_state = doc.history_state();
+            let redo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(doc.history_state(), state);
+            assert_eq!(object_properties_snapshot(doc), previous);
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(doc.history_state(), committed_state);
+            assert_eq!(doc.revision(), revision + 3);
+            assert_eq!(object_properties_snapshot(doc), snapshot);
+        } else {
+            assert_eq!(doc.history_state(), state);
+            assert_eq!(snapshot, previous);
+        }
+        let updated = doc.object_properties_targets();
+        assert!(
+            updated
+                .iter()
+                .map(|object| object.id.as_str())
+                .eq(ids.iter().copied())
+        );
+        assert_eq!(
+            json!(doc.object_properties(ids[index]).unwrap()),
+            json!(updated[index])
+        );
+        previous = snapshot.clone();
+        snapshot["changed"] = json!(changed);
+        steps.push(snapshot);
+        last_patch = Some(patch);
+    }
+    let saved = doc.project().unwrap().save_xml();
+    assert_eq!(&reload(doc, &saved, name), diagnostics);
+    assert!(matches!(
+        doc.submit(ProjectOperation::ObjectProperties(last_patch.unwrap())),
+        Err(EditError::WrongDocument)
+    ));
+    for id in ids {
+        assert!(doc.object_properties(id).is_err());
+    }
+    let reopened = object_properties_snapshot(doc);
+    // Timeline text targets are document-local. The differential check
+    // compares them against the TypeScript timeline by position after reload.
+    for field in ["objects", "xml", "csd"] {
+        assert_eq!(reopened[field], previous[field], "reloaded {field}");
+    }
+    json!({ "before": before, "steps": steps, "reopened": reopened })
 }
 
 fn commit_selection(doc: &mut ProjectDocument, op: SelectionEdit) -> SelectionChange {
@@ -634,6 +740,9 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
     }
     if let Some(selection_case) = case.selection_case {
         result["selection"] = exercise_selection(doc, selection_case, &reopen, &case.name);
+    }
+    if let Some(edits) = case.object_property_steps {
+        result["objectProperties"] = exercise_object_properties(doc, edits, &reopen, &case.name);
     }
     if let Some(start) = case.structure_start {
         result["structure"] = exercise_structure(doc, start, &reopen, &case.name);

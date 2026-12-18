@@ -24,6 +24,7 @@ pub(crate) struct EditSnapshot {
 pub(crate) enum Target {
     Score(String),
     Scores(Vec<String>),
+    Group(blue_data::project::PlacementKey),
     Instrument(String),
 }
 
@@ -285,6 +286,7 @@ impl ProjectEditor {
     fn matches_target(&self, target: &Target) -> bool {
         match target {
             Target::Score(id) => self.selected_score() == Some(id.as_str()),
+            Target::Group(key) => self.inspected_group() == Some(key),
             Target::Scores(ids) => ids
                 .first()
                 .is_none_or(|id| self.selected_score() == Some(id.as_str())),
@@ -297,6 +299,9 @@ impl ProjectEditor {
             && self.draft.is_some()
             && match target {
                 Target::Score(id) => self.session.targets.iter().any(|score| score.id == *id),
+                Target::Group(key) => self
+                    .history()
+                    .is_some_and(|h| h.document().object_properties(&key.to_opaque_id()).is_ok()),
                 Target::Scores(ids) => {
                     let mut available: std::collections::HashSet<_> =
                         self.session.targets.iter().map(|score| &score.id).collect();
@@ -334,6 +339,21 @@ impl ProjectEditor {
     ) {
         if !self.can_select(target) {
             return;
+        }
+        if let Target::Group(key) = target {
+            // No text editor belongs to the group. A confirmed discard
+            // still has to reset the open child buffer.
+            if !self.matches_target(target) && self.pending(cx) {
+                self.reset_draft(window, cx);
+            }
+            self.inspected_group = Some(key.clone());
+            self.session.selected.clear();
+            self.revision += 1;
+            cx.notify();
+            return;
+        }
+        if matches!(target, Target::Scores(_) | Target::Score(_)) {
+            self.inspected_group = None;
         }
         if let Target::Scores(ids) = target {
             // A marquee and Shift-click leave keyboard focus on the score.

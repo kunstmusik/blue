@@ -63,7 +63,7 @@ fn nested_move_previews_locally_while_click_picks_and_undo_restores(cx: &mut Tes
     let original_csd = cx.read(csd);
     let original_selection = cx.read(selected);
     let original_revision = cx.read(revision);
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     let before = block(&mut view);
     let dx = f32::from(before.size.width) * 0.65;
     let mods = Modifiers::default();
@@ -251,7 +251,7 @@ fn nested_pattern_sources_remain_clickable_without_a_placement_preview(cx: &mut 
       </patternsLayerGroup>
     </score>"#);
     let (_dir, _, p, mut view) = setup(cx, &xml);
-    click(&mut view, "timeline-block-1-0-0");
+    open_group(&mut view, "timeline-block-1-0-0");
     let before = block(&mut view);
     let mods = Modifiers::default();
     let release = drag(&mut view, before.center(), 100., mods);

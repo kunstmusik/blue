@@ -54,19 +54,7 @@ pub(crate) fn snap_smpte_frame_seconds(seconds: f64, rate: f64, mode: SnapMode) 
 /// Returns an error for unsupported rate tokens, negative or non-finite seconds,
 /// or frame indices above 8,998,201,053,687.
 pub fn format_smpte(seconds: f64, rate: &str) -> Result<String, &'static str> {
-    let (nominal, rate, omitted_per_minute): (u64, f64, u64) = match rate {
-        "23.976" => (24, 23.976, 0),
-        "24" => (24, 24., 0),
-        "25" => (25, 25., 0),
-        "29.97" => (30, 29.97, 0),
-        "29.97df" => (30, 29.97, 2),
-        "30" => (30, 30., 0),
-        "50" => (50, 50., 0),
-        "59.94" => (60, 59.94, 0),
-        "59.94df" => (60, 59.94, 4),
-        "60" => (60, 60., 0),
-        _ => return Err("Unsupported SMPTE rate"),
-    };
+    let (nominal, rate, omitted_per_minute) = rate_parameters(rate)?;
     if !seconds.is_finite() || seconds < 0.0 {
         return Err("SMPTE seconds must be finite and nonnegative");
     }
@@ -100,6 +88,64 @@ pub fn format_smpte(seconds: f64, rate: &str) -> Result<String, &'static str> {
     Ok(format!(
         "{hours:02}:{minutes:02}:{seconds:02}{separator}{frames:02}"
     ))
+}
+
+fn rate_parameters(rate: &str) -> Result<(u64, f64, u64), &'static str> {
+    Ok(match rate {
+        "23.976" => (24, 23.976, 0),
+        "24" => (24, 24., 0),
+        "25" => (25, 25., 0),
+        "29.97" => (30, 29.97, 0),
+        "29.97df" => (30, 29.97, 2),
+        "30" => (30, 30., 0),
+        "50" => (50, 50., 0),
+        "59.94" => (60, 59.94, 0),
+        "59.94df" => (60, 59.94, 4),
+        "60" => (60, 60., 0),
+        _ => return Err("Unsupported SMPTE rate"),
+    })
+}
+
+// Interpret an authored physical frame using the same validated rates and
+// omitted labels as the formatter. Bound integer arithmetic before conversion.
+pub(crate) fn parse_smpte(text: &str, rate: &str) -> Result<f64, &'static str> {
+    let (nominal, rate, omitted) = rate_parameters(rate)?;
+    let invalid = "Invalid SMPTE timecode";
+    let read_field = |text: &str, max_digits: usize| -> Result<u64, &'static str> {
+        if text.len() > max_digits || !text.bytes().all(|ch| ch.is_ascii_digit()) {
+            return Err(invalid);
+        }
+        text.parse().map_err(|_| invalid)
+    };
+    let (hours, rest) = text.trim().split_once(':').ok_or(invalid)?;
+    let (minutes, rest) = rest.split_once(':').ok_or(invalid)?;
+    let separator = if omitted == 0 { ':' } else { ';' };
+    let (seconds, frames) = rest.split_once(separator).ok_or(invalid)?;
+    let hours = read_field(hours, 20)?;
+    let minutes = read_field(minutes, 2)?;
+    let seconds = read_field(seconds, 2)?;
+    let frames = read_field(frames, 2)?;
+    if minutes > 59
+        || seconds > 59
+        || frames >= nominal
+        || (minutes % 10 != 0 && seconds == 0 && frames < omitted)
+    {
+        return Err(invalid);
+    }
+    let total_minutes = hours
+        .checked_mul(60)
+        .and_then(|minutes_before| minutes_before.checked_add(minutes))
+        .ok_or(invalid)?;
+    let label = total_minutes
+        .checked_mul(60 * nominal)
+        .and_then(|minute_labels| minute_labels.checked_add(seconds * nominal + frames))
+        .ok_or(invalid)?;
+    let frame = label - omitted * (total_minutes - total_minutes / 10);
+    if frame > MAX_FRAME {
+        return Err("SMPTE frame index is too large");
+    }
+    let (numerator, denominator) = physical_rate(rate);
+    Ok(frame as f64 * denominator / numerator)
 }
 
 #[cfg(test)]

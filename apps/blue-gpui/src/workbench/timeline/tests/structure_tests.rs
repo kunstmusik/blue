@@ -75,7 +75,7 @@ fn object_menu_duplicates_and_deletes_the_clicked_phrase_by_key(cx: &mut TestApp
 
     // Open the nested view but leave the original (same-named) phrase selected.
     // The menu must apply to the clicked placement using its own key.
-    click(&mut view, SECOND);
+    open_group(&mut view, SECOND);
     let inner = view.debug_bounds(FIRST).unwrap().center();
     right_click(&mut view, inner);
     choose(&mut view, "down enter");

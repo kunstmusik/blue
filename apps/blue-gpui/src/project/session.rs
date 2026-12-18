@@ -218,6 +218,7 @@ impl ProjectSession {
             change,
             None | Some(
                 ChangeKind::Text { score: true, .. }
+                    | ChangeKind::ObjectProperties
                     | ChangeKind::Structure(_)
                     | ChangeKind::Selection(_)
             )

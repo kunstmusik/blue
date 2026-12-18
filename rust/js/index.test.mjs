@@ -455,6 +455,75 @@ test(
 );
 
 test(
+  'score object property snapshots detach and accepted edits alone cancel compilation',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.throws(() => doc.scoreObjectPropertiesTargets(), /no project loaded/i);
+    const xml = readFileSync(
+      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'targets.blue', 'properties').ok);
+    const objects = doc.scoreObjectPropertiesTargets();
+    const [sibling, poly, phrase] = objects;
+    assert.equal(sibling.name, phrase.name);
+    assert.equal(poly.kind, 'polyObject');
+    assert.equal(phrase.kind, 'genericScore');
+    assert.equal(new Set(objects.map(({ id }) => id)).size, 3);
+    const detached = doc.scoreObjectProperties(phrase.id);
+    assert.deepEqual(detached, phrase);
+    detached.start.beats = 18;
+    assert.deepEqual(doc.scoreObjectPropertiesTargets(), objects);
+
+    const { document, revision } = doc.patch(null, {});
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const unchanged = doc.compile();
+    const patch = { document, revision, target: poly.id };
+    assert.equal(
+      doc.applyScoreObjectProperties({ ...patch, op: { type: 'rename', name: poly.name } }),
+      false,
+    );
+    assert.throws(() =>
+      doc.applyScoreObjectProperties({
+        ...patch,
+        op: { type: 'setDuration', beats: 0, timeBase: 'BEATS' },
+      }),
+    );
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+    assert.equal(await unchanged, originalCsd);
+
+    const pending = doc.compile();
+    const change = { ...patch, op: { type: 'setStart', beats: 3.5, timeBase: 'SMPTE' } };
+    assert.equal(doc.applyScoreObjectProperties(change), true);
+    await assert.rejects(pending, aborted);
+    const after = { ...poly, start: { beats: 3.5, timeBase: 'TIME' } };
+    assert.deepEqual(doc.scoreObjectPropertiesTargets(), [sibling, after, phrase]);
+    assert.throws(() => doc.applyScoreObjectProperties(change), /stale/i);
+    assert.equal(doc.revision(), revision + 1);
+    const saved = doc.saveXml();
+    const editedCsd = await doc.compile();
+    assert.notEqual(editedCsd, originalCsd);
+    assert.ok(doc.load(saved, 'targets.blue', 'properties-reloaded').ok);
+    const reopened = doc.scoreObjectPropertiesTargets()[1];
+    assert.notEqual(reopened.id, poly.id);
+    assert.deepEqual({ ...reopened, id: poly.id }, after);
+    assert.throws(() => doc.applyScoreObjectProperties(change), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), editedCsd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

@@ -248,6 +248,73 @@ function exerciseLayers(handle, edits, reload) {
   return { before, steps, reopened: capture() };
 }
 
+function exerciseObjectProperties(handle, edits, reload) {
+  const save = () => handle.saveXml();
+  const read = () => JSON.parse(handle.scoreObjectPropertiesTargets());
+  const apply = (patch) => handle.applyScoreObjectProperties(JSON.stringify(patch));
+  const capture = () => ({
+    objects: read().map(({ id: _id, ...object }) => object),
+    timeline: readTimeline(handle),
+    xml: save(),
+    csd: compilePair(handle, save),
+  });
+  const before = capture();
+  const ids = read().map(({ id }) => id);
+  if (new Set(ids).size !== ids.length || ids.some((id) => typeof id !== 'string' || !id)) {
+    throw new Error('Missing or duplicate score object property target');
+  }
+  const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
+  const target = ids[1];
+  const op = { type: 'setStart', beats: 1, timeBase: 'FRAME' };
+  const patch = { document, revision, target, op };
+  const invalid = [
+    [document, revision, target, op],
+    { ...patch, op: ['setStart', 1, 'FRAME'] },
+    { ...patch, op: { ...op, timeBase: 'TICKS' } },
+    { ...patch, op: { type: 'setDuration', beats: 1, timeBase: { BBT: null } } },
+    { ...patch, op: { type: 'setTimeBehavior', behavior: { REPEAT: null } } },
+    { ...patch, op: { ...op, beats: null } },
+    { ...patch, op: { ...op, history: true } },
+    { ...patch, op: { type: 'restore' } },
+    { ...patch, history: true },
+    { ...patch, target: JSON.parse(handle.scoreTargets())[0].id },
+  ];
+  for (const candidate of invalid) expectError(() => apply(candidate));
+  expectError(() => handle.scoreObjectProperties('missing'));
+  if (JSON.stringify(capture()) !== JSON.stringify(before) || handle.revision() !== revision) {
+    throw new Error('Invalid score object property patch changed the project');
+  }
+
+  const steps = edits.map(({ index, op, rejected }) => {
+    const revision = handle.revision();
+    const prior = save();
+    const target = ids[index];
+    const patch = { document, revision, target, op };
+    let changed = false;
+    if (rejected) expectError(() => apply(patch));
+    else changed = apply(patch);
+    const xml = save();
+    if (changed) expectError(() => apply(patch));
+    const objects = read();
+    if (
+      handle.revision() !== revision + Number(changed) ||
+      changed !== (xml !== prior) ||
+      save() !== xml ||
+      !objects.every(({ id }, index) => id === ids[index]) ||
+      objects.length !== ids.length ||
+      JSON.stringify(JSON.parse(handle.scoreObjectProperties(target))) !==
+        JSON.stringify(objects[index])
+    ) {
+      throw new Error('Wrong score object property revision, identity or save');
+    }
+    return { changed, ...capture() };
+  });
+  reload(save());
+  expectError(() => apply(patch));
+  expectError(() => handle.scoreObjectProperties(target));
+  return { before, steps, reopened: capture() };
+}
+
 function exerciseSelection(handle, { group, row, delta = 2 }, reload) {
   const save = () => handle.saveXml();
   const readLayers = () => readTimeline(handle).groups[group].layers;
@@ -461,6 +528,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         structureStart,
         layerSteps,
         selectionCase,
+        objectPropertySteps,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -593,6 +661,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
           result.structure = exerciseStructure(handle, structureStart, reload);
         if (layerSteps) result.layers = exerciseLayers(handle, layerSteps, reload);
         if (selectionCase) result.selection = exerciseSelection(handle, selectionCase, reload);
+        if (objectPropertySteps)
+          result.objectProperties = exerciseObjectProperties(handle, objectPropertySteps, reload);
         return result;
       },
     );

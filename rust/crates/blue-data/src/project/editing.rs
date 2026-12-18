@@ -119,6 +119,17 @@ impl ProjectDocument {
         format!("{}:{}", self.document, key.0)
     }
 
+    /// Resolve a GenericScore text target to the current placement key.
+    pub fn score_placement_key(&self, target: &str) -> Option<super::PlacementKey> {
+        let key = target_key(&self.document, target)?;
+        let path = self.identities.score_path(key, identity::Kind::Placement)?;
+        let project = self.project()?;
+        project
+            .score
+            .has_keyed_phrase(&path)
+            .then(|| super::PlacementKey::new(&Arc::from(self.document.as_str()), key))
+    }
+
     /// Resolve an instrument target in the current document.
     pub fn assignment_key(&self, target: &str) -> Option<AssignmentKey> {
         let key = target_key(&self.document, target.strip_prefix("instrument:")?)?;

@@ -94,7 +94,10 @@ impl<'a> KeyedNode<'a> {
             })
     }
 
-    fn visit<B>(self, visitor: &mut impl FnMut(Self) -> ControlFlow<B>) -> ControlFlow<B> {
+    pub(super) fn visit<B>(
+        self,
+        visitor: &mut impl FnMut(Self) -> ControlFlow<B>,
+    ) -> ControlFlow<B> {
         visitor(self)?;
         for child in self.children() {
             child.visit(visitor)?;
@@ -148,22 +151,30 @@ impl Score {
     }
 
     pub(super) fn generic_object(&self, path: &[usize]) -> Result<&Object, EditError> {
-        let missing = EditError::MissingScoreTarget;
-        let (&slot, rest) = path.split_first().ok_or(missing)?;
-        let group = self.groups.get(slot).ok_or(missing)?;
-        if matches!(group, Group::Patterns(_)) {
+        if self.in_pattern_group(path) {
             return Err(EditError::PatternPlacement);
         }
-        let mut node = ScoreNode(ScoreNodeKind::Group(group));
+        match self.placed_object(path) {
+            Some(object) if matches!(object.content, Content::Generic(_)) => Ok(object),
+            _ => Err(EditError::MissingScoreTarget),
+        }
+    }
+
+    pub(super) fn placed_object(&self, path: &[usize]) -> Option<&Object> {
+        let (&slot, rest) = path.split_first()?;
+        let mut node = ScoreNode(ScoreNodeKind::Group(self.groups.get(slot)?));
         for &slot in rest {
-            node = node.child(slot).ok_or(missing)?;
+            node = node.child(slot)?;
         }
         match node.0 {
-            ScoreNodeKind::Placement(object) if matches!(object.content, Content::Generic(_)) => {
-                Ok(object)
-            }
-            _ => Err(missing),
+            ScoreNodeKind::Placement(object) => Some(object),
+            _ => None,
         }
+    }
+
+    pub(in crate::project) fn has_keyed_phrase(&self, path: &[usize]) -> bool {
+        self.placed_object(path)
+            .is_some_and(|object| matches!(object.content, Content::Generic(_)))
     }
 
     pub(super) fn in_pattern_group(&self, path: &[usize]) -> bool {

@@ -172,6 +172,7 @@ impl ProjectHistory {
                 (false, false, false) => unreachable!("no-op edits have no inverse"),
             },
             ChangeKind::Transport
+            | ChangeKind::ObjectProperties
             | ChangeKind::Layer
             | ChangeKind::Marker
             | ChangeKind::Placement

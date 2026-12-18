@@ -129,6 +129,27 @@ impl Project {
         Ok(serde_json::to_string(&change)?)
     }
 
+    /// Return a detached property snapshot for a stable placement target.
+    #[wasm_bindgen(js_name=scoreObjectProperties)]
+    pub fn score_object_properties(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.object_properties(target)?)?)
+    }
+
+    /// List detached properties for supported placements in timeline order.
+    #[wasm_bindgen(js_name=scoreObjectPropertiesTargets)]
+    pub fn score_object_properties_targets(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.object_properties_targets())?)
+    }
+
+    /// Apply a revision-bound property edit. Return whether it changed the project.
+    #[wasm_bindgen(js_name=applyScoreObjectProperties)]
+    pub fn apply_score_object_properties(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ObjectProperties(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     pub fn revision(&self) -> u32 {
         self.0.revision()
     }

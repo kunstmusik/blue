@@ -94,6 +94,26 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'move', moves: [{ target: selectionTarget, layer: selectionLayer }] },
       });
     }
+    for (const { id } of project.scoreObjectPropertiesTargets()) {
+      const { document, revision } = project.patch(null, {});
+      const patch = { document, revision, target: id };
+      const { start } = project.scoreObjectProperties(id);
+      const committed: boolean = project.applyScoreObjectProperties({
+        ...patch,
+        op: { type: 'setStart', ...start },
+      });
+      if (committed) throw new Error('Reapplying the same start changed the project');
+      project.applyScoreObjectProperties({
+        ...patch,
+        // @ts-expect-error a timing edit requires an authored unit
+        op: { type: 'setDuration', beats: 2 },
+      });
+      project.applyScoreObjectProperties({
+        ...patch,
+        // @ts-expect-error property edits cannot replay history
+        op: { type: 'restore' },
+      });
+    }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({
       document,

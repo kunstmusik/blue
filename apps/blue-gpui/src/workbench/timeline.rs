@@ -238,6 +238,8 @@ impl Axis {
 
 pub(super) struct PickScore(pub String);
 impl EventEmitter<PickScore> for Timeline {}
+pub(super) struct InspectGroup(pub PlacementKey);
+impl EventEmitter<InspectGroup> for Timeline {}
 impl EventEmitter<SelectScores> for Timeline {}
 impl EventEmitter<ClipboardCommand> for Timeline {}
 impl EventEmitter<ProjectOperation> for Timeline {}
@@ -384,6 +386,10 @@ impl Timeline {
             .collect()
     }
 
+    pub(super) fn surface_focus(&self) -> FocusHandle {
+        self.placement_focus.clone()
+    }
+
     pub(super) fn reveal_start(&mut self, cx: &mut Context<Self>) {
         if self.path.is_empty() {
             self.reveal_zero = true;
@@ -399,7 +405,9 @@ impl Timeline {
         self.structure_generation += 1;
         self.reveal_zero = false;
         self.paste_point = None;
-        if !self.project.read(cx).score_selection().is_empty() {
+        if !self.project.read(cx).score_selection().is_empty()
+            || self.project.read(cx).inspected_group().is_some()
+        {
             cx.emit(SelectScores(vec![]));
         }
         if let Some(location) = location {
@@ -469,10 +477,11 @@ impl Timeline {
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
         let key = item.key.clone();
-        let selected = item
-            .target
-            .as_deref()
-            .is_some_and(|id| paint.highlighted.contains(id));
+        let selected = self.project.read(cx).inspected_group() == Some(&key)
+            || item
+                .target
+                .as_deref()
+                .is_some_and(|id| paint.highlighted.contains(id));
         let target = item.target.clone();
         let name = if item.name.is_empty() {
             kind
@@ -480,7 +489,7 @@ impl Timeline {
             &item.name
         };
         let action = if nested {
-            "Open layers"
+            "Inspect group · Double-click to open layers"
         } else if target.is_some() {
             "Edit score"
         } else {
@@ -523,18 +532,23 @@ impl Timeline {
                 )
             })
             .when(!placement_available && (nested || target.is_some()), |el| {
-                el.cursor_pointer()
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .on_click(cx.listener(move |this, _, window, cx| {
+                el.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
                         if this.settle_timeline_draft_on_press(window, cx) {
                             return;
                         }
                         if let Some(id) = &target {
                             cx.emit(PickScore(id.clone()));
-                        } else {
+                        } else if e.click_count == 2 {
                             this.navigate(Some(key.clone()), cx);
+                        } else if placement_enabled {
+                            cx.emit(InspectGroup(key.clone()));
                         }
-                    }))
+                    }),
+                )
             })
     }
 
