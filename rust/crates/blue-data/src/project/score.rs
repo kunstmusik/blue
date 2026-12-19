@@ -30,6 +30,8 @@ use crate::time::TimeContext;
 use placement::{Coordinate, SoundObjectFields, TimeBehavior};
 use std::sync::Arc;
 
+const MAX_SCORE_EVENT_BYTES: usize = 16 * 1024 * 1024;
+
 const POLY_OBJECT: &str = "blue.soundObject.PolyObject";
 const GENERIC_SCORE: &str = "blue.soundObject.GenericScore";
 const DEFAULT_GENERIC_SCORE: &str = "i1 0 2 3 4 5";

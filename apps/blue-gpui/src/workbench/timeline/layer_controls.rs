@@ -256,7 +256,7 @@ impl Timeline {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.prepare_layer_input(window, cx) {
+        if self.roll_draft || !self.prepare_layer_input(window, cx) {
             return;
         }
         let Some(layer) = self.layer_in_scope(scope, cx) else {

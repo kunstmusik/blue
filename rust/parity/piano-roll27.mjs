@@ -146,6 +146,7 @@ export function pianoRollCases({ add }) {
       '$1&lt;gain&gt; &lt;route&gt; 0</noteTemplate>' +
         '<field name="gain" val="71.25"/><field name="route" val="3"/>',
     );
+  pianoRollPropertiesCases(add, xml, fieldsXml, noteLine);
   const append = { type: 'addNote', start: 2, duration: 1, octave: 10, scaleDegree: 0 };
   add('placed PianoRoll note creation', fieldsXml, {
     pianoRollSteps: [
@@ -284,6 +285,114 @@ export function pianoRollCases({ add }) {
   });
 }
 
+function pianoRollPropertiesCases(add, xml, fieldsXml, noteLine) {
+  const properties = {
+    type: 'setProperties',
+    instrumentId: '1',
+    template: 'i <INSTR_ID> <START> <DUR> <FREQ> <FREQ> 80 0 1',
+    baseFrequency: 261.62558,
+    pchGenerationMethod: 0,
+    transposition: 0,
+  };
+  const pchXml = xml.replace(
+    '<pchGenerationMethod>0</pchGenerationMethod>',
+    '<pchGenerationMethod>1</pchGenerationMethod>',
+  );
+  // Let just the first note inherit the template so the other overrides,
+  // including the middle note with custom values, are exercised as well.
+  const templateXml = fieldsXml.replace(
+    /(<pianoNote>[\s\S]*?)<noteTemplate>[^<]*<\/noteTemplate>/,
+    '$1',
+  );
+  const cases = [
+    {
+      name: 'instrument ID',
+      input: xml,
+      changes: { instrumentId: ' Soft Chord ' },
+      events: [noteLine('5.0', '261.62558').replace(/^i1/, 'i"Soft Chord"')],
+    },
+    {
+      name: 'base frequency',
+      input: xml.replace(
+        '<scaleName>bohlen-p_et.scl</scaleName>',
+        '<scaleName>Custom tuning</scaleName>',
+      ),
+      changes: { baseFrequency: 440 },
+      events: [noteLine('5.0', '440')],
+    },
+    {
+      name: 'Frequency mode',
+      input: pchXml,
+      changes: { pchGenerationMethod: 0 },
+      events: [noteLine('5.0', '261.62558')],
+    },
+    {
+      name: 'PCH mode',
+      input: xml,
+      changes: { pchGenerationMethod: 1 },
+      events: [noteLine('5.0', '8.0')],
+    },
+    {
+      name: 'MIDI mode',
+      input: xml,
+      changes: { pchGenerationMethod: 2 },
+      events: [noteLine('5.0', '96')],
+    },
+    {
+      name: 'transposition',
+      input: xml,
+      changes: { transposition: 1 },
+      events: [noteLine('5.0', '284.69629922067605')],
+    },
+  ];
+  for (const { name, input, changes, events } of cases) {
+    add('placed PianoRoll properties ' + name, input, {
+      pianoRollSteps: [{ op: { ...properties, ...changes }, propertyEvents: events }],
+    });
+  }
+
+  add('placed PianoRoll properties template and note overrides', templateXml, {
+    pianoRollSteps: [
+      {
+        op: {
+          ...properties,
+          template: 'i <INSTR_ID> <START> <DUR> <FREQ> <FREQ> <gain> <route> 0',
+        },
+        invalid: 'templateCollision',
+      },
+      {
+        op: {
+          ...properties,
+          template: 'i  <INSTR_ID> <START> <DUR> <FREQ> <FREQ> <gain> <route> 2  ',
+        },
+        propertyEvents: [
+          'i1\t5.0\t3\t261.62558\t261.62558\t67.5\t0\t2',
+          'i1\t5.0\t3\t609.11118121882\t609.11118121882\t71.25\t3\t0',
+        ],
+      },
+    ],
+  });
+
+  const changed = {
+    ...properties,
+    instrumentId: '2',
+    template: 'i <INSTR_ID> <START> <DUR> <FREQ> 51',
+    baseFrequency: 440,
+    pchGenerationMethod: 2,
+    transposition: 12,
+  };
+  add('placed PianoRoll rejected and unchanged properties', xml, {
+    pianoRollSteps: [
+      { op: { ...changed, instrumentId: 'bad\0id' }, invalid: 'propertyText' },
+      { op: { ...changed, template: 'bad\0template' }, invalid: 'propertyText' },
+      { op: { ...changed, baseFrequency: 0 }, invalid: 'baseFrequency' },
+      { op: { ...changed, pchGenerationMethod: 3 }, invalid: 'pitchMethod' },
+      { op: { ...changed, transposition: 2147483648 }, invalid: 'transposition' },
+      { op: properties },
+    ],
+  });
+}
+
 function pianoRolls(project) {
   const rolls = [];
   for (const group of project.getScore()) {
@@ -343,7 +452,9 @@ export function pianoRollReference(name, xml, edits) {
   function capture(current) {
     const context = current.getScore().getTimeContext();
     const rolls = pianoRolls(current).map((roll) => {
-      const midi = roll.getPchGenerationMethod() === 2;
+      const pchGenerationMethod = roll.getPchGenerationMethod();
+      const midi = pchGenerationMethod === 2;
+      const scale = roll.getScale();
       const snapValue = roll.getSnapValueEnum();
       const snap = getSnapValue(snapValue);
       assert.equal(snap.category, 'MUSICAL');
@@ -354,7 +465,7 @@ export function pianoRollReference(name, xml, edits) {
           octave,
           scaleDegree,
         })),
-        degrees: midi ? 12 : roll.getScale().getNumScaleDegrees(),
+        degrees: midi ? 12 : scale.getNumScaleDegrees(),
         midi,
         durationBeats: roll.getSubjectiveDuration().toBeats(context),
         pixelSecond: roll.getPixelSecond(),
@@ -362,7 +473,12 @@ export function pianoRollReference(name, xml, edits) {
         snapEnabled: roll.isSnapEnabled(),
         snapValue,
         snapBeats: snap.baseValue,
+        instrumentId: roll.getInstrumentId(),
         template: roll.getNoteTemplate(),
+        scaleName: scale.scaleName,
+        baseFrequency: scale.baseFrequency,
+        pchGenerationMethod,
+        transposition: roll.getTransposition(),
       };
     });
     return {
@@ -378,9 +494,26 @@ export function pianoRollReference(name, xml, edits) {
   assert.deepEqual(before.rolls[0].notes[0], { start: 0, duration: 4, octave: 8, scaleDegree: 0 });
   let previous = before;
   const steps = edits.map((step) => {
-    const { op, invalid, replaces, extendsRoll, added, removed, eventChanges, pasted } = step;
+    const {
+      op,
+      invalid,
+      replaces,
+      extendsRoll,
+      added,
+      removed,
+      eventChanges,
+      pasted,
+      propertyEvents,
+    } = step;
     if (!invalid) {
       switch (op.type) {
+        case 'setProperties':
+          roll.setInstrumentId(op.instrumentId);
+          roll.setNoteTemplate(op.template);
+          roll.getScale().baseFrequency = op.baseFrequency;
+          roll.setPchGenerationMethod(op.pchGenerationMethod);
+          roll.setTransposition(op.transposition);
+          break;
         case 'addNote':
         case 'pasteNotes': {
           const records = op.type === 'addNote' ? [op] : op.notes;
@@ -436,7 +569,9 @@ export function pianoRollReference(name, xml, edits) {
     const changed = snapshot.xml !== previous.xml;
     assert.equal(
       changed,
-      Boolean(replaces || eventChanges || extendsRoll || added || removed || pasted),
+      Boolean(
+        replaces || eventChanges || extendsRoll || added || removed || pasted || propertyEvents,
+      ),
     );
     if (replaces || eventChanges) {
       const changes = eventChanges ?? [replaces];
@@ -487,6 +622,25 @@ export function pianoRollReference(name, xml, edits) {
         for (const event of pasted) {
           assert.ok(!beforeLines.includes(event), profile);
           assert.equal(afterLines.filter((line) => line === event).length, 1, profile);
+        }
+      }
+    } else if (propertyEvents) {
+      const { type: _type, ...settings } = op;
+      const midi = settings.pchGenerationMethod === 2;
+      assert.deepEqual(snapshot.rolls, [
+        {
+          ...previous.rolls[0],
+          ...settings,
+          midi,
+          degrees: midi ? 12 : roll.getScale().getNumScaleDegrees(),
+        },
+        ...previous.rolls.slice(1),
+      ]);
+      for (const profile of ['toCSD', 'toDiskCSD']) {
+        const lines = snapshot.csd[profile].split('\n');
+        assert.ok(!previous.csd[profile].split('\n').includes(propertyEvents[0]), profile);
+        for (const event of propertyEvents) {
+          assert.equal(lines.filter((line) => line === event).length, 1, profile);
         }
       }
     } else if (extendsRoll) {

@@ -18,7 +18,7 @@ impl Workbench {
         if !Self::owns_window(window, cx) || self.timeline.as_ref() != Some(source) {
             return;
         }
-        if self.pattern_draft(cx) || self.property_draft(cx) {
+        if self.score_editor_draft(cx) || self.property_draft(cx) {
             self.settle_editor_drafts(window, cx);
             return;
         }

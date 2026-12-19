@@ -2,6 +2,8 @@ mod clipboard;
 mod group_save;
 mod groups;
 mod menu;
+mod settings;
+mod settings_session;
 mod structure;
 
 use super::*;

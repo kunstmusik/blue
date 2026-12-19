@@ -222,7 +222,21 @@ pitch intervals in scale steps, template overrides and fields by definition
 position. If the destination has too few fields, a value outside its range
 or a pitch outside the roll, the whole paste is rejected.
 
-The ruler shows local beats. The template and snap setting are read-only.
+The ruler shows local beats. The Notes view shows the template and snap setting.
+
+### Edit piano roll properties
+
+Open **Properties** next to **Notes** to change the instrument ID, note
+template, base frequency, pitch generation (Frequency, PCH or MIDI) or
+transposition. Scroll inside the form to reach the lower rows. The scale
+name is read-only.
+
+Press Enter or leave a field to apply it in one undo step. Saving applies
+the current field first. Escape cancels uncommitted text. Correct or cancel
+invalid input before changing rolls or saving. Base frequency must be
+positive and transposition must be a whole number. A template that would
+turn an explicit note override into an inherited value on reload is rejected.
+Check **Generated CSD** after editing an instrument or template.
 
 ### Audition a passage
 

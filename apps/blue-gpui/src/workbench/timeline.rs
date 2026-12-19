@@ -267,6 +267,7 @@ struct BarPlacement {
 }
 
 pub(super) struct Timeline {
+    pub(super) roll_draft: bool,
     pub(super) follow_playhead: bool,
     project: Entity<ProjectEditor>,
     groups: Vec<TimelineGroup>,
@@ -322,6 +323,7 @@ impl Timeline {
         Self {
             player,
             follow_playhead: true,
+            roll_draft: false,
             gesture: None,
             marker_activity: None,
             marker_focus: cx.focus_handle(),

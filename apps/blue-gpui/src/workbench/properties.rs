@@ -147,6 +147,7 @@ struct ColorDraft {
 }
 
 pub(super) struct ScoreObjectProperties {
+    pub(super) roll_error: bool,
     binding: Option<PropertiesBinding>,
     inputs: Option<[FieldInput; 4]>,
     end: String,
@@ -194,6 +195,7 @@ impl ScoreObjectProperties {
             error: None,
             color: None,
             interaction: 0,
+            roll_error: false,
             _subscriptions: [escape, activation],
         }
     }

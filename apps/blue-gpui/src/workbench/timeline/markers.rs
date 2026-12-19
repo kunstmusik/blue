@@ -193,6 +193,9 @@ impl Timeline {
         };
         let rem = window.rem_size();
         let mode = if let Some(marker) = marker.filter(|_| event.click_count == 2) {
+            if self.roll_draft {
+                return;
+            }
             let input = cx.new(|cx| InputState::new(window, cx).default_value(marker.name.clone()));
             let events = cx.subscribe_in(&input, window, |s, input, event, window, cx| {
                 if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {

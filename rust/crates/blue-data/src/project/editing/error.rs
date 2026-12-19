@@ -67,6 +67,10 @@ pub enum EditError {
     InvalidPianoNoteFieldValue,
     InvalidPianoNoteTemplate,
     InvalidPianoNotePitch,
+    InvalidPianoRollBaseFrequency,
+    InvalidPianoRollPitchMethod,
+    InvalidPianoRollTransposition,
+    PianoNoteTemplateCollision,
     MarkerIndex,
     InvalidMarkerName,
     InvalidProjectPosition,
@@ -159,6 +163,18 @@ impl fmt::Display for EditError {
                 "Piano roll note template contains a character forbidden in XML 1.0"
             }
             Self::InvalidPianoNotePitch => "Piano roll note pitch outside the authored grid",
+            Self::InvalidPianoRollBaseFrequency => {
+                "Piano roll base frequency must be finite and positive"
+            }
+            Self::InvalidPianoRollPitchMethod => {
+                "Piano roll pitch generation method must be 0, 1, or 2"
+            }
+            Self::InvalidPianoRollTransposition => {
+                "Piano roll transposition must be a signed 32-bit integer"
+            }
+            Self::PianoNoteTemplateCollision => {
+                "Piano roll template matches an explicit note override"
+            }
             Self::MarkerIndex => "Marker index outside the authored list",
             Self::InvalidMarkerName => "Marker name contains an invalid XML character",
             Self::InvalidProjectPosition => "Invalid project position",

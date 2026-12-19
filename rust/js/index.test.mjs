@@ -1422,6 +1422,91 @@ test(
 );
 
 test(
+  'generated Node bindings require complete piano roll properties and cancel only committed edits',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    const updated = {
+      instrumentId: ' 2 ',
+      template: 'i  <INSTR_ID> <START> <DUR> <FREQ> <FREQ> 71 0 1  ',
+      baseFrequency: 440,
+      pchGenerationMethod: 2,
+      transposition: 1,
+    };
+    const op = { type: 'setProperties', ...updated };
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-properties')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawPatch = { document: rawDocument, revision: rawRevision, target: rawTarget };
+    const rawBefore = raw.saveXml();
+    const { transposition: _transposition, ...incomplete } = op;
+    for (const invalid of [
+      ['setProperties', ...Object.values(updated)],
+      incomplete,
+      { ...op, scaleName: 'read-only' },
+      { ...op, pchGenerationMethod: 1.5 },
+      { ...op, baseFrequency: '440' },
+    ]) {
+      assert.throws(
+        () => raw.applyPianoRoll(JSON.stringify({ ...rawPatch, op: invalid })),
+        JSON.stringify(invalid),
+      );
+    }
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-properties').ok);
+    const [{ id: target }] = doc.pianoRollTargets();
+    const initial = doc.pianoRoll(target);
+    const { document, revision } = doc.patch(null, {});
+    const patch = { document, revision, target, op };
+    const before = doc.saveXml();
+    const csd = await doc.compile();
+    const pendingInvalid = doc.compile();
+    assert.throws(
+      () => doc.applyPianoRoll({ ...patch, op: { ...op, transposition: 2147483648 } }),
+      /Piano roll transposition must be a signed 32-bit integer/,
+    );
+    assert.throws(
+      () => doc.applyPianoRoll({ ...patch, op: { ...op, baseFrequency: Infinity } }),
+      /require finite numbers/,
+    );
+    assert.equal(await pendingInvalid, csd);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+
+    const pendingCommit = doc.compile({ disk: true });
+    assert.equal(doc.applyPianoRoll(patch), true);
+    await assert.rejects(pendingCommit, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.deepEqual(doc.pianoRoll(target), { ...initial, ...updated, degrees: 12, midi: true });
+    const edited = doc.saveXml();
+    const updatedCsd = await doc.compile();
+    assert.match(updatedCsd, /i2\t5\.0\t3\t97\t97\t71\t0\t1/);
+
+    const pendingNoop = doc.compile();
+    assert.throws(() => doc.applyPianoRoll(patch), /stale/i);
+    assert.equal(doc.applyPianoRoll({ ...patch, revision: revision + 1 }), false);
+    assert.equal(await pendingNoop, updatedCsd);
+    assert.equal(doc.revision(), revision + 1);
+    assert.equal(doc.saveXml(), edited);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

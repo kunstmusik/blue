@@ -4,7 +4,7 @@ use super::{
     Command, Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
     Workbench, files,
     pattern_editor::{PatternEditor, PatternTextRequest},
-    piano_roll::{NoteEditRequest, PianoRollEditor},
+    piano_roll::{NoteEditRequest, PianoPropertiesRequest, PianoRollEditor},
 };
 use blue_data::project::PatternGridPatch;
 use gpui_kit::{
@@ -179,6 +179,48 @@ impl ScorePanel {
             },
         ));
         subscriptions.push(cx.subscribe_in(
+            &piano_roll,
+            window,
+            |this, view, request: &PianoPropertiesRequest, window, cx| {
+                if Workbench::owns_window(window, cx)
+                    && this.score_panel_visible(cx)
+                    && this.score_panel().is_some_and(|p| p.piano_roll == *view)
+                    && view.read(cx).property_request_is_current(request, cx)
+                    && this.settle_piano_properties(window, cx)
+                {
+                    if let Some(method) = request.pitch_after_settlement() {
+                        // The field and the radio are two edits. Prepare the
+                        // pitch request against the freshly committed roll.
+                        view.update(cx, |v, cx| {
+                            v.apply_pitch_after_properties(method, window, cx)
+                        });
+                    } else if request.show_notes() {
+                        view.update(cx, |v, cx| v.show_notes_after_properties(window, cx));
+                    }
+                }
+            },
+        ));
+        let mut last = (false, false);
+        subscriptions.push(
+            cx.observe_in(&piano_roll, window, move |this, view, window, cx| {
+                let editor = view.read(cx);
+                let dirty = editor.has_property_draft(cx);
+                let invalid = dirty && editor.has_property_error();
+                if last == (dirty, invalid) || !Workbench::owns_window(window, cx) {
+                    return;
+                }
+                last = (dirty, invalid);
+                // Inline renames finish on blur before the workbench receives
+                // the operation. Don't start one against an unsettled roll.
+                if let Some(timeline) = &this.timeline {
+                    timeline.update(cx, |t, _| t.roll_draft = dirty);
+                }
+                this.guard_inspector(invalid, cx);
+                this.update_edited(window, cx);
+                cx.notify();
+            }),
+        );
+        subscriptions.push(cx.subscribe_in(
             &pattern,
             window,
             |this, _, patch: &PatternGridPatch, window, cx| {
@@ -231,7 +273,7 @@ impl ScorePanel {
             window,
             |this, _, activity: &PaneActivity, w, cx| {
                 if !activity.0 && Workbench::owns_window(w, cx) {
-                    this.settle_pattern(w, cx);
+                    this.settle_score_editor(w, cx);
                 }
                 if !activity.0
                     && let Some(panel) = this.score_panel()
@@ -304,7 +346,7 @@ impl Workbench {
         if let Playback::Project(project) = &self.playback {
             let editor = project.read(cx);
             window.set_window_edited(
-                self.pattern_draft(cx)
+                self.score_editor_draft(cx)
                     || editor.pending(cx)
                     || editor.history().is_some_and(|h| h.dirty()),
             );
@@ -355,11 +397,89 @@ impl Workbench {
         true
     }
 
+    pub(super) fn piano_property_draft(&self, cx: &App) -> bool {
+        self.score_panel()
+            .is_some_and(|p| p.piano_roll.read(cx).has_property_draft(cx))
+    }
+
+    pub(super) fn score_editor_draft(&self, cx: &App) -> bool {
+        self.pattern_draft(cx) || self.piano_property_draft(cx)
+    }
+
+    fn piano_property_error(&self, error: String, window: &mut Window, cx: &mut App) {
+        let Some(panel) = self.score_panel() else {
+            return;
+        };
+        // The draft can outlive the tab. A blocked command must take the
+        // composer back to the field even if Output is currently in front.
+        if !self.score_panel_visible(cx) {
+            self.show_panel(panel.id, window, cx);
+        }
+        panel
+            .piano_roll
+            .update(cx, |v, cx| v.show_property_error(error, window, cx));
+    }
+
+    fn settle_piano_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.piano_property_draft(cx) {
+            return true;
+        }
+        let Some(view) = self.score_panel().map(|p| p.piano_roll.clone()) else {
+            return false;
+        };
+        if self.property_draft(cx) {
+            self.piano_property_error(
+                "Finish or cancel the Score Object Properties edit first.".into(),
+                window,
+                cx,
+            );
+            return false;
+        }
+        let patch = match view.read(cx).prepare_properties(cx) {
+            Ok(patch) => patch,
+            Err(error) => {
+                self.piano_property_error(error, window, cx);
+                return false;
+            }
+        };
+        if let Some(patch) = patch {
+            let Playback::Project(project) = &self.playback else {
+                return false;
+            };
+            let editor = project.read(cx);
+            if !editor.can_set_range(cx)
+                || !editor.inspected_piano_roll().is_some_and(|binding| {
+                    binding.document == patch.document
+                        && binding.revision == patch.revision
+                        && binding.roll.id == patch.target
+                })
+            {
+                return false;
+            }
+            let project = project.clone();
+            if !self.run_project_command(ProjectOperation::PianoRoll(patch).into(), window, cx) {
+                let error = project.read(cx).message.clone();
+                self.piano_property_error(error, window, cx);
+                return false;
+            }
+        }
+        view.update(cx, |v, cx| v.finish_properties(window, cx));
+        true
+    }
+
+    pub(super) fn settle_score_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.settle_pattern(window, cx) && self.settle_piano_properties(window, cx)
+    }
+
     pub(super) fn settle_editor_drafts(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.settle_pattern(window, cx) && self.settle_properties(window, cx)
+        self.settle_score_editor(window, cx) && self.settle_properties(window, cx)
     }
 }

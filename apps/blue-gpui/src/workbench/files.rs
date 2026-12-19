@@ -107,7 +107,7 @@ impl Workbench {
                     p.should_close(window, cx, move |cx| {
                         owner
                             .upgrade()
-                            .is_some_and(|w| !w.read(cx).pattern_draft(cx))
+                            .is_some_and(|w| !w.read(cx).score_editor_draft(cx))
                     })
                 })
             }
@@ -187,7 +187,7 @@ impl Workbench {
                 }
                 match result {
                     Ok(None) => {}
-                    Ok(Some(path)) if current && !shell.pattern_draft(cx) => {
+                    Ok(Some(path)) if current && !shell.score_editor_draft(cx) => {
                         shell.project_command(Command::SaveAs(&path), window, cx)
                     }
                     Ok(Some(_)) => alert(

@@ -3,7 +3,10 @@
 use super::super::xml::number;
 use super::super::{CompileError, blue_number, java_double};
 use super::processors::{Chain, Op, Processor, Tuning};
-use super::{Content, Object, PolyObject, RenderedNotes, Score, SoundObjectFields, TimeBehavior};
+use super::{
+    Content, MAX_SCORE_EVENT_BYTES, Object, PolyObject, RenderedNotes, Score, SoundObjectFields,
+    TimeBehavior,
+};
 
 const PATH: &str = "/blueData/score/soundObject/soundLayer/soundObject/score";
 // Use the TypeScript runtime score event capacity for the compiler's
@@ -57,7 +60,7 @@ fn valid_instrument(instrument: &str) -> bool {
 }
 
 mod events;
-use events::FieldBudget;
+use events::{FieldBudget, InstrumentSyntax};
 
 fn instrument_id(instrument: &str) -> &str {
     instrument
@@ -814,7 +817,12 @@ impl Score {
                 let source = m.score(generation.session, timing.duration.beats)?;
                 // Resolve self targets only after Blue applies carry to the
                 // literal tokens. Distinct fractional self targets are separate.
-                let mut notes = generation.fields.parse_score(&source, m.output == "BOTH")?;
+                let syntax = if m.output == "BOTH" {
+                    InstrumentSyntax::Machine
+                } else {
+                    InstrumentSyntax::Numeric
+                };
+                let mut notes = generation.fields.parse_score(&source, syntax)?;
                 for note in &mut notes {
                     if note.instrument.contains("<MACHINE_ID>") {
                         if machine_id.is_none() {
@@ -832,7 +840,12 @@ impl Score {
             Content::Piano(p) => {
                 let mut events = vec![];
                 for line in p.lines() {
-                    append(&mut events, generation.fields.parse(&line?)?)?;
+                    append(
+                        &mut events,
+                        generation
+                            .fields
+                            .parse_score(&line?, InstrumentSyntax::PianoRoll)?,
+                    )?;
                 }
                 events.sort_by(|a, b| a.start.total_cmp(&b.start));
                 events

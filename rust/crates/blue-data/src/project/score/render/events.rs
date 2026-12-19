@@ -1,4 +1,4 @@
-//! Numeric subset of Blue's note.ts and utilities/{score,score-expression}.ts (MIT).
+//! Bounded subset of Blue's note.ts and utilities/{score,score-expression}.ts (MIT).
 use super::*;
 
 // Bound both left-associative work and recursive unary, power and grouping chains.
@@ -117,14 +117,49 @@ impl FieldBudget {
     }
 }
 
-fn fields(mut input: &str) -> Option<Vec<String>> {
+fn quoted_instrument(input: &str) -> Option<(&str, &str)> {
+    let name = input.strip_prefix('"')?.split_once('"')?.0;
+    let (token, tail) = input.split_at(name.len() + 2);
+    if name.trim().is_empty()
+        || name.contains('\\')
+        || name.chars().any(char::is_control)
+        || !(tail.is_empty() || tail.starts_with(char::is_whitespace))
+    {
+        return None;
+    }
+    Some((token, tail))
+}
+
+fn strip_comment(line: &str, named: bool) -> &str {
+    // A comment delimiter inside a quoted PianoRoll instrument is part of
+    // its name. Other score sources keep their existing comment grammar.
+    let suffix = if named {
+        line.trim_start()
+            .strip_prefix('i')
+            .and_then(|body| quoted_instrument(body.trim_start()))
+            .map_or(line, |(_, tail)| tail)
+    } else {
+        line
+    };
+    let uncommented = suffix.split_once(';').map_or(suffix, |(head, _)| head);
+    let uncommented = uncommented
+        .split_once("//")
+        .map_or(uncommented, |(head, _)| head);
+    line[..line.len() - suffix.len() + uncommented.len()].trim()
+}
+
+fn fields(mut input: &str, named: bool) -> Option<Vec<String>> {
     let mut values = Vec::new();
     while !input.trim_start().is_empty() {
         if values.len() >= MAX_FIELDS {
             return None;
         }
         input = input.trim_start();
-        if let Some(rest) = input.strip_prefix('[') {
+        if named && values.is_empty() && input.starts_with('"') {
+            let (instrument, tail) = quoted_instrument(input)?;
+            values.push(instrument.to_owned());
+            input = tail;
+        } else if let Some(rest) = input.strip_prefix('[') {
             let (body, tail) = rest.split_once(']')?;
             if body.len() > MAX_EXPRESSION_BYTES
                 || !(tail.is_empty() || tail.starts_with(char::is_whitespace))
@@ -166,6 +201,8 @@ fn same_instrument(a: &str, b: &str) -> bool {
     a == b
         || (!a.contains("<MACHINE_ID>")
             && !b.contains("<MACHINE_ID>")
+            && !a.starts_with('"')
+            && !b.starts_with('"')
             && a.starts_with('-') == b.starts_with('-')
             && instrument_id(a) == instrument_id(b))
 }
@@ -183,29 +220,45 @@ fn self_target(token: &str) -> bool {
         })
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum InstrumentSyntax {
+    Numeric,
+    Machine,
+    PianoRoll,
+}
+
 impl FieldBudget {
     pub(super) fn parse(&mut self, text: &str) -> Result<Vec<Note>, CompileError> {
-        self.parse_score(text, false)
+        self.parse_score(text, InstrumentSyntax::Numeric)
     }
 
     pub(super) fn parse_score(
         &mut self,
         text: &str,
-        machine: bool,
+        syntax: InstrumentSyntax,
     ) -> Result<Vec<Note>, CompileError> {
+        let named = syntax == InstrumentSyntax::PianoRoll;
         let mut notes: Vec<Note> = Vec::new();
         let mut relative = false;
         for (index, line) in text.lines().enumerate() {
-            let line = line.split_once(';').map_or(line, |(head, _)| head);
-            let line = line.split_once("//").map_or(line, |(head, _)| head).trim();
+            let line = strip_comment(line, named);
             if line.is_empty() {
                 continue;
             }
             let invalid = || {
+                let target = if named
+                    && line
+                        .strip_prefix('i')
+                        .is_some_and(|body| body.trim_start().starts_with('"'))
+                {
+                    "a nonzero numeric instrument or quoted instrument name"
+                } else {
+                    "a nonzero numeric instrument"
+                };
                 CompileError::new(
                     PATH,
                     format!(
-                        "Expected an i event with a nonzero numeric instrument, start, duration and supported p-fields on line {}.",
+                        "Expected an i event with {target}, start, duration and supported p-fields on line {}.",
                         index + 1
                     ),
                 )
@@ -213,10 +266,11 @@ impl FieldBudget {
             if notes.len() == MAX_REPEAT_EVENTS {
                 return Err(CompileError::new(PATH, "Score exceeds 8192 events."));
             }
-            if line.len() > 16 * 1024 * 1024 {
+            if line.len() > MAX_SCORE_EVENT_BYTES {
                 return Err(CompileError::new(PATH, "Score event exceeds 16 MiB."));
             }
-            let raw = fields(line.strip_prefix('i').ok_or_else(invalid)?).ok_or_else(invalid)?;
+            let raw =
+                fields(line.strip_prefix('i').ok_or_else(invalid)?, named).ok_or_else(invalid)?;
             self.charge(raw.len(), raw.iter().map(String::len).sum())?;
             let mut tokens = raw.into_iter();
             let mut instrument = tokens.next().ok_or_else(invalid)?;
@@ -254,7 +308,9 @@ impl FieldBudget {
                     }
                 }
             }
-            if !(valid_instrument(&instrument) || machine && self_target(&instrument))
+            if !(valid_instrument(&instrument)
+                || syntax == InstrumentSyntax::Machine && self_target(&instrument)
+                || named && quoted_instrument(&instrument).is_some_and(|(_, tail)| tail.is_empty()))
                 || !fields.iter().all(|s| valid_field(s))
             {
                 return Err(invalid());

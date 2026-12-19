@@ -342,6 +342,11 @@ function exercisePianoRoll(handle, edits) {
     fieldCount: 'Piano roll note has more fields than the target roll',
     fieldValue: 'Piano roll note field value is outside its declared range',
     template: 'Piano roll note template contains a character forbidden in XML 1.0',
+    propertyText: 'Project text contains a character forbidden in XML 1.0',
+    templateCollision: 'Piano roll template matches an explicit note override',
+    baseFrequency: 'Piano roll base frequency must be finite and positive',
+    pitchMethod: 'Piano roll pitch generation method must be 0, 1, or 2',
+    transposition: 'Piano roll transposition must be a signed 32-bit integer',
     duration: 'Piano roll note duration must be positive and advance past start',
   };
   let lastPatch;

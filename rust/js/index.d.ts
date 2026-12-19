@@ -288,7 +288,17 @@ export interface PianoNoteProjection {
   scaleDegree: number;
 }
 
-export interface PianoRollProjection {
+export interface PianoRollProperties {
+  instrumentId: string;
+  template: string;
+  baseFrequency: number;
+  /** 0 for Frequency, 1 for PCH, and 2 for MIDI. */
+  pchGenerationMethod: 0 | 1 | 2;
+  /** Transposition in scale degrees, stored as a signed 32-bit integer. */
+  transposition: number;
+}
+
+export interface PianoRollProjection extends PianoRollProperties {
   id: string;
   notes: PianoNoteProjection[];
   degrees: number;
@@ -299,7 +309,7 @@ export interface PianoRollProjection {
   snapEnabled: boolean;
   snapValue: MarkerSnapValue;
   snapBeats: number | null;
-  template: string;
+  scaleName: string;
 }
 
 export interface PianoNoteMove {
@@ -328,6 +338,7 @@ export interface PianoNotePaste extends PianoNoteProjection {
 }
 
 export type PianoRollEdit =
+  | ({ type: 'setProperties' } & PianoRollProperties)
   | ({ type: 'moveNote' } & PianoNoteMove)
   | ({ type: 'resizeNote' } & PianoNoteResize)
   | { type: 'moveNotes'; notes: readonly PianoNoteMove[] }

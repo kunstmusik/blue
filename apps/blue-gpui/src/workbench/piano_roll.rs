@@ -5,6 +5,8 @@ mod drawing;
 mod geometry;
 mod gesture;
 mod menu;
+mod settings;
+pub(crate) use settings::PianoPropertiesRequest;
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
@@ -23,6 +25,7 @@ use gpui_kit::{
     },
     *,
 };
+use settings::{RollTab, SettingsDraft};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -50,6 +53,11 @@ pub(crate) struct PianoRollEditor {
     pending: Option<PendingEdit>,
     menu: Option<menu::NoteMenu>,
     paste_target: Option<NotePasteTarget>,
+    tab: RollTab,
+    properties: Option<SettingsDraft>,
+    property_generation: u64,
+    property_scroll: ScrollHandle,
+    _property_keys: Subscription,
     generation: u64,
 }
 
@@ -183,13 +191,18 @@ impl PianoRollEditor {
             pending: None,
             menu: None,
             paste_target: None,
+            tab: RollTab::Notes,
+            properties: None,
+            property_generation: 0,
+            property_scroll: ScrollHandle::new(),
+            _property_keys: Self::watch_property_keys(window, cx),
             generation: 0,
         };
         editor.sync_project(window, cx);
         editor
     }
 
-    pub(super) fn sync_project(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let binding = project.inspected_piano_roll();
         let prompt_epoch = project.prompt_epoch();
@@ -199,6 +212,9 @@ impl PianoRollEditor {
         let same_projection = before.zip(after).is_some_and(|(a, b)| Rc::ptr_eq(a, b));
         let same_placement = before.zip(after).is_some_and(|(a, b)| {
             same_target(a, b) && (same_projection || a.revision != b.revision)
+        });
+        let pitch_method_changed = before.zip(after).is_some_and(|(before, after)| {
+            before.roll.pch_generation_method != after.roll.pch_generation_method
         });
         let unchanged = before.is_none() && after.is_none() || same_projection;
         if unchanged && editable == self.editable && prompt_epoch == self.prompt_epoch {
@@ -221,11 +237,19 @@ impl PianoRollEditor {
         {
             self.selected = self.selected.after_refresh(before, after, domain);
         }
+        if pitch_method_changed {
+            self.paste_target = None;
+            self.scroll.measured.set(None);
+            self.measured_frame.borrow_mut().take();
+            self.center_on_measurement.set(true);
+        }
+        let prompt_changed = self.prompt_epoch != prompt_epoch;
         self.domain = domain;
         self.cancel(cx);
         self.binding = binding;
         self.editable = editable;
         self.prompt_epoch = prompt_epoch;
+        self.sync_properties(same_placement, prompt_changed, window, cx);
         cx.notify();
     }
 
@@ -839,26 +863,6 @@ fn snap_label(roll: &PianoRollProjection) -> &'static str {
     }
 }
 
-fn notes_header() -> Div {
-    div()
-        .h(unit(30.))
-        .flex()
-        .flex_none()
-        .border_b_1()
-        .border_color(rgb(palette::SURFACE_EDGE))
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .px(unit(16.))
-                .border_b(px(2.))
-                .border_color(rgb(palette::PRIMARY))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(palette::PRIMARY))
-                .child("Notes"),
-        )
-}
-
 fn details(roll: &PianoRollProjection, cx: &App) -> Div {
     div()
         .flex()
@@ -899,6 +903,8 @@ fn details(roll: &PianoRollProjection, cx: &App) -> Div {
 
 impl Render for PianoRollEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let height = self.pane_height.clone();
+        let measure = cx.weak_entity();
         let panel = div()
             .debug_selector(|| "piano-roll".into())
             .size_full()
@@ -908,38 +914,45 @@ impl Render for PianoRollEditor {
             .bg(rgb(palette::BACKGROUND))
             .text_size(unit(13.))
             .line_height(unit(16.))
-            .text_color(rgb(palette::FOREGROUND));
-        let (Some(binding), Some(domain)) = (&self.binding, self.domain) else {
-            return panel
-                .items_center()
-                .justify_center()
-                .child("No PianoRoll selected.");
-        };
-        let space = self.space(window.rem_size());
-        let pressed = binding.clone();
-        let visual_scale = scale(window.rem_size());
-        let height = self.pane_height.clone();
-        let measure = cx.weak_entity();
-        let fits_with_grid = |controls: f64| {
-            height.get().is_none_or(|measured| {
-                pixels(measured)
-                    >= (controls + domain.row_height + f64::from(SCROLLBAR_WIDTH))
-                        * f64::from(visual_scale)
-            })
-        };
-        let show_notes = fits_with_grid(50.);
-        let show_details = fits_with_grid(80.);
-        let show_ruler = fits_with_grid(20.);
-        panel
+            .text_color(rgb(palette::FOREGROUND))
             .on_prepaint(move |bounds, _, cx| {
                 if height.replace(Some(bounds.size.height)) != Some(bounds.size.height) {
                     cx.defer(move |cx| {
                         let _ = measure.update(cx, |_, cx| cx.notify());
                     });
                 }
+            });
+        let (Some(binding), Some(domain)) = (&self.binding, self.domain) else {
+            return panel
+                .items_center()
+                .justify_center()
+                .child("No PianoRoll selected.");
+        };
+        let visual_scale = scale(window.rem_size());
+        let height = self
+            .pane_height
+            .get()
+            .map(|height| pixels(height) / f64::from(visual_scale));
+        // Leave room for a useful grid at high zoom without hiding navigation.
+        // The minimum tab height depends on the pane, not imported note heights.
+        let tab_height = height.map_or(30., |height| (height - 25.).clamp(14., 30.));
+        if self.tab == RollTab::Properties {
+            return panel
+                .child(self.property_tabs(tab_height as f32, cx))
+                .children(self.property_form(window, cx));
+        }
+        let space = self.space(window.rem_size());
+        let pressed = binding.clone();
+        let fits_with_grid = |controls: f64| {
+            height.is_none_or(|height| {
+                height >= tab_height + controls + domain.row_height + f64::from(SCROLLBAR_WIDTH)
             })
+        };
+        let show_details = fits_with_grid(50.);
+        let show_ruler = fits_with_grid(20.);
+        panel
             .children(self.render_note_menu(cx))
-            .children(show_notes.then(notes_header))
+            .child(self.property_tabs(tab_height as f32, cx))
             .children(show_details.then(|| details(&binding.roll, cx)))
             .children(show_ruler.then(|| drawing::ruler(space)))
             .child(

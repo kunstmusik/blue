@@ -12,7 +12,8 @@ use super::super::{
     timing::{DISPLAYS, SNAP_VALUES, nearest_snap, ruler_interval},
     xml::number,
 };
-use super::{Element, Result, Writer};
+use super::{Element, MAX_SCORE_EVENT_BYTES, Result, Writer};
+use std::borrow::Cow;
 
 pub(super) const FIELDS: &[&str] = &[
     "noteTemplate",
@@ -357,6 +358,18 @@ impl Piano {
 
     pub fn lines(&self) -> impl Iterator<Item = std::result::Result<String, CompileError>> + '_ {
         let count = self.degree_count() as i64;
+        // Match Electron's trimmed decimal-prefix test for <INSTR_ID>.
+        // <INSTR_NAME> still expands to the exact authored string.
+        let trimmed = self
+            .instrument
+            .trim_matches(|ch: char| ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{85}'));
+        let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
+        let numeric_id = unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit);
+        let malformed_name = invalid_instrument_text(&self.instrument);
+        let needs_quotes = trimmed.chars().any(char::is_whitespace)
+            || trimmed.contains(';')
+            || trimmed.contains("//");
+        let malformed_id = invalid_instrument_text(trimmed) || (numeric_id && needs_quotes);
         self.events.iter().map(move |n| {
             let pitch = n.degree + self.transpose;
             let octave = n.octave + pitch.div_euclid(count);
@@ -380,24 +393,107 @@ impl Piano {
                     number(hz)
                 }
             };
-            let mut text = n
+            let template = n
                 .template
                 .as_ref()
                 .filter(|s| !s.is_empty())
-                .unwrap_or(&self.template)
-                .replace("<INSTR_ID>", self.instrument.trim())
-                .replace("<INSTR_NAME>", &self.instrument)
-                .replace("<START>", &number(n.start))
-                .replace("<DUR>", &number(n.duration))
-                .replace("<FREQ>", &frequency);
-            for &(index, v) in &n.values {
-                let d = &self.defs[index];
-
-                text = text.replace(&format!("<{}>", d.name), &number(v));
+                .unwrap_or(&self.template);
+            if template.len() > MAX_SCORE_EVENT_BYTES {
+                return Err(template_expansion_limit());
             }
-            Ok(text)
+            let mut text = Cow::Borrowed(template.as_str());
+            if text.contains("<INSTR_ID>") {
+                if malformed_id {
+                    return Err(CompileError::new(
+                        "/blueData/score/pianoNote",
+                        "Piano roll instrument ID cannot be rendered as a single score field.",
+                    ));
+                }
+                if numeric_id {
+                    substitute(&mut text, "<INSTR_ID>", &[trimmed])?;
+                } else {
+                    substitute(&mut text, "<INSTR_ID>", &["\"", trimmed, "\""])?;
+                }
+            }
+            // Substitutions can introduce later placeholders, so inspect the
+            // current template before substituting the raw instrument name.
+            if text.contains("<INSTR_NAME>")
+                && (malformed_name || (needs_quotes && unquoted_name_target(&text)))
+            {
+                return Err(CompileError::new(
+                    "/blueData/score/pianoNote",
+                    "Piano roll instrument name cannot be rendered as a single score field.",
+                ));
+            }
+            substitute(&mut text, "<INSTR_NAME>", &[&self.instrument])?;
+            substitute(&mut text, "<START>", &[&number(n.start)])?;
+            substitute(&mut text, "<DUR>", &[&number(n.duration)])?;
+            substitute(&mut text, "<FREQ>", &[&frequency])?;
+            for &(index, v) in &n.values {
+                let field = &self.defs[index];
+                if field.name.len().saturating_add(2) <= text.len() {
+                    substitute(&mut text, &format!("<{}>", field.name), &[&number(v)])?;
+                }
+            }
+            Ok(text.into_owned())
         })
     }
+}
+
+// A raw name in p1 must not supply its own p2, p3 or comment. Explicitly
+// quoted targets keep ordinary spaces and comment delimiters as name data.
+fn unquoted_name_target(template: &str) -> bool {
+    template.lines().any(|line| {
+        line.trim_start()
+            .strip_prefix('i')
+            .and_then(|body| body.split_whitespace().next())
+            .is_some_and(|p1| !p1.starts_with('"') && p1.contains("<INSTR_NAME>"))
+    })
+}
+
+fn invalid_instrument_text(value: &str) -> bool {
+    value.contains(['"', '\\', '\u{2028}', '\u{2029}']) || value.chars().any(char::is_control)
+}
+
+fn template_expansion_limit() -> CompileError {
+    CompileError::new(
+        "/blueData/score/pianoNote",
+        "Piano roll note template expansion exceeds 16 MiB.",
+    )
+}
+
+fn substitute(
+    text: &mut Cow<'_, str>,
+    key: &str,
+    replacement: &[&str],
+) -> std::result::Result<(), CompileError> {
+    let count = text.matches(key).count();
+    if count == 0 {
+        return Ok(());
+    }
+    let replacement_len = replacement
+        .iter()
+        .try_fold(0usize, |len, part| len.checked_add(part.len()));
+    // Non-overlapping matched keys cannot occupy more bytes than text.
+    let unchanged = text.len() - count * key.len();
+    let len = replacement_len
+        .and_then(|bytes| bytes.checked_mul(count))
+        .and_then(|bytes| unchanged.checked_add(bytes))
+        .filter(|&bytes| bytes <= MAX_SCORE_EVENT_BYTES)
+        .ok_or_else(template_expansion_limit)?;
+
+    let mut expanded = String::with_capacity(len);
+    let mut end = 0;
+    for (offset, _) in text.match_indices(key) {
+        expanded.push_str(&text[end..offset]);
+        for part in replacement {
+            expanded.push_str(part);
+        }
+        end = offset + key.len();
+    }
+    expanded.push_str(&text[end..]);
+    *text = Cow::Owned(expanded);
+    Ok(())
 }
 
 fn octave_factor(ratio: f64, offset: i64) -> f64 {

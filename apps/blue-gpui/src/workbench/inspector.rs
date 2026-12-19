@@ -106,6 +106,19 @@ impl Workbench {
             .update(cx, |view, cx| view.set_projection(binding, window, cx));
     }
 
+    pub(super) fn guard_inspector(&self, blocked: bool, cx: &mut App) {
+        if let Some(inspector) = self.inspector() {
+            inspector.view.update(cx, |v, cx| {
+                // A valid field can blur directly into an inspector field.
+                // Failed validation must be resolved before starting another.
+                if v.roll_error != blocked {
+                    v.roll_error = blocked;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     pub(super) fn property_draft(&self, cx: &App) -> bool {
         self.inspector()
             .is_some_and(|i| i.active && i.view.read(cx).has_draft())
@@ -121,8 +134,8 @@ impl Workbench {
         if !self.property_current(op, window, cx) {
             return;
         }
-        if self.pattern_draft(cx) {
-            self.settle_pattern(window, cx);
+        if self.score_editor_draft(cx) {
+            self.settle_score_editor(window, cx);
             return;
         }
         self.run_project_command(op.clone().into(), window, cx);

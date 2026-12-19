@@ -32,6 +32,11 @@ fn projection(note: PianoNoteProjection, midi: bool) -> PianoRollProjection {
         snap_value: "BEAT".into(),
         snap_beats: Some(1.),
         template: String::new(),
+        instrument_id: "1".into(),
+        scale_name: "Test tuning".into(),
+        base_frequency: 261.62558,
+        pch_generation_method: if midi { 2 } else { 0 },
+        transposition: 0,
     }
 }
 

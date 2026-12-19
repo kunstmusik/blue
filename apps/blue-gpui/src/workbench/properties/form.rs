@@ -146,6 +146,7 @@ impl Render for ScoreObjectProperties {
 
 impl ScoreObjectProperties {
     fn text_input(&self, field: Field, disabled: bool, window: &Window, cx: &App) -> Div {
+        let disabled = disabled || (self.roll_error && !self.has_draft());
         let input = &self.input(field).state;
         let error = self.error.as_ref().filter(|(invalid, _)| *invalid == field);
         let border = if error.is_some() {

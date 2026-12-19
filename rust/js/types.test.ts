@@ -164,7 +164,44 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     }
     for (const { id: target } of project.pianoRollTargets()) {
       const { document, revision } = project.patch(null, {});
-      const { notes } = project.pianoRoll(target);
+      const {
+        notes,
+        scaleName,
+        instrumentId,
+        template,
+        baseFrequency,
+        pchGenerationMethod,
+        transposition,
+      } = project.pianoRoll(target);
+      const settings = {
+        type: 'setProperties',
+        instrumentId,
+        template,
+        baseFrequency,
+        pchGenerationMethod,
+        transposition,
+      } as const;
+      const unchanged: boolean = project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        op: settings,
+      });
+      if (unchanged) throw new Error('Reapplying settings for ' + scaleName + ' changed the roll');
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error settings require a complete set of values
+        op: { type: 'setProperties', instrumentId },
+      });
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error the numbered methods are 0, 1 and 2
+        op: { ...settings, pchGenerationMethod: 3 },
+      });
       const note = notes[0];
       if (!note) continue;
       const { start, octave, scaleDegree } = note;

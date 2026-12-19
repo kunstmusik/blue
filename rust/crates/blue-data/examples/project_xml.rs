@@ -120,6 +120,11 @@ enum InvalidPianoRollEdit {
     FieldCount,
     FieldValue,
     Template,
+    PropertyText,
+    TemplateCollision,
+    BaseFrequency,
+    PitchMethod,
+    Transposition,
 }
 
 #[derive(Deserialize)]
@@ -516,6 +521,13 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
                     InvalidPianoRollEdit::FieldValue => EditError::InvalidPianoNoteFieldValue,
                     InvalidPianoRollEdit::Template => EditError::InvalidPianoNoteTemplate,
                     InvalidPianoRollEdit::Duration => EditError::InvalidPianoNoteDuration,
+                    InvalidPianoRollEdit::PropertyText => EditError::InvalidProjectText,
+                    InvalidPianoRollEdit::TemplateCollision => {
+                        EditError::PianoNoteTemplateCollision
+                    }
+                    InvalidPianoRollEdit::BaseFrequency => EditError::InvalidPianoRollBaseFrequency,
+                    InvalidPianoRollEdit::PitchMethod => EditError::InvalidPianoRollPitchMethod,
+                    InvalidPianoRollEdit::Transposition => EditError::InvalidPianoRollTransposition,
                 };
                 assert_eq!(result.unwrap_err(), expected);
                 None

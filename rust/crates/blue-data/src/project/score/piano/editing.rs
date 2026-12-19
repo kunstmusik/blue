@@ -1,6 +1,7 @@
 //! Detached piano roll projections and reversible note edits in authored order.
 mod clipboard;
 mod groups;
+mod properties;
 
 use super::{
     super::{Content, Object, nodes::ScoreNodeMut},
@@ -15,6 +16,7 @@ use crate::project::{
 pub use clipboard::{PianoNoteClipboard, PianoNotePaste};
 use groups::GroupHistory;
 pub use groups::{PianoNoteMove, PianoNoteResize};
+use properties::Properties;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -40,6 +42,11 @@ pub struct PianoRollProjection {
     pub snap_value: String,
     pub snap_beats: Option<f64>,
     pub template: String,
+    pub instrument_id: String,
+    pub scale_name: String,
+    pub base_frequency: f64,
+    pub pch_generation_method: i64,
+    pub transposition: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -89,6 +96,14 @@ pub enum PianoRollEdit {
     RemoveNotes { indices: Vec<usize> },
     /// Append an absolute phrase with complete authored note payloads.
     PasteNotes { notes: Vec<PianoNotePaste> },
+    /// Replace the editable roll settings without altering the scale ratios or notes.
+    SetProperties {
+        instrument_id: String,
+        template: String,
+        base_frequency: f64,
+        pch_generation_method: i64,
+        transposition: i64,
+    },
 }
 
 impl PianoRollEdit {
@@ -102,6 +117,7 @@ impl PianoRollEdit {
             Self::ResizeNotes { .. } => "Resize Piano Roll Notes",
             Self::RemoveNotes { .. } => "Remove Piano Roll Notes",
             Self::PasteNotes { .. } => "Paste Piano Roll Notes",
+            Self::SetProperties { .. } => "Edit Piano Roll Properties",
         }
     }
 }
@@ -145,6 +161,7 @@ enum Action {
         event: Event,
     },
     RestoreGroup(GroupHistory),
+    RestoreProperties(Properties),
 }
 
 impl From<PianoRollEdit> for PianoRollAction {
@@ -232,6 +249,11 @@ impl ProjectDocument {
             snap_value: piano.snap_value.clone(),
             snap_beats: piano.editor_snap_beats(),
             template: piano.template.clone(),
+            instrument_id: piano.instrument.clone(),
+            scale_name: piano.scale.name.clone(),
+            base_frequency: piano.scale.base,
+            pch_generation_method: piano.method,
+            transposition: piano.transpose,
         })
     }
 
@@ -299,6 +321,9 @@ impl ProjectDocument {
             identities.piano_note_keys(placement).len()
         );
         match action.0 {
+            Action::Edit(PianoRollEdit::SetProperties { .. }) | Action::RestoreProperties(_) => {
+                properties::swap(piano, action)
+            }
             Action::Edit(
                 PianoRollEdit::MoveNotes { .. }
                 | PianoRollEdit::ResizeNotes { .. }

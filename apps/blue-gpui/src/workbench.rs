@@ -710,9 +710,17 @@ impl Workbench {
         {
             panel.cancel_preview(cx);
         }
-        // Publishing new row text would drop the redo branch before we
+        // Project Details and Orchestra have a separate buffer. Discard
+        // remains available if that buffer has disabled the roll inputs.
+        if matches!(cmd, Command::Discard)
+            && preview.read(cx).pending(cx)
+            && self.piano_property_draft(cx)
+        {
+            return self.run_project_command(cmd, window, cx);
+        }
+        // Publishing a score editor draft would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
-        if matches!(cmd, Command::Redo) && self.pattern_draft(cx) {
+        if matches!(cmd, Command::Redo) && self.score_editor_draft(cx) {
             return false;
         }
         // Publishing a property changes the revision. A previously prepared
@@ -729,7 +737,7 @@ impl Workbench {
             return false;
         }
         if matches!(cmd, Command::Operation(..))
-            && (self.property_draft(cx) || self.pattern_draft(cx))
+            && (self.property_draft(cx) || self.score_editor_draft(cx))
         {
             self.settle_editor_drafts(window, cx);
             return false;
@@ -775,9 +783,14 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
-        // Stale transport gestures are ignored silently, as before.
+        // The roll form owns validation feedback. Stale transport gestures
+        // are ignored silently, as before.
         let alert_on_error = match &cmd {
             Command::Apply | Command::Save | Command::SaveAs(_) => true,
+            Command::Operation(ProjectOperation::PianoRoll(patch), _) => !matches!(
+                patch.op,
+                blue_data::project::PianoRollEdit::SetProperties { .. }
+            ),
             Command::Operation(operation, _) => {
                 !matches!(operation, ProjectOperation::Transport(_))
             }
@@ -986,11 +999,11 @@ impl Render for Workbench {
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
         let inline_edit =
-            self.pattern_draft(cx) || self.property_draft(cx) || self.timeline_renaming(cx);
+            self.score_editor_draft(cx) || self.property_draft(cx) || self.timeline_renaming(cx);
         let can_undo =
             !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending
-            && !self.pattern_draft(cx)
+            && !self.score_editor_draft(cx)
             && history.is_some_and(|h| h.redo_label().is_some());
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);
@@ -1050,7 +1063,7 @@ impl Render for Workbench {
             .when(area.has_dock(DockPlacement::Bottom), |el| {
                 el.on_action(
                     cx.listener(|this, _: &crate::ToggleBottomDock, window, cx| {
-                        if !this.settle_pattern(window, cx) {
+                        if !this.settle_score_editor(window, cx) {
                             return;
                         }
                         this.area.update(cx, |area, cx| {
