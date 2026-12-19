@@ -3,7 +3,7 @@
 mod orchestra;
 mod playback;
 mod tempo;
-pub(super) use orchestra::track_clip_output;
+pub(super) use orchestra::{mixer_calls, track_clip_output};
 pub(super) use playback::authored_tempo;
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,

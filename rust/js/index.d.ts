@@ -123,6 +123,23 @@ export type MixerPanMode = 'balance' | 'stereoPan' | 'dualPan';
 export type MixerPanControl = 'position' | 'width' | 'left' | 'right';
 export type MixerPanLaw = 0 | -3 | -4.5 | -6;
 
+export type MixerRoutingIssue =
+  | 'missingDestination'
+  | 'invalidDestination'
+  | 'ambiguousDestination'
+  | 'sourceDestination'
+  | 'feedback'
+  | 'aliasOnly'
+  | 'masterCannotRoute';
+
+export interface MixerOutputChoice {
+  /** Opaque identity of the destination strip. */
+  id: string;
+  name: string;
+  /** Reason the proposal is unavailable, or null for a valid choice. */
+  issue: MixerRoutingIssue | null;
+}
+
 export interface MixerChannel {
   /** Opaque identity valid in the originating loaded document. */
   id: string;
@@ -133,7 +150,13 @@ export interface MixerChannel {
   groupAssociation: string | null;
   name: string;
   association: string;
+  /** The authored destination name as stored in the project. */
   output: string;
+  /** Resolved destination key, when an unambiguous destination exists. */
+  outputTarget: string | null;
+  outputIssue: MixerRoutingIssue | null;
+  /** Destination choices in display order. Master has no output choices. */
+  outputChoices: MixerOutputChoice[];
   muted: boolean;
   solo: boolean;
   soloAvailable: boolean;
@@ -206,6 +229,11 @@ export type MixerEdit =
   | { type: 'renameGroup'; association: string; name: string }
   | { type: 'setChannelGates'; target: string; muted?: boolean; solo?: boolean }
   | { type: 'setChannelLevel'; target: string; level: number }
+  | { type: 'addSubchannel' }
+  | { type: 'renameSubchannel'; target: string; name: string }
+  | { type: 'removeSubchannel'; target: string }
+  /** Set a strip's output using both strips' opaque keys. */
+  | { type: 'setOutput'; target: string; destination: string }
   | { type: 'setPanningEnabled'; enabled: boolean }
   | { type: 'setPanLaw'; db: MixerPanLaw }
   | { type: 'setPanBoost'; enabled: boolean }

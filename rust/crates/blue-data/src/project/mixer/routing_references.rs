@@ -1,0 +1,184 @@
+//! Csound can address subchannels outside the typed routing graph. Inspect
+//! active code and widget substitutions without running external scripts.
+use super::{Effect, Entry, Mixer, MixerChannelSlot, bus_alias};
+use crate::project::{
+    BlueData, EditError,
+    csd::mixer_calls,
+    instrument::{Assignment, GenericInstrument},
+};
+use std::collections::BTreeSet;
+
+#[derive(Default)]
+pub(super) struct Writers {
+    names: BTreeSet<String>,
+    buses: BTreeSet<String>,
+    unresolved: bool,
+}
+
+pub(super) fn project_writers(project: &BlueData, removing: Option<usize>) -> Writers {
+    let mut writers = Writers::default();
+    writers.code(&project.global_orc);
+    writers.code(&project.opcodes.render());
+    let mut base = 0;
+    for assignment in project.assignment.iter() {
+        writers.instrument(&assignment.instrument, Some(assignment), base);
+        if assignment.enabled {
+            base += assignment.instrument.control_count();
+        }
+    }
+    // The compiler allocates private instruments after mixer parameters.
+    // Actual Machine activation depends on generated notes. Treat references
+    // to generated control symbols as unresolved even for dormant templates.
+    for template in project.machine_instruments() {
+        writers.instrument(template, None, base + project.mixer.control_count());
+    }
+    for (slot, channel) in project.mixer.channels() {
+        if matches!(slot, MixerChannelSlot::Submix(i) if Some(i) == removing) {
+            continue;
+        }
+        for entry in channel.chains.iter().flatten() {
+            if let Entry::Effect(effect) = entry {
+                writers.effect(effect);
+            }
+        }
+    }
+    writers
+}
+
+pub(super) fn effect_writer_targets(
+    effect: &Effect,
+    mixer: &Mixer,
+) -> Result<Vec<String>, EditError> {
+    let mut writers = Writers::default();
+    writers.effect(effect);
+    if writers.unresolved {
+        return Err(EditError::MixerUnresolvedWriter);
+    }
+    // Raw Csound buses use compiled aliases. The terminal Master survives
+    // every edit, but a same-named return does not.
+    writers
+        .buses
+        .extend(writers.names.iter().map(|name| bus_alias(name)));
+    writers.buses.remove(super::MASTER);
+    for bus in writers.buses {
+        let mut matches = mixer.subs.iter().filter(|c| bus_alias(&c.name) == bus);
+        let channel = matches.next().ok_or(EditError::InvalidBsbChannel)?;
+        if matches.next().is_some() {
+            return Err(EditError::InvalidBsbChannel);
+        }
+        writers.names.insert(channel.name.clone());
+    }
+    Ok(writers.names.into_iter().collect())
+}
+
+impl Writers {
+    pub(super) fn contains(&self, name: &str) -> bool {
+        self.names.contains(name) || self.buses.contains(&bus_alias(name))
+    }
+
+    pub(super) fn guard_change(&self, old: &str, new: Option<&str>) -> Result<(), EditError> {
+        if self.contains(old) || new.is_some_and(|name| self.contains(name)) {
+            return Err(EditError::MixerWriterReference);
+        }
+        if self.unresolved {
+            return Err(EditError::MixerUnresolvedWriter);
+        }
+        Ok(())
+    }
+
+    fn instrument(
+        &mut self,
+        source: &GenericInstrument,
+        assignment: Option<&Assignment>,
+        base: usize,
+    ) {
+        let expand = |text: &str| {
+            let body = source.expand_controls(text, base);
+            match assignment {
+                Some(owner) => owner.expand_target(&body),
+                None => body,
+            }
+        };
+        if let Some(voice) = &source.blue_x7 {
+            self.code(&expand(&voice.instrument(0)));
+        } else if source.scripted() {
+            self.unresolved = true;
+        } else {
+            self.code(&expand(&source.text));
+        }
+        self.code(&expand(&source.global_orc));
+        self.code(&source.expand_controls(&source.always_on, base));
+        self.code(&source.opcodes.render());
+    }
+
+    fn effect(&mut self, effect: &Effect) {
+        // Keep parameter substitutions distinguishable from literal widget
+        // text. Parameter numbers can change when moving a copied effect.
+        let expanded = effect.interface.expand_bound(&effect.code, |key| {
+            effect
+                .parameters
+                .iter()
+                .any(|p| p.name == key)
+                .then(|| format!("<{key}>"))
+        });
+        self.code(&expanded);
+        self.code(&effect.opcodes.render());
+    }
+
+    fn code(&mut self, input: &str) {
+        if !input.contains("blueMixerOut")
+            && !input.contains("ga_bluesub_")
+            && !input.contains("#include")
+        {
+            return;
+        }
+        let mut state = mixer_calls::State::default();
+        for raw in input.lines() {
+            let active = state.active(raw);
+            self.unresolved |= active.trim_start().starts_with("#include");
+            for (offset, prefix) in active.match_indices("ga_bluesub_") {
+                let identifier = |c: char| c.is_ascii_alphanumeric() || c == '_';
+                if active[..offset].ends_with(identifier) {
+                    continue;
+                }
+                let suffix = &active[offset + prefix.len()..];
+                let tail = suffix.trim_start_matches(identifier);
+                // Helpers and private instruments still have ID substitutions pending.
+                self.unresolved |= tail.starts_with('$')
+                    || tail.strip_prefix('<').is_some_and(|s| {
+                        s.split_once('>').is_some_and(|(token, _)| {
+                            !token.is_empty() && !token.contains(char::is_whitespace)
+                        })
+                    });
+                let variable = &suffix[..suffix.len() - tail.len()];
+                if let Some((bus, index)) = variable.rsplit_once('_')
+                    && !index.is_empty()
+                    && index.bytes().all(|ch| ch.is_ascii_digit())
+                {
+                    self.unresolved |= bus.contains("gk_blue_auto");
+                    self.buses.insert(bus.to_owned());
+                }
+            }
+            let Some(arguments) = mixer_calls::output_text(raw, &active) else {
+                continue;
+            };
+            let Ok((args, _)) = mixer_calls::output_arguments(arguments) else {
+                self.unresolved = true;
+                continue;
+            };
+            let first = args[0].trim();
+            if let Some(name) = first.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+                self.names.insert(name.to_owned());
+                self.unresolved |= name.contains(['$', '"'])
+                    || name.contains("gk_blue_auto")
+                    || (name.contains('<') && name.contains('>'));
+            } else {
+                self.unresolved |= first.is_empty()
+                    || first.starts_with(['"', '$', '<', 'S'])
+                    || first.starts_with("gS")
+                    || first.starts_with("{{")
+                    || first.starts_with("sprintf");
+            }
+        }
+    }
+}

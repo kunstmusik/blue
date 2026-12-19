@@ -1,7 +1,9 @@
-use blue_data::project::{ChangeKind, EditError, MixerEdit, ProjectDocument, ProjectOperation};
+use blue_data::project::{
+    ChangeKind, EditError, MixerEdit, MixerRoutingIssue, ProjectDocument, ProjectOperation,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Deserialize)]
 pub(super) struct MixerStep {
@@ -31,19 +33,22 @@ fn channel_ids(snapshot: &Value) -> Vec<&str> {
         .collect()
 }
 
+fn entry_ids(channel: &Value) -> impl Iterator<Item = &str> {
+    ["pre", "post"]
+        .into_iter()
+        .flat_map(|tap| channel[tap].as_array().unwrap())
+        .map(|entry| entry["id"].as_str().unwrap())
+}
+
 fn ids(snapshot: &Value) -> Vec<String> {
     channels(snapshot)
         .iter()
-        .flat_map(|channel| {
-            ["pre", "post"]
-                .into_iter()
-                .flat_map(|tap| channel[tap].as_array().unwrap())
-        })
-        .map(|entry| entry["id"].as_str().unwrap().to_owned())
+        .flat_map(entry_ids)
+        .map(str::to_owned)
         .collect()
 }
 
-fn comparable_snapshot(mut snapshot: Value, gate_aware: bool) -> Value {
+fn comparable_snapshot(mut snapshot: Value, gate_aware: bool, routing_aware: bool) -> Value {
     let state = snapshot["state"].as_object_mut().unwrap();
     if gate_aware {
         let mut groups = Vec::<Value>::new();
@@ -84,6 +89,9 @@ fn comparable_snapshot(mut snapshot: Value, gate_aware: bool) -> Value {
     }
     for channel in state.get_mut("channels").unwrap().as_array_mut().unwrap() {
         channel.as_object_mut().unwrap().retain(|field, _| {
+            if routing_aware && field == "output" {
+                return true;
+            }
             if matches!(
                 field.as_str(),
                 "panMode" | "pan" | "panWidth" | "dualPanLeft" | "dualPanRight" | "panAutomated"
@@ -142,9 +150,18 @@ pub(super) fn exercise_mixer(
     let level_aware = edits
         .iter()
         .any(|step| step.op["type"] == "setChannelLevel");
+    let routing_aware = edits.iter().any(|step| step.op["type"] == "setOutput");
     let snap = |doc: &ProjectDocument| {
         let mut value = snapshot(doc);
-        let playback = (gate_aware || level_aware).then(|| doc.to_realtime_playback_csd().unwrap());
+        let playback = (gate_aware || level_aware || routing_aware)
+            .then(|| doc.to_realtime_playback_csd().unwrap());
+        if routing_aware {
+            let playback = playback.as_ref().unwrap();
+            value["routingPlayback"] = json!({
+                "parameters": playback.parameters,
+                "mixerGateBindings": playback.mixer_gate_bindings,
+            });
+        }
         if gate_aware {
             let gates = playback
                 .as_ref()
@@ -185,7 +202,15 @@ pub(super) fn exercise_mixer(
         value
     };
     let before = snap(doc);
-    let initial_channel_ids = channel_ids(&before);
+    let mut expected_channels: Vec<String> = channel_ids(&before)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    let mut seen_ids: HashSet<String> = expected_channels
+        .iter()
+        .cloned()
+        .chain(ids(&before))
+        .collect();
     let master = channels(&before)
         .iter()
         .find(|channel| channel["kind"] == "master")
@@ -201,6 +226,9 @@ pub(super) fn exercise_mixer(
     let track = channels(&before)
         .iter()
         .find(|channel| channel["association"] == "trk-1");
+    let monitor = channels(&before)
+        .iter()
+        .find(|channel| channel["name"] == "Monitor");
     let mut targets = json!({
         "first": master["pre"][0]["id"],
         "second": master["post"][0]["id"],
@@ -208,6 +236,7 @@ pub(super) fn exercise_mixer(
         "channel:source": source["id"],
         "channel:track": track.map(|channel| &channel["id"]),
         "channel:bus": bus["id"],
+        "channel:monitor": monitor.map(|channel| &channel["id"]),
         "channel:master": master["id"],
     });
     let mut previous = before.clone();
@@ -221,7 +250,7 @@ pub(super) fn exercise_mixer(
         bind,
     } in edits
     {
-        for field in ["target", "channel", "after"] {
+        for field in ["target", "channel", "after", "destination"] {
             if let Some(alias) = op[field].as_str() {
                 assert!(targets[alias].is_string(), "Unknown mixer alias: {alias}");
                 op[field] = targets[alias].clone();
@@ -237,17 +266,48 @@ pub(super) fn exercise_mixer(
         let history = doc.history_state();
         let revision = doc.revision();
         let edit: MixerEdit = serde_json::from_value(op.clone()).unwrap();
-        if op["type"] == "setChannelLevel" {
-            assert_eq!(edit.label(), "Set Channel Level");
+        let label = match op["type"].as_str() {
+            Some("setChannelLevel") => Some("Set Channel Level"),
+            Some("setOutput") => Some("Set Channel Output"),
+            Some("addSubchannel") => Some("Add Subchannel"),
+            Some("renameSubchannel") => Some("Rename Subchannel"),
+            Some("removeSubchannel") => Some("Remove Subchannel"),
+            _ => None,
+        };
+        if let Some(label) = label {
+            assert_eq!(edit.label(), label);
         }
         let operation = ProjectOperation::Mixer(doc.mixer_patch(edit));
         let result = doc.submit(operation.clone());
         let current = snap(doc);
-        assert_eq!(channel_ids(&current), initial_channel_ids, "{op}");
+        if changed && op["type"] == "addSubchannel" {
+            let slot = expected_channels.len() - 1;
+            let fresh = channels(&current)[slot]["id"].as_str().unwrap();
+            assert_eq!(channels(&current)[slot]["kind"], "submix");
+            assert!(seen_ids.insert(fresh.to_owned()), "Reused strip key: {op}");
+            let alias = bind.as_ref().unwrap();
+            assert!(targets[alias].is_null());
+            targets[alias] = json!(fresh);
+            expected_channels.insert(slot, fresh.to_owned());
+        } else if changed && op["type"] == "removeSubchannel" {
+            expected_channels.retain(|id| id.as_str() != op["target"].as_str().unwrap());
+        }
+        assert_eq!(channel_ids(&current), expected_channels, "{op}");
+        if routing_aware {
+            let expected_entries = channels(&previous)
+                .iter()
+                .filter(|channel| {
+                    !(changed && op["type"] == "removeSubchannel" && channel["id"] == op["target"])
+                })
+                .flat_map(entry_ids)
+                .collect::<Vec<_>>();
+            assert_eq!(ids(&current), expected_entries, "{op}");
+        }
         assert_eq!(doc.revision(), revision + u32::from(changed), "{op}");
         assert_eq!(current["xml"] != previous["xml"], changed, "{op}");
         if rejected {
             let error = match op["type"].as_str().unwrap() {
+                "setOutput" => EditError::MixerRouting(MixerRoutingIssue::Feedback),
                 "moveEntry" => EditError::MixerEntryIndex,
                 "removeEntry" => EditError::MissingMixerEntryTarget,
                 "setChannelGates" if current["state"]["enabled"] == false => {
@@ -310,28 +370,24 @@ pub(super) fn exercise_mixer(
             assert_eq!(doc.history_state(), history);
             assert_eq!(current, previous);
         }
-        if let Some(alias) = bind {
+        if let Some(alias) = bind.filter(|_| op["type"] != "addSubchannel") {
             let prior_ids = ids(&previous);
             let current_ids = ids(&current);
             assert!(changed);
             assert_eq!(current_ids.len(), prior_ids.len() + 1, "{op}");
-            assert!(
-                current_ids
-                    .iter()
-                    .all(|id| !initial_channel_ids.contains(&id.as_str()))
-            );
             assert!(prior_ids.iter().all(|id| current_ids.contains(id)));
             let fresh = current_ids
                 .into_iter()
                 .filter(|id| !prior_ids.contains(id))
                 .collect::<Vec<_>>();
             assert_eq!(fresh.len(), 1, "{op}");
+            assert!(seen_ids.insert(fresh[0].clone()), "Reused entry key: {op}");
             assert!(targets[&alias].is_null());
             targets[&alias] = json!(fresh[0]);
         }
 
         previous = current.clone();
-        let mut current = comparable_snapshot(current, gate_aware);
+        let mut current = comparable_snapshot(current, gate_aware, routing_aware);
         current["changed"] = json!(changed);
         steps.push(current);
     }
@@ -342,17 +398,19 @@ pub(super) fn exercise_mixer(
         EditError::WrongDocument,
     );
     let reopened = snap(doc);
-    let previous_ids = ids(&previous);
-    assert!(ids(&reopened).iter().all(|id| !previous_ids.contains(id)));
+    assert!(ids(&reopened).iter().all(|id| !seen_ids.contains(id)));
     assert!(
         channel_ids(&reopened)
-            .iter()
-            .all(|id| !initial_channel_ids.contains(id))
+            .into_iter()
+            .all(|id| !seen_ids.contains(id))
     );
-    let reopened = comparable_snapshot(reopened, gate_aware);
-    assert_eq!(reopened, comparable_snapshot(previous, gate_aware));
+    let reopened = comparable_snapshot(reopened, gate_aware, routing_aware);
+    assert_eq!(
+        reopened,
+        comparable_snapshot(previous, gate_aware, routing_aware)
+    );
     json!({
-        "before": comparable_snapshot(before, gate_aware),
+        "before": comparable_snapshot(before, gate_aware, routing_aware),
         "steps": steps,
         "reopened": reopened,
         "diagnostics": diagnostics,

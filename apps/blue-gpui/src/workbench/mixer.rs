@@ -8,6 +8,8 @@ mod level;
 mod number;
 mod pan;
 mod pointer;
+mod routing;
+pub(super) use routing::RoutingRequest;
 mod settings;
 mod view;
 
@@ -36,7 +38,8 @@ pub(super) struct MixerPanel {
     selected: Option<String>,
     draft: Option<MixerDraft>,
     status: Option<String>,
-    chains: Vec<[ChainState; 2]>,
+    chains: HashMap<String, [ChainState; 2]>,
+    routing: routing::Routing,
     faders: HashMap<String, Fader>,
     level_drag: Option<LevelDrag>,
     panners: HashMap<String, Panner>,
@@ -185,7 +188,8 @@ impl MixerPanel {
             selected: None,
             draft: None,
             status: None,
-            chains: Vec::new(),
+            chains: HashMap::new(),
+            routing: routing::Routing::new(cx),
             faders: HashMap::new(),
             level_drag: None,
             panners: HashMap::new(),
@@ -210,7 +214,8 @@ impl MixerPanel {
         }
         self.host = host;
         self.presentation += 1;
-        self.draft = None;
+        self.routing.menu = None;
+        self.resume_field(cx);
         self.level_drag = None;
         self.pan_drag = None;
         self.dismiss_settings(cx);
@@ -244,11 +249,13 @@ impl MixerPanel {
         }
         self.level_drag = None;
         self.pan_drag = None;
+        self.routing.menu = None;
         if stamp.as_ref().map(|p| &p.document) != previous.map(|p| &p.document) {
             self.selected = None;
             self.status = None;
             self.draft = None;
             self.chains.clear();
+            self.routing.strips.clear();
             self.faders.clear();
             self.panners.clear();
             self.dismiss_settings(cx);
@@ -269,13 +276,22 @@ impl MixerPanel {
                 mixer: doc.mixer_snapshot(),
             }
         });
-        let channels = self.state.as_ref().map_or(0, |s| s.mixer.channels.len());
-        self.chains.resize_with(channels, || {
-            std::array::from_fn(|_| ChainState {
-                focus: cx.focus_handle().tab_stop(true),
-                scroll: ScrollHandle::new(),
-            })
-        });
+        let mut previous_chains = std::mem::take(&mut self.chains);
+        let mut previous_strips = std::mem::take(&mut self.routing.strips);
+        for channel in self.state.iter().flat_map(|state| &state.mixer.channels) {
+            let id = &channel.id;
+            let chains = previous_chains.remove(id).unwrap_or_else(|| {
+                std::array::from_fn(|_| ChainState {
+                    focus: cx.focus_handle().tab_stop(true),
+                    scroll: ScrollHandle::new(),
+                })
+            });
+            self.chains.insert(id.clone(), chains);
+            let focus = previous_strips
+                .remove(id)
+                .unwrap_or_else(|| routing::StripFocus::new(cx));
+            self.routing.strips.insert(id.clone(), focus);
+        }
         let mut previous_faders = std::mem::take(&mut self.faders);
         self.faders = self
             .state
@@ -297,7 +313,7 @@ impl MixerPanel {
         if self.host != Some(window.window_handle())
             || !self
                 .chains
-                .iter()
+                .values()
                 .flatten()
                 .any(|list| list.focus.is_focused(window))
         {
@@ -354,7 +370,8 @@ impl MixerPanel {
     }
 
     fn chain_state(&self, chain: Chain) -> &ChainState {
-        &self.chains[chain.channel][usize::from(chain.tap == MixerTap::Post)]
+        let channel = &self.state.as_ref().unwrap().mixer.channels[chain.channel];
+        &self.chains[&channel.id][usize::from(chain.tap == MixerTap::Post)]
     }
 
     fn owns_panel(&self, window: &Window, cx: &App) -> bool {

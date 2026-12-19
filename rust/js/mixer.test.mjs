@@ -484,3 +484,148 @@ test(
     assert.throws(() => doc.applyMixer(startPanning), /wrong document/i);
   },
 );
+
+test(
+  'mixer wrapper validates output choices and preserves route identities across topology edits',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const base = readFileSync(fixture, 'utf8').replace(
+      '</channelList>\n    <channel>',
+      `
+      <channel><name>Monitor</name><outChannel>Master</outChannel>
+        <effectsChain bin="post"><send><sendChannel>Bus</sendChannel><level>0</level>
+          <enabled>false</enabled></send></effectsChain>
+      </channel></channelList>
+    <channel>`,
+    );
+    const load = (xml, prefix) => {
+      const report = doc.load(xml, `${prefix}.blue`, prefix);
+      assert.ok(report.ok, JSON.stringify(report.diagnostics));
+    };
+    load(base, 'routing');
+    const [source, bus, monitor, master] = doc.mixerSnapshot().channels;
+    assert.deepEqual(
+      [source.name, bus.name, monitor.name, master.name],
+      ['1', 'Bus', 'Monitor', 'Master'],
+    );
+    const strip = (id) => doc.mixerSnapshot().channels.find((channel) => channel.id === id);
+    const { document } = doc.patch(null, {});
+    const patch = (op) => ({ document, revision: doc.revision(), op });
+    const apply = (op) => doc.applyMixer(patch(op));
+    const output = (target, destination) => ({ type: 'setOutput', target, destination });
+    const rename = (target, name) => ({ type: 'renameSubchannel', target, name });
+    const remove = (target) => ({ type: 'removeSubchannel', target });
+    assert.equal(bus.output, 'Master');
+    assert.equal(bus.outputTarget, master.id);
+    assert.equal(bus.outputIssue, null);
+    assert.deepEqual(bus.outputChoices, [
+      { id: bus.id, name: 'Bus', issue: 'feedback' },
+      { id: monitor.id, name: 'Monitor', issue: 'feedback' },
+      { id: master.id, name: 'Master', issue: null },
+    ]);
+    assert.equal(master.outputTarget, null);
+    assert.equal(master.outputIssue, null);
+    assert.deepEqual(master.outputChoices, []);
+
+    const unchanged = doc.saveXml();
+    const revision = doc.revision();
+    const csd = await doc.compile();
+    const pending = doc.compile();
+    assert.equal(apply(output(bus.id, master.id)), false);
+    assert.equal(apply(rename(bus.id, ' Bus ')), false);
+    assert.throws(() => apply(output(bus.id, monitor.id)), {
+      message: 'This route would create mixer feedback',
+    });
+    assert.throws(() => apply(output(bus.id, source.id)), /choose a subchannel or master/i);
+    assert.throws(() => apply(output(master.id, bus.id)), /master/i);
+    assert.throws(() => apply(output(source.id, 'Bus')), /destination|target/i);
+    assert.throws(() => apply(remove(master.id)), /subchannel/i);
+    assert.throws(() => apply(rename(bus.id, 'Monitor')), /name|alias|destination/i);
+    for (const invalid of [
+      [document, revision, ['addSubchannel']],
+      patch(['setOutput', source.id, bus.id]),
+      patch({ type: 'addSubchannel', name: 'Arbitrary' }),
+      patch({ ...rename(bus.id, 'Room'), extra: true }),
+      patch({ ...remove(bus.id), index: 0 }),
+      patch({ ...output(source.id, bus.id), destination: null }),
+      patch({ type: 'restoreSubchannel', target: bus.id }),
+    ])
+      assert.throws(() => doc.applyMixer(invalid));
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), unchanged);
+    assert.equal(await pending, csd);
+
+    const adding = patch({ type: 'addSubchannel' });
+    const staleCompile = doc.compile();
+    assert.equal(doc.applyMixer(adding), true);
+    await assert.rejects(staleCompile, { name: 'AbortError' });
+    assert.throws(() => doc.applyMixer(adding), /stale/i);
+    const added = doc.mixerSnapshot().channels[3];
+    assert.equal(added.name, 'SubChannel3');
+    assert.equal(added.outputTarget, master.id);
+    assert.equal(added.level, 0);
+    assert.deepEqual([added.pre, added.post], [[], []]);
+    assert.equal(apply(output(added.id, bus.id)), true);
+    assert.equal(apply(output(source.id, bus.id)), true);
+    assert.equal(apply(rename(bus.id, 'Room A')), true);
+    assert.equal(strip(bus.id).name, 'Room A');
+    for (const id of [source.id, added.id]) {
+      assert.equal(strip(id).output, 'Room A');
+      assert.equal(strip(id).outputTarget, bus.id);
+    }
+    assert.deepEqual(strip(monitor.id).post, [{ ...monitor.post[0], name: 'Room A' }]);
+    assert.equal(apply(remove(bus.id)), true);
+    for (const id of [source.id, added.id]) {
+      assert.equal(strip(id).output, 'Master');
+      assert.equal(strip(id).outputTarget, master.id);
+    }
+    assert.deepEqual(strip(monitor.id).post, [{ ...monitor.post[0], name: 'Master' }]);
+    assert.equal(apply({ type: 'addSubchannel' }), true);
+    const replacement = doc.mixerSnapshot().channels.at(-2);
+    assert.equal(apply(rename(replacement.id, 'Room A')), true);
+    assert.notEqual(replacement.id, bus.id);
+    assert.throws(() => apply(remove(bus.id)), /target|no longer exists/i);
+    assert.equal(strip(added.id).outputTarget, master.id);
+    const saved = doc.saveXml();
+    const disk = await doc.compile({ disk: true });
+    load(saved, 'routing-reopen');
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile({ disk: true }), disk);
+    assert.equal(strip(replacement.id), undefined);
+    assert.throws(() => doc.applyMixer(adding), /wrong document/i);
+
+    const legacy = base
+      .replace('<name>Bus</name>', '<name>Room A</name>')
+      .replace('<sendChannel>Bus</sendChannel>', '<sendChannel>Room A</sendChannel>')
+      .replace('<outChannel>Master</outChannel>', '<outChannel>Room_A</outChannel>');
+    load(legacy, 'legacy-output');
+    const [legacySource, legacyBus] = doc.mixerSnapshot().channels;
+    assert.equal(legacySource.output, 'Room_A');
+    assert.equal(legacySource.outputTarget, legacyBus.id);
+    assert.equal(legacySource.outputIssue, 'aliasOnly');
+    assert.deepEqual(legacySource.outputChoices[0], {
+      id: legacyBus.id,
+      name: 'Room A',
+      issue: null,
+    });
+    const repair = doc.patch(null, {});
+    assert.equal(
+      doc.applyMixer({
+        document: repair.document,
+        revision: repair.revision,
+        op: output(legacySource.id, legacyBus.id),
+      }),
+      true,
+    );
+    assert.equal(strip(legacySource.id).output, 'Room A');
+    assert.equal(strip(legacySource.id).outputIssue, null);
+  },
+);

@@ -7,7 +7,7 @@ use super::CompileError;
 use crate::project::{
     format::blue_number, instrument::Arrangement, mixer::Mixer, opcode::OpcodeCompilation,
 };
-pub(in crate::project) use routing::track_clip_output;
+pub(in crate::project) use routing::{calls as mixer_calls, track_clip_output};
 
 const PATH: &str = "/blueData/arrangement/instrumentAssignment";
 

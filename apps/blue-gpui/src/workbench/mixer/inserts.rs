@@ -314,7 +314,9 @@ impl MixerPanel {
         let action = |action| {
             let scope = scope.clone();
             move |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
-                if panel.chain_state(chain).focus.is_focused(window) {
+                if scope.current(panel, window, cx)
+                    && panel.chain_state(chain).focus.is_focused(window)
+                {
                     panel.transfer(chain, &scope, action, window, cx);
                 } else {
                     cx.propagate();
@@ -453,13 +455,32 @@ impl MixerPanel {
             chain.label(),
             index + 1
         );
+        self.confirm_removal(
+            scope,
+            "Remove mixer entry?",
+            &message,
+            window,
+            cx,
+            move |panel, scope, window, cx| panel.publish(scope, op, window, cx),
+        );
+    }
+
+    pub(super) fn confirm_removal(
+        &self,
+        scope: &Scope,
+        title: &str,
+        message: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        accept: impl FnOnce(&mut Self, &Scope, &mut Window, &mut Context<Self>) + 'static,
+    ) {
         let Some(snapshot) = self.project.update(cx, |p, cx| p.begin_prompt(cx)) else {
             return;
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            "Remove mixer entry?",
-            Some(&message),
+            title,
+            Some(message),
             &["Cancel", "Remove"],
             cx,
         );
@@ -474,7 +495,9 @@ impl MixerPanel {
                 if accepted && current {
                     let _ = scope.window.update(cx, |_, window, cx| {
                         let _ = view.update(cx, |panel, cx| {
-                            panel.publish(&scope, op, window, cx);
+                            if scope.current(panel, window, cx) {
+                                accept(panel, &scope, window, cx);
+                            }
                         });
                     });
                 }

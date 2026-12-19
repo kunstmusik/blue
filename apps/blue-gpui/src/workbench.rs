@@ -199,6 +199,7 @@ struct ProjectPanels {
 #[derive(Clone, Copy)]
 enum PreparedField<'a> {
     Mixer,
+    MixerRouting,
     Effect(&'a str),
 }
 
@@ -585,6 +586,14 @@ impl Workbench {
                             view.update(cx, |v, cx| v.follow_move(&request.op, window, cx));
                         });
                     }
+                },
+            ));
+            subscriptions.push(Self::subscribe_main(
+                cx,
+                view,
+                window,
+                move |this, view, request: &mixer::RoutingRequest, window, cx| {
+                    this.publish_mixer_routing(id, view, request, window, cx);
                 },
             ));
             subscriptions.push(Self::subscribe_main(

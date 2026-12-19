@@ -12,7 +12,7 @@ use gpui_kit::{
         Sizable, Size as ControlSize,
         button::{Button, ButtonCustomVariant, ButtonVariants},
         checkbox::Checkbox,
-        input::Input,
+        input::{AnyInputState, Input},
         tooltip::Tooltip,
     },
     prelude::FluentBuilder,
@@ -123,7 +123,7 @@ impl Render for MixerPanel {
                                     start + offset,
                                     channel,
                                     state.mixer.enabled,
-                                    rem,
+                                    window,
                                     &scope,
                                     cx,
                                 )
@@ -141,7 +141,7 @@ impl Render for MixerPanel {
                     .flex_none()
                     .debug_selector(|| "mixer-master".into())
                     .child(div().w(unit(2.)).bg(rgb(palette::FOCUS)))
-                    .child(self.strip(index, channel, state.mixer.enabled, rem, &scope, cx))
+                    .child(self.strip(index, channel, state.mixer.enabled, window, &scope, cx))
             });
 
         let status = self.status.clone();
@@ -223,7 +223,7 @@ impl MixerPanel {
         let tail_input = match &self.draft {
             Some(MixerDraft {
                 kind: Field::ExtraRenderTime,
-                input,
+                input: AnyInputState::Input(input),
                 ..
             }) => Some(input.clone()),
             _ => None,
@@ -323,6 +323,7 @@ impl MixerPanel {
                     .child("Extra render time")
                     .child(tail_box),
             )
+            .child(self.add_subchannel_button(scope, rem, cx))
             .child(Self::settings_gear(scope, rem, cx))
     }
 
@@ -331,14 +332,16 @@ impl MixerPanel {
         index: usize,
         channel: &MixerChannel,
         mixer_enabled: bool,
-        rem: Pixels,
+        window: &Window,
         scope: &Scope,
         cx: &Context<Self>,
-    ) -> Div {
+    ) -> AnyElement {
+        let rem = window.rem_size();
         let master = channel.kind == MixerChannelKind::Master;
         let (display, is_fallback) = display_name_parts(channel, index);
         let displayed_level = self.displayed_level(channel);
-        div()
+        let strip = div()
+            .id(SharedString::from(format!("mixer-strip-{}", channel.id)))
             .debug_selector(move || format!("mixer-strip-{index}"))
             .flex()
             .flex_col()
@@ -349,23 +352,7 @@ impl MixerPanel {
             .border_r_1()
             .border_color(rgba(palette::DIVIDER))
             .bg(rgb(STRIP_FILL))
-            .child(
-                div()
-                    .debug_selector(move || format!("mixer-strip-name-{index}"))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .justify_center()
-                    .h(unit(25.))
-                    .px(unit(2.))
-                    .bg(rgb(palette::SURFACE))
-                    .border_b_1()
-                    .border_color(rgba(palette::DIVIDER))
-                    .text_size(unit(13.))
-                    .font_weight(FontWeight::BOLD)
-                    .when(is_fallback, |name| name.italic())
-                    .child(div().truncate().child(display.clone())),
-            )
+            .child(self.strip_name(index, channel, &display, is_fallback, scope, cx))
             .child(
                 div()
                     .flex()
@@ -431,7 +418,14 @@ impl MixerPanel {
                 scope,
                 cx,
             ))
-            .when(!master, |strip| strip.child(output(&channel.output, index)))
+            .when(!master, |strip| {
+                strip.child(self.output_control(index, channel, &display, window, scope, cx))
+            });
+        if channel.kind == MixerChannelKind::Submix {
+            Self::subchannel_context_menu(strip, channel, scope, cx)
+        } else {
+            strip.into_any_element()
+        }
     }
 
     fn chain_view(
@@ -587,7 +581,7 @@ impl MixerPanel {
             kind: Field::GroupRename {
                 error, cancel, ok, ..
             },
-            input,
+            input: AnyInputState::Input(input),
             ..
         }) = &self.draft
         else {
@@ -923,37 +917,4 @@ fn section_label(label: String) -> Div {
         .text_size(unit(11.))
         .text_color(rgb(LABEL_COLOR))
         .child(label)
-}
-
-fn output(name: &str, index: usize) -> Div {
-    div()
-        .debug_selector(move || format!("mixer-output-{index}"))
-        .flex()
-        .flex_none()
-        .h(unit(24.))
-        .items_center()
-        .gap(unit(4.))
-        .px(unit(4.))
-        .border_t_1()
-        .border_color(rgba(palette::DIVIDER))
-        .child(
-            div()
-                .w(unit(12.))
-                .flex_none()
-                .text_size(unit(12.))
-                .text_color(rgb(palette::MUTED))
-                .child("→"),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .px(unit(3.))
-                .rounded(unit(3.))
-                .border_1()
-                .border_color(rgb(palette::SURFACE_EDGE))
-                .bg(rgb(INPUT_FILL))
-                .text_size(unit(11.))
-                .child(div().truncate().child(name.to_owned())),
-        )
 }

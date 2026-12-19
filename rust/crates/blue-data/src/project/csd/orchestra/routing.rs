@@ -1,4 +1,4 @@
-mod calls;
+pub(in crate::project) mod calls;
 mod pan;
 // Fixed channel routes, using the same bus and gate ordering as @blue/data.
 use super::processing::Processing;
@@ -58,15 +58,10 @@ fn rewrite_bus(
         let start = active.len() - active.trim_start().len();
         let prefix = &line[..start];
         let word_end = |s: &str| !s.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_');
-        if active
-            .trim_start()
-            .strip_prefix("blueMixerOut")
-            .is_some_and(word_end)
-        {
+        if let Some(text) = calls::output_text(line, &active) {
             if !prefix.trim().is_empty() {
                 out.push(prefix.into());
             }
-            let text = line[start + "blueMixerOut".len()..].trim_end();
             let (mut args, comment) = calls::output_arguments(text)?;
             let mut bus = source.clone();
             let mut explicit = false;
@@ -131,36 +126,7 @@ pub(super) fn control(dst: &mut String, name: &str, value: &str, export: bool) {
     }
 }
 
-pub(super) fn alias(name: &str) -> String {
-    let mut normalized = String::new();
-    let mut space = false;
-    for ch in name.chars() {
-        if ch.is_whitespace() {
-            if !space {
-                normalized.push('_');
-            }
-            space = true;
-        } else {
-            space = false;
-            normalized.push(ch);
-        }
-    }
-    if !normalized.starts_with("_bluebus_")
-        && normalized
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
-    {
-        return normalized;
-    }
-    format!(
-        "_bluebus_{}",
-        normalized
-            .chars()
-            .map(|ch| format!("{:x}", ch as u32))
-            .collect::<Vec<_>>()
-            .join("_")
-    )
-}
+pub(super) use crate::project::mixer::bus_alias as alias;
 
 /// Simple Track clips have one destination. The mixer owns the subsequent
 /// strip, sends and gate. Port the signal rules from playback-instrument-orc.ts.

@@ -9,7 +9,10 @@ use super::{
 use crate::style::{palette, unit};
 use blue_data::project::MixerChannel;
 use gpui_kit::{
-    component::{input::Input, tooltip::Tooltip},
+    component::{
+        input::{AnyInputState, Input},
+        tooltip::Tooltip,
+    },
     *,
 };
 
@@ -50,7 +53,7 @@ impl MixerPanel {
         let name = super::view::display_name(channel, index);
         if let Some(MixerDraft {
             kind: Field::Level { target, .. },
-            input,
+            input: AnyInputState::Input(input),
             ..
         }) = &self.draft
             && *target == channel.id

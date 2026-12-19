@@ -14,9 +14,13 @@ const {
   TrackLayerGroup,
   UDOStyle,
   computeMixerGateStateForMixer,
+  projectLiveRoutingMixer,
   readProjectXml,
   sortSubChannelsForRendering,
+  validateLiveRouting,
 } = referenceRequire('index.js');
+
+export const routingCaseName = 'mixer output and subchannel topology edits';
 
 export const effectCopyCaseName = 'project effect creation and independent copies';
 
@@ -49,6 +53,7 @@ export function mixerCases({ add }) {
   const remove = (target) => ({ type: 'removeEntry', target });
   const canonical = input.value.saveToString();
   addEffectCopyCase(add, canonical);
+  addRoutingCase(add, canonical);
   add('mixer entry edits across both taps', canonical, {
     mixerSteps: [
       { op: { type: 'setEnabled', enabled: false }, changed: true },
@@ -366,6 +371,117 @@ function addEffectCopyCase(add, canonical) {
   });
 }
 
+function addRoutingCase(add, canonical) {
+  const input = readProjectXml(canonical, { kind: 'project', label: routingCaseName });
+  assert.ok(input.ok, JSON.stringify(input.diagnostics));
+  const mixer = input.value.getMixer();
+  const source = mixer.getChannels()[0];
+  const bus = mixer.getSubChannels()[0];
+  bus.setLevel(-9);
+  const monitor = new Channel();
+  monitor.setName('Monitor');
+  setChannelParameterIds(monitor, 'routing-monitor');
+  mixer.getSubChannels().push(monitor);
+  const addSend = (channel, tap, id, amount, enabled) => {
+    const send = new Send();
+    send.setSendChannel('Bus');
+    send.setLevel(amount);
+    send.setEnabled(enabled);
+    send.getLevelParameter().setUniqueId(id);
+    const chain = tap === 'pre' ? channel.getPreEffects() : channel.getPostEffects();
+    chain.push(send);
+  };
+  addSend(source, 'post', 'routing-post', 0.125, true);
+  addSend(monitor, 'post', 'routing-dormant', 0, false);
+  const output = (target, destination, changed = true, rejected = false) => ({
+    op: { type: 'setOutput', target, destination },
+    changed,
+    rejected,
+  });
+  add(routingCaseName, input.value.saveToString(), {
+    mixerSteps: [
+      { op: { type: 'addSubchannel' }, changed: true, bind: 'channel:added' },
+      output('channel:bus', 'channel:monitor', false, true),
+      output('channel:added', 'channel:bus'),
+      output('channel:added', 'channel:bus', false),
+      output('channel:source', 'channel:added'),
+      // JS whitespace folds BOM but preserves NEL in bus aliases.
+      {
+        op: { type: 'renameSubchannel', target: 'channel:bus', name: 'Wide\ufeffBus' },
+        changed: true,
+      },
+      {
+        op: { type: 'renameSubchannel', target: 'channel:bus', name: 'Wide\u0085Bus' },
+        changed: true,
+      },
+      { op: { type: 'removeSubchannel', target: 'channel:bus' }, changed: true },
+      { op: { type: 'addSubchannel' }, changed: true, bind: 'channel:replacement' },
+      {
+        op: { type: 'renameSubchannel', target: 'channel:replacement', name: 'Wide Bus' },
+        changed: true,
+      },
+    ],
+  });
+}
+
+function editRouting(mixer, op, aliases, bind, rejected) {
+  const target = aliases[op.target];
+  switch (op.type) {
+    case 'setOutput': {
+      const destination = aliases[op.destination];
+      assert.ok(target && destination);
+      const graph = projectLiveRoutingMixer(mixer);
+      const candidate = graph.map((strip) =>
+        strip.id === target.getRuntimeIdentity()
+          ? { ...strip, output: destination.getName() }
+          : strip,
+      );
+      const issues = validateLiveRouting(candidate);
+      if (rejected) assert.equal(issues[0]?.code, 'cycle');
+      else {
+        assert.deepEqual(issues, []);
+        target.setOutChannel(destination.getName());
+      }
+      break;
+    }
+    case 'addSubchannel': {
+      const returns = mixer.getSubChannels();
+      const used = new Set(returns.map((channel) => channel.getName()));
+      let index = used.size + 1;
+      while (used.has(`SubChannel${index}`)) index++;
+      const channel = new Channel();
+      channel.setName(`SubChannel${index}`);
+      returns.push(channel);
+      aliases[bind] = channel;
+      break;
+    }
+    case 'renameSubchannel':
+    case 'removeSubchannel': {
+      const returns = mixer.getSubChannels();
+      const slot = returns.indexOf(target);
+      assert.ok(slot >= 0);
+      const previous = target.getName();
+      const replacement = op.type === 'renameSubchannel' ? op.name : Channel.MASTER;
+      if (op.type === 'renameSubchannel') target.setName(replacement);
+      else returns.splice(slot, 1);
+      for (const { channel } of channelsOf(mixer)) {
+        if (channel.getOutChannel() === previous) channel.setOutChannel(replacement);
+        for (const send of channel.getSends()) {
+          if (send.getSendChannel() === previous) send.setSendChannel(replacement);
+        }
+      }
+      break;
+    }
+    default:
+      assert.fail('Unknown routing operation ' + op.type);
+  }
+  assert.deepEqual(validateLiveRouting(projectLiveRoutingMixer(mixer)), []);
+}
+
+function isRoutingEdit(op) {
+  return ['setOutput', 'addSubchannel', 'renameSubchannel', 'removeSubchannel'].includes(op.type);
+}
+
 function channelsOf(mixer) {
   return [
     ...mixer.getAllSourceChannels().map((channel) => ({ kind: 'source', channel })),
@@ -495,12 +611,14 @@ export function mixerReference(name, xml, edits, load) {
       .getAllSourceChannels()
       .find((channel) => channel.getAssociation() === 'trk-1'),
     'channel:bus': mixer.getSubChannels()[0],
+    'channel:monitor': mixer.getSubChannels().find((channel) => channel.getName() === 'Monitor'),
     'channel:master': master,
   };
   const gateAware = edits.some(({ op }) =>
     ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
   );
   const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
+  const routingAware = edits.some(({ op }) => isRoutingEdit(op));
   assert.equal(aliases.first.entry.getName(), aliases.second.entry.getName());
   assert.notEqual(aliases.first.entry.getCode(), aliases.second.entry.getCode());
   assert.ok(aliases.send.entry instanceof Send);
@@ -525,6 +643,7 @@ export function mixerReference(name, xml, edits, load) {
       : null;
     if (levelParameters)
       assert.equal(levelParameters.length, m.isEnabled() ? channelEntries.length : 0);
+    const routingPlayback = routingAware ? playbackReference(project).realtimePlayback : null;
     return {
       state: {
         enabled: m.isEnabled(),
@@ -542,6 +661,7 @@ export function mixerReference(name, xml, edits, load) {
         channels: channelEntries.map(({ kind, channel }) => ({
           kind,
           name: channel.getName(),
+          ...(routingAware && { output: channel.getOutChannel() }),
           level: channel.getLevel(),
           levelAutomated: channel.getLevelParameter().isAutomationEnabled(),
           panMode: channel.getStereoPanMode(),
@@ -564,6 +684,12 @@ export function mixerReference(name, xml, edits, load) {
       xml: project.saveToString(),
       csd: compilePair(project, () => project.saveToString()),
       ...(levelAware && { levelParameters }),
+      ...(routingPlayback && {
+        routingPlayback: {
+          parameters: routingPlayback.parameters,
+          mixerGateBindings: routingPlayback.mixerGateBindings,
+        },
+      }),
     };
   }
 
@@ -571,7 +697,9 @@ export function mixerReference(name, xml, edits, load) {
   let previous = before;
   const copied = new Map();
   const steps = edits.map(({ op, changed, rejected = false, bind }) => {
-    if (op.type === 'setChannelLevel') {
+    if (isRoutingEdit(op)) {
+      editRouting(mixer, op, channelAliases, bind, rejected);
+    } else if (op.type === 'setChannelLevel') {
       const channel = channelAliases[op.target];
       assert.ok(channel);
       const parameter = channel.getLevelParameter();
@@ -720,6 +848,7 @@ export function mixerReference(name, xml, edits, load) {
   return {
     report: { ok: input.ok, diagnostics: input.diagnostics },
     copiesEffects: edits.some(({ op }) => op.type === 'pasteEffect'),
+    routingAdditions: routingAware && edits.map(({ op }) => op.type === 'addSubchannel'),
     mixer: { before, steps, reopened, diagnostics: [] },
   };
 }
@@ -746,6 +875,60 @@ function compareEffectCopies(initialXml) {
   };
 }
 
+function routingComparison(initialXml) {
+  const identity = /\buniqueId="([^"]+)"/g;
+  const known = new Map([...initialXml.matchAll(identity)].map((match) => [match[1], match[1]]));
+  let allocated = 0;
+  return (snapshot, added = false) => {
+    let fresh = 0;
+    const seen = new Set();
+    const xml = snapshot.xml.replace(identity, (_attribute, id) => {
+      assert.ok(!seen.has(id), 'Duplicate routing parameter identity ' + id);
+      seen.add(id);
+      if (!known.has(id)) {
+        known.set(id, `__new-mixer-control-${++allocated}`);
+        fresh++;
+      }
+      return `uniqueId="${known.get(id)}"`;
+    });
+    assert.equal(fresh, added ? 5 : 0, 'Unexpected fresh mixer parameter identities');
+    const key = (id) => known.get(id) ?? id;
+    const normalizeIdentity = (name) => {
+      for (const prefix of ['channel:sub:', 'output:']) {
+        if (name.startsWith(prefix)) return prefix + key(name.slice(prefix.length));
+      }
+      return name;
+    };
+    const { parameters, mixerGateBindings } = snapshot.routingPlayback;
+    const signature = JSON.parse(mixerGateBindings.signature);
+    for (const node of signature.nodes) node.identity = normalizeIdentity(node.identity);
+    for (const edge of signature.edges) {
+      edge.sourceIdentity = normalizeIdentity(edge.sourceIdentity);
+      edge.targetIdentity = normalizeIdentity(edge.targetIdentity);
+      edge.entryIdentity = normalizeIdentity(edge.entryIdentity);
+    }
+    const gates = mixerGateBindings.gates.map(({ locator, ...gate }) => ({
+      ...gate,
+      locator: {
+        ...locator,
+        channelIdentity: normalizeIdentity(locator.channelIdentity),
+        entryIdentity: normalizeIdentity(locator.entryIdentity),
+      },
+    }));
+    return {
+      ...snapshot,
+      xml,
+      routingPlayback: {
+        parameters: parameters.map((parameter) => ({
+          ...parameter,
+          uniqueId: key(parameter.uniqueId),
+        })),
+        mixerGateBindings: { ...mixerGateBindings, signature, gates },
+      },
+    };
+  };
+}
+
 export function verifyMixer(result, reference, label) {
   assert.deepEqual(result.report, reference.report, label);
   const { mixer: actual } = result;
@@ -753,14 +936,18 @@ export function verifyMixer(result, reference, label) {
   assert.deepEqual(actual.diagnostics, expected.diagnostics, label + ' reload diagnostics');
   assert.deepEqual(actual.before, expected.before, label + ' before edits');
   assert.equal(actual.steps.length, expected.steps.length, label);
-  const comparator = () =>
-    reference.copiesEffects ? compareEffectCopies(expected.before.xml) : (snapshot) => snapshot;
+  const comparator = () => {
+    if (reference.routingAdditions) return routingComparison(expected.before.xml);
+    return reference.copiesEffects
+      ? compareEffectCopies(expected.before.xml)
+      : (snapshot) => snapshot;
+  };
   const fromRust = comparator();
   const fromReference = comparator();
   for (const [index, snapshot] of actual.steps.entries()) {
     assert.deepEqual(
-      fromRust(snapshot),
-      fromReference(expected.steps[index]),
+      fromRust(snapshot, reference.routingAdditions?.[index]),
+      fromReference(expected.steps[index], reference.routingAdditions?.[index]),
       label + ' edit ' + (index + 1),
     );
   }

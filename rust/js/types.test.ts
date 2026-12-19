@@ -5,6 +5,8 @@ import {
   type EffectTransfer,
   type HostSession,
   type MixerEdit,
+  type MixerOutputChoice,
+  type MixerRoutingIssue,
   type PianoFieldDefinition,
   type PianoFieldValue,
   type PianoNoteDetails,
@@ -22,8 +24,23 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const mixer = project.mixerSnapshot();
     const channel = mixer.channels[0];
     const entry = channel.pre[0];
+    const choices: MixerOutputChoice[] = channel.outputChoices;
+    const issue: MixerRoutingIssue | null = channel.outputIssue;
+    const output: string = channel.output;
+    const destination: string | null = channel.outputTarget;
+    const subchannel = mixer.channels.find(({ kind }) => kind === 'submix');
     const effect: EffectTransfer = project.copyEffect(entry.id);
     const edits: MixerEdit[] = [
+      { type: 'addSubchannel' },
+      ...(subchannel
+        ? ([
+            { type: 'renameSubchannel', target: subchannel.id, name: 'Room' },
+            { type: 'removeSubchannel', target: subchannel.id },
+          ] satisfies MixerEdit[])
+        : []),
+      ...(choices[0]?.issue === null && destination !== null && issue === null && output
+        ? ([{ type: 'setOutput', target: channel.id, destination }] satisfies MixerEdit[])
+        : []),
       { type: 'setEnabled', enabled: !mixer.enabled },
       { type: 'setExtraRenderTime', beats: mixer.extraRenderTime + 0.5 },
       { type: 'renameGroup', association: channel.groupAssociation ?? 'group', name: 'Rhythm' },
@@ -70,6 +87,16 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       if (accepted && op.type === 'setChannelLevel' && channel.levelAutomated)
         throw new Error('A manual change must not replace automation');
     }
+    // @ts-expect-error add allocates its own identity and name
+    edits.push({ type: 'addSubchannel', name: 'Room' });
+    // @ts-expect-error rename requires a name
+    edits.push({ type: 'renameSubchannel', target: channel.id });
+    // @ts-expect-error remove takes a channel key, not an index
+    edits.push({ type: 'removeSubchannel', index: 0 });
+    // @ts-expect-error output assignment must supply a destination key
+    edits.push({ type: 'setOutput', target: channel.id, output: 'Master' });
+    // @ts-expect-error private routing inverse
+    edits.push({ type: 'restoreSubchannel', target: channel.id });
     // @ts-expect-error a strip level must be numeric
     edits.push({ type: 'setChannelLevel', target: channel.id, level: '-12' });
     // @ts-expect-error panning enablement takes a boolean

@@ -3,6 +3,10 @@ use super::{
     DEFAULT_PAN_LAW_DB, Effect, EffectEdit, EffectSnapshot, EffectTransfer, Entry, LISTS, MASTER,
     MixerChannelSlot, PAN_LAWS_DB, UNLINKED_ASSOCIATION, automation::PARAMETERS, gates, valid_text,
 };
+use super::{
+    routing::{MixerOutputChoice, MixerRoutingIssue, RoutingGraph},
+    routing_editing::RoutingAction,
+};
 use crate::project::{
     ChangeKind, EditError, ProjectDocument, ProjectOperation,
     editing::{
@@ -161,7 +165,14 @@ pub struct MixerChannel {
     pub group_association: Option<String>,
     pub name: String,
     pub association: String,
+    /// The authored destination, even when its bus no longer exists.
     pub output: String,
+    /// The current destination's stable key, when it resolves.
+    pub output_target: Option<String>,
+    /// The current route's diagnostic, if any.
+    pub output_issue: Option<MixerRoutingIssue>,
+    /// Display-ordered returns followed by Master. Master has no choices.
+    pub output_choices: Vec<MixerOutputChoice>,
     pub muted: bool,
     pub solo: bool,
     pub solo_available: bool,
@@ -198,6 +209,19 @@ pub struct MixerEntry {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MixerEdit {
+    AddSubchannel {},
+    RenameSubchannel {
+        target: String,
+        name: String,
+    },
+    RemoveSubchannel {
+        target: String,
+    },
+    /// Route a source or return to a return or Master, addressed by strip ID.
+    SetOutput {
+        target: String,
+        destination: String,
+    },
     SetEnabled {
         enabled: bool,
     },
@@ -287,6 +311,10 @@ fn optional_gate<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Err
 impl MixerEdit {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::AddSubchannel {} => "Add Subchannel",
+            Self::RenameSubchannel { .. } => "Rename Subchannel",
+            Self::RemoveSubchannel { .. } => "Remove Subchannel",
+            Self::SetOutput { .. } => "Set Channel Output",
             Self::SetEnabled { enabled: true } => "Enable Mixer",
             Self::SetEnabled { enabled: false } => "Disable Mixer",
             Self::SetExtraRenderTime { .. } => "Set Extra Render Time",
@@ -352,6 +380,7 @@ named_patch! { MixerPatch {
 #[derive(Clone, Debug)]
 pub(in crate::project) enum MixerAction {
     Edit(MixerEdit),
+    Routing(RoutingAction),
     RestoreEnabled(bool),
     RestoreExtraRenderTime(f64),
     RestoreGroupNames {
@@ -457,6 +486,8 @@ impl ProjectDocument {
         };
         let mixer = &project.mixer;
         let indicators = gates::indicators_for_mixer(mixer);
+        let graph = RoutingGraph::new(mixer, &self.identities);
+        let routes = graph.resolve();
         let mut groups = mixer.groups.iter().peekable();
         let mut group_start = 0;
         let channels = mixer
@@ -516,6 +547,8 @@ impl ProjectDocument {
                 });
                 let indicator = indicators.get(&slot).copied().unwrap_or_default();
                 let channel_key = self.identities.mixer_channel_key(slot);
+                let (output_target, output_issue, output_choices) =
+                    routes.output_projection(channel_key, |key| self.mixer_channel_id(key));
                 MixerChannel {
                     id: self.mixer_channel_id(channel_key),
                     kind,
@@ -525,6 +558,9 @@ impl ProjectDocument {
                     name: channel.name.clone(),
                     association: channel.association.clone(),
                     output: channel.output.clone(),
+                    output_target,
+                    output_issue,
+                    output_choices,
                     muted: channel.muted,
                     solo: channel.solo,
                     solo_available: indicator.solo_available,
@@ -670,6 +706,22 @@ impl ProjectDocument {
         let project = self.project().ok_or(EditError::NoProject)?;
         let validating = matches!(action, MixerAction::Edit(_));
         let inverse = match action {
+            MixerAction::Edit(
+                edit @ (MixerEdit::AddSubchannel {}
+                | MixerEdit::RenameSubchannel { .. }
+                | MixerEdit::RemoveSubchannel { .. }
+                | MixerEdit::SetOutput { .. }),
+            ) => {
+                let Some(inverse) = self.apply_routing_edit(edit)? else {
+                    return Ok(None);
+                };
+                MixerAction::Routing(inverse)
+            }
+            MixerAction::Routing(routing) => {
+                self.swap_routing(routing)?;
+                self.identities.debug_validate(self.project().unwrap());
+                return Ok(Some(ChangeKind::Mixer));
+            }
             MixerAction::Edit(MixerEdit::SetEnabled { enabled: true })
                 if !project.mixer.enabled
                     && project

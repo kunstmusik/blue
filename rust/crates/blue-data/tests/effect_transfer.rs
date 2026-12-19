@@ -624,3 +624,157 @@ fn cloning_after_reload_reserves_live_widget_and_dropdown_item_ids() {
     assert!(!second.iter().any(|key| key == "mixer-effect-0-0"));
     assert_eq!(keys(&reloaded, &slots[2]), first);
 }
+
+#[test]
+fn detached_effect_writers_cannot_bind_to_a_recreated_return() {
+    let xml = STUDY.replacen("; Master Pre gain", "ga_bluesub_Bus_0 += ain1", 1);
+    let mut document = load(&xml);
+    let bus = channel(&document, "Bus");
+    let master = channel(&document, "Master");
+    let source = channel(&document, "1");
+    let effect = entries(&document, &master, MixerTap::Pre)[0].clone();
+    let capture = document.copy_effect(&effect).unwrap();
+    let raw = wire(&capture);
+    assert_eq!(
+        raw["channelTargets"],
+        json!([{ "name": "Bus", "target": bus }])
+    );
+    let remove_bus = MixerEdit::RemoveSubchannel {
+        target: bus.clone(),
+    };
+    assert_rejected(
+        &mut document,
+        remove_bus.clone(),
+        EditError::MixerWriterReference,
+    );
+
+    let mut omitted = raw.clone();
+    omitted["channelTargets"] = json!([]);
+    let omitted = serde_json::from_value::<EffectTransfer>(omitted).unwrap();
+    assert_rejected(
+        &mut document,
+        paste(&source, MixerTap::Pre, None, omitted),
+        EditError::InvalidEffectTransfer,
+    );
+    let mut extra = raw.clone();
+    extra["channelTargets"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "Master", "target": master}));
+    let extra = serde_json::from_value::<EffectTransfer>(extra).unwrap();
+    assert_rejected(
+        &mut document,
+        paste(&source, MixerTap::Pre, None, extra),
+        EditError::InvalidEffectTransfer,
+    );
+    let paste_writer = paste(
+        &source,
+        MixerTap::Pre,
+        None,
+        serde_json::from_value(raw).unwrap(),
+    );
+    let pasted = submit(&mut document, paste_writer.clone())
+        .unwrap()
+        .unwrap();
+    let attached = entries(&document, &source, MixerTap::Pre)[0].clone();
+    assert_eq!(
+        wire(&document.copy_effect(&attached).unwrap())["channelTargets"],
+        wire(&capture)["channelTargets"]
+    );
+    document.replay(&pasted.inverse).unwrap();
+
+    submit(&mut document, MixerEdit::RemoveEntry { target: effect })
+        .unwrap()
+        .unwrap();
+    submit(&mut document, remove_bus).unwrap().unwrap();
+    submit(&mut document, MixerEdit::AddSubchannel {})
+        .unwrap()
+        .unwrap();
+    let replacement = channel(&document, "SubChannel1");
+    assert_ne!(replacement, bus);
+    submit(
+        &mut document,
+        MixerEdit::RenameSubchannel {
+            target: replacement,
+            name: "Bus".into(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_rejected(
+        &mut document,
+        paste_writer,
+        EditError::InvalidEffectTransfer,
+    );
+    assert!(entries(&document, &source, MixerTap::Pre).is_empty());
+}
+
+#[test]
+fn transfer_classifies_bypassed_expanded_and_opcode_writers() {
+    let bus_write = "ga_bluesub_Bus_0 += ain1";
+    let bypassed = STUDY.replacen("; Master Pre gain", bus_write, 1).replacen(
+        "<name>Gain</name>\n          <enabled>true</enabled>",
+        "<name>Gain</name>\n          <enabled>false</enabled>",
+        1,
+    );
+    let expanded = STUDY
+        .replacen("; Master Pre gain", "&lt;writer&gt;", 1)
+        .replacen(
+            "<bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBKnob\" uniqueId=\"pre-knob\"",
+            &format!("<bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBTextField\" uniqueId=\"writer\"><objectName>writer</objectName><value>{bus_write}</value></bsbObject><bsbObject type=\"blue.orchestra.blueSynthBuilder.BSBKnob\" uniqueId=\"pre-knob\""),
+            1,
+        );
+    let opcode = STUDY.replacen(
+        "xout kValue * kGain",
+        "blueMixerOut \"Bus\", 0, 0\nxout kValue * kGain",
+        1,
+    );
+    for (xml, enabled) in [(bypassed, false), (expanded, true), (opcode, true)] {
+        let document = load(&xml);
+        let bus = channel(&document, "Bus");
+        let master = document
+            .mixer_snapshot()
+            .channels
+            .into_iter()
+            .find(|item| item.name == "Master")
+            .unwrap();
+        assert_eq!(master.pre[0].enabled, enabled);
+        let capture = document.copy_effect(&master.pre[0].id).unwrap();
+        assert_eq!(
+            wire(&capture)["channelTargets"],
+            json!([{ "name": "Bus", "target": bus }])
+        );
+    }
+}
+
+#[test]
+fn unclassified_effect_writers_cannot_be_detached_or_inserted() {
+    let xml = STUDY.replacen("; Master Pre gain", "ga_bluesub_$BUS += ain1", 1);
+    let mut document = load(&xml);
+    let master = channel(&document, "Master");
+    let effect = entries(&document, &master, MixerTap::Pre)[0].clone();
+    assert_eq!(
+        document.copy_effect(&effect).unwrap_err(),
+        EditError::MixerUnresolvedWriter
+    );
+    assert_rejected(
+        &mut document,
+        MixerEdit::DuplicateEffect { target: effect },
+        EditError::MixerUnresolvedWriter,
+    );
+
+    let source = channel(&document, "1");
+    let safe = entries(&document, &master, MixerTap::Post)[0].clone();
+    let mut forged = wire(&document.copy_effect(&safe).unwrap());
+    forged["effectXml"] = json!(forged["effectXml"].as_str().unwrap().replacen(
+        "; Master Post gain",
+        "ga_bluesub_$BUS += ain1",
+        1
+    ));
+    let forged = serde_json::from_value::<EffectTransfer>(forged).unwrap();
+    assert_rejected(
+        &mut document,
+        paste(&source, MixerTap::Pre, None, forged),
+        EditError::MixerUnresolvedWriter,
+    );
+}

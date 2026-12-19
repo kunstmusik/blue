@@ -75,6 +75,41 @@ pub(super) struct RenderedNotes {
 }
 
 impl super::BlueData {
+    /// Traverse stored templates once, including unplaced library objects and
+    /// Blue Live. Instances refer to library entries, so no expansion is needed.
+    pub(super) fn machine_instruments(&self) -> Vec<&super::instrument::GenericInstrument> {
+        use nodes::{ScoreNode, ScoreNodeKind};
+        fn collect<'a>(
+            node: ScoreNode<'a>,
+            templates: &mut Vec<&'a super::instrument::GenericInstrument>,
+        ) {
+            if let ScoreNodeKind::Placement(object) = node.0
+                && let Content::Machine(machine) = &object.content
+            {
+                templates.push(&machine.template);
+            }
+            for child in node.children() {
+                collect(child, templates);
+            }
+        }
+        let mut templates = vec![];
+        for root in self.stored_score_roots() {
+            collect(root, &mut templates);
+        }
+        templates
+    }
+
+    fn stored_score_roots(&self) -> impl Iterator<Item = nodes::ScoreNode<'_>> {
+        self.score.group_nodes().chain(
+            self.score
+                .library
+                .iter()
+                .map(|(_, object)| object)
+                .chain(self.live.sounds())
+                .map(|object| nodes::ScoreNode(nodes::ScoreNodeKind::Placement(object))),
+        )
+    }
+
     pub(super) fn references_automation(&self, ids: &HashSet<&str>) -> bool {
         !self.automation_ids().is_disjoint(ids)
     }
@@ -90,17 +125,8 @@ impl super::BlueData {
             }
         }
         let mut ids = HashSet::new();
-        for node in self.score.group_nodes() {
-            collect(node, &mut ids);
-        }
-        for object in self
-            .score
-            .library
-            .iter()
-            .map(|(_, object)| object)
-            .chain(self.live.sounds())
-        {
-            collect(ScoreNode(ScoreNodeKind::Placement(object)), &mut ids);
+        for root in self.stored_score_roots() {
+            collect(root, &mut ids);
         }
         ids
     }

@@ -2,6 +2,7 @@
 use super::{
     Effect, Entry, MixerChannelSlot,
     effect_editing::{MAX_PORTS, effect_xml_path},
+    routing_references::effect_writer_targets,
 };
 use crate::project::{
     BlueData, EditError, ProjectDocument,
@@ -85,14 +86,21 @@ impl<'de> Deserialize<'de> for EffectTransfer {
         }
         let effect = Effect::read_transfer(&effect_xml).map_err(de::Error::custom)?;
         channel_targets.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        if !effect
-            .interface
-            .root
-            .subchannel_targets()
-            .into_iter()
-            .eq(channel_targets.iter().map(|item| item.name.as_str()))
+        if channel_targets
+            .windows(2)
+            .any(|pair| pair[0].name == pair[1].name)
         {
-            return Err(de::Error::custom(EditError::InvalidBsbChannel));
+            return Err(de::Error::custom(EditError::InvalidEffectTransfer));
+        }
+        // The decoder can require widget names without the project. Raw and
+        // expanded writer names also depend on the live mixer's compiled aliases.
+        for name in effect.interface.root.subchannel_targets() {
+            if channel_targets
+                .binary_search_by(|item| item.name.as_str().cmp(name))
+                .is_err()
+            {
+                return Err(de::Error::custom(EditError::InvalidBsbChannel));
+            }
         }
         Ok(Self {
             document,
@@ -111,10 +119,11 @@ impl EffectTransfer {
         // The portable reader must also accept the exact detached resource
         // the clipboard will expose to other consumers.
         Effect::read_transfer(&effect.transfer_xml())?;
+        let writer_names = effect_writer_targets(effect, &project.mixer)?;
         Ok(Self {
             document: document.document.clone(),
             effect: Box::new(effect.clone()),
-            channel_targets: effect.channel_targets(document, project)?,
+            channel_targets: effect.channel_targets(document, project, &writer_names)?,
         })
     }
 
@@ -127,8 +136,19 @@ impl EffectTransfer {
         if self.document != document.document {
             return Err(EditError::WrongDocument);
         }
-        if self.channel_targets != self.effect.channel_targets(document, project)? {
-            return Err(EditError::InvalidBsbChannel);
+        let writer_names = effect_writer_targets(&self.effect, &project.mixer)?;
+        let live = self
+            .effect
+            .channel_targets(document, project, &writer_names)?;
+        if self.channel_targets != live {
+            for name in self.effect.interface.root.subchannel_targets() {
+                if self.channel_targets.iter().find(|item| item.name == name)
+                    != live.iter().find(|item| item.name == name)
+                {
+                    return Err(EditError::InvalidBsbChannel);
+                }
+            }
+            return Err(EditError::InvalidEffectTransfer);
         }
         let mut effect = self.effect.clone();
         let seed = format!("mixer-effect-{}", document.revision());
@@ -228,15 +248,17 @@ impl Effect {
         document: &ProjectDocument,
         project: &BlueData,
     ) -> Result<(), EditError> {
-        self.channel_targets(document, project).map(|_| ())
+        self.channel_targets(document, project, &[]).map(|_| ())
     }
 
     fn channel_targets(
         &self,
         document: &ProjectDocument,
         project: &BlueData,
+        writer_names: &[String],
     ) -> Result<Vec<ChannelTarget>, EditError> {
-        let names = self.interface.root.subchannel_targets();
+        let mut names = self.interface.root.subchannel_targets();
+        names.extend(writer_names.iter().map(String::as_str));
         if names.is_empty() {
             return Ok(vec![]);
         }

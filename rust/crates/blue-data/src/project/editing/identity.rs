@@ -120,6 +120,12 @@ pub(in crate::project) struct MixerEntryLocation {
     pub index: usize,
 }
 
+#[derive(Clone, Debug)]
+pub(in crate::project) struct MixerChannelKeys {
+    pub key: NodeId,
+    chains: [Vec<NodeId>; 2],
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct EntryPlace {
     channel: NodeId,
@@ -206,6 +212,55 @@ impl IdentityIndex {
 
     pub(in crate::project) fn allocate_mixer_entry(&self) -> Result<NodeId, EditError> {
         self.allocate(allocate_id)
+    }
+
+    pub(in crate::project) fn allocate_mixer_channel(&self) -> Result<MixerChannelKeys, EditError> {
+        let key = self.allocate(allocate_id)?;
+        Ok(MixerChannelKeys {
+            key,
+            chains: Default::default(),
+        })
+    }
+
+    pub(in crate::project) fn insert_mixer_channel(&mut self, slot: usize, keys: MixerChannelKeys) {
+        let entries = &mut self.mixer_entries;
+        entries.subs.insert(slot, keys.key);
+        for (i, &key) in entries.subs.iter().enumerate().skip(slot) {
+            entries
+                .channel_slots
+                .insert(key, MixerChannelSlot::Submix(i));
+        }
+        for (tap, chain) in MixerTap::ALL.into_iter().zip(&keys.chains) {
+            for (index, &key) in chain.iter().enumerate() {
+                let old = entries.locations.insert(
+                    key,
+                    EntryPlace {
+                        channel: keys.key,
+                        tap,
+                        index,
+                    },
+                );
+                debug_assert!(old.is_none());
+            }
+        }
+        let old = entries.order.insert(keys.key, keys.chains);
+        debug_assert!(old.is_none());
+    }
+
+    pub(in crate::project) fn remove_mixer_channel(&mut self, slot: usize) -> MixerChannelKeys {
+        let entries = &mut self.mixer_entries;
+        let key = entries.subs.remove(slot);
+        entries.channel_slots.remove(&key);
+        for (i, &key) in entries.subs.iter().enumerate().skip(slot) {
+            entries
+                .channel_slots
+                .insert(key, MixerChannelSlot::Submix(i));
+        }
+        let chains = entries.order.remove(&key).expect("subchannel chain keys");
+        for &entry in chains.iter().flatten() {
+            entries.locations.remove(&entry);
+        }
+        MixerChannelKeys { key, chains }
     }
 
     pub(in crate::project) fn build(project: &BlueData) -> Result<Self, EditError> {

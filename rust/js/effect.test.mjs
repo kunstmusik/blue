@@ -319,3 +319,49 @@ test(
     assert.equal(findKnob(from).kind.value, 0.25);
   },
 );
+
+test(
+  'effect transfer cannot attach a Csound bus writer to a replacement return',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(fixture, 'utf8').replace(
+      '; Master Pre gain',
+      'ga_bluesub_Bus_0 += ain1',
+    );
+    const report = doc.load(xml, 'writer.blue', 'effect-writer-transfer');
+    assert.ok(report.ok, JSON.stringify(report.diagnostics));
+    const channel = (kind) => doc.mixerSnapshot().channels.find((item) => item.kind === kind);
+    const bus = channel('submix').id;
+    const first = channel('master').pre[0].id;
+    const effect = doc.copyEffect(first);
+    assert.deepEqual(effect.channelTargets, [{ name: 'Bus', target: bus }]);
+    const apply = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyMixer({ document, revision, op });
+    };
+    const paste = { type: 'pasteEffect', channel: channel('source').id, tap: 'pre', effect };
+    assert.throws(
+      () => apply({ ...paste, effect: { ...effect, channelTargets: [] } }),
+      /invalid project effect transfer/i,
+    );
+    assert.ok(apply({ type: 'removeEntry', target: first }));
+    assert.ok(apply({ type: 'removeSubchannel', target: bus }));
+    assert.ok(apply({ type: 'addSubchannel' }));
+    const replacement = channel('submix').id;
+    assert.notEqual(replacement, bus);
+    assert.ok(apply({ type: 'renameSubchannel', target: replacement, name: 'Bus' }));
+    const previous = doc.saveXml();
+    const revision = doc.revision();
+    assert.throws(() => apply(paste), /invalid project effect transfer/i);
+    assert.equal(doc.saveXml(), previous);
+    assert.equal(doc.revision(), revision);
+  },
+);

@@ -716,6 +716,7 @@ function exerciseMixer(handle, edits) {
     ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
   );
   const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
+  const routingAware = edits.some(({ op }) => op.type === 'setOutput');
   const snapshot = () => {
     const { enabled, extraRenderTime, channels, panningEnabled, panLawDb, panOffCenterBoost } =
       read();
@@ -729,7 +730,8 @@ function exerciseMixer(handle, edits) {
         groups.push({ association: channel.groupAssociation, name: channel.group });
       }
     }
-    const playback = gateAware || levelAware ? JSON.parse(handle.toRealtimePlaybackCSD()) : null;
+    const playback =
+      gateAware || levelAware || routingAware ? JSON.parse(handle.toRealtimePlaybackCSD()) : null;
     const gates = gateAware
       ? (playback.mixerGateBindings?.gates ?? []).map((g) => g.initial)
       : undefined;
@@ -754,6 +756,7 @@ function exerciseMixer(handle, edits) {
           ({
             kind,
             name,
+            output,
             level,
             levelAutomated,
             panMode,
@@ -776,6 +779,7 @@ function exerciseMixer(handle, edits) {
           }) => ({
             kind,
             name,
+            ...(routingAware && { output }),
             level,
             levelAutomated,
             panMode,
@@ -802,6 +806,12 @@ function exerciseMixer(handle, edits) {
       },
       xml: save(),
       csd: compilePair(handle, save),
+      ...(routingAware && {
+        routingPlayback: {
+          parameters: playback.parameters,
+          mixerGateBindings: playback.mixerGateBindings,
+        },
+      }),
       ...(levelAware && {
         levelParameters: playback.parameters
           .filter(({ name }) => name === 'Volume')
@@ -816,18 +826,19 @@ function exerciseMixer(handle, edits) {
   const ids = () =>
     read().channels.flatMap(({ pre, post }) => [...pre, ...post].map(({ id }) => id));
   const channelIds = () => read().channels.map(({ id }) => id);
-  const initialChannelIds = channelIds();
+  let expectedChannels = channelIds();
   const initialIds = ids();
+  const seenIds = new Set([...initialIds, ...expectedChannels]);
   if (
-    new Set([...initialIds, ...initialChannelIds]).size !==
-      initialIds.length + initialChannelIds.length ||
-    [...initialIds, ...initialChannelIds].some((id) => typeof id !== 'string' || !id)
+    seenIds.size !== initialIds.length + expectedChannels.length ||
+    [...seenIds].some((id) => typeof id !== 'string' || !id)
   )
     throw new Error('Missing or duplicate mixer target');
   const master = read().channels.find(({ kind }) => kind === 'master');
   const bus = read().channels.find(({ kind }) => kind === 'submix');
   const source = read().channels.find(({ name }) => name === '1');
   const track = read().channels.find(({ association }) => association === 'trk-1');
+  const monitor = read().channels.find(({ name }) => name === 'Monitor');
   const targets = {
     first: master.pre[0].id,
     second: master.post[0].id,
@@ -835,6 +846,7 @@ function exerciseMixer(handle, edits) {
     'channel:source': source.id,
     'channel:track': track?.id,
     'channel:bus': bus.id,
+    'channel:monitor': monitor?.id,
     'channel:master': master.id,
   };
   const apply = (patch) => handle.applyMixer(JSON.stringify(patch));
@@ -917,8 +929,9 @@ function exerciseMixer(handle, edits) {
   const copied = new Map();
   const steps = edits.map(({ op, changed, rejected, bind }) => {
     const rev = handle.revision();
+    const beforeChannels = read().channels;
     const wire = { ...op };
-    for (const field of ['target', 'channel', 'after']) {
+    for (const field of ['target', 'channel', 'after', 'destination']) {
       if (typeof wire[field] === 'string') {
         if (!targets[wire[field]]) throw new Error('Unknown mixer alias ' + wire[field]);
         wire[field] = targets[wire[field]];
@@ -932,7 +945,9 @@ function exerciseMixer(handle, edits) {
     const patch = { document, revision: rev, op: wire };
     if (rejected) {
       const error = expectError(() => apply(patch));
-      if (op.type === 'setChannelLevel') {
+      if (op.type === 'setOutput') {
+        if (!/feedback|cycle/i.test(error.message)) throw error;
+      } else if (op.type === 'setChannelLevel') {
         const diagnostic =
           op.level < -96 || op.level > 12
             ? 'Mixer channel level must be a finite number from -96 to +12 dB'
@@ -953,26 +968,36 @@ function exerciseMixer(handle, edits) {
       const stale = expectError(() => apply(patch));
       if (!/stale/i.test(stale.message)) throw stale;
       if (op.type === 'removeEntry') remaining = remaining.filter((id) => id !== wire.target);
+      if (op.type === 'removeSubchannel') {
+        const removed = beforeChannels.find(({ id }) => id === wire.target);
+        const removedEntries = new Set([...removed.pre, ...removed.post].map(({ id }) => id));
+        expectedChannels = expectedChannels.filter((id) => id !== wire.target);
+        remaining = remaining.filter((id) => !removedEntries.has(id));
+      }
     }
     const current = snapshot();
     const liveIds = ids();
-    if (bind) {
+    if (bind && op.type === 'addSubchannel') {
+      const slot = expectedChannels.length - 1;
+      const { id, kind } = read().channels[slot];
+      if (!changed || Object.hasOwn(targets, bind) || seenIds.has(id) || kind !== 'submix')
+        throw new Error('Invalid mixer channel insertion key');
+      expectedChannels.splice(slot, 0, id);
+      seenIds.add(id);
+      targets[bind] = id;
+    } else if (bind) {
       const fresh = liveIds.filter((id) => !remaining.includes(id));
-      if (
-        !changed ||
-        Object.hasOwn(targets, bind) ||
-        fresh.length !== 1 ||
-        initialChannelIds.includes(fresh[0])
-      )
+      if (!changed || Object.hasOwn(targets, bind) || fresh.length !== 1 || seenIds.has(fresh[0]))
         throw new Error('Invalid mixer insertion key after ' + op.type);
       targets[bind] = fresh[0];
+      seenIds.add(fresh[0]);
       remaining = [...remaining, fresh[0]];
     }
     if (
       handle.revision() !== rev + Number(changed) ||
       (current.xml !== previous.xml) !== changed ||
       (!changed && JSON.stringify(current) !== JSON.stringify(previous)) ||
-      JSON.stringify(channelIds()) !== JSON.stringify(initialChannelIds) ||
+      JSON.stringify(channelIds()) !== JSON.stringify(expectedChannels) ||
       liveIds.length !== remaining.length ||
       remaining.some((id) => !liveIds.includes(id))
     )
@@ -982,11 +1007,7 @@ function exerciseMixer(handle, edits) {
   });
 
   const report = JSON.parse(handle.loadXml(previous.xml, 'saved.blue', 'mixer-reload'));
-  if (
-    !report.ok ||
-    ids().some((id) => remaining.includes(id)) ||
-    channelIds().some((id) => initialChannelIds.includes(id))
-  )
+  if (!report.ok || [...ids(), ...channelIds()].some((id) => seenIds.has(id)))
     throw new Error('Mixer reload failed or reused a channel or entry key');
   const stale = expectError(() => apply(lastPatch));
   if (!/wrong document/i.test(stale.message)) throw stale;

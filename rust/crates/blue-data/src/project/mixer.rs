@@ -11,9 +11,13 @@ pub use editing::{
 pub use effect_editing::{EffectEdit, EffectSnapshot};
 pub use effect_transfer::EffectTransfer;
 mod resolution;
+mod routing;
+mod routing_editing;
+mod routing_references;
 pub(super) use automation::{Automation, Parameter};
 use automation::{PARAMETERS, ParameterDefault};
 pub(super) use resolution::Resolution;
+pub use routing::{MixerOutputChoice, MixerRoutingIssue};
 mod effects;
 use super::xml::Issue;
 use super::xml::{Element, Result, Writer, double, valid_text};
@@ -46,10 +50,10 @@ impl Channel {
     }
 
     // One order for CSD, playback and the first private parameter index.
-    pub(super) fn visit_controls(
-        &self,
+    pub(super) fn visit_controls<'a>(
+        &'a self,
         pan: bool,
-        mut visit: impl FnMut(&str, &str, f64, &Automation),
+        mut visit: impl FnMut(&'a str, &str, f64, &Automation),
     ) {
         for entry in self.chains.iter().flatten() {
             match entry {
@@ -108,7 +112,7 @@ pub(super) struct Mixer {
     pub subs: Vec<Channel>,
     pub master: Channel,
 }
-/// Positions within authored channel lists. Phase 52 does not splice those lists.
+/// Positions within authored channel lists.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(in crate::project) enum MixerChannelSlot {
     Source(usize),
@@ -727,8 +731,11 @@ fn fixed(element: &Element, member: Option<&str>, value: Option<&str>, valid: bo
     }
 }
 
-// Iterative reverse postorder keeps deep projects off the WASM stack.
-// Rendering validates forward destinations before emitting any routing code.
+struct ReturnRoute {
+    target: usize,
+    emitted: bool,
+}
+
 impl Mixer {
     pub(super) fn render_subs(&self) -> Vec<&Channel> {
         self.render_sub_slots()
@@ -744,34 +751,127 @@ impl Mixer {
             .enumerate()
             .map(|(i, c)| (c.name.as_str(), i))
             .collect::<std::collections::BTreeMap<_, _>>();
-        let mut seen = vec![false; self.subs.len()];
-        let mut ordered = Vec::new();
-        for root in 0..self.subs.len() {
-            let mut pending = vec![(root, false)];
-            while let Some((i, exit)) = pending.pop() {
-                let c = &self.subs[i];
-                if exit {
-                    ordered.push(i);
-                    continue;
-                }
-                if seen[i] {
-                    continue;
-                }
-                seen[i] = true;
-                pending.push((i, true));
-                for entry in c.chains.iter().flatten().rev() {
-                    if let Entry::Send(send) = entry
-                        && let Some(&j) = indices.get(send.target.as_str())
-                    {
-                        pending.push((j, false));
-                    }
-                }
-                if let Some(&j) = indices.get(c.output.as_str()) {
-                    pending.push((j, false));
-                }
+        let aliases = self
+            .subs
+            .iter()
+            .enumerate()
+            .map(|(i, channel)| (bus_alias(&channel.name), i))
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let routes: Vec<_> = self
+            .subs
+            .iter()
+            .map(|channel| {
+                let output = aliases.get(&bus_alias(gates::target_name(&channel.output)));
+                let sends = channel.chains.iter().flatten().filter_map(|entry| {
+                    let Entry::Send(send) = entry else {
+                        return None;
+                    };
+                    let &target = indices.get(send.target.as_str())?;
+                    Some(ReturnRoute {
+                        target,
+                        emitted: send.enabled,
+                    })
+                });
+                output
+                    .into_iter()
+                    .map(|&target| ReturnRoute {
+                        target,
+                        emitted: true,
+                    })
+                    .chain(sends)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+
+        let authored_order = return_order(&routes, true);
+        // Bypassed sends still participate in edit validation and preserve
+        // the usual render order. Legacy feedback involving a bypassed send
+        // can make that order put an emitted edge backwards. Recover only if
+        // the emitted graph has a valid order of its own.
+        if routes.iter().flatten().any(|edge| !edge.emitted)
+            && !emitted_routes_run_forward(&authored_order, &routes)
+        {
+            let emitted_order = return_order(&routes, false);
+            if emitted_routes_run_forward(&emitted_order, &routes) {
+                return emitted_order;
             }
         }
-        ordered.reverse();
-        ordered
+        authored_order
     }
+}
+
+// Iterative reverse postorder keeps deep projects off the WASM stack.
+// Rendering validates forward destinations before emitting routing code.
+fn return_order(routes: &[Vec<ReturnRoute>], include_bypassed: bool) -> Vec<usize> {
+    let mut seen = vec![false; routes.len()];
+    let mut ordered = Vec::with_capacity(routes.len());
+    for root in 0..routes.len() {
+        let mut pending = vec![(root, false)];
+        while let Some((i, exit)) = pending.pop() {
+            if exit {
+                ordered.push(i);
+                continue;
+            }
+            if seen[i] {
+                continue;
+            }
+            seen[i] = true;
+            pending.push((i, true));
+            pending.extend(
+                routes[i]
+                    .iter()
+                    .rev()
+                    .filter(|edge| include_bypassed || edge.emitted)
+                    .map(|edge| (edge.target, false)),
+            );
+        }
+    }
+    ordered.reverse();
+    ordered
+}
+
+fn emitted_routes_run_forward(order: &[usize], routes: &[Vec<ReturnRoute>]) -> bool {
+    let mut ordinals = vec![0; order.len()];
+    for (ordinal, &slot) in order.iter().enumerate() {
+        ordinals[slot] = ordinal;
+    }
+    routes.iter().enumerate().all(|(source, edges)| {
+        edges
+            .iter()
+            .filter(|edge| edge.emitted)
+            .all(|edge| ordinals[source] < ordinals[edge.target])
+    })
+}
+
+/// Audio bus spelling shared by Csound generation and authored routing checks.
+pub(super) fn bus_alias(name: &str) -> String {
+    let mut normalized = String::new();
+    let mut space = false;
+    for ch in name.chars() {
+        if crate::project::format::is_ecmascript_whitespace(ch) {
+            if !space {
+                normalized.push('_');
+            }
+            space = true;
+        } else {
+            space = false;
+            normalized.push(ch);
+        }
+    }
+    if !normalized.is_empty()
+        && !normalized.starts_with("_bluebus_")
+        && normalized
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+    {
+        return normalized;
+    }
+    format!(
+        "_bluebus_{}",
+        normalized
+            .chars()
+            .map(|ch| format!("{:x}", ch as u32))
+            .collect::<Vec<_>>()
+            .join("_")
+    )
 }

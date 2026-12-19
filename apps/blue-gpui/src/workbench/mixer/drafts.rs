@@ -4,7 +4,7 @@
 use super::{MixerPanel, PanelKey, Request, Workbench, inserts::Scope};
 use blue_data::project::{MixerEdit, ProjectOperation};
 use gpui_kit::{
-    component::input::{InputEvent, InputState},
+    component::input::{AnyInputState, InputEvent, InputState, TextareaState},
     *,
 };
 
@@ -13,9 +13,11 @@ impl EventEmitter<FinishDraft> for MixerPanel {}
 
 pub(super) struct MixerDraft {
     scope: Scope,
-    pub(super) input: Entity<InputState>,
+    pub(super) input: AnyInputState,
+    input_id: EntityId,
     pub(super) kind: Field,
     _events: Subscription,
+    _keys: Option<Subscription>,
 }
 
 pub(super) enum Field {
@@ -23,6 +25,10 @@ pub(super) enum Field {
     Level {
         target: String,
         original: f64,
+    },
+    SubchannelRename {
+        target: String,
+        original: String,
     },
     GroupRename {
         association: String,
@@ -34,7 +40,11 @@ pub(super) enum Field {
 
 impl MixerDraft {
     pub(super) fn is_composing(&self, cx: &App) -> bool {
-        self.input.read(cx).is_composing()
+        match &self.input {
+            AnyInputState::Input(input) => input.read(cx).is_composing(),
+            AnyInputState::Textarea(input) => input.read(cx).is_composing(),
+            _ => false,
+        }
     }
 
     pub(super) fn same_stamp(&self, stamp: &super::Stamp) -> bool {
@@ -106,12 +116,102 @@ impl MixerPanel {
             cx.notify();
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
         self.cancel_slider_drag(cx);
+        self.status = None;
+        self.mount_field(scope.clone(), kind, value.into(), window, cx);
+    }
+
+    fn mount_field(
+        &mut self,
+        scope: Scope,
+        kind: Field,
+        value: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let on_blur = !matches!(kind, Field::GroupRename { .. });
-        let events = crate::workbench::listeners::listen(
+        let (input, input_id, events) = if matches!(kind, Field::SubchannelRename { .. }) {
+            // The ordinary single-line input removes tabs and line breaks
+            // from legacy names, even when the user submits them unchanged.
+            let input = cx.new(|cx| {
+                let mut field = TextareaState::new(window, cx)
+                    .rows(1)
+                    .soft_wrap(false)
+                    .submit_on_enter(true)
+                    .default_value(value);
+                field.set_scrollbar_renderer(Some(std::rc::Rc::new(|_, _, _| {
+                    div().into_any_element()
+                })));
+                field
+            });
+            input.update(cx, |field, cx| {
+                field.focus(window, cx);
+                field.select_all(window, cx);
+            });
+            let events = Self::field_events(&input, on_blur, window, cx);
+            let id = input.entity_id();
+            (AnyInputState::Textarea(input), id, events)
+        } else {
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
+            input.update(cx, |field, cx| {
+                field.focus(window, cx);
+                field.select_all(window, cx);
+            });
+            let events = Self::field_events(&input, on_blur, window, cx);
+            let id = input.entity_id();
+            (AnyInputState::Input(input), id, events)
+        };
+        let keys = input.as_textarea().map(|_| {
+            let panel = cx.weak_entity();
+            cx.intercept_keystrokes(move |event, window, cx| {
+                let mods = event.keystroke.modifiers;
+                let key = event.keystroke.key.as_str();
+                if mods.platform || mods.control || mods.alt || !matches!(key, "tab" | "enter") {
+                    return;
+                }
+                _ = panel.update(cx, |panel, cx| {
+                    let Some(draft) = &panel.draft else { return };
+                    if draft.input_id != input_id
+                        || !draft.input.focus_handle(cx).is_focused(window)
+                        || !draft.scope.current(panel, window, cx)
+                    {
+                        return;
+                    }
+                    if draft.is_composing(cx) {
+                        if key == "tab" || mods.shift {
+                            cx.stop_propagation();
+                        }
+                        return;
+                    }
+                    cx.stop_propagation();
+                    match key {
+                        "tab" if mods.shift => window.focus_prev(cx),
+                        "tab" => window.focus_next(cx),
+                        _ => panel.confirm(input_id, window, cx),
+                    }
+                });
+            })
+        });
+        self.draft = Some(MixerDraft {
+            scope,
+            input,
+            input_id,
+            kind,
+            _events: events,
+            _keys: keys,
+        });
+        cx.notify();
+    }
+
+    fn field_events<T: EventEmitter<InputEvent> + 'static>(
+        input: &Entity<T>,
+        on_blur: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        crate::workbench::listeners::listen(
             cx,
-            &input,
+            input,
             window,
             move |panel, input, event, window, cx| {
                 if matches!(event, InputEvent::PressEnter { .. })
@@ -120,24 +220,48 @@ impl MixerPanel {
                     panel.confirm(input.entity_id(), window, cx);
                 }
             },
-        );
-        self.status = None;
-        input.update(cx, |state, cx| {
-            state.focus(window, cx);
-            state.select_all(window, cx);
+        )
+    }
+
+    // Kit can switch tabs before blur, including after rejected publication.
+    // Retain the value while hidden. Reopen with a fresh input identity so a
+    // delayed event from the old host cannot submit the recovered text.
+    pub(super) fn resume_field(&self, cx: &mut Context<Self>) {
+        let (Some(host), Some(_)) = (self.host, &self.draft) else {
+            return;
+        };
+        let view = cx.weak_entity();
+        let presentation = self.presentation;
+        cx.defer(move |cx| {
+            _ = host.update(cx, |_, window, cx| {
+                _ = view.update(cx, |panel, cx| {
+                    if presentation != panel.presentation || !panel.owns_panel(window, cx) {
+                        return;
+                    }
+                    let Some(scope) = Scope::new(panel, window, cx) else {
+                        return;
+                    };
+                    if !scope.current(panel, window, cx) {
+                        return;
+                    }
+                    let Some(draft) = panel.draft.take() else {
+                        return;
+                    };
+                    if panel
+                        .state
+                        .as_ref()
+                        .is_some_and(|s| draft.same_stamp(&s.stamp))
+                    {
+                        panel.mount_field(scope, draft.kind, draft.input.value(cx), window, cx);
+                    }
+                });
+            });
         });
-        self.draft = Some(MixerDraft {
-            scope: scope.clone(),
-            input,
-            kind,
-            _events: events,
-        });
-        cx.notify();
     }
 
     pub(super) fn confirm(&self, input: EntityId, window: &Window, cx: &mut Context<Self>) {
         if let Some(draft) = &self.draft
-            && draft.input.entity_id() == input
+            && draft.input_id == input
             && !draft.is_composing(cx)
             && draft.scope.current(self, window, cx)
             && !self.project.read(cx).prompt_active()
@@ -151,7 +275,16 @@ impl MixerPanel {
             if matches!(draft.kind, Field::GroupRename { .. })
                 || draft.input.focus_handle(cx).is_focused(window)
             {
-                window.focus(&self.focus, cx);
+                let focus = match &draft.kind {
+                    Field::SubchannelRename { target, .. } => self
+                        .routing
+                        .strips
+                        .get(target)
+                        .map(|strip| &strip.name)
+                        .unwrap_or(&self.focus),
+                    _ => &self.focus,
+                };
+                window.focus(focus, cx);
             }
             self.status = None;
             cx.notify();
@@ -167,7 +300,7 @@ impl MixerPanel {
         if !draft.scope.matches_host(self, window, cx) || draft.is_composing(cx) {
             return Err(());
         }
-        let text = draft.input.read(cx).value();
+        let text = draft.input.value(cx);
         let op = match &draft.kind {
             Field::Level { target, original } => {
                 match super::number::parse_level(&text, *original) {
@@ -197,6 +330,15 @@ impl MixerPanel {
                     return Err(());
                 };
                 MixerEdit::SetExtraRenderTime { beats }
+            }
+            Field::SubchannelRename { target, original } => {
+                if text.as_ref() == original {
+                    return Ok(None);
+                }
+                MixerEdit::RenameSubchannel {
+                    target: target.clone(),
+                    name: text.to_string(),
+                }
             }
             Field::GroupRename { association, .. } => {
                 if matches!(
@@ -243,7 +385,7 @@ impl Workbench {
             return true;
         };
         if let Some(input) = confirm {
-            if input != draft.input.entity_id() {
+            if input != draft.input_id {
                 return false;
             }
         } else if matches!(draft.kind, Field::GroupRename { .. }) {
@@ -340,9 +482,15 @@ impl MixerPanel {
         cx: &mut Context<Self>,
     ) {
         if let Some(draft) = &self.draft {
-            draft.input.update(cx, |state, cx| {
-                state.replace_and_mark_text_in_range(None, value, None, window, cx);
-            });
+            match &draft.input {
+                AnyInputState::Input(input) => input.update(cx, |state, cx| {
+                    state.replace_and_mark_text_in_range(None, value, None, window, cx)
+                }),
+                AnyInputState::Textarea(input) => input.update(cx, |state, cx| {
+                    state.replace_and_mark_text_in_range(None, value, None, window, cx)
+                }),
+                _ => unreachable!(),
+            }
         }
     }
 

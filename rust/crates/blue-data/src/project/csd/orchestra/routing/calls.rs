@@ -2,7 +2,7 @@
 //! original byte offsets so trailing comments and inline prefixes survive.
 use super::{CompileError, error};
 #[derive(Default)]
-pub(super) enum State {
+pub(in crate::project) enum State {
     #[default]
     Code,
     Block,
@@ -10,7 +10,7 @@ pub(super) enum State {
     Quote,
 }
 impl State {
-    pub(super) fn active(&mut self, line: &str) -> String {
+    pub(in crate::project) fn active(&mut self, line: &str) -> String {
         let mut result = String::with_capacity(line.len());
         let mut rest = line;
         while !rest.is_empty() {
@@ -73,7 +73,20 @@ fn quote_end(text: &str) -> Option<usize> {
     None
 }
 
-pub(super) fn output_arguments(text: &str) -> Result<(Vec<String>, &str), CompileError> {
+/// The mask and literal text refer to the same line. Keep leading comments
+/// and UTF-8 offsets intact when extracting the pseudo-opcode arguments.
+pub(in crate::project) fn output_text<'a>(line: &'a str, active: &str) -> Option<&'a str> {
+    let prefix = active.trim_start();
+    let suffix = prefix.strip_prefix("blueMixerOut")?;
+    if suffix.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_') {
+        return None;
+    }
+    Some(line[active.len() - suffix.len()..].trim_end())
+}
+
+pub(in crate::project) fn output_arguments(
+    text: &str,
+) -> Result<(Vec<String>, &str), CompileError> {
     let mut body = String::new();
     let mut rest = text;
     while !rest.is_empty() {

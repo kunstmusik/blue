@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { referenceRequire } from './reference-build.mjs';
 import { projectCases } from './project-reference.mjs';
 import { projectSuite } from './project-suite.mjs';
-import { effectCopyCaseName, mixerReference, verifyMixer } from './mixer52.mjs';
+import { effectCopyCaseName, mixerReference, routingCaseName, verifyMixer } from './mixer52.mjs';
 import { exerciseProjects } from './exercise.mjs';
 import { executable, expected, scripted, scriptFile } from './host-reference.mjs';
 import { BlueProject } from '../js/index.mjs';
@@ -38,22 +38,27 @@ const cases = [
   assert.ok(fixture?.compile, name);
   return { ...fixture, playback: false, runtime: false };
 });
-const copies = projectSuite((_family, name) => name === effectCopyCaseName);
-const copyIndex = copies.cases.findIndex(({ name }) => name === effectCopyCaseName);
-assert.ok(copyIndex >= 0);
-const copyCase = copies.cases[copyIndex];
-const copyReference = mixerReference(copyCase.name, copyCase.xml, copyCase.mixerSteps, (xml) => {
-  const input = readProjectXml(xml);
-  assert.ok(input.ok, JSON.stringify(input.diagnostics));
-  return input.value;
-});
+const mixerSuite = projectSuite((_family, name) =>
+  [effectCopyCaseName, routingCaseName].includes(name),
+);
+const copyCase = mixerSuite.cases.find(({ name }) => name === effectCopyCaseName);
+const routingCase = mixerSuite.cases.find(({ name }) => name === routingCaseName);
+assert.ok(copyCase && routingCase);
+const referenceFor = (item) =>
+  mixerReference(item.name, item.xml, item.mixerSteps, (xml) => {
+    const input = readProjectXml(xml);
+    assert.ok(input.ok, JSON.stringify(input.diagnostics));
+    return input.value;
+  });
+const copyReference = referenceFor(copyCase);
+const routingReference = referenceFor(routingCase);
 const suffix = process.platform === 'win32' ? '.exe' : '';
 const host = fileURLToPath(
   new URL('../target/debug/examples/project_xml' + suffix, import.meta.url),
 );
 const native = JSON.parse(
   execFileSync(host, [], {
-    input: JSON.stringify([...cases, copyCase]),
+    input: JSON.stringify([...cases, copyCase, routingCase]),
     maxBuffer: 32 * 1024 * 1024,
     encoding: 'utf8',
   }),
@@ -99,7 +104,7 @@ function render(file, csd) {
 
 function verifyEffectCopyAudio() {
   const fromNative = native[cases.length];
-  const [fromWasm] = exerciseProjects(Project, [copyCase], copies.setup);
+  const [fromWasm] = exerciseProjects(Project, [copyCase], mixerSuite.setup);
   verifyMixer(fromNative, copyReference, 'Effect copies / Native Rust');
   verifyMixer(fromWasm, copyReference, 'Effect copies / Node WASM');
 
@@ -128,6 +133,52 @@ function verifyEffectCopyAudio() {
     previous = samples;
   }
   console.log('Independent effect copies match offline PCM across TypeScript, Rust and WASM');
+}
+
+function verifyRoutingAudio() {
+  const fromNative = native[cases.length + 1];
+  const [fromWasm] = exerciseProjects(Project, [routingCase], mixerSuite.setup);
+  verifyMixer(fromNative, routingReference, 'Mixer routing / Native Rust');
+  verifyMixer(fromWasm, routingReference, 'Mixer routing / Node WASM');
+  const reference = routingReference.mixer;
+  let previous = render('routing-original', reference.before.csd.toDiskCSD);
+  for (const [index, { op, changed }] of routingCase.mixerSteps.entries()) {
+    if (!changed) continue;
+    const samples = render('routing-ts-' + index, reference.steps[index].csd.toDiskCSD);
+    assert.ok(
+      samples.some((value) => value !== 0),
+      'Silent routing edit ' + index,
+    );
+    for (const [host, result] of [
+      ['native', fromNative],
+      ['wasm', fromWasm],
+    ]) {
+      assert.ok(
+        render('routing-' + host + '-' + index, result.mixer.steps[index].csd.toDiskCSD).equals(
+          samples,
+        ),
+        'Mixer routing / ' + host + ' PCM at ' + index,
+      );
+    }
+    if (op.type === 'renameSubchannel') assert.ok(samples.equals(previous), 'Rename changed PCM');
+    if (
+      op.type === 'removeSubchannel' ||
+      (op.type === 'setOutput' && op.target === 'channel:source')
+    )
+      assert.ok(!samples.equals(previous), 'Rerouting must change PCM');
+    previous = samples;
+  }
+  for (const [host, result] of [
+    ['ts', routingReference],
+    ['native', fromNative],
+    ['wasm', fromWasm],
+  ]) {
+    assert.ok(
+      render('routing-reopen-' + host, result.mixer.reopened.csd.toDiskCSD).equals(previous),
+      'Mixer routing / ' + host + ' reload PCM',
+    );
+  }
+  console.log('Mixer topology edits and reload match offline PCM across TypeScript, Rust and WASM');
 }
 
 try {
@@ -208,6 +259,7 @@ try {
   assert.ok(Math.abs(bus * 0.25 - chain) <= 1);
   assert.equal(muted, 0);
   verifyEffectCopyAudio();
+  verifyRoutingAudio();
 
   const disk = await expected(scripted, true);
   assert.match(disk, /^i1\t0\.0\t2\t440\t0\.2$/m);

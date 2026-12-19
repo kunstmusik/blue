@@ -234,6 +234,11 @@ impl GenericInstrument {
                 .expand_controls(&self.global_sco, &b.parameters, base);
         }
     }
+    pub(super) fn bsb_subchannel_targets(&self) -> impl Iterator<Item = &str> {
+        self.builder
+            .iter()
+            .flat_map(|builder| builder.interface.root.subchannel_targets())
+    }
     pub(super) fn has_widgets(&self) -> bool {
         self.builder.is_some()
     }

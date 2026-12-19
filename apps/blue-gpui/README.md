@@ -552,7 +552,18 @@ flags.
 
 Select an insert and use **Alt+Up** or **Alt+Down** to reorder it. Right-click
 to move it between Pre and Post, enable or bypass it, or confirm removal.
-Space toggles a selected send. The output display shows its current destination.
+Space toggles a selected send. Click the output under a strip to choose a
+subchannel or Master. A warning marks an unresolved or ambiguous destination.
+Select the intended return by its current name to repair a legacy spelling.
+Feedback checks include disabled sends and sends set to zero.
+
+Choose **Add Subchannel** to add a return routed to Master. Double-click
+its name or press F2 to rename it. Enter or blur commits and Escape cancels.
+Right-click the name or press Delete to remove the return. Confirming redirects
+each incoming output and send to Master. Undo restores the return and its inserts.
+Blue may refuse a change that would break a linked track, writer, channel
+choice or automation curve. Finish pending edits first. Changes take effect
+when you restart playback.
 
 Drag a fader relative to its current level or focus it and use the arrow keys
 for 0.1 dB steps. Shift+Arrow and Page Up or Page Down move 1 dB. Home sets

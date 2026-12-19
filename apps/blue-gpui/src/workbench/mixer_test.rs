@@ -7,6 +7,8 @@ mod level;
 mod number;
 mod pan;
 mod pan_audio;
+mod routing;
+mod routing_lifecycle;
 mod windows;
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::open_score;
