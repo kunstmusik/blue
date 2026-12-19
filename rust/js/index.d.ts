@@ -320,6 +320,20 @@ export type PianoRollEdit =
       start: number;
       /** Duration in local Csound beats. */
       duration: number;
+    }
+  | {
+      type: 'addNote';
+      /** Nonnegative start in local Csound beats. */
+      start: number;
+      /** Positive duration in local Csound beats. */
+      duration: number;
+      octave: number;
+      scaleDegree: number;
+    }
+  | {
+      type: 'removeNote';
+      /** Zero-based index in the roll's authored note order at the patch revision. */
+      index: number;
     };
 
 export interface PianoRollPatch {

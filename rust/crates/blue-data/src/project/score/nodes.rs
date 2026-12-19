@@ -29,6 +29,16 @@ impl<'a> ScoreNode<'a> {
         }
     }
 
+    pub(in crate::project) fn piano_note_count(self) -> usize {
+        match self.0 {
+            ScoreNodeKind::Placement(Object {
+                content: Content::Piano(piano),
+                ..
+            }) => piano.note_count(),
+            _ => 0,
+        }
+    }
+
     pub(in crate::project) fn child_count(self) -> usize {
         match self.0 {
             ScoreNodeKind::Group(Group::Patterns(patterns)) => patterns.rows.len(),
@@ -279,6 +289,17 @@ impl ProjectDocument {
         missing: EditError,
         pattern_source: EditError,
     ) -> Result<Vec<usize>, EditError> {
+        self.placed_object_address(target, invalid, missing, pattern_source)
+            .map(|(_, path)| path)
+    }
+
+    pub(super) fn placed_object_address(
+        &self,
+        target: &str,
+        invalid: EditError,
+        missing: EditError,
+        pattern_source: EditError,
+    ) -> Result<(NodeId, Vec<usize>), EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
         let key = target
             .strip_prefix("placement:")
@@ -291,7 +312,7 @@ impl ProjectDocument {
         if project.score.in_pattern_group(&path) {
             return Err(pattern_source);
         }
-        Ok(path)
+        Ok((key, path))
     }
 }
 
@@ -311,8 +332,12 @@ impl<'a> ScoreNodeMut<'a> {
             Self::Group(Group::Tracks { layers, .. }) => {
                 return layers.get_mut(slot).map(Self::Layer);
             }
-            Self::Layer(layer) => return layer.objects.get_mut(slot).map(Self::Placement),
-            Self::Pattern(row) => return (slot == 0).then_some(Self::Placement(&mut row.object)),
+            Self::Layer(layer) => {
+                return layer.objects.get_mut(slot).map(Self::Placement);
+            }
+            Self::Pattern(row) => {
+                return (slot == 0).then_some(Self::Placement(&mut row.object));
+            }
             Self::Group(Group::Poly(object)) => object.as_mut(),
             Self::Placement(object) => object,
         };

@@ -1092,6 +1092,113 @@ test(
 );
 
 test(
+  'generated Node bindings enforce piano roll creation and removal shapes and cancel compilation on commit',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    const note = { start: 2, duration: 1, octave: 10, scaleDegree: 0 };
+    const add = { type: 'addNote', ...note };
+    const remove = { type: 'removeNote', index: 5 };
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-note-structure')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawPatch = { document: rawDocument, revision: rawRevision, target: rawTarget };
+    const rawApply = (patch) => raw.applyPianoRoll(JSON.stringify(patch));
+    const rawBefore = raw.saveXml();
+    for (const op of [
+      ['addNote', note.start, note.duration, note.octave, note.scaleDegree],
+      { type: 'addNote', start: note.start, duration: note.duration, octave: note.octave },
+      { ...add, index: 0 },
+      { ...add, scaleDegree: 0.5 },
+      ['removeNote', remove.index],
+      { type: 'removeNote' },
+      { ...remove, index: -1 },
+      { ...remove, index: 0.5 },
+      { ...remove, duration: 1 },
+      { ...remove, type: 'restoreNote' },
+      { ...remove, type: 'removeAttached' },
+    ]) {
+      assert.throws(() => rawApply({ ...rawPatch, op }), JSON.stringify(op));
+    }
+    assert.throws(() => rawApply({ ...rawPatch, op: add, extra: true }));
+    assert.throws(() => rawApply([rawDocument, rawRevision, rawTarget, add]));
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    assert.equal(rawApply({ ...rawPatch, op: add }), true);
+    assert.equal(raw.revision(), rawRevision + 1);
+    assert.throws(() => rawApply({ ...rawPatch, op: remove }), /stale/i);
+    assert.equal(rawApply({ ...rawPatch, revision: rawRevision + 1, op: remove }), true);
+    assert.equal(raw.revision(), rawRevision + 2);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-note-structure').ok);
+    const targets = doc.pianoRollTargets();
+    const [{ id: target }] = targets;
+    const initial = targets.map(({ id }) => doc.pianoRoll(id));
+    const { document, revision } = doc.patch(null, {});
+    const patch = { document, revision, target };
+    const before = doc.saveXml();
+    const originalCsd = await doc.compile();
+    const pendingInvalid = doc.compile();
+    for (const [op, error] of [
+      [{ ...add, start: -1 }, /Piano roll note start must be nonnegative/],
+      [{ ...add, start: 1e308, duration: 1e308 }, /Piano roll note start and end must be finite/],
+      [{ ...add, duration: 0 }, /Piano roll note duration must be positive and advance past start/],
+      [{ ...add, scaleDegree: 13 }, /Piano roll note pitch outside the authored grid/],
+      [
+        { ...remove, index: initial[0].notes.length },
+        /Piano roll note index outside the authored list/,
+      ],
+    ]) {
+      assert.throws(() => doc.applyPianoRoll({ ...patch, op }), error);
+    }
+    assert.throws(() => doc.applyPianoRoll({ ...patch, op: { ...add, fieldValues: [] } }));
+    assert.throws(() => doc.applyPianoRoll({ ...patch, op: { ...remove, note } }));
+    assert.equal(await pendingInvalid, originalCsd);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+
+    const pendingAdd = doc.compile();
+    assert.equal(doc.applyPianoRoll({ ...patch, op: add }), true);
+    await assert.rejects(pendingAdd, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    const expected = structuredClone(initial);
+    expected[0].notes.push(note);
+    assert.deepEqual(doc.pianoRoll(target), expected[0]);
+
+    const pendingStale = doc.compile();
+    assert.throws(() => doc.applyPianoRoll({ ...patch, op: remove }), /stale/i);
+    const addedCsd = await pendingStale;
+    assert.notEqual(addedCsd, originalCsd);
+
+    const pendingRemove = doc.compile({ disk: true });
+    assert.equal(doc.applyPianoRoll({ ...patch, revision: revision + 1, op: remove }), true);
+    await assert.rejects(pendingRemove, aborted);
+    assert.equal(doc.revision(), revision + 2);
+    expected[0].notes.splice(remove.index, 1);
+    assert.deepEqual(doc.pianoRollTargets(), targets);
+    assert.deepEqual(
+      targets.map(({ id }) => doc.pianoRoll(id)),
+      expected,
+    );
+    assert.notEqual(await doc.compile(), addedCsd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

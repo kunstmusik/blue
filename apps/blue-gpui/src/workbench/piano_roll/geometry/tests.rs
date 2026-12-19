@@ -672,3 +672,99 @@ fn equivalent_zoomed_displacements_preserve_resize_timing() {
         );
     }
 }
+
+#[test]
+fn creation_uses_local_snap_pitch_and_unzoomed_minimum() {
+    let mut roll = projection(pitch(8, 0), false);
+    let grid = space(&roll, px(32.));
+    let hit = grid.note_bounds(&roll.notes[0]).unwrap();
+    let press = point(grid.bounds.left() + px(196.), hit.center().y);
+    let note = grid.new_note_at(press);
+    assert_eq!(
+        (note.start, note.duration, note.octave, note.scale_degree),
+        (1., 1., 8, 0)
+    );
+    for (offset, expected) in [(-128., 1.), (0., 1.), (1., 2.), (128., 2.), (129., 3.)] {
+        assert_eq!(
+            grid.creation_duration(&note, press.x, press.x + px(offset)),
+            Some(expected)
+        );
+    }
+
+    roll.snap_enabled = false;
+    roll.snap_beats = None;
+    let grid = space(&roll, px(32.));
+    let note = grid.new_note_at(press);
+    assert_eq!((note.start, note.duration), (196. / 128., 5. / 64.));
+    assert_eq!(
+        grid.creation_duration(&note, press.x, press.x + px(22.)),
+        Some(16. / 64.)
+    );
+    assert_eq!(
+        grid.creation_duration(&note, press.x, press.x - px(22.)),
+        Some(5. / 64.)
+    );
+}
+
+#[test]
+fn creation_floors_at_the_projected_snap_boundary_with_zoom_and_scroll() {
+    let bounds = Bounds::new(point(px(72.), px(20.)), size(px(640.), px(160.)));
+    for (width, step, beat, offset) in [(64, 0.25, 3.75, 264.), (32, 1., 15., 528.)] {
+        let mut roll = projection(pitch(8, 0), false);
+        roll.duration_beats = 32.;
+        roll.pixel_second = width;
+        roll.snap_beats = Some(step);
+        for scroll in [0., 1.37] {
+            let grid = Space::new(
+                bounds,
+                bounds,
+                px(17.6),
+                Domain::new(&roll),
+                Scroll {
+                    beat: scroll,
+                    row: 0.,
+                },
+                false,
+            );
+            let boundary = grid.absolute_x(grid.x(beat));
+            if scroll == 0. {
+                assert_eq!(boundary, bounds.left() + px(offset));
+            }
+            for (dx, expected) in [(-0.001, beat - step), (0., beat), (0.001, beat)] {
+                let pos = point(boundary + px(dx), bounds.top() + px(10.));
+                assert!(grid.contains_grid(pos));
+                assert_eq!(grid.new_note_at(pos).start, expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn creation_and_note_hits_agree_at_the_projected_pitch_boundary() {
+    let bounds = Bounds::new(point(px(72.), px(20.)), size(px(640.), px(160.)));
+    let existing = PianoNoteProjection {
+        start: 0.,
+        ..pitch(14, 11)
+    };
+    let mut roll = projection(existing, false);
+    roll.note_height = 8;
+    let grid = Space::new(
+        bounds,
+        bounds,
+        px(17.6),
+        Domain::new(&roll),
+        Scroll::default(),
+        false,
+    );
+    assert_eq!(grid.domain.row(&roll.notes[0]), Some(14));
+    let boundary = grid.row_boundary(15);
+    assert_eq!(boundary, bounds.top() + px(132.));
+    let pos = point(bounds.left() + px(24.), boundary);
+    assert!(grid.contains_grid(pos));
+    assert_eq!(grid.hit_note_at(pos, &roll.notes), None);
+    assert_eq!(grid.domain.row(&grid.new_note_at(pos)), Some(15));
+
+    let above = point(pos.x, boundary - px(0.001));
+    assert!(grid.hit_note_at(above, &roll.notes).is_some());
+    assert_eq!(grid.domain.row(&grid.new_note_at(above)), Some(14));
+}

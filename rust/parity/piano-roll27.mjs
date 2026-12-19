@@ -5,7 +5,7 @@ import { matchExampleParameterIds } from './example-parameter-ids.mjs';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { PianoRoll, getSnapValue, readProjectXml } = referenceRequire('index.js');
+const { PianoNote, PianoRoll, getSnapValue, readProjectXml } = referenceRequire('index.js');
 const fixture = '../../examples/soundObjects/pianoRoll.blue';
 
 export function pianoRollCases({ add }) {
@@ -85,6 +85,68 @@ export function pianoRollCases({ add }) {
       },
     ],
   });
+
+  // Give the first roll two ordered defaults and one middle note its own values and template.
+  const fieldsXml = xml
+    .replace('80 0 1</noteTemplate>', '&lt;gain&gt; &lt;route&gt; 1</noteTemplate>')
+    .replace(
+      '<pianoNote>',
+      '<fieldDef name="gain" fieldType="CONTINUOUS" min="0" max="100" default="67.5"/>' +
+        '<fieldDef name="route" fieldType="DISCRETE" min="0" max="4" default="0.49999999999999994"/><pianoNote>',
+    )
+    .replace(
+      /(<scaleDegree>10<\/scaleDegree>[\s\S]*?)80 0 1<\/noteTemplate>/,
+      '$1&lt;gain&gt; &lt;route&gt; 0</noteTemplate>' +
+        '<field name="gain" val="71.25"/><field name="route" val="3"/>',
+    );
+  const append = { type: 'addNote', start: 2, duration: 1, octave: 10, scaleDegree: 0 };
+  add('placed PianoRoll note creation', fieldsXml, {
+    pianoRollSteps: [
+      { op: { ...append, start: -1 }, invalid: 'start' },
+      { op: { ...append, start: 1e308, duration: 1e308 }, invalid: 'time' },
+      { op: { ...append, duration: 0 }, invalid: 'duration' },
+      { op: { ...append, start: 1e16 }, invalid: 'duration' },
+      { op: { ...append, scaleDegree: 13 }, invalid: 'pitch' },
+      {
+        op: append,
+        added: {
+          event: 'i1\t6.5\t0.75\t2354.63022\t2354.63022\t67.5\t0\t1',
+          xml:
+            '<pianoNote><octave>10</octave><scaleDegree>0</scaleDegree><start>2</start>' +
+            '<duration>1</duration><field name="gain" val="67.5"/>' +
+            '<field name="route" val="0"/></pianoNote>',
+        },
+      },
+    ],
+  });
+  // Existing explicit values are safe. Materializing the fractional default
+  // would round it to 1 and produce XML that cannot be read back.
+  const invalidDefault = xml.replace(
+    /<pianoNote>[\s\S]*?<\/soundObject>/,
+    (notes) =>
+      '<fieldDef name="route" fieldType="DISCRETE" min="0" max="0.75" default="0.75"/>' +
+      notes.replaceAll('</pianoNote>', '<field name="route" val="0"/></pianoNote>'),
+  );
+  add('placed PianoRoll unsafe note default', invalidDefault, {
+    pianoRollSteps: [{ op: append, invalid: 'fieldDefault' }],
+  });
+  add('placed PianoRoll middle note removal', fieldsXml, {
+    pianoRollSteps: [
+      { op: { type: 'removeNote', index: 11 }, invalid: 'index' },
+      {
+        op: { type: 'removeNote', index: 5 },
+        removed: {
+          event: 'i1\t5.0\t3\t609.11118121882\t609.11118121882\t71.25\t3\t0',
+          xml:
+            '<pianoNote><octave>8</octave><scaleDegree>10</scaleDegree><start>0</start>' +
+            '<duration>4</duration><noteTemplate>' +
+            'i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;FREQ&gt; ' +
+            '&lt;gain&gt; &lt;route&gt; 0</noteTemplate><field name="gain" val="71.25"/>' +
+            '<field name="route" val="3"/></pianoNote>',
+        },
+      },
+    ],
+  });
 }
 
 function pianoRolls(project) {
@@ -149,21 +211,42 @@ export function pianoRollReference(name, xml, edits) {
   assert.equal(before.rolls[0].degrees, 13);
   assert.deepEqual(before.rolls[0].notes[0], { start: 0, duration: 4, octave: 8, scaleDegree: 0 });
   let previous = before;
-  const steps = edits.map(({ op, invalid, replaces, extendsRoll }) => {
+  const steps = edits.map(({ op, invalid, replaces, extendsRoll, added, removed }) => {
     if (!invalid) {
-      const note = roll.getNotes()[op.index];
-      if (op.type === 'resizeNote') {
-        note.setStart(op.start);
-        note.setDuration(op.duration);
-      } else {
-        note.setStart(op.start);
-        note.setOctave(op.octave);
-        note.setScaleDegree(op.scaleDegree);
+      switch (op.type) {
+        case 'addNote': {
+          const note = new PianoNote();
+          note.setStart(op.start);
+          note.setDuration(op.duration);
+          note.setOctave(op.octave);
+          note.setScaleDegree(op.scaleDegree);
+          note.initFields(roll.getFieldDefinitions());
+          roll.addNote(note);
+          break;
+        }
+        case 'removeNote':
+          roll.removeNote(op.index);
+          break;
+        case 'resizeNote': {
+          const note = roll.getNotes()[op.index];
+          note.setStart(op.start);
+          note.setDuration(op.duration);
+          break;
+        }
+        case 'moveNote': {
+          const note = roll.getNotes()[op.index];
+          note.setStart(op.start);
+          note.setOctave(op.octave);
+          note.setScaleDegree(op.scaleDegree);
+          break;
+        }
+        default:
+          assert.fail('Unexpected PianoRoll edit ' + op.type);
       }
     }
     const snapshot = capture(project);
     const changed = snapshot.xml !== previous.xml;
-    assert.equal(changed, Boolean(replaces || extendsRoll));
+    assert.equal(changed, Boolean(replaces || extendsRoll || added || removed));
     if (replaces) {
       const [oldEvent, movedEvent] = replaces;
       for (const profile of ['toCSD', 'toDiskCSD']) {
@@ -172,6 +255,27 @@ export function pianoRollReference(name, xml, edits) {
         assert.ok(!lines.includes(movedEvent));
         const expected = lines.map((line) => (line === oldEvent ? movedEvent : line)).sort();
         assert.deepEqual(snapshot.csd[profile].split('\n').sort(), expected);
+      }
+    } else if (added || removed) {
+      const delta = added ?? removed;
+      const noteXmls = (source) =>
+        source
+          .match(/<pianoNote>[\s\S]*?<\/pianoNote>/g)
+          .map((note) => note.replace(/>\s+</g, '><'));
+      const expected = noteXmls(previous.xml);
+      if (added) {
+        expected.splice(previous.rolls[0].notes.length, 0, delta.xml);
+      } else {
+        assert.deepEqual(expected.splice(op.index, 1), [delta.xml]);
+      }
+      assert.deepEqual(noteXmls(snapshot.xml), expected);
+      for (const profile of ['toCSD', 'toDiskCSD']) {
+        const lines = previous.csd[profile].split('\n');
+        assert.equal(lines.filter((line) => line === delta.event).length, added ? 0 : 1, profile);
+        const changedLines = added
+          ? [...lines, delta.event]
+          : lines.filter((line) => line !== delta.event);
+        assert.deepEqual(snapshot.csd[profile].split('\n').sort(), changedLines.sort(), profile);
       }
     } else if (extendsRoll) {
       // The local extent changes from 8 to 12. The placement still spans beats

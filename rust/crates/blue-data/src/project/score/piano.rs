@@ -60,6 +60,24 @@ struct Field {
     max: f64,
     default: f64,
 }
+impl Field {
+    fn convert(&self, value: f64) -> Option<f64> {
+        // Match Math.round, including negative ties and values just below a tie.
+        let converted = if !self.discrete {
+            value
+        } else if value.fract() == -0.5 {
+            value.ceil()
+        } else {
+            value.round()
+        };
+        // Canonical XML writes the converted value and checks it against these
+        // same bounds on reload.
+        (self.min..=self.max)
+            .contains(&converted)
+            .then_some(converted)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct Event {
     octave: i64,
@@ -79,6 +97,10 @@ fn integer(node: &Element, name: &str, default: i64, min: i64, max: i64) -> Resu
 }
 
 impl Piano {
+    pub(super) fn note_count(&self) -> usize {
+        self.events.len()
+    }
+
     pub fn read(n: &Element) -> Result<Self> {
         let template = n.string_or("noteTemplate", "i <INSTR_ID> <START> <DUR> <FREQ> <AMP>")?;
         let mut defs: Vec<Field> = vec![];
@@ -123,13 +145,6 @@ impl Piano {
             )?;
             let mut seen = vec![false; defs.len()];
             let mut values = Vec::with_capacity(defs.len());
-            let convert = |i: usize, v: f64| {
-                if defs[i].discrete {
-                    (v + 0.5).floor()
-                } else {
-                    v
-                }
-            };
             for f in p.many("field") {
                 f.shape(&["name", "val"], &[], &[])?;
                 let name = f.require_attr("name")?;
@@ -140,14 +155,32 @@ impl Piano {
                 if !(defs[i].min..=defs[i].max).contains(&v) || seen[i] {
                     return Err(f.unsupported("duplicate or out-of-range field"));
                 }
+                let converted = defs[i].convert(v).ok_or_else(|| {
+                    f.issue(
+                        "value",
+                        Some("@val"),
+                        f.attr("val"),
+                        "Piano note field value rounds outside its declared range.",
+                        "Supply a value that stays in range after rounding.",
+                    )
+                })?;
                 seen[i] = true;
-                values.push((i, convert(i, v)));
+                values.push((i, converted));
             }
             // Authored fields retain their relative order. Missing values
             // are appended from the declaration list in definition order.
             for (i, d) in defs.iter().enumerate() {
                 if !seen[i] {
-                    values.push((i, convert(i, d.default)));
+                    let converted = d.convert(d.default).ok_or_else(|| {
+                        p.issue(
+                            "value",
+                            Some("field"),
+                            Some(&d.name),
+                            "Missing piano note field has a default that rounds outside its declared range.",
+                            "Supply an explicit field value that stays in range after rounding.",
+                        )
+                    })?;
+                    values.push((i, converted));
                 }
             }
             let duration = p

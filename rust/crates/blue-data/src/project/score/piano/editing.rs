@@ -1,14 +1,16 @@
 //! Detached piano roll projections and reversible note edits in authored order.
 use super::{
-    super::{Content, nodes::ScoreNodeMut},
+    super::{Content, Object, nodes::ScoreNodeMut},
     Event, Piano,
 };
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument,
+    ChangeKind, EditError, PianoNoteKey, ProjectDocument,
+    editing::identity::{IdentityIndex, NodeId},
     operation::{named, named_patch},
     timing::snap_step,
 };
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PianoRollTarget {
@@ -64,6 +66,15 @@ pub enum PianoRollEdit {
         start: f64,
         duration: f64,
     },
+    /// Append a note using the placed roll's template and custom-field defaults.
+    AddNote {
+        start: f64,
+        duration: f64,
+        octave: i64,
+        scale_degree: i64,
+    },
+    /// Remove one note at the current revision's authored index.
+    RemoveNote { index: usize },
 }
 
 impl PianoRollEdit {
@@ -71,6 +82,8 @@ impl PianoRollEdit {
         match self {
             Self::MoveNote { .. } => "Move Piano Roll Note",
             Self::ResizeNote { .. } => "Resize Piano Roll Note",
+            Self::AddNote { .. } => "Add Piano Roll Note",
+            Self::RemoveNote { .. } => "Remove Piano Roll Note",
         }
     }
 }
@@ -103,6 +116,15 @@ enum Action {
     RestoreSpan {
         index: usize,
         span: NoteSpan,
+    },
+    RemoveAttached {
+        index: usize,
+        key: NodeId,
+    },
+    RestoreNote {
+        index: usize,
+        key: NodeId,
+        event: Event,
     },
 }
 
@@ -169,15 +191,7 @@ impl ProjectDocument {
     }
 
     pub fn piano_roll(&self, target: &str) -> Result<PianoRollProjection, EditError> {
-        let path = self.piano_roll_path(target)?;
-        let project = self.current.as_ref().ok_or(EditError::NoProject)?;
-        let object = project
-            .score
-            .placed_object(&path)
-            .ok_or(EditError::MissingPianoRollTarget)?;
-        let Content::Piano(piano) = &object.content else {
-            return Err(EditError::UnsupportedPianoRollTarget);
-        };
+        let (_, object, piano) = self.placed_piano_roll(target)?;
         Ok(PianoRollProjection {
             id: target.into(),
             notes: piano
@@ -211,8 +225,35 @@ impl ProjectDocument {
         })
     }
 
-    fn piano_roll_path(&self, target: &str) -> Result<Vec<usize>, EditError> {
-        self.placed_object_path(
+    /// Native runtime keys in the same authored order as the note projection.
+    pub fn piano_note_keys(&self, target: &str) -> Result<Vec<PianoNoteKey>, EditError> {
+        let (placement, _, _) = self.placed_piano_roll(target)?;
+        let document = Arc::from(self.document.as_str());
+        Ok(self
+            .identities
+            .piano_note_keys(placement)
+            .iter()
+            .map(|&key| PianoNoteKey::new(&document, key))
+            .collect())
+    }
+
+    fn placed_piano_roll(&self, target: &str) -> Result<(NodeId, &Object, &Piano), EditError> {
+        let (placement, path) = self.piano_roll_address(target)?;
+        let object = self
+            .current
+            .as_ref()
+            .ok_or(EditError::NoProject)?
+            .score
+            .placed_object(&path)
+            .ok_or(EditError::MissingPianoRollTarget)?;
+        let Content::Piano(piano) = &object.content else {
+            return Err(EditError::UnsupportedPianoRollTarget);
+        };
+        Ok((placement, object, piano))
+    }
+
+    fn piano_roll_address(&self, target: &str) -> Result<(NodeId, Vec<usize>), EditError> {
+        self.placed_object_address(
             target,
             EditError::InvalidPianoRollTarget,
             EditError::MissingPianoRollTarget,
@@ -225,7 +266,8 @@ impl ProjectDocument {
         target: &str,
         action: &mut PianoRollAction,
     ) -> Result<Option<ChangeKind>, EditError> {
-        let path = self.piano_roll_path(target)?;
+        let (placement, path) = self.piano_roll_address(target)?;
+        let identities = &mut self.identities;
         let score = &mut self.current.as_mut().ok_or(EditError::NoProject)?.score;
         let Some(ScoreNodeMut::Placement(object)) = score.node_mut(&path) else {
             return Err(EditError::MissingPianoRollTarget);
@@ -233,6 +275,10 @@ impl ProjectDocument {
         let Content::Piano(piano) = &mut object.content else {
             return Err(EditError::UnsupportedPianoRollTarget);
         };
+        debug_assert_eq!(
+            piano.events.len(),
+            identities.piano_note_keys(placement).len()
+        );
         match action.0 {
             Action::Edit(PianoRollEdit::MoveNote {
                 index,
@@ -266,8 +312,81 @@ impl ProjectDocument {
                 swap_span(piano, index, span, action)
             }
             Action::RestoreSpan { index, span } => swap_span(piano, index, span, action),
+            Action::Edit(PianoRollEdit::AddNote {
+                start,
+                duration,
+                octave,
+                scale_degree,
+            }) => {
+                validate_resize(NoteSpan { start, duration })?;
+                if start < 0. {
+                    return Err(EditError::InvalidPianoNoteStart);
+                }
+                validate_pitch(piano, octave, scale_degree)?;
+                let event = Event {
+                    start,
+                    duration,
+                    octave,
+                    degree: scale_degree,
+                    template: None,
+                    values: piano
+                        .defs
+                        .iter()
+                        .enumerate()
+                        .map(|(index, field)| {
+                            field.convert(field.default).map(|value| (index, value))
+                        })
+                        .collect::<Option<_>>()
+                        .ok_or(EditError::InvalidPianoNoteFieldDefault)?,
+                };
+                let key = identities.allocate_piano_note()?;
+                let index = piano.events.len();
+                attach_note(piano, identities, placement, index, key, event, action)
+            }
+            Action::Edit(PianoRollEdit::RemoveNote { index })
+            | Action::RemoveAttached { index, .. } => {
+                let key = *identities
+                    .piano_note_keys(placement)
+                    .get(index)
+                    .ok_or(EditError::PianoNoteIndex)?;
+                if let Action::RemoveAttached { key: expected, .. } = action.0
+                    && key != expected
+                {
+                    return Err(EditError::HistoryStateMismatch);
+                }
+                let event = piano.events.remove(index);
+                identities.remove_piano_note(placement, index);
+                action.0 = Action::RestoreNote { index, key, event };
+                Ok(Some(ChangeKind::PianoRoll))
+            }
+            Action::RestoreNote {
+                index,
+                key,
+                ref event,
+            } => {
+                let event = event.clone();
+                attach_note(piano, identities, placement, index, key, event, action)
+            }
         }
     }
+}
+
+fn attach_note(
+    piano: &mut Piano,
+    identities: &mut IdentityIndex,
+    placement: NodeId,
+    index: usize,
+    key: NodeId,
+    event: Event,
+    action: &mut PianoRollAction,
+) -> Result<Option<ChangeKind>, EditError> {
+    if index > piano.events.len() {
+        return Err(EditError::PianoNoteIndex);
+    }
+    piano.events.insert(index, event);
+    identities.insert_piano_note(placement, index, key);
+    action.0 = Action::RemoveAttached { index, key };
+    Ok(Some(ChangeKind::PianoRoll))
 }
 
 fn swap_position(
@@ -336,10 +455,16 @@ fn validate_move(piano: &Piano, note: &Event, position: NotePosition) -> Result<
     {
         return Err(EditError::InvalidPianoNoteTime);
     }
-    if (position.octave, position.degree) != (note.octave, note.degree)
-        && (!(0..16).contains(&position.octave)
-            || !(0..piano.degree_count() as i64).contains(&position.degree)
-            || (piano.uses_midi() && position.octave * 12 + position.degree >= 128))
+    if (position.octave, position.degree) != (note.octave, note.degree) {
+        validate_pitch(piano, position.octave, position.degree)?;
+    }
+    Ok(())
+}
+
+fn validate_pitch(piano: &Piano, octave: i64, degree: i64) -> Result<(), EditError> {
+    if !(0..16).contains(&octave)
+        || !(0..piano.degree_count() as i64).contains(&degree)
+        || (piano.uses_midi() && octave * 12 + degree >= 128)
     {
         return Err(EditError::InvalidPianoNotePitch);
     }

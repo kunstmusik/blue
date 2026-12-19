@@ -56,7 +56,9 @@ pub enum EditError {
     UnsupportedPianoRollTarget,
     PianoNoteIndex,
     InvalidPianoNoteTime,
+    InvalidPianoNoteStart,
     InvalidPianoNoteDuration,
+    InvalidPianoNoteFieldDefault,
     InvalidPianoNotePitch,
     MarkerIndex,
     InvalidMarkerName,
@@ -127,8 +129,12 @@ impl fmt::Display for EditError {
             Self::UnsupportedPianoRollTarget => "Target is not an editable placed PianoRoll",
             Self::PianoNoteIndex => "Piano roll note index outside the authored list",
             Self::InvalidPianoNoteTime => "Piano roll note start and end must be finite",
+            Self::InvalidPianoNoteStart => "Piano roll note start must be nonnegative",
             Self::InvalidPianoNoteDuration => {
                 "Piano roll note duration must be positive and advance past start"
+            }
+            Self::InvalidPianoNoteFieldDefault => {
+                "Piano roll note field default is outside its declared range after conversion"
             }
             Self::InvalidPianoNotePitch => "Piano roll note pitch outside the authored grid",
             Self::MarkerIndex => "Marker index outside the authored list",

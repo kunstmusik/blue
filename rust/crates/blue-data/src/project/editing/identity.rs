@@ -35,6 +35,7 @@ macro_rules! document_key {
 document_key!(GroupKey, "group");
 document_key!(LayerKey, "layer");
 document_key!(PlacementKey, "placement");
+document_key!(PianoNoteKey, "piano-note");
 document_key!(AssignmentKey, "instrument");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +61,7 @@ struct Node {
     parent: Option<NodeId>,
     slot: usize,
     children: Vec<NodeId>,
+    note_keys: Vec<NodeId>,
 }
 
 /// A new or removed subtree owns its keys until attached. The allocation
@@ -69,6 +71,7 @@ pub(in crate::project) struct DetachedKeys {
     id: NodeId,
     kind: Kind,
     children: Vec<Self>,
+    note_keys: Vec<NodeId>,
 }
 
 impl DetachedKeys {
@@ -77,14 +80,11 @@ impl DetachedKeys {
     }
 
     fn allocate(kind: Kind, next: &mut u64) -> Result<Self, EditError> {
-        let id = NodeId(*next);
-        *next = next
-            .checked_add(1)
-            .ok_or(EditError::NodeIdentityExhausted)?;
         Ok(Self {
-            id,
+            id: allocate_id(next)?,
             kind,
             children: vec![],
+            note_keys: vec![],
         })
     }
 
@@ -94,8 +94,19 @@ impl DetachedKeys {
             .children()
             .map(|child| Self::score_node(child, next))
             .collect::<Result<_, _>>()?;
+        branch.note_keys = (0..node.piano_note_count())
+            .map(|_| allocate_id(next))
+            .collect::<Result<_, _>>()?;
         Ok(branch)
     }
+}
+
+fn allocate_id(next: &mut u64) -> Result<NodeId, EditError> {
+    let id = NodeId(*next);
+    *next = next
+        .checked_add(1)
+        .ok_or(EditError::NodeIdentityExhausted)?;
+    Ok(id)
 }
 
 /// Ordered siblings and their reverse locators. Slots never leave the document.
@@ -140,6 +151,10 @@ impl IdentityIndex {
                 .map(|_| DetachedKeys::allocate(Kind::Placement, next))
                 .collect()
         })
+    }
+
+    pub(in crate::project) fn allocate_piano_note(&self) -> Result<NodeId, EditError> {
+        self.allocate(allocate_id)
     }
 
     fn allocate<T>(
@@ -190,12 +205,18 @@ impl IdentityIndex {
     }
 
     fn attach(&mut self, branch: DetachedKeys, parent: Option<NodeId>, slot: usize) {
-        let DetachedKeys { id, kind, children } = branch;
+        let DetachedKeys {
+            id,
+            kind,
+            children,
+            note_keys,
+        } = branch;
         let record = Node {
             kind,
             parent,
             slot,
             children: children.iter().map(|child| child.id).collect(),
+            note_keys,
         };
         let previous = self.nodes.insert(id, record);
         debug_assert!(previous.is_none());
@@ -237,6 +258,7 @@ impl IdentityIndex {
         DetachedKeys {
             id,
             kind: node.kind,
+            note_keys: node.note_keys,
             children: node
                 .children
                 .into_iter()
@@ -255,6 +277,33 @@ impl IdentityIndex {
 
     pub(in crate::project) fn children(&self, key: NodeId) -> &[NodeId] {
         &self.nodes[&key].children
+    }
+
+    pub(in crate::project) fn piano_note_keys(&self, placement: NodeId) -> &[NodeId] {
+        &self.nodes[&placement].note_keys
+    }
+
+    pub(in crate::project) fn insert_piano_note(
+        &mut self,
+        placement: NodeId,
+        slot: usize,
+        key: NodeId,
+    ) {
+        let node = self
+            .nodes
+            .get_mut(&placement)
+            .expect("validated piano roll");
+        debug_assert_eq!(node.kind, Kind::Placement);
+        node.note_keys.insert(slot, key);
+    }
+
+    pub(in crate::project) fn remove_piano_note(&mut self, placement: NodeId, slot: usize) {
+        let node = self
+            .nodes
+            .get_mut(&placement)
+            .expect("validated piano roll");
+        debug_assert_eq!(node.kind, Kind::Placement);
+        node.note_keys.remove(slot);
     }
 
     pub(in crate::project) fn contains(&self, key: NodeId) -> bool {
@@ -307,6 +356,7 @@ impl IdentityIndex {
             parent: Option<NodeId>,
             slot: usize,
             seen: &mut HashSet<NodeId>,
+            live_notes: &mut usize,
         ) {
             let record = &index.nodes[&id];
             assert!(seen.insert(id));
@@ -315,15 +365,21 @@ impl IdentityIndex {
                 (model.kind(), parent, slot)
             );
             assert_eq!(record.children.len(), model.child_count());
+            assert_eq!(record.note_keys.len(), model.piano_note_count());
+            for &key in &record.note_keys {
+                assert!(seen.insert(key));
+            }
+            *live_notes += record.note_keys.len();
             for (slot, (child, child_id)) in model.children().zip(&record.children).enumerate() {
-                visit(index, child, *child_id, Some(id), slot, seen);
+                visit(index, child, *child_id, Some(id), slot, seen, live_notes);
             }
         }
 
         let mut seen = HashSet::new();
+        let mut live_notes = 0;
         assert_eq!(self.groups.len(), project.score.group_nodes().len());
         for (slot, (group, id)) in project.score.group_nodes().zip(&self.groups).enumerate() {
-            visit(self, group, *id, None, slot, &mut seen);
+            visit(self, group, *id, None, slot, &mut seen, &mut live_notes);
         }
         assert_eq!(self.assignments.len(), project.assignment.iter().len());
         for (slot, id) in self.assignments.iter().enumerate() {
@@ -334,8 +390,9 @@ impl IdentityIndex {
                 (Kind::Assignment, None, slot)
             );
             assert!(node.children.is_empty());
+            assert!(node.note_keys.is_empty());
         }
-        assert_eq!(self.nodes.len(), seen.len());
+        assert_eq!(self.nodes.len() + live_notes, seen.len());
         let frontier = self.next.load(Ordering::Relaxed);
         assert!(seen.iter().all(|id| id.0 < frontier));
     }

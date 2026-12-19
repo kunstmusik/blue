@@ -1,3 +1,5 @@
+mod structure;
+
 use super::*;
 use crate::{
     project::PianoRollBinding,
@@ -85,6 +87,184 @@ fn focus_roll(view: &mut VisualTestContext, roll: &Entity<PianoRollEditor>) {
         window.focus(&focus, cx);
     });
     view.run_until_parked();
+}
+
+fn shift_only() -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..Default::default()
+    }
+}
+
+fn empty_note_point(view: &mut VisualTestContext, roll: &Entity<PianoRollEditor>) -> Point<Pixels> {
+    let hit = view.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap());
+    let pos = point(hit.left() + px(338.), hit.center().y);
+    let grid = view.debug_bounds(GRID).unwrap();
+    assert!(grid.contains(&pos), "{grid:?} {pos:?}");
+    pos
+}
+
+#[gpui::test]
+fn creation_previews_initial_duration_and_uses_actual_release_position(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let original = cx.read(|cx| binding(&project, cx));
+    let index = original.roll.notes.len();
+    let press = empty_note_point(&mut view, &roll);
+    let previous = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap().center());
+    view.simulate_click(previous, Modifiers::default());
+    view.simulate_click(previous, shift_only());
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+    assert_eq!(cx.read(|cx| roll.read(cx).preview_note(index)), None);
+
+    view.simulate_mouse_down(press, Left, shift_only());
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).preview_note(index)),
+        Some((5., 1.))
+    );
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).paint_order().unwrap().last().copied()),
+        Some(index)
+    );
+    let moved = press + point(px(25.), px(-15.));
+    view.simulate_mouse_move(moved, Left, shift_only());
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| roll.read(cx).preview_note(index)),
+        Some((5., 2.))
+    );
+    assert!(Rc::ptr_eq(&cx.read(|cx| binding(&project, cx)), &original));
+
+    release(&mut view, press + point(px(90.), px(-15.)));
+    let added = cx.read(|cx| binding(&project, cx));
+    let note = &added.roll.notes[index];
+    assert_eq!(
+        (note.start, note.duration, note.octave, note.scale_degree),
+        (5., 3., 8, 0)
+    );
+    assert_eq!(added.revision, original.revision + 1);
+    assert_eq!(cx.read(|cx| roll.read(cx).preview_note(index)), None);
+}
+
+#[gpui::test]
+fn creation_click_keeps_its_initial_duration_when_mouse_up_shifts(cx: &mut TestAppContext) {
+    for snap in [true, false] {
+        let mut xml = fixture();
+        if !snap {
+            xml = xml.replace(
+                "<snapEnabled>true</snapEnabled>",
+                "<snapEnabled>false</snapEnabled>",
+            );
+        }
+        let (_dir, shell, project, mut view) = setup_active(cx, &xml);
+        click(&mut view, FIRST);
+        let roll = cx.read(|cx| editor(&shell, cx));
+        let original = cx.read(|cx| binding(&project, cx));
+        assert_eq!(original.roll.snap_enabled, snap);
+        let index = original.roll.notes.len();
+        let press = empty_note_point(&mut view, &roll);
+        view.simulate_mouse_down(press, Left, shift_only());
+        view.run_until_parked();
+        let (start, duration) = cx.read(|cx| roll.read(cx).preview_note(index).unwrap());
+        assert_eq!(duration, if snap { 1. } else { 5. / 64. });
+
+        release(&mut view, press + point(px(1.), px(0.)));
+        let added = cx.read(|cx| binding(&project, cx));
+        let note = &added.roll.notes[index];
+        assert_eq!((note.start, note.duration), (start, duration));
+    }
+}
+
+#[gpui::test]
+fn creation_keeps_selection_and_cancels_on_escape_outside_release_and_delete(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let snapshot = |cx: &App| binding(&project, cx);
+    let original = cx.read(snapshot);
+    let index = original.roll.notes.len();
+    let press = empty_note_point(&mut view, &roll);
+
+    for escape in [true, false] {
+        view.simulate_mouse_down(press, Left, shift_only());
+        view.run_until_parked();
+        assert_eq!(
+            cx.read(|cx| roll.read(cx).preview_note(index)),
+            Some((5., 1.))
+        );
+        let end = if escape {
+            let consumed = view.update(|window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse("escape").unwrap(), cx)
+            });
+            assert!(consumed);
+            press
+        } else {
+            point(px(2.), px(2.))
+        };
+        release(&mut view, end);
+        assert_eq!(cx.read(snapshot), original);
+        assert_eq!(cx.read(|cx| roll.read(cx).preview_note(index)), None);
+    }
+
+    // Even with no selected note, keyboard removal consumes the keystroke and discards the preview.
+    view.simulate_mouse_down(press, Left, shift_only());
+    let consumed = view.update(|window, cx| {
+        window.dispatch_keystroke(gpui::Keystroke::parse("delete").unwrap(), cx)
+    });
+    assert!(consumed);
+    release(&mut view, press);
+    assert_eq!(cx.read(snapshot), original);
+
+    // A focused text input owns Backspace even when a PianoRoll note is selected.
+    let note = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap().center());
+    view.simulate_click(note, Modifiers::default());
+    let field = view.debug_bounds("score-properties-name").unwrap().center();
+    view.simulate_click(field, Modifiers::default());
+    view.simulate_keystrokes("backspace");
+    view.run_until_parked();
+    assert_eq!(cx.read(snapshot), original);
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+}
+
+#[gpui::test]
+fn pending_keyboard_removal_dies_on_blur_and_same_turn_tab_switch(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let original = cx.read(|cx| binding(&project, cx));
+    let note = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap().center());
+    view.simulate_click(note, Modifiers::default());
+
+    let pending = view
+        .update(|window, cx| roll.update(cx, |roll, cx| roll.removal_request(window, cx).unwrap()));
+    view.update(|window, cx| window.blur(cx));
+    view.run_until_parked();
+    focus_roll(&mut view, &roll);
+    assert!(!cx.read(|cx| roll.read(cx).has_pending()));
+    emit_edit(&mut view, &roll, pending);
+    assert_eq!(cx.read(|cx| binding(&project, cx)), original);
+
+    view.update(|window, cx| {
+        let pending = roll.update(cx, |roll, cx| roll.removal_request(window, cx).unwrap());
+        shell.update(cx, |shell, cx| {
+            shell.show_output(window, cx);
+            shell.show_panel(shell.score_panel().unwrap().id, window, cx);
+        });
+        roll.update(cx, |_, cx| cx.emit(pending));
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds(GRID).is_some());
+    assert_eq!(cx.read(|cx| binding(&project, cx)), original);
+
+    focus_roll(&mut view, &roll);
+    view.simulate_keystrokes("delete");
+    view.run_until_parked();
+    let removed = cx.read(|cx| binding(&project, cx));
+    assert_eq!(removed.roll.notes, original.roll.notes[1..]);
 }
 
 #[gpui::test]
@@ -597,6 +777,12 @@ fn read_only_and_pending_drafts_block_resize_and_preserve_cursor_policy(cx: &mut
     release(&mut ro_view, ro_to);
     assert_eq!(cx.read(|cx| ro_roll.read(cx).selected_note()), Some(0));
     assert_eq!(cx.read(|cx| binding(&ro_project, cx)), ro_initial);
+    let empty = empty_note_point(&mut ro_view, &ro_roll);
+    ro_view.simulate_click(empty, shift_only());
+    ro_view.simulate_keystrokes("delete backspace");
+    ro_view.run_until_parked();
+    assert_eq!(cx.read(|cx| binding(&ro_project, cx)), ro_initial);
+    assert_eq!(cx.read(|cx| ro_roll.read(cx).selected_note()), Some(0));
 
     // Pending property draft blocks resize cursor and gesture start.
     let (_dir, shell, project, mut view) = setup_active(cx, &fixture());

@@ -103,3 +103,9 @@ Class names below refer to the [Java core at 3ca3f4057](https://github.com/kunst
 - Java `Arrangement` can have zero assignments. `ProjectView` exposes optional first-assignment fields. JS `inspect()` returns null for `instrumentText` and `arrangementId` in this case. GPUI displays the absence without creating a dummy instrument.
 
 These results cover the bundled inputs and the focused fixtures. Wider compatibility needs independent historical projects, [host execution](../host-execution/evidence.md), [editing and undo](../project-editing/evidence.md) and [audio comparisons](../csd-generation/evidence.md#verification) for each supported family.
+
+## Phase 29 discrete piano fields
+
+Independent review on `c1a94be84` plus the initial edit reproduced an unsafe round trip. A DISCRETE field with minimum 0, maximum 0.75 and default 0.75 is usable with explicit zeros. The live [TypeScript field definition](../../../packages/blue-data/src/sound-objects/piano-roll/field-def.ts) rounds the default to 1 when a note is added. Its loader then rejects the authored field on reopen. Java Blue `3ca3f405` uses `blue-core/src/main/java/blue/soundObject/pianoRoll/Field.java` and `FieldDef.java` for value conversion. There is no new XML shape or migration.
+
+The [Rust piano reader](../../../rust/crates/blue-data/src/project/score/piano.rs) accepts the definition and valid explicit notes. It rounds nearest with ties upward and rejects a materialized out-of-range value at the field or note before publishing. Creation rejects this default before allocating an identity. This safety difference prevents writing an unreadable project. Tested explicit and omitted values, atomic edit rejection and preserved redo. The [three-host comparison](../../../rust/parity/piano-roll27.mjs) also pins the value immediately below 0.5 to zero, matching TypeScript.

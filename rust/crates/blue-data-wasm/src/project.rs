@@ -185,7 +185,7 @@ impl Project {
         Ok(serde_json::to_string(&self.0.piano_roll_targets())?)
     }
 
-    /// Apply a revision-bound note move or resize. Return whether it changed the project.
+    /// Apply a revision-bound piano roll note edit. Return whether it changed the project.
     #[wasm_bindgen(js_name=applyPianoRoll)]
     pub fn apply_piano_roll(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::PianoRoll(serde_json::from_str(patch)?);

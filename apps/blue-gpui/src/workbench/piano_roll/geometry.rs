@@ -231,9 +231,18 @@ impl Space {
     }
 
     pub(super) fn pitch_at(self, y: Pixels) -> i64 {
-        self.domain.pitch_at_row(
-            (self.scroll.row + pixels(y - self.bounds.top()) / self.row_px).floor() as i64,
-        )
+        let estimate =
+            (self.scroll.row + pixels(y - self.bounds.top()) / self.row_px).floor() as i64;
+        let row = estimate.clamp(0, self.domain.rows - 1);
+        // Use the same projected half-open intervals as note hit testing.
+        let row = if y < self.row_boundary(row) {
+            row - 1
+        } else if y >= self.row_boundary(row + 1) {
+            row + 1
+        } else {
+            row
+        };
+        self.domain.pitch_at_row(row)
     }
 
     pub(super) fn x(self, beat: f64) -> f64 {
@@ -414,9 +423,21 @@ impl Space {
 
     pub(super) fn press_beat(self, x: Pixels) -> f64 {
         let beat = self.beat_at(x);
-        self.domain
-            .snap
-            .map_or(beat, |step| (beat / step).floor() * step)
+        self.domain.snap.map_or(beat, |step| {
+            let index = (beat / step).floor();
+            let current = index * step;
+            let next = (index + 1.) * step;
+            let boundary = self.absolute_x(self.x(current));
+            let next_boundary = self.absolute_x(self.x(next));
+            // Flooring a beat computed from a rounded pixel can miss its exact grid line.
+            if x < boundary {
+                (index - 1.) * step
+            } else if next_boundary > boundary && x >= next_boundary {
+                next
+            } else {
+                current
+            }
+        })
     }
 
     pub(super) fn drag_beat(self, x: Pixels) -> f64 {
@@ -424,7 +445,44 @@ impl Space {
         self.domain.snap.map_or(beat, |step| round_snap(beat, step))
     }
 
-    fn resize_displacement(
+    pub(super) fn new_note_at(self, point: Point<Pixels>) -> PianoNoteProjection {
+        let pitch = self.pitch_at(point.y);
+        PianoNoteProjection {
+            start: self.press_beat(point.x).max(0.),
+            duration: self.domain.snap.unwrap_or(5. / self.domain.beat_width),
+            octave: pitch / self.domain.degrees,
+            scale_degree: pitch % self.domain.degrees,
+        }
+    }
+
+    pub(super) fn creation_duration(
+        self,
+        note: &PianoNoteProjection,
+        press_x: Pixels,
+        pointer_x: Pixels,
+    ) -> Option<f64> {
+        if pointer_x == press_x {
+            return Some(note.duration);
+        }
+        let end = note.start + note.duration;
+        let delta = self.edge_displacement(ResizeEdge::Right, end, press_x, pointer_x);
+        let raw = note.duration + delta;
+        let duration = self
+            .domain
+            .snap
+            .map_or(raw, |step| {
+                let snapped = round_snap(end + delta, step) - note.start;
+                if snapped < raw {
+                    snapped + step
+                } else {
+                    snapped
+                }
+            })
+            .max(note.duration);
+        (duration.is_finite() && (note.start + duration).is_finite()).then_some(duration)
+    }
+
+    fn edge_displacement(
         self,
         edge: ResizeEdge,
         anchor: f64,
@@ -479,7 +537,7 @@ impl Space {
             ResizeEdge::Right => end,
             ResizeEdge::Left => start,
         };
-        let raw = self.resize_displacement(edge, anchor, press_x, pointer_x);
+        let raw = self.edge_displacement(edge, anchor, press_x, pointer_x);
         if raw == 0. {
             return Some((start, duration));
         }

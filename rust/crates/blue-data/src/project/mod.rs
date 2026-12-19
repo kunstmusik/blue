@@ -52,7 +52,7 @@ mod editing;
 mod operation;
 pub use editing::error::EditError;
 use editing::identity::IdentityIndex;
-pub use editing::identity::{AssignmentKey, GroupKey, LayerKey, PlacementKey};
+pub use editing::identity::{AssignmentKey, GroupKey, LayerKey, PianoNoteKey, PlacementKey};
 pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
 pub use operation::{ChangeKind, HistoryState, ProjectChange, ProjectOperation, UndoRecord};
 mod timing;

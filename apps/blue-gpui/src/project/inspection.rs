@@ -3,7 +3,8 @@
 use super::ProjectEditor;
 use blue_data::project::{
     ChangeKind, ObjectPropertiesKind, PatternGridEdit, PatternGridPatch, PatternGridProjection,
-    PatternRowChange, PianoRollEdit, PianoRollPatch, PianoRollProjection, PlacementKey,
+    PatternRowChange, PianoNoteKey, PianoRollEdit, PianoRollPatch, PianoRollProjection,
+    PlacementKey,
 };
 use std::rc::Rc;
 
@@ -50,6 +51,8 @@ pub(crate) struct PianoRollBinding {
     pub(crate) document: String,
     pub(crate) revision: u32,
     pub(crate) roll: PianoRollProjection,
+    /// Same authored order as roll.notes, including visually identical notes.
+    pub(crate) keys: Vec<PianoNoteKey>,
 }
 
 impl PianoRollBinding {
@@ -78,6 +81,7 @@ impl ProjectEditor {
                 document: self.draft.as_ref()?.base.document.clone(),
                 revision: doc.revision(),
                 roll: doc.piano_roll(&id).ok()?,
+                keys: doc.piano_note_keys(&id).ok()?,
             })),
             ObjectPropertiesKind::PatternObject => {
                 let base = &self.draft.as_ref()?.base;

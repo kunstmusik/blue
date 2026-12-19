@@ -205,6 +205,50 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error history restore variants are private
         op: { type: 'restoreSpan', index: 0, start, duration: note.duration },
       });
+      const add = {
+        type: 'addNote',
+        start: 0,
+        duration: note.duration,
+        octave,
+        scaleDegree,
+      } as const;
+      const added: boolean = project.applyPianoRoll({ document, revision, target, op: add });
+      if (!added) throw new Error('Appending a note must change the project');
+      const removed: boolean = project.applyPianoRoll({
+        document,
+        revision: project.revision(),
+        target,
+        op: { type: 'removeNote', index: notes.length },
+      });
+      if (!removed) throw new Error('Removing the appended note must change the project');
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error addNote appends and has no index
+        op: { ...add, index: 0 },
+      });
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error addNote requires named start, duration and pitch fields
+        op: { type: 'addNote', start, duration: note.duration, octave },
+      });
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error removeNote requires the authored index
+        op: { type: 'removeNote' },
+      });
+      project.applyPianoRoll({
+        document,
+        revision,
+        target,
+        // @ts-expect-error removeNote accepts an index only
+        op: { type: 'removeNote', index: 0, start },
+      });
     }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({

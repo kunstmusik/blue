@@ -176,14 +176,20 @@ and appends silence when growing. **Changing Sub clears all steps**.
 Undo restores them. These controls edit placed patterns only. Pattern
 layer group sources and library references are separate.
 
-### Move or resize a piano roll note
+### Edit piano roll notes
 
 Click a placed PianoRoll in the score to open **Notes**. Try the first
 layer at beat 5 in [pianoRoll.blue](../../examples/soundObjects/pianoRoll.blue).
 Its scale has 13 degrees. The row below 8.00 is degree 12 of the previous
 octave.
 
-Click a note to select it. Drag the middle left or right for timing and
+Shift-click empty space to add a note, or Shift-drag to set its length.
+The press sets the pitch and the local start. A click adds one snap step
+or, with snapping off, five pixels at 100% zoom. New notes use the
+roll's field defaults and template. Adding a note preserves the previous
+selection. Click a note and press Delete or Backspace to remove it.
+
+Drag the middle of a note left or right for timing and
 up or down for pitch. Drag either end to resize that edge while keeping
 the opposite edge and pitch fixed. The pointer switches to a horizontal
 resize cursor over either edge. Short notes keep their middle movable.
@@ -195,7 +201,7 @@ pitches and Shift-scroll through time. If space is tight, expand the
 bottom dock to see the template and snap setting.
 
 The ruler shows local beats. The template and snap setting are read-only.
-Creating, deleting and editing groups of notes are still pending.
+Editing groups of notes and clipboard operations are still pending.
 
 ### Audition a passage
 

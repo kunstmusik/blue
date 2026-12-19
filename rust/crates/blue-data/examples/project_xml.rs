@@ -102,7 +102,9 @@ enum InvalidPianoRollEdit {
     Index,
     Pitch,
     Time,
+    Start,
     Duration,
+    FieldDefault,
 }
 
 #[derive(Deserialize)]
@@ -479,6 +481,8 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
                     InvalidPianoRollEdit::Index => EditError::PianoNoteIndex,
                     InvalidPianoRollEdit::Pitch => EditError::InvalidPianoNotePitch,
                     InvalidPianoRollEdit::Time => EditError::InvalidPianoNoteTime,
+                    InvalidPianoRollEdit::Start => EditError::InvalidPianoNoteStart,
+                    InvalidPianoRollEdit::FieldDefault => EditError::InvalidPianoNoteFieldDefault,
                     InvalidPianoRollEdit::Duration => EditError::InvalidPianoNoteDuration,
                 };
                 assert_eq!(result.unwrap_err(), expected);

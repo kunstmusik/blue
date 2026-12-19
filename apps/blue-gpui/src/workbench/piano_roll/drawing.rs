@@ -1,8 +1,5 @@
 //! Visible beat, pitch and note styling from Blue's Electron piano roll.
-use super::{
-    Preview,
-    geometry::{PITCH_WIDTH, Space},
-};
+use super::geometry::{PITCH_WIDTH, Space};
 use crate::style::{palette, unit};
 use blue_data::project::{PianoNoteProjection, PianoRollProjection};
 use gpui_kit::{prelude::FluentBuilder, *};
@@ -116,7 +113,7 @@ pub(super) fn paint(
     space: Space,
     roll: &PianoRollProjection,
     selection: Option<usize>,
-    preview: Option<(usize, Preview)>,
+    preview: Option<(Option<usize>, &PianoNoteProjection)>,
     window: &mut Window,
 ) {
     let (width, height) = space.ends();
@@ -184,42 +181,22 @@ pub(super) fn paint(
             {
                 window.paint_quad(fill(bounds, rgb(palette::CANVAS).opacity(0.35)));
             }
-            for (index, update) in ordered_notes(&roll.notes, preview) {
-                let note = &roll.notes[index];
-                match update {
-                    None => paint_note(space, note, selection == Some(index), window),
-                    Some(Preview::Move(position)) => {
-                        let updated = PianoNoteProjection {
-                            start: position.start,
-                            octave: position.octave,
-                            scale_degree: position.scale_degree,
-                            ..note.clone()
-                        };
-                        paint_note(space, &updated, true, window);
-                    }
-                    Some(Preview::Resize { start, duration }) => {
-                        let updated = PianoNoteProjection {
-                            start,
-                            duration,
-                            ..note.clone()
-                        };
-                        paint_note(space, &updated, true, window);
-                    }
-                }
+            for (index, note) in ordered_notes(&roll.notes, preview) {
+                paint_note(space, note, selection == Some(index), window);
             }
         },
     );
 }
 
-pub(super) fn ordered_notes(
-    notes: &[PianoNoteProjection],
-    preview: Option<(usize, Preview)>,
-) -> impl Iterator<Item = (usize, Option<Preview>)> {
-    let preview = preview.filter(|(index, _)| *index < notes.len());
-    (0..notes.len())
-        .filter(move |&index| preview.is_none_or(|(moving, _)| index != moving))
-        .map(|index| (index, None))
-        .chain(preview.map(|(index, next)| (index, Some(next))))
+pub(super) fn ordered_notes<'a>(
+    notes: &'a [PianoNoteProjection],
+    preview: Option<(Option<usize>, &'a PianoNoteProjection)>,
+) -> impl Iterator<Item = (usize, &'a PianoNoteProjection)> {
+    notes
+        .iter()
+        .enumerate()
+        .filter(move |(index, _)| preview.and_then(|(replaced, _)| replaced) != Some(*index))
+        .chain(preview.map(|(index, note)| (index.unwrap_or(notes.len()), note)))
 }
 
 fn paint_note(space: Space, note: &PianoNoteProjection, selected: bool, window: &mut Window) {

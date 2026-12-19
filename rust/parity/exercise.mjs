@@ -335,6 +335,8 @@ function exercisePianoRoll(handle, edits) {
     index: 'Piano roll note index outside the authored list',
     pitch: 'Piano roll note pitch outside the authored grid',
     time: 'Piano roll note start and end must be finite',
+    start: 'Piano roll note start must be nonnegative',
+    fieldDefault: 'Piano roll note field default is outside its declared range after conversion',
     duration: 'Piano roll note duration must be positive and advance past start',
   };
   let lastPatch;
@@ -356,7 +358,7 @@ function exercisePianoRoll(handle, edits) {
       handle.revision() !== revision + Number(changed) ||
       JSON.stringify(targets()) !== JSON.stringify(originalTargets)
     )
-      throw new Error('Wrong PianoRoll revision or target after a move');
+      throw new Error('Wrong PianoRoll revision or target after an edit');
     lastPatch = patch;
     return { changed, ...capture(originalTargets) };
   });
