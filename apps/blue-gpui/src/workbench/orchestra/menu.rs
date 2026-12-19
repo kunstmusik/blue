@@ -129,7 +129,8 @@ impl Orchestra {
                 return menu;
             };
             let enabled = row.enabled;
-            let copy_allowed = row.text.is_some() && project.can_set_range(cx);
+            let copy_allowed =
+                row.text.is_some() && row.always_on.is_none() && project.can_set_range(cx);
             let paste = orchestra.paste_edit(Some(&target), cx);
             let remove = ArrangementEdit::Remove {
                 target: target.clone(),

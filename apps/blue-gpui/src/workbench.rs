@@ -21,6 +21,7 @@ mod snap;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;
+mod bsb;
 pub(crate) mod files;
 mod orchestra;
 use crate::style::unit;

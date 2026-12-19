@@ -2,6 +2,7 @@
 //! against the same document revision. All confirmations check the live buffers.
 mod instrument;
 pub(crate) use instrument::InstrumentTab;
+pub(super) use instrument::InstrumentTabs;
 
 use super::{ProjectEditor, ScoreRevealed, ScoreTarget};
 use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectPatch, StructureChange};
@@ -15,7 +16,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 struct Values {
     title: Rope,
     score: Rope,
-    instrument: [Option<Rope>; 4],
+    instrument: [Option<Rope>; InstrumentTab::EDITABLE.len()],
 }
 
 pub(crate) struct EditSnapshot {
@@ -46,6 +47,7 @@ pub(crate) struct Draft {
     pub(crate) title: Entity<EditorState>,
     pub(crate) score: Entity<EditorState>,
     pub(crate) body: Option<Entity<EditorState>>,
+    always_on: Option<Entity<EditorState>>,
     global_orc: Option<Entity<EditorState>>,
     global_sco: Option<Entity<EditorState>>,
     comments: Option<Entity<EditorState>>,
@@ -168,6 +170,7 @@ impl ProjectEditor {
             Some(InstrumentEdit {
                 target: i.id.clone(),
                 text: i.text.clone()?,
+                always_on: i.always_on.clone(),
                 global_orc: i.global_orc.clone(),
                 global_sco: i.global_sco.clone(),
                 comment: i.comment.clone(),
@@ -191,7 +194,7 @@ impl ProjectEditor {
                 })
             });
         let score = score_buffer(previous, score_id, original, window, cx);
-        let [body, global_orc, global_sco, comments] =
+        let [body, always_on, global_orc, global_sco, comments] =
             instrument::buffers(previous, instrument_edit.as_ref(), window, cx);
         let base = h.document().patch(
             target.map(|s| s.id.clone()),
@@ -206,6 +209,7 @@ impl ProjectEditor {
             title,
             score,
             body,
+            always_on,
             global_orc,
             global_sco,
             comments,
@@ -237,20 +241,24 @@ impl ProjectEditor {
                 })
             })
             .collect();
+        let previous_tab = self.instrument_tab();
+        let builder = draft.always_on.is_some();
+        if previous.is_some_and(|previous| previous.always_on.is_some()) != builder {
+            self.instrument_tabs.reset_content(builder);
+        }
         if let Some(previous) = previous {
-            let active_tab = self.instrument_tab;
             let focus = if previous.title.focus_handle(cx).is_focused(window) {
                 Some(&draft.title)
             } else if previous.score.focus_handle(cx).is_focused(window) {
-                if target.is_none() {
+                if draft.base.target.is_none() {
                     window.blur(cx);
                 }
-                target.map(|_| &draft.score)
+                draft.base.target.as_ref().map(|_| &draft.score)
             } else if previous
-                .instrument_editor(active_tab)
+                .instrument_editor(previous_tab)
                 .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
             {
-                let editor = draft.instrument_editor(active_tab);
+                let editor = draft.instrument_editor(self.instrument_tab());
                 if editor.is_none() {
                     window.blur(cx);
                 }
@@ -437,7 +445,7 @@ impl ProjectEditor {
         if let Target::Score(id) = target {
             self.session.selected = vec![id.clone()];
             self.focus_score(window, cx);
-        } else if let Some(editor) = self.instrument_editor(self.instrument_tab) {
+        } else if let Some(editor) = self.instrument_editor(self.instrument_tab()) {
             editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
     }

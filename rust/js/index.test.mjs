@@ -2185,7 +2185,7 @@ test(
     const [readOnly] = doc.instrumentTargets();
     for (const field of ['text', 'comment', 'globalOrc', 'globalSco', 'udoCode'])
       assert.equal(readOnly[field], null);
-    rejectBody(readOnly.id, /missing GenericInstrument target/i);
+    rejectBody(readOnly.id, /incompatible editable instrument target/i);
   },
 );
 
@@ -2315,7 +2315,7 @@ test(
         () => submit({ type: 'paste', insertAfter: invalid, clipboard: originalClipboard }),
         /insertAfter must be a string or null/,
       );
-      for (const field of ['comment', 'globalOrc', 'globalSco']) {
+      for (const field of ['comment', 'globalOrc', 'globalSco', 'alwaysOn']) {
         const edit = { instrument: { target: original.id, text: '; changed', [field]: invalid } };
         const error = new RegExp(field + ' must be a string or null');
         assert.throws(() => doc.edit(edit), error);

@@ -142,6 +142,109 @@ fn reject_ambiguous_subchannels_and_deletion_of_a_pinned_origin() {
 }
 
 #[test]
+fn builder_drafts_replay_all_code_buffers_without_replacing_widgets() {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    let mut doc = load(XML);
+    let row = doc.instrument_targets().remove(0);
+    assert_eq!(row.always_on.as_deref(), Some(""));
+    let before = (save(&doc), state(&doc), doc.history_state());
+    let edit = ProjectEdit {
+        instrument: Some(InstrumentEdit {
+            target: row.id.clone(),
+            text: row.text.unwrap().replace("440", "330"),
+            always_on: Some("; Running <gain>".into()),
+            global_orc: Some("; Global controls <gain>".into()),
+            global_sco: Some("; Global score".into()),
+            comment: Some("Δ\t&\n".into()),
+        }),
+        ..Default::default()
+    };
+    let op = ProjectOperation::Text(doc.patch(None, edit));
+    let change = doc.submit(op).unwrap().unwrap();
+    let after = save(&doc);
+    assert_eq!(state(&doc), before.1);
+    let csd = doc.to_csd().unwrap();
+    assert!(csd.contains("; Running gk_blue_auto0") && csd.contains(", 330"));
+    let reopened = load(&after);
+    assert_eq!(reopened.to_csd().unwrap(), csd);
+    assert_eq!(save(&reopened), after);
+    let redo = doc.replay(&change.inverse).unwrap();
+    assert_eq!((save(&doc), state(&doc), doc.history_state()), before);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&doc), after);
+}
+
+#[test]
+fn a_new_always_on_name_cannot_collide_or_publish_sibling_edits() {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    let xml = XML.replace(r#"arrangementId="1""#,r#"arrangementId="Lead""#)
+        .replace("</arrangement>",r#"<instrumentAssignment arrangementId="Lead_alwaysOn" isEnabled="true"><instrument type="blue.orchestra.GenericInstrument"/></instrumentAssignment></arrangement>"#);
+    let mut doc = load(&xml);
+    let before = (save(&doc), doc.revision());
+    for (index, error) in [
+        EditError::ArrangementGeneratedId,
+        EditError::MissingInstrumentTarget,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let edit = ProjectEdit {
+            title: Some("Rejected".into()),
+            instrument: Some(InstrumentEdit {
+                target: doc.instrument_targets()[index].id.clone(),
+                text: "; new code".into(),
+                always_on: Some("k1 init 1".into()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert_eq!(doc.edit(edit).unwrap_err(), error);
+        assert_eq!((save(&doc), doc.revision()), before);
+    }
+}
+
+#[test]
+fn a_widget_expanding_into_always_on_code_cannot_claim_an_existing_name() {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    let xml=XML.replace(r#"arrangementId="1""#,r#"arrangementId="Lead""#)
+        .replace("<value>Example</value>", "<value/>")
+        .replace("</instrument>", "<alwaysOnInstrumentText>&lt;desc&gt;</alwaysOnInstrumentText></instrument>")
+        .replace("</arrangement>",r#"<instrumentAssignment arrangementId="Lead_alwaysOn" isEnabled="true"><instrument type="blue.orchestra.GenericInstrument"><instrumentText>kOne init 2</instrumentText></instrument></instrumentAssignment></arrangement>"#)
+        .replace(r#"<preset name="Loud" uniqueId="loud">"#,r#"<preset name="Loud" uniqueId="loud"><setting name="desc">kOne init 1</setting>"#);
+    let mut doc = load(&xml);
+    let prior = (save(&doc), doc.revision());
+    let row = doc.instrument_targets().remove(0);
+    let edit = ProjectEdit {
+        instrument: Some(InstrumentEdit {
+            target: row.id,
+            text: row.text.unwrap(),
+            always_on: Some("kOne init 1".into()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(
+        doc.edit(edit).unwrap_err(),
+        EditError::ArrangementGeneratedId
+    );
+    for edit in [
+        BsbEdit::SetText {
+            widget: "note".into(),
+            value: "kOne init 1".into(),
+        },
+        BsbEdit::Recall {
+            preset: "loud".into(),
+        },
+    ] {
+        assert_eq!(
+            doc.submit(op(&doc, edit)).unwrap_err(),
+            EditError::ArrangementGeneratedId
+        );
+    }
+    assert_eq!((save(&doc), doc.revision()), prior);
+}
+
+#[test]
 fn a_continuous_slider_reuses_the_exact_submitted_value() {
     let mut doc = load(&XML.replace(
         "<value>0.1</value><bdresolution>0.05",

@@ -614,3 +614,12 @@ The document SHALL expose typed interface data and support reversible instrument
 
 - **WHEN** the target is stale, a binding is ambiguous, a member is invalid or a value is under automation
 - **THEN** the edit fails before any part is published, preserving the prior revision and redo history
+
+### Requirement: BlueSynthBuilder instrument drafts
+
+A builder instrument SHALL accept reversible edits to its code, always-on text, globals and comments without replacing controls or UDO definitions.
+
+#### Scenario: Edit a builder
+
+- **WHEN** an instrument draft is applied and saved
+- **THEN** undo and redo preserve the assignment, interface and unrelated project data and reload retains the applied code

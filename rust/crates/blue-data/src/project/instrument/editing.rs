@@ -1,6 +1,8 @@
 //! Authored arrangement changes and their private history inverses.
 mod references;
 
+pub(in crate::project) use references::check_always_on;
+
 use super::{Assignment, Builder, GENERIC, GenericInstrument};
 use crate::project::{
     AssignmentKey, BlueData, ChangeKind, EditError, ProjectDocument,
@@ -364,6 +366,10 @@ fn prepare(
                 edit,
             )? {
                 return Ok(None);
+            }
+            let code = &assignments[slot].instrument.always_on;
+            if code.contains('<') {
+                references::check_builder(project, slot, next, code, false)?;
             }
             Restore::Bsb { key, state }
         }

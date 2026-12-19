@@ -1,0 +1,252 @@
+//! One reusable measured surface per Orchestra. The binding follows the
+//! document-local assignment key, which includes the document identity.
+mod gesture;
+mod layout;
+mod menu;
+mod paint;
+
+use super::{PanelKey, Workbench};
+use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
+use crate::style::{palette, scale, unit};
+use blue_data::project::{ArrangementEdit, BsbEdit, BsbInterface, ProjectOperation};
+use gesture::{Drag, Frame};
+use gpui_kit::{component::scroll::ScrollableElement, *};
+use layout::Layout;
+use std::{cell::Cell, rc::Rc};
+
+const INTERFACE_FILL: u32 = 0x26334c;
+
+#[derive(Clone, PartialEq, Eq)]
+struct Binding {
+    target: String,
+    revision: u32,
+}
+
+impl Binding {
+    fn current(project: &ProjectEditor) -> Option<Self> {
+        if project.instrument_tab() != InstrumentTab::Interface {
+            return None;
+        }
+        Some(Self {
+            target: project.selected_instrument()?.into(),
+            revision: project.history()?.document().revision(),
+        })
+    }
+}
+
+pub(super) struct BsbSurface {
+    project: Entity<ProjectEditor>,
+    owner: WeakEntity<Workbench>,
+    binding: Option<Binding>,
+    interface: Option<Rc<BsbInterface>>,
+    layout: Option<Rc<Layout>>,
+    error: Option<String>,
+    frame: Rc<Cell<Option<Frame>>>,
+    focus: FocusHandle,
+    stops: Vec<ControlFocus>,
+    drag: Option<Drag>,
+}
+
+struct ControlFocus {
+    index: usize,
+    rect: layout::Rect,
+    handle: FocusHandle,
+}
+
+impl EventEmitter<ProjectOperation> for BsbSurface {}
+
+impl BsbSurface {
+    pub(super) fn new(
+        project: Entity<ProjectEditor>,
+        owner: WeakEntity<Workbench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.subscribe(&project, |this, _, _: &DraftReplaced, cx| {
+            this.refresh(cx);
+        })
+        .detach();
+        let mut surface = Self {
+            project,
+            owner,
+            binding: None,
+            interface: None,
+            layout: None,
+            error: None,
+            frame: Rc::default(),
+            focus: cx.focus_handle(),
+            stops: Vec::new(),
+            drag: None,
+        };
+        surface.refresh(cx);
+        surface
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let p = self.project.read(cx);
+        let binding = Binding::current(p);
+        if self.binding == binding {
+            return;
+        }
+        if self.binding.as_ref().map(|b| &b.target) != binding.as_ref().map(|b| &b.target) {
+            self.stops.clear();
+        }
+        self.binding = binding;
+        self.drag = None;
+        self.frame.set(None);
+        self.error = None;
+        self.interface = None;
+        self.layout = None;
+        if let Some(binding) = &self.binding
+            && let Some(history) = p.history()
+        {
+            match history.document().bsb_interface(&binding.target) {
+                Ok(interface) => {
+                    let layout = Layout::new(&interface, cx);
+                    // The performance editor cannot reorder widgets. Preserve
+                    // keyboard focus across value changes on this assignment.
+                    let mut old = std::mem::take(&mut self.stops).into_iter();
+                    for (index, item) in layout.items.iter().enumerate() {
+                        if matches!(&item.widget.kind,blue_data::project::BsbKind::Knob{binding,..} if binding.lock.is_none())
+                        {
+                            let handle = old
+                                .next()
+                                .filter(|s| s.index == index)
+                                .map_or_else(|| cx.focus_handle().tab_stop(true), |s| s.handle);
+                            self.stops.push(ControlFocus {
+                                index,
+                                rect: item.body,
+                                handle,
+                            });
+                        }
+                    }
+                    self.layout = Some(Rc::new(layout));
+                    self.interface = Some(Rc::new(interface));
+                }
+                Err(err) => self.error = Some(err.to_string()),
+            }
+        }
+        cx.notify();
+    }
+
+    fn current(&self, binding: &Binding, window: &Window, cx: &App) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        let owner = owner.read(cx);
+        let Some(pane) = owner.pane_for(PanelKey::Orchestra, cx) else {
+            return false;
+        };
+        let id = pane.entity_id().into();
+        self.binding.as_ref() == Some(binding)
+            && owner.panel_window(id, cx) == window.window_handle()
+            && owner.active_panel(id, cx)
+            && Binding::current(self.project.read(cx)).as_ref() == Some(binding)
+    }
+
+    fn submit(
+        &mut self,
+        binding: &Binding,
+        edit: BsbEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current(binding, window, cx) {
+            return;
+        }
+        if let Some(history) = self.project.read(cx).history() {
+            let patch = history.document().arrangement_patch(ArrangementEdit::Bsb {
+                target: binding.target.clone(),
+                edit,
+            });
+            cx.emit(ProjectOperation::Arrangement(patch));
+        }
+    }
+}
+
+impl Render for BsbSurface {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
+            .flex_1()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(INTERFACE_FILL));
+        let Some(layout) = self.layout.clone() else {
+            return panel
+                .text_color(rgb(palette::MUTED))
+                .p(unit(12.))
+                .child(self.error.clone().unwrap_or_default());
+        };
+        let frame = self.frame.clone();
+        let view = cx.weak_entity();
+        let preview = self.drag.as_ref().map(|d| (d.index, d.preview.clone()));
+        let content = div()
+            .id("bsb-performance")
+            .debug_selector(|| "bsb-performance".into())
+            .relative()
+            .flex_none()
+            .w(unit(layout.width))
+            .h(unit(layout.height))
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_key_down(cx.listener(Self::key))
+            .children(self.stops.iter().map(|stop| {
+                let r = stop.rect;
+                let name = layout.items[stop.index].widget.name.clone();
+                div()
+                    .id(("bsb-stop", stop.index))
+                    .absolute()
+                    .left(unit(r.x))
+                    .top(unit(r.y))
+                    .w(unit(r.w))
+                    .h(unit(r.h))
+                    .track_focus(&stop.handle)
+                    .tab_index(0)
+                    .aria_label(name)
+                    .cursor_pointer()
+                    .focus_visible(|s| s.border_1().border_color(rgb(palette::FOCUS)))
+            }))
+            .child(
+                canvas(
+                    |_, _, _| {},
+                    move |bounds, (), window, cx| {
+                        let space = Frame::new(bounds, window, cx);
+                        if frame.replace(Some(space)) != Some(space) && preview.is_some() {
+                            let pending = view.clone();
+                            cx.defer(move |cx| {
+                                let _ = pending.update(cx, |this, cx| {
+                                    if this
+                                        .drag
+                                        .as_ref()
+                                        .is_some_and(|d| Some(d.frame) != this.frame.get())
+                                    {
+                                        this.cancel(cx);
+                                    }
+                                });
+                            });
+                        }
+                        paint::paint(
+                            &layout,
+                            bounds.origin,
+                            scale(window.rem_size()),
+                            preview,
+                            window,
+                            cx,
+                        );
+                        Self::capture(view, window);
+                    },
+                )
+                .size_full(),
+            );
+        panel.child(self.preset_bar(cx)).child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(content)
+                .overflow_scrollbar(),
+        )
+    }
+}

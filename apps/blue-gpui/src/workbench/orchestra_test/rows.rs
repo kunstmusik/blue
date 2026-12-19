@@ -112,7 +112,15 @@ fn add_name_renumber_compose_and_save_replay_as_four_history_entries(cx: &mut Te
 #[ignore = "requires the current Blue Engine with Csound 7, renders only to a temporary file"]
 fn offline_arrangement_plays_the_authored_instrument_after_reopening(cx: &mut TestAppContext) {
     let csd = author_instrument(cx);
-    let wave = crate::engine::Player::render_test_wave(&csd);
+    let peak = tone_peak(&csd);
+    assert!(
+        (2600..=2640).contains(&peak),
+        "unexpected sample peak {peak}"
+    );
+}
+
+pub(super) fn tone_peak(csd: &str) -> u16 {
+    let wave = crate::engine::Player::render_test_wave(csd);
     assert_eq!(&wave[..4], b"RIFF");
     assert_eq!(&wave[8..12], b"WAVE");
     let mut chunks = &wave[12..];
@@ -138,19 +146,13 @@ fn offline_arrangement_plays_the_authored_instrument_after_reopening(cx: &mut Te
                 (109..=111).contains(&cycles),
                 "unexpected zero crossings {cycles}"
             );
-            let peak = samples
+            return samples
                 .as_chunks::<2>()
                 .0
                 .iter()
                 .map(|v| i16::from_le_bytes([v[0], v[1]]).unsigned_abs())
                 .max()
                 .unwrap();
-            // The fixture has one 440 Hz sine at 0.08 full scale.
-            assert!(
-                (2600..=2640).contains(&peak),
-                "unexpected sample peak {peak}"
-            );
-            break;
         }
         chunks = &chunks[8 + len + len % 2..];
     }

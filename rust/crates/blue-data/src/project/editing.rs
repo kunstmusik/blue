@@ -35,6 +35,9 @@ pub struct InstrumentTarget {
     pub comment: Option<String>,
     pub global_orc: Option<String>,
     pub global_sco: Option<String>,
+    /// Present only for BlueSynthBuilder, including an empty always-on tab.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub always_on: Option<String>,
     pub udo_code: Option<String>,
 }
 
@@ -50,6 +53,8 @@ pub struct InstrumentEdit {
     pub global_orc: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub global_sco: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub always_on: Option<String>,
 }
 
 // serde's derived struct decoder also accepts [target, text]. An edit must
@@ -64,6 +69,7 @@ impl<'de> Deserialize<'de> for InstrumentEdit {
             comment: Option<String>,
             global_orc: Option<String>,
             global_sco: Option<String>,
+            always_on: Option<String>,
         }
         let Fields {
             target,
@@ -71,6 +77,7 @@ impl<'de> Deserialize<'de> for InstrumentEdit {
             comment,
             global_orc,
             global_sco,
+            always_on,
         } = named_with_description(deserializer, "an instrument edit object")?;
         Ok(Self {
             target,
@@ -78,6 +85,7 @@ impl<'de> Deserialize<'de> for InstrumentEdit {
             comment,
             global_orc,
             global_sco,
+            always_on,
         })
     }
 }
@@ -136,6 +144,13 @@ named_patch! { ProjectPatch {
     edit: ProjectEdit,
 } }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum TextOrigin {
+    Command,
+    Replay,
+    Wire,
+}
+
 impl ProjectDocument {
     pub fn revision(&self) -> u32 {
         self.revision
@@ -173,18 +188,19 @@ impl ProjectDocument {
             .zip(self.identities.assignments())
             .map(|(assignment, &key)| {
                 let voice = &assignment.instrument;
-                let generic = voice.kind == GENERIC;
+                let editable = voice.kind == GENERIC || voice.has_widgets();
                 InstrumentTarget {
                     id: instrument_id(&self.document, key),
                     arrangement_id: assignment.id.clone(),
                     name: voice.name.clone(),
                     kind: voice.kind,
                     enabled: assignment.enabled,
-                    text: generic.then(|| voice.text.clone()),
-                    comment: generic.then(|| voice.comment.clone()),
-                    global_orc: generic.then(|| voice.global_orc.clone()),
-                    global_sco: generic.then(|| voice.global_sco.clone()),
-                    udo_code: generic.then(|| voice.opcodes.render()),
+                    text: editable.then(|| voice.text.clone()),
+                    comment: editable.then(|| voice.comment.clone()),
+                    global_orc: editable.then(|| voice.global_orc.clone()),
+                    global_sco: editable.then(|| voice.global_sco.clone()),
+                    always_on: voice.has_widgets().then(|| voice.always_on.clone()),
+                    udo_code: editable.then(|| voice.opcodes.render()),
                 }
             })
             .collect()
@@ -246,6 +262,7 @@ impl ProjectDocument {
         &mut self,
         target: Option<&str>,
         edit: &mut ProjectEdit,
+        origin: TextOrigin,
     ) -> Result<Option<super::ChangeKind>, EditError> {
         if edit.title.as_deref().is_some_and(|s| !valid_text(s))
             || edit.score_text.as_deref().is_some_and(|s| !valid_text(s))
@@ -255,6 +272,7 @@ impl ProjectDocument {
                     e.comment.as_ref(),
                     e.global_orc.as_ref(),
                     e.global_sco.as_ref(),
+                    e.always_on.as_ref(),
                 ]
                 .into_iter()
                 .flatten()
@@ -274,11 +292,24 @@ impl ProjectDocument {
                 .identities
                 .assignment_slot(key)
                 .ok_or(EditError::MissingInstrumentTarget)?;
+            if origin != TextOrigin::Replay
+                && let Some(text) = &change.always_on
+            {
+                super::instrument::editing::check_always_on(
+                    project,
+                    index,
+                    text,
+                    origin == TextOrigin::Wire,
+                )?;
+            }
             let assignment = project
                 .assignment
                 .iter_mut()
                 .nth(index)
-                .filter(|a| a.instrument.kind == GENERIC)
+                .filter(|a| {
+                    a.instrument.has_widgets()
+                        || (a.instrument.kind == GENERIC && change.always_on.is_none())
+                })
                 .ok_or(EditError::MissingInstrumentTarget)?;
             Some((&mut assignment.instrument, change))
         } else {
@@ -319,6 +350,7 @@ impl ProjectDocument {
                 (&mut voice.comment, &mut edit.comment),
                 (&mut voice.global_orc, &mut edit.global_orc),
                 (&mut voice.global_sco, &mut edit.global_sco),
+                (&mut voice.always_on, &mut edit.always_on),
             ] {
                 if let Some(proposed) = value {
                     changed |= swap((current, proposed));

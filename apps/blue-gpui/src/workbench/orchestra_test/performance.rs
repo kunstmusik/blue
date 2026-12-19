@@ -1,0 +1,141 @@
+use super::{Playback, rows::tone_peak, show};
+use crate::{project::ProjectEditor, test_support::open_score};
+use gpui_kit::{self as gpui, App, Modifiers, MouseButton, TestAppContext, point, px};
+
+const STUDY: &str = include_str!("../../../../../rust/crates/blue-data/tests/bsb-controls.blue");
+
+fn change_gain(cx: &mut TestAppContext) -> (String, String) {
+    let (dir, shell, mut view) = open_score(cx, STUDY, true);
+    show(&mut view, &shell);
+    let project = cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.clone()
+    });
+    let initial = cx.read(|cx| project.read(cx).csd().unwrap().to_string());
+    assert!(initial.contains("gk_blue_auto0 init 0.25"));
+    let area = view.debug_bounds("bsb-performance").unwrap();
+    // Measured nested dial at 23,59. Its top is halfway along the sweep.
+    let down = area.origin + point(px(34.), px(89.));
+    let top = area.origin + point(px(53.), px(66.));
+    for cancel in [true, false] {
+        view.simulate_mouse_down(down, MouseButton::Left, Modifiers::default());
+        view.simulate_mouse_move(top, Some(MouseButton::Left), Modifiers::default());
+        view.run_until_parked();
+        cx.read(|cx| assert!(!project.read(cx).history().unwrap().dirty()));
+        if cancel {
+            view.simulate_keystrokes("escape");
+        }
+        view.simulate_mouse_up(top, MouseButton::Left, Modifiers::default());
+        view.run_until_parked();
+        if cancel {
+            cx.read(|cx| assert!(project.read(cx).history().unwrap().undo_label().is_none()));
+        }
+    }
+    let next = cx.read(|cx| {
+        let project = project.read(cx);
+        let h = project.history().unwrap();
+        assert_eq!(h.undo_label(), Some("Change BlueSynthBuilder control"));
+        assert!(h.dirty());
+        project.csd().unwrap().to_string()
+    });
+    assert!(next.contains("gk_blue_auto0 init 0.5"));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let reloaded = ProjectEditor::open(dir.path().join("score.blue"), true);
+    assert_eq!(&*reloaded.csd().unwrap(), next.as_str());
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert_eq!(&*p.csd().unwrap(), initial.as_str());
+        assert!(p.history().unwrap().dirty());
+        assert!(p.history().unwrap().undo_label().is_none());
+    });
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert_eq!(&*p.csd().unwrap(), next.as_str());
+        assert!(!p.history().unwrap().dirty());
+    });
+    (initial, next)
+}
+
+#[gpui::test]
+fn keyboard_control_focus_does_not_follow_a_click_on_a_label(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, STUDY, true);
+    show(&mut view, &shell);
+    let start = view.debug_bounds("bsb-performance").unwrap().origin;
+    let result = |cx: &App| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.read(cx).csd().unwrap().to_string()
+    };
+    view.simulate_click(start + point(px(53.), px(66.)), Modifiers::default());
+    view.run_until_parked();
+    view.simulate_keystrokes("up");
+    view.run_until_parked();
+    let changed = cx.read(result);
+    assert!(changed.contains("gk_blue_auto0 init 0.51"));
+    view.simulate_click(start + point(px(110.), px(54.)), Modifiers::default());
+    view.simulate_keystrokes("end");
+    view.run_until_parked();
+    assert_eq!(cx.read(result), changed);
+}
+
+#[gpui::test]
+fn zoom_cancels_old_gesture_and_scales_the_replacement_hit_area(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, STUDY, true);
+    show(&mut view, &shell);
+    let first = view.debug_bounds("bsb-performance").unwrap().origin + point(px(53.), px(66.));
+    view.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    view.dispatch_action(crate::zoom::ZoomIn);
+    view.dispatch_action(crate::zoom::ZoomIn);
+    view.run_until_parked();
+    view.simulate_mouse_up(first, MouseButton::Left, Modifiers::default());
+    view.run_until_parked();
+    let project = cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        assert!(!p.read(cx).history().unwrap().dirty());
+        p.clone()
+    });
+    let area = view.debug_bounds("bsb-performance").unwrap();
+    assert!((f32::from(area.size.width) - 594. * 1.2).abs() < 1.);
+    view.simulate_click(
+        area.origin + point(px(53. * 1.2), px(66. * 1.2)),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(
+            project
+                .read(cx)
+                .csd()
+                .unwrap()
+                .contains("gk_blue_auto0 init 0.5")
+        )
+    });
+}
+
+#[gpui::test]
+fn knob_preview_escape_release_save_and_history(cx: &mut TestAppContext) {
+    change_gain(cx);
+}
+
+#[gpui::test]
+#[ignore = "requires the current Blue Engine with Csound 7, temporary WAV files only"]
+fn offline_nested_knob_changes_gain_after_reopening(cx: &mut TestAppContext) {
+    let (before, after) = change_gain(cx);
+    let peaks = (tone_peak(&before), tone_peak(&after));
+    assert!(
+        (1300..=1320).contains(&peaks.0) && (2600..=2640).contains(&peaks.1),
+        "{peaks:?}"
+    );
+    eprintln!("Nested 440 Hz gain control, PCM peaks {peaks:?}");
+}

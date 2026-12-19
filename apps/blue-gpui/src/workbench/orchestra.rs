@@ -1,5 +1,5 @@
 //! The project owns selection and draft buffers. Orchestra presents those
-//! buffers and owns the local split and the tab to return to from Comments.
+//! buffers and owns the local split and the performance surface.
 mod arrangement;
 mod field;
 mod menu;
@@ -42,11 +42,22 @@ const EDITOR_TABS: [TabItem; 4] = [
     ),
 ];
 
+const BUILDER_CODE_TABS: [TabItem; 4] = [
+    EDITOR_TABS[0],
+    (
+        "orchestra-tab-always-on",
+        "Always On",
+        InstrumentTab::AlwaysOn,
+    ),
+    EDITOR_TABS[2],
+    EDITOR_TABS[3],
+];
+
 pub(super) struct Orchestra {
     project: Entity<ProjectEditor>,
     owner: WeakEntity<super::Workbench>,
     viewport: CodeViewport,
-    inner_tab: InstrumentTab,
+    surface: Entity<super::bsb::BsbSurface>,
     split: split::Split,
     field: Option<field::Field>,
     clipboard: Option<InstrumentClipboard>,
@@ -61,11 +72,16 @@ impl Orchestra {
     ) -> Self {
         cx.subscribe(&project, |_, _, _: &DraftReplaced, cx| cx.notify())
             .detach();
+        let surface = cx.new(|cx| super::bsb::BsbSurface::new(project.clone(), owner.clone(), cx));
+        cx.subscribe(&surface, |_, _, op: &ProjectOperation, cx| {
+            cx.emit(op.clone());
+        })
+        .detach();
         Self {
             project,
             owner,
             viewport: Default::default(),
-            inner_tab: InstrumentTab::Body,
+            surface,
             split: split::Split::new(cx),
             field: None,
             clipboard: None,
@@ -84,14 +100,9 @@ impl Orchestra {
         if project.selected_instrument() != Some(owner) {
             return;
         }
-        let active = project.instrument_tab();
-        if tab == InstrumentTab::Comments && active != InstrumentTab::Comments {
-            self.inner_tab = active;
-        }
         self.project.update(cx, |project, cx| {
             project.set_instrument_tab(tab, window, cx)
         });
-        cx.notify();
     }
 
     fn tabs(
@@ -100,6 +111,7 @@ impl Orchestra {
         owner: &str,
         tabs: &[TabItem],
         active: InstrumentTab,
+        bottom: bool,
         cx: &Context<Self>,
     ) -> Tabs {
         Tabs::new(strip)
@@ -112,7 +124,11 @@ impl Orchestra {
             .gap_x(unit(4.))
             .bg(rgb(palette::SIDEBAR))
             .text_size(unit(13.))
-            .border_b_1()
+            .when_else(
+                bottom,
+                |strip| strip.border_t_1(),
+                |strip| strip.border_b_1(),
+            )
             .border_color(rgb(palette::SURFACE_EDGE))
             .children(tabs.iter().map(|&(selector, label, tab)| {
                 let owner = owner.to_owned();
@@ -126,7 +142,7 @@ impl Orchestra {
                     .max_w_full()
                     .h(unit(34.))
                     .px(unit(12.))
-                    .pb(unit(2.))
+                    .when_else(bottom, |tab| tab.pt(unit(2.)), |tab| tab.pb(unit(2.)))
                     .text_color(rgb(if selected {
                         palette::BRIGHT
                     } else {
@@ -142,7 +158,7 @@ impl Orchestra {
                                 .absolute()
                                 .left_0()
                                 .right_0()
-                                .bottom_0()
+                                .when_else(bottom, |line| line.top_0(), |line| line.bottom_0())
                                 .h(unit(2.))
                                 .bg(rgb(palette::PRIMARY)),
                         )
@@ -174,61 +190,112 @@ impl Orchestra {
         let Some(_) = project.instrument_editor(InstrumentTab::Body) else {
             let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
             return panel.child(editor_header()).child(guidance(format!(
-                "{kind} editing is unavailable. Select a GenericInstrument to edit Csound text."
+                "{kind} editing is unavailable. Select a GenericInstrument or BlueSynthBuilder to edit Csound text."
             )));
         };
 
         let active = project.instrument_tab();
         let in_comments = active == InstrumentTab::Comments;
-        let inner = if in_comments { self.inner_tab } else { active };
+        let builder = item.always_on.is_some();
+        let builder_code = project.instrument_code_tab();
         let outer = [
-            ("orchestra-tab-editor", "Instrument Editor", inner),
+            (
+                "orchestra-tab-editor",
+                "Instrument Editor",
+                project.instrument_content_tab(),
+            ),
             (
                 "orchestra-tab-comments",
                 "Comments",
                 InstrumentTab::Comments,
             ),
         ];
-        panel
-            .child(self.tabs("orchestra-editor-tabs", &item.id, &outer, active, cx))
-            .when(!in_comments, |el| {
-                el.child(self.tabs("orchestra-code-tabs", &item.id, &EDITOR_TABS, active, cx))
-            })
-            .child(if active == InstrumentTab::Udo {
-                udo_view(item.udo_code.as_deref().unwrap_or_default(), cx)
-            } else if let Some(input) = project.instrument_editor(active) {
-                if in_comments {
-                    comments_view(input, cx)
-                } else {
-                    let (selector, label) = match active {
-                        InstrumentTab::GlobalOrc => {
-                            ("instrument-global-orc", "Global orchestra code")
-                        }
-                        InstrumentTab::GlobalSco => ("instrument-global-sco", "Global score code"),
-                        _ => ("instrument-body", "GenericInstrument body"),
-                    };
-                    div()
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_h_0()
-                        .p(unit(12.))
-                        .child(
-                            code_frame().py(unit(8.)).child(
-                                self.viewport
-                                    .element_with(input, label, |editor| {
-                                        editor
-                                            .appearance(false)
-                                            .bg(rgb(EDITOR_FILL))
-                                            .line_height(unit(18.2))
-                                    })
-                                    .debug_selector(move || selector.into()),
-                            ),
-                        )
-                }
-            } else {
-                guidance("Select another instrument tab.".into())
-            })
+        let panel =
+            panel.child(self.tabs("orchestra-editor-tabs", &item.id, &outer, active, false, cx));
+        let input = project.instrument_editor(active);
+        if in_comments {
+            return panel.children(input.map(|input| comments_view(input, cx)));
+        }
+        let panel = if builder {
+            let builder_tabs = [
+                (
+                    "orchestra-tab-interface",
+                    "Interface",
+                    InstrumentTab::Interface,
+                ),
+                ("orchestra-tab-code", "Code", builder_code),
+                EDITOR_TABS[1],
+            ];
+            panel.child(self.tabs(
+                "orchestra-builder-tabs",
+                &item.id,
+                &builder_tabs,
+                active,
+                false,
+                cx,
+            ))
+        } else {
+            panel.child(self.tabs(
+                "orchestra-code-tabs",
+                &item.id,
+                &EDITOR_TABS,
+                active,
+                false,
+                cx,
+            ))
+        };
+
+        match active {
+            InstrumentTab::Interface => panel.child(self.surface.clone()),
+            InstrumentTab::Udo => {
+                panel.child(udo_view(item.udo_code.as_deref().unwrap_or_default(), cx))
+            }
+            _ => panel
+                .children(input.map(|input| self.code_view(input, active, builder)))
+                .when(builder, |panel| {
+                    panel.child(self.tabs(
+                        "orchestra-code-tabs",
+                        &item.id,
+                        &BUILDER_CODE_TABS,
+                        active,
+                        true,
+                        cx,
+                    ))
+                }),
+        }
+    }
+
+    fn code_view(
+        &self,
+        input: &Entity<gpui_kit::component::input::EditorState>,
+        active: InstrumentTab,
+        builder: bool,
+    ) -> Div {
+        let (selector, label) = match active {
+            InstrumentTab::AlwaysOn => ("instrument-always-on", "Always-on instrument code"),
+            InstrumentTab::GlobalOrc => ("instrument-global-orc", "Global orchestra code"),
+            InstrumentTab::GlobalSco => ("instrument-global-sco", "Global score code"),
+            _ if builder => ("instrument-body", "BlueSynthBuilder body"),
+            _ => ("instrument-body", "GenericInstrument body"),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h_0()
+            .p(unit(12.))
+            .child(
+                code_frame().py(unit(8.)).child(
+                    self.viewport
+                        .element_with(input, label, |editor| {
+                            editor
+                                .appearance(false)
+                                .bg(rgb(EDITOR_FILL))
+                                .line_height(unit(18.2))
+                        })
+                        .debug_selector(move || selector.into()),
+                ),
+            )
     }
 }
 

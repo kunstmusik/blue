@@ -75,17 +75,25 @@ impl ScoreSelection {
 fn instrument_label(old: &InstrumentEdit, next: &InstrumentEdit) -> &'static str {
     let changed =
         |old: Option<&str>, next: Option<&str>| next.is_some_and(|value| old != Some(value));
-    match (
+    let fields = [
         old.text != next.text,
+        changed(old.always_on.as_deref(), next.always_on.as_deref()),
         changed(old.global_orc.as_deref(), next.global_orc.as_deref()),
         changed(old.global_sco.as_deref(), next.global_sco.as_deref()),
         changed(old.comment.as_deref(), next.comment.as_deref()),
-    ) {
-        (true, false, false, false) => "Edit GenericInstrument body",
-        (false, true, false, false) => "Edit GenericInstrument global orchestra",
-        (false, false, true, false) => "Edit GenericInstrument global score",
-        (false, false, false, true) => "Edit GenericInstrument comments",
-        _ => "Edit GenericInstrument fields",
+    ];
+    match (old.always_on.is_some(), fields) {
+        (false, [true, false, false, false, false]) => "Edit GenericInstrument body",
+        (false, [false, false, true, false, false]) => "Edit GenericInstrument global orchestra",
+        (false, [false, false, false, true, false]) => "Edit GenericInstrument global score",
+        (false, [false, false, false, false, true]) => "Edit GenericInstrument comments",
+        (false, _) => "Edit GenericInstrument fields",
+        (true, [true, false, false, false, false]) => "Edit BlueSynthBuilder body",
+        (true, [false, true, false, false, false]) => "Edit BlueSynthBuilder always-on code",
+        (true, [false, false, true, false, false]) => "Edit BlueSynthBuilder global orchestra",
+        (true, [false, false, false, true, false]) => "Edit BlueSynthBuilder global score",
+        (true, [false, false, false, false, true]) => "Edit BlueSynthBuilder comments",
+        (true, _) => "Edit BlueSynthBuilder fields",
     }
 }
 
@@ -304,6 +312,7 @@ mod tests {
         let old = InstrumentEdit {
             target: original.id.clone(),
             text: original.text.clone().unwrap(),
+            always_on: original.always_on.clone(),
             comment: original.comment.clone(),
             global_orc: original.global_orc.clone(),
             global_sco: original.global_sco.clone(),

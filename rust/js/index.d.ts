@@ -462,11 +462,13 @@ export interface InstrumentTarget {
   name: string;
   kind: string;
   enabled: boolean;
-  /** Editable GenericInstrument body, or null for another instrument class. */
+  /** Editable GenericInstrument or BlueSynthBuilder body, otherwise null. */
   text: string | null;
   comment: string | null;
   globalOrc: string | null;
   globalSco: string | null;
+  /** Present for a BlueSynthBuilder, including an empty string. */
+  alwaysOn?: string;
   /** Rendered instrument opcodes for inspection. */
   udoCode: string | null;
 }
@@ -554,6 +556,7 @@ export interface ProjectEdit {
     comment?: string | null;
     globalOrc?: string | null;
     globalSco?: string | null;
+    alwaysOn?: string | null;
   } | null;
 }
 

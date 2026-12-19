@@ -48,7 +48,11 @@ async function withSession(handle, disk, openSession, signal, pythonProcessor) {
 // JSON coerces non-finite numbers to null, which would silently omit these fields.
 function validateOptionalEditString(key, value) {
   if (
-    (key === 'insertAfter' || key === 'comment' || key === 'globalOrc' || key === 'globalSco') &&
+    (key === 'insertAfter' ||
+      key === 'comment' ||
+      key === 'globalOrc' ||
+      key === 'globalSco' ||
+      key === 'alwaysOn') &&
     value !== null &&
     value !== undefined &&
     typeof value !== 'string'

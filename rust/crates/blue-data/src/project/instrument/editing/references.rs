@@ -44,11 +44,73 @@ fn same_id(a: &str, b: &str) -> bool {
 }
 
 fn emitted_helper(assignment: &Assignment, id: &str) -> Option<String> {
-    let instrument = &assignment.instrument;
-    if instrument.always_on.trim().is_empty() && instrument.blue_x7.is_none() {
-        return None;
+    let helper = named_always_on_id(id)?;
+    let voice = &assignment.instrument;
+    (voice.blue_x7.is_some() || !voice.expand_controls(&voice.always_on, 0).trim().is_empty())
+        .then_some(helper)
+}
+
+/// The helper is emitted only after expanding the authored code. A text
+/// field or a preset can therefore introduce it without touching the code.
+pub(super) fn check_builder(
+    project: &BlueData,
+    slot: usize,
+    builder: &super::Builder,
+    text: &str,
+    wire: bool,
+) -> Result<(), EditError> {
+    let current = &project.assignment.0[slot];
+    let Some(helper) = named_always_on_id(&current.id) else {
+        return Ok(());
+    };
+    if !current.enabled
+        || !project
+            .assignment
+            .iter()
+            .enumerate()
+            .any(|(other_slot, other)| {
+                slot != other_slot
+                    && other.enabled
+                    && (other.id == helper
+                        || emitted_helper(other, &other.id).as_ref() == Some(&helper))
+            })
+    {
+        return Ok(());
     }
-    named_always_on_id(id)
+    let before = emitted_helper(current, &current.id).is_some();
+    let after = !builder
+        .interface
+        .expand_controls(text, &builder.parameters, 0)
+        .trim()
+        .is_empty();
+    // Wire inverses are validated as new edits. A repair that could
+    // never be undone there is allowed only via opaque project history.
+    if before != after && (after || wire) {
+        return Err(EditError::ArrangementGeneratedId);
+    }
+    Ok(())
+}
+
+pub(in crate::project) fn check_always_on(
+    project: &BlueData,
+    slot: usize,
+    next: &str,
+    wire: bool,
+) -> Result<(), EditError> {
+    let voice = &project
+        .assignment
+        .0
+        .get(slot)
+        .ok_or(EditError::MissingInstrumentTarget)?
+        .instrument;
+    let builder = voice
+        .builder
+        .as_ref()
+        .ok_or(EditError::MissingInstrumentTarget)?;
+    if next == voice.always_on {
+        return Ok(());
+    }
+    check_builder(project, slot, builder, next, wire)
 }
 
 fn validate_id(

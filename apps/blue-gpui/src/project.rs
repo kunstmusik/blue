@@ -11,7 +11,7 @@ use blue_data::project::{
     ProjectOperation, ScoreTarget, Transport,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
-use draft::Draft;
+use draft::{Draft, InstrumentTabs};
 pub(crate) use draft::{InstrumentTab, Selection, Target};
 use gpui_kit::*;
 use session::{Edit, ProjectSession, Publication, Save};
@@ -64,7 +64,7 @@ pub struct ProjectEditor {
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
-    instrument_tab: InstrumentTab,
+    instrument_tabs: InstrumentTabs,
     pub(crate) message: String,
     prompt: Option<u64>,
     // A closed prompt still invalidates requests captured before it opened.
@@ -77,7 +77,7 @@ impl ProjectEditor {
         Self {
             session,
             draft: None,
-            instrument_tab: InstrumentTab::default(),
+            instrument_tabs: InstrumentTabs::default(),
             clipboard: None,
             piano_note_clipboard: None,
             inspection: None,

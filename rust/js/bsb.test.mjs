@@ -148,6 +148,47 @@ test(
     assert.equal(doc.saveXml(), saved);
     assert.equal(await doc.compile(), csd);
 
+    const voice = doc.instrumentTargets()[1];
+    assert.equal(voice.alwaysOn, '');
+    const draft = {
+      target: voice.id,
+      text: voice.text.replace('660', '550'),
+      alwaysOn: '; running <gain>',
+      comment: 'A & B',
+    };
+    const undo = doc.applyPatch(doc.patch(null, { instrument: draft }));
+    assert.deepEqual(doc.bsbInterface(voice.id), recalled);
+    assert.equal(doc.instrumentTargets()[1].alwaysOn, draft.alwaysOn);
+    assert.match(await doc.compile(), /; running gk_blue_auto0/);
+    doc.applyPatch(undo);
+    assert.equal(doc.saveXml(), saved);
+
+    // A public inverse is revalidated like every other wire request. Reject
+    // an edit that would strand an existing colliding helper on undo.
+    const conflict = readFileSync(
+      new URL('../crates/blue-data/tests/bsb-controls.blue', import.meta.url),
+      'utf8',
+    )
+      .replace('arrangementId="1"', 'arrangementId="Lead"')
+      .replace(
+        '</instrument>',
+        '<alwaysOnInstrumentText>kOne init 1</alwaysOnInstrumentText></instrument>',
+      )
+      .replace(
+        '</arrangement>',
+        '<instrumentAssignment arrangementId="Lead_alwaysOn" isEnabled="true"><instrument type="blue.orchestra.GenericInstrument"/></instrumentAssignment></arrangement>',
+      );
+    assert.ok(doc.load(conflict, 'conflict.blue', 'colliding').ok);
+    const [lead] = doc.instrumentTargets();
+    const prior = doc.saveXml();
+    const repair = doc.patch(null, {
+      title: 'Rejected',
+      instrument: { target: lead.id, text: lead.text, alwaysOn: '' },
+    });
+    assert.throws(() => doc.applyPatch(repair), /collides/);
+    assert.equal(doc.saveXml(), prior);
+    assert.equal(doc.revision(), repair.revision);
+
     assert.ok(JSON.parse(raw.loadXml(xml, 'strict.blue', 'strict')).ok);
     const [, rawTarget] = JSON.parse(raw.instrumentTargets());
     assert.equal(nestedKnob(JSON.parse(raw.bsbInterface(rawTarget.id))).id, widget);

@@ -5,7 +5,7 @@ use crate::{
 };
 use gpui_kit::{self as gpui, Entity, Focusable, TestAppContext, VisualTestContext};
 
-fn edit_page(
+pub(super) fn edit_page(
     view: &mut VisualTestContext,
     project: &Entity<ProjectEditor>,
     tab: InstrumentTab,

@@ -4,6 +4,7 @@
 use super::{
     EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectDocument, ProjectEdit,
     ProjectPatch, RenderRange, TransportPatch,
+    editing::TextOrigin,
     instrument::editing::ArrangementAction,
     markers::MarkerAction,
     score::{
@@ -301,7 +302,15 @@ impl ProjectDocument {
         travel: Option<&UndoRecord>,
     ) -> Result<Option<ProjectChange>, EditError> {
         let kind = match &mut operation {
-            UndoOperation::Text { target, edit } => self.swap_text(target.as_deref(), edit)?,
+            UndoOperation::Text { target, edit } => self.swap_text(
+                target.as_deref(),
+                edit,
+                if travel.is_some() {
+                    TextOrigin::Replay
+                } else {
+                    TextOrigin::Command
+                },
+            )?,
             UndoOperation::Arrangement(action) => self.swap_arrangement(action)?,
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,
@@ -393,7 +402,7 @@ impl ProjectDocument {
     // Legacy wire calls count every accepted patch, even an identical value.
     pub fn apply_patch(&mut self, mut patch: ProjectPatch) -> Result<ProjectPatch, EditError> {
         let next = self.checked_revision(&patch.document, Some(patch.revision))?;
-        self.swap_text(patch.target.as_deref(), &mut patch.edit)?;
+        self.swap_text(patch.target.as_deref(), &mut patch.edit, TextOrigin::Wire)?;
         self.publish_revision(next, None);
         patch.revision = self.revision;
         Ok(patch)

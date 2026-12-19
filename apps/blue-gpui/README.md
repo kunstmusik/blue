@@ -467,7 +467,18 @@ On the starter, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`
 and apply. **Generated CSD** shows the updated body and the next playback
 sounds an octave lower. Editing does not replace code in a running engine.
 
-Other instrument classes keep their data and have no GenericInstrument editor.
+For an existing BlueSynthBuilder, **Interface** opens in performance mode.
+Try the [control study](../../rust/crates/blue-data/tests/bsb-controls.blue)
+on a copy. Drag Gain around the dial or use Tab and the arrow keys. Escape
+cancels an active drag. Choose **Presets → Dynamics → Loud** to change several
+values at once. One Undo restores the previous settings. Press Play again
+to hear committed changes. Automated controls keep their automation.
+
+Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
+**Global Sco**. Apply or discard pending changes before adjusting controls.
+**Comments** shares the same draft. **UDO** is read-only. Interface design,
+preset management and live parameter changes remain future work.
+Other instrument classes keep their data.
 
 ### Manage the arrangement
 

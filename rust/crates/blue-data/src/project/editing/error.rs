@@ -136,7 +136,7 @@ impl fmt::Display for EditError {
             Self::InvalidBsbPreset => "Preset contains an invalid control value",
             Self::InvalidBsbChannel => "The selected subchannel is unavailable",
             Self::InvalidInstrumentTarget => "Invalid instrument target",
-            Self::MissingInstrumentTarget => "Missing GenericInstrument target",
+            Self::MissingInstrumentTarget => "Missing or incompatible editable instrument target",
             Self::MissingAssignmentTarget => "Instrument assignment no longer exists",
             Self::InvalidArrangementId => "Instrument ID must be a positive number or a Csound name",
             Self::DuplicateArrangementId => "Instrument ID is already assigned",
