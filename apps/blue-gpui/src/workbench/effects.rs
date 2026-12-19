@@ -1,5 +1,6 @@
 //! Effect windows belong to one Workbench, outside its restorable dock layout.
 //! A window owns a performance surface, never a second document or Player.
+pub(super) mod definition;
 mod frame;
 pub(super) use frame::EffectFrame;
 

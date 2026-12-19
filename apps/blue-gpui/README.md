@@ -548,6 +548,13 @@ history and take effect on the next run. To try two instances, open
 [the insert study](../../rust/crates/blue-data/tests/mixer-insert-study.blue)
 and compare the Gain controls on either side of Master.
 
+Right-click an effect and choose **Edit Effect Definition** to change its name,
+input and output counts, style, interface, Csound code or comments. In
+**Interface**, switch on **Edit Mode** to design the controls. The **UDO** tab
+shows the embedded opcodes read-only. **OK** applies the whole draft as one
+undo step. **Cancel** discards it. If the project changes in another window
+or Save As changes the path, cancel and reopen the definition.
+
 ### Apply and save
 
 Switching tabs keeps your edits. Choosing a different score or instrument

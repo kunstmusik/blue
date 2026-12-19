@@ -114,8 +114,20 @@ impl MixerPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.request(target, scope, super::EffectView::Interface, window, cx);
+    }
+
+    fn request(
+        &self,
+        target: &str,
+        scope: &Scope,
+        view: super::EffectView,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if scope.current(self, window, cx) && !self.project.read(cx).prompt_active() {
             cx.emit(super::OpenEffect {
+                view,
                 presentation: scope.presentation,
                 window: scope.window,
                 stamp: scope.stamp.clone(),
@@ -182,22 +194,35 @@ impl MixerPanel {
                 menu.min_w(window.rem_size() * 11.),
                 |menu, (selector, label, op)| {
                     let menu = if effect && selector == "mixer-toggle-entry" {
-                        let target = id.clone();
-                        let panel = view.clone();
-                        let origin = scope.clone();
-                        menu.separator().item(
-                            PopupMenuItem::element(|_, _| {
-                                div()
-                                    .debug_selector(|| "mixer-open-effect".into())
-                                    .child("Open Editor for Effect")
-                            })
-                            .accessibility_label("Open Editor for Effect")
-                            .on_click(move |_, window, cx| {
-                                _ = panel.update(cx, |p, cx| {
-                                    p.request_interface(&target, &origin, window, cx)
-                                });
-                            }),
-                        )
+                        let mut actions = menu.separator();
+                        for (selector, label, action) in [
+                            (
+                                "mixer-open-effect",
+                                "Open Editor for Effect",
+                                super::EffectView::Interface,
+                            ),
+                            (
+                                "mixer-edit-effect",
+                                "Edit Effect Definition",
+                                super::EffectView::Definition,
+                            ),
+                        ] {
+                            let target = id.clone();
+                            let panel = view.clone();
+                            let origin = scope.clone();
+                            actions = actions.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div().debug_selector(move || selector.into()).child(label)
+                                })
+                                .accessibility_label(label)
+                                .on_click(move |_, window, cx| {
+                                    _ = panel.update(cx, |p, cx| {
+                                        p.request(&target, &origin, action, window, cx)
+                                    });
+                                }),
+                            );
+                        }
+                        actions
                     } else {
                         menu
                     };

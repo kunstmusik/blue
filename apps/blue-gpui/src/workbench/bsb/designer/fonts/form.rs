@@ -1,4 +1,4 @@
-use super::{BsbEdit, BsbFont, BsbProperty, BsbSurface, Scope};
+use super::{BsbEdit, BsbFont, BsbProperty, BsbSurface, Draft, Scope};
 use crate::{
     style::{palette, unit},
     workbench::{Workbench, listeners},
@@ -101,15 +101,22 @@ pub(super) struct Chooser {
     size: Entity<InputState>,
     style: Entity<SelectState<Styles>>,
     cancel_focus: FocusHandle,
-    _subscriptions: [Subscription; 7],
+    _subscriptions: Vec<Subscription>,
+}
+
+pub(super) enum WatchHost {
+    Instrument {
+        owner: Entity<Workbench>,
+        area: Entity<DockArea>,
+    },
+    Definition(Entity<Draft>),
 }
 
 impl Chooser {
     pub(super) fn new(
         scope: Scope,
         surface: &Entity<BsbSurface>,
-        owner: &Entity<Workbench>,
-        area: &Entity<DockArea>,
+        host: WatchHost,
         authored: BsbFont,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -152,15 +159,25 @@ impl Chooser {
         let selection = cx.observe_in(surface, window, |form, _, window, cx| {
             form.dismiss_if_stale(window, cx);
         });
-        let docking = cx.observe_in(owner, window, |form, _, window, cx| {
-            form.dismiss_if_stale(window, cx);
-        });
-        let layout = cx.observe_in(area, window, |form, _, window, cx| {
-            form.dismiss_if_stale(window, cx);
-        });
         let activation = cx.observe_window_activation(window, |form, window, cx| {
             form.dismiss_if_stale(window, cx);
         });
+        let mut subscriptions = vec![family_event, style_event, size_event, selection, activation];
+        match host {
+            WatchHost::Instrument { owner, area } => {
+                subscriptions.push(cx.observe_in(&owner, window, |form, _, window, cx| {
+                    form.dismiss_if_stale(window, cx);
+                }));
+                subscriptions.push(cx.observe_in(&area, window, |form, _, window, cx| {
+                    form.dismiss_if_stale(window, cx);
+                }));
+            }
+            WatchHost::Definition(draft) => {
+                subscriptions.push(cx.observe_in(&draft, window, |form, _, window, cx| {
+                    form.dismiss_if_stale(window, cx);
+                }));
+            }
+        }
         Self {
             scope,
             dialog: None,
@@ -168,15 +185,7 @@ impl Chooser {
             size,
             style,
             cancel_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            _subscriptions: [
-                family_event,
-                style_event,
-                size_event,
-                selection,
-                docking,
-                layout,
-                activation,
-            ],
+            _subscriptions: subscriptions,
         }
     }
 

@@ -1,4 +1,4 @@
-//! Shared measured controls for Orchestra and project effect interfaces.
+//! Shared measured controls for Orchestra and project effect editors.
 //! Each binding uses a document-local key and a captured revision.
 mod designer;
 mod field;
@@ -10,11 +10,12 @@ mod numeric;
 mod paint;
 mod presets;
 
-use super::{PanelKey, Workbench};
+use super::{PanelKey, Workbench, effects::definition::Draft};
 use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
 use crate::style::{palette, scale, unit};
 use blue_data::project::{
-    ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, MixerEdit, ProjectOperation,
+    ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, MixerEdit, ProjectDocument,
+    ProjectOperation,
 };
 use gesture::{Drag, Frame};
 use gpui_kit::{component::scroll::ScrollableElement, *};
@@ -36,25 +37,48 @@ enum Source {
         target: String,
         host: AnyWindowHandle,
     },
+    Definition {
+        target: String,
+        host: AnyWindowHandle,
+        draft: WeakEntity<Draft>,
+    },
 }
 
 impl Source {
-    fn binding(&self, project: &ProjectEditor) -> Option<Binding> {
+    fn binding(&self, project: &ProjectEditor, document: &ProjectDocument) -> Option<Binding> {
         let target = match self {
             Self::Instrument if project.instrument_tab() == InstrumentTab::Interface => {
                 project.selected_instrument()?
             }
             Self::Instrument => return None,
-            Self::Effect { target, .. } => target.as_str(),
+            Self::Effect { target, .. } | Self::Definition { target, .. } => target.as_str(),
         };
         Some(Binding {
             target: target.into(),
-            revision: project.history()?.document().revision(),
+            revision: document.revision(),
         })
     }
 
     fn is_effect(&self) -> bool {
-        matches!(self, Self::Effect { .. })
+        !matches!(self, Self::Instrument)
+    }
+
+    fn is_definition(&self) -> bool {
+        matches!(self, Self::Definition { .. })
+    }
+
+    fn settle(&self, owner: &Entity<Workbench>, window: &mut Window, cx: &mut App) -> bool {
+        match self {
+            Self::Instrument => owner.update(cx, |w, cx| {
+                w.owns_project_window(window, cx) && w.settle_arrangement(window, cx)
+            }),
+            Self::Effect { target, .. } => {
+                owner.update(cx, |w, cx| w.settle_effect(target, window, cx))
+            }
+            Self::Definition { draft, .. } => draft
+                .update(cx, |draft, cx| draft.settle(window, cx))
+                .unwrap_or(false),
+        }
     }
 }
 
@@ -138,16 +162,40 @@ impl BsbSurface {
         )
     }
 
+    pub(super) fn definition(
+        project: Entity<ProjectEditor>,
+        owner: WeakEntity<Workbench>,
+        target: String,
+        host: AnyWindowHandle,
+        draft: Entity<Draft>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // Draft can own the view and its subscriptions.
+        cx.observe(&draft, |this, _, cx| this.refresh(cx)).detach();
+        Self::with_source(
+            project,
+            owner,
+            Source::Definition {
+                target,
+                host,
+                draft: draft.downgrade(),
+            },
+            cx,
+        )
+    }
+
     fn with_source(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<Workbench>,
         source: Source,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.subscribe(&project, |this, _, _: &DraftReplaced, cx| {
-            this.refresh(cx);
-        })
-        .detach();
+        if !source.is_definition() {
+            cx.subscribe(&project, |this, _, _: &DraftReplaced, cx| {
+                this.refresh(cx);
+            })
+            .detach();
+        }
         let mut surface = Self {
             project,
             owner,
@@ -172,7 +220,7 @@ impl BsbSurface {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let binding = self.source.binding(self.project.read(cx));
+        let binding = self.live_binding(cx);
         if self.binding == binding {
             return;
         }
@@ -195,18 +243,17 @@ impl BsbSurface {
         self.interface = None;
         let previous = self.layout.take();
         if let Some(binding) = &self.binding
-            && let Some(history) = self.project.read(cx).history()
+            && let Some(document) = self.document(cx)
         {
-            let document = history.document();
             let interface = match self.source {
                 Source::Instrument => document.bsb_interface(&binding.target),
-                Source::Effect { .. } => document
+                Source::Effect { .. } | Source::Definition { .. } => document
                     .effect_snapshot(&binding.target)
                     .map(|effect| effect.interface),
             };
             match interface {
                 Ok(interface) => {
-                    let layout = if self.source.is_effect() {
+                    let layout = if matches!(self.source, Source::Effect { .. }) {
                         Layout::effect(&interface, cx)
                     } else {
                         Layout::new(&interface, cx)
@@ -247,9 +294,7 @@ impl BsbSurface {
                             });
                         }
                     }
-                    if !self.source.is_effect() {
-                        self.designer.refresh(&interface, cx);
-                    }
+                    self.designer.refresh(&interface, cx);
                     self.layout = Some(Rc::new(layout));
                     self.interface = Some(Rc::new(interface));
                 }
@@ -275,13 +320,30 @@ impl BsbSurface {
             Source::Effect { target, host } => {
                 *host == window.window_handle() && owner.owns_effect(target, window, cx)
             }
+            Source::Definition { draft, host, .. } => {
+                *host == window.window_handle()
+                    && draft
+                        .upgrade()
+                        .is_some_and(|draft| draft.read(cx).current(window, cx))
+            }
         };
         owns_host && self.matches_binding(binding, cx)
     }
 
     fn matches_binding(&self, binding: &Binding, cx: &App) -> bool {
-        self.binding.as_ref() == Some(binding)
-            && self.source.binding(self.project.read(cx)).as_ref() == Some(binding)
+        self.binding.as_ref() == Some(binding) && self.live_binding(cx).as_ref() == Some(binding)
+    }
+
+    fn live_binding(&self, cx: &App) -> Option<Binding> {
+        self.source
+            .binding(self.project.read(cx), self.document(cx)?)
+    }
+
+    fn document<'a>(&self, cx: &'a App) -> Option<&'a ProjectDocument> {
+        match &self.source {
+            Source::Definition { draft, .. } => Some(draft.upgrade()?.read(cx).document()),
+            _ => Some(self.project.read(cx).history()?.document()),
+        }
     }
 
     fn submit(
@@ -306,30 +368,29 @@ impl BsbSurface {
         if !self.current(binding, window, cx) {
             return None;
         }
-        self.bound_operation(binding, edit, cx)
+        Some(self.bound_operation(self.document(cx)?, binding, edit))
     }
 
     // The field settlement caller already holds the Workbench update borrow.
     // The caller checks the originating window and binding before building the patch.
     fn bound_operation(
         &self,
+        document: &ProjectDocument,
         binding: &Binding,
         edit: BsbEdit,
-        cx: &App,
-    ) -> Option<ProjectOperation> {
-        let document = self.project.read(cx).history()?.document();
+    ) -> ProjectOperation {
         let target = binding.target.clone();
-        Some(match self.source {
+        match self.source {
             Source::Instrument => ProjectOperation::Arrangement(
                 document.arrangement_patch(ArrangementEdit::Bsb { target, edit }),
             ),
-            Source::Effect { .. } => {
+            Source::Effect { .. } | Source::Definition { .. } => {
                 ProjectOperation::Mixer(document.mixer_patch(MixerEdit::EditEffect {
                     target,
                     edits: vec![EffectEdit::Widget { edit }],
                 }))
             }
-        })
+        }
     }
 }
 
@@ -349,10 +410,13 @@ impl Render for BsbSurface {
                 .p(unit(12.))
                 .child(self.error.clone().unwrap_or_default());
         };
+        let panel = match self.source {
+            Source::Instrument => panel.child(self.preset_bar(cx)),
+            Source::Effect { .. } => panel,
+            Source::Definition { .. } => panel.child(self.definition_bar(cx)),
+        };
         if self.designer.active {
-            return panel
-                .child(self.preset_bar(cx))
-                .child(self.design_canvas(cx));
+            return panel.child(self.design_canvas(cx));
         }
         let frame = self.frame.clone();
         let view = cx.weak_entity();
@@ -422,11 +486,6 @@ impl Render for BsbSurface {
             }))
             .children(menus)
             .children(self.render_field(cx));
-        let panel = if self.source.is_effect() {
-            panel
-        } else {
-            panel.child(self.preset_bar(cx))
-        };
         panel.child(
             div()
                 .flex_1()

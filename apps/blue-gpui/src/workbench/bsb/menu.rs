@@ -1,6 +1,6 @@
 //! Bind a menu to the frame, document revision and target that opened it.
 use super::layout::{Layout, Rect, option_text};
-use super::{Binding, BsbSurface, Source, presets::Action};
+use super::{Binding, BsbSurface, presets::Action};
 use crate::style::{palette, unit};
 use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbPresetEdit};
 use gpui_kit::{
@@ -29,20 +29,13 @@ impl MenuScope {
         let owner = s.owner.upgrade()?;
         let before = s.binding.clone()?;
         let source = s.source.clone();
-        let settled = match &source {
-            Source::Instrument => owner.update(cx, |w, cx| {
-                w.owns_project_window(window, cx) && w.settle_arrangement(window, cx)
-            }),
-            Source::Effect { target, .. } => {
-                s.current(&before, window, cx)
-                    && owner.update(cx, |w, cx| w.settle_effect(target, window, cx))
-            }
-        };
-        if !settled {
+        if (source.is_effect() && !s.current(&before, window, cx))
+            || !source.settle(&owner, window, cx)
+        {
             return None;
         }
         let s = surface.read(cx);
-        let binding = source.binding(s.project.read(cx))?;
+        let binding = s.live_binding(cx)?;
         if s.binding.as_ref()?.target != binding.target || (source.is_effect() && binding != before)
         {
             return None;
@@ -271,6 +264,28 @@ impl BsbSurface {
         controls
     }
 
+    fn interface_bar() -> Div {
+        div()
+            .flex()
+            .flex_none()
+            .min_w_0()
+            .h(unit(35.))
+            .px(unit(12.))
+            .gap(unit(8.))
+            .bg(rgb(palette::BACKGROUND))
+            .text_color(rgb(palette::BRIGHT))
+            .text_size(unit(13.))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .items_center()
+    }
+
+    pub(super) fn definition_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        Self::interface_bar()
+            .justify_end()
+            .child(self.edit_toggle(cx))
+    }
+
     pub(super) fn preset_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
         let interface = self.interface.clone();
@@ -287,19 +302,7 @@ impl BsbSurface {
         let modified = interface.as_ref().is_some_and(|i| i.preset_modified);
         let update = selected.filter(|_| modified).map(|p| p.id.clone());
         let updater = view.clone();
-        div()
-            .flex()
-            .flex_none()
-            .min_w_0()
-            .h(unit(35.))
-            .px(unit(12.))
-            .gap(unit(8.))
-            .bg(rgb(palette::BACKGROUND))
-            .text_color(rgb(palette::BRIGHT))
-            .text_size(unit(13.))
-            .border_b_1()
-            .border_color(rgb(palette::SURFACE_EDGE))
-            .items_center()
+        Self::interface_bar()
             .child(
                 Button::new("bsb-presets")
                     .ghost()

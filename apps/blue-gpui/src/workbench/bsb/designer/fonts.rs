@@ -9,11 +9,12 @@ use crate::{
     style::{palette, unit},
     workbench::{
         PanelKey, Workbench,
+        effects::definition::Draft,
         locations::{self, Slot},
     },
 };
 use blue_data::project::{BsbEdit, BsbFont, BsbKind, BsbProperty, BsbWidget};
-use form::Chooser;
+use form::{Chooser, WatchHost};
 use gpui_kit::{
     component::{
         WindowExt,
@@ -73,7 +74,7 @@ struct Scope {
     surface: WeakEntity<BsbSurface>,
     target: Target,
     host: AnyWindowHandle,
-    dock: DockLocation,
+    dock: Option<DockLocation>,
     root: EntityId,
 }
 
@@ -87,8 +88,10 @@ impl Scope {
         self.in_host(window, cx)
             && self.target.matches(surface)
             && surface.current(&self.target.binding, window, cx)
-            && surface.owner.upgrade().is_some_and(|owner| {
-                dock_location(owner.read(cx), cx).is_some_and(|(dock, _)| dock == self.dock)
+            && self.dock.as_ref().is_none_or(|expected| {
+                surface.owner.upgrade().is_some_and(|owner| {
+                    dock_location(owner.read(cx), cx).is_some_and(|(dock, _)| &dock == expected)
+                })
             })
     }
 }
@@ -142,7 +145,7 @@ fn open(
     window: &mut Window,
     cx: &mut Context<BsbSurface>,
 ) {
-    if window.has_active_dialog(cx)
+    if (!surface.source.is_definition() && window.has_active_dialog(cx))
         || !target.matches(surface)
         || !surface.current(&target.binding, window, cx)
         || surface.file_pick.is_some()
@@ -164,8 +167,19 @@ fn open(
     ) else {
         return;
     };
-    let Some((dock, area)) = dock_location(owner.read(cx), cx) else {
-        return;
+    let (dock, watch) = match &surface.source {
+        crate::workbench::bsb::Source::Definition { draft, .. } => {
+            let Some(draft) = draft.upgrade() else {
+                return;
+            };
+            (None, WatchHost::Definition(draft))
+        }
+        _ => {
+            let Some((dock, area)) = dock_location(owner.read(cx), cx) else {
+                return;
+            };
+            (Some(dock), WatchHost::Instrument { owner, area })
+        }
     };
     let scope = Scope {
         surface: cx.weak_entity(),
@@ -176,7 +190,7 @@ fn open(
     };
     surface.cancel(cx);
     let source = cx.entity();
-    let form = cx.new(|cx| Chooser::new(scope, &source, &owner, &area, font, window, cx));
+    let form = cx.new(|cx| Chooser::new(scope, &source, watch, font, window, cx));
     let dialog_view = form.clone();
     let dialog = window.open_dialog(cx, move |dialog, window, _| {
         let confirm = dialog_view.downgrade();

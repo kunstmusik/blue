@@ -1,6 +1,6 @@
 //! A drag owns its listeners and one detached preview. Cancellation drops
 //! both. The release is the only point where the preview can enter history.
-use super::{Binding, BsbSurface, Source, layout::Placed, line, numeric};
+use super::{Binding, BsbSurface, layout::Placed, line, numeric};
 use crate::style::scale;
 use blue_data::project::{BsbEdit, BsbKind};
 use gpui_kit::*;
@@ -131,12 +131,12 @@ impl BsbSurface {
             let (Some(surface), Some(owner)) = (receiver.upgrade(), owner.upgrade()) else {
                 return;
             };
-            if let Source::Effect { target, .. } = &source {
+            if source.is_effect() {
                 let Some(binding) = surface.read(cx).binding.clone() else {
                     return;
                 };
                 if !surface.read(cx).current(&binding, window, cx)
-                    || !owner.update(cx, |w, cx| w.settle_effect(target, window, cx))
+                    || !source.settle(&owner, window, cx)
                     || !surface.read(cx).matches_binding(&binding, cx)
                 {
                     window.prevent_default();

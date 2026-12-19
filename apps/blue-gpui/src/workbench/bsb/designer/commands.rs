@@ -296,24 +296,23 @@ impl BsbSurface {
         match key {
             "c" | "x" if !self.designer.selection.is_empty() => {
                 let widgets = self.designer.selection.clone();
-                let Some(history) = self.project.read(cx).history() else {
+                let Some(document) = self.document(cx) else {
                     return false;
                 };
-                match history
-                    .document()
-                    .copy_bsb_widgets(&binding.target, &widgets)
-                {
+                let copied = if self.source.is_effect() {
+                    document.copy_effect_widgets(&binding.target, &widgets)
+                } else {
+                    document.copy_bsb_widgets(&binding.target, &widgets)
+                };
+                match copied {
                     Ok(xml) => {
                         if key == "x" {
-                            use blue_data::project::{ArrangementEdit, ProjectOperation};
-                            let op = history.document().arrangement_patch(ArrangementEdit::Bsb {
-                                target: binding.target,
-                                edit: BsbEdit::RemoveWidgets { widgets },
-                            });
-                            cx.emit(CutSelection(
-                                ProjectOperation::Arrangement(op),
-                                CutContent::Widgets(xml),
-                            ));
+                            let op = self.bound_operation(
+                                document,
+                                &binding,
+                                BsbEdit::RemoveWidgets { widgets },
+                            );
+                            cx.emit(CutSelection(op, CutContent::Widgets(xml)));
                         } else {
                             cx.set_global(Clipboard(xml));
                         }

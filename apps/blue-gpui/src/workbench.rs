@@ -549,7 +549,37 @@ impl Workbench {
                     if this.active_panel(id, cx)
                         && request.current(view.read(cx), this.panel_window(id, cx), cx)
                     {
-                        this.open_effect(&request.target, window, cx);
+                        match request.view {
+                            mixer::EffectView::Interface => {
+                                this.open_effect(&request.target, window, cx)
+                            }
+                            mixer::EffectView::Definition => {
+                                if !this.ready_for_arrangement(window, cx)
+                                    || !this.settle_timeline_edits(window, cx)
+                                    || !this.active_panel(id, cx)
+                                    || !request.current(
+                                        view.read(cx),
+                                        this.panel_window(id, cx),
+                                        cx,
+                                    )
+                                {
+                                    return;
+                                }
+                                let Playback::Project(project) = &this.playback else {
+                                    return;
+                                };
+                                let owner = cx.weak_entity();
+                                this.in_panel_window(id, window, cx, |win, cx| {
+                                    effects::definition::open(
+                                        owner,
+                                        project.clone(),
+                                        request.clone(),
+                                        win,
+                                        cx,
+                                    )
+                                });
+                            }
+                        }
                     }
                 },
             ));

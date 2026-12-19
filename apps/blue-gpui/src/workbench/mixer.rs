@@ -108,7 +108,15 @@ impl Request {
 
 impl EventEmitter<Request> for MixerPanel {}
 
+#[derive(Clone, Copy)]
+pub(super) enum EffectView {
+    Interface,
+    Definition,
+}
+
+#[derive(Clone)]
 pub(super) struct OpenEffect {
+    pub(super) view: EffectView,
     presentation: u64,
     window: AnyWindowHandle,
     stamp: Stamp,

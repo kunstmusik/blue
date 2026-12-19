@@ -1,4 +1,5 @@
 //! Exercise mixer commands through the workbench, including history and publication.
+mod definition;
 mod windows;
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::open_score;
@@ -18,7 +19,19 @@ fn setup(
     Entity<ProjectEditor>,
     VisualTestContext,
 ) {
-    let (dir, shell, mut view) = open_score(cx, STUDY, true);
+    setup_with_xml(cx, STUDY)
+}
+
+fn setup_with_xml(
+    cx: &mut TestAppContext,
+    xml: &str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
+    let (dir, shell, mut view) = open_score(cx, xml, true);
     view.update(|window, _| window.activate_window());
     view.run_until_parked();
     assert!(view.debug_bounds("mixer-panel").is_none());

@@ -6,7 +6,7 @@ use super::{
 };
 use crate::style::{palette, unit};
 use crate::workbench::orchestra::FinishField;
-use blue_data::project::{BsbEdit, BsbKind, BsbResolution, ProjectOperation};
+use blue_data::project::{BsbEdit, BsbKind, BsbResolution, ProjectDocument, ProjectOperation};
 use gpui_kit::{
     component::{
         ActiveTheme, Sizable, Size as InputSize,
@@ -301,6 +301,37 @@ impl BsbSurface {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Result<Option<ProjectOperation>, &'static str> {
+        let live = self.live_binding(cx);
+        let Some((binding, edit)) = self.prepare_field_edit(live.as_ref(), window, cx)? else {
+            return Ok(None);
+        };
+        Ok(self
+            .document(cx)
+            .map(|document| self.bound_operation(document, &binding, edit)))
+    }
+
+    /// Draft supplies its candidate while holding its update borrow.
+    pub(in crate::workbench) fn prepare_definition_field(
+        &mut self,
+        document: &ProjectDocument,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<ProjectOperation>, &'static str> {
+        if !self.source.is_definition() {
+            return Ok(None);
+        }
+        let live = self.source.binding(self.project.read(cx), document);
+        Ok(self
+            .prepare_field_edit(live.as_ref(), window, cx)?
+            .map(|(binding, edit)| self.bound_operation(document, &binding, edit)))
+    }
+
+    fn prepare_field_edit(
+        &mut self,
+        live: Option<&Binding>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Result<Option<(Binding, BsbEdit)>, &'static str> {
         let Some(field) = &self.field else {
             return Ok(None);
         };
@@ -308,7 +339,8 @@ impl BsbSurface {
             self.cancel_field(cx);
             return Ok(None);
         }
-        if !self.matches_binding(&field.scope.binding, cx) {
+        if self.binding.as_ref() != Some(&field.scope.binding) || live != Some(&field.scope.binding)
+        {
             if self.source.is_effect() && self.pending_field(cx) {
                 return Err(STALE_EFFECT);
             }
@@ -327,7 +359,7 @@ impl BsbSurface {
                 return Err(error);
             }
         };
-        Ok(edit.and_then(|edit| self.bound_operation(&field.scope.binding, edit, cx)))
+        Ok(edit.map(|edit| (field.scope.binding.clone(), edit)))
     }
 
     /// A click outside the input first settles any visible draft. A changed
@@ -380,7 +412,7 @@ impl BsbSurface {
         if self.field.is_some() || self.file_pick.is_some() {
             return true;
         }
-        if !self.project.read(cx).can_set_range(cx) {
+        if !self.can_edit_controls(cx) {
             if !self.project.read(cx).prompt_active() {
                 crate::workbench::files::alert(
                     if self.source.is_effect() {
@@ -445,7 +477,7 @@ impl BsbSurface {
             || !self.current(&binding, window, cx)
             || self.file_pick.is_some()
             || self.settle_field_press(window, cx)
-            || !self.project.read(cx).can_set_range(cx)
+            || !self.can_edit_controls(cx)
         {
             return;
         }
@@ -656,7 +688,7 @@ impl BsbSurface {
         }
         if !token.scope.in_window(window, cx)
             || !self.current(&token.scope.binding, window, cx)
-            || !self.project.read(cx).can_set_range(cx)
+            || !self.can_edit_controls(cx)
             || self.project.read(cx).path() != token.project_path.as_deref()
         {
             return;
@@ -682,6 +714,10 @@ impl BsbSurface {
             Err(error) => crate::workbench::files::alert(&error, window, cx),
             Ok(None) => {}
         }
+    }
+
+    fn can_edit_controls(&self, cx: &App) -> bool {
+        self.source.is_definition() || self.project.read(cx).can_set_range(cx)
     }
 
     pub(super) fn render_field(&self, cx: &App) -> Option<AnyElement> {
