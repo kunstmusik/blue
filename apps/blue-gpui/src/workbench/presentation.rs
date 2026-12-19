@@ -16,6 +16,11 @@ pub(super) struct Rails {
 }
 
 impl Rails {
+    pub(super) fn restore_tabs(&mut self, tabs: Vec<(PanelId, Origin)>) {
+        self.tabs = tabs;
+        self.open = None;
+    }
+
     pub(super) fn set_hosts(
         &mut self,
         hosts: HashMap<PanelId, (AnyWindowHandle, Entity<DockArea>)>,

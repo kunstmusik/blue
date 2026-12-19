@@ -1,6 +1,8 @@
 //! The main workbench owns floating membership, pending transfers and return
 //! locations. A frame hosts the same pane entities in its own Kit dock.
-use super::{Workbench, locations::locate, origin::Origin};
+mod bounds;
+
+use super::{Workbench, locations::locate, origin::Origin, preferences::tree::Node};
 use gpui_kit::{component::dock::*, *};
 use std::collections::BTreeMap;
 
@@ -9,12 +11,14 @@ pub(super) struct Frame {
     pub(super) area: Entity<DockArea>,
     pub(super) focus: FocusHandle,
     pub(super) action_subscriptions: Vec<Subscription>,
+    geometry: bounds::Geometry,
 }
 
 impl Frame {
     fn new(
         owner: WeakEntity<Workbench>,
         main: AnyWindowHandle,
+        requested_size: Option<Size<Pixels>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -25,9 +29,20 @@ impl Frame {
             area,
             focus: cx.focus_handle(),
             action_subscriptions: Vec::new(),
+            geometry: bounds::Geometry::new(window, requested_size, cx),
         };
         frame.install_actions(window, cx);
         let content = cx.entity_id();
+        let host = window.window_handle();
+        frame.action_subscriptions.extend([
+            cx.observe_window_bounds(window, Self::geometry_changed),
+            cx.observe_window_display(window, Self::geometry_changed),
+            cx.subscribe(&frame.area, move |this, _, event: &DockEvent, cx| {
+                if matches!(event, DockEvent::LayoutChanged) {
+                    this.schedule_geometry(host, cx);
+                }
+            }),
+        ]);
         let owner = frame.owner.clone();
         let area = frame.area.downgrade();
         window.on_window_should_close(cx, move |window, cx| {
@@ -59,6 +74,25 @@ impl Frame {
             false
         });
         frame
+    }
+
+    fn geometry_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::window_content_id(window, cx) == Some(cx.entity_id())
+            && self.geometry.refresh(window, cx)
+        {
+            self.schedule_geometry(window.window_handle(), cx);
+        }
+    }
+
+    fn schedule_geometry(&self, host: AnyWindowHandle, cx: &mut App) {
+        let owner = self.owner.clone();
+        cx.defer(move |cx| {
+            let _ = owner.update(cx, |owner, cx| {
+                if owner.frames.contains_window(host) {
+                    owner.schedule_layout(cx);
+                }
+            });
+        });
     }
 }
 
@@ -107,19 +141,72 @@ struct Hosted {
     handle: AnyWindowHandle,
     content: EntityId,
     area: Entity<DockArea>,
+    view: WeakEntity<Frame>,
     origins: Vec<(PanelId, Origin)>,
     _closed: Subscription,
+}
+
+pub(super) struct FrameLayout {
+    pub(super) bounds: [f32; 4],
+    pub(super) display: Option<String>,
+    pub(super) inset: [f32; 2],
+    pub(super) tree: Node,
+    pub(super) origins: Vec<(PanelId, Origin)>,
 }
 
 #[derive(Default)]
 pub(super) struct Frames {
     next_request: u64,
     pending: BTreeMap<u64, Pending>,
+    restoring: BTreeMap<u64, FrameLayout>,
     live: Vec<Hosted>,
     closed: Vec<(PanelId, Origin)>,
 }
 
 impl Frames {
+    pub(super) fn pending(&self) -> bool {
+        !self.pending.is_empty() || !self.restoring.is_empty()
+    }
+
+    pub(super) fn restoring(&self, id: PanelId) -> bool {
+        self.restoring
+            .values()
+            .any(|layout| layout.origins.iter().any(|(panel, _)| *panel == id))
+    }
+
+    pub(super) fn layouts(&self, scale: f32, cx: &App) -> Option<Vec<FrameLayout>> {
+        if self.pending() {
+            return None;
+        }
+        self.live
+            .iter()
+            .map(|frame| {
+                let area = frame.area.read(cx);
+                let members = center_members(area);
+                if members.len() != frame.origins.len()
+                    || frame.origins.iter().any(|(id, _)| !members.contains(id))
+                {
+                    return None;
+                }
+                let view = frame.view.upgrade()?;
+                let geometry = &view.read(cx).geometry;
+                bounds::valid(geometry.outer).then_some(FrameLayout {
+                    bounds: geometry.outer,
+                    display: geometry.display.clone(),
+                    inset: geometry.inset,
+                    tree: Node::capture(area, DockPlacement::Center, scale, cx)?,
+                    origins: frame.origins.clone(),
+                })
+            })
+            .collect()
+    }
+
+    pub(super) fn remember_closed(&mut self, origins: Vec<(PanelId, Origin)>) {
+        self.closed
+            .retain(|(id, _)| !origins.iter().any(|(panel, _)| panel == id));
+        self.closed.extend(origins);
+    }
+
     pub(super) fn host(&self, id: PanelId) -> Option<(AnyWindowHandle, Entity<DockArea>)> {
         self.live
             .iter()
@@ -360,10 +447,15 @@ impl Workbench {
         let serial = self.frames.next_request;
         self.frames.next_request += 1;
         self.frames.pending.insert(serial, request);
+        self.open_frame(serial, options, cx);
+    }
+
+    fn open_frame(&self, serial: u64, options: WindowOptions, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let main = self.main_window;
+        let requested_size = options.window_bounds.map(|bounds| bounds.get_bounds().size);
         let open = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| Frame::new(owner, main, window, cx))
+            cx.new(|cx| Frame::new(owner, main, requested_size, window, cx))
         });
         cx.spawn(async move |owner, cx| {
             let result = open.await;
@@ -371,7 +463,13 @@ impl Workbench {
                 Ok((handle, frame)) => {
                     let content = frame.entity_id();
                     let transferred = with_main(&owner, main, cx, |this, window, cx| {
-                        this.complete_float(serial, handle, frame, window, cx)
+                        let restored = if let Some(layout) = this.frames.restoring.remove(&serial) {
+                            this.complete_restore(layout, handle, frame, window, cx)
+                        } else {
+                            this.complete_float(serial, handle, frame, window, cx)
+                        };
+                        this.schedule_layout(cx);
+                        restored
                     })
                     .unwrap_or(false);
                     if !transferred {
@@ -380,18 +478,159 @@ impl Workbench {
                 }
                 Err(error) => {
                     with_main(&owner, main, cx, |this, window, cx| {
-                        if this.frames.pending.remove(&serial).is_some() {
+                        if let Some(layout) = this.frames.restoring.remove(&serial) {
+                            eprintln!("Could not restore a floating Blue window: {error}");
+                            this.recover_restored_tabs(layout.origins, window, cx);
+                        } else if this.frames.pending.remove(&serial).is_some() {
                             super::files::alert(
                                 &format!("Could not open the floating window: {error}"),
                                 window,
                                 cx,
                             );
                         }
+                        this.schedule_layout(cx);
                     });
                 }
             });
         })
         .detach();
+    }
+
+    pub(super) fn restore_frame(
+        &mut self,
+        layout: FrameLayout,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if window.window_handle() != self.main_window {
+            return;
+        }
+        let Some(title) = self.restore_title(&layout, cx) else {
+            self.recover_restored_tabs(layout.origins, window, cx);
+            self.schedule_layout(cx);
+            return;
+        };
+        let (bounds, display_id) =
+            bounds::restore(layout.bounds, layout.display.as_deref(), layout.inset, cx);
+        let options = WindowOptions {
+            titlebar: Some(TitlebarOptions {
+                title: Some(title.into()),
+                ..Default::default()
+            }),
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            display_id,
+            focus: false,
+            ..Default::default()
+        };
+        let serial = self.frames.next_request;
+        self.frames.next_request += 1;
+        self.frames.restoring.insert(serial, layout);
+        self.open_frame(serial, options, cx);
+    }
+
+    fn restore_title(&self, layout: &FrameLayout, cx: &App) -> Option<&'static str> {
+        let keys = layout.tree.keys()?;
+        if keys.len() != layout.origins.len()
+            || keys.is_empty()
+            || layout
+                .origins
+                .iter()
+                .any(|(id, _)| !self.restore_unclaimed(*id, cx))
+        {
+            return None;
+        }
+        let panes = self.named_panes(cx);
+        for key in &keys {
+            let pane = panes.get(key)?;
+            if !pane.read(cx).key.closable()
+                || !layout
+                    .origins
+                    .iter()
+                    .any(|(id, _)| *id == PanelId::from(pane.entity_id()))
+            {
+                return None;
+            }
+        }
+        Some(panes.get(layout.tree.active_key()?)?.read(cx).title)
+    }
+
+    fn restore_unclaimed(&self, id: PanelId, cx: &App) -> bool {
+        !self.frames.restoring(id)
+            && self.frames.host(id).is_none()
+            && locate(self.area.read(cx), id).is_none()
+            && !self
+                .rail_origins(cx)
+                .into_iter()
+                .any(|(panel, _)| panel == id)
+    }
+
+    fn complete_restore(
+        &mut self,
+        layout: FrameLayout,
+        handle: AnyWindowHandle,
+        frame: Entity<Frame>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use gpui_kit::component::ActiveTheme;
+        let scale = crate::style::scale(cx.theme().font_size);
+        let tree = self
+            .restore_title(&layout, cx)
+            .and_then(|_| layout.tree.build(&self.named_panes(cx), scale, cx));
+        let area = frame.read(cx).area.clone();
+        let focus = frame.read(cx).focus.clone();
+        let content = frame.entity_id();
+        let attached = tree.is_some_and(|tree| {
+            handle
+                .update(cx, |_, child, cx| {
+                    if crate::window_content_id(child, cx) != Some(content) {
+                        return false;
+                    }
+                    area.update(cx, |area, cx| area.set_center(tree, child, cx));
+                    child.focus(&focus, cx);
+                    true
+                })
+                .unwrap_or(false)
+        });
+        if attached {
+            self.register_frame(handle, &frame, layout.origins, cx);
+        } else {
+            self.recover_restored_tabs(layout.origins, window, cx);
+        }
+        attached
+    }
+
+    fn recover_restored_tabs(
+        &mut self,
+        mut origins: Vec<(PanelId, Origin)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        origins.sort_by_key(|(_, origin)| origin.slot.index);
+        let tabs: Vec<_> = origins
+            .into_iter()
+            .filter_map(|(id, origin)| {
+                let pane = self
+                    .restore_unclaimed(id, cx)
+                    .then(|| self.pane_by_id(id))??;
+                Some((pane, origin))
+            })
+            .collect();
+        self.area.update(cx, |area, cx| {
+            for (pane, origin) in &tabs {
+                origin.restore(pane, area, window, cx);
+            }
+            for (pane, origin) in &tabs {
+                if let (Some(restored), Some(active)) = (
+                    locate(area, pane.entity_id().into()),
+                    locate(area, origin.active),
+                ) && restored.node == active.node
+                {
+                    area.select_panel(origin.active, window, cx);
+                }
+            }
+        });
+        self.clean_docks(window, cx);
     }
 
     fn complete_float(
@@ -427,8 +666,6 @@ impl Workbench {
         };
         let area = frame.read(cx).area.clone();
         let content = frame.entity_id();
-        let owner = cx.weak_entity();
-        let main = self.main_window;
         let active = request.active;
         let mut parked = self.frames.parked_origins();
         parked.extend(self.rail_origins(cx));
@@ -470,45 +707,17 @@ impl Workbench {
         if !moved {
             return false;
         }
-        let activation_owner = owner.clone();
-        let closed = cx.on_window_closed(move |cx, id| {
-            if id != handle.window_id() {
-                return;
-            }
-            let owner = owner.clone();
-            cx.defer(move |cx| {
-                with_main(&owner, main, cx, |this, _, cx| {
-                    if let Some(index) = this.frames.index(handle) {
-                        let frame = this.frames.live.remove(index);
-                        this.frames.closed.extend(frame.origins);
-                        this.frames_changed(cx);
-                        cx.notify();
-                    }
-                });
-            });
-        });
-        self.frames
-            .closed
-            .retain(|(id, _)| !request.origins.iter().any(|(panel, _)| panel == id));
-        self.frames.live.push(Hosted {
-            handle,
-            content,
-            area,
-            origins: request.origins,
-            _closed: closed,
-        });
-        frame.update(cx, |_, cx| cx.notify());
-        self.frames_changed(cx);
+        self.register_frame(handle, &frame, request.origins, cx);
         self.clean_docks(window, cx);
-        cx.notify();
+        let owner = cx.weak_entity();
         cx.defer(move |cx| {
-            if activation_owner
+            if owner
                 .upgrade()
                 .is_some_and(|owner| owner.read(cx).frames.contains_window(handle))
             {
                 let _ = handle.update(cx, |_, window, cx| {
                     if crate::window_content_id(window, cx) == Some(content) {
-                        let _ = activation_owner.update(cx, |owner, cx| {
+                        let _ = owner.update(cx, |owner, cx| {
                             if owner.frames.host(active).is_some_and(|(h, _)| h == handle) {
                                 owner.focus_panel(active, window, cx);
                             }
@@ -519,6 +728,47 @@ impl Workbench {
             }
         });
         true
+    }
+
+    fn register_frame(
+        &mut self,
+        handle: AnyWindowHandle,
+        frame: &Entity<Frame>,
+        origins: Vec<(PanelId, Origin)>,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.weak_entity();
+        let main = self.main_window;
+        let closed = cx.on_window_closed(move |cx, id| {
+            if id != handle.window_id() {
+                return;
+            }
+            let owner = owner.clone();
+            cx.defer(move |cx| {
+                with_main(&owner, main, cx, |this, _, cx| {
+                    if let Some(index) = this.frames.index(handle) {
+                        let frame = this.frames.live.remove(index);
+                        this.frames.remember_closed(frame.origins);
+                        this.frames_changed(cx);
+                        cx.notify();
+                    }
+                });
+            });
+        });
+        self.frames
+            .closed
+            .retain(|(id, _)| !origins.iter().any(|(panel, _)| panel == id));
+        self.frames.live.push(Hosted {
+            handle,
+            content: frame.entity_id(),
+            area: frame.read(cx).area.clone(),
+            view: frame.downgrade(),
+            origins,
+            _closed: closed,
+        });
+        frame.update(cx, |_, cx| cx.notify());
+        self.frames_changed(cx);
+        cx.notify();
     }
 
     pub(super) fn dock_floating(
@@ -694,6 +944,7 @@ impl Workbench {
 
     pub(super) fn reset_frames(&mut self, cx: &mut App) {
         self.frames.pending.clear();
+        self.frames.restoring.clear();
         self.frames.closed.clear();
         for frame in self.frames.live.drain(..) {
             remove_frame(frame.handle, frame.content, cx);
@@ -726,12 +977,98 @@ fn remove_frame(handle: AnyWindowHandle, content: EntityId, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use super::locate;
+    use super::{FrameLayout, Node, Origin, locate};
     use crate::{
         test_support::{TARGETS, open_score},
         workbench::locations::selected,
     };
-    use gpui_kit::{self as gpui, TestAppContext, component::dock::DockPlacement};
+    use gpui_kit::{
+        self as gpui, TestAppContext, VisualTestContext, component::dock::DockPlacement, px, size,
+    };
+
+    #[gpui::test]
+    fn restored_frame_clamps_bounds_and_keeps_project_focus(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        let main = view.update(|window, _| {
+            window.activate_window();
+            window.window_handle()
+        });
+        view.run_until_parked();
+        let tree = view.update(|window, cx| {
+            shell.update(cx, |this, cx| {
+                let output = this.output;
+                let pane = this.pane_by_id(output).unwrap();
+                let origin = Origin::capture(this.area.read(cx), output).unwrap();
+                let tree = Node::Tabs {
+                    panels: vec![pane.read(cx).key.name().into()],
+                    active: 0,
+                };
+                this.area
+                    .update(cx, |area, cx| area.remove_panel(pane, window, cx));
+                this.restore_frame(
+                    FrameLayout {
+                        bounds: [100_000., -100_000., 520., 240.],
+                        display: None,
+                        inset: [0.; 2],
+                        tree: tree.clone(),
+                        origins: vec![(output, origin)],
+                    },
+                    window,
+                    cx,
+                );
+                assert!(this.frames.restoring(output));
+                assert!(this.frames.layouts(1., cx).is_none());
+                tree
+            })
+        });
+        view.run_until_parked();
+        let frame = view.update(|_, cx| {
+            let workbench = shell.read(cx);
+            assert_eq!(cx.active_window(), Some(main));
+            assert!(!workbench.frames.pending());
+            assert!(locate(workbench.area.read(cx), workbench.output).is_none());
+            let saved = workbench.frames.layouts(1., cx).unwrap();
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved[0].tree, tree);
+            let [x, y, width, height] = saved[0].bounds;
+            assert!(cx.displays().iter().any(|display| {
+                let area = display.visible_bounds();
+                px(x) >= area.left()
+                    && px(y) >= area.top()
+                    && px(x + width) <= area.right()
+                    && px(y + height) <= area.bottom()
+            }));
+            workbench.frames.host(workbench.output).unwrap().0
+        });
+        let mut frame = VisualTestContext::from_window(frame, cx);
+        frame.update(|window, cx| {
+            assert!(window.focused(cx).is_some());
+            assert!(window.is_action_available(&crate::CloseWindow, cx));
+            assert!(window.is_action_available(&crate::ResetLayout, cx));
+            assert!(
+                window.is_action_available(
+                    &*crate::workbench::registry::PanelKey::Score.action(),
+                    cx
+                )
+            );
+        });
+        frame.simulate_resize(size(px(440.), px(260.)));
+        view.run_until_parked();
+        view.update(|_, cx| {
+            assert_eq!(
+                &shell.read(cx).frames.layouts(1., cx).unwrap()[0].bounds[2..],
+                &[440., 260.]
+            )
+        });
+        frame.update(|window, _| window.activate_window());
+        frame.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-w"
+        } else {
+            "ctrl-w"
+        });
+        view.run_until_parked();
+        view.update(|_, cx| assert_eq!(cx.windows().len(), 1));
+    }
 
     #[gpui::test]
     fn reset_cancels_a_pending_frame_before_it_detaches_its_source(cx: &mut TestAppContext) {

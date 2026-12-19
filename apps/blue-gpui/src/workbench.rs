@@ -8,6 +8,7 @@ mod listeners;
 mod locations;
 mod movement;
 mod origin;
+pub(crate) mod preferences;
 mod presentation;
 mod rail;
 pub(crate) mod registry;
@@ -192,6 +193,7 @@ struct ProjectPanels {
 pub struct Workbench {
     main_window: AnyWindowHandle,
     frames: frames::Frames,
+    preferences: preferences::Preferences,
     extents: [DockExtent; 3],
     edge_drag: Option<movement::EdgeDrag>,
     rails: Entity<presentation::Rails>,
@@ -491,6 +493,7 @@ impl Workbench {
                 this.geometry = None;
                 this.reflow(window, cx);
                 this.score_panel_layout_changed(cx);
+                this.schedule_layout(cx);
                 cx.notify();
             }),
             cx.observe_window_activation(window, |this, window, cx| {
@@ -518,6 +521,7 @@ impl Workbench {
         let mut this = Self {
             main_window: window.window_handle(),
             frames: Default::default(),
+            preferences: Default::default(),
             extents: Self::default_extents(&playback, cx),
             geometry: None,
             edge_drag: None,
@@ -543,6 +547,7 @@ impl Workbench {
                 .unwrap_or(true)
         });
         this.layout(window, cx);
+        this.restore_preferences(window, cx);
         // The native window can survive replacement of its Kit root. A test,
         // menu or pending prompt may still hold the retired shell.
         cx.defer_in(window, |this, window, cx| {
@@ -1065,7 +1070,7 @@ impl Workbench {
         else {
             return;
         };
-        if self.reveal_floating(panel, false, cx) {
+        if self.queue_reveal(panel, false) || self.reveal_floating(panel, false, cx) {
             return;
         }
         let rail = self.release_rail(panel, cx).or_else(|| {
@@ -1146,7 +1151,7 @@ impl Render for Workbench {
             })
             .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
                 if this.settle_frame_change(window, cx) {
-                    this.layout(window, cx);
+                    this.reset_preferences(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {

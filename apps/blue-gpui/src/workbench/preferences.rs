@@ -1,0 +1,478 @@
+//! A preference records stable panel names, never handles or project content.
+//! Validate and build the complete plan before replacing a single Kit region.
+mod origin;
+pub(super) mod storage;
+#[cfg(test)]
+mod tests;
+pub(super) mod tree;
+
+use super::{
+    Pane, Playback, Workbench,
+    frames::FrameLayout,
+    locations::{self, Slot},
+    origin::Origin,
+    registry::PanelKey,
+};
+use gpui_kit::{
+    component::{ActiveTheme, dock::*},
+    *,
+};
+use origin::{Catalog, Return};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use tree::Node;
+
+const VERSION: u8 = 1;
+const REGIONS: [DockPlacement; 4] = [
+    DockPlacement::Center,
+    DockPlacement::Left,
+    DockPlacement::Right,
+    DockPlacement::Bottom,
+];
+
+#[derive(Default)]
+pub(super) struct Preferences {
+    ready: bool,
+    scheduled: bool,
+    revision: u64,
+    restoring: bool,
+    reveal: std::cell::Cell<Option<PanelId>>,
+    focus: std::cell::Cell<Option<PanelId>>,
+    last: Option<Layout>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Envelope {
+    version: u8,
+    layout: Option<Layout>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Layout {
+    regions: [Region; 4],
+    rails: Vec<Return>,
+    closed: Vec<Return>,
+    windows: Vec<Detached>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Region {
+    edge: DockPlacement,
+    tree: Option<Node>,
+    open: bool,
+    extent: Option<f32>,
+    manual: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Detached {
+    bounds: [f32; 4],
+    inset: [f32; 2],
+    display: Option<String>,
+    tree: Node,
+    origins: Vec<Return>,
+}
+
+type Parked = Vec<(PanelId, Origin)>;
+struct PreparedDock {
+    edge: DockPlacement,
+    layout: Option<DockLayout>,
+    open: bool,
+    size: Option<f32>,
+    manual: bool,
+}
+struct Plan {
+    docks: Vec<PreparedDock>,
+    rails: Parked,
+    closed: Parked,
+    windows: Vec<FrameLayout>,
+}
+
+fn scale(cx: &App) -> f32 {
+    crate::style::scale(cx.theme().font_size)
+}
+
+impl Layout {
+    fn capture(shell: &Workbench, cx: &App) -> Option<Self> {
+        let scale = scale(cx);
+        let names = Catalog::new(shell, cx);
+        let area = shell.area.read(cx);
+        let state = area.dump(cx);
+        let regions = REGIONS.map(|edge| {
+            let extent = shell
+                .extents
+                .iter()
+                .find(|e| e.placement == edge)
+                .map(|e| f32::from(e.desired) / e.resized_at.unwrap_or(1.));
+            Region {
+                edge,
+                tree: Node::capture_region(&state, edge, scale),
+                extent,
+                manual: shell
+                    .extents
+                    .iter()
+                    .any(|e| e.placement == edge && e.resized_at.is_some()),
+                open: edge == DockPlacement::Center || area.is_dock_open(edge),
+            }
+        });
+        // A snapshot between Kit mutations may lack a measured subtree.
+        // Do not publish those live tabs as closed.
+        if regions.iter().any(|r| {
+            r.tree.is_none()
+                && area
+                    .layout(r.edge)
+                    .is_some_and(|t| t.panels().next().is_some())
+        }) {
+            return None;
+        }
+        let rails = names.save(&shell.rail_origins(cx), scale)?;
+        let mut windows = Vec::new();
+        for frame in shell.frames.layouts(scale, cx)? {
+            windows.push(Detached {
+                bounds: frame.bounds,
+                display: frame.display,
+                inset: frame.inset,
+                tree: frame.tree,
+                origins: names.save(&frame.origins, scale)?,
+            });
+        }
+        let mut closed = Vec::new();
+        for pane in shell.panes() {
+            let id = pane.entity_id().into();
+            if locations::locate(area, id).is_none()
+                && shell.frames.host(id).is_none()
+                && !rails.iter().any(|o| o.panel == pane.read(cx).key.name())
+                && let Some(origin) = shell
+                    .frames
+                    .closed_origin(id)
+                    .or_else(|| shell.locations.origin(id))
+            {
+                closed.push((id, origin));
+            }
+        }
+        Some(Self {
+            regions,
+            rails,
+            closed: names.save(&closed, scale)?,
+            windows,
+        })
+    }
+
+    fn prepare(&self, shell: &Workbench, cx: &App) -> Option<Plan> {
+        let panes = shell.named_panes(cx);
+        let mut names = Catalog::new(shell, cx);
+        let mut seen = HashSet::new();
+        let scale = scale(cx);
+        let mut docks = Vec::new();
+        for (region, edge) in self.regions.iter().zip(REGIONS) {
+            let center = edge == DockPlacement::Center;
+            if region.edge != edge
+                || center != region.extent.is_none()
+                || (center && (!region.open || region.manual))
+                || region
+                    .extent
+                    .is_some_and(|size| !(1.0..=65536.).contains(&size))
+            {
+                return None;
+            }
+            let layout = if let Some(tree) = &region.tree {
+                for key in tree.keys()? {
+                    if !seen.insert(key) {
+                        return None;
+                    }
+                }
+                Some(tree.build(&panes, scale, cx)?)
+            } else {
+                None
+            };
+            docks.push(PreparedDock {
+                edge,
+                layout,
+                open: region.open,
+                size: region.extent,
+                manual: region.manual,
+            });
+        }
+        // Source is the standalone document. Closing, hiding in a rail or
+        // floating it would bypass the document window's close policy.
+        if panes.contains_key(PanelKey::Source.name()) && !seen.contains(PanelKey::Source.name()) {
+            return None;
+        }
+        if self.rails.iter().any(|r| r.edge == DockPlacement::Center) {
+            return None;
+        }
+        let rails = names.load(&self.rails, scale, &mut seen)?;
+        let closed = names.load(&self.closed, scale, &mut seen)?;
+        let mut windows = Vec::new();
+        for frame in &self.windows {
+            let keys = frame.tree.keys()?;
+            let [x, y, w, h] = frame.bounds;
+            if ![x, y, w, h].iter().all(|f| f.is_finite())
+                || !(1.0..=65536.).contains(&w)
+                || !(1.0..=65536.).contains(&h)
+                || !frame.inset.iter().all(|v| (-1.0..=512.).contains(v))
+                || frame.display.as_ref().is_some_and(|s| s.len() > 128)
+                || keys.len() != frame.origins.len()
+                || !frame.origins.iter().all(|o| keys.contains(&o.panel))
+            {
+                return None;
+            }
+            frame.tree.build(&panes, scale, cx)?;
+            let origins = names.load(&frame.origins, scale, &mut seen)?;
+            windows.push(FrameLayout {
+                bounds: frame.bounds,
+                display: frame.display.clone(),
+                inset: frame.inset,
+                tree: frame.tree.clone(),
+                origins,
+            });
+        }
+        // Optional never-opened panels deliberately have no saved origin.
+        if panes
+            .iter()
+            .any(|(key, p)| p.read(cx).key.initial() && !seen.contains(key))
+            || seen.len() != panes.keys().filter(|key| seen.contains(*key)).count()
+        {
+            return None;
+        }
+        Some(Plan {
+            docks,
+            rails,
+            closed,
+            windows,
+        })
+    }
+}
+
+impl Workbench {
+    pub(super) fn named_panes(&self, cx: &App) -> HashMap<String, Entity<Pane>> {
+        self.panes()
+            .map(|pane| (pane.read(cx).key.name().to_owned(), pane.clone()))
+            .collect()
+    }
+
+    fn layout_profile(&self, cx: &App) -> &'static str {
+        match &self.playback {
+            Playback::Project(p) if p.read(cx).history().is_some() => "project",
+            Playback::Project(_) => "preview",
+            _ => "source",
+        }
+    }
+
+    pub(super) fn restore_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !storage::enabled(cx) {
+            return;
+        }
+        let profile = self.layout_profile(cx);
+        self.preferences.revision = storage::revision(cx, profile);
+        if let Some(bytes) = storage::load(cx, profile) {
+            match serde_json::from_slice::<Envelope>(&bytes) {
+                Ok(Envelope {
+                    version: VERSION,
+                    layout: Some(layout),
+                }) => {
+                    if let Some(plan) = layout.prepare(self, cx) {
+                        self.preferences.restoring = true;
+                        self.apply_layout(plan, window, cx);
+                        self.preferences.last = Some(layout);
+                    } else {
+                        eprintln!("Ignoring invalid {profile} workbench panel layout");
+                    }
+                }
+                Ok(Envelope {
+                    version: VERSION,
+                    layout: None,
+                }) => {}
+                _ => {
+                    eprintln!("Ignoring unreadable or incompatible {profile} workbench preferences")
+                }
+            }
+        }
+        if self.preferences.last.is_none() {
+            self.preferences.last = Layout::capture(self, cx);
+        }
+        self.preferences.ready = true;
+        self.schedule_layout(cx);
+    }
+
+    fn apply_layout(&mut self, mut plan: Plan, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_rails(cx);
+        self.area.update(cx, |area, cx| {
+            area.set_zoomed_out(window, cx);
+            for PreparedDock {
+                edge,
+                layout,
+                open,
+                size,
+                manual,
+            } in plan.docks
+            {
+                if let Some(size) = size
+                    && let Some(extent) = self.extents.iter_mut().find(|e| e.placement == edge)
+                {
+                    extent.desired = px(size);
+                    // Desired sizes were normalized to 100% on capture.
+                    // Manual extents may exceed the responsive default cap.
+                    extent.resized_at = manual.then_some(1.);
+                    extent.applied = None;
+                }
+                if let Some(layout) = layout {
+                    area.set_dock(edge, layout, window, cx);
+                    if edge != DockPlacement::Center && area.is_dock_open(edge) != open {
+                        area.toggle_dock(edge, window, cx);
+                    }
+                } else if edge == DockPlacement::Center {
+                    area.set_center(DockLayout::tabs(), window, cx);
+                } else {
+                    area.remove_dock(edge, window, cx);
+                }
+            }
+        });
+        self.reset_locations(cx);
+        // A surviving peer is authoritative even after Kit recreates its IDs.
+        for (_, origin) in plan
+            .rails
+            .iter_mut()
+            .chain(plan.closed.iter_mut())
+            .chain(plan.windows.iter_mut().flat_map(|f| f.origins.iter_mut()))
+        {
+            if let Some(slot) = origin.peers.iter().find_map(|p| {
+                locations::locate(self.area.read(cx), *p)
+                    .filter(|s| s.placement == origin.slot.placement)
+            }) {
+                origin.slot.node = slot.node;
+            }
+        }
+        self.frames.remember_closed(plan.closed);
+        self.rails.update(cx, |rails, cx| {
+            rails.restore_tabs(plan.rails);
+            cx.notify();
+        });
+        self.geometry = None;
+        self.reflow(window, cx);
+        if let Some(id) = self
+            .area
+            .read(cx)
+            .layout(DockPlacement::Center)
+            .and_then(|tree| {
+                tree.panels()
+                    .find(|p| locations::selected(self.area.read(cx), *p))
+            })
+        {
+            self.focus_panel(id, window, cx);
+        } else {
+            window.focus(&self.focus, cx);
+        }
+        for frame in plan.windows {
+            self.restore_frame(frame, window, cx);
+        }
+        cx.notify();
+    }
+
+    // A Window command can arrive before a restored child has a Kit root.
+    // Remember the most recent focus request independently of diagnostics.
+    pub(super) fn queue_reveal(&self, id: PanelId, focus: bool) -> bool {
+        let pending = if focus {
+            &self.preferences.focus
+        } else {
+            &self.preferences.reveal
+        };
+        if self.frames.restoring(id) {
+            pending.set(Some(id));
+            return true;
+        }
+        pending.set(None);
+        false
+    }
+
+    fn finish_reveal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.preferences.reveal.take() {
+            self.show_panel(id, window, cx);
+        }
+        if let Some(id) = self.preferences.focus.take()
+            && let Some(pane) = self.pane_by_id(id)
+        {
+            self.activate_panel(pane.read(cx).key, window, cx);
+        }
+    }
+
+    // Defer until Kit finishes its reconciliation. Multiple notifications in
+    // one turn publish a single snapshot. A retiring root cannot write state.
+    pub(super) fn schedule_layout(&mut self, cx: &mut Context<Self>) {
+        if !self.preferences.ready || self.preferences.scheduled || self.frames.pending() {
+            return;
+        }
+        self.preferences.scheduled = true;
+        let main = self.main_window;
+        let owner = cx.weak_entity();
+        cx.defer(move |cx| {
+            _ = main.update(cx, |_, window, cx| {
+                _ = owner.update(cx, |shell, cx| {
+                    shell.preferences.scheduled = false;
+                    if !Self::owns_window(window, cx) || shell.frames.pending() {
+                        return;
+                    }
+                    // Reopening on a different monitor can change sizes and
+                    // child order. Establish this window's baseline without
+                    // republishing it as a deliberate rearrangement.
+                    if std::mem::take(&mut shell.preferences.restoring) {
+                        shell.preferences.last = Layout::capture(shell, cx);
+                    }
+                    shell.finish_reveal(window, cx);
+                    if let Some(layout) = Layout::capture(shell, cx)
+                        && Some(&layout) != shell.preferences.last.as_ref()
+                    {
+                        let current = storage::revision(cx, shell.layout_profile(cx));
+                        // A passive redraw from a different project (e.g.
+                        // after app zoom) must not undo a newer reset.
+                        if current != shell.preferences.revision
+                            && !window.is_window_active()
+                            && !cx
+                                .active_window()
+                                .is_some_and(|h| shell.frames.contains_window(h))
+                        {
+                            shell.preferences.last = Some(layout);
+                        } else {
+                            shell.publish_layout(Some(layout), cx);
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn publish_layout(&mut self, layout: Option<Layout>, cx: &mut App) {
+        let profile = self.layout_profile(cx);
+        let envelope = Envelope {
+            version: VERSION,
+            layout,
+        };
+        if let Ok(bytes) = serde_json::to_vec(&envelope) {
+            storage::save(cx, profile, bytes);
+            self.preferences.revision = storage::revision(cx, profile);
+            self.preferences.last = envelope.layout;
+        }
+    }
+
+    pub(super) fn reset_preferences(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.preferences.restoring = false;
+        self.preferences.reveal.set(None);
+        self.preferences.focus.set(None);
+        self.layout(window, cx);
+        if self.preferences.ready {
+            // Defaults depend on project contents. Preserve that distinction
+            // instead of imposing this project's initial selection on others.
+            self.publish_layout(None, cx);
+            self.preferences.last = Layout::capture(self, cx);
+        }
+        window.focus(&self.focus, cx);
+    }
+}
+
+pub(crate) fn install(cx: &mut App) {
+    storage::install(cx, crate::zoom::preferences::config_dir());
+}

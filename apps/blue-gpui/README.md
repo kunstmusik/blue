@@ -96,6 +96,11 @@ The source status strip hides in very short windows to preserve editing space.
 Standalone orchestra, score and other text files have syntax inspection
 with playback disabled. Source edits stay in memory. Blue prompts before discarding them on close.
 
+**Output** shows engine diagnostics. **Syntax** reports Tree-sitter issues. Inspection pauses above
+128 KiB. Csound compilation can still fail after a clean parse.
+
+## Arrange the workbench
+
 Use **Window → Editors**, **Properties** and **Output** to bring a tab forward or reopen it. Orchestra opens on demand. On macOS use Cmd, elsewhere Ctrl.
 
 | Panel                   | Shortcut         |
@@ -111,9 +116,18 @@ Use **Float** or **Float Group** on a project tab to move its live view into a n
 
 Drag tabs to move or split groups. For auxiliary panels, drop on the left, bottom or right edge, including an empty edge. Hold Shift during an edge drag to move the whole group. A lone tab has a drag grip. Right-click the tab title or open the group menu for move and minimize commands. Click a minimized tab for a slideout, pin it to dock again, or use the rail's restore button for all tabs on that edge.
 
-Use **View → Zoom Panel Group**, Shift+Escape or the Kit maximize control to expand and restore a group inside the workbench. This leaves application zoom and OS fullscreen unchanged. **View** toggles dock visibility. **Window → Reset Windows** keeps editor buffers and undo stacks. Closing a panel retains its view for this project window. Inline fields follow their usual validation on blur. Finish or cancel a rejected field before leaving the panel. Cmd/Ctrl+W still closes the guarded window.
-**Output** shows engine diagnostics. **Syntax** reports Tree-sitter issues. Inspection pauses above
-128 KiB. Csound compilation can still fail after a clean parse.
+Use **View → Zoom Panel Group**, Shift+Escape or the Kit maximize control to expand and restore a group inside the workbench. This leaves application zoom and OS fullscreen unchanged. **View** toggles dock visibility. **Window → Reset Windows** keeps editor buffers and undo stacks. Closing a panel retains its view for this project window. Inline fields follow their usual validation on blur. Finish or cancel a rejected field before leaving the panel. Cmd/Ctrl+W in the main window still follows the document close policy.
+
+Blue remembers the layout for the next window of the same kind, including after a restart.
+A floating panel returns to its saved dock when you choose **Dock**. Use
+**Window → Reset Windows** to bring the panels back to the main window and
+start with the defaults next time. This keeps your current edits and app zoom.
+
+Editable projects, read-only previews and standalone sources use separate
+`workbench-project.json`, `workbench-preview.json` and `workbench-source.json`
+preferences in the same `blue-gpui` directory as [app zoom](#app-zoom).
+The layout stays outside the `.blue` file and its undo history. If a preference
+is unreadable or incompatible, Blue opens the default layout.
 
 ## Preview and edit Blue projects
 

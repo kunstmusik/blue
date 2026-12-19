@@ -1,4 +1,4 @@
-use super::Pane;
+use super::{Pane, origin::Origin};
 use gpui_kit::{
     Context, Entity, Window,
     component::dock::{
@@ -58,29 +58,24 @@ fn tabs_at(tree: &PaneTree, node: NodeId) -> Option<(&[PanelId], usize)> {
 
 #[derive(Default)]
 pub(super) struct PanelLocations {
-    last: HashMap<PanelId, Slot>,
+    last: HashMap<PanelId, Origin>,
 }
 
 impl PanelLocations {
     pub(super) fn remember(&mut self, area: &DockArea) {
         for placement in REGIONS {
             if let Some(tree) = area.layout(placement) {
-                tree.root().walk(&mut |node| {
-                    if let PaneRef::Tabs { panels, .. } = node.kind() {
-                        for (index, &panel) in panels.iter().enumerate() {
-                            self.last.insert(
-                                panel,
-                                Slot {
-                                    placement,
-                                    node: node.id(),
-                                    index,
-                                },
-                            );
-                        }
+                for id in tree.panels() {
+                    if let Some(origin) = Origin::capture(area, id) {
+                        self.last.insert(id, origin);
                     }
-                });
+                }
             }
         }
+    }
+
+    pub(super) fn origin(&self, id: PanelId) -> Option<Origin> {
+        self.last.get(&id).cloned()
     }
 
     pub(super) fn reveal(
@@ -93,7 +88,7 @@ impl PanelLocations {
     ) {
         let panel = PanelId::from(pane.entity_id());
         let existing = locate(area, panel);
-        let remembered = self.last.get(&panel);
+        let remembered = self.last.get(&panel).map(|o| &o.slot);
         let placement = existing
             .or(remembered.copied())
             .map_or(default, |slot| slot.placement);

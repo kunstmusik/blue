@@ -175,6 +175,7 @@ impl Workbench {
         self.sync_drag_origins(cx);
         self.locations.remember(self.area.read(cx));
         self.score_panel_layout_changed(cx);
+        self.schedule_layout(cx);
     }
 
     pub(super) fn reset_locations(&mut self, cx: &mut App) {
@@ -214,7 +215,7 @@ impl Workbench {
             }
         }
         let id = tab.entity_id().into();
-        if self.reveal_floating(id, true, cx) {
+        if self.queue_reveal(id, true) || self.reveal_floating(id, true, cx) {
             return;
         }
         self.show_panel(id, window, cx);

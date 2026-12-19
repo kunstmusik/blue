@@ -289,6 +289,7 @@ fn main() -> std::io::Result<()> {
             configure(cx);
             zoom::install(cx, Some(zoom::preferences::Preferences::open()));
             recents::install(cx);
+            workbench::preferences::install(cx);
             cx.on_window_closed(|cx, _| {
                 if cx.windows().is_empty() {
                     #[cfg(target_os = "macos")]

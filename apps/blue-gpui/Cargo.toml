@@ -12,6 +12,8 @@ zoom-probe = []
 blue-host = { path = "../../rust/crates/blue-host", default-features = false }
 blue-data = { path = "../../rust/crates/blue-data" }
 tempfile = "3.27"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 gpui-kit = { version = "=1.0.0", features = ["tree-sitter"] }
 tree-sitter = "0.27.2"
 tree-sitter-csound = { git = "https://github.com/PasqualeMainolfi/tree-sitter-csound", rev = "54d319fa779cbb6dd0eb6bbc6c41f8cdda6a32ed" }
