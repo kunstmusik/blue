@@ -1,10 +1,12 @@
 //! Host projection adapted from MIT instruments/blue-x7/csound-target-generator.ts
 //! at d88265794. The shared Csound module includes Google msfa lookup tables,
-//! Copyright 2012 Google Inc., Apache-2.0. See blue-x7-modern/ATTRIBUTION.md.
+//! Copyright 2012 Google Inc., Apache-2.0. See resources/blue-x7-modern/ATTRIBUTION.md.
 use super::BlueX7;
 use std::fmt::Write;
-const MODULE: &str =
-    include_str!("../../../../../../packages/blue-data/resources/blue-x7-modern/bluex7.orc");
+const MODULE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/resources/blue-x7-modern/bluex7.orc"
+));
 
 fn mask(base: usize, initial: bool) -> String {
     (0..6)

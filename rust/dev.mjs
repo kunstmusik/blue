@@ -142,9 +142,7 @@ switch (task) {
       clearTimeout(timer);
       timer = setTimeout(start, 120);
     };
-    const dirs = ['rust/crates', 'packages/blue-data/resources/blue-x7-modern'].map((path) =>
-      join(cwd, path),
-    );
+    const crates = join(cwd, 'rust', 'crates');
     const manifests = ['Cargo.toml', 'Cargo.lock'];
     const listeners = [];
     let poll;
@@ -152,10 +150,8 @@ switch (task) {
     // source trees in that case, keeping Cargo outputs out of the watch set.
     const snapshot = () => {
       const sources = manifests.map((name) => join(cwd, 'rust', name));
-      for (const dir of dirs) {
-        const entries = readdirSync(dir, { recursive: true, withFileTypes: true });
-        for (const e of entries) if (e.isFile()) sources.push(join(e.parentPath, e.name));
-      }
+      const entries = readdirSync(crates, { recursive: true, withFileTypes: true });
+      for (const e of entries) if (e.isFile()) sources.push(join(e.parentPath, e.name));
       return JSON.stringify(
         sources.sort().map((path) => [path, statSync(path, { throwIfNoEntry: false })?.mtimeMs]),
       );
@@ -174,8 +170,7 @@ switch (task) {
       }, 500);
     };
     try {
-      for (const dir of dirs)
-        listeners.push(watch(dir, { recursive: true }, changed).on('error', fallback));
+      listeners.push(watch(crates, { recursive: true }, changed).on('error', fallback));
       // Watch the containing directory to survive atomic manifest replacements.
       listeners.push(
         watch(join(cwd, 'rust'), (_event, name) => {
