@@ -264,3 +264,164 @@ fn validation_survives_tab_changes_and_prevents_competing_inline_edits(cx: &mut 
     assert_eq!(cx.read(bound).revision, original.revision + 1);
     double_click_marker(&mut view);
 }
+
+fn whitespace_settings_fixture() -> String {
+    fixture()
+        .replace("&lt;START&gt; &lt;DUR&gt;", "&lt;START&gt;&#9;&lt;DUR&gt;")
+        .replace(" 80 0 1</noteTemplate>", " 80 0 1&#13;&#10;</noteTemplate>")
+        .replacen(
+            "<instrumentId>1</instrumentId>",
+            "<instrumentId>&#9;1&#13;&#10;</instrumentId>",
+            1,
+        )
+}
+
+#[gpui::test]
+fn editing_only_a_trailing_value_preserves_template_and_instrument_whitespace(
+    cx: &mut TestAppContext,
+) {
+    use gpui_kit::component::WindowExt as _;
+
+    let (dir, shell, project, mut view) = setup_active(cx, &whitespace_settings_fixture());
+    click(&mut view, FIRST);
+    open_tall_form(&mut view, &shell);
+    let bound = |cx: &App| binding(&project, cx);
+    let csd = |cx: &App| project.read(cx).csd().unwrap();
+    let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
+    let original = cx.read(bound);
+    let original_csd = cx.read(csd);
+    let original_template = "i <INSTR_ID> <START>\t<DUR> <FREQ> <FREQ> 80 0 1\r\n";
+    assert_eq!(original.roll.template, original_template);
+    assert_eq!(original.roll.instrument_id, "\t1\r\n");
+
+    click(&mut view, INSTRUMENT);
+    view.update(|window, cx| {
+        let focused = window.focused_input(cx).unwrap();
+        let instrument = focused.as_textarea().unwrap();
+        instrument.update(cx, |state, cx| state.set_selected_range(1..2, cx));
+    });
+    view.simulate_input("2");
+    view.simulate_keystrokes("tab");
+    view.run_until_parked();
+    let edited_instrument = cx.read(bound);
+    assert_eq!(edited_instrument.roll.instrument_id, "\t2\r\n");
+    assert_eq!(edited_instrument.roll.template, original_template);
+    assert_eq!(edited_instrument.revision, original.revision + 1);
+
+    // Tab moved focus to Note Template and committed the Instrument ID on blur.
+    view.update(|window, cx| {
+        let focused = window.focused_input(cx).unwrap();
+        let template = focused.as_textarea().unwrap();
+        template.update(cx, |state, cx| {
+            assert_eq!(state.text().to_string(), original_template);
+            let last_value = original_template.rfind('1').unwrap();
+            state.set_selected_range(last_value..last_value + 1, cx);
+        });
+    });
+    view.simulate_input("0.25");
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = cx.read(bound);
+    let saved_csd = cx.read(csd);
+    assert_eq!(
+        saved.roll.template,
+        "i <INSTR_ID> <START>\t<DUR> <FREQ> <FREQ> 80 0 0.25\r\n"
+    );
+    assert_eq!(saved.roll.instrument_id, "\t2\r\n");
+    assert_eq!(saved.roll.note_details, original.roll.note_details);
+    assert_eq!(saved.keys, original.keys);
+    assert_eq!(saved.revision, edited_instrument.revision + 1);
+    assert_ne!(saved_csd, original_csd);
+    assert!(!cx.read(dirty));
+
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let document = reopened.history().unwrap().document();
+    let roll = document
+        .piano_roll(&document.piano_roll_targets()[0].id)
+        .unwrap();
+    assert_eq!(roll.template, saved.roll.template);
+    assert_eq!(roll.instrument_id, saved.roll.instrument_id);
+    assert_eq!(roll.note_details, saved.roll.note_details);
+    assert_eq!(reopened.csd(), Some(saved_csd.clone()));
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, edited_instrument.roll);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, original.roll);
+    assert_eq!(cx.read(csd), original_csd);
+    assert!(cx.read(dirty));
+    for _ in 0..2 {
+        view.dispatch_action(crate::RedoProject);
+        view.run_until_parked();
+    }
+    assert_eq!(cx.read(bound).roll, saved.roll);
+    assert_eq!(cx.read(csd), saved_csd);
+    assert!(!cx.read(dirty));
+}
+
+#[gpui::test]
+fn template_paste_retains_exact_text_through_composition_and_cancellation(cx: &mut TestAppContext) {
+    use gpui::{ClipboardItem, EntityInputHandler};
+    use gpui_kit::component::{
+        WindowExt as _,
+        input::{Paste, SelectAll},
+    };
+
+    let (dir, shell, project, mut view) = setup_active(cx, &whitespace_settings_fixture());
+    click(&mut view, FIRST);
+    open_tall_form(&mut view, &shell);
+    let bound = |cx: &App| binding(&project, cx);
+    let original = cx.read(bound);
+    let pasted = "i <INSTR_ID> <START>\t<DUR> <FREQ> 0.5\r\n";
+    view.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(pasted.into())));
+    click(&mut view, "piano-roll-template");
+    view.dispatch_action(SelectAll);
+    view.dispatch_action(Paste);
+    view.run_until_parked();
+    let input = view.update(|window, cx| {
+        window
+            .focused_input(cx)
+            .unwrap()
+            .as_textarea()
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), pasted);
+    let path = dir.path().join("score.blue");
+    let disk = std::fs::read(&path).unwrap();
+    view.update(|window, cx| {
+        input.update(cx, |state, cx| {
+            state.replace_and_mark_text_in_range(None, "五", None, window, cx);
+        })
+    });
+    view.run_until_parked();
+    assert!(cx.read(|cx| input.read(cx).is_composing()));
+    let marked = cx.read(|cx| input.read(cx).text().clone());
+    view.simulate_keystrokes("shift-enter");
+    view.run_until_parked();
+    assert!(cx.read(|cx| input.read(cx).is_composing()));
+    assert_eq!(cx.read(|cx| input.read(cx).text().clone()), marked);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    assert_eq!(cx.read(bound), original);
+
+    view.update(|window, cx| input.update(cx, |state, cx| state.unmark_text(window, cx)));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(cx.read(bound), original);
+    assert_eq!(
+        cx.read(|cx| input.read(cx).text().to_string()),
+        original.roll.template
+    );
+    assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+
+    view.dispatch_action(SelectAll);
+    view.dispatch_action(Paste);
+    view.simulate_keystrokes("shift-enter");
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll.template, pasted);
+    assert_eq!(cx.read(bound).revision, original.revision + 1);
+}

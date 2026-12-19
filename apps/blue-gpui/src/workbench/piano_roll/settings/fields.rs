@@ -24,7 +24,7 @@ pub(super) enum FieldColumn {
 impl FieldColumn {
     fn display(self, field: &PianoFieldDefinition) -> String {
         match self {
-            Self::Name => field.field_name.replace(['\r', '\n', '\t'], ""),
+            Self::Name => field.field_name.clone(),
             Self::Min => field.min_value.to_string(),
             Self::Max => field.max_value.to_string(),
             Self::Default => field.default_value.to_string(),
@@ -33,11 +33,9 @@ impl FieldColumn {
 }
 
 struct FieldRow {
-    inputs: [Entity<InputState>; 4],
-    clean: [Rope; 4],
+    inputs: [DraftInput; 4],
     type_focus: FocusHandle,
     remove_focus: FocusHandle,
-    _events: [Subscription; 4],
 }
 
 impl FieldRow {
@@ -47,31 +45,18 @@ impl FieldRow {
         window: &mut Window,
         cx: &mut Context<PianoRollEditor>,
     ) -> Self {
-        let display = COLUMNS.map(|column| column.display(definition));
-        let inputs = display
-            .each_ref()
-            .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value.clone())));
-        let events = COLUMNS.map(|column| {
-            cx.subscribe_in(
-                &inputs[column as usize],
+        let inputs = COLUMNS.map(|column| {
+            DraftInput::new(
+                PropertyInput::Additional(index, column),
+                column.display(definition),
                 window,
-                move |editor, input, event, window, cx| {
-                    editor.property_input_event(
-                        PropertyInput::Additional(index, column),
-                        input,
-                        event,
-                        window,
-                        cx,
-                    );
-                },
+                cx,
             )
         });
         Self {
             inputs,
-            clean: display.each_ref().map(|value| Rope::from(value.as_str())),
             type_focus: cx.focus_handle().tab_index(0).tab_stop(true),
             remove_focus: cx.focus_handle().tab_index(0).tab_stop(true),
-            _events: events,
         }
     }
 
@@ -81,28 +66,13 @@ impl FieldRow {
         window: &mut Window,
         cx: &mut Context<PianoRollEditor>,
     ) {
-        for column in COLUMNS {
-            let index = column as usize;
-            let text = column.display(definition);
-            let clean = Rope::from(text.as_str());
-            let input = &self.inputs[index];
-            if input.read(cx).text() != &clean || input.read(cx).is_composing() {
-                input.update(cx, |input, cx| {
-                    let selection = input.selections();
-                    let offset = input.scroll_offset();
-                    input.set_value(text, window, cx);
-                    input.set_selections(selection, cx);
-                    input.set_scroll_offset(offset, cx);
-                });
-            }
-            self.clean[index] = clean;
+        for (input, column) in self.inputs.iter_mut().zip(COLUMNS) {
+            input.reset(column.display(definition), window, cx);
         }
     }
 
     fn pending(&self, column: FieldColumn, cx: &App) -> bool {
-        let index = column as usize;
-        let input = self.inputs[index].read(cx);
-        input.is_composing() || input.text() != &self.clean[index]
+        self.inputs[column as usize].pending(cx)
     }
 }
 
@@ -180,14 +150,8 @@ impl FieldTable {
         self.request_reveal();
     }
 
-    pub(super) fn input(&self, row: usize, column: FieldColumn) -> Option<&Entity<InputState>> {
+    pub(super) fn input(&self, row: usize, column: FieldColumn) -> Option<&DraftInput> {
         Some(&self.rows.get(row)?.inputs[column as usize])
-    }
-
-    pub(super) fn pending(&self, row: usize, column: FieldColumn, cx: &App) -> bool {
-        self.rows
-            .get(row)
-            .is_some_and(|row| row.pending(column, cx))
     }
 
     pub(super) fn first_pending(&self, cx: &App) -> Option<(usize, FieldColumn)> {
@@ -202,18 +166,22 @@ impl FieldTable {
     pub(super) fn values(&self, cx: &App) -> Vec<[Rope; 4]> {
         self.rows
             .iter()
-            .map(|row| {
-                row.inputs
-                    .each_ref()
-                    .map(|input| input.read(cx).text().clone())
-            })
+            .map(|row| row.inputs.each_ref().map(|input| input.text(cx).clone()))
             .collect()
     }
 
     pub(super) fn text_is_focused(&self, window: &Window, cx: &App) -> bool {
-        self.rows.iter().flat_map(|row| &row.inputs).any(|input| {
-            input.focus_handle(cx).is_focused(window) && !input.read(cx).is_composing()
-        })
+        self.rows
+            .iter()
+            .flat_map(|row| &row.inputs)
+            .any(|input| input.focus_handle(cx).is_focused(window) && !input.is_composing(cx))
+    }
+
+    pub(super) fn focused_name(&self, window: &Window, cx: &App) -> Option<&DraftInput> {
+        self.rows
+            .iter()
+            .map(|row| &row.inputs[FieldColumn::Name as usize])
+            .find(|input| input.textarea_has_focus(window, cx))
     }
 
     pub(super) fn request_reveal(&self) {
@@ -246,20 +214,19 @@ impl FieldTable {
         let row = &self.rows[index];
         let mut definition = current.clone();
         for column in COLUMNS {
-            let input = row.inputs[column as usize].read(cx);
+            let input = &row.inputs[column as usize];
             let error = |message| PropertyError {
                 field: PropertyInput::Additional(index, column),
                 message,
             };
-            if input.is_composing() {
+            if input.is_composing(cx) {
                 return Err(error(
                     "Finish composing the Piano Roll field before applying the edit.",
                 ));
             }
-            if input.text() == &row.clean[column as usize] {
+            let Some(value) = input.changed_text(cx) else {
                 continue;
-            }
-            let value = input.text().to_string();
+            };
             if column == FieldColumn::Name {
                 definition.field_name = value;
                 continue;

@@ -142,3 +142,82 @@ fn referenced_field_cannot_be_renamed_or_removed_even_after_changing_selection(
     assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
     assert!(!token.load(Ordering::Acquire));
 }
+
+#[gpui::test]
+fn legacy_field_name_survives_sibling_edit_and_invalid_paste_is_rejected(cx: &mut TestAppContext) {
+    use gpui::ClipboardItem;
+    use gpui_kit::component::{
+        WindowExt as _,
+        input::{Paste, SelectAll},
+    };
+
+    let xml = fixture().replacen(
+        "<pianoNote>",
+        r#"<fieldDef name="gain&#9;&#13;&#10;envelope" fieldType="CONTINUOUS" min="0" max="1" default="0.75"/><pianoNote><field name="gain&#9;&#13;&#10;envelope" val="0.25"/>"#,
+        1,
+    );
+    let (dir, shell, project, mut view) = setup_active(cx, &xml);
+    open_fields(&mut view);
+    let bound = |cx: &App| binding(&project, cx);
+    let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
+    let initial = cx.read(bound);
+    let name = "gain\t\r\nenvelope";
+    assert_eq!(initial.roll.field_definitions[0].field_name, name);
+
+    replace_field(&mut view, "piano-roll-field-default-0", "0.5");
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    let saved = cx.read(bound);
+    assert_eq!(saved.revision, initial.revision + 1);
+    assert_eq!(saved.roll.field_definitions[0].field_name, name);
+    assert_eq!(saved.roll.field_definitions[0].default_value, 0.5);
+    assert_eq!(saved.roll.note_details, initial.roll.note_details);
+    assert_eq!(saved.keys, initial.keys);
+    assert!(!cx.read(dirty));
+
+    let path = dir.path().join("score.blue");
+    let reopened = ProjectEditor::open(path.clone(), true);
+    let document = reopened.history().unwrap().document();
+    let roll = document
+        .piano_roll(&document.piano_roll_targets()[0].id)
+        .unwrap();
+    assert_eq!(roll.field_definitions, saved.roll.field_definitions);
+    assert_eq!(roll.note_details, saved.roll.note_details);
+    let disk = std::fs::read(&path).unwrap();
+
+    bottom(&mut view);
+    click(&mut view, NAME);
+    let pasted = "wrong\t\r\nname";
+    view.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(pasted.into())));
+    view.dispatch_action(SelectAll);
+    view.dispatch_action(Paste);
+    view.run_until_parked();
+    let input = view.update(|window, cx| {
+        window
+            .focused_input(cx)
+            .unwrap()
+            .as_textarea()
+            .unwrap()
+            .clone()
+    });
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), pasted);
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(view.debug_bounds("piano-roll-properties-error").is_some());
+    assert_eq!(cx.read(bound), saved);
+    assert_eq!(std::fs::read(&path).unwrap(), disk);
+    assert!(!cx.read(dirty));
+
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), name);
+    assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, initial.roll);
+    assert!(cx.read(dirty));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(bound).roll, saved.roll);
+    assert!(!cx.read(dirty));
+}

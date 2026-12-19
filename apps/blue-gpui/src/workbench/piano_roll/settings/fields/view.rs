@@ -5,7 +5,7 @@ use gpui_kit::{
     component::{
         Icon, IconName, Sizable, Size as InputSize,
         button::{Button, ButtonVariants},
-        input::Input,
+        input::{Input, Textarea},
         popover::Popover,
     },
     prelude::FluentBuilder,
@@ -260,6 +260,34 @@ impl PianoRollEditor {
         let input = &draft.fields.rows[index].inputs[column as usize];
         let focus = input.focus_handle(cx);
         let name = column == FieldColumn::Name;
+        let aria_label = format!("{label} for field {}", index + 1);
+        let element = match &input.state {
+            DraftState::Text(text) => Textarea::new(text)
+                .with_size(InputSize::XSmall)
+                .h(unit(16.))
+                .px(-InputSize::XSmall.input_px())
+                .py_0()
+                .text_size(unit(13.))
+                .line_height(unit(16.))
+                .font_weight(FontWeight::NORMAL)
+                .appearance(false)
+                .aria_label(aria_label)
+                .disabled(disabled)
+                .into_any_element(),
+            DraftState::Number(number) => Input::new(number)
+                .with_size(InputSize::XSmall)
+                .h(unit(20.))
+                .pl(unit(6.))
+                .pr(unit(20.))
+                .py_0()
+                .text_size(unit(13.))
+                .line_height(unit(16.))
+                .font_weight(FontWeight::NORMAL)
+                .appearance(false)
+                .aria_label(aria_label)
+                .disabled(disabled)
+                .into_any_element(),
+        };
         let wrapper = div()
             .debug_selector(move || debug_id.clone())
             .w(unit(if name { 80. } else { 48. }))
@@ -273,20 +301,7 @@ impl PianoRollEditor {
             .when(focus.is_focused(window), |el| {
                 el.border_color(rgb(palette::FOCUS))
             })
-            .child(
-                Input::new(input)
-                    .with_size(InputSize::XSmall)
-                    .h(unit(if name { 16. } else { 20. }))
-                    .pl(unit(if name { 0. } else { 6. }))
-                    .pr(unit(if name { 0. } else { 20. }))
-                    .py_0()
-                    .text_size(unit(13.))
-                    .line_height(unit(16.))
-                    .font_weight(FontWeight::NORMAL)
-                    .appearance(false)
-                    .aria_label(format!("{label} for field {}", index + 1))
-                    .disabled(disabled),
-            );
+            .child(element);
         let wrapper = if name || disabled {
             wrapper
         } else {

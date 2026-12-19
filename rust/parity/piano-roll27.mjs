@@ -23,6 +23,7 @@ export function pianoRollCases({ add }) {
   const move = { type: 'moveNote', index: 0, start: 0.5, octave: 9, scaleDegree: 1 };
   const noteLine = (beat, pitch, duration = '3') =>
     `i1\t${beat}\t${duration}\t${pitch}\t${pitch}\t80\t0\t1`;
+  pianoRollTextCases(add, xml, noteLine);
   const moved = noteLine('5.375', '854.0888976620281');
   add('placed PianoRoll note move', xml, {
     pianoRollSteps: [
@@ -288,6 +289,57 @@ export function pianoRollCases({ add }) {
           [resizedSeventh],
           ['i1\t5.0\t3\t609.11118121882\t609.11118121882\t71.25\t3\t0'],
         ],
+      },
+    ],
+  });
+}
+
+function pianoRollTextCases(add, xml, noteLine) {
+  const legacy = xml.replace(
+    '<pianoNote>',
+    '<fieldDef name="gain&#9;old&#13;&#10;level" fieldType="CONTINUOUS" min="0" max="1" default="0.5"/>' +
+      '<pianoNote><field name="gain&#9;old&#13;&#10;level" val="0.25"/>',
+  );
+  const definition = {
+    fieldType: 'CONTINUOUS',
+    minValue: 0,
+    maxValue: 1,
+    defaultValue: 0.75,
+    fieldName: 'gain\told\r\nlevel',
+  };
+  const update = { type: 'updateField', index: 0, definition };
+  const invalid = { ...definition, fieldName: 'new\tname' };
+  add('placed PianoRoll text legacy name and surviving assignments', legacy, {
+    pianoRollSteps: [
+      { op: update, fieldsChanged: true },
+      { op: update },
+      { op: { ...update, definition: invalid }, invalid: 'definitionName' },
+      { op: { type: 'addField', definition: invalid }, invalid: 'definitionName' },
+    ],
+  });
+
+  const spaced = xml.replaceAll('&lt;START&gt; &lt;DUR&gt;', '&lt;START&gt;&#9;&lt;DUR&gt;');
+  const template = 'i <INSTR_ID> <START>\t<DUR> <FREQ> <FREQ> 72 0 1\r\n';
+  const set = { type: 'setNoteTemplate', index: 0, template };
+  const original = noteLine('5.0', '261.62558');
+  add('placed PianoRoll text retains token separators in a note override', spaced, {
+    pianoRollSteps: [
+      { op: set, replaces: [original, original.replace('\t80\t', '\t72\t')] },
+      { op: set },
+    ],
+  });
+  add('placed PianoRoll text retains token separators in the shared template', spaced, {
+    pianoRollSteps: [
+      {
+        op: {
+          type: 'setProperties',
+          instrumentId: '\t1\r\n',
+          template,
+          baseFrequency: 261.62558,
+          pchGenerationMethod: 0,
+          transposition: 0,
+        },
+        propertyEvents: [original.replace('\t80\t', '\t72\t')],
       },
     ],
   });

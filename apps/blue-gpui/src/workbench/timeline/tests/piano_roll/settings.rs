@@ -34,6 +34,7 @@ fn tab_and_enter_apply_one_setting_at_a_time_without_losing_text_focus(cx: &mut 
     assert!(view.debug_bounds("piano-roll-scale").is_some());
 
     replace_field(&mut view, INSTRUMENT, "12");
+    let instrument_focus = view.update(|window, cx| window.focused(cx).unwrap());
     assert!(cx.read(|cx| roll.read(cx).has_property_draft(cx)));
     assert!(Rc::ptr_eq(&cx.read(bound), &original));
     view.simulate_keystrokes("tab");
@@ -42,6 +43,13 @@ fn tab_and_enter_apply_one_setting_at_a_time_without_losing_text_focus(cx: &mut 
     assert_eq!(instrument.roll.instrument_id, "12");
     assert_eq!(instrument.revision, original.revision + 1);
     assert!(!cx.read(|cx| roll.read(cx).has_property_draft(cx)));
+
+    view.simulate_keystrokes("shift-tab");
+    view.run_until_parked();
+    assert!(view.update(|window, _| instrument_focus.is_focused(window)));
+    view.simulate_keystrokes("tab");
+    view.run_until_parked();
+    assert!(Rc::ptr_eq(&cx.read(bound), &instrument));
 
     let authored = "  i <INSTR_ID> <START> <DUR> <FREQ> 0.5 ";
     view.simulate_input(authored);

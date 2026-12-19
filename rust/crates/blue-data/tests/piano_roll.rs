@@ -2872,6 +2872,164 @@ fn field_changes_relink_note_values_and_replay_exact_legacy_order() {
 }
 
 #[test]
+fn updating_a_default_cannot_publish_a_blank_legacy_name() {
+    for name in ["   ", "&#9;", "&#65279;"] {
+        let source = append_to_nested_layer(&format!(
+            r#"<soundObject type="blue.soundObject.PianoRoll">
+               <fieldDef name="{name}" fieldType="CONTINUOUS" min="0" max="1" default="0.5"/>
+            </soundObject>"#
+        ));
+        let mut doc = load(&source);
+        let target = &doc.piano_roll_targets()[0].id;
+        let mut definition = doc.piano_roll(target).unwrap().field_definitions.remove(0);
+        definition.default_value = 0.75;
+        let state = (doc.revision(), doc.history_state(), xml(&doc));
+        let edit = PianoRollEdit::UpdateField {
+            index: 0,
+            definition,
+        };
+        assert_eq!(
+            doc.submit(operation(&doc, target, edit)).unwrap_err(),
+            EditError::InvalidPianoFieldName
+        );
+        assert_eq!((doc.revision(), doc.history_state(), xml(&doc)), state);
+    }
+}
+
+#[test]
+fn updates_legacy_field_settings_in_place_and_replays_exact_xml_and_csd() {
+    for (name, escaped) in [
+        ("LANE\t\r\nGAIN", "LANE&#9;&#13;&#10;GAIN"),
+        ("START", "START"),
+    ] {
+        let source = append_to_nested_layer(&format!(
+            r#"<soundObject type="blue.soundObject.PianoRoll">
+              <name>Roll</name>
+              <noteTemplate>i1 &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;{escaped}&gt; 0.5</noteTemplate>
+              <fieldDef name="{escaped}" fieldType="CONTINUOUS" min="0" max="4" default="0.5"/>
+              <fieldDef name="AUX" fieldType="CONTINUOUS" min="0" max="1" default="0"/>
+              <pianoNote>
+                <start>1</start>
+                <field name="AUX" val="0.25"/><field name="{escaped}" val="1"/>
+              </pianoNote>
+              <pianoNote>
+                <start>0</start>
+                <field name="{escaped}" val="2"/><field name="AUX" val="0.75"/>
+              </pianoNote>
+            </soundObject>"#,
+        ));
+        let mut doc = load(&source);
+        let target = &doc.piano_roll_targets()[0].id;
+        let before = doc.piano_roll(target).unwrap();
+        let saved = doc.history_state();
+        let revision = doc.revision();
+        let baseline = xml(&doc);
+        let generated = csd(&doc);
+        let keys = doc.piano_note_keys(target).unwrap();
+        let rows = vec![
+            vec![("AUX".into(), 0.25), (name.into(), 1.)],
+            vec![(name.into(), 2.), ("AUX".into(), 0.75)],
+        ];
+        assert_eq!(before.field_definitions[0].field_name, name);
+        assert_eq!(field_rows(&baseline), rows);
+        let token = format!("<{name}>");
+        assert!(before.template.contains(&token));
+        assert!(generated.iter().all(|profile| !profile.contains(&token)));
+
+        let definition = field_definition(name, PianoFieldType::Discrete, -1., 3., 3.);
+        let edit = PianoRollEdit::UpdateField {
+            index: 0,
+            definition: definition.clone(),
+        };
+        let change = doc.submit(operation(&doc, target, edit)).unwrap().unwrap();
+        assert_eq!(change.kind, ChangeKind::PianoRoll);
+        assert_eq!(doc.revision(), revision + 1);
+        let changed = doc.history_state();
+        assert_ne!(changed, saved);
+
+        let mut expected = before.clone();
+        expected.field_definitions[0] = definition;
+        assert_eq!(doc.piano_roll(target).unwrap(), expected);
+        assert_eq!(doc.piano_note_keys(target).unwrap(), keys);
+        let edited = xml(&doc);
+        assert_eq!(
+            edited,
+            baseline.replacen(
+                &format!(
+                    r#"name="{escaped}" fieldType="CONTINUOUS" min="0" max="4" default="0.5""#
+                ),
+                &format!(r#"name="{escaped}" fieldType="DISCRETE" min="-1" max="3" default="3""#),
+                1
+            )
+        );
+        assert_eq!(field_rows(&edited), rows);
+        assert_eq!(csd(&doc), generated);
+
+        let reopened = load(&edited);
+        let reopened_id = reopened.piano_roll_targets().remove(0).id;
+        expected.id = reopened_id.clone();
+        assert_eq!(reopened.piano_roll(&reopened_id).unwrap(), expected);
+        assert_eq!(xml(&reopened), edited);
+        assert_eq!(csd(&reopened), generated);
+
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(doc.history_state(), saved);
+        assert_eq!(doc.piano_roll(target).unwrap(), before);
+        assert_eq!(doc.piano_note_keys(target).unwrap(), keys);
+        assert_eq!(xml(&doc), baseline);
+        let revision = doc.revision();
+
+        for (definition, error) in [
+            (
+                field_definition(name, PianoFieldType::Discrete, 4., 3., 3.),
+                EditError::InvalidPianoFieldDefinition,
+            ),
+            (
+                field_definition(name, PianoFieldType::Discrete, 2., 3., 3.),
+                EditError::InvalidPianoNoteFieldValue,
+            ),
+            (
+                field_definition("pasted\tname", PianoFieldType::Discrete, 0., 3., 3.),
+                EditError::InvalidPianoFieldName,
+            ),
+            (
+                field_definition("AUX", PianoFieldType::Discrete, 0., 3., 3.),
+                EditError::DuplicatePianoFieldName,
+            ),
+            (
+                field_definition("GAIN", PianoFieldType::Discrete, 0., 3., 3.),
+                EditError::PianoFieldTemplateReference,
+            ),
+        ] {
+            let edit = PianoRollEdit::UpdateField {
+                index: 0,
+                definition,
+            };
+            assert_eq!(
+                doc.submit(operation(&doc, target, edit)).unwrap_err(),
+                error
+            );
+        }
+        let add = PianoRollEdit::AddField {
+            definition: before.field_definitions[0].clone(),
+        };
+        assert_eq!(
+            doc.submit(operation(&doc, target, add)).unwrap_err(),
+            EditError::InvalidPianoFieldName,
+        );
+        assert_eq!(doc.revision(), revision);
+        assert_eq!(doc.history_state(), saved);
+        assert_eq!(xml(&doc), baseline);
+
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(doc.history_state(), changed);
+        assert_eq!(doc.piano_note_keys(target).unwrap(), keys);
+        assert_eq!(xml(&doc), edited);
+        assert_eq!(csd(&doc), generated);
+    }
+}
+
+#[test]
 fn changed_field_defaults_apply_only_to_future_notes_and_zero_is_equivalent() {
     let mut doc = load(EXAMPLE);
     let target = &doc.piano_roll_targets()[0].id;

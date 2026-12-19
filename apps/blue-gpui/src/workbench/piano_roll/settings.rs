@@ -1,4 +1,6 @@
 //! Local form buffers anchored to one revision of the inspected roll.
+mod draft_input;
+pub(super) use draft_input::text_buffer;
 mod fields;
 mod form;
 mod scales;
@@ -8,6 +10,7 @@ pub(crate) use scales::{PianoScaleCompletion, PianoScaleRequest};
 
 use super::*;
 use blue_data::project::PianoRollPatch;
+use draft_input::{DraftInput, DraftState};
 use fields::{FieldColumn, FieldTable};
 use gpui_kit::component::input::{InputEvent, InputState, Rope};
 
@@ -66,8 +69,7 @@ struct FormViewport {
 
 pub(super) struct SettingsDraft {
     binding: Rc<PianoRollBinding>,
-    inputs: [Entity<InputState>; 4],
-    clean: [Rope; 4],
+    inputs: [DraftInput; 4],
     pitch_method: i64,
     radio_focus: [FocusHandle; 3],
     scale_focus: FocusHandle,
@@ -75,7 +77,6 @@ pub(super) struct SettingsDraft {
     fields: FieldTable,
     last_changed: Option<PropertyInput>,
     error: Option<String>,
-    _events: [Subscription; 4],
     _radio_events: [Subscription; 3],
     _scale_focus_event: Subscription,
 }
@@ -108,14 +109,13 @@ impl PianoPropertiesRequest {
 impl EventEmitter<PianoPropertiesRequest> for PianoRollEditor {}
 
 impl SettingsDraft {
-    fn display_values(roll: &PianoRollProjection) -> [String; 4] {
-        // Kit omits line breaks and tabs from single-line input.
-        [
-            roll.instrument_id.replace(['\r', '\n', '\t'], ""),
-            roll.template.replace(['\r', '\n', '\t'], ""),
-            roll.base_frequency.to_string(),
-            roll.transposition.to_string(),
-        ]
+    fn value(roll: &PianoRollProjection, field: Field) -> String {
+        match field {
+            Field::Instrument => roll.instrument_id.clone(),
+            Field::Template => roll.template.clone(),
+            Field::Frequency => roll.base_frequency.to_string(),
+            Field::Transposition => roll.transposition.to_string(),
+        }
     }
 
     fn new(
@@ -123,15 +123,13 @@ impl SettingsDraft {
         window: &mut Window,
         cx: &mut Context<PianoRollEditor>,
     ) -> Self {
-        let display = Self::display_values(&binding.roll);
-        let inputs = display
-            .each_ref()
-            .map(|value| cx.new(|cx| InputState::new(window, cx).default_value(value.clone())));
-        let events = FIELDS.map(|field| {
-            let input = &inputs[field as usize];
-            cx.subscribe_in(input, window, move |editor, input, event, window, cx| {
-                editor.property_input_event(PropertyInput::Core(field), input, event, window, cx);
-            })
+        let inputs = FIELDS.map(|field| {
+            DraftInput::new(
+                PropertyInput::Core(field),
+                Self::value(&binding.roll, field),
+                window,
+                cx,
+            )
         });
         let radio_focus = std::array::from_fn(|_| cx.focus_handle());
         let radio_events = radio_focus.each_ref().map(|focus| {
@@ -164,7 +162,6 @@ impl SettingsDraft {
         Self {
             binding,
             inputs,
-            clean: display.each_ref().map(|value| Rope::from(value.as_str())),
             pitch_method,
             radio_focus,
             scale_focus,
@@ -172,7 +169,6 @@ impl SettingsDraft {
             fields,
             last_changed: None,
             error: None,
-            _events: events,
             _radio_events: radio_events,
             _scale_focus_event: scale_focus_event,
         }
@@ -184,21 +180,9 @@ impl SettingsDraft {
         window: &mut Window,
         cx: &mut Context<PianoRollEditor>,
     ) {
-        let display = Self::display_values(&binding.roll);
-        let clean = display.each_ref().map(|value| Rope::from(value.as_str()));
-        for (field, (value, next_clean)) in self.inputs.iter().zip(display.into_iter().zip(&clean))
-        {
-            if field.read(cx).text() != next_clean || field.read(cx).is_composing() {
-                field.update(cx, |input, cx| {
-                    let selection = input.selections();
-                    let offset = input.scroll_offset();
-                    input.set_value(value, window, cx);
-                    input.set_selections(selection, cx);
-                    input.set_scroll_offset(offset, cx);
-                });
-            }
+        for (input, field) in self.inputs.iter_mut().zip(FIELDS) {
+            input.reset(Self::value(&binding.roll, field), window, cx);
         }
-        self.clean = clean;
         self.pitch_method = binding.roll.pch_generation_method;
         self.fields.reset(
             &self.binding.roll.field_definitions,
@@ -217,16 +201,13 @@ impl SettingsDraft {
 
     fn values(&self, cx: &App) -> Values {
         Values {
-            text: self
-                .inputs
-                .each_ref()
-                .map(|input| input.read(cx).text().clone()),
+            text: self.inputs.each_ref().map(|input| input.text(cx).clone()),
             field_text: self.fields.values(cx),
             pitch_method: self.pitch_method,
         }
     }
 
-    fn input(&self, field: PropertyInput) -> Option<&Entity<InputState>> {
+    fn input(&self, field: PropertyInput) -> Option<&DraftInput> {
         match field {
             PropertyInput::Core(field) => Some(&self.inputs[field as usize]),
             PropertyInput::Additional(index, column) => self.fields.input(index, column),
@@ -234,14 +215,7 @@ impl SettingsDraft {
     }
 
     fn field_pending(&self, field: PropertyInput, cx: &App) -> bool {
-        match field {
-            PropertyInput::Core(field) => {
-                let index = field as usize;
-                let input = self.inputs[index].read(cx);
-                input.text() != &self.clean[index] || input.is_composing()
-            }
-            PropertyInput::Additional(index, column) => self.fields.pending(index, column, cx),
-        }
+        self.input(field).is_some_and(|input| input.pending(cx))
     }
 
     fn core_edit_pending(&self, cx: &App) -> bool {
@@ -284,7 +258,7 @@ impl SettingsDraft {
         }
         if let Some(field) = FIELDS
             .into_iter()
-            .find(|&field| self.inputs[field as usize].read(cx).is_composing())
+            .find(|&field| self.inputs[field as usize].is_composing(cx))
         {
             return Err(PropertyError {
                 field: PropertyInput::Core(field),
@@ -292,11 +266,7 @@ impl SettingsDraft {
             });
         }
         let roll = &self.binding.roll;
-        let changed_text = |field: Field| {
-            let i = field as usize;
-            let value = self.inputs[i].read(cx).text();
-            (value != &self.clean[i]).then(|| value.to_string())
-        };
+        let changed_text = |field: Field| self.inputs[field as usize].changed_text(cx);
         let instrument_id =
             changed_text(Field::Instrument).unwrap_or_else(|| roll.instrument_id.clone());
         let template = changed_text(Field::Template).unwrap_or_else(|| roll.template.clone());
@@ -504,28 +474,24 @@ impl PianoRollEditor {
     fn property_input_event(
         &mut self,
         field: PropertyInput,
-        input: &Entity<InputState>,
+        input_id: EntityId,
         event: &InputEvent,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(draft) = self
-            .properties
-            .as_mut()
-            .filter(|draft| draft.input(field) == Some(input))
-        else {
-            return;
-        };
         if self.tab != RollTab::Properties {
             return;
         }
-        let state = input.read(cx);
+        let Some(draft) = &mut self.properties else {
+            return;
+        };
+        let Some(input) = draft.input(field).filter(|input| input.id() == input_id) else {
+            return;
+        };
         match event {
             InputEvent::Focus if input.focus_handle(cx).is_focused(window) => {
-                if window.last_input_was_keyboard() && !state.is_composing() {
-                    input.update(cx, |input, cx| {
-                        input.set_selected_range(0..input.text().len(), cx)
-                    });
+                if window.last_input_was_keyboard() && !input.is_composing(cx) {
+                    input.select_all(cx);
                 }
                 match field {
                     PropertyInput::Core(field) => self.property_scroll.scroll_to_item(field.row()),
@@ -546,7 +512,10 @@ impl PianoRollEditor {
                 cx.notify();
             }
             InputEvent::Blur | InputEvent::PressEnter { .. }
-                if !state.is_composing()
+                if !input.is_composing(cx)
+                    // Textarea inserts a newline on Shift+Enter.
+                    && !(matches!(&input.state, DraftState::Text(_))
+                        && matches!(event, InputEvent::PressEnter { shift: true, secondary: false }))
                     && (!matches!(event, InputEvent::Blur)
                         || !input.focus_handle(cx).is_focused(window))
                     && draft.pending(cx) =>
@@ -679,13 +648,55 @@ impl PianoRollEditor {
         let owner = window.window_handle();
         cx.intercept_keystrokes(move |event, window, cx| {
             let key = &event.keystroke;
+            let shift = key.modifiers.shift;
+            let plain = Modifiers {
+                shift,
+                ..Default::default()
+            };
             if window.window_handle() != owner
-                || key.modifiers != Modifiers::default()
-                || !matches!(key.key.as_str(), "escape" | "enter")
+                || key.modifiers != plain
+                || !matches!(key.key.as_str(), "escape" | "enter" | "tab")
+                || (key.key == "escape" && shift)
             {
                 return;
             }
             let _ = view.update(cx, |editor, cx| {
+                if key.key == "tab" || shift {
+                    // These are one-row controls. Kit would indent on Tab or
+                    // replace a marked composition with LF on Shift+Enter.
+                    let draft = editor
+                        .properties
+                        .as_ref()
+                        .filter(|_| editor.tab == RollTab::Properties);
+                    let property = draft.and_then(|draft| {
+                        draft
+                            .inputs
+                            .iter()
+                            .find(|input| input.textarea_has_focus(window, cx))
+                            .or_else(|| draft.fields.focused_name(window, cx))
+                    });
+                    let composing = if let Some(input) = editor.focused_template(window, cx) {
+                        input.read(cx).is_composing()
+                    } else if let Some(input) = property {
+                        input.is_composing(cx)
+                    } else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    if composing {
+                        return;
+                    }
+                    if key.key == "tab" {
+                        if shift {
+                            window.focus_prev(cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    } else if draft.is_some_and(|draft| draft.pending(cx)) {
+                        editor.request_properties(false, None, cx);
+                    }
+                    return;
+                }
                 if key.key == "escape" && editor.cancel_timing_press() {
                     cx.stop_propagation();
                     return;
@@ -709,7 +720,7 @@ impl PianoRollEditor {
                     return;
                 }
                 let has_text_focus = draft.inputs.iter().any(|input| {
-                    input.focus_handle(cx).is_focused(window) && !input.read(cx).is_composing()
+                    input.focus_handle(cx).is_focused(window) && !input.is_composing(cx)
                 }) || draft.fields.text_is_focused(window, cx);
                 if key.key == "escape"
                     && (has_text_focus || draft.radio_is_focused(window))

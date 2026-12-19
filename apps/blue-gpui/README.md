@@ -272,17 +272,24 @@ the current field first. Escape cancels uncommitted text. Correct or cancel
 invalid input before changing rolls or saving. Base frequency must be
 positive and transposition must be a whole number. A template that would
 turn an explicit note override into an inherited value on reload is rejected.
-Check **Generated CSD** after editing an instrument or template.
+Instrument IDs and templates preserve tabs and line breaks when you edit
+or paste text. Check **Generated CSD** after editing an instrument or
+template.
 
 #### Additional Fields
 
-Scroll to **Additional Fields** in the roll's **Properties** tab. **+ Add
-Field** creates a continuous field from 0 to 1 and sets existing notes to
+Scroll to **Additional Fields** in the roll's **Properties** tab.
+**+ Add Field** creates a continuous field with a range of 0 to 1 and
+initializes every existing note to the default value of 1.
 
-1. Change **Name**, **Type**, **Min**, **Max** and **Default** in the table.
-   Changing the default affects new notes. A discrete field requires integer
-   values. The editor rejects a change that would round or clip an existing
-   value. The red **×** removes a field and its values. Undo restores both.
+Edit **Name**, **Type**, **Min**, **Max** and **Default** in the table.
+Changing the default affects new notes. A discrete field requires integer
+values. The editor rejects a change that would round or clip an existing
+value. The red **×** removes a field and its values. Undo restores both.
+
+New names must be nonblank and contain no control characters. You can edit
+the numeric settings of an older field with a tab in its name without
+renaming it.
 
 Remove references such as `<gain>` from the roll and its note templates
 before renaming or removing that field. A template containing nested
@@ -294,8 +301,9 @@ columns can no longer be matched, copy the notes again.
 
 The root score shows the project's primary ruler and an optional second ruler.
 You can compare beats and measures with clock time, seconds, samples or SMPTE
-timecode. The second row is for reading only. Ruler configuration is read
-from the project. Editing the ruler formats in GPUI is still pending. You can [edit markers and the snap grid](#mark-a-passage-and-set-the-grid).
+timecode. The second row is for reading only. The score reads its ruler formats from the project. Changing these global
+formats in GPUI is still pending. Each piano roll has its own
+[ruler settings](#set-the-roll-grid-and-rulers). You can [edit markers and the snap grid](#mark-a-passage-and-set-the-grid).
 
 In an editable project, click the primary ruler above the root score to set
 the green start line and clear the end. Drag in either direction to select a

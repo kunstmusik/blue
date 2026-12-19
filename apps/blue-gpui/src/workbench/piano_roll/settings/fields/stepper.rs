@@ -125,7 +125,7 @@ impl PianoRollEditor {
         let Some(input) = draft.fields.input(index, column) else {
             return false;
         };
-        if input.read(cx).is_composing() {
+        if input.is_composing(cx) {
             return false;
         }
         let other_pending = draft.core_edit_pending(cx)
@@ -181,7 +181,11 @@ impl PianoRollEditor {
         let Some(draft) = &self.properties else {
             return;
         };
-        let Some(input) = draft.fields.input(index, column) else {
+        let Some(DraftInput {
+            state: DraftState::Number(input),
+            ..
+        }) = draft.fields.input(index, column)
+        else {
             return;
         };
         let Some(current) = input

@@ -7,7 +7,7 @@ use gpui_kit::{
     component::{
         Sizable, Size as InputSize,
         checkbox::Checkbox,
-        input::{Input, InputEvent, InputState, Rope},
+        input::{InputEvent, Rope, Textarea, TextareaState},
     },
     prelude::FluentBuilder,
 };
@@ -15,7 +15,7 @@ use gpui_kit::{
 pub(super) struct TemplateDraft {
     binding: Rc<PianoRollBinding>,
     index: usize,
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
     initial: Rope,
     checked: bool,
     error: Option<String>,
@@ -23,7 +23,7 @@ pub(super) struct TemplateDraft {
 }
 
 pub(crate) struct TemplateRequest {
-    input: Entity<InputState>,
+    input: Entity<TextareaState>,
     text: Rope,
     checked: bool,
     pub(crate) properties: bool,
@@ -74,7 +74,7 @@ impl PianoRollEditor {
     }
 
     #[cfg(test)]
-    pub(crate) fn template_input(&self) -> Entity<InputState> {
+    pub(crate) fn template_input(&self) -> Entity<TextareaState> {
         self.template.as_ref().unwrap().input.clone()
     }
 
@@ -103,9 +103,7 @@ impl PianoRollEditor {
             .note_template
             .as_ref()
             .unwrap_or(&binding.roll.template);
-        // A single-line display must not rewrite untouched legacy whitespace.
-        let display = text.replace(['\r', '\n', '\t'], "");
-        let input = cx.new(|cx| InputState::new(window, cx).default_value(display));
+        let input = settings::text_buffer(text.clone(), window, cx);
         let initial = input.read(cx).text().clone();
         let events = cx.subscribe_in(&input, window, |editor, input, event, window, cx| {
             let Some(draft) = editor.template.as_mut().filter(|d| d.input == *input) else {
@@ -187,19 +185,28 @@ impl PianoRollEditor {
         })))
     }
 
+    pub(super) fn focused_template(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<&Entity<TextareaState>> {
+        let input = &self.template.as_ref()?.input;
+        input.focus_handle(cx).is_focused(window).then_some(input)
+    }
+
     pub(super) fn template_key(
         &mut self,
         key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(draft) = &self.template else {
-            return false;
-        };
-        if !draft.input.focus_handle(cx).is_focused(window) || draft.input.read(cx).is_composing() {
+        if self
+            .focused_template(window, cx)
+            .is_none_or(|input| input.read(cx).is_composing())
+        {
             return false;
         }
-        if key == "enter" && draft.pending(cx) {
+        if key == "enter" && self.template_pending(cx) {
             self.request_template(false, cx);
         } else {
             self.template = None;
@@ -232,7 +239,7 @@ impl PianoRollEditor {
 
     fn toggle_override(
         &mut self,
-        input: &Entity<InputState>,
+        input: &Entity<TextareaState>,
         checked: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -296,11 +303,12 @@ impl PianoRollEditor {
             .border_color(rgb(border))
             .font_family(cx.theme().mono_font_family.clone());
         if let Some(draft) = draft.filter(|d| d.checked) {
+            let size = InputSize::XSmall;
             text = text.child(
-                Input::new(&draft.input)
-                    .with_size(InputSize::XSmall)
+                Textarea::new(&draft.input)
+                    .with_size(size)
                     .h(unit(20.))
-                    .px(unit(8.))
+                    .px(unit(8.).to_pixels(cx.theme().font_size) - size.input_px())
                     .py_0()
                     .text_size(unit(13.))
                     .line_height(unit(16.))

@@ -1,10 +1,18 @@
 //! The single-note template draft must stay bound to its original note.
 use super::groups::select;
 use super::*;
+use gpui::ClipboardItem;
 
 const CHECK: &str = "piano-roll-override";
 const INPUT: &str = "piano-roll-note-template";
 const CUSTOM: &str = "i <INSTR_ID> <START> <DUR> <FREQ> <FREQ> 72 0 1";
+const TEMPLATE_XML: &str = "<noteTemplate>i &lt;INSTR_ID&gt; &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; &lt;FREQ&gt; 80 0 1</noteTemplate>";
+const WHITESPACE_XML: &str = concat!(
+    "<noteTemplate>; note&#13;&#10;i &lt;INSTR_ID&gt; &lt;START&gt;&#9;",
+    "&lt;DUR&gt;&#13;&lt;FREQ&gt; &lt;FREQ&gt; 80 0 1</noteTemplate>",
+);
+const WHITESPACE: &str = "; note\r\ni <INSTR_ID> <START>\t<DUR>\r<FREQ> <FREQ> 80 0 1";
+const PASTED: &str = "; pasted\r\ni <INSTR_ID> <START>\t<DUR>\r<FREQ> <FREQ> 80 0 9";
 
 fn toggle(view: &mut VisualTestContext) {
     let check = view.debug_bounds(CHECK).unwrap();
@@ -19,20 +27,49 @@ fn toggle(view: &mut VisualTestContext) {
 fn save_pending_note_template_reopens_with_the_same_score_and_undo_clears_just_that_note(
     cx: &mut TestAppContext,
 ) {
-    let (dir, shell, project, mut view) = setup_active(cx, &fixture());
+    // The first note inherits the roll's template because both XML values agree.
+    let xml = fixture().replacen(TEMPLATE_XML, WHITESPACE_XML, 2);
+    let (dir, shell, project, mut view) = setup_active(cx, &xml);
     click(&mut view, FIRST);
     let roll = cx.read(|cx| editor(&shell, cx));
     let bound = |cx: &App| binding(&project, cx);
     let original = cx.read(bound);
+    assert_eq!(original.roll.template, WHITESPACE);
+    assert_eq!(original.roll.note_details[0].note_template, None);
     let generated = |cx: &App| project.read(cx).csd().unwrap();
+    let generated_disk = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .to_disk_csd()
+            .unwrap()
+    };
     let initial = cx.read(generated);
+    let initial_disk = cx.read(generated_disk);
     let dirty = |cx: &App| project.read(cx).history().unwrap().dirty();
     let player = cx.read(|cx| shell.read(cx).player.clone());
     let token = view.update(|_, cx| player.update(cx, |p, _| p.prepare()));
     select(&mut view, &roll, 0, false);
     toggle(&mut view);
     assert_eq!(cx.read(bound), original);
-    replace_field(&mut view, INPUT, CUSTOM);
+    let input = cx.read(|cx| roll.read(cx).template_input());
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), WHITESPACE);
+    let height = view.debug_bounds(INPUT).unwrap().size.height;
+    view.dispatch_action(zoom::ZoomIn);
+    view.run_until_parked();
+    assert!(view.debug_bounds(INPUT).unwrap().size.height > height);
+    assert!(view.update(|window, cx| input.focus_handle(cx).is_focused(window)));
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-down shift-left"
+    } else {
+        "ctrl-end shift-left"
+    });
+    view.simulate_input("7");
+    view.run_until_parked();
+    let expected = WHITESPACE.strip_suffix("1").unwrap().to_owned() + "7";
+    assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), expected);
     assert!(cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
     assert!(!cx.read(dirty));
     assert!(!token.load(Ordering::Acquire));
@@ -43,7 +80,7 @@ fn save_pending_note_template_reopens_with_the_same_score_and_undo_clears_just_t
     assert_eq!(saved.keys, original.keys);
     assert_eq!(
         saved.roll.note_details[0].note_template.as_deref(),
-        Some(CUSTOM)
+        Some(expected.as_str())
     );
     assert_eq!(
         saved.roll.note_details[1..],
@@ -52,21 +89,97 @@ fn save_pending_note_template_reopens_with_the_same_score_and_undo_clears_just_t
     assert!(token.load(Ordering::Acquire));
     assert!(!cx.read(dirty));
     let csd = cx.read(generated);
+    let csd_disk = cx.read(generated_disk);
     assert_ne!(csd, initial);
+    assert_ne!(csd_disk, initial_disk);
+    let original_event = "i1\t5.0\t3\t261.62558\t261.62558\t80\t0\t1\n";
+    let edited_event = "i1\t5.0\t3\t261.62558\t261.62558\t80\t0\t7\n";
+    assert_eq!(
+        csd.as_ref(),
+        initial.replacen(original_event, edited_event, 1)
+    );
+    assert_eq!(
+        csd_disk,
+        initial_disk.replacen(original_event, edited_event, 1)
+    );
     let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let document = reopened.history().unwrap().document();
+    let reopened_roll = document
+        .piano_roll(&document.piano_roll_targets()[0].id)
+        .unwrap();
+    assert_eq!(reopened_roll.template, saved.roll.template);
+    assert_eq!(reopened_roll.notes, saved.roll.notes);
+    assert_eq!(reopened_roll.note_details, saved.roll.note_details);
     assert_eq!(reopened.csd(), Some(csd));
+    assert_eq!(document.to_disk_csd().unwrap(), csd_disk);
     view.dispatch_action(crate::UndoProject);
     view.run_until_parked();
     assert_eq!(cx.read(bound).roll, original.roll);
+    assert_eq!(cx.read(bound).keys, original.keys);
     assert!(cx.read(dirty));
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
     assert_eq!(cx.read(bound).roll, saved.roll);
+    assert_eq!(cx.read(bound).keys, original.keys);
     assert!(!cx.read(dirty));
     toggle(&mut view);
     assert!(cx.read(dirty));
     assert_eq!(cx.read(bound).roll, original.roll);
     assert_eq!(cx.read(generated), initial);
+}
+
+#[gpui::test]
+fn clipboard_paste_keeps_override_separators_through_cancel_and_tab_commit(
+    cx: &mut TestAppContext,
+) {
+    let xml = fixture();
+    let (before_roll_template, after_roll_template) = xml.split_once(TEMPLATE_XML).unwrap();
+    let xml = format!(
+        "{before_roll_template}{TEMPLATE_XML}{}",
+        after_roll_template.replacen(TEMPLATE_XML, WHITESPACE_XML, 1)
+    );
+    let (_dir, shell, project, mut view) = setup_active(cx, &xml);
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let bound = |cx: &App| binding(&project, cx);
+    let original = cx.read(bound);
+    assert_eq!(
+        original.roll.note_details[0].note_template.as_deref(),
+        Some(WHITESPACE)
+    );
+    select(&mut view, &roll, 0, false);
+    view.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(PASTED.into())));
+    for exit in ["escape", "tab"] {
+        click(&mut view, INPUT);
+        let input = cx.read(|cx| roll.read(cx).template_input());
+        assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), WHITESPACE);
+        view.simulate_keystrokes(if cfg!(target_os = "macos") {
+            "cmd-a cmd-v"
+        } else {
+            "ctrl-a ctrl-v"
+        });
+        view.run_until_parked();
+        assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), PASTED);
+        view.simulate_keystrokes("shift-enter");
+        view.run_until_parked();
+        assert_eq!(cx.read(bound), original);
+        assert_eq!(cx.read(|cx| input.read(cx).text().to_string()), PASTED);
+        view.simulate_keystrokes(exit);
+        view.run_until_parked();
+        assert!(!view.update(|window, cx| input.focus_handle(cx).is_focused(window)));
+        assert!(!cx.read(|cx| shell.read(cx).score_editor_draft(cx)));
+    }
+    let committed = cx.read(bound);
+    assert_eq!(committed.revision, original.revision + 1);
+    assert_eq!(committed.keys, original.keys);
+    assert_eq!(
+        committed.roll.note_details[0].note_template.as_deref(),
+        Some(PASTED)
+    );
+    assert_eq!(
+        committed.roll.note_details[1..],
+        original.roll.note_details[1..]
+    );
 }
 
 #[gpui::test]
@@ -178,6 +291,11 @@ fn unconfirmed_composition_blocks_save_and_a_rejected_blur_restores_the_original
     });
     view.run_until_parked();
     assert!(cx.read(|cx| input.read(cx).is_composing()));
+    let marked = cx.read(|cx| input.read(cx).text().clone());
+    view.simulate_keystrokes("shift-enter");
+    view.run_until_parked();
+    assert!(cx.read(|cx| input.read(cx).is_composing()));
+    assert_eq!(cx.read(|cx| input.read(cx).text().clone()), marked);
     view.dispatch_action(crate::SaveProject);
     view.run_until_parked();
     assert_eq!(cx.read(|cx| binding(&project, cx)), before);

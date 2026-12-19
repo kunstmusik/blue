@@ -3,8 +3,9 @@ use super::{scales::ScaleControl, *};
 use gpui_kit::{
     base::{Radio, RadioGroup},
     component::{
+        Sizable, Size as InputSize,
         button::{Button, ButtonVariants},
-        input::Input,
+        input::{Input, Textarea},
         tooltip::Tooltip,
     },
     prelude::FluentBuilder,
@@ -305,28 +306,39 @@ impl PianoRollEditor {
         window: &Window,
         cx: &App,
     ) -> Div {
-        let state = &draft.inputs[field as usize];
+        let input = &draft.inputs[field as usize];
+        let element = match &input.state {
+            DraftState::Text(text) => Textarea::new(text)
+                .with_size(InputSize::XSmall)
+                .h(unit(24.))
+                .px(unit(8.).to_pixels(window.rem_size()) - InputSize::XSmall.input_px())
+                .text_size(unit(13.))
+                .appearance(false)
+                .aria_label(field.label())
+                .disabled(disabled)
+                .when(field == Field::Template, |el| {
+                    el.font_family(cx.theme().mono_font_family.clone())
+                })
+                .into_any_element(),
+            DraftState::Number(number) => Input::new(number)
+                .h_full()
+                .px(unit(8.))
+                .text_size(unit(13.))
+                .appearance(false)
+                .aria_label(field.label())
+                .disabled(disabled)
+                .into_any_element(),
+        };
         control()
             .debug_selector(move || field.selector().into())
             .when(
                 matches!(field, Field::Frequency | Field::Transposition),
                 |el| el.w(unit(154.)).max_w_full(),
             )
-            .when(state.focus_handle(cx).is_focused(window), |el| {
+            .when(input.focus_handle(cx).is_focused(window), |el| {
                 el.border_color(rgb(palette::PRIMARY))
             })
-            .child(
-                Input::new(state)
-                    .h_full()
-                    .px(unit(8.))
-                    .text_size(unit(13.))
-                    .appearance(false)
-                    .aria_label(field.label())
-                    .disabled(disabled)
-                    .when(matches!(field, Field::Template), |el| {
-                        el.font_family(cx.theme().mono_font_family.clone())
-                    }),
-            )
+            .child(element)
     }
 }
 

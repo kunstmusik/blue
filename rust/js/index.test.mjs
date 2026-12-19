@@ -1733,6 +1733,59 @@ test(
 );
 
 test(
+  'a loaded piano roll field retains its exact name and note values when its default changes',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    ).replace(
+      '<pianoNote>',
+      '<fieldDef name="gain&#9;legacy" fieldType="CONTINUOUS" min="0" max="1" default="0.5"/><pianoNote>',
+    );
+    assert.ok(doc.load(xml, 'field.blue', 'retained-name').ok);
+    const [{ id: target }] = doc.pianoRollTargets();
+    const { document, revision } = doc.patch(null, {});
+    const initial = doc.pianoRoll(target);
+    const definition = { ...initial.fieldDefinitions[0], defaultValue: 0.25 };
+    assert.equal(definition.fieldName, 'gain\tlegacy');
+    const update = (def) =>
+      doc.applyPianoRoll({
+        document,
+        revision: doc.revision(),
+        target,
+        op: { type: 'updateField', index: 0, definition: def },
+      });
+    const before = await doc.compile();
+    const pending = doc.compile();
+    assert.equal(update(definition), true);
+    await assert.rejects(pending, aborted);
+    const unchanged = doc.compile();
+    assert.equal(update(definition), false);
+    assert.throws(() => update({ ...definition, fieldName: 'other\tname' }), /field name/i);
+    assert.equal(await unchanged, before);
+    assert.equal(doc.revision(), revision + 1);
+    const saved = doc.saveXml();
+    assert.match(saved, /name="gain&#9;legacy"/);
+    assert.ok(doc.load(saved, 'saved.blue', 'retained-reload').ok);
+    const [{ id: reopened }] = doc.pianoRollTargets();
+    assert.deepEqual(doc.pianoRoll(reopened), {
+      ...initial,
+      id: reopened,
+      fieldDefinitions: [definition],
+    });
+  },
+);
+
+test(
   'generated Node bindings edit piano roll note values and templates atomically',
   {
     skip:

@@ -139,15 +139,20 @@ fn validate_definition(
     definition: &PianoFieldDefinition,
 ) -> Result<(), EditError> {
     let name = &definition.field_name;
-    if name.trim_matches(is_ecmascript_whitespace).is_empty()
-        || !valid_text(name)
-        || name
+    // Electron rejects blank names on reload, even in older files.
+    if name.trim_matches(is_ecmascript_whitespace).is_empty() || !valid_text(name) {
+        return Err(EditError::InvalidPianoFieldName);
+    }
+    // A nonblank loaded name may predate the authoring rules.
+    let name_changed = index.is_none_or(|index| piano.defs[index].field_name != *name);
+    if name_changed
+        && (name
             .chars()
             .any(|character| character.is_control() || matches!(character, '<' | '>'))
-        || matches!(
-            name.as_str(),
-            "INSTR_ID" | "INSTR_NAME" | "START" | "DUR" | "FREQ"
-        )
+            || matches!(
+                name.as_str(),
+                "INSTR_ID" | "INSTR_NAME" | "START" | "DUR" | "FREQ"
+            ))
     {
         return Err(EditError::InvalidPianoFieldName);
     }
