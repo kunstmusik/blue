@@ -466,6 +466,7 @@ impl Workbench {
         if let Playback::Project(project) = &self.playback {
             let editor = project.read(cx);
             let edited = self.arrangement_dirty(cx)
+                || self.effect_dirty(cx)
                 || self.score_editor_draft(cx)
                 || self.property_draft(cx)
                 || editor.pending(cx)
@@ -617,7 +618,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.settle_arrangement(window, cx)
+        self.settle_effects(window, cx)
+            && self.settle_arrangement(window, cx)
             && self.settle_score_editor(window, cx)
             && self.settle_properties(window, cx)
     }

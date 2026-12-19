@@ -107,6 +107,23 @@ impl MixerPanel {
         }
     }
 
+    pub(super) fn request_interface(
+        &self,
+        target: &str,
+        scope: &Scope,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if scope.current(self, window, cx) && !self.project.read(cx).prompt_active() {
+            cx.emit(super::OpenEffect {
+                presentation: scope.presentation,
+                window: scope.window,
+                stamp: scope.stamp.clone(),
+                target: target.to_owned(),
+            });
+        }
+    }
+
     pub(super) fn entry_menu(
         row: Stateful<Div>,
         chain: Chain,
@@ -130,7 +147,8 @@ impl MixerPanel {
                 };
                 let enabled = if entry.enabled { "Disable" } else { "Enable" };
                 let other_len = chain.other().entries(snapshot).len();
-                Some(
+                Some((
+                    entry.kind == MixerEntryKind::Effect,
                     [
                         ("mixer-push-up", "Push Up".into(), Choice::Up),
                         ("mixer-push-down", "Push Down".into(), Choice::Down),
@@ -153,14 +171,36 @@ impl MixerPanel {
                             choice.edit(&id, chain, entries, index, other_len),
                         )
                     }),
-                )
+                ))
             }) else {
                 return menu;
             };
-            let Some(items) = items else { return menu };
+            let Some((effect, items)) = items else {
+                return menu;
+            };
             items.into_iter().fold(
                 menu.min_w(window.rem_size() * 11.),
                 |menu, (selector, label, op)| {
+                    let menu = if effect && selector == "mixer-toggle-entry" {
+                        let target = id.clone();
+                        let panel = view.clone();
+                        let origin = scope.clone();
+                        menu.separator().item(
+                            PopupMenuItem::element(|_, _| {
+                                div()
+                                    .debug_selector(|| "mixer-open-effect".into())
+                                    .child("Open Editor for Effect")
+                            })
+                            .accessibility_label("Open Editor for Effect")
+                            .on_click(move |_, window, cx| {
+                                _ = panel.update(cx, |p, cx| {
+                                    p.request_interface(&target, &origin, window, cx)
+                                });
+                            }),
+                        )
+                    } else {
+                        menu
+                    };
                     let menu = if selector == "mixer-remove" {
                         menu.separator()
                     } else {
@@ -222,6 +262,15 @@ impl MixerPanel {
             {
                 self.publish(scope, op, window, cx);
             }
+            cx.stop_propagation();
+            return;
+        }
+        if key == "enter"
+            && !modifiers.alt
+            && let Some(i) = index
+            && entries[i].kind == MixerEntryKind::Effect
+        {
+            self.request_interface(&entries[i].id, scope, window, cx);
             cx.stop_propagation();
             return;
         }

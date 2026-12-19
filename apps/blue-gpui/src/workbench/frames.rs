@@ -99,7 +99,7 @@ impl Frame {
     }
 }
 
-fn with_main<R>(
+pub(super) fn with_main<R>(
     owner: &WeakEntity<Workbench>,
     main: AnyWindowHandle,
     cx: &mut App,
@@ -974,7 +974,7 @@ fn return_focus(
     }
 }
 
-fn remove_frame(handle: AnyWindowHandle, content: EntityId, cx: &mut App) {
+pub(super) fn remove_frame(handle: AnyWindowHandle, content: EntityId, cx: &mut App) {
     let _ = handle.update(cx, |_, window, cx| {
         if crate::window_content_id(window, cx) == Some(content) {
             window.remove_window();

@@ -1,4 +1,5 @@
 //! Exercise mixer commands through the workbench, including history and publication.
+mod windows;
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::open_score;
 use blue_data::project::MixerSnapshot;

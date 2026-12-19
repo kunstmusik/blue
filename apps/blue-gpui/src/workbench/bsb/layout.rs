@@ -8,6 +8,7 @@ pub(super) use text::TextLine;
 use text::{Measure, roboto, text_size};
 
 const SCROLL_PADDING: f32 = 10.;
+const EFFECT_BOTTOM_PADDING: f32 = 8.;
 const GROUP_BORDER: f32 = 1.;
 const GROUP_PADDING: f32 = 10.;
 const MIN_GROUP_BODY: f32 = 20.;
@@ -118,22 +119,51 @@ impl Layout {
         Self::widgets(&interface.widgets, cx)
     }
 
+    pub(super) fn effect(interface: &BsbInterface, cx: &App) -> Self {
+        let mut layout = Self::widgets_with_padding(&interface.widgets, EFFECT_BOTTOM_PADDING, cx);
+        // Electron's frame estimate uses a fixed width for a standalone
+        // label. Keep the measured glyph extent, but let its trailing space
+        // share the control inset. Nested groups retain their entire bounds.
+        layout.width = layout
+            .items
+            .iter()
+            .map(|item| {
+                let inset = if matches!(item.widget.kind, BsbKind::Label { .. }) {
+                    4.
+                } else {
+                    SCROLL_PADDING
+                };
+                item.outer.right() + inset
+            })
+            .fold(1., f32::max);
+        if layout.items.is_empty() {
+            layout.width = 460.;
+            layout.height = 560.;
+        }
+        layout
+    }
+
     pub(super) fn widgets(widgets: &[BsbWidget], cx: &App) -> Self {
+        Self::widgets_with_padding(widgets, SCROLL_PADDING, cx)
+    }
+
+    fn widgets_with_padding(widgets: &[BsbWidget], bottom_padding: f32, cx: &App) -> Self {
         Self::measure_widgets(
             widgets,
             &Measure::new(
                 WindowTextSystem::new(cx.text_system().clone()),
                 cx.theme().font_family.as_ref(),
             ),
+            bottom_padding,
         )
     }
 
     #[cfg(test)]
     fn measure(interface: &BsbInterface, measure: &Measure) -> Self {
-        Self::measure_widgets(&interface.widgets, measure)
+        Self::measure_widgets(&interface.widgets, measure, SCROLL_PADDING)
     }
 
-    fn measure_widgets(widgets: &[BsbWidget], measure: &Measure) -> Self {
+    fn measure_widgets(widgets: &[BsbWidget], measure: &Measure, bottom_padding: f32) -> Self {
         let mut items = Vec::new();
         for widget in widgets.iter().cloned() {
             place(widget, 0., 0., measure, &mut items);
@@ -146,7 +176,7 @@ impl Layout {
         });
         Self {
             width: right + SCROLL_PADDING,
-            height: bottom + SCROLL_PADDING,
+            height: bottom + bottom_padding,
             items,
         }
     }

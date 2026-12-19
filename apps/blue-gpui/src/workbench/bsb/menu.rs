@@ -1,6 +1,6 @@
-//! Bind a menu to the frame, document revision and assignment that opened it.
+//! Bind a menu to the frame, document revision and target that opened it.
 use super::layout::{Layout, Rect, option_text};
-use super::{Binding, BsbSurface, presets::Action};
+use super::{Binding, BsbSurface, Source, presets::Action};
 use crate::style::{palette, unit};
 use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbPresetEdit};
 use gpui_kit::{
@@ -25,15 +25,26 @@ struct MenuScope {
 impl MenuScope {
     fn open(view: &WeakEntity<BsbSurface>, window: &mut Window, cx: &mut App) -> Option<Self> {
         let surface = view.upgrade()?;
-        let owner = surface.read(cx).owner.upgrade()?;
-        if !owner.update(cx, |w, cx| {
-            w.owns_project_window(window, cx) && w.settle_arrangement(window, cx)
-        }) {
+        let s = surface.read(cx);
+        let owner = s.owner.upgrade()?;
+        let before = s.binding.clone()?;
+        let source = s.source.clone();
+        let settled = match &source {
+            Source::Instrument => owner.update(cx, |w, cx| {
+                w.owns_project_window(window, cx) && w.settle_arrangement(window, cx)
+            }),
+            Source::Effect { target, .. } => {
+                s.current(&before, window, cx)
+                    && owner.update(cx, |w, cx| w.settle_effect(target, window, cx))
+            }
+        };
+        if !settled {
             return None;
         }
         let s = surface.read(cx);
-        let binding = Binding::current(s.project.read(cx))?;
-        if s.binding.as_ref()?.target != binding.target {
+        let binding = source.binding(s.project.read(cx))?;
+        if s.binding.as_ref()?.target != binding.target || (source.is_effect() && binding != before)
+        {
             return None;
         }
         Some(Self {
@@ -162,6 +173,7 @@ impl BsbSurface {
     pub(super) fn choice_buttons(&self, layout: Rc<Layout>, cx: &Context<Self>) -> Vec<AnyElement> {
         let mut controls = Vec::new();
         let mut triggers: Vec<Rect> = Vec::new();
+        let effect_binding = self.binding.as_ref().filter(|_| self.source.is_effect());
         for (index, item) in layout.items.iter().enumerate() {
             let label = match &item.widget.kind {
                 BsbKind::Dropdown { binding, items, .. }
@@ -197,6 +209,7 @@ impl BsbSurface {
             triggers.push(r);
             let view = cx.weak_entity();
             let list = layout.clone();
+            let effect_binding = effect_binding.cloned();
             let control = div()
                 .absolute()
                 .left(unit(r.x))
@@ -216,6 +229,9 @@ impl BsbSurface {
                             let Some(scope) = MenuScope::open(&view, window, cx) else {
                                 return menu;
                             };
+                            if effect_binding.as_ref().is_some_and(|b| b != &scope.binding) {
+                                return menu;
+                            }
                             let widget = &list.items[index].widget;
                             menu = menu.min_w(window.rem_size() * (r.w.max(110.) / 16.));
                             match &widget.kind {

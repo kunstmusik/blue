@@ -82,6 +82,29 @@ fn signal_uses_one_readout_and_authored_positions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn fitted_effect_uses_authored_control_positions_and_trailing_padding(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        let mut interface = fixture(SIGNAL);
+        let BsbKind::Group { children, .. } = &mut interface.widgets[0].kind else {
+            panic!("expected fixture group");
+        };
+        let mut knob = children
+            .iter()
+            .find(|widget| widget.name == "gain")
+            .unwrap()
+            .clone();
+        knob.x = 12;
+        knob.y = 36;
+        interface.widgets = vec![knob];
+
+        let layout = Layout::effect(&interface, cx);
+        assert_eq!(layout.items[0].outer, Rect::new(12., 36., 60., 92.));
+        assert_eq!((layout.width, layout.height), (82., 136.));
+    });
+}
+
+#[gpui::test]
 fn group_growth_uses_each_childs_complete_display_extent_once(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui::init(cx);

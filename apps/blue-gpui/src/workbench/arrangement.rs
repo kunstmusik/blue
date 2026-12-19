@@ -155,6 +155,14 @@ impl Workbench {
         if view.read(cx).field_composing(cx) {
             return false;
         }
+        if view.read(cx).field_dirty(cx) && self.effect_dirty(cx) {
+            files::alert(
+                "Finish the pending effect field or press Escape in that field first.",
+                window,
+                cx,
+            );
+            return false;
+        }
         if view.read(cx).field_dirty(cx) && !self.ready_for_arrangement(window, cx) {
             return false;
         }

@@ -108,6 +108,21 @@ impl Request {
 
 impl EventEmitter<Request> for MixerPanel {}
 
+pub(super) struct OpenEffect {
+    presentation: u64,
+    window: AnyWindowHandle,
+    stamp: Stamp,
+    pub(super) target: String,
+}
+impl EventEmitter<OpenEffect> for MixerPanel {}
+impl OpenEffect {
+    pub(super) fn current(&self, panel: &MixerPanel, host: AnyWindowHandle, cx: &App) -> bool {
+        self.window == host
+            && self.presentation == panel.presentation
+            && panel.stamp(cx).as_ref() == Some(&self.stamp)
+    }
+}
+
 impl Focusable for MixerPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()

@@ -1,6 +1,6 @@
 //! A drag owns its listeners and one detached preview. Cancellation drops
 //! both. The release is the only point where the preview can enter history.
-use super::{Binding, BsbSurface, layout::Placed, line, numeric};
+use super::{Binding, BsbSurface, Source, layout::Placed, line, numeric};
 use crate::style::scale;
 use blue_data::project::{BsbEdit, BsbKind};
 use gpui_kit::*;
@@ -126,10 +126,26 @@ impl BsbSurface {
     ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
         let receiver = cx.weak_entity();
         let owner = self.owner.clone();
+        let source = self.source.clone();
         move |event, window, cx| {
             let (Some(surface), Some(owner)) = (receiver.upgrade(), owner.upgrade()) else {
                 return;
             };
+            if let Source::Effect { target, .. } = &source {
+                let Some(binding) = surface.read(cx).binding.clone() else {
+                    return;
+                };
+                if !surface.read(cx).current(&binding, window, cx)
+                    || !owner.update(cx, |w, cx| w.settle_effect(target, window, cx))
+                    || !surface.read(cx).matches_binding(&binding, cx)
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    return;
+                }
+                surface.update(cx, |s, cx| s.press(event, window, cx));
+                return;
+            }
             // An arrangement cell may still own focus. Settle it before
             // borrowing the surface so its late Blur cannot consume the
             // new input. Rename/renumber does not move the widget.

@@ -145,14 +145,14 @@ impl Render for Frame {
 }
 
 #[derive(Clone)]
-struct FrameRoute {
-    owner: WeakEntity<Workbench>,
-    frame: AnyWindowHandle,
-    root: EntityId,
+pub(super) struct FrameRoute {
+    pub(super) owner: WeakEntity<Workbench>,
+    pub(super) frame: AnyWindowHandle,
+    pub(super) root: EntityId,
 }
 
 impl FrameRoute {
-    fn defer(&self, action: Box<dyn Action>, cx: &mut App) {
+    pub(super) fn defer(&self, action: Box<dyn Action>, cx: &mut App) {
         let route = self.clone();
         // A reveal may target this same frame. Release its window before
         // dispatch so the destination is free to update and activate it.
@@ -169,7 +169,8 @@ impl FrameRoute {
                 root.read(cx).view().entity_id() == self.root
             })
             .unwrap_or(false);
-        if !source_is_live || !owner.read(cx).frames.contains_window(self.frame) {
+        let effect = owner.read(cx).effects.contains(self.frame, self.root);
+        if !source_is_live || !(effect || owner.read(cx).frames.contains_window(self.frame)) {
             return;
         }
 
@@ -179,7 +180,13 @@ impl FrameRoute {
                 return;
             }
             if action.as_any().is::<crate::CloseWindow>() {
-                owner.update(cx, |owner, cx| owner.close_frame(self.frame, window, cx));
+                owner.update(cx, |owner, cx| {
+                    if effect {
+                        owner.close_effect(self.frame, window, cx)
+                    } else {
+                        owner.close_frame(self.frame, window, cx)
+                    }
+                });
             } else {
                 // Dispatch on the workbench's root path without moving either
                 // window's focus through a different editor.
@@ -190,7 +197,7 @@ impl FrameRoute {
     }
 }
 
-fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action>> {
+pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action>> {
     use crate::{
         ApplyProject, CloseWindow, DiscardProject, NextMarker, OpenProject, PreviousMarker,
         RedoProject, ResetLayout, Rewind, SaveAsProject, SaveProject, ToggleBottomDock, ToggleCsd,
@@ -208,11 +215,13 @@ fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action>> {
     let inline_edit = owner.score_editor_draft(cx)
         || owner.property_draft(cx)
         || owner.timeline_renaming(cx)
-        || owner.arrangement_dirty(cx);
+        || owner.arrangement_dirty(cx)
+        || owner.effect_dirty(cx);
     let can_undo = !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
     let can_redo = !pending
         && !owner.score_editor_draft(cx)
         && !owner.arrangement_dirty(cx)
+        && !owner.effect_dirty(cx)
         && history.is_some_and(|h| h.redo_label().is_some());
     let can_cue = project.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
     let area = owner.area.read(cx);

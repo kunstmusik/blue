@@ -532,6 +532,22 @@ guards against unsafe changes to linked mixer channels, Tracks and automation.
 References in score text, Piano Roll and tracker objects remain unchanged.
 Update those references before playing the project.
 
+### Work with mixer inserts
+
+Use **Shift+F5** or **Window → Output → Mixer** in an editable project.
+Projects with the mixer enabled also have a Mixer tab on the bottom rail.
+Select an insert and use **Alt+Up** or **Alt+Down** to reorder it. Right-click
+to move it between Pre and Post, enable or bypass it, or confirm removal.
+Space toggles a selected send. The level, mute, solo and output displays
+show the authored settings. Fader, routing and meter controls are pending.
+
+Double-click an effect or press Enter on its row to open the interface.
+A second request focuses the same window. Each insert has its own controls
+even when two effects have the same name. Changes share the project's
+history and take effect on the next run. To try two instances, open
+[the insert study](../../rust/crates/blue-data/tests/mixer-insert-study.blue)
+and compare the Gain controls on either side of Master.
+
 ### Apply and save
 
 Switching tabs keeps your edits. Choosing a different score or instrument

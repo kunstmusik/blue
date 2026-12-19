@@ -375,12 +375,13 @@ impl MixerPanel {
                                     })
                                     .child(entry.name.clone()),
                             )
-                            .on_click(cx.listener(move |panel, _, window, cx| {
+                            .on_click(cx.listener(move |panel, event: &ClickEvent, window, cx| {
                                 cx.stop_propagation();
                                 if click.current(panel, window, cx) {
-                                    // The stable effect key and click event are available here
-                                    // for the interface editor's double-click action.
                                     panel.select(chain, Some(&row_target), window, cx);
+                                    if !send && event.click_count() == 2 {
+                                        panel.request_interface(&row_target, &click, window, cx);
+                                    }
                                 }
                             }));
                         Self::entry_menu(row, chain, target, scope.clone(), cx.weak_entity())

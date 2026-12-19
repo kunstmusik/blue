@@ -6,7 +6,7 @@ use super::{
 };
 use crate::style::{palette, unit};
 use crate::workbench::orchestra::FinishField;
-use blue_data::project::{ArrangementEdit, BsbEdit, BsbKind, BsbResolution, ProjectOperation};
+use blue_data::project::{BsbEdit, BsbKind, BsbResolution, ProjectOperation};
 use gpui_kit::{
     component::{
         ActiveTheme, Sizable, Size as InputSize,
@@ -25,6 +25,7 @@ mod tests;
 
 const INVALID_NUMBER: &str = "Enter a finite number.";
 const COMPOSING: &str = "Finish composing the BlueSynthBuilder value before continuing.";
+const STALE_EFFECT: &str = "The project changed during this effect edit. Focus the edited field and press Escape to discard it.";
 
 struct Scope {
     binding: Binding,
@@ -276,6 +277,14 @@ impl BsbSurface {
             .is_some_and(|field| field.input.read(cx).text() != field.entry.original.as_str())
     }
 
+    pub(in crate::workbench) fn pending_field(&self, cx: &App) -> bool {
+        self.field_dirty(cx)
+            || self
+                .field
+                .as_ref()
+                .is_some_and(|field| field.input.read(cx).is_composing())
+    }
+
     pub(in crate::workbench) fn cancel_field(&mut self, cx: &mut Context<Self>) -> bool {
         let draft = self.field.take().is_some();
         let picker = self.file_pick.take().is_some();
@@ -285,7 +294,7 @@ impl BsbSurface {
         draft || picker
     }
 
-    /// Called by Workbench in the Orchestra panel's own window,
+    /// Called by Workbench in the surface's own window,
     /// including when it already holds the Workbench update borrow.
     pub(in crate::workbench) fn prepare_field(
         &mut self,
@@ -295,10 +304,14 @@ impl BsbSurface {
         let Some(field) = &self.field else {
             return Ok(None);
         };
-        if !field.scope.in_window(window, cx)
-            || self.binding.as_ref() != Some(&field.scope.binding)
-            || Binding::current(self.project.read(cx)).as_ref() != Some(&field.scope.binding)
-        {
+        if !field.scope.in_window(window, cx) {
+            self.cancel_field(cx);
+            return Ok(None);
+        }
+        if !self.matches_binding(&field.scope.binding, cx) {
+            if self.source.is_effect() && self.pending_field(cx) {
+                return Err(STALE_EFFECT);
+            }
             self.cancel_field(cx);
             return Ok(None);
         }
@@ -314,15 +327,7 @@ impl BsbSurface {
                 return Err(error);
             }
         };
-        Ok(edit.map(|edit| {
-            let history = self.project.read(cx).history().unwrap();
-            ProjectOperation::Arrangement(history.document().arrangement_patch(
-                ArrangementEdit::Bsb {
-                    target: field.scope.binding.target.clone(),
-                    edit,
-                },
-            ))
-        }))
+        Ok(edit.and_then(|edit| self.bound_operation(&field.scope.binding, edit, cx)))
     }
 
     /// A click outside the input first settles any visible draft. A changed
@@ -349,7 +354,7 @@ impl BsbSurface {
         }
         // Workbench arbitrates simultaneous edits and may decline to commit.
         // Retain the actual input until that decision, even on focus loss.
-        if self.field_dirty(cx) || field.input.read(cx).is_composing() {
+        if self.pending_field(cx) {
             cx.emit(FinishField(field.input.entity_id()));
             return true;
         }
@@ -378,7 +383,11 @@ impl BsbSurface {
         if !self.project.read(cx).can_set_range(cx) {
             if !self.project.read(cx).prompt_active() {
                 crate::workbench::files::alert(
-                    "Apply or discard pending project edits before changing the instrument.",
+                    if self.source.is_effect() {
+                        "Apply or discard pending project edits before changing the effect."
+                    } else {
+                        "Apply or discard pending project edits before changing the instrument."
+                    },
                     window,
                     cx,
                 );

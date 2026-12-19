@@ -22,6 +22,7 @@ use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;
 mod bsb;
+mod effects;
 pub(crate) mod files;
 mod mixer;
 mod orchestra;
@@ -207,6 +208,7 @@ pub struct Workbench {
     timeline: Option<Entity<Timeline>>,
     orchestra: Option<Entity<Orchestra>>,
     mixer: Option<Entity<mixer::MixerPanel>>,
+    effects: effects::Interfaces,
     project_panels: Option<ProjectPanels>,
     playback: Playback,
     player: Entity<Player>,
@@ -265,11 +267,17 @@ impl Workbench {
         let window_id = window.window_handle().window_id();
         let closing_player = player.downgrade();
         let owner = cx.weak_entity();
-        subscriptions.push(cx.on_release(|this, cx| this.reset_frames(cx)));
+        subscriptions.push(cx.on_release(|this, cx| {
+            this.effects.reset(cx);
+            this.reset_frames(cx)
+        }));
         subscriptions.push(cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
                 let _ = closing_player.update(cx, |player, _| player.stop());
-                let _ = owner.update(cx, |this, cx| this.reset_frames(cx));
+                let _ = owner.update(cx, |this, cx| {
+                    this.effects.reset(cx);
+                    this.reset_frames(cx)
+                });
             }
         }));
         let mut timeline = None;
@@ -533,6 +541,18 @@ impl Workbench {
                     }
                 },
             ));
+            subscriptions.push(Self::subscribe_main(
+                cx,
+                view,
+                window,
+                move |this, view, request: &mixer::OpenEffect, window, cx| {
+                    if this.active_panel(id, cx)
+                        && request.current(view.read(cx), this.panel_window(id, cx), cx)
+                    {
+                        this.open_effect(&request.target, window, cx);
+                    }
+                },
+            ));
             bottom.push(tab);
         }
         let groups = [
@@ -590,6 +610,7 @@ impl Workbench {
             timeline,
             orchestra,
             mixer,
+            effects: Default::default(),
             project_panels,
             playback,
             player,
@@ -616,6 +637,7 @@ impl Workbench {
             {
                 this._subscriptions
                     .push(cx.observe_release(&root, |this, _, cx| {
+                        this.effects.reset(cx);
                         this.reset_frames(cx);
                     }));
             }
@@ -877,14 +899,15 @@ impl Workbench {
             && preview.read(cx).pending(cx)
             && (self.score_editor_draft(cx)
                 || self.property_draft(cx)
-                || self.arrangement_editing(cx))
+                || self.arrangement_editing(cx)
+                || self.effect_editing(cx))
         {
             return self.run_project_command(cmd, window, cx);
         }
         // Publishing a score editor draft would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
         if matches!(cmd, Command::Redo)
-            && (self.score_editor_draft(cx) || self.arrangement_dirty(cx))
+            && (self.score_editor_draft(cx) || self.arrangement_dirty(cx) || self.effect_dirty(cx))
         {
             return false;
         }
@@ -903,7 +926,8 @@ impl Workbench {
         if matches!(cmd, Command::Operation(..))
             && (self.property_draft(cx)
                 || self.score_editor_draft(cx)
-                || self.arrangement_dirty(cx))
+                || self.arrangement_dirty(cx)
+                || self.effect_dirty(cx))
         {
             self.settle_editor_drafts(window, cx);
             return false;
@@ -943,6 +967,24 @@ impl Workbench {
     }
 
     fn run_project_command(
+        &mut self,
+        cmd: Command<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if matches!(cmd, Command::Operation(..)) && self.effect_dirty(cx) {
+            files::alert(
+                "Finish the edit in the effect window or press Escape there before applying another change.",
+                window,
+                cx,
+            );
+            return false;
+        }
+        self.run_prepared_project_command(cmd, window, cx)
+    }
+
+    // Effect fields use this only after checking all other inline owners.
+    fn run_prepared_project_command(
         &mut self,
         cmd: Command<'_>,
         window: &mut Window,
@@ -1006,6 +1048,7 @@ impl Workbench {
                     view.update(cx, |v, cx| v.follow_replay(window, cx));
                 });
             }
+            self.sync_effects(cx);
             // Coalesced observations may skip individual undo steps. Rebind
             // now so each row transition applies exactly once.
             self.sync_score_panel(window, cx);
@@ -1200,12 +1243,14 @@ impl Render for Workbench {
         let inline_edit = self.score_editor_draft(cx)
             || self.property_draft(cx)
             || self.timeline_renaming(cx)
-            || self.arrangement_dirty(cx);
+            || self.arrangement_dirty(cx)
+            || self.effect_dirty(cx);
         let can_undo =
             !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending
             && !self.score_editor_draft(cx)
             && !self.arrangement_dirty(cx)
+            && !self.effect_dirty(cx)
             && history.is_some_and(|h| h.redo_label().is_some());
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);

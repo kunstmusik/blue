@@ -108,6 +108,7 @@ impl Workbench {
                         owner.upgrade().is_some_and(|w| {
                             !w.read(cx).score_editor_draft(cx)
                                 && !w.read(cx).arrangement_editing(cx)
+                                && !w.read(cx).effect_editing(cx)
                         })
                     })
                 })
