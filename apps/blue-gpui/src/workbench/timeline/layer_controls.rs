@@ -274,12 +274,16 @@ impl Timeline {
             DraftKind::Height => layer.height.to_string(),
         };
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        let events = cx.subscribe_in(&input, window, move |s, input, event, window, cx| {
-            let enter = matches!(event, InputEvent::PressEnter { .. });
-            if !(enter || matches!(event, InputEvent::Blur) && kind != DraftKind::Color) {
-                return;
-            }
-            if s.layer_activity.as_ref().is_some_and(|activity| {
+        let events = crate::workbench::listeners::listen(
+            cx,
+            &input,
+            window,
+            move |s, input, event, window, cx| {
+                let enter = matches!(event, InputEvent::PressEnter { .. });
+                if !(enter || matches!(event, InputEvent::Blur) && kind != DraftKind::Color) {
+                    return;
+                }
+                if s.layer_activity.as_ref().is_some_and(|activity| {
                 matches!(&activity.mode, LayerMode::Draft { input: active, .. } if active == input)
             }) {
                 let patch = s.layer_draft_patch(cx);
@@ -292,11 +296,13 @@ impl Timeline {
                     cx.emit(ProjectOperation::Layer(patch));
                 }
             }
-        });
+            },
+        );
         let color = if kind == DraftKind::Color {
             let picker = cx.new(|cx| ColorPicker::new(input.clone(), window, cx));
             let target = scope.clone();
-            let chosen = cx.subscribe_in(
+            let chosen = crate::workbench::listeners::listen(
+                cx,
                 &picker,
                 window,
                 move |s, picker, event: &ColorChosen, window, cx| {

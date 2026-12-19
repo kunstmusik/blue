@@ -191,6 +191,10 @@ impl ProjectEditor {
         cx.notify();
     }
 
+    pub(crate) fn prompt_active(&self) -> bool {
+        self.prompt.is_some()
+    }
+
     pub(crate) fn prompt_epoch(&self) -> Option<u64> {
         self.prompt_epoch
     }
@@ -297,8 +301,12 @@ impl ProjectEditor {
             cx.emit(ScoreChanged);
         }
         let changed = outcome.change.is_some();
-        if changed || retargeted {
+        // Only publication under a new path changes document identity.
+        // Local edits can originate in an auxiliary window.
+        if retargeted {
             self.identify(window);
+        }
+        if changed || retargeted {
             if matches!(
                 outcome.change,
                 Some(ChangeKind::Structure(_) | ChangeKind::Selection(_) | ChangeKind::Placement)

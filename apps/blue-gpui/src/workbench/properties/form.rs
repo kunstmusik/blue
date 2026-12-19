@@ -91,64 +91,79 @@ impl Render for ScoreObjectProperties {
                 .child("No score object selected");
         };
         let checked = binding.repeat_enabled();
-        panel.overflow_y_scroll().py(unit(8.)).children([
-            row(
-                Field::Name.label(),
-                self.text_input(Field::Name, false, window, cx),
-            ),
-            row(
-                Field::Start.label(),
-                self.time_input(Field::Start, binding.time(Field::Start), false, window, cx),
-            ),
-            row(
-                Field::Duration.label(),
-                self.time_input(
-                    Field::Duration,
-                    binding.time(Field::Duration),
-                    false,
-                    window,
-                    cx,
+        panel
+            .overflow_y_scroll()
+            .py(unit(8.))
+            .when(self.suspended, |panel| {
+                panel.child(
+                    div()
+                        .debug_selector(|| "score-properties-suspended".into())
+                        .px(unit(12.))
+                        .py(unit(4.))
+                        .text_color(rgb(palette::MUTED))
+                        .child(PROJECT_DRAFT_MESSAGE),
+                )
+            })
+            .children([
+                row(
+                    Field::Name.label(),
+                    self.text_input(Field::Name, false, window, cx),
                 ),
-            ),
-            row(
-                "End Time",
-                div()
-                    .debug_selector(|| "score-properties-end".into())
-                    .py(unit(4.))
-                    .truncate()
-                    .child(self.end.clone()),
-            ),
-            row(
-                "Color",
-                self.color_control(binding.properties.background_color, window, cx),
-            ),
-            row(
-                "Time Behavior",
-                self.behavior_control(binding.properties.time_behavior, cx),
-            ),
-            row(
-                "Use Repeat Point",
-                self.repeat_toggle(binding.repeats(), checked, cx),
-            ),
-            row(
-                Field::Repeat.label(),
-                self.time_input(
-                    Field::Repeat,
-                    binding.time(Field::Repeat),
-                    !checked,
-                    window,
-                    cx,
+                row(
+                    Field::Start.label(),
+                    self.time_input(Field::Start, binding.time(Field::Start), false, window, cx),
                 ),
-            ),
-        ])
+                row(
+                    Field::Duration.label(),
+                    self.time_input(
+                        Field::Duration,
+                        binding.time(Field::Duration),
+                        false,
+                        window,
+                        cx,
+                    ),
+                ),
+                row(
+                    "End Time",
+                    div()
+                        .debug_selector(|| "score-properties-end".into())
+                        .py(unit(4.))
+                        .truncate()
+                        .child(self.end.clone()),
+                ),
+                row(
+                    "Color",
+                    self.color_control(binding.properties.background_color, window, cx),
+                ),
+                row(
+                    "Time Behavior",
+                    self.behavior_control(binding.properties.time_behavior, cx),
+                ),
+                row(
+                    "Use Repeat Point",
+                    self.repeat_toggle(binding.repeats(), checked, cx),
+                ),
+                row(
+                    Field::Repeat.label(),
+                    self.time_input(
+                        Field::Repeat,
+                        binding.time(Field::Repeat),
+                        !checked,
+                        window,
+                        cx,
+                    ),
+                ),
+            ])
     }
 }
 
 impl ScoreObjectProperties {
     fn text_input(&self, field: Field, disabled: bool, window: &Window, cx: &App) -> Div {
-        let disabled = disabled || (self.roll_error && !self.has_draft());
+        let disabled = disabled
+            || (self.roll_error && !self.has_draft())
+            || (self.suspended && self.pending != Some(field));
         let input = &self.input(field).state;
-        let error = self.error.as_ref().filter(|(invalid, _)| *invalid == field);
+        let error = self.error.as_ref().filter(|error| error.field == field);
         let border = if error.is_some() {
             palette::DANGER
         } else if input.focus_handle(cx).is_focused(window) {
@@ -173,13 +188,13 @@ impl ScoreObjectProperties {
                             .disabled(disabled),
                     ),
             )
-            .when_some(error, |el, (_, message)| {
+            .when_some(error, |el, error| {
                 el.child(
                     div()
                         .debug_selector(|| "score-properties-error".into())
                         .text_size(unit(11.))
                         .text_color(rgb(palette::DANGER))
-                        .child(message.clone()),
+                        .child(error.message.clone()),
                 )
             })
     }
@@ -213,7 +228,7 @@ impl ScoreObjectProperties {
                 field.format_selector(),
                 format!("{} format", field.label()),
                 if disabled { "" } else { selected },
-                disabled,
+                disabled || self.suspended,
                 options,
                 interaction,
                 view,
@@ -230,7 +245,7 @@ impl ScoreObjectProperties {
             "score-properties-behavior",
             "Time Behavior",
             selected,
-            false,
+            self.suspended,
             BEHAVIORS.map(|(behavior, label)| {
                 (
                     label,
@@ -254,7 +269,7 @@ impl ScoreObjectProperties {
             .child(
                 Checkbox::new("score-properties-repeat-enabled")
                     .checked(checked)
-                    .disabled(!enabled)
+                    .disabled(!enabled || self.suspended)
                     .accessibility_label("Use Repeat Point")
                     .on_change(move |checked, _, cx| {
                         let op = if *checked {
@@ -274,6 +289,7 @@ impl ScoreObjectProperties {
         let view = cx.weak_entity();
         let label = color_text(argb);
         let trigger = Button::new("score-properties-color")
+            .disabled(self.suspended)
             .ghost()
             .compact()
             .min_w_0()

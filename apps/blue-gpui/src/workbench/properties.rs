@@ -11,6 +11,9 @@ use gpui_kit::{
     *,
 };
 
+pub(super) const PROJECT_DRAFT_MESSAGE: &str =
+    "Discard the project text draft or cancel this property edit.";
+
 pub(super) struct PropertiesBinding {
     pub(super) properties: ObjectProperties,
     pub(super) transport: Transport,
@@ -140,6 +143,12 @@ struct FieldInput {
     _events: Subscription,
 }
 
+struct FieldError {
+    field: Field,
+    value: SharedString,
+    message: String,
+}
+
 struct ColorDraft {
     picker: Entity<ColorPicker>,
     _hex: Subscription,
@@ -148,16 +157,19 @@ struct ColorDraft {
 
 pub(super) struct ScoreObjectProperties {
     pub(super) roll_error: bool,
+    host: AnyWindowHandle,
+    suspended: bool,
     binding: Option<PropertiesBinding>,
     inputs: Option<[FieldInput; 4]>,
     end: String,
     pending: Option<Field>,
-    error: Option<(Field, String)>,
+    error: Option<FieldError>,
     color: Option<ColorDraft>,
     // Menus may remain alive after their trigger, even if the same placement
     // and revision are shown again after closing and reopening the dock.
     interaction: u64,
-    _subscriptions: [Subscription; 2],
+    _escape: Subscription,
+    activation: Subscription,
 }
 
 impl EventEmitter<ProjectOperation> for ScoreObjectProperties {}
@@ -167,16 +179,14 @@ impl ScoreObjectProperties {
         let view = cx.weak_entity();
         let own_window = window.window_handle();
         let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key == "escape"
-                && !event.keystroke.modifiers.shift
-                && window.window_handle() == own_window
-            {
+            if event.keystroke.key == "escape" && !event.keystroke.modifiers.shift {
                 let _ = view.update(cx, |this, cx| {
-                    if this.color.is_some()
-                        || this.pending.is_some_and(|field| {
-                            this.input(field).state.focus_handle(cx).is_focused(window)
-                                && !this.input(field).state.read(cx).is_composing()
-                        })
+                    if window.window_handle() == this.host
+                        && (this.color.is_some()
+                            || this.pending.is_some_and(|field| {
+                                this.input(field).state.focus_handle(cx).is_focused(window)
+                                    && !this.input(field).state.read(cx).is_composing()
+                            }))
                     {
                         this.cancel_activity(window, cx);
                         cx.stop_propagation();
@@ -184,13 +194,10 @@ impl ScoreObjectProperties {
                 });
             }
         });
-        let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && this.color.take().is_some() {
-                this.interaction += 1;
-                cx.notify();
-            }
-        });
+        let activation = Self::watch_activation(window, cx);
         Self {
+            host: own_window,
+            suspended: false,
             binding: None,
             inputs: None,
             end: String::new(),
@@ -199,16 +206,65 @@ impl ScoreObjectProperties {
             color: None,
             interaction: 0,
             roll_error: false,
-            _subscriptions: [escape, activation],
+            _escape: escape,
+            activation,
+        }
+    }
+
+    fn watch_activation(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.window_handle() == this.host
+                && !window.is_window_active()
+                && this.color.take().is_some()
+            {
+                this.interaction += 1;
+                cx.notify();
+            }
+        })
+    }
+
+    pub(super) fn is_hosted_in(&self, window: &Window) -> bool {
+        self.host == window.window_handle()
+    }
+
+    pub(super) fn set_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host != window.window_handle() {
+            self.host = window.window_handle();
+            self.color = None;
+            self.interaction += 1;
+            self.activation = Self::watch_activation(window, cx);
+            // Kit's field focus and blur listeners belong to the constructor window.
+            self.inputs = self.inputs.take().map(|inputs| {
+                std::array::from_fn(|index| inputs[index].rehost(Field::ALL[index], window, cx))
+            });
+            cx.notify();
         }
     }
 
     pub(super) fn set_projection(
         &mut self,
         binding: Option<PropertiesBinding>,
+        project_draft_pending: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Another window can edit project text while this input keeps focus.
+        // Preserve the draft only for the same canonical property binding.
+        let binding = binding.filter(|next| {
+            !project_draft_pending
+                || (self.has_draft()
+                    && self
+                        .binding
+                        .as_ref()
+                        .is_some_and(|old| old.same_revision(next)))
+        });
+        let suspended = project_draft_pending && binding.is_some();
+        if suspended != self.suspended {
+            self.suspended = suspended;
+            self.color = None;
+            self.interaction += 1;
+            cx.notify();
+        }
         if self.binding.is_none() && binding.is_none()
             || self
                 .binding
@@ -261,6 +317,10 @@ impl ScoreObjectProperties {
         });
     }
 
+    pub(super) fn is_suspended(&self) -> bool {
+        self.suspended
+    }
+
     pub(super) fn has_draft(&self) -> bool {
         self.pending.is_some()
     }
@@ -272,8 +332,22 @@ impl ScoreObjectProperties {
         }
     }
 
+    pub(super) fn matches_draft(&self, submitted: &ProjectOperation, cx: &App) -> bool {
+        matches!(
+            (submitted, self.prepare_draft(cx)),
+            (
+                ProjectOperation::ObjectProperties(submitted),
+                Ok(Some(ProjectOperation::ObjectProperties(prepared)))
+            ) if *submitted == prepared
+        )
+    }
+
     pub(super) fn show_draft_error(&mut self, message: String, cx: &mut Context<Self>) {
-        self.error = self.pending.map(|field| (field, message));
+        self.error = self.pending.map(|field| FieldError {
+            field,
+            value: self.input(field).state.read(cx).value(),
+            message,
+        });
         cx.notify();
     }
 
@@ -291,6 +365,9 @@ impl ScoreObjectProperties {
             self.input(field).restore(window, cx);
         }
         self.clear_activity();
+        if self.suspended {
+            self.set_projection(None, true, window, cx);
+        }
         cx.notify();
     }
 
@@ -331,7 +408,11 @@ impl ScoreObjectProperties {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.inputs.is_none() || &self.input(field).state != input {
+        if window.window_handle() != self.host
+            || self.inputs.is_none()
+            || &self.input(field).state != input
+            || (self.suspended && self.pending != Some(field))
+        {
             return;
         }
         match event {
@@ -340,23 +421,32 @@ impl ScoreObjectProperties {
                     self.input(previous).restore(window, cx);
                 }
                 let changed = self.pending.replace(field) != Some(field);
-                if self.error.take().is_some() || changed {
+                // Kit also emits Change after Enter with no change in text.
+                let corrected = self.error.as_ref().is_some_and(|error| {
+                    error.field != field || error.value != input.read(cx).value()
+                });
+                if corrected {
+                    self.error = None;
+                }
+                if corrected || changed {
                     cx.notify();
                 }
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur
-                if self.pending == Some(field) && !input.read(cx).is_composing() =>
+                if !self.suspended
+                    && self.pending == Some(field)
+                    && !input.read(cx).is_composing()
+                    && (!matches!(event, InputEvent::Blur)
+                        || !input.focus_handle(cx).is_focused(window)) =>
             {
                 match self.prepare_field(field, cx) {
-                    Ok(operation) => {
-                        self.pending = None;
-                        self.error = None;
-                        self.input(field).restore(window, cx);
-                        if let Some(operation) = operation {
-                            cx.emit(operation);
-                        }
+                    Ok(Some(operation)) => {
+                        // The owning project may have become blocked before
+                        // the projection reaches this window. Await acceptance.
+                        cx.emit(operation);
                     }
-                    Err(message) => self.error = Some((field, message)),
+                    Ok(None) => self.cancel_activity(window, cx),
+                    Err(message) => self.show_draft_error(message, cx),
                 }
                 cx.notify();
             }
@@ -365,7 +455,8 @@ impl ScoreObjectProperties {
     }
 
     fn choose(&mut self, interaction: u64, op: ObjectPropertyEdit, cx: &mut Context<Self>) {
-        if interaction == self.interaction
+        if !self.suspended
+            && interaction == self.interaction
             && let Some(binding) = &self.binding
         {
             cx.emit(binding.operation(op));
@@ -380,7 +471,7 @@ impl ScoreObjectProperties {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if interaction != self.interaction || self.pending == Some(field) {
+        if self.suspended || interaction != self.interaction || self.pending == Some(field) {
             return;
         }
         let Some(binding) = &self.binding else { return };
@@ -406,22 +497,28 @@ impl ScoreObjectProperties {
     }
 
     fn open_color(&mut self, interaction: u64, window: &mut Window, cx: &mut Context<Self>) {
-        if interaction != self.interaction || self.color.is_some() {
+        if self.suspended || interaction != self.interaction || self.color.is_some() {
             return;
         }
         let Some(binding) = &self.binding else { return };
         let value = color_text(binding.properties.background_color);
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
         let picker = cx.new(|cx| ColorPicker::new(input.clone(), window, cx));
-        let hex = cx.subscribe_in(&input, window, move |this, input, event, _, cx| {
-            if matches!(event, InputEvent::PressEnter { .. })
-                && !input.read(cx).is_composing()
-                && let Some(color) = parse_hex(input.read(cx).value().as_ref())
-            {
-                this.accept_color(interaction, color, cx);
-            }
-        });
-        let chosen = cx.subscribe_in(
+        let hex = crate::workbench::listeners::listen(
+            cx,
+            &input,
+            window,
+            move |this, input, event, _, cx| {
+                if matches!(event, InputEvent::PressEnter { .. })
+                    && !input.read(cx).is_composing()
+                    && let Some(color) = parse_hex(input.read(cx).value().as_ref())
+                {
+                    this.accept_color(interaction, color, cx);
+                }
+            },
+        );
+        let chosen = crate::workbench::listeners::listen(
+            cx,
             &picker,
             window,
             move |this, _, color: &ColorChosen, _, cx| {
@@ -459,15 +556,42 @@ impl FieldInput {
         cx: &mut Context<ScoreObjectProperties>,
     ) -> Self {
         let state = cx.new(|cx| InputState::new(window, cx).default_value(canonical.clone()));
-        let events = cx.subscribe_in(&state, window, move |this, input, event, window, cx| {
-            this.field_event(field, input, event, window, cx);
-        });
+        let events = crate::workbench::listeners::listen(
+            cx,
+            &state,
+            window,
+            move |this, input, event, window, cx| {
+                this.field_event(field, input, event, window, cx);
+            },
+        );
         Self {
             state,
             canonical,
             smpte: false,
             _events: events,
         }
+    }
+
+    fn rehost(
+        &self,
+        field: Field,
+        window: &mut Window,
+        cx: &mut Context<ScoreObjectProperties>,
+    ) -> Self {
+        let input = self.state.read(cx);
+        let value = input.value();
+        let selections = input.selections();
+        let offset = input.scroll_offset();
+        let mut next = Self::new(field, self.canonical.clone(), window, cx);
+        next.smpte = self.smpte;
+        next.state.update(cx, |input, cx| {
+            if input.value() != value {
+                input.set_value(value, window, cx);
+            }
+            input.set_selections(selections, cx);
+            input.set_scroll_offset(offset, cx);
+        });
+        next
     }
 
     fn rebind(&mut self, canonical: String, window: &mut Window, cx: &mut App) {

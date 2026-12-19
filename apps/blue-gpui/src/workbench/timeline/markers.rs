@@ -197,17 +197,22 @@ impl Timeline {
                 return;
             }
             let input = cx.new(|cx| InputState::new(window, cx).default_value(marker.name.clone()));
-            let events = cx.subscribe_in(&input, window, |s, input, event, window, cx| {
-                if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                    return;
-                }
-                if let Some(g) = &s.marker_activity
-                    && let MarkerMode::Rename { input: active, .. } = &g.mode
-                    && input == active
-                {
-                    s.settle_marker_rename_on_click(window, cx);
-                }
-            });
+            let events = crate::workbench::listeners::listen(
+                cx,
+                &input,
+                window,
+                |s, input, event, window, cx| {
+                    if !matches!(event, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                        return;
+                    }
+                    if let Some(g) = &s.marker_activity
+                        && let MarkerMode::Rename { input: active, .. } = &g.mode
+                        && input == active
+                    {
+                        s.settle_marker_rename_on_click(window, cx);
+                    }
+                },
+            );
             input.update(cx, |input, cx| input.focus(window, cx));
             MarkerMode::Rename {
                 index: marker.source_index,

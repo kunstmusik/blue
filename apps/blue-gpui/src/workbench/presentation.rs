@@ -6,14 +6,31 @@ use super::{
     origin::Origin,
 };
 use gpui_kit::{component::dock::*, *};
+use std::collections::HashMap;
 
 #[derive(Default)]
 pub(super) struct Rails {
     tabs: Vec<(PanelId, Origin)>,
     open: Option<PanelId>,
+    hosts: HashMap<PanelId, (AnyWindowHandle, WeakEntity<DockArea>)>,
 }
 
 impl Rails {
+    pub(super) fn set_hosts(
+        &mut self,
+        hosts: HashMap<PanelId, (AnyWindowHandle, Entity<DockArea>)>,
+    ) {
+        self.hosts = hosts
+            .into_iter()
+            .map(|(panel, (window, area))| (panel, (window, area.downgrade())))
+            .collect();
+    }
+
+    pub(super) fn host(&self, panel: PanelId) -> Option<(AnyWindowHandle, Entity<DockArea>)> {
+        let (window, area) = self.hosts.get(&panel)?;
+        Some((*window, area.upgrade()?))
+    }
+
     pub(super) fn active(&self, panel: PanelId) -> Option<Slot> {
         if self.open != Some(panel) {
             return None;
@@ -41,7 +58,59 @@ impl Workbench {
     }
 
     pub(super) fn active_panel(&self, id: PanelId, cx: &App) -> bool {
-        self.rails.read(cx).active(id).is_some() || locations::selected(self.area.read(cx), id)
+        let rails = self.rails.read(cx);
+        let area = rails
+            .host(id)
+            .map_or_else(|| self.area.clone(), |(_, area)| area);
+        rails.active(id).is_some() || locations::selected(area.read(cx), id)
+    }
+
+    pub(super) fn rail_origins(&self, cx: &App) -> Vec<(PanelId, Origin)> {
+        self.rails.read(cx).tabs.clone()
+    }
+
+    pub(super) fn panel_window(&self, id: PanelId, cx: &App) -> AnyWindowHandle {
+        self.rails
+            .read(cx)
+            .host(id)
+            .map_or(self.main_window, |(window, _)| window)
+    }
+
+    pub(super) fn in_panel_window<R>(
+        &self,
+        id: PanelId,
+        current: &mut Window,
+        cx: &mut App,
+        update: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        let host = self.panel_window(id, cx);
+        if host == current.window_handle() {
+            Some(update(current, cx))
+        } else {
+            host.update(cx, |_, window, cx| update(window, cx)).ok()
+        }
+    }
+
+    // GPUI routes subscribe_in through the subscriber's window. Workbench
+    // remains in the parent, but editor requests belong to their panel host.
+    pub(super) fn subscribe_panel<T: EventEmitter<E> + 'static, E: 'static>(
+        entity: &Entity<T>,
+        panel: PanelId,
+        cx: &mut Context<Self>,
+        mut event: impl FnMut(&mut Self, &Entity<T>, &E, &mut Window, &mut Context<Self>) + 'static,
+    ) -> Subscription {
+        let owner = cx.weak_entity();
+        App::subscribe(cx, entity, move |source, request, cx| {
+            let Some(owner) = owner.upgrade() else { return };
+            let host = owner.read(cx).panel_window(panel, cx);
+            let _ = host.update(cx, |_, window, cx| {
+                owner.update(cx, |owner, cx| {
+                    if owner.owns_project_window(window, cx) {
+                        event(owner, &source, request, window, cx);
+                    }
+                });
+            });
+        })
     }
 
     pub(super) fn rail_items(&self, cx: &App) -> Vec<(PanelId, DockPlacement, &'static str)> {
@@ -81,7 +150,8 @@ impl Workbench {
         }
         let old = self.rails.update(cx, |state, cx| {
             cx.notify();
-            std::mem::take(state).open
+            state.tabs.clear();
+            state.open.take()
         });
         if let Some(id) = old {
             self.notify_activity(id, false, cx);
@@ -186,9 +256,11 @@ impl Workbench {
                 area.remove_dock(slot.placement, window, cx);
             }
         });
+        let mut parked = self.frames.parked_origins();
         self.rails.update(cx, |rails, cx| {
+            parked.extend_from_slice(&rails.tabs);
             for (id, origin) in &mut items {
-                origin.remember_siblings(*id, &rails.tabs);
+                origin.remember_siblings(*id, &parked);
             }
             rails.tabs.extend(items);
             cx.notify();

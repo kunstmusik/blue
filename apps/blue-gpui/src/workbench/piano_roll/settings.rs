@@ -643,9 +643,8 @@ impl PianoRollEditor {
         self.choose_pitch_method(method, self.property_generation, window, cx);
     }
 
-    pub(super) fn watch_property_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
+    pub(super) fn watch_property_keys(cx: &mut Context<Self>) -> Subscription {
         let view = cx.weak_entity();
-        let owner = window.window_handle();
         cx.intercept_keystrokes(move |event, window, cx| {
             let key = &event.keystroke;
             let shift = key.modifiers.shift;
@@ -653,14 +652,16 @@ impl PianoRollEditor {
                 shift,
                 ..Default::default()
             };
-            if window.window_handle() != owner
-                || key.modifiers != plain
+            if key.modifiers != plain
                 || !matches!(key.key.as_str(), "escape" | "enter" | "tab")
                 || (key.key == "escape" && shift)
             {
                 return;
             }
             let _ = view.update(cx, |editor, cx| {
+                if window.window_handle() != editor.host {
+                    return;
+                }
                 if key.key == "tab" || shift {
                     // These are one-row controls. Kit would indent on Tab or
                     // replace a marked composition with LF on Shift+Enter.

@@ -17,33 +17,100 @@ struct Target {
     edge: DockPlacement,
     peers: Vec<PanelId>,
     group_allowed: bool,
+    can_move: bool,
+    float_group: bool,
+    host: Option<AnyWindowHandle>,
 }
 
 #[derive(Clone, Copy)]
 enum Command {
+    Float(bool),
+    Dock(bool),
+    Close(bool),
     Move(bool, DockPlacement),
     Minimize(bool),
     Size(Option<f32>),
 }
 
 impl Target {
+    fn applies(&self, area: &DockArea, group: bool) -> bool {
+        locate(area, self.panel).is_some_and(|s| s.node == self.node && s.placement == self.edge)
+            && (!group
+                || super::origin::Origin::capture(area, self.panel)
+                    .is_some_and(|o| o.peers == self.peers))
+    }
+
+    fn dispatch_from_child(&self, host: AnyWindowHandle, command: Command, cx: &mut App) {
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let main = owner.read(cx).main_window;
+        let target = self.clone();
+        cx.defer(move |cx| {
+            _ = main.update(cx, |_, window, cx| {
+                _ = target.owner.update(cx, |shell, cx| {
+                    let Some((actual, area)) = shell.frames.host(target.panel) else {
+                        return;
+                    };
+                    let group = matches!(command, Command::Dock(true) | Command::Close(true));
+                    if !Workbench::owns_window(window, cx)
+                        || actual != host
+                        || !target.applies(area.read(cx), group)
+                    {
+                        return;
+                    }
+                    match command {
+                        Command::Dock(_) => shell.dock_floating(target.panel, group, window, cx),
+                        Command::Close(_) => shell.close_floating(target.panel, group, window, cx),
+                        _ => {}
+                    }
+                });
+            });
+        });
+    }
+
+    fn frame_items(&self, mut menu: PopupMenu) -> PopupMenu {
+        if self.host.is_some() {
+            menu = menu.item(self.item("Dock", Command::Dock(false)));
+            if self.peers.len() > 1 {
+                menu = menu.item(self.item("Dock Group", Command::Dock(true)));
+            }
+            menu = menu
+                .separator()
+                .item(self.item("Close", Command::Close(false)));
+            if self.peers.len() > 1 {
+                menu = menu.item(self.item("Close Group", Command::Close(true)));
+            }
+        } else {
+            menu = menu.item(self.item("Float", Command::Float(false)));
+            if self.float_group {
+                menu = menu.item(self.item("Float Group", Command::Float(true)));
+            }
+        }
+        menu
+    }
+
     fn item(&self, label: &'static str, command: Command) -> PopupMenuItem {
         let target = self.clone();
         PopupMenuItem::new(label).on_click(move |_, window, cx| {
-            _ = target.owner.update(cx, |owner, cx| {
-                if !Workbench::owns_window(window, cx)
-                    || !locate(owner.area.read(cx), target.panel)
-                        .is_some_and(|s| s.node == target.node && s.placement == target.edge)
-                {
-                    return;
+            if let Some(host) = target.host {
+                if window.window_handle() == host {
+                    target.dispatch_from_child(host, command, cx);
                 }
-                if matches!(command, Command::Move(true, _) | Command::Minimize(true))
-                    && !super::origin::Origin::capture(owner.area.read(cx), target.panel)
-                        .is_some_and(|origin| origin.peers == target.peers)
+                return;
+            }
+            _ = target.owner.update(cx, |owner, cx| {
+                let group = matches!(
+                    command,
+                    Command::Move(true, _) | Command::Minimize(true) | Command::Float(true)
+                );
+                if !Workbench::owns_window(window, cx)
+                    || !target.applies(owner.area.read(cx), group)
                 {
                     return;
                 }
                 match command {
+                    Command::Float(group) => owner.float_panels(target.panel, group, window, cx),
                     Command::Move(group, to) if owner.settle_editor_drafts(window, cx) => {
                         owner.move_panels(target.panel, group, to, window, cx)
                     }
@@ -61,6 +128,11 @@ impl Target {
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
+        menu = self.frame_items(menu);
+        if !self.can_move {
+            return menu;
+        }
+        menu = menu.separator();
         for (label, group) in [("Move", false), ("Move Group", true)] {
             if group && !self.group_allowed {
                 continue;
@@ -104,12 +176,13 @@ impl Pane {
     fn target(&self, panel: PanelId, cx: &App) -> Option<Target> {
         let owner = self.owner.upgrade()?;
         let shell = owner.read(cx);
-        let area = shell.area.read(cx);
+        let host = shell.frames.host(panel);
+        let area = host.as_ref().map_or(&shell.area, |(_, area)| area).read(cx);
         let origin = super::origin::Origin::capture(area, panel)?;
         let slot = origin.slot;
         let center = slot.placement == DockPlacement::Center && !area.is_center_emptiable();
         let count = area.layout(slot.placement)?.panels().count();
-        if area.is_locked() || (center && count <= 1) {
+        if self.key == super::registry::PanelKey::Source || (host.is_none() && area.is_locked()) {
             return None;
         }
         let group_allowed = (!center || count > origin.peers.len())
@@ -119,7 +192,19 @@ impl Pane {
                         .pane_by_id(*id)
                         .is_some_and(|p| p.read(cx).key.placement() != DockPlacement::Center)
             });
+        let float_group = origin.peers.len() > 1
+            && origin.peers.iter().all(|id| {
+                *id == panel
+                    || shell
+                        .pane_by_id(*id)
+                        .is_some_and(|p| p.read(cx).key.closable())
+            });
         Some(Target {
+            can_move: host.is_none()
+                && self.key.placement() != DockPlacement::Center
+                && (!center || count > 1),
+            float_group,
+            host: host.map(|(h, _)| h),
             owner: self.owner.clone(),
             panel,
             node: slot.node,
@@ -131,7 +216,7 @@ impl Pane {
 
     pub(super) fn tab_title(&self, cx: &Context<Self>) -> AnyElement {
         let title = self.title;
-        if self.key.placement() == DockPlacement::Center {
+        if self.key == super::registry::PanelKey::Source {
             return title.into_any_element();
         }
         let pane = cx.weak_entity();
@@ -158,12 +243,14 @@ impl Pane {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PopupMenu {
-        if self.key.placement() == DockPlacement::Center {
-            return menu;
-        }
         let Some(target) = self.target(cx.entity_id().into(), cx) else {
             return menu;
         };
+        menu = target.frame_items(menu);
+        if !target.can_move {
+            return menu;
+        }
+        menu = menu.separator();
         for (edge, one, group) in [
             (DockPlacement::Left, "Move Left", "Move Group Left"),
             (

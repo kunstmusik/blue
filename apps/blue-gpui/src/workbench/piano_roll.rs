@@ -42,6 +42,8 @@ use std::{
 
 pub(crate) struct PianoRollEditor {
     project: Entity<ProjectEditor>,
+    host: AnyWindowHandle,
+    inputs_host: AnyWindowHandle,
     dock: ScorePanelDock,
     binding: Option<Rc<PianoRollBinding>>,
     domain: Option<Domain>,
@@ -184,12 +186,12 @@ impl PianoRollEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe_in(&project, window, |editor, _, window, cx| {
-            editor.sync_project(window, cx);
-        })
-        .detach();
+        super::listeners::follow_project(cx, &project, |view| view.host, Self::sync_project)
+            .detach();
         let mut editor = Self {
             project,
+            host: window.window_handle(),
+            inputs_host: window.window_handle(),
             dock,
             binding: None,
             domain: None,
@@ -219,12 +221,36 @@ impl PianoRollEditor {
             scale_generation: 0,
             scale_press: None,
             property_scroll: ScrollHandle::new(),
-            _property_keys: Self::watch_property_keys(window, cx),
-            _timing_keys: Self::watch_timing_keys(window, cx),
+            _property_keys: Self::watch_property_keys(cx),
+            _timing_keys: Self::watch_timing_keys(cx),
             generation: 0,
         };
         editor.sync_project(window, cx);
         editor
+    }
+
+    pub(super) fn set_host(&mut self, host: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.host != host {
+            self.host = host;
+            self.pane_height.set(None);
+            self.measured_frame.borrow_mut().take();
+            self.hover_resize.set(false);
+            self.property_generation += 1;
+            self.cancel(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn rehost_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Native transfers settle drafts before Kit's window-bound inputs move.
+        if self.inputs_host != window.window_handle() && !self.has_property_draft(cx) {
+            self.inputs_host = window.window_handle();
+            self.properties = None;
+            self.template = None;
+            self.sync_properties(true, false, window, cx);
+            self.sync_template(window, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -415,9 +441,10 @@ impl PianoRollEditor {
     }
 
     fn frame(&self, window: &Window, cx: &App) -> Option<GridFrame> {
-        Some(GridFrame {
+        let dock = self.dock.geometry(cx)?;
+        (dock.window == window.window_handle()).then(|| GridFrame {
             viewport: window.viewport_size(),
-            dock: self.dock.geometry(cx)?,
+            dock,
         })
     }
 

@@ -288,6 +288,17 @@ impl Workbench {
                             .child(title),
                     )
                     .child(
+                        icon_button("Float", IconName::SquareArrowOutUpRight, cx)
+                            .debug_selector(|| "blue-slideout-float".into())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if Self::owns_window(window, cx)
+                                    && this.rails.read(cx).active(id).is_some()
+                                {
+                                    this.float_panels(id, false, window, cx);
+                                }
+                            })),
+                    )
+                    .child(
                         icon_button("Dock tool window", edge_icon(edge), cx)
                             .debug_selector(|| "blue-slideout-pin".into())
                             .on_click(cx.listener(move |this, _, window, cx| {

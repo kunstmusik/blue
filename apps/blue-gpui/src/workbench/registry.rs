@@ -1,7 +1,10 @@
 //! Panel identity belongs to a workbench. Titles can change after generation,
 //! and GPUI entity IDs are only meaningful for the current app process.
 use super::{Pane, Playback, Workbench, locations::PanelLocations};
-use gpui_kit::{component::dock::DockPlacement, *};
+use gpui_kit::{
+    component::dock::{DockPlacement, PanelId},
+    *,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum PanelKey {
@@ -150,8 +153,25 @@ impl Workbench {
         self.panes().find(|pane| pane.read(cx).key == key).cloned()
     }
 
+    // Some project variants omit a view altogether. Their command path
+    // stays on the caller's window. A missing native host vetoes the edit.
+    pub(super) fn in_view_window<R>(
+        &self,
+        key: PanelKey,
+        window: &mut Window,
+        cx: &mut App,
+        action: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        if let Some(panel) = self.pane_for(key, cx) {
+            self.in_panel_window(panel.entity_id().into(), window, cx, action)
+        } else {
+            Some(action(window, cx))
+        }
+    }
+
     pub(super) fn dock_changed(&mut self, cx: &mut Context<Self>) {
         self.invalidate_edge_drag(cx);
+        self.frames.forget_reopened(self.area.read(cx));
         self.sync_drag_origins(cx);
         self.locations.remember(self.area.read(cx));
         self.score_panel_layout_changed(cx);
@@ -178,7 +198,12 @@ impl Workbench {
         el
     }
 
-    fn activate_panel(&mut self, key: PanelKey, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn activate_panel(
+        &mut self,
+        key: PanelKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(tab) = self.pane_for(key, cx) else {
             return;
         };
@@ -188,7 +213,20 @@ impl Workbench {
                 return;
             }
         }
-        self.show_panel(tab.entity_id().into(), window, cx);
+        let id = tab.entity_id().into();
+        if self.reveal_floating(id, true, cx) {
+            return;
+        }
+        self.show_panel(id, window, cx);
+        window.activate_window();
+        self.focus_panel(id, window, cx);
+    }
+
+    pub(super) fn focus_panel(&self, id: PanelId, window: &mut Window, cx: &mut App) {
+        let Some(tab) = self.pane_by_id(id) else {
+            return;
+        };
+        let key = tab.read(cx).key;
         // Programmatic reveals (including an engine diagnostic) retain their
         // caller's focus. A Window command explicitly transfers the keyboard.
         let focus = match (key, &self.playback) {
@@ -213,6 +251,81 @@ impl Workbench {
         }
         .unwrap_or_else(|| tab.focus_handle(cx));
         window.focus(&focus, cx);
+    }
+
+    pub(super) fn frames_changed(&mut self, cx: &mut Context<Self>) {
+        let mut hosts = std::collections::HashMap::new();
+        for pane in self.panes() {
+            let id = pane.entity_id().into();
+            let host = self.frames.host(id);
+            let floating = host.is_some();
+            if let Some(host) = host {
+                hosts.insert(id, host);
+            }
+            if pane.read(cx).floating != floating {
+                pane.update(cx, |pane, cx| {
+                    pane.floating = floating;
+                    pane.drag_origin = None;
+                    cx.notify();
+                });
+            }
+        }
+        self.rails.update(cx, |rails, cx| {
+            rails.set_hosts(hosts);
+            cx.notify();
+        });
+        self.dock_changed(cx);
+        let main = self.main_window;
+        let owner = cx.weak_entity();
+        cx.defer(move |cx| {
+            _ = main.update(cx, |_, window, cx| {
+                _ = owner.update(cx, |this, cx| {
+                    if Self::owns_window(window, cx) {
+                        this.editors_host_changed(window, cx);
+                    }
+                });
+            });
+        });
+        cx.notify();
+    }
+
+    // A child window may itself be dispatching the command. Defer until
+    // both windows are available, then check that this is still its host.
+    pub(super) fn reveal_floating(&self, id: PanelId, focus: bool, cx: &mut App) -> bool {
+        let Some((handle, area)) = self.frames.host(id) else {
+            return false;
+        };
+        let Some(pane) = self.pane_by_id(id) else {
+            return false;
+        };
+        let owner = pane.read(cx).owner.clone();
+        cx.defer(move |cx| {
+            _ = handle.update(cx, |_, window, cx| {
+                let Some(owner) = owner.upgrade() else { return };
+                let shell = owner.read(cx);
+                if !shell.frames.owns_content(window, cx)
+                    || !shell
+                        .frames
+                        .host(id)
+                        .is_some_and(|(h, a)| h == handle && a == area)
+                {
+                    return;
+                }
+                area.update(cx, |area, cx| {
+                    if let Some(zoomed) = area.zoomed_group()
+                        && !super::locations::locate(area, id).is_some_and(|s| s.node == zoomed)
+                    {
+                        area.set_zoomed_out(window, cx);
+                    }
+                    area.select_panel(id, window, cx);
+                });
+                if focus {
+                    window.activate_window();
+                    owner.update(cx, |owner, cx| owner.focus_panel(id, window, cx));
+                }
+            });
+        });
+        true
     }
 }
 #[cfg(test)]

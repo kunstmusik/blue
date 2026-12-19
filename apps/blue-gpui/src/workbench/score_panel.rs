@@ -6,7 +6,7 @@ mod timing;
 use super::{
     Command, Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
     Workbench, files,
-    pattern_editor::{PatternEditor, PatternTextRequest},
+    pattern_editor::{PatternEditor, PatternGridRequest, PatternTextRequest},
     piano_roll::{NoteEditRequest, PianoPropertiesRequest, PianoRollEditor},
 };
 use blue_data::project::PatternGridPatch;
@@ -43,10 +43,12 @@ pub(super) struct ScorePanelDock {
     area: WeakEntity<DockArea>,
     rails: Entity<super::presentation::Rails>,
     id: PanelId,
+    main_window: AnyWindowHandle,
 }
 
 #[derive(Clone, PartialEq)]
 pub(super) struct ScorePanelGeometry {
+    pub(super) window: AnyWindowHandle,
     placement: DockPlacement,
     group: NodeId,
     zoomed: bool,
@@ -92,9 +94,13 @@ fn find_splits(node: &PaneNode, group: NodeId, splits: &mut Vec<SplitGeometry>) 
 
 impl ScorePanelDock {
     pub(super) fn geometry(&self, cx: &App) -> Option<ScorePanelGeometry> {
-        let area = self.area.upgrade()?;
+        let rails = self.rails.read(cx);
+        let (window, area) = match rails.host(self.id) {
+            Some(host) => host,
+            None => (self.main_window, self.area.upgrade()?),
+        };
         let area = area.read(cx);
-        let slide = self.rails.read(cx).active(self.id);
+        let slide = rails.active(self.id);
         let (placement, group) = slide
             .map(|s| (s.placement, s.node))
             .or_else(|| visible_tab(area, self.id))?;
@@ -114,6 +120,7 @@ impl ScorePanelDock {
             find_splits(area.layout(placement)?.root(), group, &mut splits);
         }
         Some(ScorePanelGeometry {
+            window,
             placement,
             group,
             zoomed,
@@ -147,6 +154,7 @@ impl ScorePanel {
             area: area.downgrade(),
             rails: rails.clone(),
             id,
+            main_window: window.window_handle(),
         };
         let piano_roll = cx.new(|cx| PianoRollEditor::new(project.clone(), dock, window, cx));
         let editor =
@@ -161,11 +169,12 @@ impl ScorePanel {
                 cx,
             )
         });
-        subscriptions.push(cx.subscribe_in(
+        subscriptions.push(Workbench::subscribe_panel(
             &piano_roll,
-            window,
+            id,
+            cx,
             |this, view, request: &NoteEditRequest, window, cx| {
-                let owns_window = Workbench::owns_window(window, cx)
+                let owns_window = this.score_panel_in(window, cx)
                     && this
                         .score_panel()
                         .is_some_and(|panel| panel.piano_roll == *view);
@@ -196,15 +205,30 @@ impl ScorePanel {
                 }
             },
         ));
-        subscriptions.push(cx.subscribe_in(&piano_roll, window, Workbench::request_scale));
-        subscriptions.push(cx.subscribe_in(&piano_roll, window, Workbench::request_field));
-        subscriptions.push(cx.subscribe_in(&piano_roll, window, Workbench::request_piano_timing));
-        subscriptions.push(cx.subscribe_in(
+        subscriptions.push(Workbench::subscribe_panel(
             &piano_roll,
-            window,
+            id,
+            cx,
+            Workbench::request_scale,
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
+            &piano_roll,
+            id,
+            cx,
+            Workbench::request_field,
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
+            &piano_roll,
+            id,
+            cx,
+            Workbench::request_piano_timing,
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
+            &piano_roll,
+            id,
+            cx,
             |this, view, request: &super::piano_roll::TemplateRequest, window, cx| {
-                if Workbench::owns_window(window, cx)
-                    && this.score_panel_visible(cx)
+                if this.score_panel_in(window, cx)
                     && this.score_panel().is_some_and(|p| p.piano_roll == *view)
                     && view.read(cx).template_request_is_current(request, cx)
                     && this.settle_piano_properties(window, cx)
@@ -214,12 +238,12 @@ impl ScorePanel {
                 }
             },
         ));
-        subscriptions.push(cx.subscribe_in(
+        subscriptions.push(Workbench::subscribe_panel(
             &piano_roll,
-            window,
+            id,
+            cx,
             |this, view, request: &PianoPropertiesRequest, window, cx| {
-                if Workbench::owns_window(window, cx)
-                    && this.score_panel_visible(cx)
+                if this.score_panel_in(window, cx)
                     && this.score_panel().is_some_and(|p| p.piano_roll == *view)
                     && view.read(cx).property_request_is_current(request, cx)
                     && this.settle_piano_properties(window, cx)
@@ -237,8 +261,11 @@ impl ScorePanel {
             },
         ));
         let mut last = (false, false);
-        subscriptions.push(
-            cx.observe_in(&piano_roll, window, move |this, view, window, cx| {
+        subscriptions.push(Workbench::observe_main(
+            cx,
+            &piano_roll,
+            window,
+            move |this, view, window, cx| {
                 let editor = view.read(cx);
                 let dirty = editor.has_property_draft(cx);
                 let invalid = dirty && editor.has_property_error();
@@ -254,27 +281,31 @@ impl ScorePanel {
                 this.guard_inspector(invalid, cx);
                 this.update_edited(window, cx);
                 cx.notify();
-            }),
-        );
-        subscriptions.push(cx.subscribe_in(
+            },
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
             &pattern,
-            window,
-            |this, _, patch: &PatternGridPatch, window, cx| {
-                if this.score_panel_visible(cx) && this.pattern_current(patch, cx) {
+            id,
+            cx,
+            |this, _, request: &PatternGridRequest, window, cx| {
+                if request.window == window.window_handle()
+                    && this.score_panel_in(window, cx)
+                    && this.pattern_current(&request.patch, cx)
+                {
                     this.project_command(
-                        ProjectOperation::PatternGrid(patch.clone()).into(),
+                        ProjectOperation::PatternGrid(request.patch.clone()).into(),
                         window,
                         cx,
                     );
                 }
             },
         ));
-        subscriptions.push(cx.subscribe_in(
+        subscriptions.push(Workbench::subscribe_panel(
             &pattern,
-            window,
+            id,
+            cx,
             |this, view, request: &PatternTextRequest, window, cx| {
-                if Workbench::owns_window(window, cx)
-                    && this.score_panel_visible(cx)
+                if this.score_panel_in(window, cx)
                     && view.read(cx).request_is_current(request, cx)
                     && this.settle_pattern(window, cx)
                 {
@@ -294,19 +325,23 @@ impl ScorePanel {
             },
         ));
         let mut was_dirty = false;
-        subscriptions.push(
-            cx.observe_in(&pattern, window, move |this, view, window, cx| {
+        subscriptions.push(Workbench::observe_main(
+            cx,
+            &pattern,
+            window,
+            move |this, view, window, cx| {
                 let dirty = view.read(cx).has_draft(cx);
                 if dirty != was_dirty && Workbench::owns_window(window, cx) {
                     was_dirty = dirty;
                     this.update_edited(window, cx);
                     cx.notify();
                 }
-            }),
-        );
-        subscriptions.push(cx.subscribe_in(
+            },
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
             &tab,
-            window,
+            id,
+            cx,
             |this, _, activity: &PaneActivity, w, cx| {
                 if !activity.0
                     && this
@@ -315,7 +350,7 @@ impl ScorePanel {
                 {
                     return;
                 }
-                if !activity.0 && Workbench::owns_window(w, cx) {
+                if !activity.0 {
                     this.settle_score_editor(w, cx);
                 }
                 if !activity.0
@@ -353,13 +388,51 @@ impl Workbench {
 
     pub(super) fn score_panel_visible(&self, cx: &App) -> bool {
         self.score_panel().is_some_and(|panel| {
-            self.rails.read(cx).active(panel.id).is_some()
-                || visible_tab(self.area.read(cx), panel.id).is_some()
+            let rails = self.rails.read(cx);
+            let area = rails
+                .host(panel.id)
+                .map_or_else(|| self.area.clone(), |(_, area)| area);
+            rails.active(panel.id).is_some() || visible_tab(area.read(cx), panel.id).is_some()
         })
+    }
+
+    fn score_panel_in(&self, window: &Window, cx: &App) -> bool {
+        self.score_panel().is_some_and(|panel| {
+            self.panel_window(panel.id, cx) == window.window_handle()
+                && self.score_panel_visible(cx)
+        })
+    }
+
+    pub(super) fn sync_score_panel(&self, window: &mut Window, cx: &mut App) {
+        if let Some(panel) = self.score_panel() {
+            self.in_panel_window(panel.id, window, cx, |window, cx| {
+                panel.sync_project(window, cx)
+            });
+        }
+    }
+
+    pub(super) fn editors_host_changed(&self, window: &mut Window, cx: &mut App) {
+        if let Some(panel) = self.score_panel() {
+            self.in_panel_window(panel.id, window, cx, |window, cx| {
+                panel
+                    .pattern
+                    .update(cx, |editor, cx| editor.rehost_inputs(window, cx));
+                panel
+                    .piano_roll
+                    .update(cx, |editor, cx| editor.rehost_inputs(window, cx));
+            });
+        }
+        self.inspector_host_changed(window, cx);
+        self.update_edited(window, cx);
     }
 
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
         if let Some(panel) = self.score_panel() {
+            let host = self.panel_window(panel.id, cx);
+            panel.pattern.update(cx, |view, cx| view.set_host(host, cx));
+            panel
+                .piano_roll
+                .update(cx, |view, cx| view.set_host(host, cx));
             if !self.score_panel_visible(cx) {
                 panel.cancel_preview(cx);
             } else {
@@ -387,14 +460,20 @@ impl Workbench {
             .is_some_and(|p| p.pattern.read(cx).has_draft(cx))
     }
 
-    pub(super) fn update_edited(&self, window: &mut Window, cx: &App) {
+    pub(super) fn update_edited(&self, window: &mut Window, cx: &mut App) {
         if let Playback::Project(project) = &self.playback {
             let editor = project.read(cx);
-            window.set_window_edited(
-                self.score_editor_draft(cx)
-                    || editor.pending(cx)
-                    || editor.history().is_some_and(|h| h.dirty()),
-            );
+            let edited = self.score_editor_draft(cx)
+                || self.property_draft(cx)
+                || editor.pending(cx)
+                || editor.history().is_some_and(|h| h.dirty());
+            if window.window_handle() == self.main_window {
+                window.set_window_edited(edited);
+            } else {
+                let _ = self
+                    .main_window
+                    .update(cx, |_, window, _| window.set_window_edited(edited));
+            }
         }
     }
 
@@ -438,7 +517,11 @@ impl Workbench {
         {
             return false;
         }
-        view.update(cx, |view, cx| view.finish_draft(window, cx));
+        if let Some(panel) = self.score_panel() {
+            self.in_panel_window(panel.id, window, cx, |window, cx| {
+                view.update(cx, |view, cx| view.finish_draft(window, cx));
+            });
+        }
         true
     }
 
@@ -460,9 +543,11 @@ impl Workbench {
         if !self.score_panel_visible(cx) {
             self.show_panel(panel.id, window, cx);
         }
-        panel
-            .piano_roll
-            .update(cx, |v, cx| v.show_property_error(error, window, cx));
+        self.in_panel_window(panel.id, window, cx, |window, cx| {
+            panel
+                .piano_roll
+                .update(cx, |v, cx| v.show_property_error(error, window, cx));
+        });
     }
 
     fn settle_piano_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -508,7 +593,11 @@ impl Workbench {
                 return false;
             }
         }
-        view.update(cx, |v, cx| v.finish_properties(window, cx));
+        if let Some(panel) = self.score_panel() {
+            self.in_panel_window(panel.id, window, cx, |window, cx| {
+                view.update(cx, |v, cx| v.finish_properties(window, cx));
+            });
+        }
         true
     }
 

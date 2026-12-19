@@ -571,7 +571,8 @@ impl PianoRollEditor {
                 },
             )
         });
-        let dismiss = cx.subscribe_in(
+        let dismiss = crate::workbench::listeners::listen(
+            cx,
             &menu,
             window,
             move |editor, menu, _: &DismissEvent, window, cx| {

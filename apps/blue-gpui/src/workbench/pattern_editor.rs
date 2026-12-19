@@ -26,6 +26,8 @@ const ROW_CONTROLS_HEIGHT: f32 = 23.;
 
 pub(crate) struct PatternEditor {
     project: Entity<ProjectEditor>,
+    host: AnyWindowHandle,
+    inputs_host: AnyWindowHandle,
     binding: Option<Rc<PatternBinding>>,
     editable: bool,
     row: usize,
@@ -39,7 +41,12 @@ pub(crate) struct PatternEditor {
     _text_keys: Subscription,
 }
 
-impl EventEmitter<PatternGridPatch> for PatternEditor {}
+pub(super) struct PatternGridRequest {
+    pub(super) window: AnyWindowHandle,
+    pub(super) patch: PatternGridPatch,
+}
+
+impl EventEmitter<PatternGridRequest> for PatternEditor {}
 
 struct Paint {
     binding: Rc<PatternBinding>,
@@ -77,12 +84,12 @@ impl PatternEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe_in(&project, window, |s, _, window, cx| {
-            s.sync_project(window, cx)
-        })
-        .detach();
+        super::listeners::follow_project(cx, &project, |view| view.host, Self::sync_project)
+            .detach();
         let mut editor = Self {
             project,
+            host: window.window_handle(),
+            inputs_host: window.window_handle(),
             binding: None,
             editable: false,
             row: 0,
@@ -93,10 +100,30 @@ impl PatternEditor {
             text: text::TextFields::default(),
             dimensions: None,
             inspector_pending: false,
-            _text_keys: Self::watch_text_keys(window, cx),
+            _text_keys: Self::watch_text_keys(cx),
         };
         editor.sync_project(window, cx);
         editor
+    }
+
+    pub(super) fn set_host(&mut self, host: AnyWindowHandle, cx: &mut Context<Self>) {
+        if self.host != host {
+            self.host = host;
+            self.viewport.set(None);
+            self.invalidate_text_requests();
+            self.cancel(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn rehost_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Native transfers settle drafts before Kit's window-bound inputs move.
+        if self.inputs_host != window.window_handle() && !self.has_draft(cx) {
+            self.inputs_host = window.window_handle();
+            self.sync_dimensions(false, window, cx);
+            self.sync_text(false, window, cx);
+            cx.notify();
+        }
     }
 
     pub(super) fn sync_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -316,10 +343,13 @@ impl PatternEditor {
             return;
         }
         paint.visit(event.position);
-        cx.emit(paint.binding.patch(PatternGridEdit::SetSteps {
-            cells: paint.cells.into_iter().collect(),
-            enabled: paint.enabled,
-        }));
+        cx.emit(PatternGridRequest {
+            window: window.window_handle(),
+            patch: paint.binding.patch(PatternGridEdit::SetSteps {
+                cells: paint.cells.into_iter().collect(),
+                enabled: paint.enabled,
+            }),
+        });
     }
 
     fn canvas(&self, binding: Rc<PatternBinding>, cx: &Context<Self>) -> impl IntoElement + use<> {
@@ -522,12 +552,15 @@ impl PatternEditor {
                                             })
                                             .child("M"),
                                     )
-                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                    .on_click(cx.listener(move |s, _, window, cx| {
                                         if s.valid_binding(&target, cx) {
-                                            cx.emit(target.patch(PatternGridEdit::SetRowMute {
-                                                row,
-                                                muted: !muted,
-                                            }));
+                                            cx.emit(PatternGridRequest {
+                                                window: window.window_handle(),
+                                                patch: target.patch(PatternGridEdit::SetRowMute {
+                                                    row,
+                                                    muted: !muted,
+                                                }),
+                                            });
                                         }
                                     })),
                             ),

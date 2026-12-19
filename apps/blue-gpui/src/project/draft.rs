@@ -40,7 +40,7 @@ pub(crate) struct Draft {
     pub(super) base: ProjectPatch,
     announced_pending: bool,
     _subscriptions: Vec<Subscription>,
-    pub(super) title: Entity<EditorState>,
+    pub(crate) title: Entity<EditorState>,
     pub(crate) score: Entity<EditorState>,
     pub(crate) body: Option<Entity<EditorState>>,
     instrument_id: Option<String>,

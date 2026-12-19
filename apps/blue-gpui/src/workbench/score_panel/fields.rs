@@ -15,8 +15,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.picking
-            || !Self::owns_window(window, cx)
-            || !self.score_panel_visible(cx)
+            || !self.score_panel_in(window, cx)
             || !self.score_panel().is_some_and(|p| p.piano_roll == *view)
             || !view.read(cx).field_request_is_current(request, cx)
             || !self.settle_piano_properties(window, cx)

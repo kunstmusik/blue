@@ -56,7 +56,7 @@ fn draft_checks_input_and_does_not_reparse_unchanged_display(cx: &mut TestAppCon
     };
     view.update(|window, cx| {
         pane.update(cx, |pane, cx| {
-            pane.set_projection(Some(binding), window, cx);
+            pane.set_projection(Some(binding), false, window, cx);
             let canonical = pane.input(Field::Duration).canonical.clone();
             set_text(pane, Field::Duration, &canonical, window, cx);
             assert!(pane.prepare_draft(cx).unwrap().is_none());
@@ -78,6 +78,9 @@ fn draft_checks_input_and_does_not_reparse_unchanged_display(cx: &mut TestAppCon
                     time_base: ObjectTimeBase::Beats,
                 }
             );
+            let input = pane.input(Field::Duration).state.clone();
+            pane.field_event(Field::Duration, &input, &InputEvent::Blur, window, cx);
+            assert!(pane.has_draft());
             pane.cancel_activity(window, cx);
             assert!(!pane.has_draft());
             assert_eq!(
@@ -102,13 +105,13 @@ fn late_color_choice_menu_and_input_cannot_retarget_the_next_selection(cx: &mut 
     let next = second.properties.id.clone();
     view.update(|window, cx| {
         pane.update(cx, |pane, cx| {
-            pane.set_projection(Some(first), window, cx);
+            pane.set_projection(Some(first), false, window, cx);
             set_text(pane, Field::Name, "first draft", window, cx);
             let input = pane.input(Field::Name).state.clone();
             let stale = pane.interaction;
             pane.open_color(stale, window, cx);
 
-            pane.set_projection(Some(second), window, cx);
+            pane.set_projection(Some(second), false, window, cx);
             pane.accept_color(stale, 0x123456, cx);
             pane.choose(
                 stale,
@@ -156,7 +159,7 @@ fn smpte_is_a_local_format_and_text_uses_the_smpte_parser(cx: &mut TestAppContex
     });
     view.update(|window, cx| {
         pane.update(cx, |pane, cx| {
-            pane.set_projection(Some(binding), window, cx);
+            pane.set_projection(Some(binding), false, window, cx);
             let start = pane.input(Field::Start).canonical.clone();
             let end = pane.end.clone();
             pane.choose_format(
@@ -219,7 +222,7 @@ fn choosing_smpte_from_beats_requests_a_durable_base_change(cx: &mut TestAppCont
     });
     view.update(|window, cx| {
         pane.update(cx, |s, cx| {
-            s.set_projection(Some(binding), window, cx);
+            s.set_projection(Some(binding), false, window, cx);
             s.choose_format(
                 s.interaction,
                 Field::Start,

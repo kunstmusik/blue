@@ -196,13 +196,11 @@ impl PianoRollEditor {
         Some(binding.patch(operation))
     }
 
-    pub(super) fn watch_timing_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
+    pub(super) fn watch_timing_keys(cx: &mut Context<Self>) -> Subscription {
         let editor = cx.weak_entity();
-        let owner = window.window_handle();
         cx.intercept_keystrokes(move |event, window, cx| {
             let key = &event.keystroke;
-            if window.window_handle() != owner
-                || !key.key.eq_ignore_ascii_case("s")
+            if !key.key.eq_ignore_ascii_case("s")
                 || key.modifiers
                     != (Modifiers {
                         alt: true,
@@ -212,6 +210,9 @@ impl PianoRollEditor {
                 return;
             }
             let _ = editor.update(cx, |editor, cx| {
+                if window.window_handle() != editor.host {
+                    return;
+                }
                 if editor.timing.ruler.is_some()
                     || editor.timing.step_menu.is_some()
                     || (!editor.focus.is_focused(window)

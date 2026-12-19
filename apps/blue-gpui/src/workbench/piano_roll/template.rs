@@ -23,6 +23,7 @@ pub(super) struct TemplateDraft {
 }
 
 pub(crate) struct TemplateRequest {
+    generation: u64,
     input: Entity<TextareaState>,
     text: Rope,
     checked: bool,
@@ -105,25 +106,30 @@ impl PianoRollEditor {
             .unwrap_or(&binding.roll.template);
         let input = settings::text_buffer(text.clone(), window, cx);
         let initial = input.read(cx).text().clone();
-        let events = cx.subscribe_in(&input, window, |editor, input, event, window, cx| {
-            let Some(draft) = editor.template.as_mut().filter(|d| d.input == *input) else {
-                return;
-            };
-            match event {
-                InputEvent::Change => {
-                    draft.error = None;
-                    cx.notify();
+        let events = crate::workbench::listeners::listen(
+            cx,
+            &input,
+            window,
+            |editor, input, event, window, cx| {
+                let Some(draft) = editor.template.as_mut().filter(|d| d.input == *input) else {
+                    return;
+                };
+                match event {
+                    InputEvent::Change => {
+                        draft.error = None;
+                        cx.notify();
+                    }
+                    InputEvent::Blur
+                        if !input.focus_handle(cx).is_focused(window)
+                            && !input.read(cx).is_composing()
+                            && draft.pending(cx) =>
+                    {
+                        editor.request_template(false, cx);
+                    }
+                    _ => {}
                 }
-                InputEvent::Blur
-                    if !input.focus_handle(cx).is_focused(window)
-                        && !input.read(cx).is_composing()
-                        && draft.pending(cx) =>
-                {
-                    editor.request_template(false, cx);
-                }
-                _ => {}
-            }
-        });
+            },
+        );
         self.template = Some(TemplateDraft {
             binding: binding.clone(),
             index,
@@ -146,6 +152,7 @@ impl PianoRollEditor {
     pub(super) fn request_template(&self, properties: bool, cx: &mut Context<Self>) {
         if let Some(draft) = &self.template {
             cx.emit(TemplateRequest {
+                generation: self.property_generation,
                 input: draft.input.clone(),
                 text: draft.input.read(cx).text().clone(),
                 checked: draft.checked,
@@ -155,7 +162,8 @@ impl PianoRollEditor {
     }
 
     pub(crate) fn template_request_is_current(&self, request: &TemplateRequest, cx: &App) -> bool {
-        self.tab == RollTab::Notes
+        request.generation == self.property_generation
+            && self.tab == RollTab::Notes
             && self.template.as_ref().is_some_and(|draft| {
                 request.input == draft.input
                     && request.checked == draft.checked

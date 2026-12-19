@@ -2,7 +2,7 @@
 //! A field may publish only while both still match its gesture.
 use super::{
     Pane, PaneFocus, Playback, ProjectOperation, Workbench, files, pane,
-    properties::{PropertiesBinding, ScoreObjectProperties},
+    properties::{PROJECT_DRAFT_MESSAGE, PropertiesBinding, ScoreObjectProperties},
 };
 use crate::project::ProjectEditor;
 use gpui_kit::{component::dock::PanelId, *};
@@ -31,13 +31,12 @@ impl Inspector {
             cx,
         );
         let id = tab.entity_id().into();
-        subscriptions.push(cx.subscribe_in(
+        subscriptions.push(Workbench::subscribe_panel(
             &tab,
-            window,
+            id,
+            cx,
             move |this, _, activity: &PaneActivity, w, cx| {
-                if !Workbench::owns_window(w, cx)
-                    || !this.inspector().is_some_and(|inspector| inspector.id == id)
-                {
+                if !this.inspector().is_some_and(|inspector| inspector.id == id) {
                     return;
                 }
                 if activity.0 != this.active_panel(id, cx) {
@@ -70,20 +69,29 @@ impl Inspector {
                 this.guard_score_editors(cx);
             },
         ));
-        subscriptions.push(cx.subscribe_in(
+        subscriptions.push(Workbench::subscribe_panel(
             &view,
-            window,
-            |this, _, op: &ProjectOperation, w, cx| {
-                this.apply_property(op, w, cx);
+            id,
+            cx,
+            move |this, view, op: &ProjectOperation, w, cx| {
+                if this.active_panel(id, cx) && view.read(cx).is_hosted_in(w) {
+                    this.apply_property(op, w, cx);
+                }
             },
         ));
-        subscriptions.push(cx.observe_in(&view, window, |this, _, window, cx| {
-            if Workbench::owns_window(window, cx) {
-                this.guard_score_editors(cx);
-                this.sync_native_menu(window, cx);
-                cx.notify();
-            }
-        }));
+        subscriptions.push(Workbench::observe_main(
+            cx,
+            &view,
+            window,
+            |this, _, window, cx| {
+                if Workbench::owns_window(window, cx) {
+                    this.guard_score_editors(cx);
+                    this.update_edited(window, cx);
+                    this.sync_native_menu(window, cx);
+                    cx.notify();
+                }
+            },
+        ));
         right.push(tab);
         Self {
             id,
@@ -92,8 +100,8 @@ impl Inspector {
         }
     }
 
-    fn binding(&self, editor: &ProjectEditor, cx: &App) -> Option<PropertiesBinding> {
-        if !self.active || !editor.can_set_range(cx) {
+    fn binding(&self, editor: &ProjectEditor) -> Option<PropertiesBinding> {
+        if !self.active {
             return None;
         }
         let key = editor.inspected_placement()?;
@@ -119,10 +127,26 @@ impl Workbench {
         else {
             return;
         };
-        let binding = inspector.binding(project.read(cx), cx);
-        inspector
-            .view
-            .update(cx, |view, cx| view.set_projection(binding, window, cx));
+        let editor = project.read(cx);
+        let blocked = editor.pending(cx);
+        let binding = (blocked || editor.can_set_range(cx))
+            .then(|| inspector.binding(editor))
+            .flatten();
+        self.in_panel_window(inspector.id, window, cx, |window, cx| {
+            inspector.view.update(cx, |view, cx| {
+                view.set_projection(binding, blocked, window, cx);
+            });
+        });
+    }
+
+    pub(super) fn inspector_host_changed(&self, window: &mut Window, cx: &mut App) {
+        if let Some(inspector) = self.inspector() {
+            self.in_panel_window(inspector.id, window, cx, |window, cx| {
+                inspector
+                    .view
+                    .update(cx, |view, cx| view.set_host(window, cx));
+            });
+        }
     }
 
     pub(super) fn guard_inspector(&self, blocked: bool, cx: &mut App) {
@@ -157,7 +181,17 @@ impl Workbench {
             self.settle_score_editor(window, cx);
             return;
         }
-        self.run_project_command(op.clone().into(), window, cx);
+        let Some(view) = self.inspector().map(|inspector| inspector.view.clone()) else {
+            return;
+        };
+        let draft = view.read(cx);
+        let from_field = draft.has_draft();
+        if from_field && !draft.matches_draft(op, cx) {
+            return;
+        }
+        if self.run_project_command(op.clone().into(), window, cx) && from_field {
+            view.update(cx, |view, cx| view.cancel_activity(window, cx));
+        }
     }
 
     pub(super) fn property_current(
@@ -172,7 +206,7 @@ impl Workbench {
             return false;
         };
         let editor = project.read(cx);
-        Self::owns_window(window, cx)
+        self.owns_project_window(window, cx)
             && self.inspector().is_some_and(|i| i.active)
             && editor.can_set_range(cx)
             && editor
@@ -200,7 +234,14 @@ impl Workbench {
         let Some(inspector) = self.inspector().filter(|i| i.active) else {
             return true;
         };
+        let id = inspector.id;
         let view = inspector.view.clone();
+        if view.read(cx).is_suspended() {
+            if alert {
+                files::alert(PROJECT_DRAFT_MESSAGE, window, cx);
+            }
+            return false;
+        }
         let edit = match view.read(cx).prepare_draft(cx) {
             Ok(edit) => edit,
             Err(error) => {
@@ -218,7 +259,9 @@ impl Workbench {
         {
             return false;
         }
-        view.update(cx, |view, cx| view.cancel_activity(window, cx));
+        self.in_panel_window(id, window, cx, |window, cx| {
+            view.update(cx, |view, cx| view.cancel_activity(window, cx));
+        });
         true
     }
 }

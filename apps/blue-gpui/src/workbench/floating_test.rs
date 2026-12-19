@@ -1,0 +1,382 @@
+//! Exercise real Kit roots and separate window dispatch on the GPUI test platform.
+use super::{
+    Playback, Workbench,
+    locations::{locate, selected},
+    registry::PanelKey,
+};
+use crate::{
+    Input,
+    project::ProjectEditor,
+    test_support::{TARGETS, open, open_score},
+};
+use gpui_kit::AppContext as _;
+use gpui_kit::{
+    self as gpui, App, Entity, Focusable, TestAppContext, VisualTestContext,
+    component::dock::PanelId,
+};
+use std::sync::atomic::Ordering;
+
+fn panel(shell: &Entity<Workbench>, key: PanelKey, cx: &App) -> PanelId {
+    shell.read(cx).pane_for(key, cx).unwrap().entity_id().into()
+}
+
+fn float(shell: &Entity<Workbench>, view: &mut VisualTestContext, id: PanelId, group: bool) {
+    view.update(|w, cx| shell.update(cx, |s, cx| s.float_panels(id, group, w, cx)));
+    view.run_until_parked();
+}
+
+fn detached(shell: &Entity<Workbench>, id: PanelId, cx: &TestAppContext) -> VisualTestContext {
+    let h = cx.read(|cx| {
+        let s = shell.read(cx);
+        assert!(locate(s.area.read(cx), id).is_none());
+        let (h, area) = s.frames.host(id).expect("expected a native frame");
+        assert!(locate(area.read(cx), id).is_some());
+        h
+    });
+    VisualTestContext::from_window(h, cx)
+}
+
+#[gpui::test]
+fn group_returns_one_at_a_time_without_restarting_the_player(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let (editor, output, player) = cx.read(|cx| {
+        (
+            panel(&shell, PanelKey::ScoreEditor, cx),
+            shell.read(cx).output,
+            shell.read(cx).player.clone(),
+        )
+    });
+    let token = main.update(|_, cx| player.update(cx, |p, _| p.prepare()));
+    float(&shell, &mut main, editor, true);
+    let mut child = detached(&shell, editor, cx);
+    child.simulate_keystrokes(PanelKey::Output.shortcut().unwrap());
+    child.run_until_parked();
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let (host, area) = s.frames.host(output).unwrap();
+        assert_eq!(host, s.frames.host(editor).unwrap().0);
+        assert!(selected(area.read(cx), output));
+        assert_eq!(cx.windows().len(), 2);
+    });
+    main.update(|w, cx| shell.update(cx, |s, cx| s.dock_floating(output, false, w, cx)));
+    main.run_until_parked();
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        assert!(s.frames.host(editor).is_some());
+        assert!(s.frames.host(output).is_none());
+        assert!(selected(s.area.read(cx), output));
+    });
+    main.update(|w, cx| shell.update(cx, |s, cx| s.dock_floating(editor, true, w, cx)));
+    main.run_until_parked();
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        let area = s.area.read(cx);
+        let a = locate(area, editor).unwrap();
+        let b = locate(area, output).unwrap();
+        assert_eq!(a.node, b.node);
+        assert_eq!((a.index, b.index), (0, 1));
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(s.player, player);
+        assert!(!token.load(Ordering::Acquire));
+    });
+}
+
+#[gpui::test]
+fn dock_remaining_member_reveals_it_even_if_original_active_already_returned(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let (editor, output) = cx.read(|cx| {
+        (
+            panel(&shell, PanelKey::ScoreEditor, cx),
+            shell.read(cx).output,
+        )
+    });
+    float(&shell, &mut main, editor, true);
+    detached(&shell, output, cx);
+    for (id, group) in [(editor, false), (output, true)] {
+        main.update(|w, cx| shell.update(cx, |s, cx| s.dock_floating(id, group, w, cx)));
+        main.run_until_parked();
+        assert!(cx.read(|cx| selected(shell.read(cx).area.read(cx), id)));
+    }
+}
+
+#[gpui::test]
+fn minimized_and_floating_siblings_rejoin_the_same_right_split(cx: &mut TestAppContext) {
+    use gpui::component::dock::DockPlacement;
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let [editor, output, details] = cx.read(|cx| {
+        [PanelKey::ScoreEditor, PanelKey::Output, PanelKey::Details].map(|k| panel(&shell, k, cx))
+    });
+    main.update(|w, cx| {
+        shell.update(cx, |s, cx| {
+            s.move_panels(output, true, DockPlacement::Right, w, cx)
+        })
+    });
+    main.run_until_parked();
+    for first_rail in [true, false] {
+        let minimize = |main: &mut VisualTestContext| {
+            main.update(|w, cx| shell.update(cx, |s, cx| s.minimize(output, false, w, cx)));
+            main.run_until_parked();
+        };
+        if first_rail {
+            minimize(&mut main);
+        }
+        float(&shell, &mut main, editor, false);
+        detached(&shell, editor, cx);
+        if !first_rail {
+            minimize(&mut main);
+        }
+        for rail in [first_rail, !first_rail] {
+            main.update(|w, cx| {
+                shell.update(cx, |s, cx| {
+                    if rail {
+                        s.show_panel(output, w, cx)
+                    } else {
+                        s.dock_floating(editor, false, w, cx)
+                    }
+                })
+            });
+            main.run_until_parked();
+        }
+        cx.read(|cx| {
+            let area = shell.read(cx).area.read(cx);
+            let a = locate(area, editor).unwrap();
+            let b = locate(area, output).unwrap();
+            assert_eq!(a.node, b.node);
+            assert_ne!(a.node, locate(area, details).unwrap().node);
+            assert_eq!((a.index, b.index), (0, 1));
+        });
+    }
+}
+
+#[gpui::test]
+fn detached_code_editor_routes_shortcuts_and_save_to_only_its_project(cx: &mut TestAppContext) {
+    let (dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let (other, _other_view) = open(cx, Input::from(ProjectEditor::untitled()));
+    let (id, project) = cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        (panel(&shell, PanelKey::ScoreEditor, cx), p.clone())
+    });
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    main.simulate_keystrokes(PanelKey::ScoreEditor.shortcut().unwrap());
+    main.run_until_parked();
+    assert!(child.debug_bounds("project-score").is_some());
+    let draft = child.update(|w, cx| {
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        assert!(draft.focus_handle(cx).is_focused(w));
+        draft.update(cx, |e, cx| e.set_value("i1 0 2 831.12 0.2", w, cx));
+        draft
+    });
+    child.run_until_parked();
+    child.simulate_keystrokes(PanelKey::Orchestra.shortcut().unwrap());
+    child.run_until_parked();
+    cx.read(|cx| {
+        assert!(selected(
+            shell.read(cx).area.read(cx),
+            panel(&shell, PanelKey::Orchestra, cx)
+        ));
+        assert!(
+            locate(
+                other.read(cx).area.read(cx),
+                panel(&other, PanelKey::Orchestra, cx)
+            )
+            .is_none()
+        );
+        assert!(project.read(cx).pending(cx));
+        assert_eq!(project.read(cx).draft.as_ref().unwrap().score, draft);
+    });
+    child.dispatch_action(crate::SaveProject);
+    child.run_until_parked();
+    assert!(
+        std::fs::read_to_string(dir.path().join("score.blue"))
+            .unwrap()
+            .contains("831.12")
+    );
+    cx.read(|cx| {
+        let p = project.read(cx);
+        assert!(!p.pending(cx));
+        assert!(!p.history().unwrap().dirty());
+        assert_eq!(
+            p.draft.as_ref().unwrap().score.read(cx).value().as_ref(),
+            "i1 0 2 831.12 0.2"
+        );
+    });
+    child.dispatch_action(crate::UndoProject);
+    child.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    child.dispatch_action(crate::RedoProject);
+    child.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn child_close_reveals_the_same_draft_and_cancelled_parent_close_keeps_frames(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let draft = child.update(|w, cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let draft = p.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| e.set_value("unsaved draft", w, cx));
+        draft
+    });
+    child.run_until_parked();
+    main.dispatch_action(crate::CloseWindow);
+    main.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    main.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    child.simulate_close();
+    main.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    main.dispatch_action(crate::ShowScoreEditor);
+    main.run_until_parked();
+    main.update(|w, cx| {
+        assert!(draft.focus_handle(cx).is_focused(w));
+        assert_eq!(draft.read(cx).value().as_ref(), "unsaved draft");
+    });
+    float(&shell, &mut main, id, false);
+    main.dispatch_action(crate::CloseWindow);
+    main.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Discard");
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 0);
+}
+
+#[gpui::test]
+fn save_keeps_the_caret_in_the_replaced_floating_score_buffer(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let id = cx.read(|cx| panel(&shell, PanelKey::ScoreEditor, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let project = child.update(|w, cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let p = p.clone();
+        let draft = p.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| {
+            e.set_value("i1 0 2 333 0.2", w, cx);
+            e.focus(w, cx);
+        });
+        p
+    });
+    child.run_until_parked();
+    child.dispatch_action(crate::SaveProject);
+    child.run_until_parked();
+    child.update(|w, cx| {
+        let p = project.read(cx);
+        assert!(!p.pending(cx));
+        assert!(
+            p.draft
+                .as_ref()
+                .unwrap()
+                .score
+                .focus_handle(cx)
+                .is_focused(w)
+        );
+    });
+    child.simulate_keystrokes("4");
+    child.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+}
+
+#[gpui::test]
+fn replacing_a_retained_shell_retires_only_its_children(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let output = cx.read(|cx| shell.read(cx).output);
+    float(&shell, &mut main, output, false);
+    detached(&shell, output, cx);
+    main.update(|w, cx| {
+        w.replace_root(cx, |w, cx| {
+            let view = cx.new(|cx| crate::welcome::Welcome::new(w, cx));
+            gpui::component::Root::new(view, w, cx)
+        });
+    });
+    main.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(cx.windows().len(), 1);
+        assert!(shell.read(cx).frames.host(output).is_none());
+    });
+}
+
+#[gpui::test]
+fn reading_the_workbench_in_a_child_cannot_redirect_score_selection(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let score = cx.read(|cx| panel(&shell, PanelKey::Score, cx));
+    float(&shell, &mut main, score, false);
+    let mut child = detached(&shell, score, cx);
+    child.update(|w, _| w.refresh());
+    child.run_until_parked();
+    let block = child.debug_bounds("timeline-block-0-0-1").unwrap();
+    child.simulate_click(block.center(), gpui::Modifiers::default());
+    child.run_until_parked();
+    assert!(main.debug_bounds("score-properties-name").is_some());
+    child.simulate_keystrokes(PanelKey::Details.shortcut().unwrap());
+    child.run_until_parked();
+    assert!(main.debug_bounds("project-title").is_some());
+}
+
+#[gpui::test]
+fn layout_commands_cannot_orphan_a_child_selection_prompt(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let id = cx.read(|cx| panel(&shell, PanelKey::Details, cx));
+    float(&shell, &mut main, id, false);
+    let mut child = detached(&shell, id, cx);
+    let project = main.update(|w, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        let project = project.clone();
+        let draft = project.read(cx).draft.as_ref().unwrap().score.clone();
+        draft.update(cx, |e, cx| e.set_value("keep my edit", w, cx));
+        project
+    });
+    main.run_until_parked();
+    let row = child.debug_bounds("score-1").unwrap();
+    child.simulate_click(row.center(), gpui::Modifiers::default());
+    child.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    main.dispatch_action(crate::ResetLayout);
+    main.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    cx.simulate_prompt_answer("Cancel");
+    child.run_until_parked();
+    assert!(!cx.read(|cx| project.read(cx).prompt_active()));
+    main.dispatch_action(crate::ResetLayout);
+    main.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+}
+
+#[gpui::test]
+fn floating_a_whole_editor_group_and_reset_reuses_each_pane(cx: &mut TestAppContext) {
+    let (_dir, shell, mut main) = open_score(cx, TARGETS, true);
+    let ids =
+        cx.read(|cx| [PanelKey::Score, PanelKey::Generated].map(|key| panel(&shell, key, cx)));
+    float(&shell, &mut main, ids[0], true);
+    let mut child = detached(&shell, ids[0], cx);
+    detached(&shell, ids[1], cx);
+    child.dispatch_action(crate::ResetLayout);
+    main.run_until_parked();
+    cx.read(|cx| {
+        let s = shell.read(cx);
+        assert_eq!(cx.windows().len(), 1);
+        for id in ids {
+            assert!(s.frames.host(id).is_none());
+            assert!(locate(s.area.read(cx), id).is_some());
+            assert!(!s.pane_by_id(id).unwrap().read(cx).floating);
+        }
+    });
+}

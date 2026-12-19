@@ -137,9 +137,14 @@ fn subscribe<M: InputModeKind>(
     window: &Window,
     cx: &mut Context<PianoRollEditor>,
 ) -> Subscription {
-    cx.subscribe_in(input, window, move |editor, input, event, window, cx| {
-        editor.property_input_event(field, input.entity_id(), event, window, cx);
-    })
+    crate::workbench::listeners::listen(
+        cx,
+        input,
+        window,
+        move |editor, input, event, window, cx| {
+            editor.property_input_event(field, input.entity_id(), event, window, cx);
+        },
+    )
 }
 
 fn reset_input<M: InputModeKind>(

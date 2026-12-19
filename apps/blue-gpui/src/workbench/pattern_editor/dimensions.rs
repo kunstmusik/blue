@@ -71,35 +71,40 @@ impl DimensionInput {
         let text = canonical.to_string();
         let clean = Rope::from(text.as_str());
         let state = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        let event = cx.subscribe_in(&state, window, move |editor, state, event, window, cx| {
-            let Some(field) = editor
-                .dimension_input(dimension)
-                .filter(|f| &f.state == state)
-            else {
-                return;
-            };
-            match event {
-                InputEvent::Change | InputEvent::Focus => {
-                    editor.text_changed(false, cx);
-                    cx.notify();
-                }
-                InputEvent::Blur | InputEvent::PressEnter { .. }
-                    if !state.read(cx).is_composing() =>
-                {
-                    let blur = matches!(event, InputEvent::Blur);
-                    if blur && state.focus_handle(cx).is_focused(window) {
-                        return;
-                    }
-                    if state.read(cx).text() != &field.clean {
-                        editor.request_text_commit(cx);
-                    }
-                    if blur {
+        let event = crate::workbench::listeners::listen(
+            cx,
+            &state,
+            window,
+            move |editor, state, event, window, cx| {
+                let Some(field) = editor
+                    .dimension_input(dimension)
+                    .filter(|f| &f.state == state)
+                else {
+                    return;
+                };
+                match event {
+                    InputEvent::Change | InputEvent::Focus => {
+                        editor.text_changed(false, cx);
                         cx.notify();
                     }
+                    InputEvent::Blur | InputEvent::PressEnter { .. }
+                        if !state.read(cx).is_composing() =>
+                    {
+                        let blur = matches!(event, InputEvent::Blur);
+                        if blur && state.focus_handle(cx).is_focused(window) {
+                            return;
+                        }
+                        if state.read(cx).text() != &field.clean {
+                            editor.request_text_commit(cx);
+                        }
+                        if blur {
+                            cx.notify();
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-        });
+            },
+        );
         Self {
             state,
             canonical,

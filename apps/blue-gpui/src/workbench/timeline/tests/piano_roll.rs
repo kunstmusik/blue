@@ -285,6 +285,69 @@ fn pending_keyboard_removal_dies_on_blur_and_same_turn_tab_switch(cx: &mut TestA
 }
 
 #[gpui::test]
+fn detached_roll_edits_the_same_notes_and_rejects_a_queued_main_window_edit(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, project, mut main) = setup_active(cx, &fixture());
+    click(&mut main, FIRST);
+    let (roll, panel) = cx.read(|cx| {
+        let panel = shell.read(cx).score_panel().unwrap();
+        (panel.piano_roll.clone(), panel.id)
+    });
+    let original = cx.read(|cx| binding(&project, cx));
+    let first = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap().center());
+    main.simulate_click(first, Modifiers::default());
+    let queued = main
+        .update(|window, cx| roll.update(cx, |roll, cx| roll.removal_request(window, cx).unwrap()));
+
+    main.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.float_panels(panel, false, window, cx));
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.update(|window, _| window.activate_window());
+    child.run_until_parked();
+    assert!(child.debug_bounds(GRID).is_some());
+
+    emit_edit(&mut child, &roll, queued);
+    assert_eq!(cx.read(|cx| binding(&project, cx)), original);
+
+    let first = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap().center());
+    child.simulate_click(first, Modifiers::default());
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+    child.simulate_keystrokes("delete");
+    child.run_until_parked();
+    let edited = cx.read(|cx| binding(&project, cx));
+    assert_eq!(edited.roll.notes, original.roll.notes[1..]);
+
+    main.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.dock_floating(panel, false, window, cx)
+        });
+    });
+    main.run_until_parked();
+    assert!(cx.read(|cx| shell.read(cx).frames.host(panel).is_none()));
+    assert!(main.debug_bounds(GRID).is_some());
+    assert_eq!(cx.read(|cx| editor(&shell, cx)), roll);
+
+    main.dispatch_action(crate::UndoProject);
+    main.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| binding(&project, cx)).roll.notes,
+        original.roll.notes
+    );
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+    main.dispatch_action(crate::RedoProject);
+    main.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| binding(&project, cx)).roll.notes,
+        edited.roll.notes
+    );
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
 fn a_note_move_uses_the_roll_scale_and_publishes_once(cx: &mut TestAppContext) {
     let (dir, shell, project, mut view) = setup_active(cx, &fixture());
     click(&mut view, FIRST);

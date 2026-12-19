@@ -42,8 +42,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) {
         if self.picking
-            || !Self::owns_window(window, cx)
-            || !self.score_panel_visible(cx)
+            || !self.score_panel_in(window, cx)
             || !self.score_panel().is_some_and(|p| p.piano_roll == *view)
             || !view.read(cx).scale_request_is_current(request, cx)
             || !self.settle_timeline_edits(window, cx)
@@ -66,18 +65,22 @@ impl Workbench {
             prompt: Some("Load .scl scale file".into()),
         });
         let executor = cx.background_executor().clone();
-        cx.spawn_in(window, async move |shell, cx| {
+        let host = window.window_handle();
+        cx.spawn(async move |shell, cx| {
             let choice = picker
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|result| result.map_err(|e| e.to_string()));
             // The native prompt is gone. A slow read must not block Save or a
             // newer chooser, and its eventual reply must never release their lock.
-            let active = shell.update_in(cx, |s, w, cx| {
-                s.picking = false;
-                s.scale_current(&token, w, cx)
+            let _ = shell.update(cx, |shell, cx| {
+                shell.picking = false;
+                cx.notify();
             });
-            if !matches!(active, Ok(true)) {
+            let active = host.update(cx, |_, window, cx| {
+                shell.update(cx, |shell, cx| shell.scale_current(&token, window, cx))
+            });
+            if !matches!(active, Ok(Ok(true))) {
                 return;
             }
             let result = match choice {
@@ -87,7 +90,11 @@ impl Workbench {
                 Ok(_) => return,
                 Err(error) => Err(error),
             };
-            _ = shell.update_in(cx, |s, w, cx| s.finish_scale_read(token, result, w, cx));
+            let _ = host.update(cx, |_, window, cx| {
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.finish_scale_read(token, result, window, cx);
+                });
+            });
         })
         .detach();
     }
@@ -117,8 +124,7 @@ impl Workbench {
         window: &Window,
         cx: &Context<Self>,
     ) -> bool {
-        Self::owns_window(window, cx)
-            && self.score_panel_visible(cx)
+        self.score_panel_in(window, cx)
             && !self.property_draft(cx)
             && !self.timeline_renaming(cx)
             && self

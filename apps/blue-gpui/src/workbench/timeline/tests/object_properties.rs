@@ -20,6 +20,86 @@ fn group(editor: &Entity<ProjectEditor>, cx: &App) -> PlacementKey {
 }
 
 #[gpui::test]
+fn detached_inspector_commits_on_local_blur_and_preserves_conflicting_drafts(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, editor, mut main) = setup(cx, TARGETS);
+    click(&mut main, SECOND);
+    let (panel, target) = cx.read(|cx| {
+        let inspector = shell
+            .read(cx)
+            .pane_for(crate::workbench::PanelKey::Properties, cx)
+            .unwrap();
+        (
+            inspector.entity_id().into(),
+            group(&editor, cx).to_opaque_id(),
+        )
+    });
+    let properties = |cx: &App| {
+        editor
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .object_properties(&target)
+            .unwrap()
+    };
+    main.update(|window, cx| {
+        shell.update(cx, |shell, cx| shell.float_panels(panel, false, window, cx));
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| shell.read(cx).frames.host(panel).unwrap().0);
+    let mut child = VisualTestContext::from_window(host, cx);
+    child.run_until_parked();
+
+    replace_field(&mut child, NAME, "Committed on blur");
+    assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+    click(&mut child, DURATION);
+    assert_eq!(cx.read(properties).name, "Committed on blur");
+    assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
+
+    main.dispatch_action(crate::ShowDetails);
+    main.run_until_parked();
+    let original_duration = cx.read(properties).duration;
+    for (field, value) in [(NAME, "Held name"), (DURATION, "0")] {
+        let original_name = cx.read(properties).name;
+        replace_field(&mut child, field, value);
+        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+        replace_field(&mut main, "project-title", "Unsaved project title");
+        assert!(cx.read(|cx| editor.read(cx).pending(cx)));
+        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+        assert!(child.debug_bounds("score-properties-suspended").is_some());
+
+        child.simulate_keystrokes("enter");
+        child.run_until_parked();
+        assert_eq!(cx.read(properties).name, original_name);
+        assert_eq!(cx.read(properties).duration, original_duration);
+        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+
+        main.dispatch_action(crate::DiscardProject);
+        main.run_until_parked();
+        assert!(!cx.read(|cx| editor.read(cx).pending(cx)));
+        assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+        assert!(child.debug_bounds("score-properties-suspended").is_none());
+
+        click(&mut child, field);
+        child.simulate_keystrokes("enter");
+        child.run_until_parked();
+        if field == NAME {
+            assert_eq!(cx.read(properties).name, value);
+            assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
+        } else {
+            assert_eq!(cx.read(properties).duration, original_duration);
+            assert!(child.debug_bounds(ERROR).is_some());
+            assert!(cx.read(|cx| shell.read(cx).property_draft(cx)));
+            child.simulate_keystrokes("escape");
+            child.run_until_parked();
+            assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
+        }
+    }
+}
+
+#[gpui::test]
 fn inspect_group_then_edit_children_and_restore_keys(cx: &mut TestAppContext) {
     let (dir, shell, editor, mut view) = setup(cx, TARGETS);
     let original = cx.read(|cx| group(&editor, cx));

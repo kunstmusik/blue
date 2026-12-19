@@ -63,6 +63,10 @@ impl PatternEditor {
         self.text.buffers.as_ref().unwrap().score.clone()
     }
 
+    pub(super) fn invalidate_text_requests(&mut self) {
+        self.text.version += 1;
+    }
+
     pub(super) fn sync_text(&mut self, retain: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.text.version += 1;
         self.text.announced_dirty = false;
@@ -125,43 +129,53 @@ impl PatternEditor {
                 .placeholder("i1 <START> <DUR> ...")
                 .default_value(row.score.clone())
         });
-        let name_event = cx.subscribe_in(&name, window, |s, input, event, window, cx| {
-            if s.text.buffers.as_ref().is_none_or(|b| &b.name != input) {
-                return;
-            }
-            match event {
-                InputEvent::Change => s.text_changed(true, cx),
-                InputEvent::Blur | InputEvent::PressEnter { .. }
-                    if !input.read(cx).is_composing() =>
-                {
-                    let blur = matches!(event, InputEvent::Blur);
-                    if blur && input.focus_handle(cx).is_focused(window) {
-                        return;
-                    }
-                    let close_inline = s.text.inline_name && blur;
-                    if s.has_draft(cx) || close_inline {
-                        s.request_text(TextAction::Apply { close_inline }, cx);
-                    }
+        let name_event = crate::workbench::listeners::listen(
+            cx,
+            &name,
+            window,
+            |s, input, event, window, cx| {
+                if s.text.buffers.as_ref().is_none_or(|b| &b.name != input) {
+                    return;
                 }
-                _ => {}
-            }
-        });
-        let score_event = cx.subscribe_in(&score, window, |s, input, event, window, cx| {
-            if s.text.buffers.as_ref().is_none_or(|b| &b.score != input) {
-                return;
-            }
-            match event {
-                InputEvent::Change => s.text_changed(false, cx),
-                InputEvent::Blur
-                    if !input.read(cx).is_composing()
-                        && !input.focus_handle(cx).is_focused(window)
-                        && s.has_draft(cx) =>
-                {
-                    s.request_text_commit(cx);
+                match event {
+                    InputEvent::Change => s.text_changed(true, cx),
+                    InputEvent::Blur | InputEvent::PressEnter { .. }
+                        if !input.read(cx).is_composing() =>
+                    {
+                        let blur = matches!(event, InputEvent::Blur);
+                        if blur && input.focus_handle(cx).is_focused(window) {
+                            return;
+                        }
+                        let close_inline = s.text.inline_name && blur;
+                        if s.has_draft(cx) || close_inline {
+                            s.request_text(TextAction::Apply { close_inline }, cx);
+                        }
+                    }
+                    _ => {}
                 }
-                _ => {}
-            }
-        });
+            },
+        );
+        let score_event = crate::workbench::listeners::listen(
+            cx,
+            &score,
+            window,
+            |s, input, event, window, cx| {
+                if s.text.buffers.as_ref().is_none_or(|b| &b.score != input) {
+                    return;
+                }
+                match event {
+                    InputEvent::Change => s.text_changed(false, cx),
+                    InputEvent::Blur
+                        if !input.read(cx).is_composing()
+                            && !input.focus_handle(cx).is_focused(window)
+                            && s.has_draft(cx) =>
+                    {
+                        s.request_text_commit(cx);
+                    }
+                    _ => {}
+                }
+            },
+        );
         self.text.buffers = Some(Buffers {
             name,
             clean_name,
@@ -442,11 +456,13 @@ impl PatternEditor {
         None
     }
 
-    pub(super) fn watch_text_keys(window: &Window, cx: &mut Context<Self>) -> Subscription {
+    pub(super) fn watch_text_keys(cx: &mut Context<Self>) -> Subscription {
         let view = cx.weak_entity();
-        let own_window = window.window_handle();
         cx.intercept_keystrokes(move |event, window, cx| {
-            if window.window_handle() != own_window {
+            if !view
+                .upgrade()
+                .is_some_and(|view| view.read(cx).host == window.window_handle())
+            {
                 return;
             }
             match event.keystroke.key.as_str() {

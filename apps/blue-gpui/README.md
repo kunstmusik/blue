@@ -107,6 +107,8 @@ Use **Window → Editors**, **Properties** and **Output** to bring a tab forward
 | Score Object Editor     | Cmd/Ctrl+Shift+E |
 | Output                  | Cmd/Ctrl+Shift+O |
 
+Use **Float** or **Float Group** on a project tab to move its live view into a native window. **Dock** returns one tab and **Dock Group** returns the group. The Window menu and panel shortcuts find an existing floating tab even when another tab covers it. A floating frame’s close button or Cmd/Ctrl+W closes its panels. Reopen them from **Window**. A pending project decision or invalid field can prevent a transfer. The project window still owns playback and the save-before-close prompt. Standalone Source stays in its document window.
+
 Drag tabs to move or split groups. For auxiliary panels, drop on the left, bottom or right edge, including an empty edge. Hold Shift during an edge drag to move the whole group. A lone tab has a drag grip. Right-click the tab title or open the group menu for move and minimize commands. Click a minimized tab for a slideout, pin it to dock again, or use the rail's restore button for all tabs on that edge.
 
 Use **View → Zoom Panel Group**, Shift+Escape or the Kit maximize control to expand and restore a group inside the workbench. This leaves application zoom and OS fullscreen unchanged. **View** toggles dock visibility. **Window → Reset Windows** keeps editor buffers and undo stacks. Closing a panel retains its view for this project window. Inline fields follow their usual validation on blur. Finish or cancel a rejected field before leaving the panel. Cmd/Ctrl+W still closes the guarded window.

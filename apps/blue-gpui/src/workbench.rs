@@ -1,7 +1,10 @@
 mod clipboard;
 mod dock_commands;
+mod frame_actions;
+mod frames;
 mod geometry;
 mod inspector;
+mod listeners;
 mod locations;
 mod movement;
 mod origin;
@@ -48,6 +51,7 @@ enum PaneFocus {
 struct Pane {
     owner: WeakEntity<Workbench>,
     drag_origin: Option<NodeId>,
+    floating: bool,
     key: PanelKey,
     title: &'static str,
     focus: FocusHandle,
@@ -73,7 +77,9 @@ impl BasePanel for Pane {
         cx.emit(PaneActivity(false));
     }
     fn closable(&self, _: &App) -> bool {
-        self.key.closable()
+        // Kit's built-in close removes a panel synchronously. Floating frames
+        // must first run the owning project's draft guard.
+        !self.floating && self.key.closable()
     }
 }
 impl Panel for Pane {
@@ -88,6 +94,9 @@ impl Panel for Pane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
+        if self.floating {
+            return None;
+        }
         movement::drag_grip(self, window, cx)
     }
     fn dropdown_menu(
@@ -137,6 +146,7 @@ impl Pane {
         Self {
             owner,
             drag_origin: None,
+            floating: false,
             key,
             title: key.title(),
             content: view.into(),
@@ -180,6 +190,8 @@ struct ProjectPanels {
 }
 
 pub struct Workbench {
+    main_window: AnyWindowHandle,
+    frames: frames::Frames,
     extents: [DockExtent; 3],
     edge_drag: Option<movement::EdgeDrag>,
     rails: Entity<presentation::Rails>,
@@ -228,21 +240,29 @@ impl Workbench {
             .detach();
             Player::default()
         });
-        let mut subscriptions = vec![cx.observe_in(&player, window, |this, player, window, cx| {
-            if Self::owns_window(window, cx) {
-                if player.read(cx).failed {
-                    this.show_output(window, cx);
+        let mut subscriptions = vec![Self::observe_main(
+            cx,
+            &player,
+            window,
+            |this, player, window, cx| {
+                if Self::owns_window(window, cx) {
+                    if player.read(cx).failed {
+                        this.show_output(window, cx);
+                    }
+                    cx.notify();
                 }
-                cx.notify();
-            }
-        })];
+            },
+        )];
         // A close approved by a prompt can bypass the direct close command.
         // Cancel on actual removal even if another handle still owns the player.
         let window_id = window.window_handle().window_id();
         let closing_player = player.downgrade();
+        let owner = cx.weak_entity();
+        subscriptions.push(cx.on_release(|this, cx| this.reset_frames(cx)));
         subscriptions.push(cx.on_window_closed(move |cx, closed| {
             if closed == window_id {
                 let _ = closing_player.update(cx, |player, _| player.stop());
+                let _ = owner.update(cx, |this, cx| this.reset_frames(cx));
             }
         }));
         let mut timeline = None;
@@ -266,7 +286,8 @@ impl Workbench {
                     let groups = history.document().keyed_score_timeline();
                     let score =
                         cx.new(|cx| Timeline::new(preview.clone(), groups, player.clone(), cx));
-                    subscriptions.push(cx.subscribe_in(
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
                         &score,
                         window,
                         |this, _, event: &PickScore, window, cx| {
@@ -285,7 +306,8 @@ impl Workbench {
                             });
                         },
                     ));
-                    subscriptions.push(cx.subscribe_in(
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
                         &score,
                         window,
                         |this, _, event: &SelectScores, window, cx| {
@@ -298,7 +320,8 @@ impl Workbench {
                             }
                         },
                     ));
-                    subscriptions.push(cx.subscribe_in(
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
                         &score,
                         window,
                         |this, _, event: &timeline::InspectObject, window, cx| {
@@ -311,7 +334,8 @@ impl Workbench {
                             }
                         },
                     ));
-                    subscriptions.push(cx.subscribe_in(
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
                         &score,
                         window,
                         |this, score, event: &timeline::Navigate, window, cx| {
@@ -324,22 +348,29 @@ impl Workbench {
                             }
                         },
                     ));
-                    subscriptions.push(cx.subscribe_in(
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
                         &score,
                         window,
                         Self::score_clipboard_command,
                     ));
-                    subscriptions.push(cx.subscribe_in(
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
                         &score,
                         window,
                         |this, _, operation: &ProjectOperation, window, cx| {
                             this.project_command(operation.clone().into(), window, cx);
                         },
                     ));
-                    subscriptions.push(cx.observe_in(&score, window, |this, _, window, cx| {
-                        this.sync_native_menu(window, cx);
-                        cx.notify();
-                    }));
+                    subscriptions.push(Self::observe_main(
+                        cx,
+                        &score,
+                        window,
+                        |this, _, window, cx| {
+                            this.sync_native_menu(window, cx);
+                            cx.notify();
+                        },
+                    ));
                     timeline = Some(score.clone());
                     let tab = pane(PanelKey::Score, score, PaneFocus::TrackContainer, cx);
                     timeline_pane = Some(tab.clone());
@@ -360,20 +391,26 @@ impl Workbench {
                         window,
                         cx,
                     ));
-                    subscriptions.push(cx.subscribe_in(
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
                         &preview,
                         window,
                         Self::select_project_target,
                     ));
                 }
-                subscriptions.push(cx.observe_in(&preview, window, |this, _, window, cx| {
-                    if Self::owns_window(window, cx) {
-                        this.refresh_inspector(window, cx);
-                        this.update_edited(window, cx);
-                        this.sync_native_menu(window, cx);
-                        cx.notify();
-                    }
-                }));
+                subscriptions.push(Self::observe_main(
+                    cx,
+                    &preview,
+                    window,
+                    |this, _, window, cx| {
+                        if Self::owns_window(window, cx) {
+                            this.refresh_inspector(window, cx);
+                            this.update_edited(window, cx);
+                            this.sync_native_menu(window, cx);
+                            cx.notify();
+                        }
+                    },
+                ));
                 let owner = cx.weak_entity();
                 let generated = cx.new(|cx| Self::project_pane(&preview, owner, window, cx));
                 let first = timeline_pane.as_ref().unwrap_or(&generated);
@@ -410,6 +447,7 @@ impl Workbench {
                 center.push(cx.new(|_| Pane {
                     owner,
                     drag_origin: None,
+                    floating: false,
                     key: PanelKey::Source,
                     title: if playable { "CSD" } else { "Source" },
                     focus,
@@ -444,12 +482,12 @@ impl Workbench {
         ];
         subscriptions.extend([
             cx.observe(&area, |this, _, cx| this.dock_changed(cx)),
-            cx.subscribe_in(&area, window, |this, _, _: &DockEvent, window, cx| {
+            Self::subscribe_main(cx, &area, window, |this, _, _: &DockEvent, window, cx| {
                 if Self::owns_window(window, cx) {
                     this.clean_docks(window, cx);
                 }
             }),
-            cx.observe_in(&rails, window, |this, _, window, cx| {
+            Self::observe_main(cx, &rails, window, |this, _, window, cx| {
                 this.geometry = None;
                 this.reflow(window, cx);
                 this.score_panel_layout_changed(cx);
@@ -478,6 +516,8 @@ impl Workbench {
             cx.defer_in(window, |this, window, cx| this.sync_native_menu(window, cx));
         }
         let mut this = Self {
+            main_window: window.window_handle(),
+            frames: Default::default(),
             extents: Self::default_extents(&playback, cx),
             geometry: None,
             edge_drag: None,
@@ -503,11 +543,27 @@ impl Workbench {
                 .unwrap_or(true)
         });
         this.layout(window, cx);
+        // The native window can survive replacement of its Kit root. A test,
+        // menu or pending prompt may still hold the retired shell.
+        cx.defer_in(window, |this, window, cx| {
+            if Self::owns_window(window, cx)
+                && let Some(Some(root)) = window.root::<component::Root>()
+            {
+                this._subscriptions
+                    .push(cx.observe_release(&root, |this, _, cx| {
+                        this.reset_frames(cx);
+                    }));
+            }
+        });
         this
     }
 
     fn owns_window(window: &Window, cx: &Context<Self>) -> bool {
         crate::window_content_id(window, cx) == Some(cx.entity_id())
+    }
+
+    fn owns_project_window(&self, window: &Window, cx: &Context<Self>) -> bool {
+        Self::owns_window(window, cx) || self.frames.owns_content(window, cx)
     }
 
     fn geometry_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -541,6 +597,8 @@ impl Workbench {
     // Keep each view alive across moves and resets, including its local undo stack.
     fn layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_edge_drag(window, cx);
+        self.reset_frames(cx);
+        self.frames_changed(cx);
         self.clear_rails(cx);
         // Replacing the dock tree doesn't send deactivation to the old tab.
         if let Some(panel) = self.score_panel() {
@@ -592,6 +650,7 @@ impl Workbench {
             Pane {
                 owner,
                 drag_origin: None,
+                floating: false,
                 key: PanelKey::Generated,
                 title: "Generated CSD",
                 focus: source.read(cx).editor.focus_handle(cx),
@@ -603,6 +662,7 @@ impl Workbench {
             Pane {
                 owner,
                 drag_origin: None,
+                floating: false,
                 key: PanelKey::Generated,
                 title: if preview.read(cx).java_enabled() {
                     "Generated CSD"
@@ -623,7 +683,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !Self::owns_window(window, cx) || !project.read(cx).selection_is_current(selection, cx) {
+        if !self.owns_project_window(window, cx)
+            || !project.read(cx).selection_is_current(selection, cx)
+        {
             return;
         }
         if !self.settle_editor_drafts(window, cx) {
@@ -644,8 +706,15 @@ impl Workbench {
             }
             self.show_panel(editor.id, window, cx);
         }
-        project.update(cx, |p, cx| {
-            p.accept_selection(&selection.target, window, cx)
+        let focus_target = match selection.target {
+            Target::Score(_) => PanelKey::ScoreEditor,
+            Target::Instrument(_) => PanelKey::Orchestra,
+            Target::Scores(_) | Target::Object(_) => PanelKey::Score,
+        };
+        self.in_view_window(focus_target, window, cx, |window, cx| {
+            project.update(cx, |p, cx| {
+                p.accept_selection(&selection.target, window, cx)
+            })
         });
         if matches!(selection.target, Target::Object(_))
             && let Some(inspector) = self
@@ -660,7 +729,9 @@ impl Workbench {
                 self.show_panel(editor.id, window, cx);
             }
             if let Some(timeline) = self.timeline.as_ref() {
-                window.focus(&timeline.read(cx).surface_focus(), cx);
+                self.in_view_window(PanelKey::Score, window, cx, |window, cx| {
+                    window.focus(&timeline.read(cx).surface_focus(), cx);
+                });
             }
         }
     }
@@ -689,11 +760,13 @@ impl Workbench {
         {
             return false;
         }
-        timeline.update(cx, |t, cx| {
-            t.finish_marker_rename(window, cx);
-            t.finish_layer_activity(window, cx);
-        });
-        true
+        self.in_view_window(PanelKey::Score, window, cx, |window, cx| {
+            timeline.update(cx, |t, cx| {
+                t.finish_marker_rename(window, cx);
+                t.finish_layer_activity(window, cx);
+            });
+        })
+        .is_some()
     }
 
     fn timeline_renaming(&self, cx: &App) -> bool {
@@ -713,7 +786,7 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !Self::owns_window(window, cx) {
+        if !self.owns_project_window(window, cx) {
             return false;
         }
         let Playback::Project(preview) = &self.playback else {
@@ -724,11 +797,11 @@ impl Workbench {
         {
             panel.cancel_preview(cx);
         }
-        // Project Details and Orchestra have a separate buffer. Discard
-        // remains available if that buffer has disabled the roll inputs.
+        // The separate Details and Orchestra buffer can temporarily disable
+        // inspector and roll inputs. Discard must leave their drafts intact.
         if matches!(cmd, Command::Discard)
             && preview.read(cx).pending(cx)
-            && self.piano_property_draft(cx)
+            && (self.score_editor_draft(cx) || self.property_draft(cx))
         {
             return self.run_project_command(cmd, window, cx);
         }
@@ -771,7 +844,9 @@ impl Workbench {
             && let Some(timeline) = &self.timeline
             && !timeline.read(cx).layer_renaming()
         {
-            timeline.update(cx, |t, cx| t.finish_layer_activity(window, cx));
+            self.in_view_window(PanelKey::Score, window, cx, |window, cx| {
+                timeline.update(cx, |t, cx| t.finish_layer_activity(window, cx));
+            });
         }
         if matches!(
             cmd,
@@ -807,6 +882,7 @@ impl Workbench {
             }
             _ => false,
         };
+        let focused = self.detached_draft_handles(cx);
         let changed = preview.update(cx, |p, cx| {
             p.command(
                 cmd,
@@ -823,6 +899,7 @@ impl Workbench {
                 cx,
             )
         });
+        self.restore_draft_focus(focused, window, cx);
         let success = preview.read(cx).message.is_empty();
         if alert_on_error && !success {
             let message = preview.read(cx).message.clone();
@@ -831,9 +908,7 @@ impl Workbench {
         if changed {
             // Coalesced observations may skip individual undo steps. Rebind
             // now so each row transition applies exactly once.
-            if let Some(panel) = self.score_panel() {
-                panel.sync_project(window, cx);
-            }
+            self.sync_score_panel(window, cx);
             self.update_project_pane(window, cx);
         }
         cx.notify();
@@ -843,14 +918,18 @@ impl Workbench {
     fn update_project_pane(&self, window: &mut Window, cx: &mut Context<Self>) {
         if let (Playback::Project(preview), Some(panels)) = (&self.playback, &self.project_panels) {
             let tab = &panels.generated;
-            let focused = Focusable::focus_handle(tab, cx).is_focused(window);
-            tab.update(cx, |pane, cx| {
-                *pane = Self::project_pane(preview, pane.owner.clone(), window, cx);
-                cx.notify();
+            self.in_panel_window(tab.entity_id().into(), window, cx, |window, cx| {
+                let focused = Focusable::focus_handle(tab, cx).is_focused(window);
+                tab.update(cx, |pane, cx| {
+                    let mut next = Self::project_pane(preview, pane.owner.clone(), window, cx);
+                    next.floating = pane.floating;
+                    *pane = next;
+                    cx.notify();
+                });
+                if focused {
+                    window.focus(&Focusable::focus_handle(tab, cx), cx);
+                }
             });
-            if focused {
-                window.focus(&Focusable::focus_handle(tab, cx), cx);
-            }
         }
         cx.notify();
     }
@@ -986,7 +1065,14 @@ impl Workbench {
         else {
             return;
         };
-        let rail = self.release_rail(panel, cx);
+        if self.reveal_floating(panel, false, cx) {
+            return;
+        }
+        let rail = self.release_rail(panel, cx).or_else(|| {
+            self.frames
+                .closed_origin(panel)
+                .filter(|_| locations::locate(self.area.read(cx), panel).is_none())
+        });
         self.area.update(cx, |area, cx| {
             if let Some(origin) = rail {
                 origin.restore(pane, area, window, cx);
@@ -1059,7 +1145,7 @@ impl Render for Workbench {
                 ))
             })
             .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
-                if this.settle_editor_drafts(window, cx) {
+                if this.settle_frame_change(window, cx) {
                     this.layout(window, cx);
                 }
             }))
@@ -1140,6 +1226,8 @@ impl Render for Workbench {
 
 #[cfg(test)]
 mod docking_test;
+#[cfg(test)]
+mod floating_test;
 
 #[cfg(test)]
 mod files_test;
