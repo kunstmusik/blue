@@ -45,7 +45,23 @@ pub struct Transport {
     #[serde(skip)]
     display_sample_rate: f64,
     #[serde(skip)]
+    piano_roll_sample_rate: f64,
+    #[serde(skip)]
     initial_tempo: f64,
+}
+
+// The Electron score editor reads the positive base-10 prefix of the
+// sample-rate property (xml-policy.ts). Do not change the render clock or
+// score toolbar when an old property has a decimal or a suffix.
+fn piano_roll_rate(property: &str) -> f64 {
+    let text = property.trim_start();
+    let text = text.strip_prefix('+').unwrap_or(text);
+    let len = text.bytes().take_while(u8::is_ascii_digit).count();
+    text[..len]
+        .parse::<f64>()
+        .ok()
+        .filter(|rate| rate.is_finite() && *rate > 0.)
+        .unwrap_or(44100.)
 }
 
 impl Transport {
@@ -76,6 +92,11 @@ impl Transport {
 
     pub fn sample_rate(&self) -> f64 {
         self.display_sample_rate
+    }
+
+    /// Sample count labels follow the Electron score editor's integer rate.
+    pub fn piano_roll_sample_rate(&self) -> f64 {
+        self.piano_roll_sample_rate
     }
 
     pub fn smpte_at(&self, seconds: f64) -> Option<String> {
@@ -116,6 +137,11 @@ impl Transport {
 
     pub fn musical_position(&self, beat: f64) -> Option<crate::time::MusicalPosition> {
         self.context.musical_position(beat).ok()
+    }
+
+    /// The initial project tempo in beats per minute for fixed-tempo local rulers.
+    pub fn initial_tempo(&self) -> f64 {
+        self.initial_tempo
     }
 
     /// Project ruler time excludes Global Score statements and render-only tempo points.
@@ -264,6 +290,7 @@ impl ProjectDocument {
             score_end: p.score.end_beat(),
             context,
             state: p.score.timing.state.clone(),
+            piano_roll_sample_rate: piano_roll_rate(&p.properties.sample_rate),
             // The toolbar reads the numeric project property independently of
             // the integral sample rate used for score coordinates.
             display_sample_rate: p
@@ -321,6 +348,19 @@ mod tests {
         <meter><numBeats>7</numBeats><beatLength>16</beatLength></meter>
     </measureMeterPair>
 </meterMap></timeContext>"#;
+
+    #[test]
+    fn piano_roll_sample_labels_accept_a_positive_integer_prefix() {
+        for (property, rate) in [
+            ("48000 Hz", 48000.),
+            (" +48000.5", 48000.),
+            ("-1", 44100.),
+            ("", 44100.),
+            ("0", 44100.),
+        ] {
+            assert_eq!(super::piano_roll_rate(property), rate);
+        }
+    }
 
     fn transport(timing: &str, before_score: &str) -> Transport {
         let xml = include_str!("../../tests/targets.blue").replacen(

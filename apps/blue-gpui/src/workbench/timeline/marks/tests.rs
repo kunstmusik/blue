@@ -227,3 +227,127 @@ fn smpte_includes_end_tick_with_inverse_tempo_roundoff() {
         Some("00:00:14:14")
     );
 }
+
+#[test]
+fn piano_roll_uses_initial_tempo_for_elapsed_labels_and_project_clock_for_smpte() {
+    let t = transport(RAMP, 48000);
+    let roll = |format| super::piano_marks(&t, format, 0. ..=8., 8., 100.);
+    for (format, label) in [("SECONDS", "1.0"), ("TIME", "0:01")] {
+        let marks = roll(format);
+        assert_eq!(marks[1].beat, 1.);
+        assert_eq!(marks[1].label.as_deref(), Some(label));
+    }
+    let samples = roll("FRAME");
+    assert_eq!(samples[1].label.as_deref(), Some("50.0k"));
+    assert_eq!(samples[1].beat, 50000. / 48000.);
+    let smpte = roll("SMPTE");
+    let score = compute(&t, "SMPTE", 8., 100.);
+    assert!(smpte.len() > 1);
+    assert_eq!(smpte.len(), score.len());
+    for (a, b) in smpte.iter().zip(&score) {
+        assert_eq!((a.beat, &a.label), (b.beat, &b.label));
+    }
+}
+
+#[test]
+fn piano_roll_bounds_work_to_the_viewport_without_restarting_the_ruler() {
+    let t = transport("", 44100);
+    for unit in [
+        "BEATS", "BBT", "BBST", "BBF", "FRAME", "TIME", "SECONDS", "SMPTE",
+    ] {
+        let near = super::piano_marks(&t, unit, 0. ..=10., 1_000_000., 100.);
+        let far = super::piano_marks(&t, unit, 500_000. ..=500_010., 1_000_000., 100.);
+        assert!((2..=20).contains(&far.len()), "{unit}: {far:?}");
+        assert!(far.iter().all(|m| (500_000. ..=500_010.).contains(&m.beat)));
+        assert_ne!(near.first().unwrap().label, far[0].label);
+        let scrolled = super::piano_marks(&t, unit, 500_001. ..=500_010., 1_000_000., 100.);
+        let shared = far.iter().filter(|m| m.beat >= 500_001.);
+        assert!(
+            shared
+                .map(|m| (m.beat, &m.label))
+                .eq(scrolled.iter().map(|m| (m.beat, &m.label)))
+        );
+    }
+    let t = transport(CHANGING, 44100);
+    let marks = super::piano_marks(&t, "BBF", 2. ..=4., 10., 100.);
+    assert_eq!(
+        marks
+            .iter()
+            .map(|m| m.label.as_deref().unwrap())
+            .collect::<Vec<_>>(),
+        ["2|2", "2|3", "3", "3|2"]
+    );
+}
+
+#[test]
+fn piano_roll_counts_only_visible_subdivisions_in_a_long_measure() {
+    let t = transport(
+        r#"<timeContext><meterMap><measureMeterPair><measureNumber>1</measureNumber>
+        <meter><numBeats>1000000</numBeats><beatLength>4</beatLength></meter>
+        </measureMeterPair></meterMap></timeContext>"#,
+        44100,
+    );
+    let marks = super::piano_marks(&t, "BBT", 500_000. ..=500_010., 1_000_000., 100.);
+    assert_eq!(marks.len(), 11);
+    assert_eq!(marks[0].label.as_deref(), Some("1|500001"));
+    assert_eq!(marks[10].label.as_deref(), Some("1|500011"));
+}
+
+#[test]
+fn smpte_rulers_keep_frame_zero_before_a_delayed_tempo_ramp() {
+    let t = transport(
+        r#"<timeContext><tempoMap><enabled>true</enabled>
+    <tempoPoint beat="8" tempo="120" curve="LINEAR"/>
+    <tempoPoint beat="9" tempo="60" curve="CONSTANT"/>
+    </tempoMap></timeContext>"#,
+        44100,
+    );
+    for marks in [
+        compute(&t, "SMPTE", 12., 100.),
+        super::piano_marks(&t, "SMPTE", 0. ..=12., 12., 100.),
+        super::piano_marks(&t, "SMPTE", 7. ..=9., 12., 100.),
+    ] {
+        assert_eq!(marks[0].beat, 8.);
+        assert_eq!(marks[0].label.as_deref(), Some("00:00:00:00"));
+    }
+}
+
+#[test]
+fn piano_roll_does_not_repeat_unrepresentable_ticks() {
+    let t = transport("", 44100);
+    let marks = super::piano_marks(&t, "BEATS", 1e20..=1e20, 1e20, 100.);
+    assert_eq!(marks.len(), 1);
+}
+
+#[test]
+fn piano_roll_preserves_electron_spacing_at_rate_thresholds() {
+    let t = transport("<timeContext><tempo>72</tempo></timeContext>", 48000);
+    let samples = super::piano_marks(&t, "FRAME", 0. ..=12.5, 12.5, 64.);
+    assert_eq!(samples[1].label.as_deref(), Some("100.0k"));
+
+    let t = transport("<timeContext><tempo>144</tempo></timeContext>", 48000);
+    let frames = super::piano_marks(&t, "SMPTE", 0. ..=10., 10., 80.);
+    assert_eq!(frames[1].label.as_deref(), Some("00:00:01:00"));
+    assert_eq!(
+        compute(&t, "SMPTE", 10., 80.)[1].label.as_deref(),
+        Some("00:00:00:10")
+    );
+}
+
+#[test]
+fn piano_roll_and_score_clocks_cross_minute_and_hour_boundaries() {
+    let t = transport("", 44100);
+    for (end, before, boundary) in [
+        (60., "0:59.99", "1:00.00"),
+        (3600., "59:59.99", "1:00:00.00"),
+    ] {
+        let marks = super::piano_marks(&t, "TIME", end - 0.015..=end, end, 12500.);
+        assert_eq!(marks.len(), 2);
+        assert_eq!(marks[0].label.as_deref(), Some(before));
+        assert_eq!(marks[1].label.as_deref(), Some(boundary));
+    }
+    let fine = super::piano_marks(&t, "TIME", 0. ..=2e-15, 1., 8e16);
+    assert_eq!(fine[1].label.as_deref(), Some("0:00.000000000000001"));
+    let marks = compute(&t, "TIME", 60., 100.);
+    assert_eq!(marks.last().unwrap().label.as_deref(), Some("1:00"));
+}

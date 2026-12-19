@@ -8,11 +8,14 @@ use blue_data::project::Transport;
 const MARK_LIMIT: usize = 2048;
 const TICK_INTERVALS: f64 = (MARK_LIMIT - 1) as f64;
 
+mod piano;
+pub(in crate::workbench) use piano::piano_marks;
+
 #[derive(Debug)]
-pub(super) struct Mark {
-    pub(super) beat: f64,
-    pub(super) label: Option<String>,
-    pub(super) major: bool,
+pub(in crate::workbench) struct Mark {
+    pub(in crate::workbench) beat: f64,
+    pub(in crate::workbench) label: Option<String>,
+    pub(in crate::workbench) major: bool,
 }
 
 impl Mark {
@@ -40,9 +43,9 @@ pub(super) fn compute(
     }
 
     match unit {
-        "BBT" | "BBST" | "BBF" => measure_marks(t, total_beats, pixels_per_beat),
+        "BBT" | "BBST" | "BBF" => measure_marks(t, total_beats, pixels_per_beat, None),
         "TIME" | "SECONDS" | "FRAME" => elapsed_marks(t, unit, total_beats, pixels_per_beat),
-        "SMPTE" => smpte_marks(t, total_beats, pixels_per_beat),
+        "SMPTE" => smpte_marks(t, total_beats, pixels_per_beat, None),
         _ => beat_marks(total_beats, pixels_per_beat),
     }
 }
@@ -61,7 +64,7 @@ fn beat_marks(total: f64, scale: f64) -> Vec<Mark> {
         .collect()
 }
 
-fn measure_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
+fn measure_marks(t: &Transport, total: f64, scale: f64, roll_start: Option<f64>) -> Vec<Mark> {
     let meters = t.ruler_meters();
     let first = meters[0].0;
     let first_bar_width = (4. / f64::from(first.denominator)) * f64::from(first.numerator) * scale;
@@ -71,40 +74,60 @@ fn measure_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
         .powf((60. / first_bar_width).log2().ceil())
         .clamp(1., 512.);
 
-    let (last, start) = meters[meters.partition_point(|&(_, start)| start <= total) - 1];
-    let last_bar_beats = (4. / f64::from(last.denominator)) * f64::from(last.numerator);
-    let last_bar = f64::from(last.bar) + ((total - start) / last_bar_beats).floor();
-    let grouping = grouping.max(2_f64.powf(((last_bar - 1.) / TICK_INTERVALS).log2().ceil()));
+    let bar_at = |beat: f64| {
+        let (meter, start) = meters[meters.partition_point(|&(_, start)| start <= beat) - 1];
+        let length = (4. / f64::from(meter.denominator)) * f64::from(meter.numerator);
+        f64::from(meter.bar) + ((beat - start) / length).floor()
+    };
+    let first_bar = roll_start.map_or(1., bar_at);
+    let last_bar = bar_at(total);
+    let grouping =
+        grouping.max(2_f64.powf(((last_bar - first_bar) / TICK_INTERVALS).log2().ceil()));
     if !grouping.is_finite() {
         return vec![Mark::major(0., "1".into())];
     }
 
-    let bar_count = (1. + ((last_bar - 1.) / grouping).floor()) as usize;
+    let origin = 1. + ((first_bar - 1.) / grouping).floor() * grouping;
+    let bar_count = (1. + ((last_bar - origin) / grouping).floor()) as usize;
     let bars = (0..bar_count.min(MARK_LIMIT))
         .map(|index| {
-            let bar = 1. + index as f64 * grouping;
+            let bar = origin + index as f64 * grouping;
             let (meter, start) =
                 meters[meters.partition_point(|&(meter, _)| f64::from(meter.bar) <= bar) - 1];
             let beat_length = 4. / f64::from(meter.denominator);
             let bar_start =
                 start + (bar - f64::from(meter.bar)) * (f64::from(meter.numerator) * beat_length);
             let mut minors = 0;
-            if grouping == 1. {
+            // The roll also draws unlabeled subdivisions on grouped measures.
+            if grouping == 1. || roll_start.is_some() {
                 minors =
                     (meter.numerator - 1).min(((total - bar_start) / beat_length).ceil() as u32);
                 if bar_start + f64::from(minors) * beat_length > total {
                     minors = minors.saturating_sub(1);
                 }
             }
-            (bar, bar_start, beat_length, u64::from(minors))
+            // A roll can scroll into the middle of one very long measure.
+            // Keep its beat numbers, but don't spend the viewport's entire
+            // tick budget on subdivisions before its left edge.
+            let skip = roll_start.map_or(0, |left| {
+                let before = ((left - bar_start) / beat_length).ceil() as u32;
+                before.saturating_sub(1).min(minors)
+            });
+            (
+                bar,
+                bar_start,
+                beat_length,
+                u64::from(skip),
+                u64::from(minors - skip),
+            )
         })
-        .take_while(|&(_, start, _, _)| start <= total);
+        .take_while(|&(_, start, _, _, _)| start <= total);
 
     // Count the whole grid without visiting each minor tick. Thin across all
     // measures only when the exact count exceeds the space left by major ticks.
     let (major_count, minor_count) = bars
         .clone()
-        .fold((0, 0), |(majors, minors), (_, _, _, bar_minors)| {
+        .fold((0, 0), |(majors, minors), (_, _, _, _, bar_minors)| {
             (majors + 1, minors + bar_minors)
         });
     let minor_budget = MARK_LIMIT - major_count;
@@ -112,14 +135,14 @@ fn measure_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
 
     let mut marks = Vec::new();
     let (mut offset, mut next_minor) = (0, 0);
-    for (bar, bar_start, beat_length, bar_minors) in bars {
+    for (bar, bar_start, beat_length, skip, bar_minors) in bars {
         marks.push(Mark::major(bar_start, fixed(bar, 0)));
         let limit = offset + bar_minors;
         while minor_budget > 0 && next_minor < limit {
-            let index = next_minor - offset;
+            let index = next_minor - offset + skip;
             marks.push(Mark {
                 beat: bar_start + (index + 1) as f64 * beat_length,
-                label: show_labels.then(|| format!("{bar}|{}", index + 2)),
+                label: (show_labels && grouping == 1.).then(|| format!("{bar}|{}", index + 2)),
                 major: false,
             });
             next_minor += minor_stride;
@@ -243,7 +266,12 @@ fn sample_label(samples: f64, precision: usize) -> String {
     fixed(samples, display)
 }
 
-fn smpte_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
+fn smpte_marks(
+    t: &Transport,
+    total: f64,
+    scale: f64,
+    roll: Option<std::ops::RangeInclusive<f64>>,
+) -> Vec<Mark> {
     // A rounded UI rate such as 29.97 selects the exact 30000/1001 rate.
     let rate = t.smpte_frame_rate();
     let nominal = rate.round();
@@ -252,7 +280,15 @@ fn smpte_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
         _ => (nominal, 1.),
     };
     let end = t.project_seconds_at(total);
-    let coordinate = end * numerator / denominator;
+    let visible = roll.clone().unwrap_or(0. ..=total);
+    // The project clock can start later than beat zero. Extrapolating
+    // backwards through a linear ramp can put beat zero after its own end.
+    let first_frame = if *visible.start() == 0. || *visible.start() <= t.project_beat_at(0.) {
+        0.
+    } else {
+        t.project_seconds_at(*visible.start()).max(0.) * numerator / denominator
+    };
+    let coordinate = t.project_seconds_at(*visible.end()) * numerator / denominator;
     let rounded = coordinate.round();
     let tolerance = 8. * f64::EPSILON * coordinate.max(1.);
     let last_frame = if (coordinate - rounded).abs() <= tolerance {
@@ -265,9 +301,14 @@ fn smpte_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
         return Vec::new();
     }
 
-    let pixels_per_second = total * scale / end;
+    // Match each editor's order of operations at frame-stride thresholds.
+    let interval = if roll.is_some() {
+        (80. * end) / (total * scale)
+    } else {
+        80. / (total * scale / end)
+    };
     let minimum_stride =
-        (80. / pixels_per_second * numerator / denominator).max(last_frame / TICK_INTERVALS);
+        (interval * numerator / denominator).max((last_frame - first_frame) / TICK_INTERVALS);
     let strides = [
         1.,
         2.,
@@ -285,12 +326,13 @@ fn smpte_marks(t: &Transport, total: f64, scale: f64) -> Vec<Mark> {
         .into_iter()
         .find(|&stride| stride >= minimum_stride)
         .unwrap_or_else(|| minimum_stride.ceil().min(MAX_FRAME + 1.));
+    let first = (first_frame / stride).floor();
     (0..MARK_LIMIT)
-        .map(|index| index as f64 * stride)
+        .map(|index| (first + index as f64) * stride)
         .take_while(|&frame| frame <= last_frame)
         .filter_map(|frame| {
             let seconds = frame * denominator / numerator;
-            let beat = elapsed_beat(t, seconds, total)?;
+            let beat = elapsed_beat(t, seconds, *visible.end())?;
             t.smpte_at(seconds).map(|label| Mark::major(beat, label))
         })
         .collect()

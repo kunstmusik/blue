@@ -358,6 +358,8 @@ function exercisePianoRoll(handle, edits) {
     baseFrequency: 'Piano roll base frequency must be finite and positive',
     pitchMethod: 'Piano roll pitch generation method must be 0, 1, or 2',
     transposition: 'Piano roll transposition must be a signed 32-bit integer',
+    snapValue: 'Unknown piano roll snap value',
+    timeDisplay: 'Unknown piano roll time display',
     duration: 'Piano roll note duration must be positive and advance past start',
   };
   let lastPatch;

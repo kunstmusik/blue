@@ -84,6 +84,9 @@ pub(crate) mod palette {
     pub(crate) const SELECTION_EDGE: u32 = 0x6b9ee866;
     pub(crate) const DIVIDER: u32 = 0x0f346066;
     pub(crate) const FAINT_DIVIDER: u32 = 0x0f346033;
+    pub(crate) const PIANO_SECONDARY_RULER: u32 = 0x0a0f1a;
+    pub(crate) const PIANO_TICK_MAJOR: u32 = 0xffffff33;
+    pub(crate) const PIANO_TICK_MINOR: u32 = 0xffffff17;
     pub(crate) const TICK_MAJOR: u32 = 0xffffff2e;
     pub(crate) const TICK_MINOR: u32 = 0xffffff14;
     pub(crate) const MARKER_FILL: u32 = 0xf59e0bb3;

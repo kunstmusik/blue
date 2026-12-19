@@ -315,7 +315,25 @@ export interface PianoNoteDetails {
   fieldValues: number[];
 }
 
-export interface PianoRollProjection extends PianoRollProperties {
+export type PianoRollTimeDisplay =
+  | 'BEATS'
+  | 'BBT'
+  | 'BBST'
+  | 'BBF'
+  | 'TIME'
+  | 'SMPTE'
+  | 'SECONDS'
+  | 'FRAME';
+
+/** Authored ruler settings. The local values are retained when the roll uses the project ruler. */
+export interface PianoRollRulerSettings {
+  useGlobalRuler: boolean;
+  primaryTimeDisplay: PianoRollTimeDisplay;
+  secondaryRulerEnabled: boolean;
+  secondaryTimeDisplay: PianoRollTimeDisplay;
+}
+
+export interface PianoRollProjection extends PianoRollProperties, PianoRollRulerSettings {
   id: string;
   notes: PianoNoteProjection[];
   /** Details at the same authored indices as notes. */
@@ -330,6 +348,9 @@ export interface PianoRollProjection extends PianoRollProperties {
   snapEnabled: boolean;
   snapValue: MarkerSnapValue;
   snapBeats: number | null;
+  /** Formats after project inheritance. A null second row is disabled. */
+  effectivePrimaryTimeDisplay: PianoRollTimeDisplay;
+  effectiveSecondaryTimeDisplay: PianoRollTimeDisplay | null;
   scaleName: string;
 }
 
@@ -366,6 +387,8 @@ export interface PianoFieldValue {
 
 export type PianoRollEdit =
   | ({ type: 'setProperties' } & PianoRollProperties)
+  | { type: 'setSnap'; enabled: boolean; value: MarkerSnapValue }
+  | ({ type: 'setRuler' } & PianoRollRulerSettings)
   | { type: 'importScale'; text: string }
   | { type: 'resetScale' }
   | { type: 'addField'; definition: PianoFieldDefinition }

@@ -7,11 +7,13 @@ mod group_save;
 mod groups;
 mod menu;
 mod override_session;
+mod ruler;
 mod scale_session;
 mod scales;
 mod settings;
 mod settings_session;
 mod structure;
+mod timing;
 
 use super::*;
 use crate::{
@@ -611,7 +613,7 @@ fn resizing_both_edges_tracks_cursor_preview_save_history_branching_and_failed_p
     release(&mut view, moved_to);
     assert_eq!(cx.read(bound), original);
 
-    // No new controls beyond existing Notes header and read-only details/ruler.
+    // The Notes controls stay mounted after a cancelled drag.
     assert!(view.debug_bounds("piano-roll-time-ruler").is_some());
     assert!(view.debug_bounds("piano-roll-pitch-header").is_some());
 

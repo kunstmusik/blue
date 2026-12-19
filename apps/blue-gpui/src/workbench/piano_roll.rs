@@ -8,10 +8,12 @@ mod gesture;
 mod menu;
 mod settings;
 mod template;
+mod timing;
 pub(crate) use settings::{
     PianoFieldRequest, PianoPropertiesRequest, PianoScaleCompletion, PianoScaleRequest,
 };
 pub(crate) use template::TemplateRequest;
+pub(crate) use timing::PianoTimingRequest;
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
@@ -63,12 +65,14 @@ pub(crate) struct PianoRollEditor {
     tab: RollTab,
     properties: Option<SettingsDraft>,
     template: Option<template::TemplateDraft>,
+    timing: timing::TimingState,
     property_generation: u64,
     field_generation: u64,
     scale_generation: u64,
     scale_press: Option<ScalePress>,
     property_scroll: ScrollHandle,
     _property_keys: Subscription,
+    _timing_keys: Subscription,
     generation: u64,
 }
 
@@ -209,12 +213,14 @@ impl PianoRollEditor {
             tab: RollTab::Notes,
             properties: None,
             template: None,
+            timing: timing::TimingState::new(cx),
             property_generation: 0,
             field_generation: 0,
             scale_generation: 0,
             scale_press: None,
             property_scroll: ScrollHandle::new(),
             _property_keys: Self::watch_property_keys(window, cx),
+            _timing_keys: Self::watch_timing_keys(window, cx),
             generation: 0,
         };
         editor.sync_project(window, cx);
@@ -281,15 +287,16 @@ impl PianoRollEditor {
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let scale_pressed = self.invalidate_scale();
+        let timing = self.timing.cancel(cx);
         let split = self.field_lane.cancel_split();
         let field_menu = self.invalidate_fields();
         let pending = self.pending.take().is_some();
         let active = self.gesture.take().is_some();
         let menu = self.menu.take().is_some();
-        if active || pending || menu || scale_pressed || field_menu || split {
+        if active || pending || menu || scale_pressed || field_menu || split || timing {
             cx.notify();
         }
-        active || pending || menu || scale_pressed || field_menu || split
+        active || pending || menu || scale_pressed || field_menu || split || timing
     }
 
     pub(crate) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
@@ -908,14 +915,6 @@ fn active_edit(view: &WeakEntity<PianoRollEditor>, cx: &App) -> Option<Entity<Pi
     })
 }
 
-fn snap_label(roll: &PianoRollProjection) -> &'static str {
-    if roll.snap_enabled {
-        super::snap::snap_label(&roll.snap_value).1
-    } else {
-        "Off"
-    }
-}
-
 fn details(
     editor: &PianoRollEditor,
     roll: &PianoRollProjection,
@@ -931,17 +930,7 @@ fn details(
         .border_b_1()
         .border_color(rgb(palette::SURFACE_EDGE))
         .child(editor.template_controls(roll, cx))
-        .child(
-            div()
-                .flex_none()
-                .px(unit(6.))
-                .py(unit(2.))
-                .rounded(unit(4.))
-                .border_1()
-                .border_color(rgba(palette::SELECTION_EDGE))
-                .bg(rgba(palette::SELECTION))
-                .child(format!("Snap: {}", snap_label(roll))),
-        )
+        .child(editor.timing_controls(roll, cx))
 }
 
 impl Render for PianoRollEditor {
@@ -992,27 +981,36 @@ impl Render for PianoRollEditor {
                 height >= tab_height + controls + domain.row_height + f64::from(SCROLLBAR_WIDTH)
             })
         };
+        let primary = &binding.roll.effective_primary_time_display;
+        let secondary = binding.roll.effective_secondary_time_display.as_deref();
+        // Keep the configuration button reachable if the dock is too
+        // shallow for both rows. Restore the saved second row on expansion.
         let show_details = fits_with_grid(50.);
+        if !show_details {
+            self.hide_timing_controls(window, cx);
+        }
         let show_ruler = fits_with_grid(20.);
+        let secondary = secondary.filter(|_| fits_with_grid(if show_details { 70. } else { 40. }));
+        let controls = if show_details {
+            50.
+        } else if show_ruler {
+            20.
+        } else {
+            0.
+        } + if secondary.is_some() { 20. } else { 0. };
         let lane_height = self.field_lane.height(
-            height.map(|height| {
-                height
-                    - tab_height
-                    - if show_details {
-                        50.
-                    } else if show_ruler {
-                        20.
-                    } else {
-                        0.
-                    }
-            }),
+            height.map(|height| height - tab_height - controls),
             domain.row_height + f64::from(SCROLLBAR_WIDTH),
         );
+        let transport = self.project.read(cx).transport();
+        let primary_row = show_ruler.then(|| drawing::ruler(space, transport, primary, false));
+        let secondary_row = secondary.map(|format| drawing::ruler(space, transport, format, true));
         panel
             .children(self.render_note_menu(cx))
             .child(self.property_tabs(tab_height as f32, cx))
             .children(show_details.then(|| details(self, &binding.roll, cx)))
-            .children(show_ruler.then(|| drawing::ruler(space)))
+            .children(primary_row)
+            .children(secondary_row)
             .child(
                 div()
                     .flex()

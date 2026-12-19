@@ -1841,6 +1841,126 @@ test(
 );
 
 test(
+  'generated Node bindings validate and reload piano roll timing edits',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    const snap = { type: 'setSnap', enabled: false, value: 'FRAME' };
+    const ruler = {
+      type: 'setRuler',
+      useGlobalRuler: true,
+      primaryTimeDisplay: 'BBST',
+      secondaryRulerEnabled: true,
+      secondaryTimeDisplay: 'SMPTE',
+    };
+
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-timing')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawPatch = { document: rawDocument, revision: rawRevision, target: rawTarget };
+    const rawBefore = raw.saveXml();
+    for (const op of [
+      ['setSnap', false, 'FRAME'],
+      { type: 'setSnap', value: 'FRAME' },
+      { ...snap, enabled: 'false' },
+      { ...snap, value: 1 },
+      { ...snap, snapBeats: 0 },
+      ['setRuler', true, 'BBST', true, 'SMPTE'],
+      { ...ruler, secondaryTimeDisplay: undefined },
+      { ...ruler, secondaryRulerEnabled: 1 },
+      { ...ruler, primaryTimeDisplay: null },
+      { ...ruler, secondary_time_display: 'SMPTE' },
+      { type: 'restoreRuler' },
+    ]) {
+      assert.throws(
+        () => raw.applyPianoRoll(JSON.stringify({ ...rawPatch, op })),
+        JSON.stringify(op),
+      );
+    }
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-timing').ok);
+    const targets = doc.pianoRollTargets();
+    const [{ id: target }, { id: sibling }] = targets;
+    const initial = doc.pianoRoll(target);
+    const initialSibling = doc.pianoRoll(sibling);
+    const { document, revision } = doc.patch(null, {});
+    const apply = (op, atRevision = doc.revision()) =>
+      doc.applyPianoRoll({ document, revision: atRevision, target, op });
+    const initialCsd = await doc.compile();
+    const initialDiskCsd = await doc.compile({ disk: true });
+    assert.equal(initial.snapValue, 'BEAT');
+    assert.equal(initial.primaryTimeDisplay, 'BEATS');
+
+    const pendingSnap = doc.compile();
+    assert.equal(apply(snap), true);
+    await assert.rejects(pendingSnap, aborted);
+    assert.deepEqual(doc.pianoRoll(target), {
+      ...initial,
+      snapEnabled: false,
+      snapValue: 'FRAME',
+      snapBeats: null,
+    });
+    const pendingRuler = doc.compile({ disk: true });
+    assert.equal(apply(ruler), true);
+    await assert.rejects(pendingRuler, aborted);
+
+    const saved = doc.saveXml();
+    const pendingUnchanged = doc.compile();
+    assert.equal(apply(snap), false);
+    assert.equal(apply(ruler), false);
+    assert.throws(() => apply(ruler, revision), /stale/i);
+    assert.throws(() => apply({ ...snap, value: 'QUARTER' }), /Unknown piano roll snap value/);
+    assert.throws(
+      () => apply({ ...ruler, secondaryTimeDisplay: 'INVALID' }),
+      /Unknown piano roll time display/,
+    );
+    assert.equal(await pendingUnchanged, initialCsd);
+    assert.equal(doc.revision(), revision + 2);
+    assert.deepEqual(doc.pianoRollTargets(), targets);
+    assert.deepEqual(doc.pianoRoll(sibling), initialSibling);
+    assert.equal(doc.saveXml(), saved);
+    assert.deepEqual(doc.pianoRoll(target), {
+      ...initial,
+      snapEnabled: false,
+      snapValue: 'FRAME',
+      snapBeats: null,
+      useGlobalRuler: true,
+      primaryTimeDisplay: 'BBST',
+      secondaryRulerEnabled: true,
+      secondaryTimeDisplay: 'SMPTE',
+      effectivePrimaryTimeDisplay: 'TIME',
+      effectiveSecondaryTimeDisplay: null,
+    });
+
+    const edited = doc.pianoRoll(target);
+    assert.ok(doc.load(saved, 'saved.blue', 'reopened-timing').ok);
+    const [{ id: reopened }] = doc.pianoRollTargets();
+    assert.notEqual(reopened, target);
+    assert.equal(doc.revision(), 0);
+    assert.deepEqual(doc.pianoRoll(reopened), { ...edited, id: reopened });
+    assert.throws(() => apply(ruler), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), initialCsd);
+    assert.equal(await doc.compile({ disk: true }), initialDiskCsd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

@@ -222,7 +222,18 @@ pitch intervals in scale steps, template overrides and fields by definition
 position. If the destination has too few fields, a value outside its range
 or a pitch outside the roll, the whole paste is rejected.
 
-The ruler shows local beats. The Notes view shows the template and snap setting.
+#### Set the roll grid and rulers
+
+Click **Snap** or press Alt+S while the roll has focus to toggle snapping.
+Use the arrow next to **Snap** to choose a step. You can change the step
+while snap is off. This changes the grid and gestures inside this roll
+without changing the score's snap setting.
+
+Open **Ruler** to choose a primary format and optionally enable a second
+row. **Use Global Ruler Settings** follows the project's formats and keeps
+the local choices for later. The ruler starts at the beginning of the
+roll. Click **OK** to apply both rows in one edit. **Cancel** or Escape
+discards the dialog. If the second row is hidden, expand the bottom dock.
 
 #### Edit a note template or field value
 

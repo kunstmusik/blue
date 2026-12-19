@@ -265,7 +265,6 @@ impl Space {
         (pixels(self.grid.size.width), pixels(self.grid.size.height))
     }
 
-    #[cfg(test)]
     pub(super) fn extent_end(self) -> f64 {
         self.domain.end
     }

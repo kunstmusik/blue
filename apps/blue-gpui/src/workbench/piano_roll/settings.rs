@@ -686,6 +686,10 @@ impl PianoRollEditor {
                 return;
             }
             let _ = view.update(cx, |editor, cx| {
+                if key.key == "escape" && editor.cancel_timing_press() {
+                    cx.stop_propagation();
+                    return;
+                }
                 if editor.template_key(&key.key, window, cx) {
                     cx.stop_propagation();
                     return;

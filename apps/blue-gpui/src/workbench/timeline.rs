@@ -7,7 +7,7 @@ use drag::{DragGuard, DragSpace};
 use layer_controls::{LayerActivity, LayerContext, LayerHeader, LayerPosition};
 mod marker_controls;
 mod markers;
-mod marks;
+pub(super) mod marks;
 mod placement;
 mod ruler;
 mod selection;

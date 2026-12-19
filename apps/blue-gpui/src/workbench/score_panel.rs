@@ -2,6 +2,7 @@
 //! checked while the original buffer and placement are still current.
 mod fields;
 mod scale;
+mod timing;
 use super::{
     Command, Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
     Workbench, files,
@@ -182,6 +183,7 @@ impl ScorePanel {
         ));
         subscriptions.push(cx.subscribe_in(&piano_roll, window, Workbench::request_scale));
         subscriptions.push(cx.subscribe_in(&piano_roll, window, Workbench::request_field));
+        subscriptions.push(cx.subscribe_in(&piano_roll, window, Workbench::request_piano_timing));
         subscriptions.push(cx.subscribe_in(
             &piano_roll,
             window,

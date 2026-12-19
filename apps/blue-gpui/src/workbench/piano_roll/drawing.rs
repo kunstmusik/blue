@@ -1,13 +1,60 @@
 //! Visible beat, pitch and note styling from Blue's Electron piano roll.
 use super::geometry::{PITCH_WIDTH, Space};
 use crate::style::{palette, unit};
-use blue_data::project::{PianoNoteProjection, PianoRollProjection};
+use crate::workbench::timeline::marks::piano_marks;
+use blue_data::project::{PianoNoteProjection, PianoRollProjection, Transport};
 use gpui_kit::{prelude::FluentBuilder, *};
 use std::collections::HashSet;
 
-pub(super) fn ruler(space: Option<Space>) -> Div {
+pub(super) fn ruler(
+    space: Option<Space>,
+    transport: Option<&Transport>,
+    format: &str,
+    secondary: bool,
+) -> Div {
+    let marks = space.zip(transport).map(|(space, project)| {
+        // Include labels that start just outside the left edge. Geometry is
+        // scaled once, while tick spacing uses the authored magnification.
+        let start = (space.scroll.beat - 128. / space.domain.beat_width).max(0.);
+        let end = space.scroll.beat + space.ends().0 / space.beat_px;
+        piano_marks(
+            project,
+            format,
+            start..=end,
+            space.extent_end().max(end),
+            space.domain.beat_width,
+        )
+        .into_iter()
+        .map(move |mark| {
+            div()
+                .absolute()
+                .top(unit(if mark.major { 0. } else { 10. }))
+                .left(px(space.x(mark.beat) as f32))
+                .h(unit(if mark.major { 20. } else { 10. }))
+                .w(px(1.))
+                .bg(rgba(if mark.major {
+                    palette::PIANO_TICK_MAJOR
+                } else {
+                    palette::PIANO_TICK_MINOR
+                }))
+                .children(mark.label.map(|label| {
+                    div()
+                        .absolute()
+                        .top(unit(if mark.major { 2. } else { -8. }))
+                        .left(unit(5.))
+                        .whitespace_nowrap()
+                        .child(label)
+                }))
+        })
+    });
     div()
-        .debug_selector(|| "piano-roll-time-ruler".into())
+        .debug_selector(move || {
+            if secondary {
+                "piano-roll-secondary-ruler".into()
+            } else {
+                "piano-roll-time-ruler".into()
+            }
+        })
         .flex()
         .flex_none()
         .h(unit(20.))
@@ -27,33 +74,11 @@ pub(super) fn ruler(space: Option<Space>) -> Div {
                 .flex_1()
                 .min_w_0()
                 .overflow_hidden()
+                .when(secondary, |row| row.bg(rgb(palette::PIANO_SECONDARY_RULER)))
                 .text_size(unit(11.))
                 .line_height(unit(14.))
                 .text_color(rgb(palette::MUTED))
-                .children(space.into_iter().flat_map(|space| {
-                    let step = 2_f64.powf(-(space.domain.beat_width / 100.).log2().floor());
-                    visible_beats(space, step).map(move |beat| {
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(px(space.x(beat) as f32))
-                            .h_full()
-                            .w(px(1.))
-                            .bg(rgba(palette::TICK_MAJOR))
-                            .child(
-                                div()
-                                    .absolute()
-                                    .top(unit(1.))
-                                    .left(unit(5.))
-                                    .whitespace_nowrap()
-                                    .child(if beat.fract() == 0. {
-                                        format!("{beat:.0}")
-                                    } else {
-                                        format!("{beat:.1}")
-                                    }),
-                            )
-                    })
-                })),
+                .children(marks.into_iter().flatten()),
         )
 }
 

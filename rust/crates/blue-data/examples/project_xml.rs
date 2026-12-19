@@ -134,6 +134,8 @@ enum InvalidPianoRollEdit {
     BaseFrequency,
     PitchMethod,
     Transposition,
+    SnapValue,
+    TimeDisplay,
 }
 
 #[derive(Deserialize)]
@@ -495,6 +497,7 @@ fn piano_roll_snapshot(doc: &ProjectDocument, targets: &[PianoRollTarget]) -> Va
 fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, name: &str) -> Value {
     let targets = doc.piano_roll_targets();
     let id = &targets[0].id;
+    let saved_history = doc.history_state();
     let before = piano_roll_snapshot(doc, &targets);
     let mut previous = before.clone();
     let mut last_patch = None;
@@ -550,6 +553,8 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
                     InvalidPianoRollEdit::BaseFrequency => EditError::InvalidPianoRollBaseFrequency,
                     InvalidPianoRollEdit::PitchMethod => EditError::InvalidPianoRollPitchMethod,
                     InvalidPianoRollEdit::Transposition => EditError::InvalidPianoRollTransposition,
+                    InvalidPianoRollEdit::SnapValue => EditError::UnknownPianoRollSnapValue,
+                    InvalidPianoRollEdit::TimeDisplay => EditError::UnknownPianoRollTimeDisplay,
                 };
                 assert_eq!(result.unwrap_err(), expected);
                 None
@@ -562,6 +567,7 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
         assert_eq!(snapshot["xml"] != previous["xml"], changed);
         if let Some(change) = change {
             assert!(matches!(change.kind, ChangeKind::PianoRoll));
+            assert_ne!(doc.history_state(), saved_history);
             assert_eq!(
                 doc.submit(ProjectOperation::PianoRoll(patch.clone()))
                     .unwrap_err(),
@@ -587,6 +593,8 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
     }
 
     let diagnostics = reload(doc, previous["xml"].as_str().unwrap(), name);
+    assert_ne!(doc.history_state(), saved_history);
+    assert_eq!(doc.revision(), 0);
     let reopened_targets = doc.piano_roll_targets();
     for target in targets {
         assert!(

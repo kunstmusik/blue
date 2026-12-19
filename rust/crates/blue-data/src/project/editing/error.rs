@@ -77,6 +77,8 @@ pub enum EditError {
     InvalidPianoRollBaseFrequency,
     InvalidPianoRollPitchMethod,
     InvalidPianoRollTransposition,
+    UnknownPianoRollSnapValue,
+    UnknownPianoRollTimeDisplay,
     PianoRollScaleTextLimit,
     InvalidScalaIntervalCount,
     InvalidScalaCents,
@@ -191,6 +193,8 @@ impl fmt::Display for EditError {
             Self::InvalidPianoRollTransposition => {
                 "Piano roll transposition must be a signed 32-bit integer"
             }
+            Self::UnknownPianoRollSnapValue => "Unknown piano roll snap value",
+            Self::UnknownPianoRollTimeDisplay => "Unknown piano roll time display",
             Self::PianoRollScaleTextLimit => "Scala scale text exceeds 1 MiB",
             Self::InvalidScalaIntervalCount => {
                 "Scala scale must declare between 1 and 4096 intervals and contain all declared intervals"

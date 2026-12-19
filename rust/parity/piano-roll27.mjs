@@ -5,9 +5,10 @@ import { matchExampleParameterIds } from './example-parameter-ids.mjs';
 import { compilePair } from './exercise.mjs';
 import { editReferenceFields, pianoRollFieldCases } from './piano-roll-fields34.mjs';
 import { pianoNoteValueCases } from './piano-roll-note-values35.mjs';
+import { pianoRollTimingCases } from './piano-roll-timing36.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { PianoNote, PianoRoll, Scale, getSnapValue, parseScalaScale, readProjectXml } =
+const { PianoNote, PianoRoll, Scale, parseScalaScale, readProjectXml, snapValueToBeats } =
   referenceRequire('index.js');
 const fixture = '../../examples/soundObjects/pianoRoll.blue';
 
@@ -18,6 +19,7 @@ export function pianoRollCases({ add }) {
     'd80f15a9a1587513a6bbc6b9963415528f60f8beebacb5e81e359e6a362e8975',
     'Review the updated PianoRoll example before generation',
   );
+  pianoRollTimingCases(add, xml);
   const move = { type: 'moveNote', index: 0, start: 0.5, octave: 9, scaleDegree: 1 };
   const noteLine = (beat, pitch, duration = '3') =>
     `i1\t${beat}\t${duration}\t${pitch}\t${pitch}\t80\t0\t1`;
@@ -515,8 +517,9 @@ export function pianoRollReference(name, xml, edits) {
       const midi = pchGenerationMethod === 2;
       const scale = roll.getScale();
       const snapValue = roll.getSnapValueEnum();
-      const snap = getSnapValue(snapValue);
-      assert.equal(snap.category, 'MUSICAL');
+      const snapEnabled = roll.isSnapEnabled();
+      const global = current.getScore().getTimeState();
+      const ruler = roll.isUseGlobalRuler() ? global : roll;
       const definitions = roll.getFieldDefinitions();
       const notes = roll.getNotes();
       return {
@@ -549,9 +552,21 @@ export function pianoRollReference(name, xml, edits) {
         durationBeats: roll.getSubjectiveDuration().toBeats(context),
         pixelSecond: roll.getPixelSecond(),
         noteHeight: roll.getNoteHeight(),
-        snapEnabled: roll.isSnapEnabled(),
+        snapEnabled,
         snapValue,
-        snapBeats: snap.baseValue,
+        snapBeats: snapEnabled
+          ? snapValueToBeats(snapValue, 60, 24, 44100, roll.getPixelSecond())
+          : null,
+        useGlobalRuler: roll.isUseGlobalRuler(),
+        primaryTimeDisplay: roll.getPrimaryTimeDisplay(),
+        secondaryRulerEnabled: roll.isSecondaryRulerEnabled(),
+        secondaryTimeDisplay: roll.getSecondaryTimeDisplay(),
+        effectivePrimaryTimeDisplay: roll.isUseGlobalRuler()
+          ? global.getTimeDisplay()
+          : roll.getPrimaryTimeDisplay(),
+        effectiveSecondaryTimeDisplay: ruler.isSecondaryRulerEnabled()
+          ? ruler.getSecondaryTimeDisplay()
+          : null,
         instrumentId: roll.getInstrumentId(),
         template: roll.getNoteTemplate(),
         scaleName: scale.scaleName,
@@ -584,6 +599,7 @@ export function pianoRollReference(name, xml, edits) {
       propertyEvents,
       scaleChanged,
       fieldsChanged,
+      timingChanged,
     } = step;
     if (invalid && op.type === 'importScale') {
       assert.throws(() => parseScalaScale(op.text), /Invalid Scala/);
@@ -620,6 +636,16 @@ export function pianoRollReference(name, xml, edits) {
           }
           break;
         }
+        case 'setSnap':
+          roll.setSnapEnabled(op.enabled);
+          roll.setSnapValueEnum(op.value);
+          break;
+        case 'setRuler':
+          roll.setUseGlobalRuler(op.useGlobalRuler);
+          roll.setPrimaryTimeDisplay(op.primaryTimeDisplay);
+          roll.setSecondaryRulerEnabled(op.secondaryRulerEnabled);
+          roll.setSecondaryTimeDisplay(op.secondaryTimeDisplay);
+          break;
         case 'setProperties':
           roll.setInstrumentId(op.instrumentId);
           roll.setNoteTemplate(op.template);
@@ -691,7 +717,8 @@ export function pianoRollReference(name, xml, edits) {
         pasted ||
         propertyEvents ||
         scaleChanged ||
-        fieldsChanged,
+        fieldsChanged ||
+        timingChanged,
       ),
     );
     if (replaces || eventChanges) {
@@ -764,6 +791,30 @@ export function pianoRollReference(name, xml, edits) {
           assert.equal(lines.filter((line) => line === event).length, 1, profile);
         }
       }
+    } else if (timingChanged) {
+      const { type, ...ruler } = op;
+      const scoreRuler = project.getScore().getTimeState();
+      const settings =
+        type === 'setSnap'
+          ? { snapEnabled: op.enabled, snapValue: op.value, snapBeats: snapshot.rolls[0].snapBeats }
+          : {
+              ...ruler,
+              effectivePrimaryTimeDisplay: op.useGlobalRuler
+                ? scoreRuler.getTimeDisplay()
+                : op.primaryTimeDisplay,
+              effectiveSecondaryTimeDisplay: op.useGlobalRuler
+                ? scoreRuler.isSecondaryRulerEnabled()
+                  ? scoreRuler.getSecondaryTimeDisplay()
+                  : null
+                : op.secondaryRulerEnabled
+                  ? op.secondaryTimeDisplay
+                  : null,
+            };
+      assert.deepEqual(snapshot.rolls, [
+        { ...previous.rolls[0], ...settings },
+        ...previous.rolls.slice(1),
+      ]);
+      assert.deepEqual(snapshot.csd, previous.csd);
     } else if (fieldsChanged) {
       const { fieldDefinitions, noteDetails } = snapshot.rolls[0];
       assert.deepEqual(snapshot.rolls, [

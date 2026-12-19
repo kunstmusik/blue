@@ -169,6 +169,12 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       const { document, revision } = project.patch(null, {});
       const {
         notes,
+        snapEnabled,
+        snapValue,
+        useGlobalRuler,
+        primaryTimeDisplay,
+        secondaryRulerEnabled,
+        secondaryTimeDisplay,
         scaleName,
         instrumentId,
         template,
@@ -176,6 +182,34 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         pchGenerationMethod,
         transposition,
       } = project.pianoRoll(target);
+      const timingPatch = { document, revision, target };
+      const snap = { type: 'setSnap', enabled: snapEnabled, value: snapValue } as const;
+      const ruler = {
+        type: 'setRuler',
+        useGlobalRuler,
+        primaryTimeDisplay,
+        secondaryRulerEnabled,
+        secondaryTimeDisplay,
+      } as const;
+      if (project.applyPianoRoll({ ...timingPatch, op: snap }))
+        throw new Error('Reapplying the same snap changed the roll');
+      if (project.applyPianoRoll({ ...timingPatch, op: ruler }))
+        throw new Error('Reapplying the same ruler changed the roll');
+      project.applyPianoRoll({
+        ...timingPatch,
+        // @ts-expect-error snap editing requires both the toggle and the step
+        op: { type: 'setSnap', value: snapValue },
+      });
+      project.applyPianoRoll({
+        ...timingPatch,
+        // @ts-expect-error ruler formats use the serialized enum literals
+        op: { ...ruler, secondaryTimeDisplay: 'samples' },
+      });
+      project.applyPianoRoll({
+        ...timingPatch,
+        // @ts-expect-error changing inheritance also supplies the retained local settings
+        op: { type: 'setRuler', useGlobalRuler: true },
+      });
       const settings = {
         type: 'setProperties',
         instrumentId,

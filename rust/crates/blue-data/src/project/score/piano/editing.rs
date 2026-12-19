@@ -15,7 +15,7 @@ use crate::project::{
     editing::identity::{IdentityIndex, NodeId},
     midi::Scale,
     operation::{named, named_patch},
-    timing::snap_step,
+    timing::{DISPLAYS, SNAP_VALUES, snap_step},
 };
 pub use clipboard::{PianoNoteClipboard, PianoNotePaste};
 use fields::FieldHistory;
@@ -26,7 +26,7 @@ use note_details::NoteDetailsHistory;
 pub use note_details::{PianoFieldValue, PianoNoteDetails};
 use properties::Properties;
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{mem, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PianoRollTarget {
@@ -51,6 +51,15 @@ pub struct PianoRollProjection {
     pub snap_enabled: bool,
     pub snap_value: String,
     pub snap_beats: Option<f64>,
+    pub use_global_ruler: bool,
+    /// Authored local format, retained while the roll follows the project ruler.
+    pub primary_time_display: String,
+    pub secondary_ruler_enabled: bool,
+    pub secondary_time_display: String,
+    /// Resolved ruler rows. Inheritance never overwrites the local settings.
+    pub effective_primary_time_display: String,
+    /// None when the active ruler has only one row.
+    pub effective_secondary_time_display: Option<String>,
     pub template: String,
     pub instrument_id: String,
     pub scale_name: String,
@@ -115,6 +124,15 @@ pub enum PianoRollEdit {
         pch_generation_method: i64,
         transposition: i64,
     },
+    /// Set the roll's independent snap toggle and grid step.
+    SetSnap { enabled: bool, value: String },
+    /// Set ruler inheritance and the authored local settings in one edit.
+    SetRuler {
+        use_global_ruler: bool,
+        primary_time_display: String,
+        secondary_ruler_enabled: bool,
+        secondary_time_display: String,
+    },
     /// Replace the tuning from Scala text while preserving authored note coordinates.
     ImportScale { text: String },
     /// Restore the canonical 12TET tuning, including its base frequency.
@@ -155,6 +173,8 @@ impl PianoRollEdit {
             Self::RemoveNotes { .. } => "Remove Piano Roll Notes",
             Self::PasteNotes { .. } => "Paste Piano Roll Notes",
             Self::SetProperties { .. } => "Edit Piano Roll Properties",
+            Self::SetSnap { .. } => "Change Piano Roll Snap",
+            Self::SetRuler { .. } => "Configure Piano Roll Ruler",
             Self::ImportScale { .. } => "Import Piano Roll Scale",
             Self::ResetScale {} => "Reset Piano Roll Scale",
             Self::AddField { .. } => "Add Piano Roll Field",
@@ -294,6 +314,25 @@ impl ProjectDocument {
                 )
             })
             .unzip();
+        let (primary, secondary) = if piano.global {
+            let state = &self
+                .current
+                .as_ref()
+                .ok_or(EditError::NoProject)?
+                .score
+                .timing
+                .state;
+            let [primary, secondary] = state.displays();
+            (
+                primary,
+                state.secondary_ruler_enabled().then_some(secondary),
+            )
+        } else {
+            (
+                piano.primary.as_str(),
+                piano.secondary_enabled.then_some(piano.secondary.as_str()),
+            )
+        };
         Ok(PianoRollProjection {
             id: target.into(),
             notes,
@@ -306,6 +345,12 @@ impl ProjectDocument {
             snap_enabled: piano.snap,
             snap_value: piano.snap_value.clone(),
             snap_beats: piano.editor_snap_beats(),
+            use_global_ruler: piano.global,
+            primary_time_display: piano.primary.clone(),
+            secondary_ruler_enabled: piano.secondary_enabled,
+            secondary_time_display: piano.secondary.clone(),
+            effective_primary_time_display: primary.to_owned(),
+            effective_secondary_time_display: secondary.map(str::to_owned),
             template: piano.template.clone(),
             instrument_id: piano.instrument.clone(),
             scale_name: piano.scale.name.clone(),
@@ -382,6 +427,44 @@ impl ProjectDocument {
         match action.0 {
             Action::Edit(PianoRollEdit::SetProperties { .. }) | Action::RestoreProperties(_) => {
                 properties::swap(piano, action)
+            }
+            Action::Edit(PianoRollEdit::SetSnap {
+                ref mut enabled,
+                ref mut value,
+            }) => {
+                if !SNAP_VALUES.contains(&value.as_str()) {
+                    return Err(EditError::UnknownPianoRollSnapValue);
+                }
+                if *enabled == piano.snap && *value == piano.snap_value {
+                    return Ok(None);
+                }
+                mem::swap(enabled, &mut piano.snap);
+                mem::swap(value, &mut piano.snap_value);
+                Ok(Some(ChangeKind::PianoRoll))
+            }
+            Action::Edit(PianoRollEdit::SetRuler {
+                ref mut use_global_ruler,
+                ref mut primary_time_display,
+                ref mut secondary_ruler_enabled,
+                ref mut secondary_time_display,
+            }) => {
+                if !DISPLAYS.contains(&primary_time_display.as_str())
+                    || !DISPLAYS.contains(&secondary_time_display.as_str())
+                {
+                    return Err(EditError::UnknownPianoRollTimeDisplay);
+                }
+                if *use_global_ruler == piano.global
+                    && *primary_time_display == piano.primary
+                    && *secondary_ruler_enabled == piano.secondary_enabled
+                    && *secondary_time_display == piano.secondary
+                {
+                    return Ok(None);
+                }
+                mem::swap(use_global_ruler, &mut piano.global);
+                mem::swap(primary_time_display, &mut piano.primary);
+                mem::swap(secondary_ruler_enabled, &mut piano.secondary_enabled);
+                mem::swap(secondary_time_display, &mut piano.secondary);
+                Ok(Some(ChangeKind::PianoRoll))
             }
             Action::Edit(PianoRollEdit::ImportScale { .. } | PianoRollEdit::ResetScale {})
             | Action::RestoreScale(_) => scale::swap(piano, action),
