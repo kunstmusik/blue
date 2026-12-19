@@ -118,6 +118,11 @@ enum InvalidPianoRollEdit {
     Duration,
     FieldDefault,
     FieldCount,
+    DefinitionIndex,
+    DefinitionName,
+    DefinitionDuplicate,
+    DefinitionContents,
+    DefinitionReferenced,
     FieldValue,
     Template,
     PropertyText,
@@ -522,6 +527,15 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
                     InvalidPianoRollEdit::Start => EditError::InvalidPianoNoteStart,
                     InvalidPianoRollEdit::FieldDefault => EditError::InvalidPianoNoteFieldDefault,
                     InvalidPianoRollEdit::FieldCount => EditError::PianoNoteFieldCount,
+                    InvalidPianoRollEdit::DefinitionIndex => EditError::PianoFieldIndex,
+                    InvalidPianoRollEdit::DefinitionName => EditError::InvalidPianoFieldName,
+                    InvalidPianoRollEdit::DefinitionDuplicate => EditError::DuplicatePianoFieldName,
+                    InvalidPianoRollEdit::DefinitionContents => {
+                        EditError::InvalidPianoFieldDefinition
+                    }
+                    InvalidPianoRollEdit::DefinitionReferenced => {
+                        EditError::PianoFieldTemplateReference
+                    }
                     InvalidPianoRollEdit::FieldValue => EditError::InvalidPianoNoteFieldValue,
                     InvalidPianoRollEdit::Template => EditError::InvalidPianoNoteTemplate,
                     InvalidPianoRollEdit::Duration => EditError::InvalidPianoNoteDuration,

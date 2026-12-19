@@ -56,6 +56,8 @@ impl<'de> Deserialize<'de> for PianoNotePaste {
 /// A detached phrase in selection order. It contains no runtime note identities.
 #[derive(Clone, Debug)]
 pub struct PianoNoteClipboard {
+    source_roll: String,
+    source_fields: Vec<String>,
     source_degrees: i64,
     earliest_start: f64,
     notes: Vec<PianoNotePaste>,
@@ -94,6 +96,8 @@ impl ProjectDocument {
             .reduce(f64::min)
             .expect("validated nonempty selection");
         Ok(PianoNoteClipboard {
+            source_roll: target.to_owned(),
+            source_fields: piano.defs.iter().map(|d| d.field_name.clone()).collect(),
             source_degrees: piano.degree_count() as i64,
             earliest_start,
             notes,
@@ -102,6 +106,42 @@ impl ProjectDocument {
 }
 
 impl PianoNoteClipboard {
+    // Pasting across rolls uses the destination's positional contract. Within
+    // the same roll preserve a copied column through an unambiguous reorder.
+    // Reject missing names rather than silently transferring a deleted field.
+    fn source_order(&self, roll: &PianoRollProjection) -> Result<Option<Vec<usize>>, EditError> {
+        if self.source_roll != roll.id || self.source_fields.is_empty() {
+            return Ok(None);
+        }
+        let columns = roll
+            .field_definitions
+            .get(..self.source_fields.len())
+            .ok_or(EditError::PianoClipboardFieldChanged)?;
+        if columns
+            .iter()
+            .map(|field| &field.field_name)
+            .eq(&self.source_fields)
+        {
+            return Ok(None);
+        }
+        let by_name: HashMap<_, _> = self
+            .source_fields
+            .iter()
+            .enumerate()
+            .map(|(index, name)| (name, index))
+            .collect();
+        columns
+            .iter()
+            .map(|field| {
+                by_name
+                    .get(&field.field_name)
+                    .copied()
+                    .ok_or(EditError::PianoClipboardFieldChanged)
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some)
+    }
+
     /// Anchor time at the earliest source note and pitch at the first selected note.
     pub fn paste_at(
         &self,
@@ -121,6 +161,7 @@ impl PianoNoteClipboard {
         };
         validate_grid_pitch(degrees, roll.midi, octave, scale_degree)?;
         let anchor = pitch_index(degrees, octave, scale_degree)?;
+        let order = self.source_order(roll)?;
         let first = &self.notes[0];
         let source_anchor = pitch_index(self.source_degrees, first.octave, first.scale_degree)?;
         let mut source_starts = HashMap::with_capacity(self.notes.len());
@@ -154,7 +195,12 @@ impl PianoNoteClipboard {
                     start: relocated,
                     octave,
                     scale_degree,
-                    ..source.clone()
+                    duration: source.duration,
+                    note_template: source.note_template.clone(),
+                    field_values: match &order {
+                        None => source.field_values.clone(),
+                        Some(order) => order.iter().map(|&i| source.field_values[i]).collect(),
+                    },
                 })
             })
             .collect::<Result<_, _>>()?;
@@ -228,12 +274,12 @@ fn prepare_note(piano: &Piano, note: &PianoNotePaste) -> Result<Event, EditError
         .enumerate()
         .map(|(index, field)| {
             let value = match note.field_values.get(index) {
-                Some(&value) if (field.min..=field.max).contains(&value) => field
+                Some(&value) if (field.min_value..=field.max_value).contains(&value) => field
                     .convert(value)
                     .ok_or(EditError::InvalidPianoNoteFieldValue)?,
                 Some(_) => return Err(EditError::InvalidPianoNoteFieldValue),
                 None => field
-                    .convert(field.default)
+                    .convert(field.default_value)
                     .ok_or(EditError::InvalidPianoNoteFieldDefault)?,
             };
             Ok((index, value))

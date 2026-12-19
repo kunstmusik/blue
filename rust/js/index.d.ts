@@ -298,9 +298,21 @@ export interface PianoRollProperties {
   transposition: number;
 }
 
+export type PianoFieldType = 'CONTINUOUS' | 'DISCRETE';
+
+export interface PianoFieldDefinition {
+  fieldName: string;
+  fieldType: PianoFieldType;
+  minValue: number;
+  maxValue: number;
+  defaultValue: number;
+}
+
 export interface PianoRollProjection extends PianoRollProperties {
   id: string;
   notes: PianoNoteProjection[];
+  /** Definitions in authored order. */
+  fieldDefinitions: PianoFieldDefinition[];
   degrees: number;
   midi: boolean;
   durationBeats: number;
@@ -341,6 +353,10 @@ export type PianoRollEdit =
   | ({ type: 'setProperties' } & PianoRollProperties)
   | { type: 'importScale'; text: string }
   | { type: 'resetScale' }
+  | { type: 'addField'; definition: PianoFieldDefinition }
+  | { type: 'updateField'; index: number; definition: PianoFieldDefinition }
+  | { type: 'removeField'; index: number }
+  | { type: 'moveField'; index: number; to: number }
   | ({ type: 'moveNote' } & PianoNoteMove)
   | ({ type: 'resizeNote' } & PianoNoteResize)
   | { type: 'moveNotes'; notes: readonly PianoNoteMove[] }

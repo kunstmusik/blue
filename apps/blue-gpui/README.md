@@ -246,6 +246,22 @@ positive and transposition must be a whole number. A template that would
 turn an explicit note override into an inherited value on reload is rejected.
 Check **Generated CSD** after editing an instrument or template.
 
+#### Additional Fields
+
+Scroll to **Additional Fields** in the roll's **Properties** tab. **+ Add
+Field** creates a continuous field from 0 to 1 and sets existing notes to
+
+1. Change **Name**, **Type**, **Min**, **Max** and **Default** in the table.
+   Changing the default affects new notes. A discrete field requires integer
+   values. The editor rejects a change that would round or clip an existing
+   value. The red **×** removes a field and its values. Undo restores both.
+
+Remove references such as `<gain>` from the roll and its note templates
+before renaming or removing that field. A template containing nested
+placeholders can also prevent a structural change. Pasting a copied phrase
+back into the same roll follows reordered columns by name. If the original
+columns can no longer be matched, copy the notes again.
+
 ### Audition a passage
 
 The root score shows the project's primary ruler and an optional second ruler.

@@ -1,6 +1,7 @@
 import {
   BlueProject,
   type HostSession,
+  type PianoFieldDefinition,
   type PianoNotePaste,
   type ProjectBindings,
 } from '@blue/project-wasm';
@@ -201,6 +202,45 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         target,
         // @ts-expect-error the numbered methods are 0, 1 and 2
         op: { ...settings, pchGenerationMethod: 3 },
+      });
+      const fieldPatch = { document, revision, target };
+      const field: PianoFieldDefinition = {
+        fieldName: 'depth',
+        fieldType: 'CONTINUOUS',
+        minValue: 0,
+        maxValue: 1,
+        defaultValue: 0.5,
+      };
+      project.applyPianoRoll({ ...fieldPatch, op: { type: 'addField', definition: field } });
+      const [definition] = project.pianoRoll(target).fieldDefinitions;
+      if (definition) {
+        const changedField: boolean = project.applyPianoRoll({
+          ...fieldPatch,
+          op: { type: 'updateField', index: 0, definition },
+        });
+        if (changedField) throw new Error('Reapplying a definition changed the project');
+      }
+      project.applyPianoRoll({ ...fieldPatch, op: { type: 'moveField', index: 0, to: 1 } });
+      project.applyPianoRoll({ ...fieldPatch, op: { type: 'removeField', index: 0 } });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error update uses a complete named definition
+        op: { type: 'updateField', index: 0, definition: { defaultValue: 0.5 } },
+      });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error field types use the serialized enum literals
+        op: { type: 'addField', definition: { ...field, fieldType: 'Discrete' } },
+      });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error field positions are numeric indices
+        op: { type: 'moveField', index: 0, to: '1' },
+      });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error field edits cannot replay history
+        op: { type: 'restoreFields' },
       });
       const scalePatch = { document, revision, target };
       project.applyPianoRoll({

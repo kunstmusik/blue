@@ -6,7 +6,9 @@ mod geometry;
 mod gesture;
 mod menu;
 mod settings;
-pub(crate) use settings::{PianoPropertiesRequest, PianoScaleCompletion, PianoScaleRequest};
+pub(crate) use settings::{
+    PianoFieldRequest, PianoPropertiesRequest, PianoScaleCompletion, PianoScaleRequest,
+};
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
@@ -56,6 +58,7 @@ pub(crate) struct PianoRollEditor {
     tab: RollTab,
     properties: Option<SettingsDraft>,
     property_generation: u64,
+    field_generation: u64,
     scale_generation: u64,
     scale_press: Option<ScalePress>,
     property_scroll: ScrollHandle,
@@ -198,6 +201,7 @@ impl PianoRollEditor {
             tab: RollTab::Notes,
             properties: None,
             property_generation: 0,
+            field_generation: 0,
             scale_generation: 0,
             scale_press: None,
             property_scroll: ScrollHandle::new(),
@@ -263,13 +267,14 @@ impl PianoRollEditor {
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let scale_pressed = self.invalidate_scale();
+        let field_menu = self.invalidate_fields();
         let pending = self.pending.take().is_some();
         let active = self.gesture.take().is_some();
         let menu = self.menu.take().is_some();
-        if active || pending || menu || scale_pressed {
+        if active || pending || menu || scale_pressed || field_menu {
             cx.notify();
         }
-        active || pending || menu || scale_pressed
+        active || pending || menu || scale_pressed || field_menu
     }
 
     pub(crate) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {

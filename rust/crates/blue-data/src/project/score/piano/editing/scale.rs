@@ -1,6 +1,6 @@
 //! Reversible tuning changes and the Scala interval format.
 //! See https://www.huygens-fokker.org/scala/scl_format.html.
-use super::super::tuning::cents_ratio;
+use super::super::{is_ecmascript_whitespace, tuning::cents_ratio};
 use super::{Action, ChangeKind, EditError, Piano, PianoRollAction, PianoRollEdit, Scale};
 use crate::project::xml::valid_text;
 use std::mem;
@@ -40,14 +40,16 @@ fn parse(text: &str) -> Result<Scale, EditError> {
     // Blue's data parser keeps the description line even when it is empty.
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let normalized = text.replace("\r\n", "\n");
-    let mut records = normalized
-        .split(['\r', '\n'])
-        .filter(|line| !line.trim_start_matches(scala_whitespace).starts_with('!'));
+    let mut records = normalized.split(['\r', '\n']).filter(|line| {
+        !line
+            .trim_start_matches(is_ecmascript_whitespace)
+            .starts_with('!')
+    });
     let name = records.next().unwrap_or_default();
     let count_record = records
         .next()
         .unwrap_or_default()
-        .trim_matches(scala_whitespace);
+        .trim_matches(is_ecmascript_whitespace);
     let count = count_record
         .parse::<usize>()
         .ok()
@@ -64,8 +66,8 @@ fn parse(text: &str) -> Result<Scale, EditError> {
     ratios.push(1.);
     for line in records.take(count) {
         let token = line
-            .trim_start_matches(scala_whitespace)
-            .split(scala_whitespace)
+            .trim_start_matches(is_ecmascript_whitespace)
+            .split(is_ecmascript_whitespace)
             .next()
             .unwrap_or_default();
         ratios.push(interval(token)?);
@@ -79,10 +81,6 @@ fn parse(text: &str) -> Result<Scale, EditError> {
         ratios,
         ..Scale::default()
     })
-}
-
-fn scala_whitespace(ch: char) -> bool {
-    ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{85}')
 }
 
 fn interval(token: &str) -> Result<f64, EditError> {

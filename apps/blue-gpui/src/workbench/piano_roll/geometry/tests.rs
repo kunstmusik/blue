@@ -21,6 +21,7 @@ fn timed_note(start: f64, duration: f64) -> PianoNoteProjection {
 
 fn projection(note: PianoNoteProjection, midi: bool) -> PianoRollProjection {
     PianoRollProjection {
+        field_definitions: Vec::new(),
         id: "roll".into(),
         notes: vec![note],
         degrees: 13,

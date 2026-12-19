@@ -1,5 +1,6 @@
 //! Detached piano roll projections and reversible note edits in authored order.
 mod clipboard;
+mod fields;
 mod groups;
 mod properties;
 mod scale;
@@ -16,6 +17,8 @@ use crate::project::{
     timing::snap_step,
 };
 pub use clipboard::{PianoNoteClipboard, PianoNotePaste};
+use fields::FieldHistory;
+pub use fields::{PianoFieldDefinition, PianoFieldType};
 use groups::GroupHistory;
 pub use groups::{PianoNoteMove, PianoNoteResize};
 use properties::Properties;
@@ -49,6 +52,7 @@ pub struct PianoRollProjection {
     pub base_frequency: f64,
     pub pch_generation_method: i64,
     pub transposition: i64,
+    pub field_definitions: Vec<PianoFieldDefinition>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -110,6 +114,21 @@ pub enum PianoRollEdit {
     ImportScale { text: String },
     /// Restore the canonical 12TET tuning, including its base frequency.
     ResetScale {},
+    /// Append a field and initialize it on every authored note.
+    AddField {
+        #[serde(deserialize_with = "named")]
+        definition: PianoFieldDefinition,
+    },
+    /// Replace one definition while preserving every attached note value.
+    UpdateField {
+        index: usize,
+        #[serde(deserialize_with = "named")]
+        definition: PianoFieldDefinition,
+    },
+    /// Remove one definition and its attached note values.
+    RemoveField { index: usize },
+    /// Move one definition to its final authored index.
+    MoveField { index: usize, to: usize },
 }
 
 impl PianoRollEdit {
@@ -126,6 +145,10 @@ impl PianoRollEdit {
             Self::SetProperties { .. } => "Edit Piano Roll Properties",
             Self::ImportScale { .. } => "Import Piano Roll Scale",
             Self::ResetScale {} => "Reset Piano Roll Scale",
+            Self::AddField { .. } => "Add Piano Roll Field",
+            Self::UpdateField { .. } => "Edit Piano Roll Field",
+            Self::RemoveField { .. } => "Remove Piano Roll Field",
+            Self::MoveField { .. } => "Move Piano Roll Field",
         }
     }
 }
@@ -171,6 +194,7 @@ enum Action {
     RestoreGroup(GroupHistory),
     RestoreProperties(Properties),
     RestoreScale(Scale),
+    RestoreField(FieldHistory),
 }
 
 impl From<PianoRollEdit> for PianoRollAction {
@@ -263,6 +287,7 @@ impl ProjectDocument {
             base_frequency: piano.scale.base,
             pch_generation_method: piano.method,
             transposition: piano.transpose,
+            field_definitions: piano.defs.clone(),
         })
     }
 
@@ -336,6 +361,13 @@ impl ProjectDocument {
             Action::Edit(PianoRollEdit::ImportScale { .. } | PianoRollEdit::ResetScale {})
             | Action::RestoreScale(_) => scale::swap(piano, action),
             Action::Edit(
+                PianoRollEdit::AddField { .. }
+                | PianoRollEdit::UpdateField { .. }
+                | PianoRollEdit::RemoveField { .. }
+                | PianoRollEdit::MoveField { .. },
+            )
+            | Action::RestoreField(_) => fields::swap(piano, action),
+            Action::Edit(
                 PianoRollEdit::MoveNotes { .. }
                 | PianoRollEdit::ResizeNotes { .. }
                 | PianoRollEdit::RemoveNotes { .. },
@@ -406,7 +438,9 @@ impl ProjectDocument {
                         .iter()
                         .enumerate()
                         .map(|(index, field)| {
-                            field.convert(field.default).map(|value| (index, value))
+                            field
+                                .convert(field.default_value)
+                                .map(|value| (index, value))
                         })
                         .collect::<Option<_>>()
                         .ok_or(EditError::InvalidPianoNoteFieldDefault)?,

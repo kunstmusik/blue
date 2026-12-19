@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { matchExampleParameterIds } from './example-parameter-ids.mjs';
 import { compilePair } from './exercise.mjs';
+import { editReferenceFields, pianoRollFieldCases } from './piano-roll-fields34.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
 const { PianoNote, PianoRoll, Scale, getSnapValue, parseScalaScale, readProjectXml } =
@@ -149,6 +150,7 @@ export function pianoRollCases({ add }) {
     );
   pianoRollPropertiesCases(add, xml, fieldsXml, noteLine);
   pianoRollScaleCases(add, fieldsXml);
+  pianoRollFieldCases(add, fieldsXml, noteLine);
   const append = { type: 'addNote', start: 2, duration: 1, octave: 10, scaleDegree: 0 };
   add('placed PianoRoll note creation', fieldsXml, {
     pianoRollSteps: [
@@ -520,6 +522,13 @@ export function pianoRollReference(name, xml, edits) {
           octave,
           scaleDegree,
         })),
+        fieldDefinitions: roll.getFieldDefinitions().map((definition) => ({
+          fieldName: definition.getFieldName(),
+          fieldType: definition.getFieldType(),
+          minValue: definition.getMinValue(),
+          maxValue: definition.getMaxValue(),
+          defaultValue: definition.getDefaultValue(),
+        })),
         degrees: midi ? 12 : scale.getNumScaleDegrees(),
         midi,
         durationBeats: roll.getSubjectiveDuration().toBeats(context),
@@ -559,6 +568,7 @@ export function pianoRollReference(name, xml, edits) {
       pasted,
       propertyEvents,
       scaleChanged,
+      fieldsChanged,
     } = step;
     if (invalid && op.type === 'importScale') {
       assert.throws(() => parseScalaScale(op.text), /Invalid Scala/);
@@ -570,6 +580,12 @@ export function pianoRollReference(name, xml, edits) {
           break;
         case 'resetScale':
           roll.setScale(new Scale());
+          break;
+        case 'addField':
+        case 'updateField':
+        case 'removeField':
+        case 'moveField':
+          editReferenceFields(roll, op);
           break;
         case 'setProperties':
           roll.setInstrumentId(op.instrumentId);
@@ -641,7 +657,8 @@ export function pianoRollReference(name, xml, edits) {
         removed ||
         pasted ||
         propertyEvents ||
-        scaleChanged,
+        scaleChanged ||
+        fieldsChanged,
       ),
     );
     if (replaces || eventChanges) {
@@ -714,6 +731,13 @@ export function pianoRollReference(name, xml, edits) {
           assert.equal(lines.filter((line) => line === event).length, 1, profile);
         }
       }
+    } else if (fieldsChanged) {
+      const { fieldDefinitions } = snapshot.rolls[0];
+      assert.deepEqual(snapshot.rolls, [
+        { ...previous.rolls[0], fieldDefinitions },
+        ...previous.rolls.slice(1),
+      ]);
+      assert.deepEqual(snapshot.csd, previous.csd);
     } else if (scaleChanged) {
       const withoutFirstScale = (source) => source.replace(/<scale>[\s\S]*?<\/scale>/, '');
       assert.equal(withoutFirstScale(snapshot.xml), withoutFirstScale(previous.xml));

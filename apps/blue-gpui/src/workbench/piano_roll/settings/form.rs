@@ -189,6 +189,10 @@ impl PianoRollEditor {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
+                        .restrict_scroll_to_axis()
+                        .on_scroll(cx.listener(|editor, _, window, cx| {
+                            editor.field_form_scrolled(window, cx);
+                        }))
                         .track_scroll(&self.property_scroll)
                         .py(unit(8.))
                         .children([
@@ -198,7 +202,8 @@ impl PianoRollEditor {
                             row(Field::Frequency.label(), field(Field::Frequency)),
                             row("Pitch Generation", div().min_h(unit(16.)).child(method)),
                             row(Field::Transposition.label(), field(Field::Transposition)),
-                        ]),
+                        ])
+                        .child(self.additional_fields(draft, disabled, window, cx)),
                 )
                 .children(draft.error.as_ref().map(|error| {
                     div()

@@ -157,6 +157,7 @@ fn compact_properties_scroll_and_a_midi_switch_retargets_the_note_grid(cx: &mut 
     view.simulate_keystrokes("enter");
     view.run_until_parked();
     assert_eq!(cx.read(bound).roll.transposition, -7);
+    reveal_control_by_scrolling(&mut view, MIDI);
     click(&mut view, MIDI);
     let midi = cx.read(bound);
     assert!(midi.roll.midi);
@@ -219,6 +220,15 @@ fn resize_roll_dock(view: &mut VisualTestContext, shell: &Entity<Workbench>, hei
         });
     });
     view.run_until_parked();
+}
+
+fn reveal_control_by_scrolling(view: &mut VisualTestContext, control: &'static str) {
+    let form = view.debug_bounds(FORM).unwrap();
+    let bounds = view.debug_bounds(control).unwrap();
+    if !form.contains(&bounds.center()) {
+        scroll_form(view, (form.center().y - bounds.center().y).as_f32());
+    }
+    assert_control_revealed(view, control);
 }
 
 fn assert_control_revealed(view: &mut VisualTestContext, control: &'static str) {
@@ -319,6 +329,7 @@ fn radio_release_cannot_overwrite_undo_and_valid_text_settles_before_pitch(
     view.run_until_parked();
     assert_eq!(cx.read(bound).roll.instrument_id, "2");
     scroll_form(&mut view, -160.);
+    reveal_control_by_scrolling(&mut view, MIDI);
 
     let midi = view.debug_bounds(MIDI).unwrap().center();
     let mods = Modifiers::default();
@@ -335,7 +346,9 @@ fn radio_release_cannot_overwrite_undo_and_valid_text_settles_before_pitch(
         Some("Edit Piano Roll Properties"),
     );
 
+    reveal_control_by_scrolling(&mut view, FREQUENCY);
     replace_field(&mut view, FREQUENCY, "300");
+    reveal_control_by_scrolling(&mut view, MIDI);
     click(&mut view, MIDI);
     let changed = cx.read(bound);
     assert_eq!(changed.revision, undone.revision + 2);

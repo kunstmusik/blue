@@ -55,6 +55,12 @@ pub enum EditError {
     MissingPianoRollTarget,
     UnsupportedPianoRollTarget,
     PianoNoteIndex,
+    PianoFieldIndex,
+    InvalidPianoFieldName,
+    DuplicatePianoFieldName,
+    InvalidPianoFieldDefinition,
+    PianoFieldTemplateReference,
+    PianoFieldXmlLimit,
     EmptyPianoNoteSelection,
     DuplicatePianoNoteIndex,
     InvalidPianoNoteTime,
@@ -62,6 +68,7 @@ pub enum EditError {
     CollapsedPianoNoteInterval,
     InvalidPianoNoteDuration,
     InvalidPianoNoteFieldDefault,
+    PianoClipboardFieldChanged,
     PianoNoteFieldCount,
     PianoNotePasteXmlLimit,
     InvalidPianoNoteFieldValue,
@@ -144,6 +151,12 @@ impl fmt::Display for EditError {
             Self::MissingPianoRollTarget => "Missing placed PianoRoll",
             Self::UnsupportedPianoRollTarget => "Target is not an editable placed PianoRoll",
             Self::PianoNoteIndex => "Piano roll note index outside the authored list",
+            Self::PianoFieldIndex => "Piano roll field index outside the authored list",
+            Self::InvalidPianoFieldName => "Piano roll field name must be nonempty and usable in a template",
+            Self::DuplicatePianoFieldName => "Piano roll field name already exists",
+            Self::InvalidPianoFieldDefinition => "Piano roll field requires finite bounds and a default that fits its type and range",
+            Self::PianoFieldTemplateReference => "Piano roll field is referenced by a note template",
+            Self::PianoFieldXmlLimit => "Piano roll field addition exceeds the project XML node limit",
             Self::EmptyPianoNoteSelection => "No piano roll notes selected",
             Self::DuplicatePianoNoteIndex => "Piano roll note index appears more than once",
             Self::InvalidPianoNoteTime => "Piano roll note start and end must be finite",
@@ -157,6 +170,7 @@ impl fmt::Display for EditError {
             Self::InvalidPianoNoteFieldDefault => {
                 "Piano roll note field default is outside its declared range after conversion"
             }
+            Self::PianoClipboardFieldChanged => "Piano roll fields have changed since copying. Copy the notes again or undo the field edit.",
             Self::PianoNoteFieldCount => "Piano roll note has more fields than the target roll",
             Self::PianoNotePasteXmlLimit => {
                 "Piano roll note paste exceeds the project XML node limit"

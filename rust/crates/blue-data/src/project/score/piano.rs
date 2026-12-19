@@ -3,8 +3,9 @@ mod editing;
 mod tuning;
 pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
-    PianoNoteClipboard, PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize,
-    PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
+    PianoFieldDefinition, PianoFieldType, PianoNoteClipboard, PianoNoteMove, PianoNotePaste,
+    PianoNoteProjection, PianoNoteResize, PianoRollEdit, PianoRollPatch, PianoRollProjection,
+    PianoRollTarget,
 };
 use tuning::octave_factor;
 
@@ -53,21 +54,13 @@ pub(super) struct Piano {
     primary: String,
     secondary: String,
     secondary_enabled: bool,
-    defs: Vec<Field>,
+    defs: Vec<PianoFieldDefinition>,
     events: Vec<Event>,
 }
-#[derive(Clone, Debug)]
-struct Field {
-    name: String,
-    discrete: bool,
-    min: f64,
-    max: f64,
-    default: f64,
-}
-impl Field {
+impl PianoFieldDefinition {
     fn convert(&self, value: f64) -> Option<f64> {
         // Match Math.round, including negative ties and values just below a tie.
-        let converted = if !self.discrete {
+        let converted = if self.field_type == PianoFieldType::Continuous {
             value
         } else if value.fract() == -0.5 {
             value.ceil()
@@ -76,7 +69,7 @@ impl Field {
         };
         // Canonical XML writes the converted value and checks it against these
         // same bounds on reload.
-        (self.min..=self.max)
+        (self.min_value..=self.max_value)
             .contains(&converted)
             .then_some(converted)
     }
@@ -107,13 +100,13 @@ impl Piano {
 
     pub fn read(n: &Element) -> Result<Self> {
         let template = n.string_or("noteTemplate", "i <INSTR_ID> <START> <DUR> <FREQ> <AMP>")?;
-        let mut defs: Vec<Field> = vec![];
+        let mut defs: Vec<PianoFieldDefinition> = vec![];
         for f in n.many("fieldDef") {
             f.shape(&["name", "fieldType", "min", "max", "default"], &[], &[])?;
             let name = f.require_attr("name")?.to_owned();
-            let discrete = match f.require_attr("fieldType")? {
-                "CONTINUOUS" => false,
-                "DISCRETE" => true,
+            let field_type = match f.require_attr("fieldType")? {
+                "CONTINUOUS" => PianoFieldType::Continuous,
+                "DISCRETE" => PianoFieldType::Discrete,
                 _ => return Err(f.unsupported("field type")),
             };
             let min = f.attr_number("min")?;
@@ -121,16 +114,16 @@ impl Piano {
             let default = f.attr_number("default")?;
             if !(min..=max).contains(&default)
                 || name.is_empty()
-                || defs.iter().any(|d| d.name == name)
+                || defs.iter().any(|d| d.field_name == name)
             {
                 return Err(f.unsupported("invalid field definition"));
             }
-            defs.push(Field {
-                name,
-                discrete,
-                min,
-                max,
-                default,
+            defs.push(PianoFieldDefinition {
+                field_name: name,
+                field_type,
+                min_value: min,
+                max_value: max,
+                default_value: default,
             });
         }
         let mut events = vec![];
@@ -152,11 +145,11 @@ impl Piano {
             for f in p.many("field") {
                 f.shape(&["name", "val"], &[], &[])?;
                 let name = f.require_attr("name")?;
-                let Some(i) = defs.iter().position(|d| d.name == name) else {
+                let Some(i) = defs.iter().position(|d| d.field_name == name) else {
                     return Err(f.unsupported("unknown piano field"));
                 };
                 let v = f.attr_number("val")?;
-                if !(defs[i].min..=defs[i].max).contains(&v) || seen[i] {
+                if !(defs[i].min_value..=defs[i].max_value).contains(&v) || seen[i] {
                     return Err(f.unsupported("duplicate or out-of-range field"));
                 }
                 let converted = defs[i].convert(v).ok_or_else(|| {
@@ -175,11 +168,11 @@ impl Piano {
             // are appended from the declaration list in definition order.
             for (i, d) in defs.iter().enumerate() {
                 if !seen[i] {
-                    let converted = d.convert(d.default).ok_or_else(|| {
+                    let converted = d.convert(d.default_value).ok_or_else(|| {
                         p.issue(
                             "value",
                             Some("field"),
-                            Some(&d.name),
+                            Some(&d.field_name),
                             "Missing piano note field has a default that rounds outside its declared range.",
                             "Supply an explicit field value that stays in range after rounding.",
                         )
@@ -318,14 +311,17 @@ impl Piano {
             w.empty(
                 "fieldDef",
                 &[
-                    ("name", &d.name),
+                    ("name", &d.field_name),
                     (
                         "fieldType",
-                        if d.discrete { "DISCRETE" } else { "CONTINUOUS" },
+                        match d.field_type {
+                            PianoFieldType::Continuous => "CONTINUOUS",
+                            PianoFieldType::Discrete => "DISCRETE",
+                        },
                     ),
-                    ("min", &number(d.min)),
-                    ("max", &number(d.max)),
-                    ("default", &number(d.default)),
+                    ("min", &number(d.min_value)),
+                    ("max", &number(d.max_value)),
+                    ("default", &number(d.default_value)),
                 ],
             );
         }
@@ -340,7 +336,7 @@ impl Piano {
             }
             for &(index, v) in &n.values {
                 let d = &self.defs[index];
-                w.empty("field", &[("name", &d.name), ("val", &number(v))]);
+                w.empty("field", &[("name", &d.field_name), ("val", &number(v))]);
             }
             w.close("pianoNote");
         }
@@ -362,9 +358,7 @@ impl Piano {
         let count = self.degree_count() as i64;
         // Match Electron's trimmed decimal-prefix test for <INSTR_ID>.
         // <INSTR_NAME> still expands to the exact authored string.
-        let trimmed = self
-            .instrument
-            .trim_matches(|ch: char| ch == '\u{feff}' || (ch.is_whitespace() && ch != '\u{85}'));
+        let trimmed = self.instrument.trim_matches(is_ecmascript_whitespace);
         let unsigned = trimmed.strip_prefix(['+', '-']).unwrap_or(trimmed);
         let numeric_id = unsigned.as_bytes().first().is_some_and(u8::is_ascii_digit);
         let malformed_name = invalid_instrument_text(&self.instrument);
@@ -433,8 +427,8 @@ impl Piano {
             substitute(&mut text, "<FREQ>", &[&frequency])?;
             for &(index, v) in &n.values {
                 let field = &self.defs[index];
-                if field.name.len().saturating_add(2) <= text.len() {
-                    substitute(&mut text, &format!("<{}>", field.name), &[&number(v)])?;
+                if field.field_name.len().saturating_add(2) <= text.len() {
+                    substitute(&mut text, &format!("<{}>", field.field_name), &[&number(v)])?;
                 }
             }
             Ok(text.into_owned())
@@ -451,6 +445,10 @@ fn unquoted_name_target(template: &str) -> bool {
             .and_then(|body| body.split_whitespace().next())
             .is_some_and(|p1| !p1.starts_with('"') && p1.contains("<INSTR_NAME>"))
     })
+}
+
+fn is_ecmascript_whitespace(character: char) -> bool {
+    character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
 }
 
 fn invalid_instrument_text(value: &str) -> bool {

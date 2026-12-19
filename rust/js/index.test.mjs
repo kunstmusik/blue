@@ -1610,6 +1610,119 @@ test(
 );
 
 test(
+  'generated Node bindings edit ordered piano roll field definitions atomically',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    const depth = {
+      fieldName: 'depth',
+      fieldType: 'CONTINUOUS',
+      minValue: 0,
+      maxValue: 1,
+      defaultValue: 0.5,
+    };
+    const route = {
+      fieldName: 'route',
+      fieldType: 'DISCRETE',
+      minValue: 0,
+      maxValue: 8,
+      defaultValue: 2,
+    };
+    const add = { type: 'addField', definition: depth };
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-fields')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawPatch = { document: rawDocument, revision: rawRevision, target: rawTarget };
+    const rawBefore = raw.saveXml();
+    for (const op of [
+      ['addField', depth],
+      { type: 'addField' },
+      { ...add, definition: { ...depth, index: 0 } },
+      { ...add, definition: { ...depth, fieldType: 'continuous' } },
+      { ...add, definition: { ...depth, fieldType: { CONTINUOUS: null } } },
+      { ...add, definition: { ...depth, fieldName: ' \uFEFF ' } },
+      { type: 'updateField', index: 0, definition: { defaultValue: 0.25 } },
+      { type: 'removeField', index: '0' },
+      { type: 'moveField', from: 0, to: 1 },
+      { type: 'restoreFields' },
+    ]) {
+      assert.throws(
+        () => raw.applyPianoRoll(JSON.stringify({ ...rawPatch, op })),
+        JSON.stringify(op),
+      );
+    }
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-fields').ok);
+    const targets = doc.pianoRollTargets();
+    const [{ id: target }] = targets;
+    const { document, revision } = doc.patch(null, {});
+    const apply = (op, atRevision = doc.revision()) =>
+      doc.applyPianoRoll({ document, revision: atRevision, target, op });
+    const initial = doc.pianoRoll(target);
+    assert.deepEqual(initial.fieldDefinitions, []);
+    const csd = await doc.compile();
+    const pendingAdd = doc.compile();
+    assert.equal(apply(add), true);
+    await assert.rejects(pendingAdd, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.deepEqual(doc.pianoRoll(target), { ...initial, fieldDefinitions: [depth] });
+    const afterAdd = doc.saveXml();
+    assert.equal(
+      Array.from(afterAdd.matchAll(/<field name="depth" val="0.5"\/>/g)).length,
+      initial.notes.length,
+    );
+
+    const pendingUnchanged = doc.compile();
+    assert.equal(apply({ type: 'updateField', index: 0, definition: depth }), false);
+    assert.equal(apply({ type: 'moveField', index: 0, to: 0 }), false);
+    assert.throws(() => apply(add), /field name already exists/i);
+    assert.throws(
+      () => apply({ ...add, definition: { ...depth, maxValue: Infinity } }),
+      /require finite numbers/,
+    );
+    assert.throws(
+      () =>
+        apply({
+          type: 'updateField',
+          index: 0,
+          definition: { ...depth, minValue: 0.6, defaultValue: 0.75 },
+        }),
+      /field value is outside its declared range/i,
+    );
+    assert.throws(() => apply({ type: 'removeField', index: 0 }, revision), /stale/i);
+    assert.equal(await pendingUnchanged, csd);
+    assert.equal(doc.revision(), revision + 1);
+    assert.equal(doc.saveXml(), afterAdd);
+
+    assert.equal(apply({ type: 'addField', definition: route }), true);
+    assert.equal(apply({ type: 'moveField', index: 1, to: 0 }), true);
+    assert.deepEqual(doc.pianoRoll(target).fieldDefinitions, [route, depth]);
+    const pendingRemove = doc.compile({ disk: true });
+    assert.equal(apply({ type: 'removeField', index: 1 }), true);
+    await assert.rejects(pendingRemove, aborted);
+    assert.deepEqual(doc.pianoRoll(target), { ...initial, fieldDefinitions: [route] });
+    assert.deepEqual(doc.pianoRollTargets(), targets);
+    assert.equal(doc.revision(), revision + 4);
+    assert.equal(await doc.compile(), csd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

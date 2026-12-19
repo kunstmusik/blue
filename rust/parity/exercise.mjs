@@ -340,6 +340,12 @@ function exercisePianoRoll(handle, edits) {
     start: 'Piano roll note start must be nonnegative',
     fieldDefault: 'Piano roll note field default is outside its declared range after conversion',
     fieldCount: 'Piano roll note has more fields than the target roll',
+    definitionIndex: 'Piano roll field index outside the authored list',
+    definitionName: 'Piano roll field name must be nonempty and usable in a template',
+    definitionDuplicate: 'Piano roll field name already exists',
+    definitionContents:
+      'Piano roll field requires finite bounds and a default that fits its type and range',
+    definitionReferenced: 'Piano roll field is referenced by a note template',
     fieldValue: 'Piano roll note field value is outside its declared range',
     template: 'Piano roll note template contains a character forbidden in XML 1.0',
     propertyText: 'Project text contains a character forbidden in XML 1.0',

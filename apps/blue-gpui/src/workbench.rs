@@ -787,10 +787,7 @@ impl Workbench {
         // are ignored silently, as before.
         let alert_on_error = match &cmd {
             Command::Apply | Command::Save | Command::SaveAs(_) => true,
-            Command::Operation(ProjectOperation::PianoRoll(patch), _) => !matches!(
-                patch.op,
-                blue_data::project::PianoRollEdit::SetProperties { .. }
-            ),
+            Command::Operation(ProjectOperation::PianoRoll(_), _) => !self.piano_property_draft(cx),
             Command::Operation(operation, _) => {
                 !matches!(operation, ProjectOperation::Transport(_))
             }

@@ -67,6 +67,8 @@ The piano roll projection also returns `instrumentId`, `scaleName`, `template`, 
 
 Use `{ type: 'importScale', text }` with Scala file contents, or `{ type: 'resetScale' }` for the default 12TET tuning. Both set the base frequency to 261.625565 Hz and retain the notes' authored octaves and degrees. A committed change advances the revision and cancels pending compilation. An identical tuning returns `false`, and invalid text throws. Both leave the revision and pending compilation intact.
 
+The projection's ordered `fieldDefinitions` contain `fieldName`, `fieldType` (`CONTINUOUS` or `DISCRETE`), `minValue`, `maxValue` and `defaultValue`. Pass a complete `definition` to `addField` or `updateField`. Updates and `removeField` take a zero-based `index` at the patch revision. `moveField` takes an `index` and the final zero-based position `to`. New fields initialize every existing note to their default. Updating a default affects future notes. Renaming, reordering and removal preserve the values of surviving fields. Edits that would break a template reference or change an existing value through clamping or rounding throw. Unchanged requests return `false`. Only a committed change cancels pending compilation.
+
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
 The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure, layer, score object property, pattern grid and piano roll operations return a change flag.
