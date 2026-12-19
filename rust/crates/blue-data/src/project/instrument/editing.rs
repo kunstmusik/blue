@@ -1,7 +1,7 @@
 //! Authored arrangement changes and their private history inverses.
 mod references;
 
-use super::{Assignment, GENERIC, GenericInstrument};
+use super::{Assignment, Builder, GENERIC, GenericInstrument};
 use crate::project::{
     AssignmentKey, BlueData, ChangeKind, EditError, ProjectDocument,
     editing::{
@@ -11,11 +11,12 @@ use crate::project::{
     operation::{named, named_patch},
     xml::{Element, Writer, valid_text},
 };
+use crate::project::{BsbEdit, BsbInterface};
 use references::{
     ChannelIdentity, next_assignment, prepare_enable, prepare_removal, prepare_renumber,
 };
 use serde::{Deserialize, Serialize};
-use std::{cmp::Ordering, mem, sync::Arc};
+use std::{cmp::Ordering, collections::HashMap, mem, sync::Arc};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
@@ -26,6 +27,11 @@ use std::{cmp::Ordering, mem, sync::Arc};
 )]
 pub enum ArrangementEdit {
     Add {},
+    Bsb {
+        target: String,
+        #[serde(deserialize_with = "named")]
+        edit: BsbEdit,
+    },
     Paste {
         insert_after: Option<String>,
         clipboard: InstrumentClipboard,
@@ -50,6 +56,7 @@ pub enum ArrangementEdit {
 impl ArrangementEdit {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::Bsb { edit, .. } => edit.label(),
             Self::Add {} => "Add Instrument",
             Self::Paste { .. } => "Paste Instrument",
             Self::SetEnabled { enabled: true, .. } => "Enable Instrument",
@@ -118,6 +125,7 @@ pub struct ArrangementChange {
 #[serde(rename_all = "camelCase")]
 pub enum ArrangementActionKind {
     Add,
+    Bsb,
     Paste,
     Enable,
     Disable,
@@ -141,6 +149,10 @@ pub(in crate::project) struct ArrangementInverse {
 
 #[derive(Clone, Debug)]
 enum Restore {
+    Bsb {
+        key: NodeId,
+        state: Arc<Builder>,
+    },
     Attach(Arc<DetachedAssignment>),
     Detach {
         key: NodeId,
@@ -169,7 +181,38 @@ struct DetachedAssignment {
     restore_as: ArrangementActionKind,
 }
 
+fn subchannels(project: &BlueData) -> Vec<String> {
+    // Routing stores only a name. Neither the picker nor a direct write
+    // can distinguish two destinations with the same name.
+    let channels = std::iter::once(&project.mixer.master).chain(&project.mixer.subs);
+    let mut counts = HashMap::new();
+    for channel in channels.clone() {
+        *counts.entry(channel.name.as_str()).or_insert(0usize) += 1;
+    }
+    channels
+        .filter(|c| !c.name.is_empty() && counts[c.name.as_str()] == 1)
+        .map(|c| c.name.clone())
+        .collect()
+}
+
 impl ProjectDocument {
+    /// Return only the requested interface. A hidden Orchestra never needs a
+    /// complete set of widget trees for every assignment in the project.
+    pub fn bsb_interface(&self, target: &str) -> Result<BsbInterface, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, slot) = resolve(&self.document, &self.identities, target)?;
+        let builder = project.assignment.0[slot]
+            .instrument
+            .builder
+            .as_ref()
+            .ok_or(EditError::MissingBsbInstrument)?;
+        builder.interface.root.projection(
+            &builder.parameters,
+            builder.presets.as_ref(),
+            subchannels(project),
+        )
+    }
+
     pub fn arrangement_patch(&self, op: ArrangementEdit) -> ArrangementPatch {
         ArrangementPatch {
             document: self.document.clone(),
@@ -304,6 +347,26 @@ fn prepare(
 ) -> Result<Option<Restore>, EditError> {
     let assignments = &project.assignment.0;
     let restore = match edit {
+        ArrangementEdit::Bsb { target, edit } => {
+            let (key, slot) = resolve(document, index, target)?;
+            // A preset can update several bindings before encountering an
+            // invalid one. Only publish the complete, prepared instrument.
+            let mut state = assignments[slot]
+                .instrument
+                .builder
+                .clone()
+                .ok_or(EditError::MissingBsbInstrument)?;
+            let next = Arc::make_mut(&mut state);
+            if !next.interface.root.edit_controls(
+                &mut next.parameters,
+                &mut next.presets,
+                &subchannels(project),
+                edit,
+            )? {
+                return Ok(None);
+            }
+            Restore::Bsb { key, state }
+        }
         ArrangementEdit::Add {} => attach_new(
             project,
             index,
@@ -416,6 +479,15 @@ impl Restore {
         use ArrangementActionKind as Kind;
         let assignments = &mut project.assignment.0;
         Ok(match self {
+            Self::Bsb { key, state } => {
+                let active = assignments[assignment_slot(index, key)?]
+                    .instrument
+                    .builder
+                    .as_mut()
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let state = mem::replace(active, state);
+                (Self::Bsb { key, state }, key, Kind::Bsb)
+            }
             Self::Attach(detached) => {
                 let key = detached.keys.id();
                 if index.assignment_slot(key).is_some() || detached.slot > assignments.len() {

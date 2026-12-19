@@ -148,10 +148,11 @@ function load(xml, warnings = []) {
 }
 function inspect(project) {
   const arrangement = project.getArrangement();
+  const first = arrangement.size() ? arrangement.getInstrument(0) : null;
   return {
     title: project.getProjectProperties().title,
     scoreText: project.getScore()[0][0][0].getScoreText(),
-    instrumentText: arrangement.size() ? arrangement.getInstrument(0).getText() : null,
+    instrumentText: first ? (first.getInstrumentText?.() ?? first.getText()) : null,
     arrangementId: arrangement.size() ? arrangement.getInstrumentId(0) : null,
     parameterIds: parameters(project).map((p) => p.getUniqueId()),
   };

@@ -2,6 +2,8 @@ mod choices;
 mod label;
 mod lines;
 mod multi_value;
+mod performance;
+pub(in crate::project) mod projection;
 #[cfg(test)]
 mod tests;
 use super::{Element, Result, Writer};
@@ -106,7 +108,7 @@ fn color(node: &Element, name: &str, default: &str) -> Result<String> {
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Widget {
+pub(in crate::project) struct Widget {
     kind: String,
     meta: WidgetMetadata,
     settings: Settings,
@@ -504,6 +506,8 @@ impl Widget {
                         min
                     } else if value >= max {
                         max
+                    } else if resolution.value <= 0. {
+                        value
                     } else {
                         min + resolution.quantize(value - min, false)
                     };

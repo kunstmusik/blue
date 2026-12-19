@@ -3,6 +3,7 @@ mod audio_clip;
 mod auxiliary;
 mod blue_x7;
 mod bsb;
+pub use bsb::*;
 mod clips;
 mod coordinate;
 mod csd;

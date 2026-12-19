@@ -27,7 +27,7 @@ impl GenericInstrument {
             return Err(invalid_envelope());
         }
         if let Some(builder) = &mut self.builder {
-            for parameter in &mut builder.parameters {
+            for parameter in &mut std::sync::Arc::make_mut(builder).parameters {
                 place(&mut parameter.automation, origin, length, start, end)?;
             }
         }

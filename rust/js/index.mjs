@@ -87,12 +87,22 @@ export class BlueProject {
     return JSON.parse(this.#current().instrumentTargets());
   }
 
+  bsbInterface(target) {
+    return JSON.parse(this.#current().bsbInterface(target));
+  }
+
   copyInstrument(target) {
     return JSON.parse(this.#current().copyInstrument(target));
   }
 
   applyArrangement(patch) {
-    const input = JSON.stringify(patch, validateOptionalEditString);
+    const input = JSON.stringify(patch, (key, value) => {
+      validateOptionalEditString(key, value);
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new TypeError('Arrangement edits require finite numbers');
+      }
+      return value;
+    });
     const change = JSON.parse(this.#current().applyArrangement(input));
     if (change !== null) this.#active?.abort();
     return change;

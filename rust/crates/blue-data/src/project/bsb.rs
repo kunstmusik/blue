@@ -3,8 +3,11 @@ mod line;
 pub(super) use line::Line;
 mod preset;
 mod widget;
+pub use widget::projection::*;
+mod controls;
 use super::mixer::Parameter;
 use super::xml::{Element, Issue, Result, Writer};
+pub use controls::BsbEdit;
 pub(super) use preset::Preset;
 use widget::Widget;
 
@@ -15,7 +18,7 @@ pub(super) struct Interface {
     height: i64,
     style: String,
     snap: bool,
-    root: Widget,
+    pub(super) root: Widget,
 }
 
 impl Interface {

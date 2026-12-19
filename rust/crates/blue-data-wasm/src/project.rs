@@ -34,6 +34,13 @@ impl Project {
         Ok(serde_json::to_string(&self.0.instrument_targets())?)
     }
 
+    /// Return a detached BlueSynthBuilder interface for an assignment target.
+    #[wasm_bindgen(js_name=bsbInterface)]
+    pub fn bsb_interface(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.bsb_interface(target)?)?)
+    }
+
     /// Return a detached GenericInstrument clipboard without runtime keys.
     #[wasm_bindgen(js_name=copyInstrument)]
     pub fn copy_instrument(&self, target: &str) -> Result<String, JsError> {

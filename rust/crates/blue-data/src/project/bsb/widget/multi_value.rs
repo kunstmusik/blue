@@ -23,7 +23,7 @@ pub(super) struct Control<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-enum Orientation {
+pub(super) enum Orientation {
     Horizontal,
     Vertical,
 }
@@ -46,24 +46,24 @@ impl Orientation {
 
 #[derive(Clone, Debug)]
 pub(super) struct SliderBank {
-    orientation: Orientation,
-    min: f64,
-    max: f64,
-    resolution: Resolution,
-    length: i64,
-    gap: i64,
-    random: bool,
-    display: bool,
-    sliders: Vec<BankSlider>,
+    pub(super) orientation: Orientation,
+    pub(super) min: f64,
+    pub(super) max: f64,
+    pub(super) resolution: Resolution,
+    pub(super) length: i64,
+    pub(super) gap: i64,
+    pub(super) random: bool,
+    pub(super) display: bool,
+    pub(super) sliders: Vec<BankSlider>,
 }
 
 #[derive(Clone, Debug)]
-struct BankSlider {
-    meta: WidgetMetadata,
-    value: f64,
-    length: i64,
-    random: bool,
-    display: bool,
+pub(super) struct BankSlider {
+    pub(super) meta: WidgetMetadata,
+    pub(super) value: f64,
+    pub(super) length: i64,
+    pub(super) random: bool,
+    pub(super) display: bool,
 }
 
 impl SliderBank {
@@ -237,19 +237,19 @@ impl SliderBank {
 
 #[derive(Clone, Debug)]
 pub(super) struct XyController {
-    x: Axis,
-    y: Axis,
-    width: i64,
-    height: i64,
-    display: bool,
-    random: bool,
+    pub(super) x: Axis,
+    pub(super) y: Axis,
+    pub(super) width: i64,
+    pub(super) height: i64,
+    pub(super) display: bool,
+    pub(super) random: bool,
 }
 
 #[derive(Clone, Debug)]
-struct Axis {
-    value: f64,
-    min: f64,
-    max: f64,
+pub(super) struct Axis {
+    pub(super) value: f64,
+    pub(super) min: f64,
+    pub(super) max: f64,
 }
 
 impl Axis {

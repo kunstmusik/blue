@@ -1,0 +1,611 @@
+//! Detached BlueSynthBuilder controls and preset choices for performance editors.
+use super::{
+    Dial, Font, Settings, Widget, WidgetMetadata, binding_name, lines::Separator,
+    multi_value::Orientation, performance::Bindings,
+};
+use crate::project::{
+    EditError,
+    bsb::Preset,
+    mixer::{Parameter, Resolution},
+};
+use serde::Serialize;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BsbInterface {
+    pub widgets: Vec<BsbWidget>,
+    pub channels: Vec<String>,
+    pub presets: Vec<BsbPreset>,
+    pub selected_preset_id: Option<String>,
+    pub preset_modified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BsbPreset {
+    pub id: String,
+    pub name: String,
+    /// Folder labels followed by the preset name, in interface order.
+    pub path: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BsbWidget {
+    pub id: String,
+    pub name: String,
+    pub x: i64,
+    pub y: i64,
+    pub comment: String,
+    pub kind: BsbKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum BsbKind {
+    Group {
+        title: String,
+        title_enabled: bool,
+        width: i64,
+        height: i64,
+        background_color: String,
+        border_color: String,
+        label_text_color: String,
+        font: BsbFont,
+        children: Vec<BsbWidget>,
+    },
+    Label {
+        label: String,
+        font: BsbFont,
+    },
+    Knob {
+        min: f64,
+        max: f64,
+        value: f64,
+        width: i64,
+        label: String,
+        label_enabled: bool,
+        font: BsbFont,
+        randomizable: bool,
+        value_display_enabled: bool,
+        binding: BsbBinding,
+    },
+    Slider {
+        min: f64,
+        max: f64,
+        value: f64,
+        orientation: BsbOrientation,
+        length: i64,
+        resolution: BsbResolution,
+        randomizable: bool,
+        value_display_enabled: bool,
+        binding: BsbBinding,
+    },
+    SliderBank {
+        min: f64,
+        max: f64,
+        orientation: BsbOrientation,
+        length: i64,
+        gap: i64,
+        resolution: BsbResolution,
+        randomizable: bool,
+        value_display_enabled: bool,
+        automation_allowed: bool,
+        parameter_name: String,
+        sliders: Vec<BsbBankSlider>,
+    },
+    XyController {
+        x_axis: BsbAxis,
+        y_axis: BsbAxis,
+        width: i64,
+        height: i64,
+        randomizable: bool,
+        value_display_enabled: bool,
+        parameter_name: String,
+    },
+    Dropdown {
+        selected_index: usize,
+        font_size: i64,
+        randomizable: bool,
+        items: Vec<BsbDropdownItem>,
+        binding: BsbBinding,
+    },
+    CheckBox {
+        label: String,
+        selected: bool,
+        randomizable: bool,
+        binding: BsbBinding,
+    },
+    Value {
+        min: f64,
+        max: f64,
+        value: f64,
+        binding: BsbBinding,
+    },
+    TextField {
+        value: String,
+        width: i64,
+        lock: Option<BsbBindingLock>,
+    },
+    FileSelector {
+        path: String,
+        width: i64,
+        string_channel_enabled: bool,
+        lock: Option<BsbBindingLock>,
+    },
+    SubChannelDropdown {
+        channel_output: String,
+        lock: Option<BsbBindingLock>,
+    },
+    LineObject {
+        width: i64,
+        height: i64,
+        x_max: f64,
+        relative_x_values: bool,
+        leading_zero: bool,
+        locked: bool,
+        separator: BsbLineSeparator,
+        lines: Vec<BsbLine>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BsbFont {
+    pub name: String,
+    pub size: f64,
+    /// Java style bits (1 for bold and 2 for italic).
+    pub style: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BsbOrientation {
+    Horizontal,
+    Vertical,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BsbResolution {
+    pub text: String,
+    pub value: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BsbBinding {
+    /// Resolved parameter name, or the candidate name when there is no binding.
+    pub name: String,
+    pub parameter_id: Option<String>,
+    pub automation_allowed: bool,
+    pub automation_enabled: bool,
+    pub fixed_value: Option<f64>,
+    pub parameter_resolution: Option<f64>,
+    pub lock: Option<BsbBindingLock>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BsbBindingLock {
+    Ambiguous,
+    Automated,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BsbAxis {
+    pub min: f64,
+    pub max: f64,
+    pub value: f64,
+    pub binding: BsbBinding,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BsbBankSlider {
+    pub id: String,
+    pub name: String,
+    pub x: i64,
+    pub y: i64,
+    pub comment: String,
+    pub length: i64,
+    pub value: f64,
+    pub randomizable: bool,
+    pub value_display_enabled: bool,
+    pub automation_allowed: bool,
+    pub parameter_name: String,
+    pub binding: BsbBinding,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct BsbDropdownItem {
+    pub id: String,
+    pub name: String,
+    pub value: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum BsbLineSeparator {
+    Space,
+    Comma,
+    Quote,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BsbLine {
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub color: i32,
+    pub right_bound: bool,
+    pub end_points_linked: bool,
+    pub resolution: BsbResolution,
+    pub points: Vec<(f64, f64)>,
+    pub lock: Option<BsbBindingLock>,
+}
+
+impl Widget {
+    pub(in crate::project) fn projection(
+        &self,
+        parameters: &[Parameter],
+        presets: Option<&Preset>,
+        channels: Vec<String>,
+    ) -> Result<BsbInterface, EditError> {
+        let Settings::Group { children, .. } = &self.settings else {
+            unreachable!("the interface root is a group");
+        };
+        let projection = Projection {
+            bindings: Bindings::new(self, parameters),
+            parameters,
+        };
+        let widgets = projection.widgets(children);
+        let mut choices = Vec::new();
+        let mut selected_preset_id = None;
+        let mut preset_modified = false;
+        if let Some(Preset::Group {
+            selected,
+            modified,
+            children,
+            ..
+        }) = presets
+        {
+            selected_preset_id = (!selected.is_empty()).then(|| selected.clone());
+            preset_modified = *modified;
+            let mut remaining = super::MAX_EXPANDED_KEY_BYTES;
+            collect_presets(children, &mut Vec::new(), &mut choices, &mut remaining)?;
+        }
+        Ok(BsbInterface {
+            widgets,
+            channels,
+            presets: choices,
+            selected_preset_id,
+            preset_modified,
+        })
+    }
+}
+
+fn collect_presets(
+    nodes: &[Preset],
+    path: &mut Vec<String>,
+    choices: &mut Vec<BsbPreset>,
+    remaining: &mut usize,
+) -> Result<(), EditError> {
+    for node in nodes {
+        match node {
+            Preset::Value { name, id, .. } => {
+                path.push(name.clone());
+                // Repeated paths in the detached menu can be much larger
+                // than the single copy of each folder name in XML.
+                for component in path.iter() {
+                    *remaining = remaining
+                        .checked_sub(component.len() + size_of::<String>())
+                        .ok_or(EditError::BsbPresetPathsTooLarge)?;
+                }
+                choices.push(BsbPreset {
+                    id: id.clone(),
+                    name: name.clone(),
+                    path: path.clone(),
+                });
+                path.pop();
+            }
+            Preset::Group { name, children, .. } => {
+                path.push(name.clone());
+                collect_presets(children, path, choices, remaining)?;
+                path.pop();
+            }
+        }
+    }
+    Ok(())
+}
+
+struct Projection<'a> {
+    bindings: Bindings,
+    parameters: &'a [Parameter],
+}
+
+impl Projection<'_> {
+    fn widgets(&self, children: &[Widget]) -> Vec<BsbWidget> {
+        children.iter().map(|child| self.widget(child)).collect()
+    }
+
+    fn widget(&self, widget: &Widget) -> BsbWidget {
+        let meta = &widget.meta;
+        let binding = || self.binding(meta, "");
+        let lock = || self.replacement_lock(meta, "");
+        let kind = match &widget.settings {
+            Settings::Group {
+                title,
+                show,
+                width,
+                height,
+                colors: [background, border, label_text],
+                font,
+                children,
+            } => BsbKind::Group {
+                title: title.clone(),
+                title_enabled: *show,
+                width: *width,
+                height: *height,
+                background_color: background.clone(),
+                border_color: border.clone(),
+                label_text_color: label_text.clone(),
+                font: font.into(),
+                children: self.widgets(children),
+            },
+            Settings::Label(label, font) => BsbKind::Label {
+                label: label.clone(),
+                font: font.into(),
+            },
+            Settings::Number { min, max, value } => BsbKind::Value {
+                min: *min,
+                max: *max,
+                value: *value,
+                binding: binding(),
+            },
+            Settings::Dial {
+                min,
+                max,
+                value,
+                style,
+                random,
+                display,
+            } => match style {
+                Dial::Knob {
+                    width,
+                    label,
+                    show,
+                    font,
+                } => BsbKind::Knob {
+                    min: *min,
+                    max: *max,
+                    value: *value,
+                    width: *width,
+                    label: label.clone(),
+                    label_enabled: *show,
+                    font: font.into(),
+                    randomizable: *random,
+                    value_display_enabled: *display,
+                    binding: binding(),
+                },
+                Dial::Slider {
+                    axis,
+                    length,
+                    resolution,
+                } => BsbKind::Slider {
+                    min: *min,
+                    max: *max,
+                    value: *value,
+                    orientation: if *axis == "sliderWidth" {
+                        BsbOrientation::Horizontal
+                    } else {
+                        BsbOrientation::Vertical
+                    },
+                    length: *length,
+                    resolution: resolution.into(),
+                    randomizable: *random,
+                    value_display_enabled: *display,
+                    binding: binding(),
+                },
+            },
+            Settings::SliderBank(bank) => BsbKind::SliderBank {
+                min: bank.min,
+                max: bank.max,
+                orientation: match bank.orientation {
+                    Orientation::Horizontal => BsbOrientation::Horizontal,
+                    Orientation::Vertical => BsbOrientation::Vertical,
+                },
+                length: bank.length,
+                gap: bank.gap,
+                resolution: (&bank.resolution).into(),
+                randomizable: bank.random,
+                value_display_enabled: bank.display,
+                automation_allowed: meta.automate,
+                parameter_name: meta.parameter_name.clone(),
+                sliders: bank
+                    .sliders
+                    .iter()
+                    .enumerate()
+                    .map(|(index, slider)| BsbBankSlider {
+                        id: widget_id(&slider.meta),
+                        name: slider.meta.name.clone(),
+                        x: slider.meta.x,
+                        y: slider.meta.y,
+                        comment: slider.meta.comment.clone(),
+                        length: slider.length,
+                        value: slider.value,
+                        randomizable: slider.random,
+                        value_display_enabled: slider.display,
+                        automation_allowed: slider.meta.automate,
+                        parameter_name: slider.meta.parameter_name.clone(),
+                        binding: self.binding(meta, &format!("_{index}")),
+                    })
+                    .collect(),
+            },
+            Settings::XyController(xy) => BsbKind::XyController {
+                x_axis: BsbAxis {
+                    min: xy.x.min,
+                    max: xy.x.max,
+                    value: xy.x.value,
+                    binding: self.binding(meta, "X"),
+                },
+                y_axis: BsbAxis {
+                    min: xy.y.min,
+                    max: xy.y.max,
+                    value: xy.y.value,
+                    binding: self.binding(meta, "Y"),
+                },
+                width: xy.width,
+                height: xy.height,
+                randomizable: xy.random,
+                value_display_enabled: xy.display,
+                parameter_name: meta.parameter_name.clone(),
+            },
+            Settings::Dropdown(dropdown) => BsbKind::Dropdown {
+                selected_index: dropdown.selected,
+                font_size: dropdown.size,
+                randomizable: dropdown.random,
+                items: dropdown
+                    .items
+                    .iter()
+                    .map(|item| BsbDropdownItem {
+                        id: item.id.clone(),
+                        name: item.name.clone(),
+                        value: item.value.clone(),
+                    })
+                    .collect(),
+                binding: binding(),
+            },
+            Settings::Check {
+                label,
+                selected,
+                randomizable,
+            } => BsbKind::CheckBox {
+                label: label.clone(),
+                selected: *selected,
+                randomizable: *randomizable,
+                binding: binding(),
+            },
+            Settings::Text(value, width) => BsbKind::TextField {
+                value: value.clone(),
+                width: *width,
+                lock: lock(),
+            },
+            Settings::File {
+                path,
+                width,
+                channel,
+            } => BsbKind::FileSelector {
+                path: path.clone(),
+                width: *width,
+                string_channel_enabled: *channel,
+                lock: lock(),
+            },
+            Settings::Channel(channel_output) => BsbKind::SubChannelDropdown {
+                channel_output: channel_output.clone(),
+                lock: lock(),
+            },
+            Settings::Lines(lines) => BsbKind::LineObject {
+                width: lines.width,
+                height: lines.height,
+                x_max: lines.x_max,
+                relative_x_values: lines.relative,
+                leading_zero: lines.zero,
+                locked: lines.locked,
+                separator: match lines.separator {
+                    Separator::Space => BsbLineSeparator::Space,
+                    Separator::Comma => BsbLineSeparator::Comma,
+                    Separator::Quote => BsbLineSeparator::Quote,
+                },
+                lines: lines
+                    .lines
+                    .iter()
+                    .map(|line| BsbLine {
+                        name: line.name.clone(),
+                        min: line.min,
+                        max: line.max,
+                        color: line.color,
+                        right_bound: line.right_bound,
+                        end_points_linked: line.linked,
+                        resolution: (&line.resolution).into(),
+                        points: line.points.clone(),
+                        lock: self.replacement_lock(meta, &format!("_{}", line.name)),
+                    })
+                    .collect(),
+            },
+        };
+        BsbWidget {
+            id: widget_id(meta),
+            name: meta.name.clone(),
+            x: meta.x,
+            y: meta.y,
+            comment: meta.comment.clone(),
+            kind,
+        }
+    }
+
+    fn binding(&self, meta: &WidgetMetadata, suffix: &str) -> BsbBinding {
+        let (parameter, lock) = match self.bindings.resolve(&meta.name, suffix, true) {
+            Ok(Some(index)) => {
+                let parameter = &self.parameters[index];
+                let lock = parameter
+                    .automation
+                    .enabled
+                    .then_some(BsbBindingLock::Automated);
+                (Some(parameter), lock)
+            }
+            Ok(None) => (None, None),
+            Err(_) => (None, Some(BsbBindingLock::Ambiguous)),
+        };
+        let normalized_name = binding_name(&meta.name);
+        let candidate_name = if normalized_name.is_empty() {
+            &meta.name
+        } else {
+            normalized_name
+        };
+        let name =
+            parameter.map_or_else(|| format!("{candidate_name}{suffix}"), |p| p.name.clone());
+        BsbBinding {
+            name,
+            parameter_id: parameter.map(|p| p.id.clone()),
+            automation_allowed: meta.automate,
+            automation_enabled: parameter.is_some_and(|p| p.automation.enabled),
+            fixed_value: parameter.map(|p| p.automation.fixed),
+            parameter_resolution: parameter.map(|p| p.automation.resolution()),
+            lock,
+        }
+    }
+
+    fn replacement_lock(&self, meta: &WidgetMetadata, suffix: &str) -> Option<BsbBindingLock> {
+        self.bindings
+            .resolve(&meta.name, suffix, false)
+            .err()
+            .map(|_| BsbBindingLock::Ambiguous)
+    }
+}
+
+fn widget_id(meta: &WidgetMetadata) -> String {
+    meta.id
+        .clone()
+        .expect("the interface loader assigns child identities")
+}
+
+impl From<&Font> for BsbFont {
+    fn from(font: &Font) -> Self {
+        Self {
+            name: font.name.clone(),
+            size: font.size,
+            style: font.style,
+        }
+    }
+}
+
+impl From<&Resolution> for BsbResolution {
+    fn from(resolution: &Resolution) -> Self {
+        Self {
+            text: resolution.text.clone(),
+            value: resolution.value,
+        }
+    }
+}

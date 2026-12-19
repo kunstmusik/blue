@@ -1,9 +1,14 @@
+import type { BsbInterface } from './bsb.js';
+
+export type * from './bsb.js';
+
 export interface ProjectBindings {
   Project: new () => {
     loadXml(xml: string, label: string, idPrefix: string): string;
     inspect(): string;
     scoreTimeline(): string;
     instrumentTargets(): string;
+    bsbInterface(target: string): string;
     copyInstrument(target: string): string;
     applyArrangement(input: string): string;
     scoreTargets(): string;
@@ -471,13 +476,25 @@ export interface InstrumentClipboard {
   instrumentXml: string;
 }
 
+export type BsbEdit =
+  | { type: 'setValue'; widget: string; value: number }
+  | { type: 'setChecked'; widget: string; checked: boolean }
+  | { type: 'selectItem'; widget: string; item: string }
+  | { type: 'setText'; widget: string; value: string }
+  | { type: 'setChannel'; widget: string; channel: string }
+  | { type: 'setSlider'; widget: string; index: number; value: number }
+  | { type: 'setXy'; widget: string; x: number; y: number }
+  | { type: 'setLine'; widget: string; index: number; points: [number, number][] }
+  | { type: 'recall'; preset: string };
+
 export type ArrangementEdit =
   | { type: 'add' }
   | { type: 'setEnabled'; target: string; enabled: boolean }
   | { type: 'renumber'; target: string; id: string }
   | { type: 'rename'; target: string; name: string }
   | { type: 'remove'; target: string }
-  | { type: 'paste'; insertAfter?: string | null; clipboard: InstrumentClipboard };
+  | { type: 'paste'; insertAfter?: string | null; clipboard: InstrumentClipboard }
+  | { type: 'bsb'; target: string; edit: BsbEdit };
 
 export interface ArrangementPatch {
   document: string;
@@ -488,7 +505,7 @@ export interface ArrangementPatch {
 export interface ArrangementChange {
   /** The affected assignment's stable target. Removal invalidates this target. */
   target: string;
-  action: 'add' | 'paste' | 'enable' | 'disable' | 'renumber' | 'rename' | 'remove';
+  action: 'add' | 'paste' | 'enable' | 'disable' | 'renumber' | 'rename' | 'remove' | 'bsb';
 }
 
 export interface ScoreTarget {
@@ -581,6 +598,8 @@ export class BlueProject {
   inspect(): ProjectView;
   scoreTimeline(): TimelineGroup[];
   instrumentTargets(): InstrumentTarget[];
+  /** Inspect BlueSynthBuilder controls, bindings and presets by stable assignment target. */
+  bsbInterface(target: string): BsbInterface;
   /** Copy a GenericInstrument by stable target into an independent snapshot. */
   copyInstrument(target: string): InstrumentClipboard;
   /** Commit a revision-bound assignment edit and return its effect, or null when unchanged. */

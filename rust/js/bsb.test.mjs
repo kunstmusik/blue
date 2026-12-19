@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { BlueProject } from '@blue/project-wasm';
+import { builder, widget } from '../parity/project4.mjs';
+
+const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
+const targetXml = new URL('../crates/blue-data/tests/targets.blue', import.meta.url);
+
+function projectXml() {
+  const knob = widget(
+    'Knob',
+    'gain-knob',
+    '<objectName>gain</objectName><minimum>0</minimum><maximum>1</maximum>' +
+      '<value>0.25</value><automationAllowed>true</automationAllowed>',
+    2,
+  );
+  const group = widget('Group', 'controls', '<groupName>Controls</groupName>' + knob);
+  const parameters =
+    '<bsbParameterList><parameter name="gain" uniqueId="gain-param" min="0" max="1" value="0.25"/></bsbParameterList>';
+  const presets = `<presetGroup name="Presets" currentPresetUniqueId="initial">
+  <preset name="Initial" uniqueId="initial"><setting name="gain">ver2:0.25</setting></preset>
+  <presetGroup name="Scenes">
+    <preset name="Quiet" uniqueId="quiet"><setting name="gain">ver2:0.125</setting></preset>
+  </presetGroup>
+</presetGroup>`;
+  const instrument = builder(
+    group,
+    'a1 poscil &lt;gain&gt;, 660\nouts a1, a1',
+    parameters + presets,
+  );
+
+  return readFileSync(targetXml, 'utf8').replace(
+    '</arrangement>',
+    '<instrumentAssignment arrangementId="2">' +
+      instrument +
+      '</instrumentAssignment></arrangement>',
+  );
+}
+
+function nestedKnob(snapshot) {
+  const group = snapshot.widgets.find(({ id }) => id === 'controls');
+  assert.equal(group?.kind.type, 'group');
+  const knob = group.kind.children.find(({ id }) => id === 'gain-knob');
+  assert.equal(knob?.kind.type, 'knob');
+  return knob;
+}
+
+test(
+  'BlueSynthBuilder WASM edits update a nested binding and the next CSD across reload',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    const raw = new bindings.Project();
+    t.after(() => {
+      raw.free();
+      doc.close();
+    });
+
+    const xml = projectXml();
+    const report = doc.load(xml, 'builder.blue', 'bsb');
+    assert.ok(report.ok, JSON.stringify(report.diagnostics));
+    const [generic, instrument] = doc.instrumentTargets();
+    const target = instrument.id;
+    assert.throws(() => doc.bsbInterface(generic.id));
+    const state = () => doc.bsbInterface(target);
+    const start = state();
+    assert.equal(start.selectedPresetId, 'initial');
+    assert.equal(start.presetModified, false);
+    assert.deepEqual(
+      start.presets.find(({ id }) => id === 'quiet'),
+      {
+        id: 'quiet',
+        name: 'Quiet',
+        path: ['Scenes', 'Quiet'],
+      },
+    );
+
+    const widget = nestedKnob(start).id;
+    assert.equal(nestedKnob(start).kind.value, 0.25);
+    assert.equal(nestedKnob(start).kind.binding.fixedValue, 0.25);
+    assert.equal(nestedKnob(start).kind.binding.parameterId, 'gain-param');
+    start.widgets.length = 0;
+    assert.equal(nestedKnob(state()).id, widget);
+
+    const setValue = (value) => ({ type: 'setValue', widget, value });
+    const envelope = () => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision };
+    };
+    const patch = (edit) => ({ ...envelope(), op: { type: 'bsb', target, edit } });
+    const submit = (edit) => doc.applyArrangement(patch(edit));
+    const initialXml = doc.saveXml();
+    const originalPatch = patch(setValue(0.75));
+    const pending = doc.compile();
+
+    assert.equal(submit(setValue(0.25)), null);
+    assert.throws(() => submit({ ...setValue(0.75), widget: 'missing' }));
+    for (const invalid of [
+      setValue(NaN),
+      { type: 'setXy', widget, x: Infinity, y: 0 },
+      { type: 'setLine', widget, index: 0, points: [[0, -Infinity]] },
+    ]) {
+      assert.throws(() => submit(invalid), {
+        name: 'TypeError',
+        message: 'Arrangement edits require finite numbers',
+      });
+    }
+    assert.equal(doc.revision(), originalPatch.revision);
+    assert.equal(doc.saveXml(), initialXml);
+    const initialCsd = await pending;
+    assert.match(initialCsd, /gk_blue_auto0 init 0\.25\b/);
+
+    const compiling = doc.compile();
+    assert.deepEqual(doc.applyArrangement(originalPatch), { target, action: 'bsb' });
+    await assert.rejects(compiling, { name: 'AbortError' });
+    assert.throws(() => doc.applyArrangement(originalPatch), /stale/i);
+    assert.equal(doc.instrumentTargets()[1].id, target);
+    assert.equal(nestedKnob(state()).kind.value, 0.75);
+    assert.equal(nestedKnob(state()).kind.binding.fixedValue, 0.75);
+    assert.equal(nestedKnob(state()).kind.binding.parameterId, 'gain-param');
+    assert.equal(state().presetModified, true);
+    assert.match(await doc.compile(), /gk_blue_auto0 init 0\.75\b/);
+
+    assert.deepEqual(submit({ type: 'recall', preset: 'quiet' }), { target, action: 'bsb' });
+    assert.equal(submit({ type: 'recall', preset: 'quiet' }), null);
+    const recalled = state();
+    assert.equal(recalled.selectedPresetId, 'quiet');
+    assert.equal(recalled.presetModified, false);
+    assert.equal(nestedKnob(recalled).kind.value, 0.125);
+    assert.equal(nestedKnob(recalled).kind.binding.fixedValue, 0.125);
+    const saved = doc.saveXml();
+    const csd = await doc.compile();
+    assert.match(csd, /gk_blue_auto0 init 0\.125\b/);
+    assert.ok(doc.load(saved, 'reopened.blue', 'reopened').ok);
+    const reopenedTarget = doc.instrumentTargets()[1].id;
+    assert.notEqual(reopenedTarget, target);
+    assert.throws(() => doc.bsbInterface(target));
+    assert.throws(() => doc.applyArrangement(originalPatch), /wrong document/i);
+    assert.deepEqual(doc.bsbInterface(reopenedTarget), recalled);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), csd);
+
+    assert.ok(JSON.parse(raw.loadXml(xml, 'strict.blue', 'strict')).ok);
+    const [, rawTarget] = JSON.parse(raw.instrumentTargets());
+    assert.equal(nestedKnob(JSON.parse(raw.bsbInterface(rawTarget.id))).id, widget);
+    const baseline = raw.saveXml();
+    const { document, revision } = JSON.parse(raw.patch(undefined, '{}'));
+    for (const edit of [
+      ['setValue', widget, 0.75],
+      { ...setValue(0.75), parameterId: 'gain-param' },
+      { type: 'restore', widget },
+      setValue(null),
+    ]) {
+      const op = { type: 'bsb', target: rawTarget.id, edit };
+      assert.throws(() => raw.applyArrangement(JSON.stringify({ document, revision, op })));
+      assert.equal(raw.revision(), revision);
+      assert.equal(raw.saveXml(), baseline);
+    }
+  },
+);

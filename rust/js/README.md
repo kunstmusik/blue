@@ -31,6 +31,19 @@ Pass the stable ID in `project.patch(null, { instrument: { target: id, text } })
 
 Use `applyArrangement({ document, revision, op })` to add a GenericInstrument, change an assignment’s enabled state, renumber, rename, remove or paste. Capture `document` and `revision` with `patch(null, {})`. Use stable IDs in `op.target` and `op.insertAfter`. Renumbering preserves the stable ID. Use `copyInstrument(target)` to capture a GenericInstrument with its authored opcodes. Paste allocates a fresh assignment ID and stable target and accepts an optional insertion anchor. The arrangement method returns `{ target, action }` for a commit or `null` when unchanged. Rejected and unchanged commands preserve the revision and pending compilation.
 
+Use `bsbInterface(target)` to inspect a BlueSynthBuilder by its stable assignment ID. The snapshot includes nested widgets, bound parameter IDs and fixed values, available subchannels and authored presets. Use widget or preset IDs from that snapshot when editing. For example, submit a changed knob value with the current document and revision.
+
+```js
+const { document, revision } = project.patch(null, {});
+project.applyArrangement({
+  document,
+  revision,
+  op: { type: 'bsb', target, edit: { type: 'setValue', widget, value: 0.75 } },
+});
+```
+
+Use `{ type: 'recall', preset }` as the edit to recall a preset in one operation. Reads and no-ops leave pending compilation intact. A successful edit returns `{ target, action: 'bsb' }`, invalidates pending compilation and is reflected in the next compile or save. A new load requires a fresh assignment target and revision.
+
 Use `scoreTimeline()` for a detached snapshot of groups, layers and objects. Each object's `kind` is its fully qualified type and `color` is a signed 32-bit integer. Nested PolyObject layers use local beats. Track layers report audio clip counts and pattern layers show each source once. Only GenericScores have a non-null `target`. Match it to a `scoreTargets()` ID for text or pass it to `patch()`. Refresh the snapshot after a successful load.
 
 Supply a fresh ID prefix per load. A failed replacement preserves the last good XML for inspection and recovery. Load valid XML again before compiling. Keep the original input for fallback. The first assignment fields `arrangementId` and `instrumentText` are null if there are no instruments. A title edit works even when `scoreTargets()` is empty. Use `scoreTargets()` for detached snapshots of all timeline GenericScores in depth-first order, including nested PolyObjects. Select by opaque `id` even when names repeat. A successful load replaces the IDs.

@@ -3,6 +3,7 @@ mod envelope;
 mod library;
 use super::bsb::{Interface, Preset};
 use super::mixer::Parameter;
+use std::sync::Arc;
 const BSB: &str = "blue.orchestra.BlueSynthBuilder";
 use super::opcode::OpcodeList;
 use super::xml::{Element, Issue, Result, Writer};
@@ -180,7 +181,7 @@ pub(super) struct GenericInstrument {
     pub(super) global_sco: String,
     pub text: String,
     pub(super) always_on: String,
-    builder: Option<Box<Builder>>,
+    builder: Option<Arc<Builder>>,
     pub(super) blue_x7: Option<Box<super::blue_x7::BlueX7>>,
     pub(super) opcodes: OpcodeList,
 }
@@ -319,7 +320,7 @@ impl GenericInstrument {
             {
                 return Err(node.unsupported("generated parameter identity conflict"));
             }
-            Some(Box::new(Builder {
+            Some(Arc::new(Builder {
                 parameters,
                 editable: node.attr("editEnabled").is_none() || node.attr_bool("editEnabled")?,
                 interface,

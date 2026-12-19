@@ -3,18 +3,18 @@ use crate::project::{bsb::Line, format::blue_number};
 
 #[derive(Clone, Debug)]
 pub(super) struct Lines {
-    width: i64,
-    height: i64,
-    x_max: f64,
-    relative: bool,
-    zero: bool,
-    locked: bool,
-    separator: Separator,
-    lines: Vec<Line>,
+    pub(super) width: i64,
+    pub(super) height: i64,
+    pub(super) x_max: f64,
+    pub(super) relative: bool,
+    pub(super) zero: bool,
+    pub(super) locked: bool,
+    pub(super) separator: Separator,
+    pub(super) lines: Vec<Line>,
 }
 
 #[derive(Clone, Debug)]
-enum Separator {
+pub(super) enum Separator {
     Space,
     Comma,
     Quote,

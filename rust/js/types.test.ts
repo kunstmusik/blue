@@ -1,5 +1,7 @@
 import {
   BlueProject,
+  type BsbEdit,
+  type BsbInterface,
   type HostSession,
   type PianoFieldDefinition,
   type PianoFieldValue,
@@ -37,7 +39,36 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         op: { type: 'resizeLeft', end: 2 },
       });
     }
-    for (const { id, text } of project.instrumentTargets()) {
+    for (const { id, kind, text } of project.instrumentTargets()) {
+      if (kind === 'blue.orchestra.BlueSynthBuilder') {
+        const surface: BsbInterface = project.bsbInterface(id);
+        const { document, revision } = project.patch(null, {});
+        const widget = surface.widgets[0];
+        if (widget?.kind.type === 'knob') {
+          const edit: BsbEdit = {
+            type: 'setValue',
+            widget: widget.id,
+            value: widget.kind.value,
+          };
+          project.applyArrangement({ document, revision, op: { type: 'bsb', target: id, edit } });
+          // @ts-expect-error numeric widget values must be numbers
+          const invalid: BsbEdit = { type: 'setValue', widget: widget.id, value: '0.5' };
+          project.applyArrangement({
+            document,
+            revision,
+            op: { type: 'bsb', target: id, edit: invalid },
+          });
+        }
+        for (const { id: preset } of surface.presets) {
+          const change = project.applyArrangement({
+            document,
+            revision: project.revision(),
+            op: { type: 'bsb', target: id, edit: { type: 'recall', preset } },
+          });
+          if (change !== null && change.action !== 'bsb')
+            throw new Error('Expected a control edit');
+        }
+      }
       if (text !== null) {
         const patch = project.patch(null, {
           instrument: { target: id, text, comment: '', globalOrc: 'giTest init 1', globalSco: '' },

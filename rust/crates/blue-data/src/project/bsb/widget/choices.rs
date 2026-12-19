@@ -3,15 +3,15 @@ use super::{Element, HashSet, Result, Writer, label};
 #[derive(Clone, Debug)]
 pub(super) struct Dropdown {
     pub selected: usize,
-    size: i64,
-    random: bool,
+    pub(super) size: i64,
+    pub(super) random: bool,
     pub items: Vec<Item>,
 }
 #[derive(Clone, Debug)]
 pub(super) struct Item {
-    id: String,
-    name: String,
-    value: String,
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) value: String,
 }
 
 impl Dropdown {

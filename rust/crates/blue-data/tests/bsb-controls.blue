@@ -1,0 +1,132 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Control study</title>
+    <sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate><diskKsmps>1</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.BlueSynthBuilder" editEnabled="false">
+        <name>Signal</name>
+        <comment>Check the gain after reopening.</comment>
+        <instrumentText>aTone poscil 0.16 * &lt;gain&gt;, 440
+outs aTone, aTone
+; other controls &lt;partials_0&gt; &lt;weights_1&gt; &lt;padX&gt; &lt;padY&gt; &lt;wave&gt; &lt;amount&gt; &lt;desc&gt; &lt;envelope_curve&gt;</instrumentText>
+        <graphicInterface editEnabled="false">
+          <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup" uniqueId="section">
+              <x>12</x><y>12</y>
+              <groupName>Oscillator</groupName><height>20</height><width>20</width>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="gain-control" version="2">
+                <objectName>gain</objectName><x>10</x><y>10</y>
+                <minimum>0</minimum><maximum>1</maximum><value>0.25</value>
+                <label>Gain</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>
+                <valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" uniqueId="head" version="2">
+                <x>90</x><y>14</y>
+                <label>Signal</label><font><name>Missing Blue Font</name><size>14</size><style>3</style></font>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="amount" version="2">
+                <objectName>amount</objectName><x>90</x><y>39</y>
+                <value>0.1</value><bdresolution>0.05</bdresolution><sliderWidth>95</sliderWidth><valueDisplayEnabled>true</valueDisplayEnabled>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBCheckBox" uniqueId="tone">
+                <objectName>tone</objectName><x>90</x><y>76</y>
+                <label>Accent</label><selected>true</selected>
+              </bsbObject>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBDropdown" uniqueId="wave" version="2">
+              <objectName>wave</objectName><x>12</x><y>158</y>
+              <selectedIndex>0</selectedIndex>
+              <bsbDropdownItemList><bsbDropdownItem uniqueId="sine"><name>Sine</name><value>1</value></bsbDropdownItem>
+                <bsbDropdownItem uniqueId="square"><name>Square</name><value>2</value></bsbDropdownItem></bsbDropdownItemList>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBSubChannelDropdown" uniqueId="out">
+              <objectName>out</objectName><x>116</x><y>158</y>
+              <channelOutput>Master</channelOutput>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBTextField" uniqueId="note">
+              <objectName>desc</objectName><x>12</x><y>201</y>
+              <value>Example</value><textFieldWidth>102</textFieldWidth>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBFileSelector" uniqueId="sample">
+              <objectName>sample</objectName><x>123</x><y>201</y>
+              <fileName>tone.wav</fileName><textFieldWidth>102</textFieldWidth>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBXYController" uniqueId="pad" version="2">
+              <objectName>pad</objectName><x>274</x><y>12</y>
+              <xValue>0.3</xValue><yValue>0.7</yValue><width>124</width><height>112</height><valueDisplayEnabled>true</valueDisplayEnabled>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBVSlider" uniqueId="mix" version="2">
+              <objectName>mix</objectName><x>410</x><y>12</y>
+              <sliderHeight>100</sliderHeight><value>0.4</value><bdresolution>0.1</bdresolution>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSliderBank" uniqueId="H-bank">
+              <objectName>partials</objectName><x>274</x><y>158</y>
+              <sliderWidth>100</sliderWidth><gap>5</gap><bdresolution>0.125</bdresolution><valueDisplayEnabled>true</valueDisplayEnabled>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="H-a" version="2">
+                <x>0</x><y>0</y>
+                <value>0.25</value>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider" uniqueId="H-b" version="2">
+                <x>0</x><y>0</y>
+                <value>0.75</value>
+              </bsbObject>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBVSliderBank" uniqueId="V-bank">
+              <objectName>weights</objectName><x>479</x><y>12</y>
+              <sliderHeight>100</sliderHeight><gap>5</gap><bdresolution>0.125</bdresolution><valueDisplayEnabled>true</valueDisplayEnabled>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBVSlider" uniqueId="V-a" version="2">
+                <x>0</x><y>0</y>
+                <value>0.25</value>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBVSlider" uniqueId="V-b" version="2">
+                <x>0</x><y>0</y>
+                <value>0.75</value>
+              </bsbObject>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBValue" uniqueId="depth">
+              <objectName>depth</objectName><x>487</x><y>169</y>
+              <defaultValue>0.33</defaultValue>
+            </bsbObject>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLineObject" uniqueId="envelope">
+              <objectName>envelope</objectName><x>12</x><y>249</y>
+              <canvasWidth>324</canvasWidth><canvasHeight>98</canvasHeight><locked>false</locked>
+              <lines><line varName="curve" version="2" min="0" max="1" bdresolution="0.01" rightBound="true" color="0x68cba6ff"><points>0,0 0.25,1 1,0</points></line></lines>
+            </bsbObject>
+          </bsbObject>
+        </graphicInterface>
+        <parameterList><parameter name="gain" uniqueId="gain-id" min="0" max="1" value="0.25" bdresolution="-1"/></parameterList>
+        <presetGroup name="Presets" currentPresetUniqueId="soft" currentPresetModified="false">
+          <presetGroup name="Dynamics">
+            <preset name="Soft" uniqueId="soft">
+              <setting name="gain">ver2:0.25</setting>
+              <setting name="wave">id:sine</setting>
+            </preset>
+            <preset name="Loud" uniqueId="loud">
+              <setting name="gain">ver2:0.5</setting>
+              <setting name="wave">id:square</setting>
+              <setting name="pad">ver2:0.75:0.25</setting>
+              <setting name="partials">0.75:0.25</setting>
+            </preset>
+          </presetGroup>
+        </presetGroup>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+      <name>Score</name><timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+          <name>Tone</name><score>i1 0 0.5</score>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>
