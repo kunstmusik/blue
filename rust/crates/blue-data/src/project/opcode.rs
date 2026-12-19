@@ -2,7 +2,6 @@
 //! XML normalization and formatting follow @blue/data/src/opcodes (MIT).
 mod legacy;
 mod names;
-use super::mixer::{Entry, Mixer};
 use super::{
     BlueData,
     instrument::Arrangement,
@@ -12,6 +11,22 @@ use std::borrow::Cow;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct OpcodeList(Vec<Opcode>);
+
+#[derive(Default)]
+pub(super) struct OpcodeCompilation {
+    list: OpcodeList,
+    counter: usize,
+}
+
+impl OpcodeCompilation {
+    pub(super) fn append_effect(&mut self, local: &OpcodeList, code: &mut String) {
+        names::append_effect(&mut self.list, local, code, &mut self.counter);
+    }
+
+    pub(super) fn render(&self) -> String {
+        self.list.render()
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Opcode {
@@ -237,9 +252,11 @@ impl BlueData {
     pub(super) fn compile_opcodes<'a>(
         &'a self,
         mut arrangement: Cow<'a, Arrangement>,
-    ) -> (Cow<'a, Arrangement>, Cow<'a, Mixer>, String) {
-        let mut list = self.opcodes.clone();
-        let mut counter = 0;
+    ) -> (Cow<'a, Arrangement>, OpcodeCompilation) {
+        let mut opcodes = OpcodeCompilation {
+            list: self.opcodes.clone(),
+            ..OpcodeCompilation::default()
+        };
         if arrangement.iter().any(|a| {
             a.enabled && (!a.instrument.opcodes.0.is_empty() || a.instrument.has_widgets())
         }) {
@@ -252,50 +269,14 @@ impl BlueData {
                     base
                 });
                 base += a.instrument.control_count();
-                names::append(&mut list, &mut a.instrument, &mut counter, a.private);
+                names::append(
+                    &mut opcodes.list,
+                    &mut a.instrument,
+                    &mut opcodes.counter,
+                    a.private,
+                );
             }
         }
-        let mut mixer = Cow::Borrowed(&self.mixer);
-        let m = &self.mixer;
-        let needs_effect_merge = m.enabled
-            && m.sources
-                .iter()
-                .chain(&m.subs)
-                .chain([&m.master])
-                .flat_map(|c| c.chains.iter().flatten())
-                .any(|item| match item {
-                    Entry::Effect(fx) => {
-                        fx.enabled && !fx.code.is_empty() && !fx.opcodes.0.is_empty()
-                    }
-                    Entry::Send(_) => false,
-                });
-        if needs_effect_merge {
-            let copy = mixer.to_mut();
-            let mut subs = copy
-                .subs
-                .iter_mut()
-                .map(|c| (c.name.clone(), c))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            let ordered = m
-                .render_subs()
-                .into_iter()
-                .filter_map(|c| subs.remove(&c.name));
-            for channel in copy
-                .sources
-                .iter_mut()
-                .chain(ordered)
-                .chain([&mut copy.master])
-            {
-                for item in channel.chains.iter_mut().flatten() {
-                    if let Entry::Effect(fx) = item
-                        && fx.enabled
-                        && !fx.code.is_empty()
-                    {
-                        names::append_effect(&mut list, fx, &mut counter);
-                    }
-                }
-            }
-        }
-        (arrangement, mixer, list.render())
+        (arrangement, opcodes)
     }
 }

@@ -684,3 +684,17 @@ The document SHALL address mixer entries by document-local identity and publish 
 
 - **WHEN** a command targets an obsolete entry or revision, an invalid destination or deletion of a referenced parameter
 - **THEN** the document, history and live targets remain unchanged
+
+### Requirement: Project effect editing
+
+The document SHALL apply an edit to one identified project effect as one reversible change, protecting sibling effects, bindings and previously authored opcode content.
+
+#### Scenario: Change a project effect
+
+- **WHEN** a knob value or a complete validated definition is submitted at the current revision
+- **THEN** only that effect changes, generated CSD uses the new values and undo and redo restore the exact previous and next states
+
+#### Scenario: Reject invalid or stale effect changes
+
+- **WHEN** a send, deleted entry, stale revision, invalid field or unsafe widget operation is submitted
+- **THEN** the document and history remain unchanged

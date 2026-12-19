@@ -1,10 +1,12 @@
 mod automation;
 mod editing;
+mod effect_editing;
 pub(super) use editing::MixerAction;
 pub use editing::{
     MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPatch,
     MixerSnapshot, MixerTap,
 };
+pub use effect_editing::{EffectEdit, EffectSnapshot};
 mod resolution;
 pub(super) use automation::{Automation, Parameter};
 use automation::{PARAMETERS, ParameterDefault};

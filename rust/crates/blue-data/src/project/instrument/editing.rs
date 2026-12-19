@@ -6,7 +6,13 @@ pub(in crate::project) use references::check_always_on;
 use super::{Assignment, Builder, GENERIC, GenericInstrument};
 use crate::project::{
     AssignmentKey, BlueData, ChangeKind, EditError, ProjectDocument,
-    bsb::validate_preset_paths,
+    bsb::{
+        editing::{
+            removes_assigned_binding, reserve_new_bindings, subchannels, validate_design_depth,
+            verify_design_links,
+        },
+        validate_preset_paths,
+    },
     editing::{
         identity::{DetachedKeys, IdentityIndex, NodeId},
         target_key,
@@ -19,12 +25,7 @@ use references::{
     ChannelIdentity, next_assignment, prepare_enable, prepare_removal, prepare_renumber,
 };
 use serde::{Deserialize, Serialize};
-use std::{
-    cmp::Ordering,
-    collections::{HashMap, HashSet},
-    mem,
-    sync::Arc,
-};
+use std::{cmp::Ordering, mem, sync::Arc};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
@@ -187,174 +188,6 @@ struct DetachedAssignment {
     keys: DetachedKeys,
     slot: usize,
     restore_as: ArrangementActionKind,
-}
-
-fn subchannels(project: &BlueData) -> Vec<String> {
-    // Routing stores only a name. Neither the picker nor a direct write
-    // can distinguish two destinations with the same name.
-    let channels = std::iter::once(&project.mixer.master).chain(&project.mixer.subs);
-    let mut counts = HashMap::new();
-    for channel in channels.clone() {
-        *counts.entry(channel.name.as_str()).or_insert(0usize) += 1;
-    }
-    channels
-        .filter(|c| !c.name.is_empty() && counts[c.name.as_str()] == 1)
-        .map(|c| c.name.clone())
-        .collect()
-}
-
-fn reserve_new_bindings(project: &BlueData, slot: usize, next: &mut Builder) {
-    let existing = project.assignment.0[slot].instrument.parameters();
-    let old: HashSet<_> = existing.iter().map(|p| p.id.as_str()).collect();
-    if next.parameters.iter().all(|p| old.contains(p.id.as_str())) {
-        return;
-    }
-    let mut used = HashSet::new();
-    for owner in &project.assignment.0 {
-        let instrument = &owner.instrument;
-        used.extend(instrument.parameters().iter().map(|p| p.id.clone()));
-        if let Some(voice) = &instrument.blue_x7 {
-            used.extend(voice.parameters(0.).into_iter().map(|(id, _, _)| id));
-        }
-    }
-    let mixer = &project.mixer;
-    for channel in mixer
-        .sources
-        .iter()
-        .chain(&mixer.subs)
-        .chain([&mixer.master])
-    {
-        channel.visit_controls(true, |id, _, _, _| {
-            used.insert(id.to_owned());
-        });
-    }
-    // Legacy files can retain lanes whose original owner is missing. New
-    // controls must not silently take ownership of those lanes.
-    used.extend(project.automation_ids().into_iter().map(str::to_owned));
-    let mut suffix = 0;
-    for p in &mut next.parameters {
-        if old.contains(p.id.as_str()) {
-            continue;
-        }
-        loop {
-            if !p.id.is_empty() && used.insert(p.id.clone()) {
-                break;
-            }
-            suffix += 1;
-            p.id = format!("bsb-design-{suffix}");
-        }
-    }
-}
-
-fn validate_design_depth(next: &Builder) -> Result<(), EditError> {
-    // Match the real nesting depth when adding descendants. Keep the writer's
-    // project-wide byte and node check at the existing file boundary.
-    let mut w = Writer::default();
-    let path = [
-        "blueData",
-        "arrangement",
-        "instrumentAssignment",
-        "instrument",
-    ];
-    for name in path {
-        w.open(name, &[]);
-    }
-    next.interface.write(&mut w);
-    if let Some(presets) = &next.presets {
-        presets.write(&mut w);
-    }
-    for name in path.into_iter().rev() {
-        w.close(name);
-    }
-    Element::parse(&w.finish()).map_err(|_| EditError::InvalidBsbDesign)?;
-    Ok(())
-}
-
-/// A design edit may remove bindings. Keep code and score references valid
-/// without rewriting arbitrary code or discarding an automation lane.
-fn verify_design_links(
-    project: &BlueData,
-    slot: usize,
-    next: &Builder,
-    edit: &BsbEdit,
-) -> Result<(), EditError> {
-    let voice = &project.assignment.0[slot].instrument;
-    if matches!(edit, BsbEdit::PasteWidgets { .. }) {
-        voice
-            .builder
-            .as_ref()
-            .ok_or(EditError::MissingBsbInstrument)?
-            .interface
-            .root
-            .validate_paste(
-                &next.interface.root,
-                &subchannels(project),
-                [
-                    &voice.text,
-                    &voice.always_on,
-                    &voice.global_orc,
-                    &voice.global_sco,
-                ],
-            )?;
-    }
-    if matches!(edit, BsbEdit::MakeGroup { .. } | BsbEdit::BreakGroup { .. })
-        && !voice
-            .builder
-            .as_ref()
-            .ok_or(EditError::MissingBsbInstrument)?
-            .interface
-            .root
-            .preserves_substitution_order(&next.interface.root)
-    {
-        return Err(EditError::BsbDesignConflict);
-    }
-    if matches!(
-        edit,
-        BsbEdit::RemoveWidgets { .. } | BsbEdit::RenameWidget { .. }
-    ) {
-        let before = voice
-            .builder
-            .as_ref()
-            .ok_or(EditError::MissingBsbInstrument)?
-            .interface
-            .root
-            .design_replacement_keys();
-        let after = next.interface.root.design_replacement_keys();
-        let buffers = [
-            &voice.text,
-            &voice.always_on,
-            &voice.global_orc,
-            &voice.global_sco,
-        ];
-        let values = next.interface.root.design_replacement_values();
-        for key in before.difference(&after) {
-            let token = format!("<{key}>");
-            if buffers
-                .into_iter()
-                .chain(&values)
-                .any(|s| s.contains(&token))
-            {
-                return Err(EditError::BsbDesignConflict);
-            }
-        }
-    }
-    if matches!(
-        edit,
-        BsbEdit::RemoveWidgets { .. } | BsbEdit::SetProperty { .. }
-    ) {
-        let live: std::collections::HashSet<_> =
-            next.parameters.iter().map(|p| p.id.as_str()).collect();
-        let removed: std::collections::HashSet<_> = voice
-            .parameters()
-            .iter()
-            .map(|p| p.id.as_str())
-            .filter(|id| !live.contains(id))
-            .collect();
-        if !removed.is_empty() && project.references_automation(&removed) {
-            return Err(EditError::ArrangementAutomationReference);
-        }
-    }
-    Ok(())
 }
 
 impl ProjectDocument {
@@ -543,13 +376,17 @@ fn prepare(
                 .builder
                 .clone()
                 .ok_or(EditError::MissingBsbInstrument)?;
+            let voice = &assignments[slot].instrument;
+            let original = voice
+                .builder
+                .as_ref()
+                .ok_or(EditError::MissingBsbInstrument)?;
+            let channels = subchannels(project);
             let next = Arc::make_mut(&mut state);
-            if !next.interface.edit(
-                &mut next.parameters,
-                &mut next.presets,
-                &subchannels(project),
-                edit,
-            )? {
+            if !next
+                .interface
+                .edit(&mut next.parameters, &mut next.presets, &channels, edit)?
+            {
                 return Ok(None);
             }
             if matches!(
@@ -559,7 +396,7 @@ fn prepare(
                     | BsbEdit::SetProperty { .. }
                     | BsbEdit::RenameWidget { .. }
             ) {
-                reserve_new_bindings(project, slot, next);
+                reserve_new_bindings(project, &original.parameters, &mut next.parameters);
             }
             if matches!(
                 edit,
@@ -568,13 +405,41 @@ fn prepare(
                     | BsbEdit::MakeGroup { .. }
                     | BsbEdit::PasteWidgets { .. }
             ) {
-                validate_design_depth(next)?;
+                validate_design_depth(
+                    &next.interface,
+                    next.presets.as_ref(),
+                    &[
+                        "blueData",
+                        "arrangement",
+                        "instrumentAssignment",
+                        "instrument",
+                    ],
+                )?;
             }
             if matches!(edit, BsbEdit::Presets { .. }) {
                 validate_preset_paths(next.presets.as_ref())?;
             }
-            verify_design_links(project, slot, next, edit)?;
-            let code = &assignments[slot].instrument.always_on;
+            verify_design_links(
+                &original.interface,
+                &next.interface,
+                edit,
+                &channels,
+                [
+                    &voice.text,
+                    &voice.always_on,
+                    &voice.global_orc,
+                    &voice.global_sco,
+                ]
+                .map(String::as_str),
+            )?;
+            if matches!(
+                edit,
+                BsbEdit::RemoveWidgets { .. } | BsbEdit::SetProperty { .. }
+            ) && removes_assigned_binding(project, &original.parameters, &next.parameters)
+            {
+                return Err(EditError::ArrangementAutomationReference);
+            }
+            let code = &voice.always_on;
             if code.contains('<') {
                 references::check_builder(project, slot, next, code, false)?;
             }

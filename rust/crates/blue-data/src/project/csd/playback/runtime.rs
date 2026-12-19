@@ -35,10 +35,11 @@ impl BlueData {
             ));
         }
         let (header, count) = audio_header(&self.properties, Profile::Realtime)?;
-        let (arrangement, mixer, opcodes) =
+        let (arrangement, opcodes) =
             self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment));
-        let mut instruments = orchestra::render(&arrangement, &mixer, count, false, 0., shared)?;
-        let opcodes = super::super::opcode_section(&opcodes, "");
+        let mut instruments =
+            orchestra::render(&arrangement, &self.mixer, opcodes, count, false, 0., shared)?;
+        let opcodes = super::super::opcode_section(&instruments.opcodes.render(), "");
         let mut enabled_targets = vec![];
         let mut named = vec![];
         let mut markers = String::from("\n;@blue-score-host-v1");

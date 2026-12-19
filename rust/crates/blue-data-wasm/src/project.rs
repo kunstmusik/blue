@@ -99,6 +99,20 @@ impl Project {
     }
 
     /// The IDs in this projection belong to the current open document.
+    /// Read one project-owned effect without exposing its mutable storage.
+    #[wasm_bindgen(js_name=effectSnapshot)]
+    pub fn effect_snapshot(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.effect_snapshot(target)?)?)
+    }
+
+    #[wasm_bindgen(js_name=copyEffectWidgets)]
+    pub fn copy_effect_widgets(&self, target: &str, widgets: &str) -> Result<String, JsError> {
+        self.current()?;
+        let widgets: Vec<String> = serde_json::from_str(widgets)?;
+        Ok(self.0.copy_effect_widgets(target, &widgets)?)
+    }
+
     #[wasm_bindgen(js_name=mixerSnapshot)]
     pub fn mixer_snapshot(&self) -> Result<String, JsError> {
         self.current()?;

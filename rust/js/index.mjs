@@ -142,8 +142,22 @@ export class BlueProject {
     return JSON.parse(this.#current().mixerSnapshot());
   }
 
+  effectSnapshot(target) {
+    return JSON.parse(this.#current().effectSnapshot(target));
+  }
+
+  copyEffectWidgets(target, widgets) {
+    return this.#current().copyEffectWidgets(target, JSON.stringify(widgets));
+  }
+
   applyMixer(patch) {
-    const changed = this.#current().applyMixer(JSON.stringify(patch));
+    const input = JSON.stringify(patch, (_key, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new TypeError('Mixer edits require finite numbers');
+      }
+      return value;
+    });
+    const changed = this.#current().applyMixer(input);
     if (changed) this.#active?.abort();
     return changed;
   }

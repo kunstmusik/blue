@@ -4,7 +4,9 @@ mod automation;
 mod processing;
 mod routing;
 use super::CompileError;
-use crate::project::{format::blue_number, instrument::Arrangement, mixer::Mixer};
+use crate::project::{
+    format::blue_number, instrument::Arrangement, mixer::Mixer, opcode::OpcodeCompilation,
+};
 
 const PATH: &str = "/blueData/arrangement/instrumentAssignment";
 
@@ -17,6 +19,7 @@ pub(super) struct Orchestra {
     pub live_parameter_init: String,
     pub live_global_orc: String,
 
+    pub opcodes: OpcodeCompilation,
     pub effect_opcodes: String,
     pub live_prelude: String,
     pub gates: Vec<u8>,
@@ -112,6 +115,7 @@ impl Orchestra {
 pub(super) fn render(
     arrangement: &Arrangement,
     mixer: &Mixer,
+    opcodes: OpcodeCompilation,
     count: u32,
     disk: bool,
     start: f64,
@@ -121,6 +125,7 @@ pub(super) fn render(
         next_id: 1,
         shared,
         start,
+        opcodes,
         ..Default::default()
     };
     let mut globals = Vec::new();

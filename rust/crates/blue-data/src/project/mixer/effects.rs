@@ -76,7 +76,7 @@ pub(in crate::project) struct Effect {
     pub inputs: i64,
     pub outputs: i64,
     pub opcodes: OpcodeList,
-    comments: String,
+    pub(super) comments: String,
     pub interface: Interface,
 }
 impl Effect {

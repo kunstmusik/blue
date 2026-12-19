@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { Effect, Send, readProjectXml } = referenceRequire('index.js');
+const { BSBKnob, BSBTextField, Effect, Send, UDOStyle, readProjectXml } =
+  referenceRequire('index.js');
 
 export function mixerCases({ add }) {
   const study = readFileSync(
@@ -42,7 +43,8 @@ export function mixerCases({ add }) {
   const move = (target, tap, index) => ({ type: 'moveEntry', target, tap, index });
   const bypass = (target, enabled) => ({ type: 'setEntryEnabled', target, enabled });
   const remove = (target) => ({ type: 'removeEntry', target });
-  add('mixer entry edits across both taps', input.value.saveToString(), {
+  const canonical = input.value.saveToString();
+  add('mixer entry edits across both taps', canonical, {
     mixerSteps: [
       { op: { type: 'setEnabled', enabled: false }, changed: true },
       { op: { type: 'setEnabled', enabled: false }, changed: false },
@@ -58,6 +60,58 @@ export function mixerCases({ add }) {
       { op: remove('second'), changed: false, rejected: true },
       { op: move('send', 'post', 0), changed: true },
       { op: bypass('send', false), changed: true },
+    ],
+  });
+
+  const effect = (...edits) => ({ type: 'editEffect', target: 'first', edits });
+  const value = {
+    type: 'widget',
+    edit: { type: 'setValue', widget: 'pre-knob', value: 0.5 },
+  };
+  const definition = {
+    type: 'definition',
+    name: 'Trimmed Gain',
+    inputs: 2,
+    outputs: 2,
+    modern: true,
+    code: '; Revised trim\naout1 = ain1 * <gain> * 0.5\naout2 = ain2 * <gain> * 0.5',
+    comments: '  Gain & trim\n\tBoth channels  ',
+  };
+  add('project effect edits across same-name mixer inserts', canonical, {
+    mixerSteps: [
+      { op: effect(value), changed: true },
+      { op: move('first', 'post', 1), changed: true },
+      { op: effect(definition), changed: true },
+      { op: effect(value, definition), changed: false },
+    ],
+  });
+  add('project effect resolves local UDO names supplied by text widgets', canonical, {
+    mixerSteps: [
+      {
+        op: {
+          type: 'editEffect',
+          target: 'second',
+          edits: [
+            {
+              type: 'widget',
+              edit: { type: 'addWidget', kind: 'textField', widget: 'x', x: 0, y: 0 },
+            },
+            { type: 'widget', edit: { type: 'setText', widget: 'x', value: 'PostScale' } },
+            {
+              type: 'definition',
+              name: 'Gain',
+              inputs: 2,
+              outputs: 2,
+              modern: false,
+              // PostScale and PreScale have identical bodies, so the generated
+              // effect must call the retained PreScale definition.
+              code: 'kGain <bsbObj1> 1, <gain>\naout1 = ain1 * kGain\naout2 = ain2 * kGain',
+              comments: 'Master Post gain. Same display name, independent instance.',
+            },
+          ],
+        },
+        changed: true,
+      },
     ],
   });
 }
@@ -79,6 +133,54 @@ function describe(entries) {
       enabled: entry.isEnabled(),
     };
   });
+}
+
+function editEffect(entry, edits) {
+  assert.ok(entry instanceof Effect);
+  for (const edit of edits) {
+    switch (edit.type) {
+      case 'definition':
+        entry.setName(edit.name);
+        entry.setNumIns(edit.inputs);
+        entry.setNumOuts(edit.outputs);
+        entry.setStyle(edit.modern ? UDOStyle.MODERN : UDOStyle.CLASSIC);
+        entry.setCode(edit.code);
+        entry.setComments(edit.comments);
+        break;
+      case 'widget': {
+        const { type, widget, value } = edit.edit;
+        const root = entry.getGraphicInterface().getRootGroup();
+        if (type === 'addWidget') {
+          assert.equal(edit.edit.kind, 'textField');
+          const control = new BSBTextField();
+          control.id = widget;
+          control.objectName = 'bsbObj1';
+          control.x = edit.edit.x;
+          control.y = edit.edit.y;
+          root.addChild(control);
+          break;
+        }
+        const control = root.getChildren().find(({ id }) => id === widget);
+        if (type === 'setText') {
+          assert.ok(control instanceof BSBTextField);
+          control.textValue = value;
+          break;
+        }
+        assert.equal(type, 'setValue');
+        assert.ok(control instanceof BSBKnob);
+        const parameter = entry
+          .getParameters()
+          .find((item) => item.getName() === control.objectName);
+        assert.ok(parameter);
+        // Electron's performance edit updates both the control and its fixed parameter.
+        control.setValue(value);
+        parameter.setFixedValue(value);
+        break;
+      }
+      default:
+        assert.fail('Unknown effect edit ' + edit.type);
+    }
+  }
 }
 
 export function mixerReference(name, xml, edits, load) {
@@ -142,6 +244,9 @@ export function mixerReference(name, xml, edits, load) {
           case 'removeEntry':
             chain.splice(index, 1);
             break;
+          case 'editEffect':
+            editEffect(entry, op.edits);
+            break;
           default:
             assert.fail('Unknown mixer edit ' + op.type);
         }
@@ -149,6 +254,10 @@ export function mixerReference(name, xml, edits, load) {
     }
     const current = snapshot(project);
     assert.equal(current.xml !== previous.xml, changed, op.type);
+    if (op.type === 'editEffect') {
+      for (const method of ['toCSD', 'toDiskCSD'])
+        assert.equal(current.csd[method] !== previous.csd[method], changed, method);
+    }
     previous = current;
     return { ...current, changed };
   });

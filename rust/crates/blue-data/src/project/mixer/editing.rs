@@ -1,5 +1,5 @@
 //! Read projections and reversible edits for authored mixer chains.
-use super::{Entry, LISTS, MASTER, MixerChannelSlot};
+use super::{Effect, EffectEdit, EffectSnapshot, Entry, LISTS, MASTER, MixerChannelSlot};
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
     editing::{
@@ -93,7 +93,7 @@ pub struct MixerEntry {
     pub enabled: bool,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
 pub enum MixerEdit {
     SetEnabled {
@@ -112,6 +112,10 @@ pub enum MixerEdit {
     RemoveEntry {
         target: String,
     },
+    EditEffect {
+        target: String,
+        edits: Vec<EffectEdit>,
+    },
 }
 
 impl MixerEdit {
@@ -123,11 +127,12 @@ impl MixerEdit {
             Self::SetEntryEnabled { enabled: false, .. } => "Bypass Mixer Entry",
             Self::MoveEntry { .. } => "Move Mixer Chain Entry",
             Self::RemoveEntry { .. } => "Remove Mixer Chain Entry",
+            Self::EditEffect { .. } => "Edit Project Effect",
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct MixerPatch {
     pub document: String,
     pub revision: u32,
@@ -143,6 +148,10 @@ named_patch! { MixerPatch {
 pub(in crate::project) enum MixerAction {
     Edit(MixerEdit),
     RestoreEnabled(bool),
+    SwapEffect {
+        key: NodeId,
+        effect: Box<Effect>,
+    },
     RestoreEntryEnabled {
         target: String,
         enabled: bool,
@@ -265,6 +274,25 @@ impl ProjectDocument {
         }
     }
 
+    pub fn effect_snapshot(&self, target: &str) -> Result<EffectSnapshot, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, location) = self.resolve_mixer_entry(target)?;
+        effect_at(&project.mixer, location)?.snapshot(project)
+    }
+
+    pub fn copy_effect_widgets(
+        &self,
+        target: &str,
+        widgets: &[String],
+    ) -> Result<String, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, location) = self.resolve_mixer_entry(target)?;
+        effect_at(&project.mixer, location)?
+            .interface
+            .root
+            .copy_widgets(widgets)
+    }
+
     pub fn mixer_patch(&self, op: MixerEdit) -> MixerPatch {
         MixerPatch {
             document: self.document.clone(),
@@ -341,6 +369,33 @@ impl ProjectDocument {
                     target: target.clone(),
                     enabled: mem::replace(current, *enabled),
                 }
+            }
+            MixerAction::Edit(MixerEdit::EditEffect { target, edits }) => {
+                let (key, location) = self.resolve_mixer_entry(target)?;
+                let current = effect_at(&project.mixer, location)?;
+                let Some(effect) = current.prepare_edit(project, location.channel, edits)? else {
+                    return Ok(None);
+                };
+                let Entry::Effect(current) = &mut self.mixer_chain_mut(location)[location.index]
+                else {
+                    unreachable!("the resolved entry was verified to be an effect");
+                };
+                MixerAction::SwapEffect {
+                    key,
+                    effect: mem::replace(current, effect),
+                }
+            }
+            MixerAction::SwapEffect { key, effect } => {
+                let location = self
+                    .identities
+                    .mixer_entry_location(*key)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let Entry::Effect(current) = &mut self.mixer_chain_mut(location)[location.index]
+                else {
+                    return Err(EditError::HistoryStateMismatch);
+                };
+                mem::swap(current, effect);
+                return Ok(Some(ChangeKind::Mixer));
             }
             MixerAction::Edit(MixerEdit::MoveEntry { target, tap, index }) => {
                 let (key, from) = self.resolve_mixer_entry(target)?;
@@ -452,5 +507,12 @@ impl ProjectDocument {
             tap: from.tap,
             index: from.index,
         }
+    }
+}
+
+fn effect_at(mixer: &super::Mixer, at: MixerEntryLocation) -> Result<&Effect, EditError> {
+    match &mixer.channel(at.channel).chains[at.tap.slot()][at.index] {
+        Entry::Effect(effect) => Ok(effect),
+        Entry::Send(_) => Err(EditError::WrongMixerEntryKind),
     }
 }

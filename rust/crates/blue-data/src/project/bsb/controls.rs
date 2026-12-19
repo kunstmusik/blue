@@ -64,6 +64,7 @@ pub enum BsbEdit {
     },
     SetProperty {
         widget: String,
+        #[serde(deserialize_with = "crate::project::operation::named")]
         property: BsbProperty,
     },
     SetValue {

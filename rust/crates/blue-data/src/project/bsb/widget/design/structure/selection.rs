@@ -46,11 +46,11 @@ impl Widget {
 /// value of a duplicate key at its first position. A purely visual regroup
 /// must not switch either the winner or a literal's downstream dependencies.
 impl Widget {
-    pub(in crate::project) fn validate_paste(
+    pub(in crate::project) fn validate_paste<'a>(
         &self,
         next: &Widget,
         channels: &[String],
-        buffers: [&str; 4],
+        buffers: impl IntoIterator<Item = &'a str>,
     ) -> Result<(), EditError> {
         let mut ids = HashSet::new();
         collect_widget_ids(self, &mut ids);
@@ -70,15 +70,19 @@ impl Widget {
         let old = self.design_replacement_keys();
         let added = next.design_replacement_keys();
         let values = self.design_replacement_values();
-        for text in buffers.into_iter().chain(values.iter().map(String::as_str)) {
-            if text
-                .split('<')
+        let captures_external_token = |text: &str| {
+            text.split('<')
                 .skip(1)
                 .filter_map(|part| part.split_once('>'))
                 .any(|(token, _)| !old.contains(token) && added.contains(token))
-            {
-                return Err(EditError::BsbDesignConflict);
-            }
+        };
+        if buffers.into_iter().any(captures_external_token)
+            || values
+                .iter()
+                .map(String::as_str)
+                .any(captures_external_token)
+        {
+            return Err(EditError::BsbDesignConflict);
         }
         Ok(())
     }

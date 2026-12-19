@@ -123,6 +123,56 @@ fn zoom_cancels_old_gesture_and_scales_the_replacement_hit_area(cx: &mut TestApp
     });
 }
 
+/// Both project inserts share a name. Only the pre-fader knob should
+/// change, so the offline sine's amplitude must double exactly once.
+#[gpui::test]
+#[ignore = "requires the current Blue Engine with Csound 7, temporary WAV files only"]
+fn offline_project_effect_changes_gain_after_reopening(cx: &mut TestAppContext) {
+    use blue_data::project::{BsbEdit, EffectEdit, MixerEdit, ProjectOperation};
+    const MIXER: &str =
+        include_str!("../../../../../rust/crates/blue-data/tests/mixer-insert-study.blue");
+    let (dir, shell, mut view) = open_score(cx, MIXER, true);
+    let project = cx.read(|cx| {
+        let Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        p.clone()
+    });
+    let before = cx.read(|cx| project.read(cx).csd().unwrap().to_owned());
+    view.update(|window, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let target = doc.mixer_snapshot().channels[2].pre[0].id.clone();
+        let op = ProjectOperation::Mixer(doc.mixer_patch(MixerEdit::EditEffect {
+            target,
+            edits: vec![EffectEdit::Widget {
+                edit: BsbEdit::SetValue {
+                    widget: "pre-knob".into(),
+                    value: 0.50,
+                },
+            }],
+        }));
+        shell.update(cx, |w, cx| {
+            assert!(w.apply_project_command(op.into(), window, cx))
+        });
+    });
+    view.run_until_parked();
+    let key = if cfg!(target_os = "macos") {
+        "cmd-s"
+    } else {
+        "ctrl-s"
+    };
+    view.simulate_keystrokes(key);
+    view.run_until_parked();
+    let reopened = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let after = reopened.csd().unwrap();
+    let peaks = (tone_peak(&before), tone_peak(&after));
+    eprintln!("Master Pre × Post gain, 440 Hz PCM peaks {peaks:?}");
+    assert!(
+        (979..=987).contains(&peaks.0) && (1962..=1970).contains(&peaks.1),
+        "{peaks:?}"
+    );
+}
+
 #[gpui::test]
 fn knob_preview_escape_release_save_and_history(cx: &mut TestAppContext) {
     change_gain(cx);

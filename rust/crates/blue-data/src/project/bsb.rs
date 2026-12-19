@@ -6,6 +6,7 @@ mod widget;
 pub use widget::projection::*;
 mod controls;
 mod design;
+pub(super) mod editing;
 use super::mixer::Parameter;
 use super::xml::{Element, Issue, Result, Writer};
 pub use controls::BsbEdit;

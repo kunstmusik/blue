@@ -6,6 +6,7 @@ use super::{
 use crate::project::{
     format::blue_number as number,
     mixer::{Automation, Channel, Effect, Entry},
+    opcode::OpcodeCompilation,
 };
 use std::{
     collections::{BTreeMap, HashMap},
@@ -127,8 +128,8 @@ impl Processing {
                     Entry::Effect(fx) if fx.enabled && !fx.code.is_empty() => {
                         let id = self.effect;
                         self.effect += 1;
-                        o.effect_opcodes
-                            .push_str(&effect_udo(fx, id, bus.len(), &self.names)?);
+                        let udo = effect_udo(fx, id, bus.len(), &self.names, &mut o.opcodes)?;
+                        o.effect_opcodes.push_str(&udo);
                         let args = bus.join(", ");
                         if fx.modern {
                             writeln!(dst, "{args} = blueEffect{id}({args})").unwrap();
@@ -180,12 +181,10 @@ fn effect_udo(
     id: usize,
     width: usize,
     names: &BTreeMap<String, String>,
+    opcodes: &mut OpcodeCompilation,
 ) -> Result<String, CompileError> {
     if fx.inputs != width as i64 || fx.outputs != width as i64 {
         return Err(error("Effect widths must match the mixer."));
-    }
-    if fx.opcodes != Default::default() {
-        return Err(error("Effect-local UDOs are unsupported."));
     }
     if fx.interface.requires_string_channels() {
         return Err(error("Effect file selector requires a string channel."));
@@ -208,6 +207,9 @@ fn effect_udo(
             }
         }
     }
+    // Effect::compileProcessingCode applies aliases after widget and parameter
+    // expansion, which can introduce a reference to a local opcode.
+    opcodes.append_effect(&fx.opcodes, &mut code);
     let name = fx.name.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let comment = if name.is_empty() {
         String::new()
@@ -285,7 +287,14 @@ mod tests {
             );
             let effect =
                 Effect::read(&Element::parse(&xml).unwrap(), &mut Vec::new(), "fx").unwrap();
-            let udo = effect_udo(&effect, 0, 2, &parameter_names).unwrap();
+            let udo = effect_udo(
+                &effect,
+                0,
+                2,
+                &parameter_names,
+                &mut OpcodeCompilation::default(),
+            )
+            .unwrap();
             assert!(
                 udo.contains(&format!(
                     "aout1 = ain1 * {alias_value} + {direct_value} + gk_blue_auto20"

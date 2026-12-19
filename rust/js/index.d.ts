@@ -16,6 +16,8 @@ export interface ProjectBindings {
     scoreTargets(): string;
     transport(): string;
     applyTransport(input: string): string;
+    effectSnapshot(target: string): string;
+    copyEffectWidgets(target: string, widgets: string): string;
     mixerSnapshot(): string;
     applyMixer(input: string): boolean;
     markerState(): string;
@@ -131,7 +133,26 @@ export interface MixerSnapshot {
   channels: MixerChannel[];
 }
 
+export interface EffectDefinition {
+  name: string;
+  inputs: number;
+  outputs: number;
+  modern: boolean;
+  code: string;
+  comments: string;
+}
+
+export interface EffectSnapshot extends EffectDefinition {
+  interface: BsbInterface;
+  udoCode: string;
+}
+
+export type EffectEdit =
+  | ({ type: 'definition' } & EffectDefinition)
+  | { type: 'widget'; edit: Exclude<BsbEdit, { type: 'presets' | 'recall' }> };
+
 export type MixerEdit =
+  | { type: 'editEffect'; target: string; edits: readonly EffectEdit[] }
   | { type: 'setEnabled'; enabled: boolean }
   | { type: 'setEntryEnabled'; target: string; enabled: boolean }
   /** Destination slot in the specified tap before removing the source entry. */
@@ -661,6 +682,8 @@ export class BlueProject {
   patch(target: string | null, change: ProjectEdit): ProjectPatch;
   transport(): { patch: TransportPatch; markers: [string, number][]; scoreEnd: number };
   applyTransport(patch: TransportPatch): TransportPatch;
+  effectSnapshot(target: string): EffectSnapshot;
+  copyEffectWidgets(target: string, widgets: readonly string[]): string;
   mixerSnapshot(): MixerSnapshot;
   applyMixer(patch: MixerPatch): boolean;
   markerState(): MarkerState;

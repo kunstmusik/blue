@@ -151,7 +151,7 @@ impl BlueData {
         };
         // Timeline generation appends private voices. Allocate controls and
         // merge local opcodes in the same order as the rendered orchestra.
-        let (mut arrangement, mixer, opcodes) = self.compile_opcodes(arrangement);
+        let (mut arrangement, opcodes) = self.compile_opcodes(arrangement);
         if session.callback.is_some()
             && arrangement
                 .iter()
@@ -163,13 +163,14 @@ impl BlueData {
         }
         let mut instruments = orchestra::render(
             &arrangement,
-            &mixer,
+            &self.mixer,
+            opcodes,
             count,
             profile == Profile::Disk,
             start,
             false,
         )?;
-        let opcodes = opcode_section(&opcodes, &instruments.effect_opcodes);
+        let opcodes = opcode_section(&instruments.opcodes.render(), &instruments.effect_opcodes);
         let mut generated_tables = String::new();
         let (score, prelude) = if let Some(mut notes) = timeline {
             generated_tables = std::mem::take(&mut notes.generated_tables);

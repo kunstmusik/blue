@@ -1,7 +1,7 @@
 //! Merge local UDOs in order. An equivalent definition reuses the original's
 //! name. A collision with a different body needs a fresh compilation-local name.
 use super::{Opcode, OpcodeList};
-use crate::project::{instrument::GenericInstrument, mixer::Effect};
+use crate::project::instrument::GenericInstrument;
 
 fn equivalent(a: &Opcode, b: &Opcode) -> bool {
     if a.modern != b.modern || a.code != b.code || a.inputs != b.inputs {
@@ -73,9 +73,14 @@ fn merge(
     renames
 }
 
-pub(super) fn append_effect(master: &mut OpcodeList, fx: &mut Effect, counter: &mut usize) {
-    let renames = merge(master, &mut fx.opcodes, counter, Aliases::Authored);
-    Aliases::Authored.apply(&mut fx.code, &renames, false);
+pub(super) fn append_effect(
+    master: &mut OpcodeList,
+    local: &OpcodeList,
+    code: &mut String,
+    counter: &mut usize,
+) {
+    let renames = merge(master, &mut local.clone(), counter, Aliases::Authored);
+    Aliases::Authored.apply(code, &renames, false);
 }
 
 pub(super) fn append(
