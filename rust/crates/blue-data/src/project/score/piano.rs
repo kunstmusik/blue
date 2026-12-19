@@ -1,6 +1,7 @@
 //! PianoRoll pitch and template expansion. The scale is shared with MIDI input.
 mod editing;
 mod tuning;
+use crate::project::format::is_ecmascript_whitespace;
 pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
     PianoFieldDefinition, PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails,
@@ -459,10 +460,6 @@ fn unquoted_name_target(template: &str) -> bool {
             .and_then(|body| body.split_whitespace().next())
             .is_some_and(|p1| !p1.starts_with('"') && p1.contains("<INSTR_NAME>"))
     })
-}
-
-fn is_ecmascript_whitespace(character: char) -> bool {
-    character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
 }
 
 fn invalid_instrument_text(value: &str) -> bool {

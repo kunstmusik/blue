@@ -1,11 +1,11 @@
 import { builder, widget } from './project4.mjs';
 
 export function widgetCases({ add, canonical }) {
-  const project = (controls, text = '; widget') =>
+  const project = (controls, text = '; widget', other = '') =>
     canonical.replace(
       '</arrangement>',
       '<instrumentAssignment arrangementId="7">' +
-        builder(controls, text) +
+        builder(controls, text, other) +
         '</instrumentAssignment></arrangement>',
     );
   add(
@@ -70,6 +70,92 @@ export function widgetCases({ add, canonical }) {
     ['line aliases', lines.replace('varName="gain"', 'name="other" varName="gain"')],
   ])
     add('widgets7 reject ' + name, project(xml), { reject: true });
+  add('widgets7 bank and XY values', project(multiControls, multiCode), {
+    csdIncludes: [
+      'kBanks init 0.15 + 2 * 1.025 + 3 * 0.25 + 4 * 0',
+      'kAxes init 0 + 2 * 25 + 3 * 1.25 + 4 * -2',
+      'kMid init 0.5 + 0.5',
+      '; <privateChild> is not a public replacement',
+    ],
+  });
+  add(
+    'widgets7 bank and XY automation',
+    project(automatedControls, multiCode, automatedParameters),
+    {
+      csdIncludes: [
+        'kBanks init gk_blue_auto0 + 2 * gk_blue_auto1 + 3 * gk_blue_auto2 + 4 * gk_blue_auto3',
+        'kAxes init gk_blue_auto4 + 2 * gk_blue_auto5 + 3 * 1.25 + 4 * -2',
+        'gk_blue_auto1 init 0.6',
+        'gk_blue_auto4 init 3',
+      ],
+    },
+  );
+  // Overwriting the bank key leaves it ahead of the token introduced by the
+  // new value, so both substitutions still run in their original order.
+  const overwrittenBank =
+    horizontal +
+    widget('TextField', 'end', '<objectName>end</objectName><value>7</value>') +
+    widget(
+      'TextField',
+      'overwrite',
+      '<objectName>horizontal_0</objectName><value>&lt;end&gt;</value>',
+    );
+  const overwriteCode = 'kOverwrite init &lt;horizontal_0&gt;';
+  const overwriteCsd = { csdIncludes: ['kOverwrite init 7'] };
+  add('widgets7 bank replacement order', project(overwrittenBank, overwriteCode), overwriteCsd);
+  add(
+    'widgets7 bank replacement order with parameter',
+    project(
+      overwrittenBank,
+      overwriteCode,
+      '<bsbParameterList><parameter uniqueId="overwritten" name="horizontal_0" value="0.8"/></bsbParameterList>',
+    ),
+    overwriteCsd,
+  );
+  add(
+    'widgets7 bank default child value from authored bound',
+    project(
+      widget(
+        'VSliderBank',
+        'with-minimum',
+        '<objectName>withMinimum</objectName>' +
+          widget('VSlider', 'default', '<minimum>0.5</minimum>', 2),
+      ),
+      'kDefault init &lt;withMinimum_0&gt;',
+    ),
+    { csdIncludes: ['kDefault init 0.5'] },
+  );
+  const coarseBank = (name, step) =>
+    widget(
+      'HSliderBank',
+      name,
+      '<objectName>' +
+        name +
+        '</objectName><maximum>100</maximum>' +
+        step +
+        widget('HSlider', name + '-slider', '<value>17</value>', 2),
+    );
+  add(
+    'widgets7 bank coarse legacy and exact resolution',
+    project(
+      coarseBank('legacy', '<resolution>10</resolution>') +
+        coarseBank('exact', '<bdresolution>10</bdresolution>'),
+      'kCoarse init &lt;legacy_0&gt; + &lt;exact_0&gt;',
+    ),
+    { csdIncludes: ['kCoarse init 20 + 10'] },
+  );
+  add(
+    'widgets7 bank and XY effect',
+    canonical
+      .replace('<enabled>false</enabled>', '<enabled>true</enabled>')
+      .replace(
+        '<effectsChain bin="post"/>',
+        '<effectsChain bin="post">' + multiEffect + '</effectsChain>',
+      ),
+    { csdIncludes: ['aout1 = ain1 * (0.15 + 0)', 'aout2 = ain2 * (0.25 + 25)'] },
+  );
+  for (const [name, control] of malformedMultiControls)
+    add('widgets7 bank and XY reject ' + name, project(control), { reject: true });
 }
 
 const dropdown = widget(
@@ -112,4 +198,117 @@ export const widgetResources = [
   ['effect', effect],
   ['instrument', builder(inverted, '; widgets7'), true],
   ['effect', effect.replace('varName="gain"', 'name="other" varName="gain"'), true],
+];
+
+// Explicit child identities keep the cross-implementation XML exact. Distinct
+// child bounds and stale child steps expose premature clamping or quantization.
+const horizontal = widget(
+  'HSliderBank',
+  'horizontal',
+  '<objectName>horizontal</objectName><x>-7</x><y>19</y><minimum>-1</minimum><maximum>1.025</maximum>' +
+    '<sliderWidth>93</sliderWidth><gap>0</gap><bdresolution>0.050</bdresolution><resolution>0.5</resolution>' +
+    '<valueDisplayEnabled>false</valueDisplayEnabled><randomizable>false</randomizable>' +
+    widget(
+      'HSlider',
+      'left',
+      '<objectName>privateChild</objectName><comment>Left &amp; center</comment>' +
+        '<x>2</x><y>-3</y><minimum>0</minimum><maximum>0.1</maximum><value>0.176</value>' +
+        '<bdresolution>0.5</bdresolution><sliderWidth>73</sliderWidth><randomizable>false</randomizable>' +
+        '<automationAllowed>true</automationAllowed><parameterName>child binding</parameterName>',
+      2,
+    ) +
+    widget(
+      'HSlider',
+      'right',
+      '<value>1.025</value><resolution>0.25</resolution><valueDisplayEnabled>false</valueDisplayEnabled>',
+    ),
+);
+const vertical = widget(
+  'VSliderBank',
+  'vertical',
+  '<objectName>vertical</objectName><resolution>0.125</resolution><sliderHeight>81</sliderHeight>' +
+    widget('VSlider', 'low', '<value>0.32</value><bdresolution>1</bdresolution>', 2) +
+    widget('VSlider', 'high', ''),
+);
+const legacyXY = widget(
+  'XYController',
+  'point',
+  '<objectName>point</objectName><xValue>0.25</xValue><yValue>0.75</yValue>' +
+    '<xMin>-2</xMin><xMax>6</xMax><yMin>10</yMin><yMax>30</yMax>' +
+    '<width>145</width><height>117</height><randomizable>false</randomizable>',
+);
+const modernXY = widget(
+  'XYController',
+  'modern',
+  '<objectName>modern</objectName><xValue>1.25</xValue><yValue>-2</yValue><valueDisplayEnabled>false</valueDisplayEnabled>',
+  2,
+);
+const defaultXY = widget('XYController', 'midpoint', '<objectName>midpoint</objectName>');
+const multiControls = widget(
+  'Group',
+  'multi',
+  '<groupName>Banks &amp; axes</groupName>' +
+    horizontal +
+    vertical +
+    legacyXY +
+    modernXY +
+    defaultXY,
+);
+const multiCode =
+  'kBanks init &lt;horizontal_0&gt; + 2 * &lt;horizontal_1&gt; + 3 * &lt;vertical_0&gt; + 4 * &lt;vertical_1&gt;' +
+  '&#10;kAxes init &lt;pointX&gt; + 2 * &lt;pointY&gt; + 3 * &lt;modernX&gt; + 4 * &lt;modernY&gt;' +
+  '&#10;kMid init &lt;midpointX&gt; + &lt;midpointY&gt;' +
+  '&#10;; &lt;privateChild&gt; is not a public replacement';
+
+const automatedControls = multiControls.replace(
+  '<sliderHeight>81</sliderHeight>',
+  '<sliderHeight>81</sliderHeight><automationAllowed>true</automationAllowed>',
+);
+const automatedParameters =
+  '<bsbParameterList>' +
+  [
+    ['horizontal_0', '0.8', '-1', '1.025', '0.010', true],
+    ['horizontal_1', '0.6', '-1', '1.025', '0.2', false],
+    ['vertical_0', '0.625', '0', '1', '0.125', false],
+    ['vertical_1', '0.875', '0', '1', '0.125', true],
+    ['pointX', '3', '-2', '6', '-1', false],
+    ['pointY', '20', '10', '30', '-1', true],
+  ]
+    .map(
+      ([name, value, min, max, step, enabled]) =>
+        `<parameter name="${name}" uniqueId="parameter-${name}" min="${min}" max="${max}" value="${value}" bdresolution="${step}" automationEnabled="${enabled}">` +
+        (enabled
+          ? `<line min="${min}" max="${max}" version="2"><linePoint x="0" y="${value}"/><linePoint x="2" y="${min}"/></line>`
+          : '') +
+        '</parameter>',
+    )
+    .join('') +
+  '</bsbParameterList>';
+
+const multiSynth = builder(multiControls, multiCode);
+const multiEffect =
+  '<effect><name>Bank and XY effect</name><code>aout1 = ain1 * (&lt;horizontal_0&gt; + &lt;pointX&gt;)' +
+  '&#10;aout2 = ain2 * (&lt;vertical_0&gt; + &lt;pointY&gt;)</code>' +
+  multiSynth.match(/<graphicInterface>[\s\S]*?<\/graphicInterface>/)[0] +
+  '</effect>';
+
+const malformedMultiControls = [
+  ['wrong child orientation', horizontal.replace('.BSBHSlider"', '.BSBVSlider"')],
+  ['wrong child payload', vertical.replace('<value>0.32', '<label>bad</label><value>0.32')],
+  ['invalid bank step', horizontal.replace('0.050', 'not-a-decimal')],
+  ['negative gap', horizontal.replace('<gap>0', '<gap>-1')],
+  ['unknown XY version', modernXY.replace('version="2"', 'version="3"')],
+  ['inverted XY bounds', legacyXY.replace('<xMin>-2', '<xMin>7')],
+  ['nonfinite historical XY conversion', legacyXY.replace('<xValue>0.25', '<xValue>1e308')],
+  [
+    'conflicting child identity aliases',
+    horizontal.replace('uniqueId="left"', 'uniqueId="left" id="other"'),
+  ],
+];
+
+export const bankResources = [
+  ['instrument', builder(automatedControls, multiCode, automatedParameters)],
+  ['effect', multiEffect],
+  ['instrument', builder(malformedMultiControls[0][1], multiCode), true],
+  ['effect', multiEffect.replace('<xMax>6', '<xMax>-3'), true],
 ];

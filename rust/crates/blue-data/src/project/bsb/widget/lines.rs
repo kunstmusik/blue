@@ -1,6 +1,5 @@
-use super::{Element, Result, Writer, dimension, number, scalar};
+use super::{Element, Replacements, Result, Writer, dimension, number, scalar};
 use crate::project::{bsb::Line, format::blue_number};
-use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub(super) struct Lines {
@@ -64,24 +63,22 @@ impl Lines {
             lines,
         })
     }
-    pub fn substitute(&self, text: &mut String, name: &str) {
+    pub(super) fn expanded_key_bytes(&self, name_bytes: usize) -> usize {
+        let prefix_bytes = name_bytes.saturating_add(1);
+        self.lines.iter().fold(0, |bytes, line| {
+            bytes
+                .saturating_add(prefix_bytes)
+                .saturating_add(line.name.len())
+        })
+    }
+
+    pub(super) fn collect_replacements(&self, replacements: &mut Replacements, name: &str) {
         let sep = match self.separator {
             Separator::Space => " ",
             Separator::Comma => ", ",
             Separator::Quote => "' ",
         };
-        // A compilation unit keeps the last value at the first insertion position.
-        // Preserve every original line for editing and canonical serialization.
-        let mut positions = HashMap::new();
-        let mut distinct = Vec::new();
         for line in &self.lines {
-            let index = *positions.entry(&line.name).or_insert_with(|| {
-                distinct.push(line);
-                distinct.len() - 1
-            });
-            distinct[index] = line;
-        }
-        for line in distinct {
             let mut values = Vec::new();
             if let Some((_, y)) = line.points.first() {
                 if self.zero {
@@ -98,7 +95,7 @@ impl Lines {
                 }));
                 values.push(blue_number(pair[1].1));
             }
-            *text = text.replace(&format!("<{name}_{}>", line.name), &values.join(sep));
+            replacements.record(format!("{name}_{}", line.name), values.join(sep));
         }
     }
     pub fn write(&self, w: &mut Writer) {

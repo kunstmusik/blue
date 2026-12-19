@@ -1,4 +1,4 @@
-import { widgetResources } from './widgets7.mjs';
+import { bankResources, widgetResources } from './widgets7.mjs';
 import { objectResources } from './objects7.mjs';
 import { historicalResources } from './historical.mjs';
 import { selectResources } from './selection.mjs';
@@ -71,6 +71,7 @@ const inputs = [
     ),
     true,
   ],
+  ...bankResources,
 ];
 
 export function resourceSuite(matches) {

@@ -1,14 +1,43 @@
 mod choices;
 mod label;
 mod lines;
+mod multi_value;
+#[cfg(test)]
+mod tests;
 use super::{Element, Result, Writer};
+use crate::project::format::blue_number;
 use crate::project::mixer::{Parameter, Resolution};
 use crate::project::xml::{double, number};
 use choices::Dropdown;
 use lines::Lines;
-use std::collections::HashSet;
+use multi_value::{Control, SliderBank, XyController};
+use std::collections::{HashMap, HashSet};
 
 const PREFIX: &str = "blue.orchestra.blueSynthBuilder.BSB";
+
+// Match the XML path budget for names replicated by a single interface.
+const MAX_EXPANDED_KEY_BYTES: usize = 24 * 1024 * 1024;
+
+struct ReadState {
+    ids: HashSet<String>,
+    remaining_key_bytes: usize,
+}
+
+impl ReadState {
+    fn charge_keys(&mut self, node: &Element, bytes: usize) -> Result<()> {
+        self.remaining_key_bytes =
+            self.remaining_key_bytes.checked_sub(bytes).ok_or_else(|| {
+                node.issue(
+                    "value",
+                    Some("objectName"),
+                    None,
+                    "Expanded widget keys exceed the graphic interface size limit.",
+                    "Shorten the widget name or reduce the number of controls.",
+                )
+            })?;
+        Ok(())
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Font {
@@ -78,14 +107,96 @@ fn color(node: &Element, name: &str, default: &str) -> Result<String> {
 
 #[derive(Clone, Debug)]
 pub(super) struct Widget {
-    automate: bool,
     kind: String,
+    meta: WidgetMetadata,
+    settings: Settings,
+}
+
+#[derive(Clone, Debug, Default)]
+struct WidgetMetadata {
+    automate: bool,
     id: Option<String>,
     name: String,
     x: i64,
     y: i64,
     comment: String,
-    settings: Settings,
+    parameter_name: String,
+}
+
+impl WidgetMetadata {
+    const FIELDS: &[&str] = &["objectName", "x", "y", "comment"];
+
+    fn read(n: &Element, ids: &mut HashSet<String>, aliases: bool) -> Result<Self> {
+        let mut id = n.attr("uniqueId");
+        if aliases {
+            let child_id = n.one("id").map(Element::text).transpose()?;
+            for alias in [n.attr("id"), child_id].into_iter().flatten() {
+                if id.is_some_and(|id| id != alias) {
+                    return Err(n.issue(
+                        "value",
+                        Some("@uniqueId"),
+                        None,
+                        "Conflicting widget identity aliases.",
+                        "Supply supported, unambiguous widget data.",
+                    ));
+                }
+                id = Some(alias);
+            }
+        }
+        if let Some(id) = id {
+            if id.trim().is_empty() {
+                return Err(n.unsupported("empty widget identity"));
+            }
+            if !ids.insert(id.to_owned()) {
+                return Err(n.unsupported("duplicate widget identity"));
+            }
+        }
+        Ok(Self {
+            automate: n.bool_or("automationAllowed", false)?,
+            id: id.map(str::to_owned),
+            name: n.string_or("objectName", "")?,
+            x: integer(n, "x", 0)?,
+            y: integer(n, "y", 0)?,
+            comment: n.string_or("comment", "")?,
+            parameter_name: n.string_or("parameterName", "")?,
+        })
+    }
+
+    fn assign_id(&mut self, ids: &mut HashSet<String>, next: &mut usize) {
+        if self.id.is_none() {
+            loop {
+                let candidate = format!("bsb-{next}");
+                *next += 1;
+                if ids.insert(candidate.clone()) {
+                    self.id = Some(candidate);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn start(&self, w: &mut Writer, kind: &str, versioned: bool) {
+        let mut attrs = vec![("type", kind)];
+        if versioned {
+            attrs.push(("version", "2"));
+        }
+        if let Some(id) = &self.id {
+            attrs.push(("uniqueId", id));
+        }
+        w.open("bsbObject", &attrs);
+        w.leaf("objectName", &self.name);
+        w.leaf("x", self.x);
+        w.leaf("y", self.y);
+        if !self.comment.is_empty() {
+            w.leaf("comment", &self.comment);
+        }
+    }
+
+    fn write_parameter_name(&self, w: &mut Writer) {
+        if !self.parameter_name.is_empty() {
+            w.leaf("parameterName", &self.parameter_name);
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -100,6 +211,8 @@ enum Settings {
         children: Vec<Widget>,
     },
     Dropdown(Dropdown),
+    SliderBank(SliderBank),
+    XyController(XyController),
     Channel(String),
     File {
         path: String,
@@ -147,33 +260,31 @@ enum Dial {
 
 impl Widget {
     pub(super) fn root(node: &Element) -> Result<Self> {
-        let mut ids = HashSet::new();
-        let mut root = Self::read_root(node, &mut ids)?;
+        let mut state = ReadState {
+            ids: HashSet::new(),
+            remaining_key_bytes: MAX_EXPANDED_KEY_BYTES,
+        };
+        let mut root = Self::read_root(node, &mut state)?;
         // Java's basic widget writer omitted IDs. Reserve all authored IDs
         // first, including later siblings. The interface root is not a control.
-        root.assign_child_ids(&mut ids, &mut 0);
+        root.assign_child_ids(&mut state.ids, &mut 0);
         Ok(root)
     }
 
     fn assign_child_ids(&mut self, ids: &mut HashSet<String>, next: &mut usize) {
-        if let Settings::Group { children, .. } = &mut self.settings {
-            for child in children {
-                if child.id.is_none() {
-                    loop {
-                        let candidate = format!("bsb-{next}");
-                        *next += 1;
-                        if ids.insert(candidate.clone()) {
-                            child.id = Some(candidate);
-                            break;
-                        }
-                    }
+        match &mut self.settings {
+            Settings::Group { children, .. } => {
+                for child in children {
+                    child.meta.assign_id(ids, next);
+                    child.assign_child_ids(ids, next);
                 }
-                child.assign_child_ids(ids, next);
             }
+            Settings::SliderBank(bank) => bank.assign_child_ids(ids, next),
+            _ => {}
         }
     }
 
-    fn read_root(node: &Element, ids: &mut HashSet<String>) -> Result<Self> {
+    fn read_root(node: &Element, state: &mut ReadState) -> Result<Self> {
         if node.many("bsbObject").count() > 1
             && node
                 .many("bsbObject")
@@ -192,18 +303,18 @@ impl Widget {
             && root.attr("type") == Some("blue.orchestra.blueSynthBuilder.BSBGroup")
             && children.next().is_none()
         {
-            return Self::read(root, ids, true);
+            return Self::read(root, state, true);
         }
         let root = Element::container("bsbObject", node.path.clone());
-        let mut out = Self::read(&root, ids, true)?;
+        let mut out = Self::read(&root, state, true)?;
         if let Settings::Group { children, .. } = &mut out.settings {
             for n in node.many("bsbObject") {
-                children.push(Self::read(n, ids, false)?)
+                children.push(Self::read(n, state, false)?)
             }
         }
         Ok(out)
     }
-    fn read(n: &Element, ids: &mut HashSet<String>, root: bool) -> Result<Self> {
+    fn read(n: &Element, state: &mut ReadState, root: bool) -> Result<Self> {
         let kind = n
             .attr("type")
             .unwrap_or("blue.orchestra.blueSynthBuilder.BSBGroup");
@@ -213,16 +324,7 @@ impl Widget {
         let Some(tag) = kind.strip_prefix(PREFIX) else {
             return Err(n.unsupported("widget type"));
         };
-        let id = n.attr("uniqueId").map(str::to_owned);
-        if let Some(id) = &id {
-            if id.trim().is_empty() {
-                return Err(n.unsupported("empty widget identity"));
-            }
-            if !ids.insert(id.clone()) {
-                return Err(n.unsupported("duplicate widget identity"));
-            }
-        }
-        let mut fields = vec!["objectName", "x", "y", "comment"];
+        let mut fields = WidgetMetadata::FIELDS.to_vec();
         let extra: &[&str] = match tag {
             "Group" => &[
                 "groupName",
@@ -282,6 +384,8 @@ impl Widget {
                 "sliderWidth",
                 "sliderHeight",
             ],
+            "HSliderBank" | "VSliderBank" => SliderBank::FIELDS,
+            "XYController" => XyController::FIELDS,
             "CheckBox" => &["automationAllowed", "label", "selected", "randomizable"],
             _ => {
                 return Err(n.issue(
@@ -294,14 +398,26 @@ impl Widget {
             }
         };
         fields.extend(extra);
-        n.shape(&["type", "uniqueId", "version"], &fields, &["bsbObject"])?;
-        if n.attr("version").is_some_and(|v| {
+        let multi_value = matches!(tag, "HSliderBank" | "VSliderBank" | "XYController");
+        let attrs = if multi_value {
+            fields.extend(["id", "parameterName"]);
+            &["type", "uniqueId", "version", "id"][..]
+        } else {
+            &["type", "uniqueId", "version"][..]
+        };
+        n.shape(attrs, &fields, &["bsbObject"])?;
+        if tag == "XYController" && n.attr("version").is_some() {
+            n.attr_int("version", 1, 2)?;
+        } else if n.attr("version").is_some_and(|v| {
             !matches!(v, "1" | "2")
-                || !matches!(tag, "Dropdown" | "Label" | "HSlider" | "VSlider" | "Knob")
+                || !matches!(
+                    tag,
+                    "Dropdown" | "Label" | "HSlider" | "VSlider" | "Knob" | "XYController"
+                )
         }) {
             return Err(n.unsupported("widget version"));
         }
-        let automate = n.bool_or("automationAllowed", false)?;
+        let meta = WidgetMetadata::read(n, &mut state.ids, multi_value)?;
         let settings = match tag {
             "Group" => Settings::Group {
                 title: n.string_or("groupName", "Group")?,
@@ -316,7 +432,7 @@ impl Widget {
                 font: Font::read(n)?,
                 children: n
                     .many("bsbObject")
-                    .map(|c| Self::read(c, ids, false))
+                    .map(|c| Self::read(c, state, false))
                     .collect::<Result<Vec<_>>>()?,
             },
             "Dropdown" => Settings::Dropdown(Dropdown::read(n)?),
@@ -409,6 +525,9 @@ impl Widget {
                     style,
                 }
             }
+            "HSliderBank" => Settings::SliderBank(SliderBank::read(n, &mut state.ids, true)?),
+            "VSliderBank" => Settings::SliderBank(SliderBank::read(n, &mut state.ids, false)?),
+            "XYController" => Settings::XyController(XyController::read(n)?),
             "CheckBox" => Settings::Check {
                 label: n.string_or("label", "label")?,
                 selected: n.bool_or("selected", false)?,
@@ -416,14 +535,17 @@ impl Widget {
             },
             _ => unreachable!(),
         };
+        let name_bytes = meta.name.len();
+        let expanded_key_bytes = match &settings {
+            Settings::SliderBank(bank) => bank.expanded_key_bytes(name_bytes),
+            Settings::XyController(_) => name_bytes.saturating_add(1).saturating_mul(2),
+            Settings::Lines(lines) => lines.expanded_key_bytes(name_bytes),
+            _ => 0,
+        };
+        state.charge_keys(n, expanded_key_bytes)?;
         Ok(Self {
-            automate,
             kind: kind.to_owned(),
-            id,
-            name: n.string_or("objectName", "")?,
-            x: integer(n, "x", 0)?,
-            y: integer(n, "y", 0)?,
-            comment: n.string_or("comment", "")?,
+            meta,
             settings,
         })
     }
@@ -435,18 +557,52 @@ impl Widget {
         }
     }
     pub(super) fn sync(&mut self, parameters: &mut Vec<Parameter>, prefix: &str) {
+        // Electron indexes the last parameter by name when syncing.
+        let mut existing: HashMap<_, _> = parameters
+            .iter()
+            .map(|p| (p.name.clone(), p.automation.enabled))
+            .collect();
+        self.sync_tree(parameters, prefix, &mut existing);
+    }
+
+    fn sync_tree(
+        &mut self,
+        parameters: &mut Vec<Parameter>,
+        prefix: &str,
+        existing: &mut HashMap<String, bool>,
+    ) {
         if let Settings::Group { children, .. } = &mut self.settings {
             for c in children {
-                c.sync(parameters, prefix);
+                c.sync_tree(parameters, prefix, existing);
             }
             return;
         }
         // TypeScript trims parameter specs only. XML and compilation use the authored key.
-        let key = self.name.trim();
+        let key = binding_name(&self.meta.name);
         if key.is_empty() {
             return;
         }
         let (min, max, value, resolution) = match &self.settings {
+            Settings::SliderBank(bank) => {
+                sync_multi(
+                    bank.controls(key),
+                    parameters,
+                    existing,
+                    prefix,
+                    &mut self.meta.automate,
+                );
+                return;
+            }
+            Settings::XyController(xy) => {
+                sync_multi(
+                    xy.controls(key),
+                    parameters,
+                    existing,
+                    prefix,
+                    &mut self.meta.automate,
+                );
+                return;
+            }
             Settings::Number { min, max, value } => (*min, *max, *value, Resolution::default()),
             Settings::Dial {
                 min,
@@ -474,9 +630,10 @@ impl Widget {
             ),
             _ => return,
         };
-        if let Some(p) = parameters.iter().find(|p| p.name == key) {
-            self.automate |= p.automation.enabled;
-        } else if self.automate {
+        if let Some(enabled) = existing.get(key) {
+            self.meta.automate |= *enabled;
+        } else if self.meta.automate {
+            existing.insert(key.to_owned(), false);
             parameters.push(Parameter::from_control(
                 format!("{prefix}-parameter-{}", parameters.len()),
                 key.to_owned(),
@@ -488,56 +645,86 @@ impl Widget {
         }
     }
     pub(super) fn substitute(&self, text: &mut String, parameters: &[Parameter], base: usize) {
+        // Compilation references the first match, even in older projects
+        // with multiple parameters sharing a name.
+        let mut bindings = HashMap::new();
+        for (i, p) in parameters.iter().enumerate() {
+            bindings.entry(p.name.as_str()).or_insert(base + i);
+        }
+        self.substitute_with(text, &|key| {
+            bindings.get(key).map(|i| format!("gk_blue_auto{i}"))
+        });
+    }
+
+    pub(in crate::project) fn substitute_with(
+        &self,
+        text: &mut String,
+        binding: &impl Fn(&str) -> Option<String>,
+    ) {
+        if !text.contains('<') {
+            return;
+        }
+        let mut replacements = Replacements::default();
+        self.collect_replacements(&mut replacements, binding);
+        for (key, value) in replacements.entries {
+            *text = text.replace(&format!("<{key}>"), &value);
+        }
+    }
+
+    fn collect_replacements(
+        &self,
+        replacements: &mut Replacements,
+        binding: &impl Fn(&str) -> Option<String>,
+    ) {
+        let name = &self.meta.name;
         let replacement = match &self.settings {
             Settings::Group { children, .. } => {
                 for c in children {
-                    c.substitute(text, parameters, base);
+                    c.collect_replacements(replacements, binding);
                 }
+                return;
+            }
+            Settings::SliderBank(bank) => {
+                replacements.multi(bank.controls(name), binding);
+                return;
+            }
+            Settings::XyController(xy) => {
+                replacements.multi(xy.controls(name), binding);
                 return;
             }
             Settings::Number { value, .. } | Settings::Dial { value, .. } => number(*value),
             Settings::Text(s, _) => s.clone(),
             Settings::Check { selected, .. } => u8::from(*selected).to_string(),
-            Settings::Dropdown(d) => d.value(self.automate),
+            Settings::Dropdown(d) => d.value(self.meta.automate),
             Settings::Lines(lines) => {
-                lines.substitute(text, &self.name);
+                lines.collect_replacements(replacements, name);
                 return;
             }
             Settings::File { path, .. } => path.replace('\\', "/").replace('"', r#"\""#),
             Settings::Channel(channel) => channel.clone(),
             Settings::Label(..) => return,
         };
-        let replacement = if matches!(self.settings, Settings::File { .. } | Settings::Channel(..))
-        {
-            replacement
-        } else {
-            parameters
-                .iter()
-                .position(|p| p.name == self.name)
-                .map_or(replacement, |i| format!("gk_blue_auto{}", base + i))
-        };
-        if !self.name.is_empty() {
-            *text = text.replace(&format!("<{}>", self.name), &replacement);
+        if !name.is_empty() {
+            let value = if matches!(
+                self.settings,
+                Settings::File { .. } | Settings::Channel(..) | Settings::Text(..)
+            ) {
+                replacement
+            } else {
+                binding(name).unwrap_or(replacement)
+            };
+            replacements.record(name.clone(), value);
         }
     }
     pub(super) fn write(&self, w: &mut Writer) {
-        let mut attrs = vec![("type", self.kind.as_str())];
-        if matches!(
+        let versioned = matches!(
             self.settings,
-            Settings::Dropdown(..) | Settings::Label(..) | Settings::Dial { .. }
-        ) {
-            attrs.push(("version", "2"));
-        }
-        if let Some(id) = &self.id {
-            attrs.push(("uniqueId", id));
-        }
-        w.open("bsbObject", &attrs);
-        w.leaf("objectName", &self.name);
-        w.leaf("x", self.x);
-        w.leaf("y", self.y);
-        if !self.comment.is_empty() {
-            w.leaf("comment", &self.comment);
-        }
+            Settings::Dropdown(..)
+                | Settings::Label(..)
+                | Settings::Dial { .. }
+                | Settings::XyController(..)
+        );
+        self.meta.start(w, &self.kind, versioned);
         match &self.settings {
             Settings::Group {
                 title,
@@ -571,7 +758,7 @@ impl Widget {
                 random,
                 display,
             } => {
-                w.leaf("automationAllowed", self.automate);
+                w.leaf("automationAllowed", self.meta.automate);
                 w.leaf("minimum", number(*min));
                 w.leaf("maximum", number(*max));
                 w.leaf("value", number(*value));
@@ -592,8 +779,10 @@ impl Widget {
                     }
                 }
             }
+            Settings::SliderBank(bank) => bank.write(w, &self.meta),
+            Settings::XyController(xy) => xy.write(w, &self.meta),
             Settings::Number { min, max, value } => {
-                w.leaf("automationAllowed", self.automate);
+                w.leaf("automationAllowed", self.meta.automate);
                 w.leaf("minimum", number(*min));
                 w.leaf("maximum", number(*max));
                 w.leaf("defaultValue", number(*value));
@@ -603,12 +792,12 @@ impl Widget {
                 selected,
                 randomizable,
             } => {
-                w.leaf("automationAllowed", self.automate);
+                w.leaf("automationAllowed", self.meta.automate);
                 w.leaf("label", label);
                 w.leaf("selected", selected);
                 w.leaf("randomizable", randomizable);
             }
-            Settings::Dropdown(d) => d.write(w, self.automate),
+            Settings::Dropdown(d) => d.write(w, self.meta.automate),
             Settings::Channel(channel) => w.leaf("channelOutput", channel),
             Settings::Lines(lines) => lines.write(w),
             Settings::File {
@@ -630,5 +819,71 @@ impl Widget {
             }
         }
         w.close("bsbObject");
+    }
+}
+
+fn binding_name(name: &str) -> &str {
+    name.trim_matches(crate::project::format::is_ecmascript_whitespace)
+}
+
+fn sync_multi<'a>(
+    controls: impl IntoIterator<Item = Control<'a>>,
+    parameters: &mut Vec<Parameter>,
+    existing: &mut HashMap<String, bool>,
+    prefix: &str,
+    automate: &mut bool,
+) {
+    if !*automate && parameters.is_empty() {
+        return;
+    }
+    let controls: Vec<_> = controls.into_iter().collect();
+    *automate |= controls
+        .iter()
+        .any(|control| existing.get(&control.name) == Some(&true));
+    if !*automate {
+        return;
+    }
+    for control in controls {
+        if !existing.contains_key(&control.name) {
+            existing.insert(control.name.clone(), false);
+            parameters.push(Parameter::from_control(
+                format!("{prefix}-parameter-{}", parameters.len()),
+                control.name,
+                control.min,
+                control.max,
+                control.value,
+                control.resolution.cloned().unwrap_or_default(),
+            ));
+        }
+    }
+}
+
+#[derive(Default)]
+struct Replacements {
+    entries: Vec<(String, String)>,
+    positions: HashMap<String, usize>,
+}
+
+impl Replacements {
+    fn record(&mut self, key: String, value: String) {
+        // TypeScript's compilation unit keeps the final value at the key's
+        // original insertion position.
+        if let Some(&index) = self.positions.get(&key) {
+            self.entries[index].1 = value;
+        } else {
+            self.positions.insert(key.clone(), self.entries.len());
+            self.entries.push((key, value));
+        }
+    }
+
+    fn multi<'a>(
+        &mut self,
+        controls: impl IntoIterator<Item = Control<'a>>,
+        binding: &impl Fn(&str) -> Option<String>,
+    ) {
+        for control in controls {
+            let value = binding(&control.name).unwrap_or_else(|| blue_number(control.value));
+            self.record(control.name, value);
+        }
     }
 }

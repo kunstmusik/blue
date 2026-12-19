@@ -7,7 +7,10 @@ use crate::project::{
     format::blue_number as number,
     mixer::{Automation, Channel, Effect, Entry},
 };
-use std::fmt::Write;
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt::Write,
+};
 
 #[derive(Default)]
 pub(super) struct Processing {
@@ -15,7 +18,7 @@ pub(super) struct Processing {
     gate: usize,
     effect: usize,
     parameter: usize,
-    pub names: std::collections::BTreeMap<String, String>,
+    pub names: BTreeMap<String, String>,
     pub params: String,
     pub live_params: String,
 }
@@ -124,14 +127,8 @@ impl Processing {
                     Entry::Effect(fx) if fx.enabled && !fx.code.is_empty() => {
                         let id = self.effect;
                         self.effect += 1;
-                        let mut code = fx.code.clone();
-                        for p in &fx.parameters {
-                            if !p.name.is_empty() {
-                                code = code.replace(&format!("<{}>", p.name), &self.names[&p.id]);
-                            }
-                        }
                         o.effect_opcodes
-                            .push_str(&effect_udo(fx, id, bus.len(), &code)?);
+                            .push_str(&effect_udo(fx, id, bus.len(), &self.names)?);
                         let args = bus.join(", ");
                         if fx.modern {
                             writeln!(dst, "{args} = blueEffect{id}({args})").unwrap();
@@ -178,7 +175,12 @@ impl Processing {
         Ok(())
     }
 }
-fn effect_udo(fx: &Effect, id: usize, width: usize, source: &str) -> Result<String, CompileError> {
+fn effect_udo(
+    fx: &Effect,
+    id: usize,
+    width: usize,
+    names: &BTreeMap<String, String>,
+) -> Result<String, CompileError> {
     if fx.inputs != width as i64 || fx.outputs != width as i64 {
         return Err(error("Effect widths must match the mixer."));
     }
@@ -188,7 +190,24 @@ fn effect_udo(fx: &Effect, id: usize, width: usize, source: &str) -> Result<Stri
     if fx.interface.requires_string_channels() {
         return Err(error("Effect file selector requires a string channel."));
     }
-    let code = fx.interface.expand(source);
+    let mut bindings = HashMap::with_capacity(fx.parameters.len());
+    for p in &fx.parameters {
+        if !p.name.is_empty() {
+            bindings.entry(p.name.as_str()).or_insert(&names[&p.id]);
+        }
+    }
+    let mut code = fx.interface.expand_bound(&fx.code, |key| {
+        bindings.get(key).map(|name| (*name).clone())
+    });
+    if code.contains('<') {
+        // The effect's stored parameters also supply tokens that no widget
+        // replaced, including tokens introduced by text widgets.
+        for p in &fx.parameters {
+            if let Some(name) = bindings.get(p.name.as_str()) {
+                code = code.replace(&format!("<{}>", p.name), name);
+            }
+        }
+    }
     let name = fx.name.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let comment = if name.is_empty() {
         String::new()
@@ -226,4 +245,53 @@ fn effect_udo(fx: &Effect, id: usize, width: usize, source: &str) -> Result<Stri
     }
     writeln!(text, "\n\n    xout\t{outputs}\nendop").unwrap();
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::project::xml::Element;
+
+    #[test]
+    fn expands_effect_widgets_before_using_the_parameter_fallback() {
+        let bank = r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSliderBank">
+            <objectName>b</objectName>
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBHSlider"><value>0.4</value></bsbObject>
+        </bsbObject>"#;
+        let alias = r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBTextField">
+            <objectName>alias</objectName><value>&lt;b_0&gt;</value>
+        </bsbObject>"#;
+        let override_widget = r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBTextField">
+            <objectName>b_0</objectName><value>77</value>
+        </bsbObject>"#;
+        let parameter_names = BTreeMap::from([
+            ("bound".to_owned(), "gk_blue_auto14".to_owned()),
+            ("fallback".to_owned(), "gk_blue_auto20".to_owned()),
+        ]);
+
+        for (widgets, alias_value, direct_value) in [
+            (format!("{alias}{bank}"), "gk_blue_auto14", "gk_blue_auto14"),
+            (format!("{bank}{alias}"), "gk_blue_auto14", "gk_blue_auto14"),
+            (format!("{alias}{bank}{override_widget}"), "77", "77"),
+        ] {
+            let xml = format!(
+                r#"<effect><graphicInterface>{widgets}</graphicInterface>
+                    <parameterList>
+                        <parameter name="b_0" uniqueId="bound"/>
+                        <parameter name="unbacked" uniqueId="fallback"/>
+                    </parameterList>
+                    <code>aout1 = ain1 * &lt;alias&gt; + &lt;b_0&gt; + &lt;unbacked&gt;</code>
+                </effect>"#
+            );
+            let effect =
+                Effect::read(&Element::parse(&xml).unwrap(), &mut Vec::new(), "fx").unwrap();
+            let udo = effect_udo(&effect, 0, 2, &parameter_names).unwrap();
+            assert!(
+                udo.contains(&format!(
+                    "aout1 = ain1 * {alias_value} + {direct_value} + gk_blue_auto20"
+                )),
+                "{udo}"
+            );
+        }
+    }
 }

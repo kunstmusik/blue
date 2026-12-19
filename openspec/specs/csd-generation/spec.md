@@ -121,3 +121,12 @@ For generated PianoRoll events the compiler SHALL support a quoted instrument na
 
 - **WHEN** a name inserted into a quoted instrument through `<INSTR_NAME>` would alter the field boundaries or inject another event
 - **THEN** compilation returns a diagnostic without emitting a partial score or changing the project
+
+### Requirement: Multi-value BlueSynthBuilder replacements
+
+Generation MUST resolve the individual slider and axis names and their linked parameters using the live TypeScript contract.
+
+#### Scenario: Expand multiple values
+
+- **WHEN** an instrument refers to multiple bank entries and both XY axes
+- **THEN** the resulting CSD uses the corresponding values or parameter bindings on native Rust and WASM

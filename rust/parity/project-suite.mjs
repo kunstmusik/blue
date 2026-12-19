@@ -238,6 +238,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       layerSteps,
       selectionCase,
       objectPropertySteps,
+      csdIncludes = [],
     } = {},
   ) {
     if (
@@ -314,6 +315,10 @@ export function projectSuite(matches, prefixes = new Map()) {
       result.csd = [];
       if (compile) {
         const initial = compilePair(p, () => p.saveToString(), false, profiles);
+        for (const method of ['toCSD', 'toDiskCSD']) {
+          for (const line of csdIncludes)
+            assert.ok(initial[method].split('\n').includes(line), name + ' ' + method + ' ' + line);
+        }
         const reloaded = load(result.before, result.reopen);
         assert.deepEqual(
           compilePair(reloaded, () => reloaded.saveToString(), false, profiles),

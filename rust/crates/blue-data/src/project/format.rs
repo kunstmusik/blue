@@ -2,6 +2,10 @@
 //! packages/blue-data/src/utilities/number-format.ts (MIT).
 use super::xml::number;
 
+pub(super) fn is_ecmascript_whitespace(character: char) -> bool {
+    character == '\u{feff}' || (character.is_whitespace() && character != '\u{85}')
+}
+
 /// Integral starts and tempos include a decimal. Normalize negative zero and
 /// retain the JS exponent threshold used by formatJavaDouble.
 pub(super) fn java_double(value: f64) -> String {

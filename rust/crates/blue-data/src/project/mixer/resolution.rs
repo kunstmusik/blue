@@ -7,7 +7,7 @@ pub(in crate::project) struct Resolution {
     pub text: String,
     pub value: f64,
     units: i128,
-    scale: u32,
+    scale: i32,
 }
 
 impl Default for Resolution {
@@ -50,16 +50,55 @@ impl Resolution {
             }
             return Self::parse(value, value.text()?);
         }
-        if let Some(legacy) = node.one("resolution") {
-            let raw = legacy.number()?;
-            let rounded = scaled(raw, 5, false)
-                .ok_or_else(|| legacy.unsupported("legacy slider resolution"))?;
-            return Self::parse(
-                legacy,
-                &super::super::xml::number(rounded as f64 / 100000.0),
-            );
+        Self::legacy_slider(node)
+    }
+    pub fn for_bank_slider(node: &Element) -> Result<Self> {
+        let legacy = node
+            .one("resolution")
+            .map(Self::rounded_legacy_slider)
+            .transpose()?;
+        if let Some(exact) = node.one("bdresolution") {
+            let text = exact.text()?;
+            if let Some(message) = decimal_syntax_error(text) {
+                return Err(node.issue(
+                    "value",
+                    Some("bdresolution"),
+                    None,
+                    &message,
+                    "Supply supported, unambiguous widget data.",
+                ));
+            }
+            return Self::parse(exact, text);
         }
-        Self::parse(node, "0.1")
+        match legacy {
+            None => Self::parse(node, "0.1"),
+            Some(0) => Self::parse(node, "0"),
+            Some(rounded) => {
+                // Legacy banks strip trailing zeros after rounding to five places.
+                // Preserve the resulting negative scale for coarse quantization.
+                let digits = rounded.to_string();
+                let significant = digits.trim_end_matches('0');
+                let exponent = (digits.len() - significant.len()) as i32 - 5;
+                Self::parse(node, &format!("{significant}e{exponent}"))
+            }
+        }
+    }
+    fn legacy_slider(node: &Element) -> Result<Self> {
+        match node.one("resolution") {
+            Some(legacy) => Self::parse_legacy_slider(legacy),
+            None => Self::parse(node, "0.1"),
+        }
+    }
+    fn parse_legacy_slider(legacy: &Element) -> Result<Self> {
+        let rounded = Self::rounded_legacy_slider(legacy)?;
+        Self::parse(
+            legacy,
+            &super::super::xml::number(rounded as f64 / 100000.0),
+        )
+    }
+    fn rounded_legacy_slider(legacy: &Element) -> Result<i128> {
+        scaled(legacy.number()?, 5, false)
+            .ok_or_else(|| legacy.unsupported("legacy slider resolution"))
     }
     fn parse(node: &Element, text: &str) -> Result<Self> {
         // BigDecimal preserves scale, including significant trailing zeroes.
@@ -80,8 +119,8 @@ impl Resolution {
         }
         let scale = (fraction.len() as i32)
             .checked_sub(exp)
-            .filter(|s| (0..=15).contains(s))
-            .ok_or_else(invalid)? as u32;
+            .filter(|s| (-15..=15).contains(s))
+            .ok_or_else(invalid)?;
         let unsigned_units = format!("{whole}{fraction}")
             .parse::<i128>()
             .map_err(|_| invalid())?;
@@ -91,15 +130,15 @@ impl Resolution {
             unsigned_units
         };
         let digits = units.abs().to_string();
-        let adjusted = digits.len() as i32 - scale as i32 - 1;
+        let adjusted = digits.len() as i32 - scale - 1;
         let sign = if units < 0 { "-" } else { "" };
-        let canonical = if adjusted < -6 {
+        let canonical = if scale < 0 || adjusted < -6 {
             let tail = if digits.len() > 1 {
                 format!(".{}", &digits[1..])
             } else {
                 String::new()
             };
-            format!("{sign}{}{tail}E{adjusted}", &digits[..1])
+            format!("{sign}{}{tail}E{adjusted:+}", &digits[..1])
         } else if scale == 0 {
             units.to_string()
         } else {
@@ -117,20 +156,56 @@ impl Resolution {
         })
     }
     pub fn quantize(&self, value: f64, floor: bool) -> f64 {
+        self.checked_quantize(value, floor).unwrap_or(value)
+    }
+
+    pub fn checked_quantize(&self, value: f64, floor: bool) -> Option<f64> {
         if self.units <= 0 {
-            return value;
+            return value.is_finite().then_some(value);
         }
-        let Some(n) = scaled(value, self.scale, floor) else {
-            return value;
-        };
+        let n = scaled(value, self.scale, floor)?;
         let snapped = n - (n % self.units);
-        format!("{snapped}e-{}", self.scale)
-            .parse()
-            .unwrap_or(value)
+        format!("{snapped}e{}", -self.scale).parse().ok()
     }
 }
 
-fn scaled(value: f64, scale: u32, floor: bool) -> Option<i128> {
+fn decimal_syntax_error(text: &str) -> Option<String> {
+    if text.is_empty() {
+        return Some("decimal text is empty".into());
+    }
+    let unsigned = text.strip_prefix(['-', '+']).unwrap_or(text);
+    let mut chars = unsigned.chars().peekable();
+    let mut saw_digit = false;
+    let mut saw_point = false;
+    while let Some(c) = chars.peek().copied() {
+        if c.is_ascii_digit() {
+            saw_digit = true;
+        } else if c == '.' && !saw_point {
+            saw_point = true;
+        } else {
+            break;
+        }
+        chars.next();
+    }
+    if !saw_digit {
+        return Some("no digits in decimal text".into());
+    }
+    let exponent = chars.next()?;
+    if !matches!(exponent, 'e' | 'E') {
+        return Some(format!("unexpected character '{exponent}' in decimal text"));
+    }
+    if matches!(chars.peek(), Some('+' | '-')) {
+        chars.next();
+    }
+    if chars.peek().is_none() {
+        return Some("decimal exponent has no digits".into());
+    }
+    chars
+        .find(|c| !c.is_ascii_digit())
+        .map(|c| format!("unexpected character '{c}' in decimal exponent"))
+}
+
+fn scaled(value: f64, scale: i32, floor: bool) -> Option<i128> {
     if !value.is_finite() {
         return None;
     }
@@ -140,29 +215,29 @@ fn scaled(value: f64, scale: u32, floor: bool) -> Option<i128> {
     let bits = value.to_bits();
     let exponent = ((bits >> 52) & 2047) as i32;
     let mantissa = (bits & ((1u64 << 52) - 1)) | if exponent == 0 { 0 } else { 1u64 << 52 };
-    let n = i128::from(mantissa) * 5i128.pow(scale);
-    let shift = exponent.max(1) - 1023 - 52 + scale as i32;
+    let mut numerator = i128::from(mantissa) * 5i128.pow(scale.max(0) as u32);
+    let mut divisor = 5i128.pow((-scale).max(0) as u32);
+    let shift = exponent.max(1) - 1023 - 52 + scale;
     if shift >= 0 {
-        return n
-            .checked_mul(1i128.checked_shl(shift as u32)?)
-            .and_then(|m| {
-                if value < 0.0 {
-                    m.checked_neg()
-                } else {
-                    Some(m)
-                }
-            });
+        let factor = 1i128
+            .checked_shl(shift as u32)
+            .filter(|factor| *factor > 0)?;
+        numerator = numerator.checked_mul(factor)?;
+    } else {
+        let factor = 1i128
+            .checked_shl((-shift) as u32)
+            .filter(|factor| *factor > 0);
+        let Some(shifted) = factor.and_then(|factor| divisor.checked_mul(factor)) else {
+            return Some(if floor && value < 0.0 { -1 } else { 0 });
+        };
+        divisor = shifted;
     }
-    if shift <= -127 {
-        return Some(if floor && value < 0.0 { -1 } else { 0 });
-    }
-    let divisor = 1i128 << (-shift);
-    let abs = n / divisor;
-    let remainder = n % divisor;
+    let abs = numerator / divisor;
+    let remainder = numerator % divisor;
     let round = if floor {
         value < 0.0 && remainder != 0
     } else {
-        remainder >= divisor / 2
+        remainder >= divisor / 2 + divisor % 2
     };
     let rounded = abs + i128::from(round);
     Some(if value < 0.0 { -rounded } else { rounded })
@@ -170,12 +245,53 @@ fn scaled(value: f64, scale: u32, floor: bool) -> Option<i128> {
 
 #[cfg(test)]
 mod tests {
-    use super::scaled;
+    use super::{Element, Resolution, scaled};
+    use crate::project::mixer::{Parameter, Writer};
     #[test]
     fn exact_rounding_at_binary64_boundaries() {
         assert_eq!(scaled(1.005, 2, false), Some(100));
         assert_eq!(scaled(1.125, 2, false), Some(113));
         assert_eq!(scaled(-1.125, 2, true), Some(-113));
         assert_eq!(scaled(-0.1, 1, true), Some(-2));
+    }
+
+    #[test]
+    fn coarse_bank_resolution_round_trips_as_a_parameter() {
+        let legacy = Element::parse("<bsbObject><resolution>10</resolution></bsbObject>").unwrap();
+        let coarse = Resolution::for_bank_slider(&legacy).unwrap();
+        assert_eq!(coarse.text, "1E+1");
+        assert_eq!(coarse.quantize(17.0, false), 20.0);
+        assert_eq!(
+            coarse.quantize(f64::from_bits(5.0f64.to_bits() - 1), false),
+            0.0
+        );
+        assert_eq!(coarse.quantize(5.0, false), 10.0);
+        assert_eq!(coarse.quantize(-0.1, true), -10.0);
+
+        let param = Parameter::from_control(
+            "bank-param".into(),
+            "bank_0".into(),
+            0.0,
+            100.0,
+            coarse.quantize(17.0, false),
+            coarse,
+        );
+        let mut writer = Writer::default();
+        param.write(&mut writer);
+        let xml = writer.finish();
+        assert!(xml.contains(r#"bdresolution="1E+1""#));
+        let node = Element::parse(&xml).unwrap();
+        let reloaded = Parameter::read(&node, "").unwrap();
+        assert_eq!(reloaded.automation.fixed, 20.0);
+        assert_eq!(reloaded.automation.resolution(), 10.0);
+        let mut writer = Writer::default();
+        reloaded.write(&mut writer);
+        assert_eq!(writer.finish(), xml);
+
+        let exact =
+            Element::parse("<bsbObject><bdresolution>10</bdresolution></bsbObject>").unwrap();
+        let exact = Resolution::for_bank_slider(&exact).unwrap();
+        assert_eq!(exact.text, "10");
+        assert_eq!(exact.quantize(17.0, false), 10.0);
     }
 }

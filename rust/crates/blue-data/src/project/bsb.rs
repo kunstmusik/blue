@@ -107,6 +107,16 @@ impl Interface {
         self.expand_controls(text, &[], 0)
     }
 
+    pub(super) fn expand_bound(
+        &self,
+        text: &str,
+        binding: impl Fn(&str) -> Option<String>,
+    ) -> String {
+        let mut value = text.to_owned();
+        self.root.substitute_with(&mut value, &binding);
+        value
+    }
+
     pub(super) fn sync(&mut self, parameters: &mut Vec<Parameter>, prefix: &str) {
         self.root.sync(parameters, prefix);
     }
