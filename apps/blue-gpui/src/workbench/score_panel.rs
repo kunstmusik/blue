@@ -1,7 +1,7 @@
 //! The bottom dock can outlive its current selection. Text requests are
 //! checked while the original buffer and placement are still current.
 use super::{
-    Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
+    Command, Pane, PaneActivity, PaneFocus, Playback, ProjectEditor, ProjectOperation, ScoreEditor,
     Workbench, files,
     pattern_editor::{PatternEditor, PatternTextRequest},
     piano_roll::{NoteEditRequest, PianoRollEditor},
@@ -147,11 +147,34 @@ impl ScorePanel {
             &piano_roll,
             window,
             |this, view, request: &NoteEditRequest, window, cx| {
-                let owns_window = Workbench::owns_window(window, cx);
-                if let Some(patch) = view.update(cx, |editor, cx| {
+                let owns_window = Workbench::owns_window(window, cx)
+                    && this
+                        .score_panel()
+                        .is_some_and(|panel| panel.piano_roll == *view);
+                let Some(submission) = view.update(cx, |editor, cx| {
                     editor.take_request(request, owns_window, window, cx)
-                }) {
-                    this.project_command(ProjectOperation::PianoRoll(patch).into(), window, cx);
+                }) else {
+                    return;
+                };
+                let revision = submission.patch.revision;
+                let op = ProjectOperation::PianoRoll(submission.patch);
+                if let Some(clipboard) = submission.cut {
+                    if this.apply_project_command(
+                        Command::Operation(op, "Cut Piano Roll Notes"),
+                        window,
+                        cx,
+                    ) && let Playback::Project(project) = &this.playback
+                        && project
+                            .read(cx)
+                            .history()
+                            .is_some_and(|history| history.document().revision() != revision)
+                    {
+                        project.update(cx, |project, cx| {
+                            project.set_piano_note_clipboard(clipboard, cx)
+                        });
+                    }
+                } else {
+                    this.project_command(op.into(), window, cx);
                 }
             },
         ));

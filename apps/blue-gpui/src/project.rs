@@ -7,8 +7,8 @@ mod session;
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    ChangeKind, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ScoreTarget,
-    Transport,
+    ChangeKind, InstrumentTarget, MarkerState, PianoNoteClipboard, ProjectDocument,
+    ProjectOperation, ScoreTarget, Transport,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::Draft;
@@ -60,10 +60,13 @@ impl EventEmitter<ScoreRevealed> for ProjectEditor {}
 pub struct ProjectEditor {
     session: ProjectSession,
     clipboard: Option<blue_data::project::ScoreClipboard>,
+    piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
     pub(crate) message: String,
     prompt: Option<u64>,
+    // A closed prompt still invalidates requests captured before it opened.
+    prompt_epoch: Option<u64>,
     revision: u64,
 }
 
@@ -73,9 +76,11 @@ impl ProjectEditor {
             session,
             draft: None,
             clipboard: None,
+            piano_note_clipboard: None,
             inspection: None,
             message: String::new(),
             prompt: None,
+            prompt_epoch: None,
             revision: 0,
         }
     }
@@ -183,6 +188,27 @@ impl ProjectEditor {
         cx: &mut Context<Self>,
     ) {
         self.clipboard = Some(value);
+        cx.notify();
+    }
+
+    pub(crate) fn prompt_epoch(&self) -> Option<u64> {
+        self.prompt_epoch
+    }
+
+    pub(crate) fn can_read_piano_notes(&self) -> bool {
+        self.history().is_some() && self.prompt.is_none()
+    }
+
+    pub(crate) fn piano_note_clipboard(&self) -> Option<&PianoNoteClipboard> {
+        self.piano_note_clipboard.as_ref()
+    }
+
+    pub(crate) fn set_piano_note_clipboard(
+        &mut self,
+        clipboard: PianoNoteClipboard,
+        cx: &mut Context<Self>,
+    ) {
+        self.piano_note_clipboard = Some(clipboard);
         cx.notify();
     }
 

@@ -241,6 +241,7 @@ impl ProjectEditor {
         static NEXT_PROMPT: AtomicU64 = AtomicU64::new(0);
         let id = NEXT_PROMPT.fetch_add(1, Ordering::Relaxed);
         self.prompt = Some(id);
+        self.prompt_epoch = Some(id);
         cx.notify();
         Some(EditSnapshot {
             id,

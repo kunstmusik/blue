@@ -120,6 +120,19 @@ export function pianoRollCases({ add }) {
     });
   }
 
+  const chordCopy = { indices, start: 5, octave: 8, scaleDegree: 0 };
+  add('placed PianoRoll chord paste at beat 5', xml, {
+    pianoRollSteps: [
+      {
+        op: copiedPianoNotes(xml, chordCopy),
+        copy: chordCopy,
+        pasted: ['261.62558', '309.80147127654806'].map((pitch) =>
+          noteLine('8.333333333333332', pitch, '2.6666666667'),
+        ),
+      },
+    ],
+  });
+
   // Give the first roll two ordered defaults and one middle note its own values and template.
   const fieldsXml = xml
     .replace('80 0 1</noteTemplate>', '&lt;gain&gt; &lt;route&gt; 1</noteTemplate>')
@@ -178,6 +191,39 @@ export function pianoRollCases({ add }) {
             '&lt;gain&gt; &lt;route&gt; 0</noteTemplate><field name="gain" val="71.25"/>' +
             '<field name="route" val="3"/></pianoNote>',
         },
+      },
+    ],
+  });
+
+  // The first selected note starts later. Time follows the earliest note, and
+  // pitch follows the first selection. The second note carries the override.
+  const fieldCopy = { indices: [7, 5], start: 1, octave: 8, scaleDegree: 4 };
+  const paste = copiedPianoNotes(fieldsXml, fieldCopy);
+  const [first, second] = paste.notes;
+  add('placed PianoRoll paste fields and override', fieldsXml, {
+    pianoRollSteps: [
+      { op: { ...paste, notes: [] }, invalid: 'empty' },
+      { op: { ...paste, notes: [first, { ...second, start: -1 }] }, invalid: 'start' },
+      { op: { ...paste, notes: [first, { ...second, scaleDegree: 13 }] }, invalid: 'pitch' },
+      {
+        op: { ...paste, notes: [first, { ...second, fieldValues: [71.25, 3, 1] }] },
+        invalid: 'fieldCount',
+      },
+      {
+        op: { ...paste, notes: [first, { ...second, fieldValues: [71.25, 5] }] },
+        invalid: 'fieldValue',
+      },
+      {
+        op: { ...paste, notes: [first, { ...second, noteTemplate: 'invalid\0text' }] },
+        invalid: 'template',
+      },
+      {
+        op: paste,
+        copy: fieldCopy,
+        pasted: [
+          noteLine('8.333333333333332', '366.84848423206205', '2.6666666667'),
+          'i1\t5.666666666666667\t2.6666666667\t662.8239592951401\t662.8239592951401\t71.25\t3\t0',
+        ],
       },
     ],
   });
@@ -259,6 +305,37 @@ function pianoRolls(project) {
   return rolls;
 }
 
+function copiedPianoNotes(xml, { indices, start, octave, scaleDegree }) {
+  const report = readProjectXml(xml, { kind: 'project', label: 'copy source' });
+  assert.ok(report.ok, JSON.stringify(report.diagnostics));
+  const [roll] = pianoRolls(report.value);
+  const authored = roll.getNotes();
+  const selected = indices.map((index) => authored[index]);
+  const earliest = Math.min(...selected.map((note) => note.getStart()));
+  const degrees = roll.getScale().getNumScaleDegrees();
+  const pitch = (octave, degree) => octave * degrees + degree;
+  const shift =
+    pitch(octave, scaleDegree) - pitch(selected[0].getOctave(), selected[0].getScaleDegree());
+  return {
+    type: 'pasteNotes',
+    notes: selected.map((note) => {
+      const movedPitch = pitch(note.getOctave(), note.getScaleDegree()) + shift;
+      const movedOctave = Math.floor(movedPitch / degrees);
+      const values = new Map(
+        note.getFields().map((field) => [field.getFieldDef(), field.getValue()]),
+      );
+      return {
+        start: start + (note.getStart() - earliest),
+        duration: note.getDuration(),
+        octave: movedOctave,
+        scaleDegree: movedPitch - movedOctave * degrees,
+        fieldValues: roll.getFieldDefinitions().map((definition) => values.get(definition)),
+        noteTemplate: note.getNoteTemplate(),
+      };
+    }),
+  };
+}
+
 export function pianoRollReference(name, xml, edits) {
   const report = readProjectXml(xml, { kind: 'project', label: name });
   assert.ok(report.ok, JSON.stringify(report.diagnostics));
@@ -301,17 +378,27 @@ export function pianoRollReference(name, xml, edits) {
   assert.deepEqual(before.rolls[0].notes[0], { start: 0, duration: 4, octave: 8, scaleDegree: 0 });
   let previous = before;
   const steps = edits.map((step) => {
-    const { op, invalid, replaces, extendsRoll, added, removed, eventChanges } = step;
+    const { op, invalid, replaces, extendsRoll, added, removed, eventChanges, pasted } = step;
     if (!invalid) {
       switch (op.type) {
-        case 'addNote': {
-          const note = new PianoNote();
-          note.setStart(op.start);
-          note.setDuration(op.duration);
-          note.setOctave(op.octave);
-          note.setScaleDegree(op.scaleDegree);
-          note.initFields(roll.getFieldDefinitions());
-          roll.addNote(note);
+        case 'addNote':
+        case 'pasteNotes': {
+          const records = op.type === 'addNote' ? [op] : op.notes;
+          const definitions = roll.getFieldDefinitions();
+          for (const record of records) {
+            const note = new PianoNote();
+            note.setStart(record.start);
+            note.setDuration(record.duration);
+            note.setOctave(record.octave);
+            note.setScaleDegree(record.scaleDegree);
+            note.initFields(definitions);
+            if (op.type === 'pasteNotes') {
+              note.setNoteTemplate(record.noteTemplate);
+              const fields = note.getFields();
+              record.fieldValues.forEach((value, index) => fields[index].setValue(value));
+            }
+            roll.addNote(note);
+          }
           break;
         }
         case 'removeNote':
@@ -347,7 +434,10 @@ export function pianoRollReference(name, xml, edits) {
     }
     const snapshot = capture(project);
     const changed = snapshot.xml !== previous.xml;
-    assert.equal(changed, Boolean(replaces || eventChanges || extendsRoll || added || removed));
+    assert.equal(
+      changed,
+      Boolean(replaces || eventChanges || extendsRoll || added || removed || pasted),
+    );
     if (replaces || eventChanges) {
       const changes = eventChanges ?? [replaces];
       const removedEvents = changes.map(([oldEvent]) => oldEvent);
@@ -385,6 +475,19 @@ export function pianoRollReference(name, xml, edits) {
           ? [...lines, delta.event]
           : lines.filter((line) => line !== delta.event);
         assert.deepEqual(snapshot.csd[profile].split('\n').sort(), changedLines.sort(), profile);
+      }
+    } else if (pasted) {
+      const appended = op.notes.map(
+        ({ fieldValues: _fields, noteTemplate: _template, ...note }) => note,
+      );
+      assert.deepEqual(snapshot.rolls[0].notes, [...previous.rolls[0].notes, ...appended]);
+      for (const profile of ['toCSD', 'toDiskCSD']) {
+        const beforeLines = previous.csd[profile].split('\n');
+        const afterLines = snapshot.csd[profile].split('\n');
+        for (const event of pasted) {
+          assert.ok(!beforeLines.includes(event), profile);
+          assert.equal(afterLines.filter((line) => line === event).length, 1, profile);
+        }
       }
     } else if (extendsRoll) {
       // The local extent changes from 8 to 12. The placement still spans beats

@@ -208,8 +208,21 @@ commit one undoable edit, or press Escape to cancel. Scroll through
 pitches and Shift-scroll through time. If space is tight, expand the
 bottom dock to see the template and snap setting.
 
+Use Cmd/Ctrl+C to copy the selection and Cmd/Ctrl+X to cut it. Click the
+destination in the grid and press Cmd/Ctrl+V, or Cmd/Ctrl-click empty
+space to paste directly. The earliest note sets the start time. The first
+note selected sets the destination pitch. Right-click to choose **Copy**,
+**Cut**, **Paste**, **Remove** or **Select All** at that position without
+changing the selection.
+
+You can paste into another placed roll in the same project window. Before
+clicking in that roll, the destination defaults to beat zero and 8.00. Note
+copies are independent of the system and score clipboards. Paste preserves
+pitch intervals in scale steps, template overrides and fields by definition
+position. If the destination has too few fields, a value outside its range
+or a pitch outside the roll, the whole paste is rejected.
+
 The ruler shows local beats. The template and snap setting are read-only.
-Note clipboard operations and the context menu are still pending.
 
 ### Audition a passage
 

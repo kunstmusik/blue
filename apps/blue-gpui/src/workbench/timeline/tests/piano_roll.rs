@@ -1,5 +1,7 @@
+mod clipboard;
 mod group_save;
 mod groups;
+mod menu;
 mod structure;
 
 use super::*;

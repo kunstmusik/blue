@@ -320,12 +320,20 @@ export interface PianoNoteResize {
   duration: number;
 }
 
+export interface PianoNotePaste extends PianoNoteProjection {
+  /** Values in the destination roll's field-definition order. Omitted trailing values use defaults. */
+  fieldValues: readonly number[];
+  /** A per-note template override. Use null to inherit the roll's template. */
+  noteTemplate: string | null;
+}
+
 export type PianoRollEdit =
   | ({ type: 'moveNote' } & PianoNoteMove)
   | ({ type: 'resizeNote' } & PianoNoteResize)
   | { type: 'moveNotes'; notes: readonly PianoNoteMove[] }
   | { type: 'resizeNotes'; notes: readonly PianoNoteResize[] }
   | { type: 'removeNotes'; indices: readonly number[] }
+  | { type: 'pasteNotes'; notes: readonly PianoNotePaste[] }
   | {
       type: 'addNote';
       /** Nonnegative start in local Csound beats. */

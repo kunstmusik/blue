@@ -94,6 +94,16 @@ enum InvalidPatternGridEdit {
 struct PianoRollStep {
     op: PianoRollEdit,
     invalid: Option<InvalidPianoRollEdit>,
+    copy: Option<PianoRollCopy>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PianoRollCopy {
+    indices: Vec<usize>,
+    start: f64,
+    octave: i64,
+    scale_degree: i64,
 }
 
 #[derive(Deserialize)]
@@ -107,6 +117,9 @@ enum InvalidPianoRollEdit {
     Start,
     Duration,
     FieldDefault,
+    FieldCount,
+    FieldValue,
+    Template,
 }
 
 #[derive(Deserialize)]
@@ -472,7 +485,19 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
     let mut previous = before.clone();
     let mut last_patch = None;
     let mut steps = Vec::new();
-    for PianoRollStep { op, invalid } in edits {
+    for PianoRollStep { op, invalid, copy } in edits {
+        if let Some(copy) = copy {
+            let clipboard = doc.copy_piano_notes(id, &copy.indices).unwrap();
+            let copied_edit = clipboard
+                .paste_at(
+                    &doc.piano_roll(id).unwrap(),
+                    copy.start,
+                    copy.octave,
+                    copy.scale_degree,
+                )
+                .unwrap();
+            assert_eq!(copied_edit, op, "native copy/paste differs from {name}");
+        }
         let patch = doc.piano_roll_patch(id.clone(), op);
         let revision = doc.revision();
         let history = doc.history_state();
@@ -487,6 +512,9 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
                     InvalidPianoRollEdit::Time => EditError::InvalidPianoNoteTime,
                     InvalidPianoRollEdit::Start => EditError::InvalidPianoNoteStart,
                     InvalidPianoRollEdit::FieldDefault => EditError::InvalidPianoNoteFieldDefault,
+                    InvalidPianoRollEdit::FieldCount => EditError::PianoNoteFieldCount,
+                    InvalidPianoRollEdit::FieldValue => EditError::InvalidPianoNoteFieldValue,
+                    InvalidPianoRollEdit::Template => EditError::InvalidPianoNoteTemplate,
                     InvalidPianoRollEdit::Duration => EditError::InvalidPianoNoteDuration,
                 };
                 assert_eq!(result.unwrap_err(), expected);

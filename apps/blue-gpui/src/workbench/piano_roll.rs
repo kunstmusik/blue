@@ -1,15 +1,18 @@
 //! The inspected PianoRoll's viewport, selection and one disposable gesture.
 //! ProjectEditor and history remain the owners of committed note coordinates.
+mod clipboard;
 mod drawing;
 mod geometry;
 mod gesture;
+mod menu;
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
     project::{PianoRollBinding, ProjectEditor},
     style::{palette, scale, unit},
 };
-use blue_data::project::{PianoNoteProjection, PianoRollEdit, PianoRollPatch, PianoRollProjection};
+use blue_data::project::{PianoNoteProjection, PianoRollEdit, PianoRollProjection};
+use clipboard::{NoteCommand, NoteEdit, NotePasteTarget};
 use geometry::{Domain, NotePart, ResizeEdge, RollScroll, SCROLLBAR_WIDTH, Scroll, Space, pixels};
 use gesture::{Gesture, GestureMode, Preview};
 use gpui_kit::{
@@ -32,6 +35,7 @@ pub(crate) struct PianoRollEditor {
     binding: Option<Rc<PianoRollBinding>>,
     domain: Option<Domain>,
     editable: bool,
+    prompt_epoch: Option<u64>,
     inspector_pending: bool,
     selected: Rc<NoteSelection>,
     scroll: RollScroll,
@@ -44,13 +48,14 @@ pub(crate) struct PianoRollEditor {
     focus: FocusHandle,
     gesture: Option<Gesture>,
     pending: Option<PendingEdit>,
+    menu: Option<menu::NoteMenu>,
+    paste_target: Option<NotePasteTarget>,
     generation: u64,
 }
 
 #[derive(Clone)]
 pub(crate) struct NoteEditRequest {
     generation: u64,
-    op: PianoRollEdit,
 }
 
 impl EventEmitter<NoteEditRequest> for PianoRollEditor {}
@@ -121,12 +126,14 @@ struct GridFrame {
     dock: ScorePanelGeometry,
 }
 
+#[derive(Clone)]
 struct EditGeometry {
     space: Space,
     frame: GridFrame,
 }
 
 struct PendingEdit {
+    action: NoteEdit,
     binding: Rc<PianoRollBinding>,
     selection: Rc<NoteSelection>,
     geometry: EditGeometry,
@@ -161,6 +168,7 @@ impl PianoRollEditor {
             binding: None,
             domain: None,
             editable: false,
+            prompt_epoch: None,
             inspector_pending: false,
             selected: Rc::default(),
             scroll: RollScroll::default(),
@@ -173,6 +181,8 @@ impl PianoRollEditor {
             focus: cx.focus_handle(),
             gesture: None,
             pending: None,
+            menu: None,
+            paste_target: None,
             generation: 0,
         };
         editor.sync_project(window, cx);
@@ -182,6 +192,7 @@ impl PianoRollEditor {
     pub(super) fn sync_project(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         let project = self.project.read(cx);
         let binding = project.inspected_piano_roll();
+        let prompt_epoch = project.prompt_epoch();
         let editable = binding.is_some() && project.can_set_range(cx);
         let before = self.binding.as_ref();
         let after = binding.as_ref();
@@ -190,7 +201,7 @@ impl PianoRollEditor {
             same_target(a, b) && (same_projection || a.revision != b.revision)
         });
         let unchanged = before.is_none() && after.is_none() || same_projection;
-        if unchanged && editable == self.editable {
+        if unchanged && editable == self.editable && prompt_epoch == self.prompt_epoch {
             return;
         }
         let domain = if unchanged {
@@ -199,6 +210,7 @@ impl PianoRollEditor {
             after.map(|b| Domain::new(&b.roll))
         };
         if !same_placement {
+            self.paste_target = None;
             self.selected = Rc::default();
             self.scroll.offset.set(Scroll::default());
             self.scroll.measured.set(None);
@@ -213,16 +225,18 @@ impl PianoRollEditor {
         self.cancel(cx);
         self.binding = binding;
         self.editable = editable;
+        self.prompt_epoch = prompt_epoch;
         cx.notify();
     }
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let pending = self.pending.take().is_some();
         let active = self.gesture.take().is_some();
-        if active || pending {
+        let menu = self.menu.take().is_some();
+        if active || pending || menu {
             cx.notify();
         }
-        active || pending
+        active || pending || menu
     }
 
     pub(crate) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
@@ -316,24 +330,9 @@ impl PianoRollEditor {
         self.generation == request.generation
             && self.pending.as_ref().is_some_and(|pending| {
                 Rc::ptr_eq(&self.selected, &pending.selection)
-                    && self.valid_target(&pending.binding, true, window, cx)
+                    && self.valid_target(&pending.binding, pending.action.is_mutation(), window, cx)
                     && self.valid_geometry(&pending.geometry, window, cx)
             })
-    }
-
-    pub(crate) fn take_request(
-        &mut self,
-        request: &NoteEditRequest,
-        owns_window: bool,
-        window: &Window,
-        cx: &App,
-    ) -> Option<PianoRollPatch> {
-        if self.generation != request.generation {
-            return None;
-        }
-        let valid = owns_window && self.request_is_current(request, window, cx);
-        let pending = self.pending.take()?;
-        valid.then(|| pending.binding.patch(request.op.clone()))
     }
 
     fn captured_geometry(&self) -> Option<&EditGeometry> {
@@ -341,6 +340,7 @@ impl PianoRollEditor {
             .as_ref()
             .map(|drag| &drag.geometry)
             .or_else(|| self.pending.as_ref().map(|pending| &pending.geometry))
+            .or_else(|| self.menu.as_ref().map(|menu| menu.geometry()))
     }
 
     pub(super) fn cancel_if_dock_changed(&mut self, cx: &mut Context<Self>) {
@@ -440,12 +440,14 @@ impl PianoRollEditor {
             ..Modifiers::default()
         };
         let extend = event.modifiers == shift;
+        let quick_paste = (event.modifiers.control || event.modifiers.platform)
+            && !event.modifiers.alt
+            && !event.modifiers.shift;
         let Some(geometry) = self.measured_geometry(window, cx) else {
             return;
         };
         let space = geometry.space;
         if !space.contains_grid(event.position)
-            || (!extend && event.modifiers != Modifiers::default())
             || !self.current_binding(&binding, cx)
             || self
                 .binding
@@ -454,10 +456,21 @@ impl PianoRollEditor {
         {
             return;
         }
+        let target = NotePasteTarget::at(space, event.position);
+        self.paste_target = Some(target);
+        if !extend && !quick_paste && event.modifiers != Modifiers::default() {
+            return;
+        }
         let hit = space.hit_note_at(event.position, &binding.roll.notes);
         window.focus(&self.focus, cx);
         cx.stop_propagation();
         cx.notify();
+        if quick_paste {
+            if hit.is_none() {
+                self.run_note_command(NoteCommand::Paste, target, window, cx);
+            }
+            return;
+        }
         let mode = match (hit, extend) {
             (Some(hit), true) => {
                 Rc::make_mut(&mut self.selected).toggle(hit.index, &binding, space.domain);
@@ -547,10 +560,13 @@ impl PianoRollEditor {
         window: &Window,
         cx: &App,
     ) -> bool {
+        let project = self.project.read(cx);
         self.focus.is_focused(window)
             && window.is_window_active()
             && self.current_binding(binding, cx)
-            && (!needs_edit || (!self.inspector_pending && self.project.read(cx).can_set_range(cx)))
+            && project.can_read_piano_notes()
+            && project.prompt_epoch() == self.prompt_epoch
+            && (!needs_edit || (!self.inspector_pending && project.can_set_range(cx)))
     }
 
     fn valid_geometry(&self, geometry: &EditGeometry, window: &Window, cx: &App) -> bool {
@@ -590,26 +606,23 @@ impl PianoRollEditor {
         }
     }
 
-    fn queue_pending(&mut self, pending: PendingEdit, op: PianoRollEdit) -> NoteEditRequest {
+    fn queue_pending(&mut self, pending: PendingEdit) -> NoteEditRequest {
         self.generation += 1;
         // Keep invalidation listeners alive until delivery or cancellation.
         self.pending = Some(pending);
         NoteEditRequest {
             generation: self.generation,
-            op,
         }
     }
 
     fn queue_gesture(&mut self, drag: Gesture, op: PianoRollEdit) -> NoteEditRequest {
-        self.queue_pending(
-            PendingEdit {
-                binding: drag.binding,
-                selection: drag.selection,
-                geometry: drag.geometry,
-                _guards: drag.guards,
-            },
-            op,
-        )
+        self.queue_pending(PendingEdit {
+            action: NoteEdit::Operation(op),
+            binding: drag.binding,
+            selection: drag.selection,
+            geometry: drag.geometry,
+            _guards: drag.guards,
+        })
     }
 
     #[cfg(test)]
@@ -618,69 +631,6 @@ impl PianoRollEditor {
         let preview = drag.preview.as_ref().expect("drag preview");
         let op = drag.edit(preview).expect("changed note");
         self.queue_gesture(drag, op)
-    }
-
-    fn editor_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let key = &event.keystroke;
-        if !self.focus.is_focused(window) || key.modifiers.alt {
-            return;
-        }
-        let modified = key.modifiers.control || key.modifiers.platform;
-        match key.key.as_str() {
-            "a" if modified && !key.modifiers.shift => self.select_all(window, cx),
-            "backspace" | "delete" if !modified => {
-                cx.stop_propagation();
-                if let Some(request) = self.removal_request(window, cx) {
-                    cx.emit(request);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) {
-            return;
-        }
-        cx.stop_propagation();
-        self.cancel(cx);
-        if let Some((binding, domain)) = self.binding.as_ref().zip(self.domain)
-            && self.valid_target(binding, false, window, cx)
-            && self.dock.geometry(cx).is_some()
-        {
-            self.selected =
-                NoteSelection::new((0..binding.roll.notes.len()).collect(), binding, domain);
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn removal_request(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<NoteEditRequest> {
-        self.cancel(cx);
-        let binding = self.binding.clone()?;
-        if !self.valid_target(&binding, true, window, cx) {
-            return None;
-        }
-        let geometry = self.measured_geometry(window, cx)?;
-        let op = match self.selected.order.as_slice() {
-            [] => return None,
-            &[index] => PianoRollEdit::RemoveNote { index },
-            indices => PianoRollEdit::RemoveNotes {
-                indices: indices.to_vec(),
-            },
-        };
-        Some(self.queue_pending(
-            PendingEdit {
-                binding,
-                selection: self.selected.clone(),
-                geometry,
-                _guards: self.edit_guards(window, cx),
-            },
-            op,
-        ))
     }
 
     fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -988,6 +938,7 @@ impl Render for PianoRollEditor {
                     });
                 }
             })
+            .children(self.render_note_menu(cx))
             .children(show_notes.then(notes_header))
             .children(show_details.then(|| details(&binding.roll, cx)))
             .children(show_ruler.then(|| drawing::ruler(space)))
@@ -1013,7 +964,16 @@ impl Render for PianoRollEditor {
                             .track_focus(&self.focus)
                             .on_key_down(cx.listener(Self::editor_key))
                             .on_action(cx.listener(|editor, _: &input::SelectAll, window, cx| {
-                                editor.select_all(window, cx);
+                                editor.focused_note_command(NoteCommand::SelectAll, window, cx);
+                            }))
+                            .on_action(cx.listener(|editor, _: &input::Copy, window, cx| {
+                                editor.focused_note_command(NoteCommand::Copy, window, cx);
+                            }))
+                            .on_action(cx.listener(|editor, _: &input::Cut, window, cx| {
+                                editor.focused_note_command(NoteCommand::Cut, window, cx);
+                            }))
+                            .on_action(cx.listener(|editor, _: &input::Paste, window, cx| {
+                                editor.focused_note_command(NoteCommand::Paste, window, cx);
                             }))
                             .relative()
                             .flex_1()
@@ -1034,6 +994,7 @@ impl Render for PianoRollEditor {
                                     editor.press(pressed.clone(), event, window, cx);
                                 }),
                             )
+                            .on_mouse_down(MouseButton::Right, cx.listener(Self::open_note_menu))
                             .child(self.canvas(binding.clone(), domain, cx))
                             .child(
                                 div().absolute().top_0().left_0().size_full().child(

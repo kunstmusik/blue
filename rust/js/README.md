@@ -61,6 +61,8 @@ Use `pianoRollTargets()` to find directly placed PianoRolls. `pianoRoll(id)` ret
 
 Use `{ type: 'moveNotes', notes }` with named `{ index, start, octave, scaleDegree }` records, or `{ type: 'resizeNotes', notes }` with named `{ index, start, duration }` records. Use `{ type: 'removeNotes', indices }` to remove notes by their indices at the patch revision, in any order. A group requires at least one note and unique indices. All members are validated before the edit takes effect. A group change advances the revision once and cancels pending compilation. An unchanged group returns `false`. Rejections and unchanged groups leave the revision and pending compilation intact.
 
+Use `{ type: 'pasteNotes', notes }` to append a nonempty ordered phrase. Each record requires `start`, `duration`, `octave`, `scaleDegree`, `fieldValues` and `noteTemplate`. Starts and durations are nonnegative and use local Csound beats. Supply `fieldValues` in the destination roll's field-definition order. Use an empty array for all defaults, or a shorter array to use defaults for the remaining fields. Use `noteTemplate: null` to inherit the roll's template. The entire paste commits at one revision or fails without cancelling pending compilation.
+
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
 The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure, layer, score object property, pattern grid and piano roll operations return a change flag.

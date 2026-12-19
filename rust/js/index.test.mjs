@@ -1302,6 +1302,126 @@ test(
 );
 
 test(
+  'generated Node bindings require complete named paste records and cancel compilation on commit',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    const first = {
+      start: 2,
+      duration: 1,
+      octave: 8,
+      scaleDegree: 0,
+      fieldValues: [],
+      noteTemplate: null,
+    };
+    const second = {
+      ...first,
+      scaleDegree: 2,
+      noteTemplate: 'i <INSTR_ID> <START> <DUR> <FREQ> <FREQ> 45 0 1',
+    };
+    const op = { type: 'pasteNotes', notes: [first, second] };
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-paste')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawBefore = raw.saveXml();
+    const { noteTemplate: _template, ...missingTemplate } = second;
+    const { fieldValues: _fields, ...missingFields } = second;
+    for (const invalid of [
+      [2, 1, 8, 2, [], null],
+      missingTemplate,
+      missingFields,
+      { ...second, noteTemplate: 42 },
+      { ...second, fieldValues: ['1'] },
+      { ...second, id: 'private-note-key' },
+    ]) {
+      assert.throws(
+        () =>
+          raw.applyPianoRoll(
+            JSON.stringify({
+              document: rawDocument,
+              revision: rawRevision,
+              target: rawTarget,
+              op: { ...op, notes: [first, invalid] },
+            }),
+          ),
+        JSON.stringify(invalid),
+      );
+    }
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-paste').ok);
+    const [{ id: target }] = doc.pianoRollTargets();
+    const initial = doc.pianoRoll(target).notes;
+    const { document, revision } = doc.patch(null, {});
+    const patch = { document, revision, target, op };
+    const before = doc.saveXml();
+    const csd = await doc.compile();
+    const pendingInvalid = doc.compile();
+    assert.throws(
+      () =>
+        doc.applyPianoRoll({
+          ...patch,
+          op: { ...op, notes: [first, { ...second, fieldValues: [1] }] },
+        }),
+      /Piano roll note has more fields than the target roll/,
+    );
+    assert.equal(await pendingInvalid, csd);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+
+    for (const [noteTemplate, message] of [
+      [NaN, /require finite numbers/],
+      [Infinity, /require finite numbers/],
+      [-Infinity, /require finite numbers/],
+      [Object(NaN), /template must be a string or null/],
+    ]) {
+      const pending = doc.compile();
+      assert.throws(
+        () =>
+          doc.applyPianoRoll({
+            ...patch,
+            op: { ...op, notes: [first, { ...second, noteTemplate }] },
+          }),
+        { name: 'TypeError', message },
+      );
+      assert.equal(await pending, csd);
+      assert.equal(doc.revision(), revision);
+      assert.equal(doc.saveXml(), before);
+    }
+
+    const pendingPaste = doc.compile({ disk: true });
+    assert.equal(doc.applyPianoRoll(patch), true);
+    await assert.rejects(pendingPaste, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.deepEqual(doc.pianoRoll(target).notes, [
+      ...initial,
+      { start: 2, duration: 1, octave: 8, scaleDegree: 0 },
+      { start: 2, duration: 1, octave: 8, scaleDegree: 2 },
+    ]);
+    assert.match(doc.saveXml(), /&lt;FREQ&gt; &lt;FREQ&gt; 45 0 1<\/noteTemplate>/);
+    const editedCsd = await doc.compile();
+    const pendingStale = doc.compile();
+    assert.throws(() => doc.applyPianoRoll(patch), /stale/i);
+    assert.equal(await pendingStale, editedCsd);
+    assert.notEqual(editedCsd, csd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

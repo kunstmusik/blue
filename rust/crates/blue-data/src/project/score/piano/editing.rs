@@ -1,4 +1,5 @@
 //! Detached piano roll projections and reversible note edits in authored order.
+mod clipboard;
 mod groups;
 
 use super::{
@@ -11,6 +12,7 @@ use crate::project::{
     operation::{named, named_patch},
     timing::snap_step,
 };
+pub use clipboard::{PianoNoteClipboard, PianoNotePaste};
 use groups::GroupHistory;
 pub use groups::{PianoNoteMove, PianoNoteResize};
 use serde::{Deserialize, Serialize};
@@ -85,6 +87,8 @@ pub enum PianoRollEdit {
     ResizeNotes { notes: Vec<PianoNoteResize> },
     /// Remove distinct notes while preserving the authored order of survivors.
     RemoveNotes { indices: Vec<usize> },
+    /// Append an absolute phrase with complete authored note payloads.
+    PasteNotes { notes: Vec<PianoNotePaste> },
 }
 
 impl PianoRollEdit {
@@ -97,6 +101,7 @@ impl PianoRollEdit {
             Self::MoveNotes { .. } => "Move Piano Roll Notes",
             Self::ResizeNotes { .. } => "Resize Piano Roll Notes",
             Self::RemoveNotes { .. } => "Remove Piano Roll Notes",
+            Self::PasteNotes { .. } => "Paste Piano Roll Notes",
         }
     }
 }
@@ -302,6 +307,15 @@ impl ProjectDocument {
             | Action::RestoreGroup(_) => {
                 groups::swap(piano, identities.piano_note_keys_mut(placement), action)
             }
+            Action::Edit(PianoRollEdit::PasteNotes { ref notes }) => {
+                let events = clipboard::prepare_paste(piano, notes)?;
+                let keys = identities.allocate_piano_notes(events.len())?;
+                let inverse = GroupHistory::remove_appended(piano.events.len(), &keys);
+                piano.events.extend(events);
+                identities.piano_note_keys_mut(placement).extend(keys);
+                action.0 = Action::RestoreGroup(inverse);
+                Ok(Some(ChangeKind::PianoRoll))
+            }
             Action::Edit(PianoRollEdit::MoveNote {
                 index,
                 start,
@@ -484,9 +498,23 @@ fn validate_move(piano: &Piano, note: &Event, position: NotePosition) -> Result<
 }
 
 fn validate_pitch(piano: &Piano, octave: i64, degree: i64) -> Result<(), EditError> {
+    validate_grid_pitch(
+        piano.degree_count() as i64,
+        piano.uses_midi(),
+        octave,
+        degree,
+    )
+}
+
+fn validate_grid_pitch(
+    degrees: i64,
+    midi: bool,
+    octave: i64,
+    degree: i64,
+) -> Result<(), EditError> {
     if !(0..16).contains(&octave)
-        || !(0..piano.degree_count() as i64).contains(&degree)
-        || (piano.uses_midi() && octave * 12 + degree >= 128)
+        || !(0..degrees).contains(&degree)
+        || (midi && octave * 12 + degree >= 128)
     {
         return Err(EditError::InvalidPianoNotePitch);
     }

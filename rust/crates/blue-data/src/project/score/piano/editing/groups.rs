@@ -77,6 +77,17 @@ impl<'de> Deserialize<'de> for PianoNoteResize {
 #[derive(Clone, Debug)]
 pub(super) struct GroupHistory(Inverse);
 
+impl GroupHistory {
+    pub(super) fn remove_appended(first_index: usize, keys: &[NodeId]) -> Self {
+        let targets = keys
+            .iter()
+            .enumerate()
+            .map(|(offset, &key)| (first_index + offset, key))
+            .collect();
+        Self(Inverse::Remove(targets))
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Inverse {
     Positions(Vec<(usize, NotePosition)>),
@@ -129,7 +140,7 @@ pub(super) fn swap(
     Ok(Some(ChangeKind::PianoRoll))
 }
 
-fn validate_indices(
+pub(super) fn validate_indices(
     len: usize,
     indices: impl ExactSizeIterator<Item = usize>,
 ) -> Result<(), EditError> {

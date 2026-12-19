@@ -157,6 +157,13 @@ impl IdentityIndex {
         self.allocate(allocate_id)
     }
 
+    pub(in crate::project) fn allocate_piano_notes(
+        &self,
+        count: usize,
+    ) -> Result<Vec<NodeId>, EditError> {
+        self.allocate(|next| (0..count).map(|_| allocate_id(next)).collect())
+    }
+
     fn allocate<T>(
         &self,
         build: impl Fn(&mut u64) -> Result<T, EditError>,

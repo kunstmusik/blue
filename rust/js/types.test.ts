@@ -1,4 +1,9 @@
-import { BlueProject, type HostSession, type ProjectBindings } from '@blue/project-wasm';
+import {
+  BlueProject,
+  type HostSession,
+  type PianoNotePaste,
+  type ProjectBindings,
+} from '@blue/project-wasm';
 
 export async function check(bindings: ProjectBindings, host: HostSession, xml: string) {
   const project = new BlueProject(bindings);
@@ -278,6 +283,27 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         ...current,
         // @ts-expect-error group removal takes an array of indices
         op: { type: 'removeNotes', indices: 0 },
+      });
+      const pasteNote: PianoNotePaste = {
+        ...note,
+        start: 0,
+        fieldValues: [],
+        noteTemplate: null,
+      };
+      const pasted: boolean = project.applyPianoRoll({
+        document,
+        revision: project.revision(),
+        target,
+        op: { type: 'pasteNotes', notes: [pasteNote] },
+      });
+      if (!pasted) throw new Error('Pasting a note must change the project');
+      project.applyPianoRoll({
+        ...current,
+        op: {
+          type: 'pasteNotes',
+          // @ts-expect-error paste requires field values and a nullable template
+          notes: [{ start, duration: note.duration, octave, scaleDegree }],
+        },
       });
     }
     const { document, revision, snapValue } = project.markerState();

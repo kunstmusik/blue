@@ -339,6 +339,9 @@ function exercisePianoRoll(handle, edits) {
     time: 'Piano roll note start and end must be finite',
     start: 'Piano roll note start must be nonnegative',
     fieldDefault: 'Piano roll note field default is outside its declared range after conversion',
+    fieldCount: 'Piano roll note has more fields than the target roll',
+    fieldValue: 'Piano roll note field value is outside its declared range',
+    template: 'Piano roll note template contains a character forbidden in XML 1.0',
     duration: 'Piano roll note duration must be positive and advance past start',
   };
   let lastPatch;

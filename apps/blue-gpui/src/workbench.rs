@@ -690,11 +690,20 @@ impl Workbench {
     }
 
     fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
+        self.apply_project_command(cmd, window, cx);
+    }
+
+    fn apply_project_command(
+        &mut self,
+        cmd: Command<'_>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if !Self::owns_window(window, cx) {
-            return;
+            return false;
         }
         let Playback::Project(preview) = &self.playback else {
-            return;
+            return false;
         };
         if !matches!(cmd, Command::Operation(..))
             && let Some(panel) = self.score_panel()
@@ -704,7 +713,7 @@ impl Workbench {
         // Publishing new row text would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
         if matches!(cmd, Command::Redo) && self.pattern_draft(cx) {
-            return;
+            return false;
         }
         // Publishing a property changes the revision. A previously prepared
         // gesture must then wait for a new press on the current geometry.
@@ -717,21 +726,21 @@ impl Workbench {
         ) && self.timeline_renaming(cx)
         {
             self.settle_timeline_edits(window, cx);
-            return;
+            return false;
         }
         if matches!(cmd, Command::Operation(..))
             && (self.property_draft(cx) || self.pattern_draft(cx))
         {
             self.settle_editor_drafts(window, cx);
-            return;
+            return false;
         }
         if matches!(cmd, Command::Save) {
             if self.picking {
-                return;
+                return false;
             }
             if preview.read(cx).path().is_none() {
                 self.save_as(window, cx);
-                return;
+                return false;
             }
         }
         // Project history cancels a transient color or resize preview. A
@@ -752,9 +761,9 @@ impl Workbench {
                 | Command::Discard
         ) && !self.settle_timeline_edits(window, cx)
         {
-            return;
+            return false;
         }
-        self.run_project_command(cmd, window, cx);
+        self.run_project_command(cmd, window, cx)
     }
 
     fn run_project_command(

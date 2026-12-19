@@ -59,8 +59,13 @@ pub enum EditError {
     DuplicatePianoNoteIndex,
     InvalidPianoNoteTime,
     InvalidPianoNoteStart,
+    CollapsedPianoNoteInterval,
     InvalidPianoNoteDuration,
     InvalidPianoNoteFieldDefault,
+    PianoNoteFieldCount,
+    PianoNotePasteXmlLimit,
+    InvalidPianoNoteFieldValue,
+    InvalidPianoNoteTemplate,
     InvalidPianoNotePitch,
     MarkerIndex,
     InvalidMarkerName,
@@ -134,11 +139,24 @@ impl fmt::Display for EditError {
             Self::DuplicatePianoNoteIndex => "Piano roll note index appears more than once",
             Self::InvalidPianoNoteTime => "Piano roll note start and end must be finite",
             Self::InvalidPianoNoteStart => "Piano roll note start must be nonnegative",
+            Self::CollapsedPianoNoteInterval => {
+                "Piano roll note starts must stay distinct after relocation"
+            }
             Self::InvalidPianoNoteDuration => {
                 "Piano roll note duration must be positive and advance past start"
             }
             Self::InvalidPianoNoteFieldDefault => {
                 "Piano roll note field default is outside its declared range after conversion"
+            }
+            Self::PianoNoteFieldCount => "Piano roll note has more fields than the target roll",
+            Self::PianoNotePasteXmlLimit => {
+                "Piano roll note paste exceeds the project XML node limit"
+            }
+            Self::InvalidPianoNoteFieldValue => {
+                "Piano roll note field value is outside its declared range"
+            }
+            Self::InvalidPianoNoteTemplate => {
+                "Piano roll note template contains a character forbidden in XML 1.0"
             }
             Self::InvalidPianoNotePitch => "Piano roll note pitch outside the authored grid",
             Self::MarkerIndex => "Marker index outside the authored list",

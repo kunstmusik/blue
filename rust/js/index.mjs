@@ -175,7 +175,18 @@ export class BlueProject {
   }
 
   applyPianoRoll(patch) {
-    const changed = this.#current().applyPianoRoll(JSON.stringify(patch));
+    const handle = this.#current();
+    const input = JSON.stringify(patch, (key, value) => {
+      if (typeof value === 'number' && !Number.isFinite(value)) {
+        throw new TypeError('Piano roll edits require finite numbers');
+      }
+      // JSON can also coerce boxed values. Inheritance requires an explicit null.
+      if (key === 'noteTemplate' && value !== null && typeof value !== 'string') {
+        throw new TypeError('Piano roll note template must be a string or null');
+      }
+      return value;
+    });
+    const changed = handle.applyPianoRoll(input);
     if (changed) this.#active?.abort();
     return changed;
   }

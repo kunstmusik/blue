@@ -33,8 +33,8 @@ pub use score::pattern_grid::{
     PatternRowChange, PatternRowProjection,
 };
 pub use score::piano::{
-    PianoNoteMove, PianoNoteProjection, PianoNoteResize, PianoRollEdit, PianoRollPatch,
-    PianoRollProjection, PianoRollTarget,
+    PianoNoteClipboard, PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize,
+    PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
 };
 pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
 pub use score::selection::{
