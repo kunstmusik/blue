@@ -356,3 +356,131 @@ test(
     assert.equal(bypassed.channels[1].muted, false);
   },
 );
+
+test(
+  'mixer wrapper edits panning settings and preserves inactive parameters on reload',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(fixture, 'utf8').replace(
+      '<effectsChain bin="pre"/><effectsChain bin="post"/>',
+      `<effectsChain bin="pre"/><effectsChain bin="post"/>
+        <parameter name="Width" uniqueId="automated-width" automationEnabled="true"
+                   value="0.8" curve="STEP">
+          <points><point time="0" value="0.8"/><point time="1" value="0.4"/></points>
+        </parameter>`,
+    );
+    const report = doc.load(xml, 'panning.blue', 'panning');
+    assert.ok(report.ok, JSON.stringify(report.diagnostics));
+    const original = doc.mixerSnapshot();
+    const [source, , master] = original.channels;
+    assert.equal(original.panningEnabled, false);
+    assert.equal(original.panLawDb, -3);
+    assert.equal(original.panOffCenterBoost, false);
+    assert.deepEqual(source.panAutomated, [false, true, false, false]);
+    const patch = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op };
+    };
+    const apply = (op) => doc.applyMixer(patch(op));
+    const mode = (mode) => ({ type: 'setPanMode', target: master.id, mode });
+    const pan = (control, value) => ({ type: 'setPanValue', target: master.id, control, value });
+    const originalXml = doc.saveXml();
+    const revision = doc.revision();
+    const originalCsd = await doc.compile();
+    const stillCompiling = doc.compile();
+
+    for (const invalid of [
+      ['setPanValue', master.id, 'left', 0.25],
+      { type: 'setPanningEnabled', enabled: 'true' },
+      { type: 'setPanLaw', db: '-3' },
+      { type: 'setPanBoost', enabled: true, extra: 1 },
+      { type: 'setPanMode', target: master.id },
+      mode('monoPan'),
+      mode({ dualPan: null }),
+      pan('center', 0.5),
+      pan({ width: null }, 0.5),
+      pan('left', null),
+      pan('left', '0.25'),
+      { ...pan('left', 0.25), extra: true },
+      { ...pan('left', 0.25), type: 'restorePanValue' },
+    ]) {
+      assert.throws(() => apply(invalid));
+    }
+    for (const value of [NaN, Infinity, -Infinity]) {
+      assert.throws(() => apply(pan('right', value)), TypeError);
+      assert.throws(() => apply({ type: 'setPanLaw', db: value }), TypeError);
+    }
+    assert.throws(() => apply({ type: 'setPanLaw', db: -5 }), /pan law/i);
+    for (const value of [-0.01, 1.01]) {
+      assert.throws(() => apply(pan('right', value)), /pan value.*finite number/i);
+    }
+    assert.throws(
+      () => apply({ ...pan('width', source.panWidth), target: source.id }),
+      /pan control.*automation/i,
+    );
+    assert.throws(() => apply({ ...mode('dualPan'), target: master.pre[0].id }), /target/i);
+    assert.equal(apply(pan('position', master.pan)), false);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), originalXml);
+    assert.deepEqual(doc.mixerSnapshot(), original);
+    assert.equal(await stillCompiling, originalCsd);
+
+    const startPanning = patch({ type: 'setPanningEnabled', enabled: true });
+    const staleCompilation = doc.compile();
+    assert.equal(doc.applyMixer(startPanning), true);
+    await assert.rejects(staleCompilation, { name: 'AbortError' });
+    assert.throws(() => doc.applyMixer(startPanning), /stale/i);
+    for (const db of [0, -6, -3, -4.5]) {
+      assert.equal(apply({ type: 'setPanLaw', db }), true);
+      assert.equal(doc.mixerSnapshot().panLawDb, db);
+    }
+    assert.equal(apply({ type: 'setPanBoost', enabled: true }), true);
+    assert.equal(apply(mode('stereoPan')), true);
+    assert.equal(apply(pan('position', 0.25)), true);
+    assert.equal(apply(pan('width', 0.625)), true);
+    assert.equal(apply(mode('dualPan')), true);
+    assert.equal(apply(pan('left', 0.9)), true);
+    assert.equal(apply(pan('right', 0.1)), true);
+    assert.equal(apply({ type: 'setPanningEnabled', enabled: false }), true);
+    assert.equal(apply(mode('balance')), true);
+    assert.equal(apply(mode('stereoPan')), true);
+    assert.equal(apply({ type: 'setPanningEnabled', enabled: true }), true);
+
+    const current = doc.mixerSnapshot();
+    assert.deepEqual(current, {
+      ...original,
+      panningEnabled: true,
+      panLawDb: -4.5,
+      panOffCenterBoost: true,
+      channels: [
+        source,
+        original.channels[1],
+        {
+          ...master,
+          panMode: 'stereoPan',
+          pan: 0.25,
+          panWidth: 0.625,
+          dualPanLeft: 0.9,
+          dualPanRight: 0.1,
+        },
+      ],
+    });
+    const saved = doc.saveXml();
+    assert.match(saved, /uniqueId="automated-width"/);
+    const csd = await doc.compile();
+    assert.notEqual(csd, originalCsd);
+    assert.ok(doc.load(saved, 'panning-saved.blue', 'panning-reload').ok);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), csd);
+    assert.deepEqual(doc.mixerSnapshot().channels[0].panAutomated, source.panAutomated);
+    assert.throws(() => doc.applyMixer(startPanning), /wrong document/i);
+  },
+);

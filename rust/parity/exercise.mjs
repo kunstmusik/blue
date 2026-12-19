@@ -717,7 +717,8 @@ function exerciseMixer(handle, edits) {
   );
   const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
   const snapshot = () => {
-    const { enabled, extraRenderTime, channels } = read();
+    const { enabled, extraRenderTime, channels, panningEnabled, panLawDb, panOffCenterBoost } =
+      read();
     const describe = (entries) =>
       entries.map(({ kind, name, enabled }) => ({ kind, name, enabled }));
     const groups = [];
@@ -745,6 +746,9 @@ function exerciseMixer(handle, edits) {
     return {
       state: {
         enabled,
+        panningEnabled,
+        panLawDb,
+        panOffCenterBoost,
         ...(gateAware && { extraRenderTime, groups, gates, linkedTracks }),
         channels: channels.map(
           ({
@@ -752,6 +756,12 @@ function exerciseMixer(handle, edits) {
             name,
             level,
             levelAutomated,
+            panMode,
+            pan,
+            panWidth,
+            dualPanLeft,
+            dualPanRight,
+            panAutomated,
             muted,
             solo,
             pre,
@@ -768,6 +778,12 @@ function exerciseMixer(handle, edits) {
             name,
             level,
             levelAutomated,
+            panMode,
+            pan,
+            panWidth,
+            dualPanLeft,
+            dualPanRight,
+            panAutomated,
             ...(gateAware && {
               muted,
               solo,
@@ -826,6 +842,8 @@ function exerciseMixer(handle, edits) {
   const op = { type: 'moveEntry', target: targets.first, tap: 'post', index: 0 };
   const patch = { document, revision, op };
   const level = { type: 'setChannelLevel', target: source.id, level: -12 };
+  const mode = { type: 'setPanMode', target: source.id, mode: 'dualPan' };
+  const pan = { type: 'setPanValue', target: source.id, control: 'width', value: 0.7 };
   const before = snapshot();
   const original = handle.mixerSnapshot();
   for (const invalid of [
@@ -843,6 +861,15 @@ function exerciseMixer(handle, edits) {
     { ...patch, op: { ...level, target: targets.first } },
     { ...patch, op: { ...level, extra: true } },
     { ...patch, op: { ...level, type: 'restoreChannelLevel' } },
+    { ...patch, op: ['setPanValue', source.id, 'width', 0.7] },
+    { ...patch, op: { ...mode, mode: 'monoPan' } },
+    { ...patch, op: { ...mode, mode: { dualPan: null } } },
+    { ...patch, op: { ...pan, control: { width: null } } },
+    { ...patch, op: { ...pan, control: 'center' } },
+    { ...patch, op: { ...pan, value: null } },
+    { ...patch, op: { ...pan, value: '0.7' } },
+    { ...patch, op: { ...pan, extra: true } },
+    { ...patch, op: { ...pan, type: 'restorePanValue' } },
     { ...patch, op: { type: 'restore' } },
     { ...patch, extra: true },
   ])
@@ -868,6 +895,14 @@ function exerciseMixer(handle, edits) {
           op.level < -96 || op.level > 12
             ? 'Mixer channel level must be a finite number from -96 to +12 dB'
             : 'Mixer channel level is under automation';
+        if (error.message !== diagnostic) throw error;
+      } else if (op.type === 'setPanLaw') {
+        if (error.message !== 'Mixer pan law must be 0, -3, -4.5 or -6 dB') throw error;
+      } else if (op.type === 'setPanValue') {
+        const diagnostic =
+          op.value < 0 || op.value > 1
+            ? 'Mixer pan value must be a finite number from 0 to 1'
+            : 'Mixer pan control is under automation';
         if (error.message !== diagnostic) throw error;
       }
     } else if (apply(patch) !== changed) throw new Error('Wrong mixer outcome for ' + op.type);

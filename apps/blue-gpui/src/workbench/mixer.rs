@@ -4,6 +4,9 @@ mod drafts;
 mod inserts;
 mod level;
 mod number;
+mod pan;
+mod pointer;
+mod settings;
 mod view;
 
 use super::{PanelKey, Workbench};
@@ -15,6 +18,8 @@ pub(super) use drafts::FinishDraft;
 use drafts::MixerDraft;
 use gpui_kit::*;
 use level::{Fader, LevelDrag};
+use pan::{PanDrag, Panner};
+use settings::SettingsDialog;
 use std::collections::HashMap;
 #[cfg(test)]
 pub(in crate::workbench) use view::{display_name as view_display_name, mute_tooltip};
@@ -32,6 +37,10 @@ pub(super) struct MixerPanel {
     chains: Vec<[ChainState; 2]>,
     faders: HashMap<String, Fader>,
     level_drag: Option<LevelDrag>,
+    panners: HashMap<String, Panner>,
+    pan_drag: Option<PanDrag>,
+    media_revision: u64,
+    settings_dialog: Option<SettingsDialog>,
     scroll: ScrollHandle,
     host: Option<AnyWindowHandle>,
     presentation: u64,
@@ -109,14 +118,21 @@ pub(super) struct Request {
     presentation: u64,
     window: AnyWindowHandle,
     pub(super) op: ProjectOperation,
+    media_revision: Option<u64>,
 }
 
 impl Request {
     pub(super) fn current(&self, panel: &MixerPanel, host: AnyWindowHandle, cx: &App) -> bool {
         self.window == host
             && panel.presentation == self.presentation
+            && self.media_current(panel, cx)
             && matches!(&self.op,
             ProjectOperation::Mixer(patch) if panel.stamp(cx).is_some_and(|s|s.document==patch.document && s.revision==patch.revision))
+    }
+
+    fn media_current(&self, panel: &MixerPanel, cx: &App) -> bool {
+        self.media_revision
+            .is_none_or(|revision| revision == panel.project.read(cx).media_revision())
     }
 }
 
@@ -170,6 +186,10 @@ impl MixerPanel {
             chains: Vec::new(),
             faders: HashMap::new(),
             level_drag: None,
+            panners: HashMap::new(),
+            pan_drag: None,
+            media_revision: 0,
+            settings_dialog: None,
             scroll: ScrollHandle::default(),
             host: None,
             presentation: 0,
@@ -190,6 +210,8 @@ impl MixerPanel {
         self.presentation += 1;
         self.draft = None;
         self.level_drag = None;
+        self.pan_drag = None;
+        self.dismiss_settings(cx);
         cx.notify();
     }
 
@@ -203,18 +225,31 @@ impl MixerPanel {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        let media_revision = self.project.read(cx).media_revision();
+        let media_changed = self.media_revision != media_revision;
+        if media_changed {
+            self.media_revision = media_revision;
+            self.pan_drag = None;
+        }
         let stamp = self.stamp(cx);
         let previous = self.state.as_ref().map(|state| &state.stamp);
         if stamp.as_ref() == previous {
+            if media_changed {
+                self.refresh_panners(cx);
+                cx.notify();
+            }
             return;
         }
         self.level_drag = None;
+        self.pan_drag = None;
         if stamp.as_ref().map(|p| &p.document) != previous.map(|p| &p.document) {
             self.selected = None;
             self.status = None;
             self.draft = None;
             self.chains.clear();
             self.faders.clear();
+            self.panners.clear();
+            self.dismiss_settings(cx);
         } else if let Some(next_stamp) = stamp.as_ref()
             && self
                 .draft
@@ -252,6 +287,7 @@ impl MixerPanel {
                 (id, control)
             })
             .collect();
+        self.refresh_panners(cx);
         cx.notify();
     }
 

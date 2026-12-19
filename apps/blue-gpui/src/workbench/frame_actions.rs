@@ -29,7 +29,15 @@ impl Frame {
             cx.observe_in(&owner, window, |this, _, window, cx| {
                 this.refresh_commands(window, cx);
             }),
-            cx.observe_window_activation(window, Self::refresh_commands),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.refresh_commands(window, cx);
+                if window.is_window_active()
+                    && window_content_id(window, cx) == Some(cx.entity_id())
+                    && let Some(owner) = this.registered_owner(window, cx)
+                {
+                    owner.update(cx, |workbench, cx| workbench.refresh_media(cx));
+                }
+            }),
             cx.on_focus_lost(window, |this, window, cx| {
                 if this.registered_owner(window, cx).is_some()
                     && window_content_id(window, cx) == Some(cx.entity_id())

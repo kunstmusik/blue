@@ -31,12 +31,34 @@ export async function exercise(bindings, quickjs, { fixtures, failure, loop, jav
       load(fixture.xml);
       const saved = project.saveXml();
       await expectFailure(project.compile(), /host|runtime|audio|JavaScript/i);
+      if (fixture.audioLayout) {
+        await expectFailure(
+          project.compile({
+            audioLayout: fixture.audioLayout,
+            openSession: () => ({
+              resolve(request) {
+                if (request.kind !== 'audio' || request.path !== 'mono.wav')
+                  throw new Error('Unexpected initial request');
+                throw new Error('Playback was denied');
+              },
+              dispose() {},
+            }),
+          }),
+          /Playback was denied/,
+        );
+      }
       for (const disk of [false, true]) {
         const log = [];
         const openSession = (signal) => {
-          const session = fixture.request ? null : quickJSHost(quickjs)(signal);
+          const session = fixture.request || fixture.audio ? null : quickJSHost(quickjs)(signal);
           return {
             async resolve(request) {
+              if (fixture.audio) {
+                if (request.kind !== 'audio' || !Object.hasOwn(fixture.audio, request.path))
+                  throw new Error('Unexpected Track audio request');
+                log.push('audio:' + request.path);
+                return fixture.audio[request.path];
+              }
               log.push(request.phase ?? request.kind);
               if (session) return session.resolve(request);
               if (request.kind !== fixture.request.kind || request.path !== fixture.request.path)
@@ -49,7 +71,7 @@ export async function exercise(bindings, quickjs, { fixtures, failure, loop, jav
             },
           };
         };
-        const csd = await project.compile({ disk, openSession });
+        const csd = await project.compile({ disk, openSession, audioLayout: fixture.audioLayout });
         if (saved !== project.saveXml()) throw new Error('Compilation changed XML');
         results.push({ csd, log });
       }

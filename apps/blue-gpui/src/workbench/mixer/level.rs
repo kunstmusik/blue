@@ -141,7 +141,7 @@ fn keyboard_db(current: f64, key: &Keystroke) -> Option<f64> {
 }
 
 pub(super) struct LevelDrag {
-    host: AnyWindowHandle,
+    pub(super) host: AnyWindowHandle,
     scope: Scope,
     target: String,
     geometry: Geometry,
@@ -261,7 +261,9 @@ impl MixerPanel {
             .focus_visible(|style| style.bg(rgba(palette::SELECTION)))
             .on_mouse_down(
                 MouseButton::Left,
-                Self::fader_press_handler(target, scope, cx),
+                Self::slider_press_handler(scope, cx, move |panel, scope, event, window, cx| {
+                    panel.press_level(target.as_ref(), scope, event, window, cx);
+                }),
             )
             .on_key_down(cx.listener(move |panel, event: &KeyDownEvent, window, cx| {
                 if let Some(next) = keyboard_db(base, &event.keystroke) {
@@ -300,63 +302,6 @@ impl MixerPanel {
             .map(|channel| channel.level)
     }
 
-    fn fader_press_handler(
-        target: SharedString,
-        scope: &Scope,
-        cx: &Context<Self>,
-    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
-        let receiver = cx.weak_entity();
-        let origin = scope.clone();
-        move |event, window, cx| {
-            let Some(panel) = receiver.upgrade() else {
-                return;
-            };
-            let current = panel.read(cx);
-            if current.draft.is_none() {
-                panel.update(cx, |panel, cx| {
-                    panel.press_level(&target, &origin, event, window, cx)
-                });
-                return;
-            }
-            if !origin.current(current, window, cx) {
-                window.prevent_default();
-                cx.stop_propagation();
-                return;
-            }
-
-            // Settle the text owner's operation before taking the pointer.
-            // Only its revision can change. Keep the captured document and host.
-            let Some(owner) = current.owner.upgrade() else {
-                return;
-            };
-            let Some(stamp) = current.stamp(cx) else {
-                return;
-            };
-            let root = crate::window_content_id(window, cx);
-            let presentation = current.presentation;
-            window.prevent_default();
-            cx.stop_propagation();
-            if !owner.update(cx, |owner, cx| owner.settle_mixer(None, window, cx)) {
-                return;
-            }
-
-            panel.update(cx, |panel, cx| {
-                panel.refresh(cx);
-                if panel.presentation != presentation
-                    || crate::window_content_id(window, cx) != root
-                    || panel
-                        .stamp(cx)
-                        .is_none_or(|current| current.document != stamp.document)
-                {
-                    return;
-                }
-                if let Some(scope) = Scope::new(panel, window, cx) {
-                    panel.press_level(&target, &scope, event, window, cx);
-                }
-            });
-        }
-    }
-
     fn press_level(
         &mut self,
         target: &str,
@@ -365,11 +310,6 @@ impl MixerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.level_drag.is_some() {
-            window.prevent_default();
-            cx.stop_propagation();
-            return;
-        }
         if !scope.current(self, window, cx) {
             return;
         }
@@ -387,41 +327,9 @@ impl MixerPanel {
         let Some(original) = self.level_target(target, scope, window, cx) else {
             return;
         };
-        focus.focus(window, cx);
-        window.prevent_default();
-        cx.stop_propagation();
-
-        let view = cx.weak_entity();
-        let host = window.window_handle();
-        let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            let key = &event.keystroke;
-            if key.key == "escape"
-                && !key.modifiers.shift
-                && !key.modifiers.platform
-                && !key.modifiers.control
-                && !key.modifiers.alt
-                && window.window_handle() == host
-                && view
-                    .update(cx, |panel, cx| panel.cancel_level_drag(cx))
-                    .unwrap_or(false)
-            {
-                window.prevent_default();
-                cx.stop_propagation();
-            }
-        });
-        let blur = cx.on_blur(&focus, window, |panel, _, cx| {
-            panel.cancel_level_drag(cx);
-        });
-        let activation = cx.observe_window_activation(window, |panel, window, cx| {
-            if !window.is_window_active() {
-                panel.cancel_level_drag(cx);
-            }
-        });
-        let resize = cx.observe_window_bounds(window, |panel, _, cx| {
-            panel.cancel_level_drag(cx);
-        });
+        let guards = Self::slider_guards(&focus, window, cx);
         self.level_drag = Some(LevelDrag {
-            host,
+            host: window.window_handle(),
             scope: scope.clone(),
             target: target.to_owned(),
             geometry,
@@ -430,74 +338,17 @@ impl MixerPanel {
             fraction: db_fraction(original),
             preview: original,
             reset: event.click_count == 2,
-            _guards: [escape, blur, activation, resize],
+            _guards: guards,
         });
         cx.notify();
     }
 
-    pub(super) fn capture_level_mouse(cx: &Context<Self>) -> impl IntoElement + use<> {
-        let view = cx.weak_entity();
-        canvas(
-            |_, _, _| {},
-            move |_, (), window, _| {
-                let host = window.window_handle();
-                let owns_mouse = move |cx: &App| {
-                    view.upgrade().filter(|panel| {
-                        panel
-                            .read(cx)
-                            .level_drag
-                            .as_ref()
-                            .is_some_and(|drag| drag.host == host)
-                    })
-                };
-                let move_owner = owns_mouse.clone();
-                window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && let Some(panel) = move_owner(cx)
-                    {
-                        panel.update(cx, |panel, cx| {
-                            if event.pressed_button == Some(MouseButton::Left) {
-                                panel.move_level(event.position.y, window, cx);
-                            } else {
-                                panel.cancel_level_drag(cx);
-                            }
-                        });
-                    }
-                });
-                let release_owner = owns_mouse.clone();
-                window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
-                    if phase == DispatchPhase::Capture
-                        && event.button == MouseButton::Left
-                        && let Some(panel) = release_owner(cx)
-                    {
-                        panel.update(cx, |panel, cx| {
-                            panel.release_level(event.position, window, cx)
-                        });
-                    }
-                });
-                let cancel_capture = move |phase, cx: &mut App| {
-                    if phase == DispatchPhase::Capture
-                        && let Some(panel) = owns_mouse(cx)
-                    {
-                        panel.update(cx, |panel, cx| panel.cancel_level_drag(cx));
-                    }
-                };
-                let on_exit = cancel_capture.clone();
-                window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {
-                    on_exit(phase, cx);
-                });
-                window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| {
-                    cancel_capture(phase, cx);
-                });
-            },
-        )
-        .absolute()
-        .top_0()
-        .left_0()
-        .size(px(0.))
-    }
-
-    fn move_level(&mut self, y: Pixels, window: &Window, cx: &mut Context<Self>) -> bool {
+    pub(super) fn move_level(
+        &mut self,
+        y: Pixels,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(drag) = self.level_drag.as_ref() else {
             return false;
         };
@@ -528,7 +379,12 @@ impl MixerPanel {
         true
     }
 
-    fn release_level(&mut self, position: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+    pub(super) fn release_level(
+        &mut self,
+        position: Point<Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.move_level(position.y, window, cx) {
             let drag = self.level_drag.take().unwrap();
             if !drag.reset || drag.geometry.bounds.contains(&position) {

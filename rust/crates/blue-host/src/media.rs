@@ -1,0 +1,65 @@
+//! Track previews inspect authorized WAV headers. Missing files mean an
+//! unknown layout until an actual playback request requires the asset.
+use super::{HostReply, Options, resolve};
+use std::collections::HashMap;
+
+/// No runtime or project code runs here. Pass the canonical directory
+/// selected on launch, including for subsequent probes.
+pub fn observe_audio(paths: &[String], options: &Options) -> HashMap<String, u32> {
+    let mut channels = HashMap::new();
+    let Some(root) = options.audio_root.as_deref() else {
+        return channels;
+    };
+    for path in paths {
+        if options.check().is_err() {
+            break;
+        }
+        if let Ok(HostReply::Audio {
+            channels: count, ..
+        }) = resolve(root, path)
+        {
+            channels.insert(path.clone(), count);
+        }
+    }
+    channels
+}
+
+pub(super) struct Media {
+    paths: Vec<String>,
+    pub channels: HashMap<String, u32>,
+}
+
+impl Media {
+    pub fn inspect(paths: Vec<String>, options: &Options) -> Self {
+        let channels = observe_audio(&paths, options);
+        Self { paths, channels }
+    }
+
+    // On-load code can create or replace a WAV. A preliminary layout seed
+    // cannot supply a playback path or override a fresh reader observation.
+    pub fn audio(&mut self, path: &str, options: &Options) -> Result<HostReply, String> {
+        let root = options
+            .audio_root
+            .as_deref()
+            .ok_or("Audio access disabled")?;
+        let reply = resolve(root, path).map_err(|error| error.to_string());
+        if self.channels.contains_key(path) || self.paths.iter().any(|p| p == path) {
+            if let Ok(HostReply::Audio { channels, .. }) = &reply {
+                self.channels.insert(path.into(), *channels);
+            } else {
+                self.channels.remove(path);
+            }
+        }
+        reply
+    }
+
+    pub fn validate(&mut self, options: &Options) -> Result<(), String> {
+        let current = observe_audio(&self.paths, options);
+        options.check()?;
+        if current != self.channels {
+            self.channels = current;
+            return Err("Track audio layout changed during generation. Play again.".into());
+        }
+        Ok(())
+    }
+}

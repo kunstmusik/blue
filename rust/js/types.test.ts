@@ -27,6 +27,14 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       { type: 'renameGroup', association: channel.groupAssociation ?? 'group', name: 'Rhythm' },
       { type: 'setChannelGates', target: channel.id, muted: true, solo: false },
       { type: 'setChannelLevel', target: channel.id, level: -12 },
+      { type: 'setPanningEnabled', enabled: !mixer.panningEnabled },
+      { type: 'setPanLaw', db: mixer.panLawDb },
+      { type: 'setPanBoost', enabled: !mixer.panOffCenterBoost },
+      { type: 'setPanMode', target: channel.id, mode: channel.panMode },
+      { type: 'setPanValue', target: channel.id, control: 'position', value: channel.pan },
+      { type: 'setPanValue', target: channel.id, control: 'width', value: channel.panWidth },
+      { type: 'setPanValue', target: channel.id, control: 'left', value: channel.dualPanLeft },
+      { type: 'setPanValue', target: channel.id, control: 'right', value: channel.dualPanRight },
       { type: 'setEntryEnabled', target: entry.id, enabled: !entry.enabled },
       { type: 'moveEntry', target: entry.id, tap: 'post', index: 0 },
       { type: 'removeEntry', target: entry.id },
@@ -58,6 +66,20 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     }
     // @ts-expect-error a strip level must be numeric
     edits.push({ type: 'setChannelLevel', target: channel.id, level: '-12' });
+    // @ts-expect-error panning enablement takes a boolean
+    edits.push({ type: 'setPanningEnabled', enabled: 1 });
+    // @ts-expect-error unsupported pan law
+    edits.push({ type: 'setPanLaw', db: -1 });
+    // @ts-expect-error boost takes a boolean
+    edits.push({ type: 'setPanBoost', enabled: 'true' });
+    // @ts-expect-error mono layout is observed rather than an authored mode
+    edits.push({ type: 'setPanMode', target: channel.id, mode: 'monoPan' });
+    // @ts-expect-error unknown pan control
+    edits.push({ type: 'setPanValue', target: channel.id, control: 'center', value: 0.5 });
+    // @ts-expect-error pan values must be numeric
+    edits.push({ type: 'setPanValue', target: channel.id, control: 'position', value: '0.5' });
+    // @ts-expect-error private inverse type
+    edits.push({ type: 'restorePanValue', target: channel.id, control: 'width', value: 0.5 });
     // @ts-expect-error bypass takes a boolean
     edits.push({ type: 'setEnabled', enabled: 1 });
     // @ts-expect-error tail time uses beats
@@ -607,7 +629,12 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     project.applyMarker({ document, revision, op: { type: 'move', sourceIndex: 0 } });
     // @ts-expect-error snap values must come from the named catalog
     project.applyMarker({ document, revision, op: { type: 'setSnapValue', value: 'custom' } });
-    const csd: string = await project.compile({ openSession: async () => host });
+    const csd: string = await project.compile({
+      openSession: async () => host,
+      audioLayout: { 'late.wav': 1 },
+    });
+    // @ts-expect-error audio layout values are numeric channel counts
+    await project.compile({ openSession: () => host, audioLayout: { 'late.wav': '1' } });
     // @ts-expect-error title must be text
     project.edit({ title: 12 });
     // @ts-expect-error every session must support disposal

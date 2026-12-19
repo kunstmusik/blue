@@ -7,6 +7,7 @@ use super::CompileError;
 use crate::project::{
     format::blue_number, instrument::Arrangement, mixer::Mixer, opcode::OpcodeCompilation,
 };
+pub(in crate::project) use routing::track_clip_output;
 
 const PATH: &str = "/blueData/arrangement/instrumentAssignment";
 
@@ -112,11 +113,16 @@ impl Orchestra {
         Ok(())
     }
 }
+pub(super) struct OutputLayout<'a> {
+    pub count: u32,
+    pub mono_tracks: &'a std::collections::HashSet<String>,
+}
+
 pub(super) fn render(
     arrangement: &Arrangement,
     mixer: &Mixer,
     opcodes: OpcodeCompilation,
-    count: u32,
+    OutputLayout { count, mono_tracks }: OutputLayout<'_>,
     disk: bool,
     start: f64,
     shared: bool,
@@ -217,7 +223,7 @@ pub(super) fn render(
     orc.live_global_orc = globals.join("\n");
     orc.global_orc = process_globals(&orc.live_global_orc)?;
     if mixer.enabled {
-        routing::generate(&mut orc, mixer, count, disk)?;
+        routing::generate(&mut orc, mixer, count, disk, mono_tracks)?;
     } else {
         orc.prelude = std::mem::take(&mut orc.parameter_init);
         orc.live_prelude = std::mem::take(&mut orc.live_parameter_init);

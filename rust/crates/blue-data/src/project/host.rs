@@ -1,6 +1,7 @@
 //! One synchronous, caller-owned session per compilation. No host state survives a return.
 use super::CompileError;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 /// Numeric note exchanged with a PythonProcessor host. P-fields include p1 through p3.
 /// Duration and tie are authoritative, matching @blue/data python-processor.ts (MIT).
@@ -61,6 +62,7 @@ pub type CompileHost<'a> = dyn FnMut(HostRequest) -> Result<HostReply, String> +
 pub(super) struct Session<'a> {
     pub callback: Option<&'a mut CompileHost<'a>>,
     pub python_processor: bool,
+    pub track_channels: HashMap<String, u32>,
 }
 impl Session<'_> {
     pub fn script(

@@ -1,0 +1,39 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Mixer track audio</title>
+    <sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate><diskKsmps>1</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement/>
+  <mixer panningEnabled="true" panLawDb="-3" panOffCenterBoost="false">
+    <enabled>true</enabled>
+    <channelListGroups>
+      <channelList listName="Track audio" association="track-audio">
+        <channel association="mono-track">
+          <name>Mono</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+          <effectsChain bin="pre"/><effectsChain bin="post"/>
+        </channel>
+        <channel association="stereo-track">
+          <name>Stereo</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+          <effectsChain bin="pre"/><effectsChain bin="post"/>
+        </channel>
+      </channelList>
+    </channelListGroups>
+    <channel>
+      <name>Master</name><outChannel>Master</outChannel><level>0</level>
+      <effectsChain bin="pre"/><effectsChain bin="post"/>
+    </channel>
+  </mixer>
+  <score trackLayerMuteSoloMode="audio">
+    <trackLayerGroup name="Track audio" uniqueId="track-audio">
+      <tracks>
+        <track name="Mono" uniqueId="mono-track">
+          <audioClip><name>Mono clip</name><audioFile>mono.wav</audioFile><numChannels>1</numChannels><startTime>0</startTime><duration>1</duration><looping>false</looping></audioClip>
+        </track>
+        <track name="Stereo" uniqueId="stereo-track">
+          <audioClip><name>Stereo clip</name><audioFile>stereo.wav</audioFile><numChannels>2</numChannels><startTime>2</startTime><duration>1</duration><looping>false</looping></audioClip>
+        </track>
+      </tracks>
+    </trackLayerGroup>
+  </score>
+</blueData>

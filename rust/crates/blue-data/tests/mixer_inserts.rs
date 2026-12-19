@@ -1,6 +1,6 @@
 use blue_data::project::{
-    ChangeKind, EditError, MixerChannelKind, MixerEdit, MixerEntryKind, MixerPatch, MixerTap,
-    ProjectChange, ProjectDocument, ProjectOperation,
+    ChangeKind, EditError, MixerChannelKind, MixerEdit, MixerEntryKind, MixerPanControl,
+    MixerPanMode, MixerPatch, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,
 };
 
 const STUDY: &str = include_str!("mixer-insert-study.blue");
@@ -1103,6 +1103,160 @@ fn level_rejection_preserves_redo_and_automation_even_when_bypassed() {
 }
 
 #[test]
+fn panning_history_restores_settings_and_inactive_pan_values() {
+    use MixerPanControl::{Left, Position, Right, Width};
+    use MixerPanMode::{Balance, DualPan, StereoPan};
+
+    let mut doc = load(STUDY);
+    let initial = doc.mixer_snapshot();
+    let initial_xml = save(&doc);
+    let initial_state = doc.history_state();
+    let target = initial.channels[0].id.clone();
+    let mode = |mode| MixerEdit::SetPanMode {
+        target: target.clone(),
+        mode,
+    };
+    let pan = |control, value| MixerEdit::SetPanValue {
+        target: target.clone(),
+        control,
+        value,
+    };
+
+    let mut inverses = Vec::new();
+    for edit in [
+        MixerEdit::SetPanningEnabled { enabled: true },
+        MixerEdit::SetPanLaw { db: 0.0 },
+        MixerEdit::SetPanLaw { db: -3.0 },
+        MixerEdit::SetPanLaw { db: -6.0 },
+        MixerEdit::SetPanLaw { db: -4.5 },
+        MixerEdit::SetPanBoost { enabled: true },
+        mode(StereoPan),
+        pan(Position, 0.25),
+        pan(Width, 0.625),
+        mode(DualPan),
+        pan(Left, 0.93),
+        pan(Right, 0.12),
+        MixerEdit::SetPanningEnabled { enabled: false },
+        mode(Balance),
+        mode(StereoPan),
+        MixerEdit::SetPanningEnabled { enabled: true },
+    ] {
+        let change = submit(&mut doc, edit.clone()).unwrap().unwrap();
+        assert_eq!(change.kind, ChangeKind::Mixer);
+        assert_eq!(doc.mixer_snapshot().channels[0].id, target);
+        let revision = doc.revision();
+        assert!(submit(&mut doc, edit).unwrap().is_none());
+        assert_eq!(doc.revision(), revision);
+        inverses.push(change.inverse);
+    }
+
+    let current = doc.mixer_snapshot();
+    let current_xml = save(&doc);
+    let current_state = doc.history_state();
+    let mut expected = initial.clone();
+    expected.panning_enabled = true;
+    expected.pan_law_db = -4.5;
+    expected.pan_off_center_boost = true;
+    expected.channels[0].pan_mode = StereoPan;
+    expected.channels[0].pan = 0.25;
+    expected.channels[0].pan_width = 0.625;
+    expected.channels[0].dual_pan_left = 0.93;
+    expected.channels[0].dual_pan_right = 0.12;
+    assert_eq!(current, expected);
+    assert_eq!(save(&load(&current_xml)), current_xml);
+    let pan_ids = |xml: &str| {
+        let tree = roxmltree::Document::parse(xml).unwrap();
+        tree.descendants()
+            .filter(|node| {
+                node.has_tag_name("parameter")
+                    && matches!(
+                        node.attribute("name"),
+                        Some("Pan" | "Width" | "Dual Left" | "Dual Right")
+                    )
+            })
+            .map(|node| node.attribute("uniqueId").unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(pan_ids(&initial_xml).len(), 4 * current.channels.len());
+    assert_eq!(pan_ids(&current_xml), pan_ids(&initial_xml));
+
+    let mut redos = Vec::new();
+    for inverse in inverses.iter().rev() {
+        let redo = doc.replay(inverse).unwrap();
+        assert_eq!(redo.kind, ChangeKind::Mixer);
+        redos.push(redo.inverse);
+    }
+    assert_eq!(doc.history_state(), initial_state);
+    assert_eq!(doc.mixer_snapshot(), initial);
+    assert_eq!(save(&doc), initial_xml);
+    for redo in redos.iter().rev() {
+        doc.replay(redo).unwrap();
+    }
+    assert_eq!(doc.history_state(), current_state);
+    assert_eq!(doc.mixer_snapshot(), current);
+    assert_eq!(save(&doc), current_xml);
+}
+
+#[test]
+fn invalid_panning_edits_keep_redo_and_automation_while_panning_is_disabled() {
+    let xml = STUDY.replacen(
+        r#"<effectsChain bin="pre"/><effectsChain bin="post"/>"#,
+        r#"<effectsChain bin="pre"/><effectsChain bin="post"/>
+        <parameter name="Width" uniqueId="automated-width" automationEnabled="true"
+                   value="0.8" curve="STEP">
+          <points><point time="0" value="0.8"/><point time="1" value="0.4"/></points>
+        </parameter>"#,
+        1,
+    );
+    let mut doc = load(&xml);
+    let initial = doc.mixer_snapshot();
+    let source = &initial.channels[0];
+    assert!(!initial.panning_enabled);
+    assert_eq!(source.pan_automated, [false, true, false, false]);
+    let width = |target: &str, value| MixerEdit::SetPanValue {
+        target: target.into(),
+        control: MixerPanControl::Width,
+        value,
+    };
+    let change = submit(&mut doc, width(&initial.channels[1].id, 0.25))
+        .unwrap()
+        .unwrap();
+    let redo = doc.replay(&change.inverse).unwrap();
+    let before = (save(&doc), doc.revision(), doc.history_state());
+    for db in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            submit(&mut doc, MixerEdit::SetPanLaw { db }).unwrap_err(),
+            EditError::InvalidMixerPanLaw,
+        );
+    }
+    for value in [-0.01, 1.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            submit(&mut doc, width(&initial.channels[1].id, value)).unwrap_err(),
+            EditError::InvalidMixerPanValue,
+        );
+    }
+    assert_eq!(
+        submit(&mut doc, width(&source.id, source.pan_width)).unwrap_err(),
+        EditError::AutomatedMixerPanControl,
+    );
+    assert_eq!(
+        submit(&mut doc, width(&initial.channels[2].pre[0].id, 1.0)).unwrap_err(),
+        EditError::InvalidMixerChannelTarget,
+    );
+    assert!(
+        submit(&mut doc, MixerEdit::SetPanningEnabled { enabled: false })
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!((save(&doc), doc.revision(), doc.history_state()), before);
+    let redone = doc.replay(&redo.inverse).unwrap();
+    assert_eq!(redone.kind, ChangeKind::Mixer);
+    let mut expected = initial;
+    expected.channels[1].pan_width = 0.25;
+    assert_eq!(doc.mixer_snapshot(), expected);
+}
+
+#[test]
 fn mixer_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
     for valid in [
         r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true}}"#,
@@ -1111,6 +1265,11 @@ fn mixer_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
         r#"{"document":"d","revision":1,"op":{"type":"renameGroup","association":"g","name":"Drums"}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"setExtraRenderTime","beats":0.75}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":-12.345}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanningEnabled","enabled":true}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanLaw","db":-4.5}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanBoost","enabled":true}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanMode","target":"c","mode":"stereoPan"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanValue","target":"c","control":"width","value":0.25}}"#,
     ] {
         assert!(serde_json::from_str::<MixerPatch>(valid).is_ok(), "{valid}");
     }
@@ -1142,6 +1301,12 @@ fn mixer_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
         r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":-12,"level":0}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":-12,"extra":1}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"restoreChannelLevel","key":"c","level":24.125}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanningEnabled","enabled":"true"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanMode","target":"c","mode":"monoPan"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanMode","target":"c","mode":{"dualPan":null}}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanValue","target":"c","control":{"left":null},"value":0.25}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setPanValue","target":"c","control":"left","value":1e400}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"restorePanValue","key":"c","control":"width","value":0.25}}"#,
     ] {
         assert!(
             serde_json::from_str::<MixerPatch>(invalid).is_err(),

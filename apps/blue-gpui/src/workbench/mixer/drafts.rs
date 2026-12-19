@@ -107,7 +107,7 @@ impl MixerPanel {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        self.cancel_level_drag(cx);
+        self.cancel_slider_drag(cx);
         let on_blur = !matches!(kind, Field::GroupRename { .. });
         let events = crate::workbench::listeners::listen(
             cx,
@@ -305,6 +305,9 @@ impl Workbench {
         let mut request = request.clone();
         if self.mixer_editing(cx) {
             if !self.settle_mixer(None, window, cx) {
+                return None;
+            }
+            if !request.media_current(view.read(cx), cx) {
                 return None;
             }
             let ProjectOperation::Mixer(patch) = &mut request.op else {

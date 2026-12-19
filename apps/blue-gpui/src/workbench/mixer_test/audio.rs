@@ -212,47 +212,17 @@ impl Wave {
     }
 
     fn render(csd: &str, duration: f64) -> Self {
-        // One frame per control period lets us check duration to a single frame.
-        assert!(csd.lines().any(|line| line == "ksmps=1"));
-        let bytes = Player::render_test_wave(csd);
-        assert_eq!(&bytes[..4], b"RIFF");
-        assert_eq!(&bytes[8..12], b"WAVE");
-        let mut chunks = &bytes[12..];
-        let mut format_checked = false;
-        while !chunks.is_empty() {
-            let (header, rest) = chunks.split_at(8);
-            let size = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
-            let (body, rest) = rest.split_at(size);
-            match &header[..4] {
-                b"fmt " => {
-                    assert_eq!(&body[..4], &[1, 0, 2, 0], "stereo PCM");
-                    assert_eq!(&body[4..8], &SAMPLE_RATE.to_le_bytes());
-                    assert_eq!(&body[12..16], &[4, 0, 16, 0], "16-bit PCM");
-                    format_checked = true;
-                }
-                b"data" => {
-                    assert!(format_checked, "WAV format chunk must precede data");
-                    assert_eq!(body.len() % 4, 0, "incomplete stereo frame");
-                    let mut peaks = [0; 2];
-                    let (frames, _) = body.as_chunks::<4>();
-                    for &[left_low, left_high, right_low, right_high] in frames {
-                        peaks[0] =
-                            peaks[0].max(i16::from_le_bytes([left_low, left_high]).unsigned_abs());
-                        peaks[1] = peaks[1]
-                            .max(i16::from_le_bytes([right_low, right_high]).unsigned_abs());
-                    }
-                    let wave = Self {
-                        frames: frames.len(),
-                        peaks,
-                    };
-                    Self::assert_duration(wave.frames, duration);
-                    return wave;
-                }
-                _ => {}
+        let frames = render_pcm::<2>(csd, duration);
+        let mut peaks = [0; 2];
+        for frame in &frames {
+            for (peak, sample) in peaks.iter_mut().zip(frame) {
+                *peak = (*peak).max(sample.unsigned_abs());
             }
-            chunks = &rest[size % 2..];
         }
-        panic!("WAV file has no sample data");
+        Self {
+            frames: frames.len(),
+            peaks,
+        }
     }
 
     fn assert_duration(frames: usize, seconds: f64) {
@@ -262,4 +232,53 @@ impl Wave {
             "expected {expected} frames for {seconds} s, got {frames}"
         );
     }
+}
+
+/// Read only the format explicitly requested from the engine. Measure duration
+/// to one frame for the disk fixtures that use one frame per control period.
+pub(super) fn render_pcm<const N: usize>(csd: &str, duration: f64) -> Vec<[i16; N]> {
+    assert!(csd.lines().any(|line| line == "ksmps=1"));
+    let bytes = Player::render_test_wave(csd);
+    assert_eq!(&bytes[..4], b"RIFF");
+    assert_eq!(&bytes[8..12], b"WAVE");
+    let mut chunks = &bytes[12..];
+    let mut format_checked = false;
+    while !chunks.is_empty() {
+        let (header, rest) = chunks.split_at(8);
+        let size = u32::from_le_bytes(header[4..8].try_into().unwrap()) as usize;
+        let (body, rest) = rest.split_at(size);
+        match &header[..4] {
+            b"fmt " => {
+                assert_eq!(u16::from_le_bytes(body[..2].try_into().unwrap()), 1, "PCM");
+                assert_eq!(
+                    u16::from_le_bytes(body[2..4].try_into().unwrap()) as usize,
+                    N
+                );
+                assert_eq!(&body[4..8], &SAMPLE_RATE.to_le_bytes());
+                assert_eq!(
+                    u16::from_le_bytes(body[12..14].try_into().unwrap()) as usize,
+                    N * 2
+                );
+                assert_eq!(&body[14..16], &[16, 0]);
+                format_checked = true;
+            }
+            b"data" => {
+                assert!(format_checked, "WAV format chunk must precede data");
+                assert_eq!(body.len() % (N * 2), 0, "incomplete PCM frame");
+                let frames = body.len() / (N * 2);
+                Wave::assert_duration(frames, duration);
+                return body
+                    .chunks_exact(2 * N)
+                    .map(|frame| {
+                        std::array::from_fn(|i| {
+                            i16::from_le_bytes([frame[2 * i], frame[2 * i + 1]])
+                        })
+                    })
+                    .collect();
+            }
+            _ => {}
+        }
+        chunks = &rest[size % 2..];
+    }
+    panic!("WAV file has no sample data");
 }

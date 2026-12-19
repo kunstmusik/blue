@@ -23,7 +23,7 @@ mod migration;
 mod mixer;
 pub use mixer::{
     EffectEdit, EffectSnapshot, MixerChannel, MixerChannelKind, MixerEdit, MixerEntry,
-    MixerEntryKind, MixerPatch, MixerSnapshot, MixerTap,
+    MixerEntryKind, MixerPanControl, MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
 };
 mod opcode;
 mod properties;

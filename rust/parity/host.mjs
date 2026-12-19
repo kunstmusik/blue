@@ -5,10 +5,11 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { audioCase } from './audio-host.mjs';
+import { audioCase, trackAudioCases, verifyTrackAudio } from './audio-host.mjs';
 import { javaCases, replayNative } from './java-host.mjs';
 import { exercise } from './host-exercise.mjs';
 import { scripted, executable, expected } from './host-reference.mjs';
+import { referenceRequire } from './reference-build.mjs';
 
 const data = createRequire(new URL('../../packages/blue-data/package.json', import.meta.url));
 const example = readFileSync(
@@ -74,6 +75,7 @@ try {
       log: ['score', 'instrument'],
     },
     { ...audioCase(directory, example), log: ['audio'] },
+    ...trackAudioCases(directory),
   ];
   const native = (...args) => {
     const result = spawnSync(executable, [...args, file], { encoding: 'utf8', timeout: 30_000 });
@@ -89,25 +91,29 @@ try {
   writeFileSync(file, failure);
   rejected(/guest failed/, '--javascript');
   const cases = [];
-  for (const { xml, log, request } of fixtures) {
+  const jsFixtures = [];
+  for (const { prepareNative, ...fixture } of fixtures) {
+    prepareNative?.();
+    jsFixtures.push(fixture);
+    const { xml, log, request, audio } = fixture;
     writeFileSync(file, xml);
     rejected(/disabled/);
     for (const disk of [false, true]) {
-      const csd = await expected(xml, disk);
       const result = native(
-        ...(request ? ['--audio-root', directory] : ['--javascript']),
+        ...(request || audio ? ['--audio-root', directory] : ['--javascript']),
         ...(disk ? ['--disk'] : []),
       );
       assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, csd);
-      cases.push({ csd, log: [...log, 'disposed'] });
+      if (audio) verifyTrackAudio(referenceRequire('index.js'), fixture, disk, result.stdout);
+      else assert.equal(result.stdout, await expected(xml, disk));
+      cases.push({ csd: result.stdout, log: [...log, 'disposed'] });
     }
   }
   const java = await javaCases();
   replayNative(java);
   for (const { csd, requests } of java) cases.push({ csd, log: [...requests, 'disposed'] });
   console.log('Native Rust passed', cases.length, 'host CSD comparisons');
-  const input = { fixtures, failure, loop, java };
+  const input = { fixtures: jsFixtures, failure, loop, java };
   const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
   const module = await data('quickjs-emscripten').getQuickJS();
   assert.deepEqual(await exercise(bindings, module, input), cases);

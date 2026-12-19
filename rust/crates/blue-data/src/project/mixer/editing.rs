@@ -1,7 +1,7 @@
 //! Read projections and reversible edits for the authored mixer.
 use super::{
-    Effect, EffectEdit, EffectSnapshot, Entry, LISTS, MASTER, MixerChannelSlot,
-    UNLINKED_ASSOCIATION, automation::PARAMETERS, gates, valid_text,
+    DEFAULT_PAN_LAW_DB, Effect, EffectEdit, EffectSnapshot, Entry, LISTS, MASTER, MixerChannelSlot,
+    PAN_LAWS_DB, UNLINKED_ASSOCIATION, automation::PARAMETERS, gates, valid_text,
 };
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
@@ -63,11 +63,87 @@ impl MixerTap {
     }
 }
 
+/// The authored stereo mode. A mono source can use position regardless of this setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", try_from = "String")]
+pub enum MixerPanMode {
+    Balance,
+    StereoPan,
+    DualPan,
+}
+
+impl MixerPanMode {
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "balance" => Some(Self::Balance),
+            "stereoPan" => Some(Self::StereoPan),
+            "dualPan" => Some(Self::DualPan),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Balance => "balance",
+            Self::StereoPan => "stereoPan",
+            Self::DualPan => "dualPan",
+        }
+    }
+}
+
+impl TryFrom<String> for MixerPanMode {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::from_name(&value).ok_or("Expected a balance, stereoPan or dualPan mode")
+    }
+}
+
+/// One of the four stored mixer pan parameters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", try_from = "String")]
+pub enum MixerPanControl {
+    Position,
+    Width,
+    Left,
+    Right,
+}
+
+impl MixerPanControl {
+    const ALL: [Self; 4] = [Self::Position, Self::Width, Self::Left, Self::Right];
+
+    fn parameter_index(self) -> usize {
+        match self {
+            Self::Position => 1,
+            Self::Width => 2,
+            Self::Left => 3,
+            Self::Right => 4,
+        }
+    }
+}
+
+impl TryFrom<String> for MixerPanControl {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        match value.as_str() {
+            "position" => Ok(Self::Position),
+            "width" => Ok(Self::Width),
+            "left" => Ok(Self::Left),
+            "right" => Ok(Self::Right),
+            _ => Err("Expected a position, width, left or right pan control"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MixerSnapshot {
     pub enabled: bool,
     pub extra_render_time: f64,
+    pub panning_enabled: bool,
+    pub pan_law_db: f64,
+    pub pan_off_center_boost: bool,
     pub channels: Vec<MixerChannel>,
 }
 
@@ -97,6 +173,13 @@ pub struct MixerChannel {
     pub level: f64,
     /// Whether the Volume parameter is owned by automation.
     pub level_automated: bool,
+    pub pan_mode: MixerPanMode,
+    pub pan: f64,
+    pub pan_width: f64,
+    pub dual_pan_left: f64,
+    pub dual_pan_right: f64,
+    /// Automation ownership in position, width, left, right order.
+    pub pan_automated: [bool; 4],
     pub pre: Vec<MixerEntry>,
     pub post: Vec<MixerEntry>,
 }
@@ -142,6 +225,24 @@ pub enum MixerEdit {
     SetChannelLevel {
         target: String,
         level: f64,
+    },
+    SetPanningEnabled {
+        enabled: bool,
+    },
+    SetPanLaw {
+        db: f64,
+    },
+    SetPanBoost {
+        enabled: bool,
+    },
+    SetPanMode {
+        target: String,
+        mode: MixerPanMode,
+    },
+    SetPanValue {
+        target: String,
+        control: MixerPanControl,
+        value: f64,
     },
     SetEntryEnabled {
         target: String,
@@ -196,6 +297,18 @@ impl MixerEdit {
             } => "Unsolo Channel",
             Self::SetChannelGates { .. } => "Update Mixer Channel",
             Self::SetChannelLevel { .. } => "Set Channel Level",
+            Self::SetPanningEnabled { enabled: true } => "Enable Mixer Panning",
+            Self::SetPanningEnabled { enabled: false } => "Disable Mixer Panning",
+            Self::SetPanLaw { .. } => "Set Mixer Pan Law",
+            Self::SetPanBoost { enabled: true } => "Enable Off-center Pan Boost",
+            Self::SetPanBoost { enabled: false } => "Disable Off-center Pan Boost",
+            Self::SetPanMode { .. } => "Set Channel Pan Mode",
+            Self::SetPanValue { control, .. } => match control {
+                MixerPanControl::Position => "Set Channel Pan Position",
+                MixerPanControl::Width => "Set Channel Pan Width",
+                MixerPanControl::Left => "Set Channel Left Pan",
+                MixerPanControl::Right => "Set Channel Right Pan",
+            },
             Self::SetEntryEnabled { enabled: true, .. } => "Enable Mixer Entry",
             Self::SetEntryEnabled { enabled: false, .. } => "Bypass Mixer Entry",
             Self::MoveEntry { .. } => "Move Mixer Chain Entry",
@@ -236,6 +349,18 @@ pub(in crate::project) enum MixerAction {
         key: NodeId,
         level: f64,
     },
+    RestorePanningEnabled(bool),
+    RestorePanLaw(f64),
+    RestorePanBoost(bool),
+    RestorePanMode {
+        key: NodeId,
+        mode: MixerPanMode,
+    },
+    RestorePanValue {
+        key: NodeId,
+        control: MixerPanControl,
+        value: f64,
+    },
     SwapEffect {
         key: NodeId,
         effect: Box<Effect>,
@@ -255,6 +380,12 @@ pub(in crate::project) enum MixerAction {
         location: MixerEntryLocation,
         entry: Box<Entry>,
     },
+}
+
+impl super::Channel {
+    fn pan_mode(&self) -> MixerPanMode {
+        MixerPanMode::from_name(&self.mode).expect("channel mode was validated")
+    }
 }
 
 impl super::Mixer {
@@ -296,6 +427,9 @@ impl ProjectDocument {
             return MixerSnapshot {
                 enabled: false,
                 extra_render_time: 0.,
+                panning_enabled: false,
+                pan_law_db: DEFAULT_PAN_LAW_DB,
+                pan_off_center_boost: false,
                 channels: vec![],
             };
         };
@@ -380,6 +514,13 @@ impl ProjectDocument {
                     reaches_audible_output: indicator.reaches_audible_output,
                     level: channel.values[LEVEL_INDEX],
                     level_automated: channel.automation[LEVEL_INDEX].enabled,
+                    pan_mode: channel.pan_mode(),
+                    pan: channel.values[MixerPanControl::Position.parameter_index()],
+                    pan_width: channel.values[MixerPanControl::Width.parameter_index()],
+                    dual_pan_left: channel.values[MixerPanControl::Left.parameter_index()],
+                    dual_pan_right: channel.values[MixerPanControl::Right.parameter_index()],
+                    pan_automated: MixerPanControl::ALL
+                        .map(|control| channel.automation[control.parameter_index()].enabled),
                     pre,
                     post,
                 }
@@ -388,6 +529,9 @@ impl ProjectDocument {
         MixerSnapshot {
             enabled: mixer.enabled,
             extra_render_time: mixer.extra,
+            panning_enabled: mixer.panning,
+            pan_law_db: mixer.law,
+            pan_off_center_boost: mixer.boost,
             channels,
         }
     }
@@ -636,6 +780,98 @@ impl ProjectDocument {
                 MixerAction::RestoreChannelLevel {
                     key: *key,
                     level: mem::replace(&mut channel.values[LEVEL_INDEX], *level),
+                }
+            }
+            MixerAction::Edit(MixerEdit::SetPanningEnabled { enabled })
+            | MixerAction::RestorePanningEnabled(enabled) => {
+                let current = &mut self.current.as_mut().unwrap().mixer.panning;
+                if *enabled == *current {
+                    return Ok(None);
+                }
+                MixerAction::RestorePanningEnabled(mem::replace(current, *enabled))
+            }
+            MixerAction::Edit(MixerEdit::SetPanLaw { db }) | MixerAction::RestorePanLaw(db) => {
+                if !PAN_LAWS_DB.contains(db) {
+                    return Err(EditError::InvalidMixerPanLaw);
+                }
+                let current = &mut self.current.as_mut().unwrap().mixer.law;
+                if *db == *current {
+                    return Ok(None);
+                }
+                MixerAction::RestorePanLaw(mem::replace(current, *db))
+            }
+            MixerAction::Edit(MixerEdit::SetPanBoost { enabled })
+            | MixerAction::RestorePanBoost(enabled) => {
+                let current = &mut self.current.as_mut().unwrap().mixer.boost;
+                if *enabled == *current {
+                    return Ok(None);
+                }
+                MixerAction::RestorePanBoost(mem::replace(current, *enabled))
+            }
+            MixerAction::Edit(MixerEdit::SetPanMode { target, mode }) => {
+                let (key, slot) = self.resolve_mixer_channel(target)?;
+                let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                let previous = channel.pan_mode();
+                if previous == *mode {
+                    return Ok(None);
+                }
+                channel.mode = mode.name().into();
+                MixerAction::RestorePanMode {
+                    key,
+                    mode: previous,
+                }
+            }
+            MixerAction::RestorePanMode { key, mode } => {
+                let slot = self
+                    .identities
+                    .mixer_channel_slot(*key)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                let previous = channel.pan_mode();
+                channel.mode = mode.name().into();
+                MixerAction::RestorePanMode {
+                    key: *key,
+                    mode: previous,
+                }
+            }
+            MixerAction::Edit(MixerEdit::SetPanValue {
+                target,
+                control,
+                value,
+            }) => {
+                let (key, slot) = self.resolve_mixer_channel(target)?;
+                let index = control.parameter_index();
+                if !(0.0..=1.0).contains(value) {
+                    return Err(EditError::InvalidMixerPanValue);
+                }
+                let channel = project.mixer.channel(slot);
+                if channel.automation[index].enabled {
+                    return Err(EditError::AutomatedMixerPanControl);
+                }
+                if *value == channel.values[index] {
+                    return Ok(None);
+                }
+                let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                MixerAction::RestorePanValue {
+                    key,
+                    control: *control,
+                    value: mem::replace(&mut channel.values[index], *value),
+                }
+            }
+            MixerAction::RestorePanValue {
+                key,
+                control,
+                value,
+            } => {
+                let slot = self
+                    .identities
+                    .mixer_channel_slot(*key)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                MixerAction::RestorePanValue {
+                    key: *key,
+                    control: *control,
+                    value: mem::replace(&mut channel.values[control.parameter_index()], *value),
                 }
             }
             MixerAction::Edit(MixerEdit::SetEntryEnabled { target, enabled })

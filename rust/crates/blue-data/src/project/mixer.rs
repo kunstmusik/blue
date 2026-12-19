@@ -4,8 +4,8 @@ mod effect_editing;
 pub(super) mod gates;
 pub(super) use editing::MixerAction;
 pub use editing::{
-    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPatch,
-    MixerSnapshot, MixerTap,
+    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPanControl,
+    MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
 };
 pub use effect_editing::{EffectEdit, EffectSnapshot};
 mod resolution;
@@ -20,6 +20,8 @@ pub(super) use effects::{Effect, Entry};
 pub(super) const UNLINKED_ASSOCIATION: &str = "null";
 const MASTER: &str = "Master";
 const METER_PROFILE: &str = "peak-rms-linear-plus-6";
+const DEFAULT_PAN_LAW_DB: f64 = -3.0;
+const PAN_LAWS_DB: [f64; 4] = [0.0, DEFAULT_PAN_LAW_DB, -4.5, -6.0];
 
 const LISTS: [(&str, &str); 2] = [("channels", "Orchestra"), ("subChannels", "SubChannels")];
 
@@ -275,7 +277,7 @@ impl Mixer {
     pub(super) fn read(root: &Element, id_prefix: &str, warnings: &mut Vec<Issue>) -> Result<Self> {
         let node = root.one("mixer");
         let mut result = Self {
-            law: -3.0,
+            law: DEFAULT_PAN_LAW_DB,
             profile: METER_PROFILE.into(),
             ..Self::default()
         };
@@ -302,11 +304,7 @@ impl Mixer {
                 && mixer.attr_bool("panOffCenterBoost")?;
             if mixer.attr("panLawDb").is_some() {
                 result.law = mixer.attr_number("panLawDb")?;
-                fixed_attr(
-                    mixer,
-                    "panLawDb",
-                    [0.0, -3.0, -4.5, -6.0].contains(&result.law),
-                )?;
+                fixed_attr(mixer, "panLawDb", PAN_LAWS_DB.contains(&result.law))?;
             }
             if let Some(meters) = mixer.one("enableMeters") {
                 result.meters = meters.boolean()?;
@@ -615,7 +613,7 @@ fn read_channel(master: &Element, role: ChannelRole, warnings: &mut Vec<Issue>) 
         channel.association.clear();
     }
     channel.mode = master.string_or("stereoPanMode", "balance")?;
-    if !matches!(channel.mode.as_str(), "balance" | "stereoPan" | "dualPan") {
+    if MixerPanMode::from_name(&channel.mode).is_none() {
         return Err(master.unsupported("stereo pan mode"));
     }
     channel.muted = master.bool_or("muted", false)?;

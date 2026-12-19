@@ -167,7 +167,7 @@ impl Render for MixerPanel {
                     cx.stop_propagation();
                 }
             }))
-            .child(self.toolbar(&scope, cx))
+            .child(self.toolbar(&scope, rem, cx))
             .when_some(status, |panel, message| {
                 panel.child(
                     div()
@@ -195,7 +195,7 @@ impl Render for MixerPanel {
                         div()
                             .flex()
                             .h_full()
-                            .min_h(unit(MIN_STRIP_HEIGHT))
+                            .min_h(unit(MIN_STRIP_HEIGHT + self.pan_section_height()))
                             .child(
                                 div()
                                     .id("mixer-channels-scroll")
@@ -210,12 +210,12 @@ impl Render for MixerPanel {
                     ),
             )
             .when_some(rename_dialog, |panel, dialog| panel.child(dialog))
-            .child(Self::capture_level_mouse(cx))
+            .child(Self::capture_slider_mouse(cx))
     }
 }
 
 impl MixerPanel {
-    fn toolbar(&self, scope: &Scope, cx: &Context<Self>) -> Div {
+    fn toolbar(&self, scope: &Scope, rem: Pixels, cx: &Context<Self>) -> Div {
         let state = &self.state.as_ref().unwrap().mixer;
         let scope_enabled = scope.clone();
         let scope_tail = scope.clone();
@@ -323,6 +323,7 @@ impl MixerPanel {
                     .child("Extra render time")
                     .child(tail_box),
             )
+            .child(Self::settings_gear(scope, rem, cx))
     }
 
     fn strip(
@@ -403,6 +404,10 @@ impl MixerPanel {
                 scope,
                 cx,
             ))
+            .when(
+                self.state.as_ref().unwrap().mixer.panning_enabled,
+                |strip| strip.child(self.pan_section(index, channel, &display, scope, cx)),
+            )
             .child(
                 div()
                     .debug_selector(move || format!("mixer-level-{index}"))

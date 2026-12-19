@@ -110,6 +110,7 @@ impl MixerPanel {
                 presentation: scope.presentation,
                 window: scope.window,
                 op: scope.operation(op),
+                media_revision: None,
             });
         }
     }

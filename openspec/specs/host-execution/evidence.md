@@ -68,3 +68,11 @@ The new native dependencies are compatible with the existing GPL-3.0-or-later sc
 ## Consumer decision
 
 Keep optional execution explicit and preserve the original XML when using a different application. Review the supported project and resource matrix, known limitations, consumer tests, licensing and fallback before switching any shipping defaults. Fall back by reopening an original file in Electron. Never transfer a partially converted document.
+
+## Phase 59 project audio access
+
+[Desktop startup](../../../apps/blue-gpui/src/main.rs) binds one canonical directory to a single project with `--audio-root`. Java and JavaScript default to disabled. No path, permission or observation is persisted. [The native host](../../../rust/crates/blue-host/src/media.rs) checks PCM or float WAV headers on a worker, resolves each requested playback source after on-load and rechecks layout before returning. A missing clip outside the active range is unknown. Missing or unsupported playback data retains a diagnostic.
+
+[Media observation](../../../apps/blue-gpui/src/project/media.rs) associates replies with the editor, window root and request. History and effect changes re-evaluate the current graph. Window activation and Play recheck the files. A completed render supersedes earlier probes. Stop during preparation leaves an independent probe able to finish. A successful Save As clears both grants. [Lifecycle tests](../../../apps/blue-gpui/src/workbench/mixer_test/pan_audio.rs) cover wrong root, root replacement by symlink on Unix, changed files, rapid Play and Stop, effect enablement, undo, redo, late replies after Save As, replacement and close. Repeated the locked blue-host unit tests with and without optional JavaScript.
+
+The [JS compile wrapper](../../../rust/js/index.mjs) accepts optional verified `audioLayout` counts when a session is supplied. Native, Node and browser checks use the same bounded project both with and without metadata for an unrendered second clip. Counts do not grant access. Rendered data needs a fresh audio reply. The portable layer performs no file I/O. This is a media access boundary. Csound and opted-in Java code still run with the user's privileges.

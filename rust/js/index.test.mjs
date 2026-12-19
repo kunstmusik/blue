@@ -2042,7 +2042,25 @@ test(
         /too many host replies/i,
       );
       assert.throws(() => step.compileStep(false, ' '.repeat(8 * 1024 * 1024 + 1)), /exceed 8 MiB/);
-      assert.equal(JSON.parse(step.compileStep(false, '[]')).csd, step.toCSD());
+      const baseline = JSON.parse(step.compileStep(false, '[]')).csd;
+      assert.equal(baseline, step.toCSD());
+      for (const invalid of [
+        'null',
+        '[]',
+        '{"late.wav":"1"}',
+        '{"late.wav":{"channels":1}}',
+        '{"late.wav":1.5}',
+        '{"late.wav":0}',
+        '{"late.wav":-1}',
+        '{"late.wav":4294967296}',
+        '{"":1}',
+      ]) {
+        assert.throws(() => step.compileStep(false, '[]', undefined, invalid));
+      }
+      assert.equal(
+        JSON.parse(step.compileStep(false, '[]', undefined, '{"late.wav":1}')).csd,
+        baseline,
+      );
     } finally {
       step.free();
     }
@@ -2241,6 +2259,54 @@ test(
     assert.throws(() => doc.scoreTimeline(), /closed/);
   },
 );
+
+test('host layout is validated before acquisition and captured for one compile', async (t) => {
+  const layouts = [];
+  class Project {
+    compileStep(_disk, input, _processor, layout) {
+      layouts.push(layout === undefined ? undefined : JSON.parse(layout));
+      if (JSON.parse(input).length) return JSON.stringify({ csd: 'ready' });
+      return JSON.stringify({ request: { kind: 'audio', path: 'clip.wav' } });
+    }
+    free() {}
+  }
+  const doc = new BlueProject({ Project });
+  t.after(() => doc.close());
+  let opened = 0;
+  const audioLayout = { 'late.wav': 1 };
+  const openSession = () => {
+    opened++;
+    return {
+      resolve(request) {
+        assert.deepEqual(request, { kind: 'audio', path: 'clip.wav' });
+        audioLayout['late.wav'] = 2;
+        return { kind: 'audio', path: 'clip.wav', channels: 1, sampleRate: 8000, frames: 8000 };
+      },
+      dispose() {},
+    };
+  };
+  for (const invalid of [
+    null,
+    [],
+    new Map(),
+    'late.wav',
+    { '': 1 },
+    { 'late.wav': '1' },
+    { 'late.wav': { channels: 1 } },
+    { 'late.wav': 1.5 },
+    { 'late.wav': 0 },
+    { 'late.wav': -1 },
+    { 'late.wav': Infinity },
+    { 'late.wav': 0x100000000 },
+  ]) {
+    await assert.rejects(doc.compile({ audioLayout: invalid, openSession }), TypeError);
+  }
+  await assert.rejects(doc.compile({ audioLayout }), /requires an openSession/);
+  assert.equal(opened, 0);
+  assert.equal(await doc.compile({ audioLayout, openSession }), 'ready');
+  assert.equal(await doc.compile({ openSession }), 'ready');
+  assert.deepEqual(layouts, [{ 'late.wav': 1 }, { 'late.wav': 1 }, undefined, undefined]);
+});
 
 test('processor replay snapshots a reused host note buffer', async (t) => {
   const shared = {

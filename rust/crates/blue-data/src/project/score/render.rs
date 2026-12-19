@@ -280,12 +280,13 @@ use std::borrow::Cow;
 // belongs to one compilation, including repeated occurrences of a template.
 mod render_host;
 mod render_lines;
-use crate::project::host::Session;
+use crate::project::{csd::track_clip_output, host::Session, mixer::Mixer};
 struct Generation<'a, 'h> {
     session: &'a mut Session<'h>,
     lines: render_lines::LineResources,
     fields: FieldBudget,
-    stereo: bool,
+    mixer: Option<&'a Mixer>,
+    count: u32,
     beat_origin: f64,
     envelope_allowed: bool,
     envelope_points: usize,
@@ -369,15 +370,14 @@ impl Score {
         &self,
         start: f64,
         end: f64,
-        mixer_enabled: bool,
     ) -> Result<RenderedNotes, CompileError> {
-        self.render_timeline(start, end, mixer_enabled, None, &mut Session::default(), 0)
+        self.render_timeline(start, end, None, None, &mut Session::default(), 0)
     }
     pub(in crate::project) fn render_timeline(
         &self,
         start: f64,
         end: f64,
-        mixer_enabled: bool,
+        mixer: Option<&Mixer>,
         resources: Option<(&mut Cow<'_, Arrangement>, crate::project::TableNumbers)>,
         session: &mut Session<'_>,
         count: u32,
@@ -385,7 +385,7 @@ impl Score {
         finite(start)?;
         finite(end)?;
         self.chain.check_dependencies(session)?;
-        let audio = self.track_flags_use_mixer(mixer_enabled);
+        let audio = self.track_flags_use_mixer(mixer.is_some_and(|mixer| mixer.enabled));
         let solo = self.groups.iter().any(|g| match g {
             Group::Patterns(p) => p.rows.iter().any(|r| r.solo),
             Group::Poly(o) => matches!(&o.content,Content::Poly(p) if p.has_solo()),
@@ -407,7 +407,8 @@ impl Score {
             envelope_points: 1_000_000,
             budget: MAX_REPEAT_EVENTS,
             session,
-            stereo: count == 2 && !mixer_enabled,
+            mixer,
+            count,
             next,
             private: vec![],
             window: (start, end),
@@ -607,27 +608,45 @@ impl Score {
                 .checked_sub(1)
                 .ok_or_else(|| CompileError::new(PATH, "Too many audio placements."))?;
             let location = "/blueData/score/trackLayerGroup/tracks/track/audioClip";
-            let Some((name, expected, offset)) = clip.simple_source().filter(|_| generation.stereo)
-            else {
+            let Some((name, expected, offset)) = clip.simple_source() else {
                 return Err(CompileError::new(
                     location,
-                    "Track audio requires stereo output without mixer, processing, fades, excerpts or looping.",
+                    "Track audio does not support processing, fades, excerpts or looping.",
                 ));
             };
+            if !matches!(generation.count, 1 | 2) {
+                return Err(CompileError::new(
+                    location,
+                    "Track audio requires mono or stereo output.",
+                ));
+            }
             let (path, channels) = generation.session.audio(location, clip.file())?;
-            let post = match channels {
-                1 => "outs aChannel1, aChannel1",
-                2 => "outs aChannel1, aChannel2",
-                _ => {
-                    return Err(CompileError::new(
-                        location,
-                        "Expected mono or stereo audio.",
-                    ));
-                }
-            };
+            if !matches!(channels, 1 | 2) {
+                return Err(CompileError::new(
+                    location,
+                    "Expected mono or stereo audio.",
+                ));
+            }
             if expected != 0 && expected != i64::from(channels) {
                 return Err(CompileError::new(location, "Track channel count changed."));
             }
+            if generation
+                .session
+                .track_channels
+                .insert(clip.file().to_owned(), channels)
+                .is_some_and(|previous| previous != channels)
+            {
+                return Err(CompileError::new(
+                    location,
+                    "Track channel count changed during generation.",
+                ));
+            }
+            let post = track_clip_output(
+                generation.mixer,
+                layer.id.as_deref().unwrap_or_default(),
+                channels,
+                generation.count,
+            );
             let from = at.max(start);
             let until = if end > start {
                 end.min(at + duration)
@@ -636,7 +655,7 @@ impl Score {
             };
             local.push(Note {
                 envelope: None,
-                instrument: generation.voice(name, &path, channels, post)?,
+                instrument: generation.voice(name, &path, channels, &post)?,
                 start: from,
                 duration: until - from,
                 p2: None,
@@ -1115,7 +1134,7 @@ mod tests {
         let project = phrase("; intro\r\ni 1.01 0 -1 440 0.20 // tie\ni1.02 1 3 220");
         let xml = project.save_xml();
         for _ in 0..2 {
-            let notes = project.score.render_notes(0.0, -1.0, false).unwrap();
+            let notes = project.score.render_notes(0.0, -1.0).unwrap();
             assert_eq!(
                 notes.lines,
                 ["i1.01\t0.0\t-0.5\t440\t0.20", "i1.02\t0.5\t1.5\t220\t0.20"]
@@ -1138,10 +1157,7 @@ mod tests {
         ] {
             let project = phrase(&format!("i1 0 1\n{line}"));
             let xml = project.save_xml();
-            assert!(
-                project.score.render_notes(0.0, -1.0, false).is_err(),
-                "{line}"
-            );
+            assert!(project.score.render_notes(0.0, -1.0).is_err(), "{line}");
             assert_eq!(project.save_xml(), xml);
         }
     }
@@ -1156,31 +1172,13 @@ mod tests {
             panic!()
         };
         group.basic.start.beats = 0.25;
-        assert!(
-            score
-                .render_notes(0.0, 1.0, false)
-                .unwrap()
-                .lines
-                .is_empty()
-        );
-        assert!(
-            score
-                .render_notes(3.0, -1.0, false)
-                .unwrap()
-                .lines
-                .is_empty()
-        );
-        let notes = score.render_notes(1.5, 2.0, false).unwrap();
+        assert!(score.render_notes(0.0, 1.0).unwrap().lines.is_empty());
+        assert!(score.render_notes(3.0, -1.0).unwrap().lines.is_empty());
+        let notes = score.render_notes(1.5, 2.0).unwrap();
         assert_eq!(notes.lines, ["i1\t0.75\t2"]);
         assert_eq!(notes.duration, 2.75);
         first_layer(&mut score).muted = true;
-        assert!(
-            score
-                .render_notes(0.0, -1.0, false)
-                .unwrap()
-                .lines
-                .is_empty()
-        );
+        assert!(score.render_notes(0.0, -1.0).unwrap().lines.is_empty());
     }
 
     #[test]
@@ -1190,7 +1188,7 @@ mod tests {
         first_layer(&mut score).objects[0].basic.repeat = Some(super::super::Coordinate::beats(1.));
         first_layer(&mut score).objects[0].basic.behavior = TimeBehavior::Repeat;
         assert_eq!(
-            score.render_notes(0.0, -1.0, false).unwrap().lines,
+            score.render_notes(0.0, -1.0).unwrap().lines,
             [
                 "i1\t0.0\t0.5",
                 "i1\t0.5\t0.5",
@@ -1200,11 +1198,11 @@ mod tests {
         );
         first_layer(&mut score).objects[0].basic.behavior = TimeBehavior::RepeatClassic;
         assert_eq!(
-            score.render_notes(0.0, -1.0, false).unwrap().lines,
+            score.render_notes(0.0, -1.0).unwrap().lines,
             ["i1\t0.0\t0.5", "i1\t0.5\t1", "i1\t1.0\t0.5"]
         );
         first_layer(&mut score).objects[0].basic.repeat =
             Some(super::super::Coordinate::beats(1e-30));
-        assert!(score.render_notes(0.0, -1.0, false).is_err());
+        assert!(score.render_notes(0.0, -1.0).is_err());
     }
 }

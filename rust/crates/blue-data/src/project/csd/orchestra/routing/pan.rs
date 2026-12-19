@@ -1,4 +1,4 @@
-//! Stereo panning and Csound macro from @blue/data blue-data/csd-mixer-codegen.ts
+//! Mono/stereo panning and Csound macro from @blue/data blue-data/csd-mixer-codegen.ts
 //! (MIT, see rust/LICENSE-blue-data-MIT). Realtime exposes all three modes;
 //! disk generation specializes each channel to its authored mode.
 use super::{Mixer, control};
@@ -36,6 +36,18 @@ pub(super) fn boost(m: &Mixer, disk: bool) -> String {
         "if {boost} != 0 && {law} != 0 then\n  k_pan_boost_amount = pow(10, abs({law}) / 20) - 1\nelse\n  k_pan_boost_amount = 0\nendif\n"
     )
 }
+pub(super) fn mono(body: &mut String, m: &Mixer, bus: &[String], pan: &str, disk: bool) {
+    let (law, boost) = expressions(m, disk);
+    writeln!(
+        body,
+        "$BLUE_MIXER_CALC_PAN_GAINS({pan}'k_pan_l'k_pan_r'{law}'{boost})"
+    )
+    .unwrap();
+    // The clip reader already wrote x / sqrt(2) to each leg.
+    writeln!(body, "{} *= 1.4142135623730951 * k_pan_l", bus[0]).unwrap();
+    writeln!(body, "{} *= 1.4142135623730951 * k_pan_r", bus[1]).unwrap();
+}
+
 pub(super) fn channel(
     body: &mut String,
     m: &Mixer,

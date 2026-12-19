@@ -4,6 +4,8 @@ mod definition;
 mod history;
 mod level;
 mod number;
+mod pan;
+mod pan_audio;
 mod windows;
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::open_score;

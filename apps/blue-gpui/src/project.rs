@@ -3,6 +3,7 @@ mod draft;
 mod file;
 mod inspection;
 pub(crate) use inspection::{PatternBinding, PianoRollBinding};
+mod media;
 mod session;
 
 use crate::history::ProjectHistory;
@@ -61,6 +62,7 @@ impl EventEmitter<ScoreRevealed> for ProjectEditor {}
 
 pub struct ProjectEditor {
     session: ProjectSession,
+    media: media::MediaLayout,
     clipboard: Option<blue_data::project::ScoreClipboard>,
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
@@ -77,6 +79,7 @@ impl ProjectEditor {
     fn new(session: ProjectSession) -> Self {
         Self {
             session,
+            media: Default::default(),
             draft: None,
             instrument_tabs: InstrumentTabs::default(),
             clipboard: None,
@@ -94,11 +97,16 @@ impl ProjectEditor {
     }
 
     pub fn open(path: PathBuf, edit: bool) -> Self {
-        Self::with_runtime(path, edit, None)
+        Self::with_runtime(path, edit, None, None)
     }
 
-    pub fn with_runtime(path: PathBuf, edit: bool, jar: Option<PathBuf>) -> Self {
-        Self::new(ProjectSession::open(path, edit, jar))
+    pub fn with_runtime(
+        path: PathBuf,
+        edit: bool,
+        jar: Option<PathBuf>,
+        audio_root: Option<PathBuf>,
+    ) -> Self {
+        Self::new(ProjectSession::open(path, edit, jar, audio_root))
     }
 
     pub fn untitled() -> Self {
@@ -156,8 +164,12 @@ impl ProjectEditor {
         self.session.java_enabled()
     }
 
-    pub fn java_snapshot(&self) -> Option<(blue_host::JavaConfig, ProjectDocument)> {
-        self.session.java_snapshot()
+    pub fn host_enabled(&self) -> bool {
+        self.session.host_enabled()
+    }
+
+    pub fn host_snapshot(&self) -> Option<(blue_host::Options, ProjectDocument)> {
+        self.session.host_snapshot()
     }
 
     pub fn generated(&mut self, result: Option<&Result<String, String>>) {
@@ -309,6 +321,7 @@ impl ProjectEditor {
             self.identify(window);
         }
         if changed || retargeted {
+            self.media_edited(cx);
             if matches!(
                 outcome.change,
                 Some(ChangeKind::Structure(_) | ChangeKind::Selection(_) | ChangeKind::Placement)

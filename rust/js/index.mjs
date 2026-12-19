@@ -20,7 +20,33 @@ async function interruptible(signal, work) {
   }
 }
 
-async function withSession(handle, disk, openSession, signal, pythonProcessor) {
+function encodeAudioLayout(layout) {
+  if (typeof layout !== 'object' || layout === null) {
+    throw new TypeError('Host audio layout must be a record of path channel counts');
+  }
+  const prototype = Object.getPrototypeOf(layout);
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
+    throw new TypeError('Host audio layout must be a record of path channel counts');
+  }
+  const counts = Object.create(null);
+  for (const path of Reflect.ownKeys(layout)) {
+    const channels = layout[path];
+    if (
+      typeof path !== 'string' ||
+      path.length === 0 ||
+      path.includes('\0') ||
+      !Number.isInteger(channels) ||
+      channels < 1 ||
+      channels > 0xffffffff
+    ) {
+      throw new TypeError('Host audio layout requires valid paths and positive channel counts');
+    }
+    counts[path] = channels;
+  }
+  return JSON.stringify(counts);
+}
+
+async function withSession(handle, disk, openSession, signal, pythonProcessor, audioLayout) {
   // Await acquisition even after cancellation. A session arriving late is
   // still ours to dispose, but must never touch the document.
   const session = await openSession(signal);
@@ -29,7 +55,7 @@ async function withSession(handle, disk, openSession, signal, pythonProcessor) {
     while (true) {
       const input = '[' + replies.join(',') + ']';
       signal.throwIfAborted();
-      const step = JSON.parse(handle.compileStep(disk, input, pythonProcessor));
+      const step = JSON.parse(handle.compileStep(disk, input, pythonProcessor, audioLayout));
       if (typeof step.csd === 'string') return step.csd;
       if (!step.request) throw new Error('Invalid WASM compilation step');
       const reply = await interruptible(signal, () => session.resolve(step.request, signal));
@@ -288,8 +314,13 @@ export class BlueProject {
     return JSON.parse(inverse);
   }
 
-  async compile({ disk = false, openSession, signal, pythonProcessor = false } = {}) {
+  async compile({ disk = false, openSession, signal, pythonProcessor = false, audioLayout } = {}) {
     const handle = this.#current();
+    let layout;
+    if (audioLayout !== undefined) {
+      if (!openSession) throw new TypeError('Host audio layout requires an openSession callback');
+      layout = encodeAudioLayout(audioLayout);
+    }
     const previous = this.#active;
     const owner = new AbortController();
     const active = signal ? AbortSignal.any([owner.signal, signal]) : owner.signal;
@@ -299,7 +330,8 @@ export class BlueProject {
     try {
       previous?.abort();
       const result = await interruptible(active, () => {
-        if (openSession) return withSession(handle, disk, openSession, active, pythonProcessor);
+        if (openSession)
+          return withSession(handle, disk, openSession, active, pythonProcessor, layout);
         return disk ? handle.toDiskCSD() : handle.toCSD();
       });
       active.throwIfAborted();

@@ -561,6 +561,15 @@ number to enter a precise value. Enter or blur commits and Escape cancels.
 Manual levels remain editable under bypass. Automation owns its assigned
 faders. Use **M** for silence. Changes take effect on the next playback.
 
+Open the Mixer gear and select **Enable Panning**. Choose 0, −3, −4.5 or
+−6 dB and optionally boost off-center signals. Watch for clipping with boost.
+**Balance** attenuates a side without applying the pan law. **Stereo Pan**
+stores position and width. As the center approaches an edge, the available
+width narrows without changing the saved width. **Dual Pan** allows the
+left and right positions to cross. Use arrows for 0.01 steps, Home and End
+for the limits or double-click to reset a control. Automation locks its
+own parameter. Turning panning off preserves the settings.
+
 Double-click an effect or press Enter on its row to open the interface.
 A second request focuses the same window. Each insert has its own controls
 even when two effects have the same name. Changes share the project's
@@ -604,6 +613,23 @@ and clicks the rendered row centers without adjusting editor zoom.
 On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Option+Z to undo and
 Cmd+Option+Shift+Z to redo. Elsewhere substitute Ctrl and Alt for Cmd and Option.
 
+## Use local Track audio
+
+```sh
+pnpm rust:ui --edit-project --audio-root /path/to/wavs /path/to/project.blue
+```
+
+The directory applies only to this project. Relative files resolve inside
+it. The app reads WAV headers in the background and checks playback files
+again on **Play**. Reopening a project or using Save As requires a new grant.
+The audio option works without Java. Both options may be supplied explicitly.
+
+A linked track containing only verified mono clips with no active effects
+gets **Mono Pan**. Other strips keep their stereo controls. Simple mono and
+stereo Track clips are supported. Processing, fades, excerpts and looping
+remain unsupported. Missing or changed files can prevent playback. Review
+**Output** for details. Mixer panning supports one or two project outputs.
+
 ## Play a trusted Java project
 
 With Java 17+ and Maven installed, build Blue's separate helper. Enable it for one trusted project from the repository root.
@@ -630,7 +656,7 @@ Only play trusted files. Csound runs options and opcodes with your
 permissions. Opening a file leaves audio stopped. Choose **Play** or press
 Cmd+R on macOS or Ctrl+R elsewhere. Press the same shortcut or choose
 **Stop** to end playback. **View → Output** shows the last 32 KiB of
-diagnostics and opens automatically on playback failure.
+diagnostics and opens on playback failure unless doing so would hide a pending Mixer edit.
 
 Each run starts a child process with a temporary CSD snapshot and `-odac`.
 Edits to the CSD buffer take effect on the next run. The working directory

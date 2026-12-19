@@ -45,7 +45,12 @@ export interface ProjectBindings {
     edit(input: string): string;
     toCSD(): string;
     toDiskCSD(): string;
-    compileStep(disk: boolean, replies: string, pythonProcessor?: boolean): string;
+    compileStep(
+      disk: boolean,
+      replies: string,
+      pythonProcessor?: boolean,
+      audioLayout?: string,
+    ): string;
     free(): void;
   };
 }
@@ -113,6 +118,10 @@ export interface MixerEntry {
 
 export type MixerTap = 'pre' | 'post';
 
+export type MixerPanMode = 'balance' | 'stereoPan' | 'dualPan';
+export type MixerPanControl = 'position' | 'width' | 'left' | 'right';
+export type MixerPanLaw = 0 | -3 | -4.5 | -6;
+
 export interface MixerChannel {
   /** Opaque identity valid in the originating loaded document. */
   id: string;
@@ -135,6 +144,13 @@ export interface MixerChannel {
   reachesAudibleOutput: boolean;
   level: number;
   levelAutomated: boolean;
+  panMode: MixerPanMode;
+  pan: number;
+  panWidth: number;
+  dualPanLeft: number;
+  dualPanRight: number;
+  /** Automation ownership in position, width, left, right order. */
+  panAutomated: [boolean, boolean, boolean, boolean];
   pre: MixerEntry[];
   post: MixerEntry[];
 }
@@ -142,6 +158,9 @@ export interface MixerChannel {
 export interface MixerSnapshot {
   enabled: boolean;
   extraRenderTime: number;
+  panningEnabled: boolean;
+  panLawDb: MixerPanLaw;
+  panOffCenterBoost: boolean;
   channels: MixerChannel[];
 }
 
@@ -170,6 +189,11 @@ export type MixerEdit =
   | { type: 'renameGroup'; association: string; name: string }
   | { type: 'setChannelGates'; target: string; muted?: boolean; solo?: boolean }
   | { type: 'setChannelLevel'; target: string; level: number }
+  | { type: 'setPanningEnabled'; enabled: boolean }
+  | { type: 'setPanLaw'; db: MixerPanLaw }
+  | { type: 'setPanBoost'; enabled: boolean }
+  | { type: 'setPanMode'; target: string; mode: MixerPanMode }
+  | { type: 'setPanValue'; target: string; control: MixerPanControl; value: number }
   | {
       type: 'setEntryEnabled';
       target: string;
@@ -680,6 +704,8 @@ export interface CompileOptions {
   disk?: boolean;
   signal?: AbortSignal;
   openSession?: (signal: AbortSignal) => HostSession | Promise<HostSession>;
+  /** Host-verified channel counts keyed by authored path. Requires openSession. */
+  audioLayout?: Readonly<Record<string, number>>;
 }
 
 export class BlueProject {

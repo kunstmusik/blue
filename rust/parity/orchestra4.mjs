@@ -110,6 +110,11 @@ export function orchestraCases({ add, canonical, sparse, rejectSubset }) {
     panner.replace('balance', 'dualPan').replace('balance', 'stereoPan'),
   );
   add(
+    'mono mixer output bypasses stereo panning',
+    panner.replace('<channels>2', '<channels>1').replace('<diskChannels>2', '<diskChannels>1'),
+    { csdIncludes: ['nchnls=1', 'outc ga_bluesub_Master_0'] },
+  );
+  add(
     'disabled project with retained effects',
     chain('pre', effect('MODERN', 'Inactive')).replace('<enabled>true', '<enabled>false'),
   );

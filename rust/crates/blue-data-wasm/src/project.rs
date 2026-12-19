@@ -325,15 +325,18 @@ impl Project {
 
     /// Replay only the pure Rust part with responses from this operation.
     /// The JS owner performs each external request once outside this borrow.
+    /// An optional JSON object supplies verified channel counts by authored path.
     #[wasm_bindgen(js_name = compileStep)]
     pub fn compile_step(
         &self,
         disk: bool,
         replies: &str,
         python_processor: Option<bool>,
+        audio_layout: Option<String>,
     ) -> Result<String, JsError> {
         use blue_data::project::HostReply;
         use serde_json::json;
+        use std::collections::HashMap;
         const MAX_REQUESTS: usize = 256;
         if replies.len() > 8 * 1024 * 1024 {
             return Err(JsError::new("Host replies exceed 8 MiB"));
@@ -343,11 +346,29 @@ impl Project {
         if count > MAX_REQUESTS {
             return Err(JsError::new("Too many host replies"));
         }
+        let channels: HashMap<String, u32> = if let Some(layout) = audio_layout.as_deref() {
+            if layout.len() > 8 * 1024 * 1024 {
+                return Err(JsError::new("Host audio layout exceeds 8 MiB"));
+            }
+            let channels: HashMap<String, u32> = serde_json::from_str(layout)?;
+            if channels
+                .iter()
+                .any(|(path, &channels)| path.is_empty() || path.contains('\0') || channels == 0)
+            {
+                return Err(JsError::new(
+                    "Host audio layout requires valid paths and positive channel counts",
+                ));
+            }
+            channels
+        } else {
+            HashMap::new()
+        };
         let mut responses = items.into_iter();
         let mut pending = None;
-        let result = self.0.compile_with_host_options(
+        let result = self.0.compile_with_host_audio_layout(
             disk,
             python_processor.unwrap_or(false),
+            &channels,
             &mut |request| {
                 responses.next().ok_or_else(|| {
                     pending = Some(request);

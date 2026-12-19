@@ -37,8 +37,18 @@ impl BlueData {
         let (header, count) = audio_header(&self.properties, Profile::Realtime)?;
         let (arrangement, opcodes) =
             self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment));
-        let mut instruments =
-            orchestra::render(&arrangement, &self.mixer, opcodes, count, false, 0., shared)?;
+        let mut instruments = orchestra::render(
+            &arrangement,
+            &self.mixer,
+            opcodes,
+            orchestra::OutputLayout {
+                count,
+                mono_tracks: &Default::default(),
+            },
+            false,
+            0.,
+            shared,
+        )?;
         let opcodes = super::super::opcode_section(&instruments.opcodes.render(), "");
         let mut enabled_targets = vec![];
         let mut named = vec![];
@@ -90,7 +100,7 @@ impl BlueData {
                 .unwrap();
             }
         }
-        let events = self.score.render_notes(0., -1., false)?.lines;
+        let events = self.score.render_notes(0., -1.)?.lines;
         // Scheduled-only startup has no Global Score. Reject authored material
         // with independent events instead of silently omitting music.
         if !shared

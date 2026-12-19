@@ -53,6 +53,7 @@ pub(super) struct ProjectSession {
     project: Project,
     file: ProjectFile,
     java: Option<blue_host::JavaConfig>,
+    pub(super) audio_root: Option<PathBuf>,
     pub(super) transport: Option<Transport>,
     pub(super) markers: Option<MarkerState>,
     pub(super) targets: Vec<ScoreTarget>,
@@ -64,9 +65,14 @@ pub(super) struct ProjectSession {
 }
 
 impl ProjectSession {
-    pub(super) fn open(path: PathBuf, editable: bool, jar: Option<PathBuf>) -> Self {
+    pub(super) fn open(
+        path: PathBuf,
+        editable: bool,
+        jar: Option<PathBuf>,
+        audio_root: Option<PathBuf>,
+    ) -> Self {
         let (file, xml) = ProjectFile::open(path);
-        Self::from_xml(file, xml, editable, jar)
+        Self::from_xml(file, xml, editable, jar, audio_root)
     }
 
     pub(super) fn untitled() -> Self {
@@ -74,6 +80,7 @@ impl ProjectSession {
             ProjectFile::default(),
             Ok(include_str!("../../samples/Untitled.blue").into()),
             true,
+            None,
             None,
         )
     }
@@ -83,11 +90,13 @@ impl ProjectSession {
         xml: io::Result<String>,
         editable: bool,
         jar: Option<PathBuf>,
+        audio_root: Option<PathBuf>,
     ) -> Self {
         let mut session = Self {
             project: Project::LoadFailure,
             file,
             java: None,
+            audio_root: None,
             transport: None,
             markers: None,
             targets: vec![],
@@ -146,6 +155,7 @@ impl ProjectSession {
         if let (Some(jar), Some(directory)) = (jar, session.directory()) {
             session.java = Some(blue_host::JavaConfig::new(jar, directory));
         }
+        session.audio_root = audio_root;
         session.warnings = session.diagnostics.len();
         session.project = if editable {
             Project::Editable(Box::new(ProjectHistory::new(document)))
@@ -183,11 +193,23 @@ impl ProjectSession {
         self.java.is_some()
     }
 
-    pub(super) fn java_snapshot(&self) -> Option<(blue_host::JavaConfig, ProjectDocument)> {
-        Some((self.java.clone()?, self.document()?.clone()))
+    pub(super) fn host_enabled(&self) -> bool {
+        self.java_enabled() || self.audio_root.is_some()
     }
 
-    // The Player matches the run's cancellation token before delivering Java output.
+    pub(super) fn host_snapshot(&self) -> Option<(blue_host::Options, ProjectDocument)> {
+        if !self.host_enabled() {
+            return None;
+        }
+        let options = blue_host::Options {
+            java: self.java.clone(),
+            audio_root: self.audio_root.clone(),
+            ..Default::default()
+        };
+        Some((options, self.document()?.clone()))
+    }
+
+    // The Player matches the run's cancellation token before delivering host output.
     pub(super) fn generated(&mut self, result: Option<&Result<String, String>>) {
         match result {
             Some(Ok(csd)) => self.replace_generation(Some(Ok(csd.as_str().into()))),
@@ -235,9 +257,7 @@ impl ProjectSession {
             )
         )
         .then(|| document.instrument_targets());
-        let generated = self
-            .java
-            .is_none()
+        let generated = (!self.host_enabled())
             .then(|| document.to_csd().map(Arc::from).map_err(|e| e.to_string()));
         self.transport = transport;
         self.markers = markers;
@@ -292,6 +312,7 @@ impl ProjectSession {
         let retargeted = matches!(publication, Ok(Publication::Retargeted));
         if retargeted {
             self.java = None;
+            self.audio_root = None;
             if !committed {
                 self.replace_generation(None);
                 stop();
@@ -389,7 +410,7 @@ mod tests {
             include_str!("../../../../rust/crates/blue-data/tests/mixer-insert-study.blue"),
         )
         .unwrap();
-        let mut session = ProjectSession::open(file.clone(), true, None);
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
         let snapshot = |s: &ProjectSession| s.document().unwrap().mixer_snapshot();
         let master = snapshot(&session).channels.pop().unwrap();
         let original = session.csd.clone().unwrap();
@@ -417,7 +438,7 @@ mod tests {
         assert_eq!(committed.publication.unwrap(), Publication::Saved);
         assert_ne!(session.csd.as_ref(), Some(&original));
         assert!(!session.history().unwrap().dirty());
-        let reopened = ProjectSession::open(file, true, None);
+        let reopened = ProjectSession::open(file, true, None, None);
         let saved = snapshot(&reopened).channels.pop().unwrap();
         assert!(!saved.pre[0].enabled && saved.post[0].enabled);
         assert_eq!(session.csd, reopened.csd);
@@ -445,7 +466,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("instrument.blue");
         fs::write(&file, SINE).unwrap();
-        let mut session = ProjectSession::open(file.clone(), true, None);
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
         let edit = |s: &ProjectSession, op: ArrangementEdit| {
             let label = op.label();
             Edit::Operation(
@@ -468,7 +489,12 @@ mod tests {
         let label = ArrangementEdit::Add {}.label();
         assert_eq!(session.history().unwrap().undo_label(), Some(label));
         assert!(!session.history().unwrap().dirty());
-        assert_eq!(ProjectSession::open(file, true, None).instruments.len(), 2);
+        assert_eq!(
+            ProjectSession::open(file, true, None, None)
+                .instruments
+                .len(),
+            2
+        );
         assert!(matches!(
             session.execute(stale, None, || panic!("stale edit")),
             Err(CommandError::Edit(
@@ -524,7 +550,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("large.blue");
         fs::write(&file, &source).unwrap();
-        let mut session = ProjectSession::open(file.clone(), true, None);
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
         let doc = session.document().unwrap();
         assert!(doc.project().unwrap().checked_save_xml().is_ok());
         let target = doc.score_targets()[0].id.clone();
@@ -553,7 +579,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("one.blue");
         fs::write(&file, SINE).unwrap();
-        let mut session = ProjectSession::open(file.clone(), true, None);
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
         let original = base(&session);
         let mut stops = 0;
         // A replacement observed before publication must survive, even when
@@ -653,7 +679,7 @@ mod tests {
         fs::write(&file, SINE).unwrap();
         fs::write(&taken, "other").unwrap();
         let mut session =
-            ProjectSession::open(file.clone(), true, Some(dir.path().join("java.jar")));
+            ProjectSession::open(file.clone(), true, Some(dir.path().join("java.jar")), None);
         let original = base(&session);
         session
             .execute(text(&original, "First"), None, || {})
@@ -716,10 +742,11 @@ mod tests {
         let file = dir.path().join("one.blue");
         let copy = dir.path().join("copy.blue");
         fs::write(&file, SINE).unwrap();
-        let mut session = ProjectSession::open(file, false, Some(dir.path().join("java.jar")));
+        let mut session =
+            ProjectSession::open(file, false, Some(dir.path().join("java.jar")), None);
         assert!(session.history().is_none());
         assert!(session.csd.is_none());
-        assert!(session.java_snapshot().is_some());
+        assert!(session.host_snapshot().is_some());
         let base = base(&session);
         assert!(matches!(
             session.execute(text(&base, "No"), Some(Save::New(&copy)), || {

@@ -278,6 +278,7 @@ impl Workbench {
         let closing_player = player.downgrade();
         let owner = cx.weak_entity();
         subscriptions.push(cx.on_release(|this, cx| {
+            this.cancel_media_observation(cx);
             this.effects.reset(cx);
             this.reset_frames(cx)
         }));
@@ -285,6 +286,7 @@ impl Workbench {
             if closed == window_id {
                 let _ = closing_player.update(cx, |player, _| player.stop());
                 let _ = owner.update(cx, |this, cx| {
+                    this.cancel_media_observation(cx);
                     this.effects.reset(cx);
                     this.reset_frames(cx)
                 });
@@ -302,9 +304,11 @@ impl Workbench {
                 {
                     crate::recents::record(path, cx);
                 }
+                let root = cx.entity_id();
                 let preview = cx.new(|cx| {
                     let mut preview = *preview;
                     preview.reset_draft(window, cx);
+                    preview.bind_media(window.window_handle(), root, cx);
                     preview
                 });
                 let mut timeline_pane = None;
@@ -649,6 +653,8 @@ impl Workbench {
             cx.observe_window_activation(window, |this, window, cx| {
                 if !window.is_window_active() {
                     this.cancel_edge_drag(window, cx);
+                } else if Self::owns_window(window, cx) {
+                    this.refresh_media(cx);
                 }
             }),
             cx.observe_window_bounds(window, Self::geometry_changed),
@@ -709,6 +715,7 @@ impl Workbench {
             {
                 this._subscriptions
                     .push(cx.observe_release(&root, |this, _, cx| {
+                        this.cancel_media_observation(cx);
                         this.effects.reset(cx);
                         this.reset_frames(cx);
                     }));
@@ -832,7 +839,7 @@ impl Workbench {
                 drag_origin: None,
                 floating: false,
                 key: PanelKey::Generated,
-                title: if preview.read(cx).java_enabled() {
+                title: if preview.read(cx).host_enabled() {
                     "Generated CSD"
                 } else {
                     "Project error"
@@ -1201,10 +1208,27 @@ impl Workbench {
         cx.notify();
     }
 
-    fn finish_java(
+    fn refresh_media(&self, cx: &mut App) {
+        if !self.player.read(cx).active()
+            && let Playback::Project(project) = &self.playback
+        {
+            project.update(cx, |project, cx| project.refresh_media(cx));
+        }
+    }
+
+    fn cancel_media_observation(&self, cx: &mut App) {
+        if let Playback::Project(project) = &self.playback {
+            project.update(cx, |project, _| project.cancel_media_observation());
+        }
+    }
+
+    fn finish_host(
         &self,
         token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-        result: Result<String, String>,
+        (result, channels): (
+            Result<String, String>,
+            std::collections::HashMap<String, u32>,
+        ),
         window: &mut Window,
         cx: &mut Context<Self>,
         start: impl FnOnce(&mut Player, &str, Option<&std::path::Path>, &mut Context<Player>),
@@ -1233,6 +1257,7 @@ impl Workbench {
         });
         if current {
             preview.update(cx, |p, cx| {
+                p.accept_render_media(channels, cx);
                 p.generated(Some(&result));
                 cx.notify();
             });
@@ -1247,7 +1272,7 @@ impl Workbench {
                 Playback::Editor(..) => true,
                 Playback::Project(preview) => {
                     let preview = preview.read(cx);
-                    preview.csd().is_some() || preview.java_enabled()
+                    preview.csd().is_some() || preview.host_enabled()
                 }
             }
     }
@@ -1266,7 +1291,7 @@ impl Workbench {
             return;
         }
         if let Playback::Project(preview) = &self.playback
-            && let Some((config, document)) = preview.read(cx).java_snapshot()
+            && let Some((mut options, document)) = preview.read(cx).host_snapshot()
         {
             preview.update(cx, |preview, cx| {
                 preview.generated(None);
@@ -1277,17 +1302,16 @@ impl Workbench {
                 cx.notify();
                 player.prepare()
             });
-            let options = blue_host::Options {
-                java: Some(config),
-                cancelled: token.clone(),
-                ..Default::default()
-            };
+            options.cancelled = token.clone();
             let jobs = self.player.read(cx).generation.clone();
             let worker = cx.background_executor().spawn(async move {
-                let _guard = jobs
-                    .lock()
-                    .map_err(|_| "Java worker interrupted".to_string())?;
-                blue_host::compile(&document, false, &options)
+                let Ok(_guard) = jobs.lock() else {
+                    return (
+                        Err("Playback worker interrupted".to_owned()),
+                        Default::default(),
+                    );
+                };
+                blue_host::compile_observed(&document, false, &options)
             });
             let looping = preview
                 .read(cx)
@@ -1296,7 +1320,7 @@ impl Workbench {
             cx.spawn_in(window, async move |shell, cx| {
                 let result = worker.await;
                 _ = shell.update_in(cx, |shell, window, cx| {
-                    shell.finish_java(&token, result, window, cx, |player, csd, dir, cx| {
+                    shell.finish_host(&token, result, window, cx, |player, csd, dir, cx| {
                         player.start_project(csd, dir, looping, cx)
                     });
                 });

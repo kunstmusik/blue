@@ -26,6 +26,7 @@ struct DetailsText {
     revision: Option<u32>,
     has_draft: bool,
     java_enabled: bool,
+    audio_enabled: bool,
     path: Option<PathBuf>,
     fields: Vec<(&'static str, SharedString)>,
     score_rows: Vec<(String, SharedString)>,
@@ -38,11 +39,13 @@ impl DetailsText {
         let revision = document.map(|doc| doc.revision());
         let has_draft = project.draft.is_some();
         let java_enabled = project.java_enabled();
+        let audio_enabled = project.session.audio_root.is_some();
         let path = project.path();
         if self.fields.is_empty()
             || self.revision != revision
             || self.has_draft != has_draft
             || self.java_enabled != java_enabled
+            || self.audio_enabled != audio_enabled
             || self.path.as_deref() != path
         {
             let source = path.map_or_else(
@@ -70,6 +73,11 @@ impl DetailsText {
             }
             self.path = path.map(PathBuf::from);
             self.java_enabled = java_enabled;
+            self.audio_enabled = audio_enabled;
+            if let Some(root) = project.session.audio_root.as_ref() {
+                self.fields
+                    .push(("AUDIO ROOT", root.display().to_string().into()));
+            }
         }
         if self.revision != revision || self.has_draft != has_draft {
             self.score_rows.clear();
@@ -205,7 +213,7 @@ impl Render for ProjectDetails {
                             .text_color(rgb(palette::WARNING))
                             .child(project.message.clone()),
                     )
-                    .child(if project.java_enabled() {
+                    .child(if project.host_enabled() {
                         "Apply changes before Play. Save writes to disk."
                     } else {
                         "Apply to refresh playback. Save writes to disk."
@@ -277,7 +285,7 @@ impl Render for Unavailable {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let preview = self.0.read(cx);
         let waiting =
-            preview.java_enabled() && preview.diagnostics().len() == preview.session.warnings;
+            preview.host_enabled() && preview.diagnostics().len() == preview.session.warnings;
         div()
             .id("project-error")
             .size_full()
@@ -288,7 +296,9 @@ impl Render for Unavailable {
                 div()
                     .text_size(rems(1.))
                     .text_color(if waiting { cx.theme().foreground } else { rgb(palette::DANGER).into() })
-                    .child(if waiting {
+                    .child(if waiting && !preview.java_enabled() {
+                        "Press Play to generate the CSD using the selected audio folder."
+                    } else if waiting {
                         "Java enabled for this project. Play runs scripts with your permissions and generates the CSD."
                     } else { "Project playback unavailable" }),
             )

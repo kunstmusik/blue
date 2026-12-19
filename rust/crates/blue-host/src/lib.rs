@@ -1,8 +1,10 @@
 //! Native opt-in project host. One compilation owns all requested runtimes.
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
 mod java;
+mod media;
 use blue_data::project::{HostReply, HostRequest, ProjectDocument};
 pub use java::JavaConfig;
+pub use media::observe_audio;
 #[cfg(feature = "javascript")]
 use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
 #[cfg(feature = "javascript")]
@@ -55,41 +57,80 @@ impl Options {
 /// invalidates the entire result, including work done before the last callback.
 pub fn compile(doc: &ProjectDocument, disk: bool, options: &Options) -> Result<String, String> {
     options.check()?;
+    // A one-shot caller (including the CLI) may supply a relative directory.
+    let mut bound = options.clone();
+    if let Some(root) = &options.audio_root {
+        bound.audio_root = Some(root.canonicalize().map_err(|e| e.to_string())?);
+    }
+    compile_observed(doc, disk, &bound).0
+}
+
+/// Use the canonical audio root captured at launch and return this render's
+/// observed counts. Callers must discard
+/// both results when the request has been superseded or cancelled.
+pub fn compile_observed(
+    doc: &ProjectDocument,
+    disk: bool,
+    options: &Options,
+) -> (
+    Result<String, String>,
+    std::collections::HashMap<String, u32>,
+) {
+    let paths = if options.audio_root.is_some() && options.check().is_ok() {
+        doc.track_audio_paths()
+    } else {
+        Vec::new()
+    };
+    let mut media = media::Media::inspect(paths, options);
+    let result = generate(doc, disk, options, &mut media);
+    let validated = media.validate(options);
+    (
+        result.and_then(|csd| validated.map(|()| csd)),
+        media.channels,
+    )
+}
+
+fn generate(
+    doc: &ProjectDocument,
+    disk: bool,
+    options: &Options,
+    media: &mut media::Media,
+) -> Result<String, String> {
+    options.check()?;
     #[cfg(feature = "javascript")]
     let mut js = None;
     let mut java = java::Session::default();
-    let result = doc.compile_with_host_options(disk, options.java.is_some(), &mut |request| {
-        options.check()?;
-        match request {
-            #[cfg(feature = "javascript")]
-            HostRequest::Script {
-                language,
-                phase,
-                code,
-                duration,
-                ..
-            } if language == "javascript" => {
-                if !options.javascript {
-                    return Err("JavaScript disabled".into());
+    let result = doc.compile_with_host_audio_layout(
+        disk,
+        options.java.is_some(),
+        &media.channels.clone(),
+        &mut |request| {
+            options.check()?;
+            match request {
+                #[cfg(feature = "javascript")]
+                HostRequest::Script {
+                    language,
+                    phase,
+                    code,
+                    duration,
+                    ..
+                } if language == "javascript" => {
+                    if !options.javascript {
+                        return Err("JavaScript disabled".into());
+                    }
+                    let session = match &js {
+                        Some(session) => session,
+                        None => js.insert(JavaScript::new().map_err(|e| e.to_string())?),
+                    };
+                    session
+                        .run(&phase, code, duration, options)
+                        .map(|text| HostReply::Text { text })
                 }
-                let session = match &js {
-                    Some(session) => session,
-                    None => js.insert(JavaScript::new().map_err(|e| e.to_string())?),
-                };
-                session
-                    .run(&phase, code, duration, options)
-                    .map(|text| HostReply::Text { text })
+                HostRequest::Audio { path } => media.audio(&path, options),
+                request => java.resolve(doc, request, options),
             }
-            HostRequest::Audio { path } => {
-                let root = options
-                    .audio_root
-                    .as_deref()
-                    .ok_or("Audio access disabled")?;
-                resolve(root, &path).map_err(|e| e.to_string())
-            }
-            request => java.resolve(doc, request, options),
-        }
-    });
+        },
+    );
     drop(java);
     options.check()?;
     result.map_err(|e| e.to_string())
@@ -155,9 +196,10 @@ impl JavaScript {
 }
 
 fn resolve(root: &Path, path: &str) -> io::Result<HostReply> {
-    let root = root.canonicalize()?;
+    // The grant is already canonical. Re-resolving it here could grant a
+    // different directory after a move followed by a symlink replacement.
     let file = root.join(path).canonicalize()?;
-    if !root.is_dir() || !file.starts_with(&root) || !file.is_file() {
+    if !root.is_dir() || !file.starts_with(root) || !file.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "Expected a file inside the audio root",
@@ -333,6 +375,7 @@ mod tests {
                 .as_nanos()
         ));
         fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
         let mut bytes = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x02\0".to_vec();
         bytes.extend_from_slice(&44100_u32.to_le_bytes());
         bytes.extend_from_slice(&176400_u32.to_le_bytes());
@@ -358,13 +401,42 @@ mod tests {
             ..Options::default()
         };
         assert!(compile(&doc, false, &options).unwrap().contains("test.wav"));
+        let paths = ["test.wav".to_owned(), "missing.wav".to_owned()];
+        assert!(observe_audio(&paths, &Options::default()).is_empty());
+        let observed = observe_audio(&paths, &options);
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed["test.wav"], 2);
+        let mut inspected = media::Media::inspect(paths.to_vec(), &options);
+        fs::write(root.join("missing.wav"), &bytes).unwrap();
+        assert!(matches!(
+            inspected.audio("missing.wav", &options),
+            Ok(HostReply::Audio { channels: 2, .. })
+        ));
+        assert_eq!(inspected.channels["missing.wav"], 2);
+        fs::remove_file(root.join("missing.wav")).unwrap();
+        assert!(inspected.validate(&options).is_err());
+        assert_eq!(inspected.channels, observed);
+        let cancelled = Options::default();
+        cancelled.cancelled.store(true, Ordering::Release);
+        let cancelled = Options {
+            audio_root: Some(root.clone()),
+            ..cancelled
+        };
+        assert!(observe_audio(&paths, &cancelled).is_empty());
+        assert!(compile_observed(&doc, false, &cancelled).0.is_err());
         let inner = root.join("inner");
         fs::create_dir(&inner).unwrap();
         assert_eq!(
             resolve(&inner, "../test.wav").unwrap_err().kind(),
             io::ErrorKind::PermissionDenied
         );
+        let restricted = Options {
+            audio_root: Some(inner),
+            ..Options::default()
+        };
+        assert!(observe_audio(&["../test.wav".to_owned()], &restricted).is_empty());
         fs::write(path, &bytes[..44]).unwrap();
+        assert!(observe_audio(&paths, &options).is_empty());
         assert!(compile(&doc, false, &options).is_err());
         fs::remove_dir_all(root).unwrap();
     }

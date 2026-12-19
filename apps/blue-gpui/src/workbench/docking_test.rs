@@ -526,6 +526,11 @@ fn project_edits_invalidate_playback_and_reject_stale_drafts(cx: &mut TestAppCon
 #[test]
 fn edit_requires_exactly_one_blue_path() {
     for args in [
+        vec!["--audio-root"],
+        vec!["--audio-root", "--edit-project", "test.blue"],
+        vec!["--audio-root", ".", "--audio-root", ".", "test.blue"],
+        vec!["--audio-root", ".", "test.csd"],
+        vec!["--audio-root", "Cargo.toml", "test.blue"],
         vec!["--java-jar"],
         vec!["--java-jar", "blue-java.jar", "test.csd"],
         vec!["--java-jar", "--edit-project", "test.blue"],
@@ -864,7 +869,7 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
     cx.update(|window, cx| {
         let score = preview.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |s, cx| s.set_value("i1 0 2 880 0.2", window, cx));
-        let (_, doc) = preview.read(cx).java_snapshot().unwrap();
+        let (_, doc) = preview.read(cx).host_snapshot().unwrap();
         assert_eq!(doc.project().unwrap().view().score_text, "i1 0 2 440 0.2");
         shell.update(cx, |s, cx| {
             s.toggle_csd(window, cx);
@@ -883,7 +888,7 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
     cx.update(|_, cx| {
         assert_eq!(shell.read(cx).player.read(cx).status(), "Stopped");
         assert!(preview.read(cx).diagnostics().is_empty());
-        let (_, doc) = preview.read(cx).java_snapshot().unwrap();
+        let (_, doc) = preview.read(cx).host_snapshot().unwrap();
         assert_eq!(doc.project().unwrap().view().score_text, "i1 0 2 880 0.2");
     });
     click_transport(cx, "blue-play");
@@ -936,13 +941,13 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
                 panic!()
             };
             assert!(preview.read(cx).history().is_none());
-            let (_, doc) = preview.read(cx).java_snapshot().unwrap();
+            let (_, doc) = preview.read(cx).host_snapshot().unwrap();
             let csd = doc.to_csd().unwrap();
             let prepare = |cx: &mut gpui::App| shell.player.update(cx, |p, _| p.prepare());
             let failed = prepare(cx);
-            shell.finish_java(
+            shell.finish_host(
                 &failed,
-                Err("Failed to start".into()),
+                (Err("Failed to start".into()), Default::default()),
                 window,
                 cx,
                 |_, _, _, _| panic!("started on error"),
@@ -951,16 +956,26 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             let stale = prepare(cx);
             shell.player.update(cx, |p, _| p.stop());
             let retry = prepare(cx);
-            shell.finish_java(&stale, Ok("stale".into()), window, cx, |_, _, _, _| {
-                panic!("started stale audio")
-            });
+            shell.finish_host(
+                &stale,
+                (Ok("stale".into()), Default::default()),
+                window,
+                cx,
+                |_, _, _, _| panic!("started stale audio"),
+            );
             assert!(preview.read(cx).csd().is_none());
             let mut starts = 0;
-            shell.finish_java(&retry, Ok(csd.clone()), window, cx, |_, text, cwd, _| {
-                assert_eq!(text, csd);
-                assert_eq!(cwd, path.parent());
-                starts += 1;
-            });
+            shell.finish_host(
+                &retry,
+                (Ok(csd.clone()), Default::default()),
+                window,
+                cx,
+                |_, text, cwd, _| {
+                    assert_eq!(text, csd);
+                    assert_eq!(cwd, path.parent());
+                    starts += 1;
+                },
+            );
             assert_eq!(starts, 1);
             assert_eq!(preview.read(cx).csd().as_deref(), Some(csd.as_str()));
             assert!(preview.read(cx).diagnostics().is_empty());
@@ -1053,9 +1068,15 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.finish_java(&token, Ok("detached".into()), window, cx, |_, _, _, _| {
-                panic!("detached shell started audio");
-            });
+            shell.finish_host(
+                &token,
+                (Ok("detached".into()), Default::default()),
+                window,
+                cx,
+                |_, _, _, _| {
+                    panic!("detached shell started audio");
+                },
+            );
             assert!(!shell.player.read(cx).active());
         });
     });

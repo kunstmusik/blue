@@ -185,11 +185,12 @@ fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Inpu
     let usage = || {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            "Usage: [--edit-project] [--java-jar PATH] FILE.blue or FILE.csd. Only enable Java for a trusted project.",
+            "Usage: [--edit-project] [--java-jar PATH] [--audio-root PATH] FILE.blue or FILE.csd. Only enable Java for a trusted project.",
         )
     };
     let mut edit = false;
     let mut java = None;
+    let mut audio_root = None;
     let mut path = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
@@ -201,12 +202,24 @@ fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Inpu
                 }
                 java = Some(std::path::absolute(jar)?);
             }
+            Some("--audio-root") if audio_root.is_none() => {
+                let root = args.next().ok_or_else(usage)?;
+                if root.is_empty() || root.to_string_lossy().starts_with("--") {
+                    return Err(usage());
+                }
+                // Bind the grant once to the directory selected at launch.
+                let root = PathBuf::from(root).canonicalize()?;
+                if !root.is_dir() {
+                    return Err(usage());
+                }
+                audio_root = Some(root);
+            }
             Some(flag) if flag.starts_with("--") => return Err(usage()),
             _ if path.is_none() => path = Some(PathBuf::from(arg)),
             _ => return Err(usage()),
         }
     }
-    if !edit && java.is_none() {
+    if !edit && java.is_none() && audio_root.is_none() {
         return open_input(path);
     }
     let path = path.ok_or_else(usage)?;
@@ -220,6 +233,7 @@ fn parse_input(mut args: impl Iterator<Item = OsString>) -> std::io::Result<Inpu
         std::path::absolute(path)?,
         edit,
         java,
+        audio_root,
     )))
 }
 

@@ -6,6 +6,7 @@ mod group;
 mod jmask;
 pub(super) mod layers;
 mod machine;
+mod media;
 pub(super) mod nodes;
 pub(super) mod object_properties;
 pub(super) mod pattern_grid;

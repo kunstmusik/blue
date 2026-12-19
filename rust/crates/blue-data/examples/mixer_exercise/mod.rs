@@ -61,14 +61,33 @@ fn comparable_snapshot(mut snapshot: Value, gate_aware: bool) -> Value {
         state.retain(|field, _| {
             matches!(
                 field.as_str(),
-                "enabled" | "extraRenderTime" | "groups" | "gates" | "channels" | "linkedTracks"
+                "enabled"
+                    | "extraRenderTime"
+                    | "groups"
+                    | "gates"
+                    | "channels"
+                    | "linkedTracks"
+                    | "panningEnabled"
+                    | "panLawDb"
+                    | "panOffCenterBoost"
             )
         });
     } else {
-        state.retain(|field, _| matches!(field.as_str(), "enabled" | "channels"));
+        state.retain(|field, _| {
+            matches!(
+                field.as_str(),
+                "enabled" | "channels" | "panningEnabled" | "panLawDb" | "panOffCenterBoost"
+            )
+        });
     }
     for channel in state.get_mut("channels").unwrap().as_array_mut().unwrap() {
         channel.as_object_mut().unwrap().retain(|field, _| {
+            if matches!(
+                field.as_str(),
+                "panMode" | "pan" | "panWidth" | "dualPanLeft" | "dualPanRight" | "panAutomated"
+            ) {
+                return true;
+            }
             if gate_aware {
                 matches!(
                     field.as_str(),
@@ -227,12 +246,27 @@ pub(super) fn exercise_mixer(
                     EditError::InvalidMixerChannelLevel
                 }
                 "setChannelLevel" => EditError::AutomatedMixerChannelLevel,
+                "setPanLaw" => EditError::InvalidMixerPanLaw,
+                "setPanValue" if !(0.0..=1.0).contains(&op["value"].as_f64().unwrap()) => {
+                    EditError::InvalidMixerPanValue
+                }
+                "setPanValue" => EditError::AutomatedMixerPanControl,
                 _ => panic!("Unexpected rejected mixer operation: {op}"),
             };
             assert_eq!(result.unwrap_err(), error, "{name}: {op}");
         } else if let Some(change) = result.unwrap() {
             assert!(changed);
-            if op["type"] == "setChannelLevel" {
+            if matches!(
+                op["type"].as_str(),
+                Some(
+                    "setChannelLevel"
+                        | "setPanningEnabled"
+                        | "setPanLaw"
+                        | "setPanBoost"
+                        | "setPanMode"
+                        | "setPanValue"
+                )
+            ) {
                 assert!(matches!(change.kind, ChangeKind::Mixer));
             } else {
                 assert!(matches!(

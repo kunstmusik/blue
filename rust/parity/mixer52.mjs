@@ -201,6 +201,43 @@ export function mixerCases({ add }) {
       ],
     },
   );
+  const automatedWidth = automatedTrack.getPanWidthParameter();
+  automatedWidth.setAutomationEnabled(true);
+  automatedWidth.addPoint(0, 0.8);
+  automatedWidth.addPoint(0.5, 0.4);
+  const panValue = (target, control, value, changed = true, rejected = false) => ({
+    op: { type: 'setPanValue', target: 'channel:' + target, control, value },
+    changed,
+    rejected,
+  });
+  const panMode = (target, mode) => ({
+    op: { type: 'setPanMode', target: 'channel:' + target, mode },
+    changed: true,
+  });
+  add('mixer panning settings, modes and stored controls', linkedInput.value.saveToString(), {
+    mixerSteps: [
+      { op: { type: 'setPanningEnabled', enabled: true }, changed: true },
+      ...[0, -3, -4.5, -6].map((db) => ({ op: { type: 'setPanLaw', db }, changed: true })),
+      { op: { type: 'setPanLaw', db: -1 }, changed: false, rejected: true },
+      { op: { type: 'setPanBoost', enabled: true }, changed: true },
+      panMode('source', 'stereoPan'),
+      panValue('source', 'position', 0.25),
+      panValue('source', 'width', 0.625),
+      panValue('source', 'width', 0.625, false),
+      panMode('source', 'dualPan'),
+      panValue('source', 'left', 0.9),
+      panValue('source', 'right', 0.1),
+      panValue('bus', 'position', -0.01, false, true),
+      panValue('master', 'right', 1.01, false, true),
+      panMode('track', 'stereoPan'),
+      panValue('track', 'width', 0.2, false, true),
+      { op: { type: 'setPanningEnabled', enabled: false }, changed: true },
+      panValue('track', 'width', 0.2, false, true),
+      panMode('source', 'balance'),
+      panMode('source', 'stereoPan'),
+      { op: { type: 'setPanningEnabled', enabled: true }, changed: true },
+    ],
+  });
   add('muted solo four-gate wet-only return', canonical, {
     mixerSteps: [
       { op: { type: 'setChannelGates', target: 'channel:bus', solo: true }, changed: true },
@@ -420,6 +457,9 @@ export function mixerReference(name, xml, edits, load) {
     return {
       state: {
         enabled: m.isEnabled(),
+        panningEnabled: m.isPanningEnabled(),
+        panLawDb: m.getPanLawDb(),
+        panOffCenterBoost: m.isPanOffCenterBoost(),
         ...(gateAware && { extraRenderTime: m.getExtraRenderTime() }),
         ...(gateAware && {
           groups: groups.map((g) => ({
@@ -433,6 +473,14 @@ export function mixerReference(name, xml, edits, load) {
           name: channel.getName(),
           level: channel.getLevel(),
           levelAutomated: channel.getLevelParameter().isAutomationEnabled(),
+          panMode: channel.getStereoPanMode(),
+          pan: channel.getPan(),
+          panWidth: channel.getPanWidth(),
+          dualPanLeft: channel.getDualPanLeft(),
+          dualPanRight: channel.getDualPanRight(),
+          panAutomated: channelParameters(channel)
+            .slice(1)
+            .map((parameter) => parameter.isAutomationEnabled()),
           ...(gateAware && {
             muted: channel.isMuted(),
             solo: channel.isSolo(),
@@ -450,7 +498,7 @@ export function mixerReference(name, xml, edits, load) {
 
   const before = snapshot(project);
   let previous = before;
-  const steps = edits.map(({ op, changed, rejected }) => {
+  const steps = edits.map(({ op, changed, rejected = false }) => {
     if (op.type === 'setChannelLevel') {
       const channel = channelAliases[op.target];
       assert.ok(channel);
@@ -467,8 +515,40 @@ export function mixerReference(name, xml, edits, load) {
           ids,
         );
       }
+    } else if (op.type === 'setPanLaw') {
+      assert.equal(rejected, ![0, -3, -4.5, -6].includes(op.db));
+      if (!rejected) mixer.setPanLawDb(op.db);
+    } else if (op.type === 'setPanValue') {
+      const channel = channelAliases[op.target];
+      assert.ok(channel);
+      const control = {
+        position: [channel.getPanParameter(), (value) => channel.setPan(value)],
+        width: [channel.getPanWidthParameter(), (value) => channel.setPanWidth(value)],
+        left: [channel.getDualPanLeftParameter(), (value) => channel.setDualPanLeft(value)],
+        right: [channel.getDualPanRightParameter(), (value) => channel.setDualPanRight(value)],
+      }[op.control];
+      assert.ok(control);
+      const [parameter, set] = control;
+      assert.equal(rejected, parameter.isAutomationEnabled() || op.value < 0 || op.value > 1);
+      if (!rejected) {
+        const ids = channelParameters(channel).map((p) => p.getUniqueId());
+        set(op.value);
+        assert.equal(parameter.getFixedValue(), op.value);
+        assert.deepEqual(
+          channelParameters(channel).map((p) => p.getUniqueId()),
+          ids,
+        );
+      }
     } else if (!rejected) {
-      if (op.type === 'setEnabled') {
+      if (op.type === 'setPanningEnabled') {
+        mixer.setPanningEnabled(op.enabled);
+      } else if (op.type === 'setPanBoost') {
+        mixer.setPanOffCenterBoost(op.enabled);
+      } else if (op.type === 'setPanMode') {
+        const channel = channelAliases[op.target];
+        assert.ok(channel);
+        channel.setStereoPanMode(op.mode);
+      } else if (op.type === 'setEnabled') {
         mixer.setEnabled(op.enabled);
       } else if (op.type === 'setExtraRenderTime') {
         mixer.setExtraRenderTime(op.beats);

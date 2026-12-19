@@ -4,7 +4,7 @@ mod pan;
 use super::processing::Processing;
 use super::{CompileError, Mixer, Orchestra, instrument};
 use crate::project::mixer::gates::{resolve_routes, target_name};
-use std::fmt::Write;
+use std::{collections::HashSet, fmt::Write};
 
 pub(super) fn error(message: &str) -> CompileError {
     CompileError::new("/blueData/mixer", message)
@@ -162,11 +162,55 @@ pub(super) fn alias(name: &str) -> String {
     )
 }
 
+/// Simple Track clips have one destination. The mixer owns the subsequent
+/// strip, sends and gate. Port the signal rules from playback-instrument-orc.ts.
+pub(in crate::project) fn track_clip_output(
+    mixer: Option<&Mixer>,
+    track: &str,
+    inputs: u32,
+    outputs: u32,
+) -> String {
+    let panning = mixer.is_some_and(|mixer| mixer.panning);
+    let active_mixer = mixer.filter(|mixer| mixer.enabled);
+    let mut code = String::new();
+    let signals: &[&str] = match (inputs, outputs) {
+        (2, 1) => &["(aChannel1 + aChannel2) * 0.5"],
+        (1, 1) => &["aChannel1"],
+        (2, 2) => &["aChannel1", "aChannel2"],
+        (1, 2) if panning => {
+            code.push_str("aUpmix = aChannel1 / sqrt(2)\n");
+            &["aUpmix", "aUpmix"]
+        }
+        (1, 2) if active_mixer.is_some() => &["aChannel1"],
+        (1, 2) => {
+            // Electron's legacy direct reader writes mono to the left
+            // output only when panning is off.
+            code.push_str("aDirectR = 0\n");
+            &["aChannel1", "aDirectR"]
+        }
+        _ => unreachable!("simple Track playback validates mono and stereo layouts"),
+    };
+    if let Some(mixer) = active_mixer {
+        let bus = mixer.source_slot(track).map_or_else(
+            || "ga_bluesub_Master".to_string(),
+            |i| format!("ga_bluemix_{i}"),
+        );
+        for (i, signal) in signals.iter().enumerate() {
+            writeln!(code, "{bus}_{i} += {signal}").unwrap();
+        }
+    } else {
+        let opcode = if outputs == 1 { "out" } else { "outs" };
+        write!(code, "{opcode} {}", signals.join(", ")).unwrap();
+    }
+    code
+}
+
 pub(super) fn generate(
     o: &mut Orchestra,
     m: &Mixer,
     count: u32,
     disk: bool,
+    mono_tracks: &HashSet<String>,
 ) -> Result<(), CompileError> {
     let channels: Vec<_> = m
         .sources
@@ -251,9 +295,11 @@ pub(super) fn generate(
     }
     for (i, c) in channels.iter().enumerate() {
         processing.apply_channel(o, c, &buses[i], &mut body)?;
-        if m.panning {
-            let params = std::array::from_fn(|j| processing.names[&c.ids[j + 1]].clone());
-            if count == 2 {
+        if m.panning && count == 2 {
+            if i < m.sources.len() && mono_tracks.contains(&c.association) {
+                pan::mono(&mut body, m, &buses[i], &processing.names[&c.ids[1]], disk);
+            } else {
+                let params = std::array::from_fn(|j| processing.names[&c.ids[j + 1]].clone());
                 pan::channel(&mut body, m, i, c, &buses[i], params, disk);
             }
         }

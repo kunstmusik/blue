@@ -178,6 +178,7 @@ fn save_as_retargets_only_on_success_and_revokes_previous_runtime(cx: &mut TestA
         file.clone(),
         true,
         Some(dir.path().join("unused.jar")),
+        None,
     ));
     let (shell, mut view) = open(cx, input);
     let p = project(cx, &shell);

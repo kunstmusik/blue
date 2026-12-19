@@ -3,6 +3,7 @@
 mod orchestra;
 mod playback;
 mod tempo;
+pub(super) use orchestra::track_clip_output;
 pub(super) use playback::authored_tempo;
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,
@@ -10,7 +11,10 @@ pub use playback::{
 };
 
 use super::{BlueData, ProjectDocument, VERSION, java_double, properties::Properties};
-use std::fmt::{self, Write};
+use std::{
+    collections::HashMap,
+    fmt::{self, Write},
+};
 
 /// A generation failure associated with the responsible part of the project.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -60,10 +64,23 @@ impl ProjectDocument {
         python_processor: bool,
         host: &'a mut super::CompileHost<'a>,
     ) -> Result<String, CompileError> {
+        self.compile_with_host_audio_layout(disk, python_processor, &HashMap::new(), host)
+    }
+
+    /// Seed layout for clips outside the render range. Playback still resolves
+    /// each rendered clip through the host and uses the fresh count.
+    pub fn compile_with_host_audio_layout<'a>(
+        &self,
+        disk: bool,
+        python_processor: bool,
+        channels: &HashMap<String, u32>,
+        host: &'a mut super::CompileHost<'a>,
+    ) -> Result<String, CompileError> {
         let project = self.compilable()?;
         let mut session = super::host::Session {
             callback: Some(host),
             python_processor,
+            track_channels: HashMap::new(),
         };
         project.score.on_load(project.live.sounds(), &mut session)?;
         project
@@ -74,6 +91,7 @@ impl ProjectDocument {
                     Profile::Realtime
                 },
                 &mut session,
+                channels,
             )
             .map(|result| result.csd_text)
     }
@@ -113,12 +131,17 @@ impl BlueData {
     }
 
     fn compile(&self, profile: Profile) -> Result<RenderCsdResult, CompileError> {
-        self.compile_session(profile, &mut super::host::Session::default())
+        self.compile_session(
+            profile,
+            &mut super::host::Session::default(),
+            &HashMap::new(),
+        )
     }
     fn compile_session(
         &self,
         profile: Profile,
         session: &mut super::host::Session<'_>,
+        layout: &HashMap<String, u32>,
     ) -> Result<RenderCsdResult, CompileError> {
         let props = &self.properties;
         let (start, end) = if profile == Profile::Disk && props.disk_entire {
@@ -135,6 +158,14 @@ impl BlueData {
             )
         };
         let (header, count) = audio_header(props, profile)?;
+        if self.mixer.enabled && self.mixer.panning && count > 2 {
+            return Err(CompileError::new(
+                "/blueData/projectProperties",
+                format!(
+                    "Unsupported project output channel count ({count}). Mixer panning requires mono or stereo output."
+                ),
+            ));
+        }
         let mut arrangement = std::borrow::Cow::Borrowed(&self.assignment);
         let timeline = if profile == Profile::Live {
             None
@@ -143,7 +174,7 @@ impl BlueData {
             Some(self.score.render_timeline(
                 start,
                 end,
-                self.mixer.enabled,
+                Some(&self.mixer),
                 Some((&mut arrangement, tables)),
                 session,
                 count,
@@ -161,11 +192,26 @@ impl BlueData {
                 assignment.instrument.evaluate(session)?;
             }
         }
+        let mono_tracks = if self.mixer.enabled && self.mixer.panning && count == 2 {
+            // Only fill gaps for authored clips outside this render. One
+            // fresh observation can supersede a seed, never another reader.
+            for (path, &count) in layout {
+                if !session.track_channels.contains_key(path) {
+                    session.track_channels.insert(path.clone(), count);
+                }
+            }
+            self.mono_track_associations(&session.track_channels)
+        } else {
+            Default::default()
+        };
         let mut instruments = orchestra::render(
             &arrangement,
             &self.mixer,
             opcodes,
-            count,
+            orchestra::OutputLayout {
+                count,
+                mono_tracks: &mono_tracks,
+            },
             profile == Profile::Disk,
             start,
             false,

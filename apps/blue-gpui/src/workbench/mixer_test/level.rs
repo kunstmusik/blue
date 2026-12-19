@@ -31,7 +31,7 @@ fn release(view: &mut VisualTestContext, position: Point<Pixels>) {
     view.run_until_parked();
 }
 
-fn slider(view: &mut VisualTestContext, name: &str) -> Value {
+pub(super) fn slider(view: &mut VisualTestContext, name: &str) -> Value {
     let json = view
         .update(|window, cx| {
             // GPUI Kit caches the dock subtree. Force a fresh AccessKit tree.
