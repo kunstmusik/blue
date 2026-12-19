@@ -532,14 +532,28 @@ guards against unsafe changes to linked mixer channels, Tracks and automation.
 References in score text, Piano Roll and tracker objects remain unchanged.
 Update those references before playing the project.
 
-### Work with mixer inserts
+### Work with mixer inserts and channel gates
 
 Use **Shift+F5** or **Window → Output → Mixer** in an editable project.
 Projects with the mixer enabled also have a Mixer tab on the bottom rail.
+Use the toolbar **Enabled** toggle to enable or bypass the mixer, and click
+**Extra render time** to edit the render tail in score beats (Enter or blur
+commits, Escape cancels). Double-click a linked Track group header to rename
+both the mixer list and its associated score Track Layer Group atomically.
+Unnamed Track strips display italic `Track N` captions that restart per list.
+
+Use **M** to mute and **S** to solo each non-master strip. **Master** provides
+**M** alone. In Audio mode, linked Track headers and Mixer strips edit the same
+channel flags while Event flags stay separate. When solo excludes a source's dry
+output, the mute hint explains whether its send can still reach Master.
+A muted return can block an included send. When the mixer is bypassed, strip
+gate buttons are disabled with an explanation and score headers control Event
+flags.
+
 Select an insert and use **Alt+Up** or **Alt+Down** to reorder it. Right-click
 to move it between Pre and Post, enable or bypass it, or confirm removal.
-Space toggles a selected send. The level, mute, solo and output displays
-show the authored settings. Fader, routing and meter controls are pending.
+Space toggles a selected send. The level and output displays show the authored
+settings. Fader, routing and meter controls are pending.
 
 Double-click an effect or press Enter on its row to open the interface.
 A second request focuses the same window. Each insert has its own controls

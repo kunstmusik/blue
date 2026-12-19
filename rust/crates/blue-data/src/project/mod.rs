@@ -300,6 +300,8 @@ impl BlueData {
                 .unwrap_or(44100),
             warnings,
         )?;
+        let mixer = Mixer::read(&root, id_prefix, warnings)?;
+        mixer.validate_track_associations(&score, root.one("mixer"))?;
         let clips = root
             .one("clips")
             .map(|n| clips::Clips::read(n, &score, warnings))
@@ -307,7 +309,7 @@ impl BlueData {
         Ok(Self {
             properties,
             assignment: Arrangement::read(root.required("arrangement")?, warnings, id_prefix)?,
-            mixer: Mixer::read(&root, id_prefix, warnings)?,
+            mixer,
             opcodes,
             markers: Markers::read(root.one("markersList"))?,
             plugins: PluginData::read(root.one("pluginData"))?,

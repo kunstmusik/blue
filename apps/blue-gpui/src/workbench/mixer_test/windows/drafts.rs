@@ -8,7 +8,11 @@ const PRE_TEXT: &str = "Retained Pre text";
 const POST_TEXT: &str = "Retained Post text";
 
 fn study_with_text_fields() -> String {
-    let mut source = STUDY.to_owned();
+    add_text_fields(STUDY)
+}
+
+fn add_text_fields(xml: &str) -> String {
+    let mut source = xml.to_owned();
     for tap in ["pre", "post"] {
         let knob = format!(
             r#"<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="{tap}-knob""#
@@ -209,4 +213,32 @@ fn two_dirty_effects_block_close_and_save_until_one_field_is_cancelled(cx: &mut 
     assert!(pre_window.debug_bounds(FIELD).is_none());
     assert_history(cx, &project, false, Some("Edit Project Effect"));
     assert_saved_effect_text(dir.path());
+}
+
+#[gpui::test]
+fn effect_enter_leaves_an_open_mixer_dialog_and_the_effect_input_recoverable(
+    cx: &mut TestAppContext,
+) {
+    let xml = add_text_fields(&linked_study_xml());
+    let (_dir, shell, project, mut main) = setup_with_xml_focus(cx, &xml, "mixer-entry-4-pre-0");
+    let pre = mixer(cx, &project).channels[4].pre[0].id.clone();
+    double_click(&mut main, "mixer-entry-4-pre-0");
+    let mut child = effect_window(cx, handle(cx, &shell, &pre));
+    main.update(|window, _| window.activate_window());
+    double_click(&mut main, "mixer-group-header-0");
+    main.simulate_input("Unpublished");
+    main.run_until_parked();
+    edit_effect_field(&mut child, PRE_TEXT);
+    key(&mut child, "enter");
+    dismiss_alert(cx);
+    assert!(main.debug_bounds("mixer-group-rename-dialog").is_some());
+    assert!(child.debug_bounds(FIELD).is_some());
+    assert_history(cx, &project, false, None);
+    assert_eq!(effect_text(&snapshot(cx, &project, &pre)), ORIGINAL);
+    main.update(|window, _| window.activate_window());
+    key(&mut main, "escape");
+    child.update(|window, _| window.activate_window());
+    key(&mut child, "enter");
+    assert_eq!(effect_text(&snapshot(cx, &project, &pre)), PRE_TEXT);
+    assert_eq!(mixer(cx, &project).channels[0].group, "Old Mixer");
 }

@@ -269,13 +269,6 @@ impl ProjectEditor {
                 instrument: draft.instrument_edit(cx),
             },
         };
-        let mixer_enabled = |session: &ProjectSession| {
-            session
-                .document()
-                .and_then(|doc| doc.project())
-                .is_some_and(|data| data.mixer_enabled())
-        };
-        let was_enabled = mixer_enabled(&self.session);
         let outcome = match self.session.execute(edit, save, || stop(cx)) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -300,13 +293,13 @@ impl ProjectEditor {
             &outcome.change,
             Some(
                 ChangeKind::Layer
+                    | ChangeKind::Mixer
                     | ChangeKind::ObjectProperties
                     | ChangeKind::Placement
                     | ChangeKind::Structure(_)
                     | ChangeKind::Selection(_)
             )
-        ) || was_enabled != mixer_enabled(&self.session)
-        {
+        ) {
             cx.emit(ScoreChanged);
         }
         let changed = outcome.change.is_some();

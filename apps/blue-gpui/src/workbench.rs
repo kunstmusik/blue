@@ -515,6 +515,16 @@ impl Workbench {
         if let Some(view) = &mixer {
             let tab = pane(PanelKey::Mixer, view.clone(), PaneFocus::TrackContainer, cx);
             let id = tab.entity_id().into();
+            // Layer and marker editors publish on blur and relinquish their text.
+            // Prevent them from starting while Mixer has a competing draft.
+            subscriptions.push(Self::observe_main(cx, view, window, |this, _, _, cx| {
+                if let Some(timeline) = &this.timeline {
+                    let editing = this.mixer_editing(cx);
+                    if timeline.read(cx).mixer_draft != editing {
+                        timeline.update(cx, |t, _| t.mixer_draft = editing);
+                    }
+                }
+            }));
             subscriptions.push(Self::subscribe_main(
                 cx,
                 &tab,
@@ -525,18 +535,30 @@ impl Workbench {
                 cx,
                 view,
                 window,
+                |this, _, event: &mixer::FinishDraft, window, cx| {
+                    this.settle_mixer(Some(event.0), window, cx);
+                },
+            ));
+            subscriptions.push(Self::subscribe_main(
+                cx,
+                view,
+                window,
                 move |this, view, request: &mixer::Request, window, cx| {
-                    let op = &request.op;
                     if this.active_panel(id, cx)
-                        && request.current(view.read(cx), this.panel_window(id, cx), cx)
-                        && this.ready_for_arrangement(window, cx)
+                        && let Some(request) = this.prepare_mixer_request(
+                            request,
+                            view,
+                            this.panel_window(id, cx),
+                            window,
+                            cx,
+                        )
                         && this.settle_timeline_edits(window, cx)
                         && this.active_panel(id, cx)
                         && request.current(view.read(cx), this.panel_window(id, cx), cx)
-                        && this.apply_project_command(op.clone().into(), window, cx)
+                        && this.apply_project_command(request.op.clone().into(), window, cx)
                     {
                         this.in_panel_window(id, window, cx, |window, cx| {
-                            view.update(cx, |v, cx| v.follow_move(op, window, cx));
+                            view.update(cx, |v, cx| v.follow_move(&request.op, window, cx));
                         });
                     }
                 },
@@ -930,6 +952,7 @@ impl Workbench {
             && (self.score_editor_draft(cx)
                 || self.property_draft(cx)
                 || self.arrangement_editing(cx)
+                || self.mixer_editing(cx)
                 || self.effect_editing(cx))
         {
             return self.run_project_command(cmd, window, cx);
@@ -937,7 +960,10 @@ impl Workbench {
         // Publishing a score editor draft would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
         if matches!(cmd, Command::Redo)
-            && (self.score_editor_draft(cx) || self.arrangement_dirty(cx) || self.effect_dirty(cx))
+            && (self.mixer_editing(cx)
+                || self.score_editor_draft(cx)
+                || self.arrangement_dirty(cx)
+                || self.effect_dirty(cx))
         {
             return false;
         }
@@ -954,7 +980,8 @@ impl Workbench {
             return false;
         }
         if matches!(cmd, Command::Operation(..))
-            && (self.property_draft(cx)
+            && (self.mixer_editing(cx)
+                || self.property_draft(cx)
                 || self.score_editor_draft(cx)
                 || self.arrangement_dirty(cx)
                 || self.effect_dirty(cx))
@@ -1032,6 +1059,24 @@ impl Workbench {
         {
             files::alert(
                 "Finish the edit in Orchestra or press Escape in its field before applying a score edit.",
+                window,
+                cx,
+            );
+            return false;
+        }
+        if let Command::Operation(op, _) = &cmd
+            && self.mixer_editing(cx)
+            && !matches!(
+                op.as_ref(),
+                ProjectOperation::Mixer(blue_data::project::MixerPatch {
+                    op: blue_data::project::MixerEdit::SetExtraRenderTime { .. }
+                        | blue_data::project::MixerEdit::RenameGroup { .. },
+                    ..
+                })
+            )
+        {
+            files::alert(
+                "Finish the pending Mixer edit or press Escape in its field first.",
                 window,
                 cx,
             );

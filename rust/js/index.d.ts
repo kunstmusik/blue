@@ -114,14 +114,25 @@ export interface MixerEntry {
 export type MixerTap = 'pre' | 'post';
 
 export interface MixerChannel {
+  /** Opaque identity valid in the originating loaded document. */
+  id: string;
   kind: 'source' | 'submix' | 'master';
   group: string;
   trackGroupStart: number | null;
+  /** Uniquely resolved linked group association for rename, when available. */
+  groupAssociation: string | null;
   name: string;
   association: string;
   output: string;
   muted: boolean;
   solo: boolean;
+  soloAvailable: boolean;
+  soloEffective: boolean;
+  outputIncluded: boolean;
+  outputExcludedBySolo: boolean;
+  hasIncludedSend: boolean;
+  hasAudibleRoute: boolean;
+  reachesAudibleOutput: boolean;
   level: number;
   pre: MixerEntry[];
   post: MixerEntry[];
@@ -154,8 +165,14 @@ export type EffectEdit =
 export type MixerEdit =
   | { type: 'editEffect'; target: string; edits: readonly EffectEdit[] }
   | { type: 'setEnabled'; enabled: boolean }
-  | { type: 'setEntryEnabled'; target: string; enabled: boolean }
-  /** Destination slot in the specified tap before removing the source entry. */
+  | { type: 'setExtraRenderTime'; beats: number }
+  | { type: 'renameGroup'; association: string; name: string }
+  | { type: 'setChannelGates'; target: string; muted?: boolean; solo?: boolean }
+  | {
+      type: 'setEntryEnabled';
+      target: string;
+      enabled: boolean;
+    } /** Destination slot in the specified tap before removing the source entry. */
   | { type: 'moveEntry'; target: string; tap: MixerTap; index: number }
   | { type: 'removeEntry'; target: string };
 

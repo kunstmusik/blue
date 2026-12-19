@@ -17,6 +17,10 @@ pub(super) struct Scope {
 }
 
 impl Scope {
+    pub(super) fn same_stamp(&self, stamp: &super::Stamp) -> bool {
+        &self.stamp == stamp
+    }
+
     pub(super) fn new(panel: &MixerPanel, window: &Window, cx: &App) -> Option<Self> {
         Some(Self {
             stamp: panel.state.as_ref()?.stamp.clone(),
@@ -27,14 +31,17 @@ impl Scope {
     }
 
     pub(super) fn current(&self, panel: &MixerPanel, window: &Window, cx: &App) -> bool {
+        self.matches_host(panel, window, cx) && panel.owns_panel(window, cx)
+    }
+
+    pub(super) fn matches_host(&self, panel: &MixerPanel, window: &Window, cx: &App) -> bool {
         panel.presentation == self.presentation
             && self.window == window.window_handle()
             && crate::window_content_id(window, cx) == Some(self.root)
-            && panel.owns_panel(window, cx)
             && panel.stamp(cx).as_ref() == Some(&self.stamp)
     }
 
-    fn operation(&self, op: MixerEdit) -> ProjectOperation {
+    pub(super) fn operation(&self, op: MixerEdit) -> ProjectOperation {
         ProjectOperation::Mixer(MixerPatch {
             document: self.stamp.document.clone(),
             revision: self.stamp.revision,

@@ -98,3 +98,169 @@ test(
     assert.throws(() => apply(bypass), /target/i);
   },
 );
+
+test(
+  'mixer wrapper supports channel gates, group rename, extra render time, strict wire checks and empty linked track names',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const base = readFileSync(fixture, 'utf8');
+    const linked = base
+      .replace(
+        '<channelList list="channels">',
+        `<channelListGroups>
+          <channelList listName="Group A" association="g1">
+            <channel association="t1"><name></name></channel>
+          </channelList>
+          <channelList listName="Group A" association="g2">
+            <channel><name/><association>t2</association></channel>
+          </channelList>
+        </channelListGroups><channelList list="channels">`,
+      )
+      .replace(
+        '  </score>',
+        `  <trackLayerGroup name="Group A" uniqueId="g1"><tracks><track name="T1" uniqueId="t1"/></tracks></trackLayerGroup>
+        <trackLayerGroup name="Group A" uniqueId="g2"><tracks><track name="T2" uniqueId="t2"/></tracks></trackLayerGroup>
+        </score>`,
+      )
+      .replace(
+        '<effectsChain bin="pre"/><effectsChain bin="post"/>',
+        '<effectsChain bin="pre"><send><sendChannel>Bus</sendChannel><level>0.5</level><enabled>true</enabled></send></effectsChain><effectsChain bin="post"/>',
+      );
+    const report = doc.load(linked, 'linked.blue', 'phase57');
+    assert.ok(report.ok, JSON.stringify(report.diagnostics));
+
+    const snap = doc.mixerSnapshot();
+    const t1 = snap.channels[0];
+    const t2 = snap.channels[1];
+    const bus = snap.channels.find(({ kind }) => kind === 'submix');
+    const master = snap.channels.find(({ kind }) => kind === 'master');
+    assert.notEqual(t1.id, t2.id);
+    assert.equal(t1.name, '');
+    assert.equal(t2.name, '');
+    assert.equal(t1.groupAssociation, 'g1');
+    assert.equal(t2.groupAssociation, 'g2');
+    assert.equal(master.soloAvailable, false);
+
+    const patch = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op };
+    };
+    const apply = (op) => doc.applyMixer(patch(op));
+
+    // Strict wire rejection for unknown fields, arrays and private inverses.
+    const originalXml = doc.saveXml();
+    const originalRevision = doc.revision();
+    for (const bad of [
+      ['setChannelGates', t1.id, true],
+      { type: 'setChannelGates', target: t1.id, muted: true, extra: 1 },
+      { type: 'setChannelGates', target: t1.id, muted: null, solo: true },
+      { type: 'setChannelGates', target: t1.id, muted: true, solo: null },
+      { type: 'setChannelGates', target: t1.id, solo: 'true' },
+      { type: 'restoreChannelGates', target: t1.id, muted: true },
+      { type: 'restoreGroupNames', association: 'g1', mixerName: 'a', scoreName: 'b' },
+      { type: 'restoreExtraRenderTime', beats: 1 },
+      { type: 'renameGroup', association: 'g1', name: 'X', extra: true },
+      { type: 'setExtraRenderTime', beats: 0.5, extra: true },
+    ]) {
+      assert.throws(() => apply(bad));
+    }
+    // Master solo atomic rejection.
+    assert.throws(
+      () => apply({ type: 'setChannelGates', target: master.id, muted: true, solo: false }),
+      /master/i,
+    );
+    assert.equal(doc.mixerSnapshot().channels.find(({ kind }) => kind === 'master').muted, false);
+
+    assert.equal(doc.saveXml(), originalXml);
+    assert.equal(doc.revision(), originalRevision);
+
+    // Muted solo return: source send remains included while output is excluded and unreachable.
+    assert.equal(apply({ type: 'setChannelGates', target: bus.id, solo: true }), true);
+    assert.equal(apply({ type: 'setChannelGates', target: bus.id, muted: true }), true);
+    const orch = doc.mixerSnapshot().channels.find(({ name }) => name === '1');
+    assert.equal(orch.outputExcludedBySolo, true);
+    assert.equal(orch.hasIncludedSend, true);
+    assert.equal(orch.reachesAudibleOutput, false);
+
+    const gateEdit = { type: 'setChannelGates', target: bus.id, muted: false, solo: false };
+    const staleGate = patch(gateEdit);
+    assert.equal(apply({ type: 'setEnabled', enabled: false }), true);
+    const bypassedXml = doc.saveXml();
+    const bypassedRevision = doc.revision();
+    assert.throws(() => doc.applyMixer(staleGate), /stale project revision/i);
+    assert.throws(() => apply(gateEdit), /mixer is disabled/i);
+    assert.equal(doc.saveXml(), bypassedXml);
+    assert.equal(doc.revision(), bypassedRevision);
+    const dormant = doc.mixerSnapshot().channels.find(({ id }) => id === bus.id);
+    assert.equal(dormant.muted, true);
+    assert.equal(dormant.solo, true);
+    assert.equal(apply({ type: 'setEnabled', enabled: true }), true);
+
+    // Group rename validation and unique targeting.
+    assert.throws(
+      () => apply({ type: 'renameGroup', association: 'g1', name: '  ' }),
+      /group name/i,
+    );
+    for (const name of [' null ', '\uFEFF', '\uFEFFnull\uFEFF']) {
+      assert.throws(() => apply({ type: 'renameGroup', association: 'g1', name }), /group name/i);
+    }
+    assert.throws(
+      () => apply({ type: 'renameGroup', association: 'missing', name: 'New' }),
+      /group/i,
+    );
+    assert.throws(
+      () => apply({ type: 'renameGroup', association: 'g1', name: '\u000bNew' }),
+      /group name/i,
+    );
+    assert.throws(() => apply({ type: 'renameGroup', association: ' g1 ', name: 'New' }), /group/i);
+    assert.equal(apply({ type: 'renameGroup', association: 'g1', name: 'Renamed A' }), true);
+    assert.equal(doc.mixerSnapshot().channels[0].group, 'Renamed A');
+    assert.equal(doc.mixerSnapshot().channels[1].group, 'Group A');
+
+    // Extra render time validation and persistence (unrelated edit preserves empty Track names).
+    assert.throws(() => apply({ type: 'setExtraRenderTime', beats: -0.1 }), /extra render time/i);
+    assert.throws(() => apply({ type: 'setExtraRenderTime', beats: Number.NaN }), TypeError);
+    assert.throws(() => apply({ type: 'setExtraRenderTime', beats: Infinity }), TypeError);
+    assert.equal(apply({ type: 'setExtraRenderTime', beats: 0 }), false);
+    assert.equal(apply({ type: 'setExtraRenderTime', beats: 0.75 }), true);
+
+    const saved = doc.saveXml();
+    assert.ok(!saved.includes('Track 1'));
+    assert.ok(doc.load(saved, 'linked-saved.blue', 'phase57-reload').ok);
+    const reloaded = doc.mixerSnapshot();
+    assert.equal(reloaded.extraRenderTime, 0.75);
+    assert.equal(reloaded.channels[0].name, '');
+    assert.equal(reloaded.channels[0].association, 't1');
+    assert.equal(reloaded.channels[0].group, 'Renamed A');
+    assert.notEqual(reloaded.channels[0].id, t1.id);
+
+    // Invalid empty names fail load without replacing the accepted document.
+    for (const badXml of [
+      linked.replace('<name></name>', ''),
+      linked.replace('association="t1"', 'association="missing-track"'),
+      base.replace('<name>1</name>', '<name></name>'),
+      base.replace('<name>Bus</name>', '<name></name>'),
+      base.replace('<name>Master</name>', '<name></name>'),
+    ]) {
+      const badReport = doc.load(badXml, 'bad.blue', 'phase57-bad');
+      assert.equal(badReport.ok, false);
+      assert.equal(doc.saveXml(), saved);
+    }
+
+    const mismatchedGroup = linked.replace('uniqueId="g1"', 'uniqueId=" g1 "');
+    assert.ok(doc.load(mismatchedGroup, 'mismatched-group.blue', 'phase57-mismatch').ok);
+    assert.equal(doc.mixerSnapshot().channels[0].groupAssociation, null);
+    assert.throws(
+      () => apply({ type: 'renameGroup', association: 'g1', name: 'Wrong Group' }),
+      /unique linked track layer group/i,
+    );
+  },
+);

@@ -279,6 +279,7 @@ pub(super) struct Timeline {
     #[cfg(test)]
     work: TimelineWork,
     pub(super) roll_draft: bool,
+    pub(super) mixer_draft: bool,
     pub(super) follow_playhead: bool,
     project: Entity<ProjectEditor>,
     groups: Vec<TimelineGroup>,
@@ -355,6 +356,7 @@ impl Timeline {
             player,
             follow_playhead: true,
             roll_draft: false,
+            mixer_draft: false,
             gesture: None,
             marker_activity: None,
             marker_focus: cx.focus_handle(),

@@ -3,6 +3,7 @@ mod pan;
 // Fixed channel routes, using the same bus and gate ordering as @blue/data.
 use super::processing::Processing;
 use super::{CompileError, Mixer, Orchestra, instrument};
+use crate::project::mixer::gates::{resolve_routes, target_name};
 use std::fmt::Write;
 
 pub(super) fn error(message: &str) -> CompileError {
@@ -190,11 +191,7 @@ pub(super) fn generate(
         };
         buses.push((0..count).map(|j| format!("{bus}_{j}")).collect::<Vec<_>>());
         if i != last {
-            let Some(&target) = names.get(&alias(if c.output.is_empty() {
-                "Master"
-            } else {
-                &c.output
-            })) else {
+            let Some(&target) = names.get(&alias(target_name(&c.output))) else {
                 return Err(error("Unknown mixer output."));
             };
             if target <= i {
@@ -203,7 +200,10 @@ pub(super) fn generate(
             routes.push(target);
         }
     }
-    let mut processing = Processing::plan(&channels, m.sources.len(), &routes, o, disk)?;
+    // Gate selection and reachability follow the authored names even when
+    // the Csound bus writer resolves an alias-only output destination.
+    let logical_routes = resolve_routes(&channels);
+    let mut processing = Processing::plan(&channels, &logical_routes, m.sources.len(), o, disk)?;
     o.extra = m.extra;
     let all = buses.iter().flatten().cloned().collect::<Vec<_>>();
     let mut init = String::new();

@@ -1,5 +1,8 @@
 //! Read projections and reversible edits for authored mixer chains.
-use super::{Effect, EffectEdit, EffectSnapshot, Entry, LISTS, MASTER, MixerChannelSlot};
+use super::{
+    Effect, EffectEdit, EffectSnapshot, Entry, LISTS, MASTER, MixerChannelSlot,
+    UNLINKED_ASSOCIATION, gates, valid_text,
+};
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
     editing::{
@@ -8,9 +11,10 @@ use crate::project::{
     },
     operation::{named, named_patch},
 };
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, mem};
 
+const CHANNEL_PREFIX: &str = "mixer-channel:";
 const ENTRY_PREFIX: &str = "mixer-entry:";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -67,17 +71,28 @@ pub struct MixerSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MixerChannel {
+    /// Opaque identity valid in the originating loaded document.
+    pub id: String,
     pub kind: MixerChannelKind,
     pub group: String,
     /// First source row of this track list. Equal display names do not merge lists.
-    #[serde(rename = "trackGroupStart")]
     pub track_group_start: Option<usize>,
+    /// Uniquely resolved linked group association for rename, when available.
+    pub group_association: Option<String>,
     pub name: String,
     pub association: String,
     pub output: String,
     pub muted: bool,
     pub solo: bool,
+    pub solo_available: bool,
+    pub solo_effective: bool,
+    pub output_included: bool,
+    pub output_excluded_by_solo: bool,
+    pub has_included_send: bool,
+    pub has_audible_route: bool,
+    pub reaches_audible_output: bool,
     pub level: f64,
     pub pre: Vec<MixerEntry>,
     pub post: Vec<MixerEntry>,
@@ -99,6 +114,28 @@ pub enum MixerEdit {
     SetEnabled {
         enabled: bool,
     },
+    SetExtraRenderTime {
+        beats: f64,
+    },
+    RenameGroup {
+        association: String,
+        name: String,
+    },
+    SetChannelGates {
+        target: String,
+        #[serde(
+            default,
+            deserialize_with = "optional_gate",
+            skip_serializing_if = "Option::is_none"
+        )]
+        muted: Option<bool>,
+        #[serde(
+            default,
+            deserialize_with = "optional_gate",
+            skip_serializing_if = "Option::is_none"
+        )]
+        solo: Option<bool>,
+    },
     SetEntryEnabled {
         target: String,
         enabled: bool,
@@ -118,11 +155,39 @@ pub enum MixerEdit {
     },
 }
 
+// An omitted field leaves the gate unchanged. A supplied field must be a boolean.
+fn optional_gate<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(d).map(Some)
+}
+
 impl MixerEdit {
     pub fn label(&self) -> &'static str {
         match self {
             Self::SetEnabled { enabled: true } => "Enable Mixer",
             Self::SetEnabled { enabled: false } => "Disable Mixer",
+            Self::SetExtraRenderTime { .. } => "Set Extra Render Time",
+            Self::RenameGroup { .. } => "Rename Channel List Group",
+            Self::SetChannelGates {
+                muted: Some(true),
+                solo: None,
+                ..
+            } => "Mute Channel",
+            Self::SetChannelGates {
+                muted: Some(false),
+                solo: None,
+                ..
+            } => "Unmute Channel",
+            Self::SetChannelGates {
+                muted: None,
+                solo: Some(true),
+                ..
+            } => "Solo Channel",
+            Self::SetChannelGates {
+                muted: None,
+                solo: Some(false),
+                ..
+            } => "Unsolo Channel",
+            Self::SetChannelGates { .. } => "Update Mixer Channel",
             Self::SetEntryEnabled { enabled: true, .. } => "Enable Mixer Entry",
             Self::SetEntryEnabled { enabled: false, .. } => "Bypass Mixer Entry",
             Self::MoveEntry { .. } => "Move Mixer Chain Entry",
@@ -148,6 +213,17 @@ named_patch! { MixerPatch {
 pub(in crate::project) enum MixerAction {
     Edit(MixerEdit),
     RestoreEnabled(bool),
+    RestoreExtraRenderTime(f64),
+    RestoreGroupNames {
+        association: String,
+        mixer_name: String,
+        score_name: String,
+    },
+    RestoreChannelGates {
+        key: NodeId,
+        muted: Option<bool>,
+        solo: Option<bool>,
+    },
     SwapEffect {
         key: NodeId,
         effect: Box<Effect>,
@@ -212,21 +288,41 @@ impl ProjectDocument {
             };
         };
         let mixer = &project.mixer;
+        let indicators = gates::indicators_for_mixer(mixer);
         let mut groups = mixer.groups.iter().peekable();
         let mut group_start = 0;
         let channels = mixer
             .channels()
             .map(|(slot, channel)| {
-                let (kind, group) = match slot {
+                let (kind, group, track_group_start, group_association) = match slot {
                     MixerChannelSlot::Source(i) => {
                         while groups.peek().is_some_and(|group| group.end <= i) {
                             group_start = groups.next().unwrap().end;
                         }
-                        let group = groups.peek().map_or(LISTS[0].1, |group| &group.name);
-                        (MixerChannelKind::Source, group)
+                        if let Some(active) = groups.peek() {
+                            let association = active
+                                .association
+                                .as_deref()
+                                .filter(|a| !a.is_empty() && *a != UNLINKED_ASSOCIATION)
+                                .filter(|a| {
+                                    mixer.unique_group_slot(a).is_some()
+                                        && project.score.unique_track_group_slot(a).is_some()
+                                })
+                                .map(str::to_owned);
+                            (
+                                MixerChannelKind::Source,
+                                active.name.as_str(),
+                                Some(group_start),
+                                association,
+                            )
+                        } else {
+                            (MixerChannelKind::Source, LISTS[0].1, None, None)
+                        }
                     }
-                    MixerChannelSlot::Submix(_) => (MixerChannelKind::Submix, LISTS[1].1),
-                    MixerChannelSlot::Master => (MixerChannelKind::Master, MASTER),
+                    MixerChannelSlot::Submix(_) => {
+                        (MixerChannelKind::Submix, LISTS[1].1, None, None)
+                    }
+                    MixerChannelSlot::Master => (MixerChannelKind::Master, MASTER, None, None),
                 };
                 let [pre, post] = MixerTap::ALL.map(|tap| {
                     channel.chains[tap.slot()]
@@ -250,17 +346,26 @@ impl ProjectDocument {
                         })
                         .collect()
                 });
+                let indicator = indicators.get(&slot).copied().unwrap_or_default();
+                let channel_key = self.identities.mixer_channel_key(slot);
                 MixerChannel {
+                    id: self.mixer_channel_id(channel_key),
                     kind,
                     group: group.to_owned(),
-                    track_group_start: (kind == MixerChannelKind::Source
-                        && groups.peek().is_some())
-                    .then_some(group_start),
+                    track_group_start,
+                    group_association,
                     name: channel.name.clone(),
                     association: channel.association.clone(),
                     output: channel.output.clone(),
                     muted: channel.muted,
                     solo: channel.solo,
+                    solo_available: indicator.solo_available,
+                    solo_effective: indicator.solo_effective,
+                    output_included: indicator.output_included,
+                    output_excluded_by_solo: indicator.output_excluded_by_solo,
+                    has_included_send: indicator.has_included_send,
+                    has_audible_route: indicator.has_audible_route,
+                    reaches_audible_output: indicator.reaches_audible_output,
                     level: channel.values[0],
                     pre,
                     post,
@@ -301,8 +406,27 @@ impl ProjectDocument {
         }
     }
 
+    fn mixer_channel_id(&self, key: NodeId) -> String {
+        format!("{CHANNEL_PREFIX}{}", key.score_target_id(&self.document))
+    }
+
     fn mixer_entry_id(&self, key: NodeId) -> String {
         format!("{ENTRY_PREFIX}{}", key.score_target_id(&self.document))
+    }
+
+    pub(in crate::project) fn resolve_mixer_channel(
+        &self,
+        target: &str,
+    ) -> Result<(NodeId, MixerChannelSlot), EditError> {
+        let key = target
+            .strip_prefix(CHANNEL_PREFIX)
+            .and_then(|target| target_key(&self.document, target))
+            .ok_or(EditError::InvalidMixerChannelTarget)?;
+        let slot = self
+            .identities
+            .mixer_channel_slot(key)
+            .ok_or(EditError::MissingMixerChannelTarget)?;
+        Ok((key, slot))
     }
 
     /// Day-to-day callers track an opaque entry ID. Only command handlers
@@ -348,6 +472,127 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 MixerAction::RestoreEnabled(mem::replace(current, *enabled))
+            }
+            MixerAction::Edit(MixerEdit::SetExtraRenderTime { beats })
+            | MixerAction::RestoreExtraRenderTime(beats) => {
+                if !beats.is_finite() || *beats < 0.0 {
+                    return Err(EditError::InvalidExtraRenderTime);
+                }
+                let next = if *beats == 0.0 { 0.0 } else { *beats };
+                let current = &mut self.current.as_mut().unwrap().mixer.extra;
+                if next == *current {
+                    return Ok(None);
+                }
+                MixerAction::RestoreExtraRenderTime(mem::replace(current, next))
+            }
+            MixerAction::Edit(MixerEdit::RenameGroup { association, name }) => {
+                if association.is_empty() || association == UNLINKED_ASSOCIATION {
+                    return Err(EditError::InvalidMixerGroupAssociation);
+                }
+                if !valid_text(name) {
+                    return Err(EditError::InvalidMixerGroupName);
+                }
+                let next_name = name.trim_matches(crate::project::format::is_ecmascript_whitespace);
+                if next_name.is_empty() || next_name == UNLINKED_ASSOCIATION {
+                    return Err(EditError::InvalidMixerGroupName);
+                }
+                let mixer_slot = project
+                    .mixer
+                    .unique_group_slot(association)
+                    .ok_or(EditError::InvalidMixerGroupAssociation)?;
+                let score_slot = project
+                    .score
+                    .unique_track_group_slot(association)
+                    .ok_or(EditError::InvalidMixerGroupAssociation)?;
+                let old_mixer_name = project.mixer.groups[mixer_slot].name.clone();
+                let old_score_name = project
+                    .score
+                    .track_group_name(score_slot)
+                    .ok_or(EditError::InvalidMixerGroupAssociation)?
+                    .to_owned();
+                if old_mixer_name == next_name && old_score_name == next_name {
+                    return Ok(None);
+                }
+                let project_mut = self.current.as_mut().unwrap();
+                project_mut.mixer.groups[mixer_slot].name = next_name.to_owned();
+                *project_mut.score.track_group_name_mut(score_slot).unwrap() = next_name.to_owned();
+                MixerAction::RestoreGroupNames {
+                    association: association.clone(),
+                    mixer_name: old_mixer_name,
+                    score_name: old_score_name,
+                }
+            }
+            MixerAction::RestoreGroupNames {
+                association,
+                mixer_name,
+                score_name,
+            } => {
+                let mixer_slot = project
+                    .mixer
+                    .unique_group_slot(association)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let score_slot = project
+                    .score
+                    .unique_track_group_slot(association)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let project_mut = self.current.as_mut().unwrap();
+                let old_mixer = mem::replace(
+                    &mut project_mut.mixer.groups[mixer_slot].name,
+                    mixer_name.clone(),
+                );
+                let old_score = mem::replace(
+                    project_mut.score.track_group_name_mut(score_slot).unwrap(),
+                    score_name.clone(),
+                );
+                MixerAction::RestoreGroupNames {
+                    association: association.clone(),
+                    mixer_name: old_mixer,
+                    score_name: old_score,
+                }
+            }
+            MixerAction::Edit(MixerEdit::SetChannelGates {
+                target,
+                muted,
+                solo,
+            }) => {
+                let (key, slot) = self.resolve_mixer_channel(target)?;
+                if !project.mixer.enabled {
+                    return Err(EditError::MixerDisabled);
+                }
+                if slot == MixerChannelSlot::Master && solo.is_some() {
+                    return Err(EditError::MasterSoloUnsupported);
+                }
+                let channel = project.mixer.channel(slot);
+                let next_muted = muted.filter(|&value| value != channel.muted);
+                let next_solo = solo.filter(|&value| value != channel.solo);
+                if next_muted.is_none() && next_solo.is_none() {
+                    return Ok(None);
+                }
+                let channel_mut = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                let old_muted = next_muted.map(|value| mem::replace(&mut channel_mut.muted, value));
+                let old_solo = next_solo.map(|value| mem::replace(&mut channel_mut.solo, value));
+                MixerAction::RestoreChannelGates {
+                    key,
+                    muted: old_muted,
+                    solo: old_solo,
+                }
+            }
+            MixerAction::RestoreChannelGates { key, muted, solo } => {
+                let slot = self
+                    .identities
+                    .mixer_channel_slot(*key)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                if slot == MixerChannelSlot::Master && solo.is_some() {
+                    return Err(EditError::HistoryStateMismatch);
+                }
+                let channel_mut = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                let old_muted = muted.map(|value| mem::replace(&mut channel_mut.muted, value));
+                let old_solo = solo.map(|value| mem::replace(&mut channel_mut.solo, value));
+                MixerAction::RestoreChannelGates {
+                    key: *key,
+                    muted: old_muted,
+                    solo: old_solo,
+                }
             }
             MixerAction::Edit(MixerEdit::SetEntryEnabled { target, enabled })
             | MixerAction::RestoreEntryEnabled { target, enabled } => {

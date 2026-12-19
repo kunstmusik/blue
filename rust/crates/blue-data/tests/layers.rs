@@ -436,6 +436,135 @@ fn audio_header_uses_grouped_source_then_orchestra_then_subchannel() {
 }
 
 #[test]
+fn mixer_channel_gate_command_rejects_master_solo_atomically_and_keeps_event_flags() {
+    use blue_data::project::MixerEdit;
+
+    let xml = audio_mixer_xml(
+        true,
+        r#"<channelListGroups><channelList association="tracks">
+          <channel association="mixed"><name>TrackCh</name><muted>false</muted><solo>false</solo></channel>
+        </channelList></channelListGroups>
+        <channel><name>Master</name><solo>true</solo><muted>false</muted></channel>"#,
+    );
+    let mut document = load(&xml);
+    let before = save(&document);
+    let before_state = document.history_state();
+    let mixer = document.mixer_snapshot();
+    let track_ch = mixer.channels[0].id.clone();
+    let master_ch = mixer.channels[1].id.clone();
+    assert!(!mixer.channels[1].solo_available);
+    assert!(mixer.channels[1].solo);
+    assert!(!mixer.channels[1].solo_effective);
+
+    // Master solo patch carrying companion mute must fail atomically.
+    let err = document
+        .submit(ProjectOperation::Mixer(document.mixer_patch(
+            MixerEdit::SetChannelGates {
+                target: master_ch.clone(),
+                muted: Some(true),
+                solo: Some(false),
+            },
+        )))
+        .unwrap_err();
+    assert_eq!(err, EditError::MasterSoloUnsupported);
+    assert_eq!(document.revision(), 0);
+    assert_eq!(document.history_state(), before_state);
+    assert_eq!(save(&document), before);
+
+    // Editing through the channel owner updates Audio header and leaves Event flag intact.
+    let mute = document
+        .submit(ProjectOperation::Mixer(document.mixer_patch(
+            MixerEdit::SetChannelGates {
+                target: track_ch.clone(),
+                muted: Some(true),
+                solo: None,
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    let linked = &document.score_layer_targets()[2];
+    assert_eq!(linked.mute_solo_authority, LayerMuteSoloAuthority::Audio);
+    assert!(linked.muted);
+    // Unmute through the Audio header and confirm channel owner reflects it.
+    let unmute = submit(&mut document, linked, LayerEdit::SetMuted { muted: false });
+    assert!(!document.mixer_snapshot().channels[0].muted);
+    assert!(document.score_timeline()[1].layers[0].muted); // Event flag untouched.
+    document.replay(&unmute.inverse).unwrap();
+    let muted_xml = save(&document);
+    let redo_mute = document.replay(&mute.inverse).unwrap();
+    assert_eq!(save(&document), before);
+    assert_eq!(document.history_state(), before_state);
+    let undone_revision = document.revision();
+    assert!(
+        document
+            .submit(ProjectOperation::Mixer(document.mixer_patch(
+                MixerEdit::SetChannelGates {
+                    target: track_ch.clone(),
+                    muted: Some(false),
+                    solo: None,
+                },
+            )))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(document.revision(), undone_revision);
+    document.replay(&redo_mute.inverse).unwrap();
+    assert_eq!(save(&document), muted_xml);
+
+    // Bypassing mixer preserves dormant mixer flags and routes header edits to Event flags.
+    let gate_edit = MixerEdit::SetChannelGates {
+        target: track_ch,
+        muted: Some(false),
+        solo: Some(true),
+    };
+    let stale_gate = ProjectOperation::Mixer(document.mixer_patch(gate_edit.clone()));
+    let bypass = document
+        .submit(ProjectOperation::Mixer(
+            document.mixer_patch(MixerEdit::SetEnabled { enabled: false }),
+        ))
+        .unwrap()
+        .unwrap();
+    let linked = document.score_layer_targets().remove(2);
+    assert_eq!(linked.mute_solo_authority, LayerMuteSoloAuthority::Event);
+    assert!(linked.muted);
+    let bypassed_xml = save(&document);
+    let event_unmute = submit(&mut document, &linked, LayerEdit::SetMuted { muted: false });
+    let event_unmuted_xml = save(&document);
+    assert!(!document.score_layer_targets()[2].muted);
+    let redo_event = document.replay(&event_unmute.inverse).unwrap();
+    assert_eq!(save(&document), bypassed_xml);
+
+    let before_rejection = (document.revision(), document.history_state());
+    assert_eq!(
+        document.submit(stale_gate).unwrap_err(),
+        EditError::StaleRevision
+    );
+    assert_eq!(
+        document
+            .submit(ProjectOperation::Mixer(document.mixer_patch(gate_edit)))
+            .unwrap_err(),
+        EditError::MixerDisabled
+    );
+    assert_eq!(
+        (document.revision(), document.history_state()),
+        before_rejection
+    );
+    assert_eq!(save(&document), bypassed_xml);
+    let dormant = document.mixer_snapshot();
+    assert!(dormant.channels[0].muted);
+    assert!(!dormant.channels[0].solo);
+    assert!(dormant.channels[1].solo);
+
+    let undo_event = document.replay(&redo_event.inverse).unwrap();
+    assert_eq!(save(&document), event_unmuted_xml);
+    document.replay(&undo_event.inverse).unwrap();
+    let redo_bypass = document.replay(&bypass.inverse).unwrap();
+    assert_eq!(save(&document), muted_xml);
+    document.replay(&redo_bypass.inverse).unwrap();
+    assert_eq!(save(&document), bypassed_xml);
+}
+
+#[test]
 fn track_rename_keeps_unrelated_assignment_name_fallback() {
     for (current, requested, bus) in [
         ("Mine", "1", "ga_bluesub_Master_0 +=  aout"),

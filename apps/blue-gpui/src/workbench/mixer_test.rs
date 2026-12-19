@@ -1,4 +1,5 @@
 //! Exercise mixer commands through the workbench, including history and publication.
+mod audio;
 mod definition;
 mod windows;
 use super::{Playback, ProjectEditor, Workbench};
@@ -31,6 +32,19 @@ fn setup_with_xml(
     Entity<ProjectEditor>,
     VisualTestContext,
 ) {
+    setup_with_xml_focus(cx, xml, PRE_GAIN)
+}
+
+fn setup_with_xml_focus(
+    cx: &mut TestAppContext,
+    xml: &str,
+    focus_entry: &'static str,
+) -> (
+    tempfile::TempDir,
+    Entity<Workbench>,
+    Entity<ProjectEditor>,
+    VisualTestContext,
+) {
     let (dir, shell, mut view) = open_score(cx, xml, true);
     view.update(|window, _| window.activate_window());
     view.run_until_parked();
@@ -38,7 +52,7 @@ fn setup_with_xml(
     key(&mut view, "shift-f5");
     assert!(view.debug_bounds("mixer-panel").is_some());
     // Maximize the bottom group so both chain rows and their menus fit.
-    click(&mut view, PRE_GAIN);
+    click(&mut view, focus_entry);
     key(&mut view, "shift-escape");
     assert!(view.debug_bounds("mixer-master").is_some());
     let project = cx.read(|cx| {
@@ -186,7 +200,31 @@ fn mixer_activation_and_bypass_replay_and_save(cx: &mut TestAppContext) {
     assert!(run.load(Ordering::Acquire));
     let disabled = mixer(cx, &project);
     assert!(!disabled.enabled);
-    assert_eq!(disabled.channels, before.channels);
+    for (disabled_ch, before_ch) in disabled.channels.iter().zip(&before.channels) {
+        assert_eq!(
+            (
+                &disabled_ch.id,
+                disabled_ch.kind,
+                &disabled_ch.name,
+                disabled_ch.muted,
+                disabled_ch.solo,
+                &disabled_ch.pre,
+                &disabled_ch.post,
+            ),
+            (
+                &before_ch.id,
+                before_ch.kind,
+                &before_ch.name,
+                before_ch.muted,
+                before_ch.solo,
+                &before_ch.pre,
+                &before_ch.post,
+            )
+        );
+        assert!(!disabled_ch.output_included);
+        assert!(!disabled_ch.has_included_send);
+        assert!(!disabled_ch.reaches_audible_output);
+    }
     assert_history(cx, &project, true, Some("Disable Mixer"));
     project_key(&mut view, "alt-z");
     assert_eq!(mixer(cx, &project), before);
@@ -326,4 +364,359 @@ fn mixer_remove_requires_confirmation_and_preserves_a_new_draft(cx: &mut TestApp
     project_key(&mut view, "alt-z");
     assert_eq!(mixer(cx, &project), before);
     assert_history(cx, &project, false, None);
+}
+
+fn linked_study_xml() -> String {
+    STUDY
+        .replacen("<score>", r#"<score trackLayerMuteSoloMode="audio">"#, 1)
+        .replace(
+            "<channelList list=\"channels\">",
+            r#"<channelListGroups>
+              <channelList listName="Old Mixer" association="grp-1">
+                <channel association="trk-1"><name></name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+                  <effectsChain bin="pre"><send><sendChannel>Bus</sendChannel><level>0.5</level><enabled>true</enabled></send></effectsChain><effectsChain bin="post"/>
+                </channel>
+              </channelList>
+              <channelList listName="Old Mixer" association="grp-2">
+                <channel association="trk-2"><name></name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+                  <effectsChain bin="pre"/><effectsChain bin="post"/>
+                </channel>
+              </channelList>
+            </channelListGroups><channelList list="channels">"#,
+        )
+        .replace(
+            "  </score>",
+            r#"  <trackLayerGroup name="Old Score" uniqueId="grp-1"><tracks>
+    <track name="Alpha" uniqueId="trk-1" muted="true" solo="false"/>
+  </tracks></trackLayerGroup>
+  <trackLayerGroup name="Old Score" uniqueId="grp-2"><tracks>
+    <track name="Beta" uniqueId="trk-2"/>
+    <track name="Orphan" uniqueId="trk-missing"/>
+  </tracks></trackLayerGroup>
+  </score>"#,
+        )
+        .replace(
+            "<name>Master</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>",
+            "<name>Master</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>true</solo>",
+        )
+}
+
+#[gpui::test]
+fn gate_buttons_master_solo_absence_bypass_and_audio_header_sync(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) =
+        setup_with_xml_focus(cx, &linked_study_xml(), "mixer-entry-4-pre-0");
+    let snap = mixer(cx, &project);
+    assert_eq!(snap.channels.len(), 5);
+    let master_index = 4;
+    // Master has M button only, never S even with legacy <solo>true</solo>.
+    assert!(view.debug_bounds("mixer-mute-4").is_some());
+    assert!(view.debug_bounds("mixer-solo-4").is_none());
+    assert!(snap.channels[master_index].solo);
+    assert!(!snap.channels[master_index].solo_available);
+    assert!(!snap.channels[master_index].solo_effective);
+
+    // Unnamed tracks in separate groups with equal captions restart at Track 1.
+    assert_eq!(
+        super::mixer::view_display_name(&snap.channels[0], 0),
+        "Track 1"
+    );
+    assert_eq!(
+        super::mixer::view_display_name(&snap.channels[1], 1),
+        "Track 1"
+    );
+    assert!(view.debug_bounds("mixer-group-header-0").is_some());
+    assert!(view.debug_bounds("mixer-group-header-1").is_some());
+
+    // Mute track 0 from Mixer; Audio header reflects it while Event flag remains untouched.
+    let run = cx.update(|cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |player, _| player.prepare())
+    });
+    click(&mut view, "mixer-mute-0");
+    assert!(run.load(Ordering::Acquire));
+    assert!(mixer(cx, &project).channels[0].muted);
+    assert_history(cx, &project, true, Some("Mute Channel"));
+    cx.read(|cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let layers = doc.score_layer_targets();
+        let linked = layers.iter().find(|l| l.name == "Alpha").unwrap();
+        let orphan = layers.iter().find(|l| l.name == "Orphan").unwrap();
+        assert_eq!(
+            linked.mute_solo_authority,
+            blue_data::project::LayerMuteSoloAuthority::Audio
+        );
+        assert!(linked.muted);
+        assert_eq!(
+            orphan.mute_solo_authority,
+            blue_data::project::LayerMuteSoloAuthority::UnlinkedAudio
+        );
+        // Authored Event flag stays separate (still true).
+        let timeline_layer = &doc.score_timeline()[1].layers[0];
+        assert!(timeline_layer.muted);
+    });
+
+    // Use the actual header and its cached projection. A second Mute
+    // instead of Unmute would be a no-op against the document.
+    project_key(&mut view, "alt-z");
+    assert!(!mixer(cx, &project).channels[0].muted);
+    project_key(&mut view, "alt-shift-z");
+    key(&mut view, "shift-escape");
+    click(&mut view, "timeline-mute-1-0");
+    assert!(!mixer(cx, &project).channels[0].muted);
+    key(&mut view, "shift-f5");
+    click(&mut view, "mixer-entry-4-pre-0");
+    key(&mut view, "shift-escape");
+    assert_history(cx, &project, true, Some("Unmute Layer"));
+
+    // Solo return (Bus, index 3) and mute it: wet-only indicator on track 0.
+    click(&mut view, "mixer-solo-3");
+    assert!(mixer(cx, &project).channels[3].solo);
+    assert_history(cx, &project, true, Some("Solo Channel"));
+    assert!(mixer(cx, &project).channels[0].output_excluded_by_solo);
+    assert!(mixer(cx, &project).channels[0].has_included_send);
+    assert!(mixer(cx, &project).channels[0].reaches_audible_output);
+    click(&mut view, "mixer-mute-3");
+    assert!(mixer(cx, &project).channels[0].output_excluded_by_solo);
+    assert!(mixer(cx, &project).channels[0].has_included_send);
+    assert!(!mixer(cx, &project).channels[0].reaches_audible_output);
+    assert!(
+        super::mixer::mute_tooltip(&mixer(cx, &project).channels[0], "Track 1", true)
+            .contains("blocked")
+    );
+
+    // Disable mixer: gate buttons become inactive and clicks make no change.
+    click(&mut view, "mixer-enabled");
+    assert!(!mixer(cx, &project).enabled);
+    let bypassed_before = mixer(cx, &project);
+    let run = cx.update(|cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |player, _| player.prepare())
+    });
+    click(&mut view, "mixer-mute-0");
+    click(&mut view, "mixer-solo-0");
+    assert_eq!(mixer(cx, &project), bypassed_before);
+    assert!(!run.load(Ordering::Acquire));
+    assert_history(cx, &project, true, Some("Disable Mixer"));
+}
+
+#[gpui::test]
+fn group_rename_extra_render_time_composition_cancel_and_stale_float(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) =
+        setup_with_xml_focus(cx, &linked_study_xml(), "mixer-entry-4-pre-0");
+    let before = mixer(cx, &project);
+    let original_xml = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .project()
+            .unwrap()
+            .save_xml()
+    });
+
+    // Extra render time: Escape cancels without dirtying or invalidating playback.
+    let run = cx.update(|cx| {
+        shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |player, _| player.prepare())
+    });
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("9.5");
+    view.run_until_parked();
+    key(&mut view, "escape");
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
+    assert_history(cx, &project, false, None);
+    assert!(!run.load(Ordering::Acquire));
+
+    // Invalid tail text shows status, creates no history, and keeps playback prepared.
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("-2");
+    view.run_until_parked();
+    key(&mut view, "enter");
+    assert!(view.debug_bounds("mixer-status").is_some());
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
+    assert_history(cx, &project, false, None);
+    assert!(!run.load(Ordering::Acquire));
+
+    // IME composition suppresses Enter confirmation.
+    click(&mut view, "mixer-extra-render-time");
+    view.update(|window, cx| {
+        let mixer_panel = shell.read(cx).mixer.clone().unwrap();
+        mixer_panel.update(cx, |panel, cx| {
+            panel.test_set_composing("0.75", window, cx);
+        });
+    });
+    view.run_until_parked();
+    key(&mut view, "enter");
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
+    assert_history(cx, &project, false, None);
+    key(&mut view, "escape");
+
+    // Valid tail via Enter commits one semantic undo label and invalidates playback.
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("0.75");
+    view.run_until_parked();
+    key(&mut view, "enter");
+    assert!(run.load(Ordering::Acquire));
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.75);
+    assert_history(cx, &project, true, Some("Set Extra Render Time"));
+
+    // Undo restores 0.0 cleanly.
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
+    assert_history(cx, &project, false, None);
+
+    // Valid tail via blur commits one semantic undo label and invalidates playback.
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("0.5");
+    view.run_until_parked();
+    click(&mut view, "mixer-entry-4-pre-0");
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.5);
+    assert_history(cx, &project, true, Some("Set Extra Render Time"));
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
+    assert_history(cx, &project, false, None);
+
+    // Double-click group header 0 to open rename dialog; blank and "null" are rejected inline.
+    let double_click_header = |view: &mut VisualTestContext| {
+        let position = view.debug_bounds("mixer-group-header-0").unwrap().center();
+        let modifiers = Modifiers::default();
+        view.simulate_event(gpui::MouseDownEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 2,
+            first_mouse: false,
+        });
+        view.simulate_event(gpui::MouseUpEvent {
+            position,
+            button: MouseButton::Left,
+            modifiers,
+            click_count: 2,
+        });
+        view.run_until_parked();
+    };
+    double_click_header(&mut view);
+    assert!(view.debug_bounds("mixer-group-rename-dialog").is_some());
+    view.simulate_input(" null ");
+    view.run_until_parked();
+    click(&mut view, "mixer-group-rename-ok");
+    assert!(view.debug_bounds("mixer-group-rename-error").is_some());
+    assert_history(cx, &project, false, None);
+    // Escape closes the rename dialog with no edit or dirty state.
+    key(&mut view, "escape");
+    assert!(view.debug_bounds("mixer-group-rename-dialog").is_none());
+    assert_history(cx, &project, false, None);
+
+    // Dismiss over the Master button without clicking through the backdrop.
+    double_click_header(&mut view);
+    key(&mut view, "tab");
+    click(&mut view, "mixer-mute-4");
+    assert!(view.debug_bounds("mixer-group-rename-dialog").is_none());
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+
+    // Valid group rename updates both Mixer and Score and leaves group 1 untouched.
+    double_click_header(&mut view);
+    assert!(view.debug_bounds("mixer-group-rename-dialog").is_some());
+    view.simulate_input("Percussion");
+    view.run_until_parked();
+    click(&mut view, "mixer-group-rename-ok");
+    assert!(view.debug_bounds("mixer-group-rename-dialog").is_none());
+    let renamed = mixer(cx, &project);
+    assert_eq!(renamed.channels[0].group, "Percussion");
+    assert_eq!(renamed.channels[1].group, "Old Mixer");
+    assert_history(cx, &project, true, Some("Rename Channel List Group"));
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project), before);
+    let restored_xml = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .project()
+            .unwrap()
+            .save_xml()
+    });
+    assert_eq!(restored_xml, original_xml);
+
+    // Obsolete presentation invalidates an open draft with no edit or dirty state.
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("2.25");
+    view.run_until_parked();
+    view.update(|_, cx| {
+        let mixer_panel = shell.read(cx).mixer.clone().unwrap();
+        mixer_panel.update(cx, |panel, cx| panel.test_invalidate_presentation(cx));
+    });
+    view.run_until_parked();
+    assert_eq!(mixer(cx, &project).extra_render_time, 0.0);
+    assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
+fn pending_tail_is_settled_once_before_gate_and_save_and_survives_failed_publication(
+    cx: &mut TestAppContext,
+) {
+    let (dir, _, project, mut view) = setup(cx);
+    let original = mixer(cx, &project);
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("2");
+    view.run_until_parked();
+    click(&mut view, "mixer-mute-0");
+    let edited = mixer(cx, &project);
+    assert!(edited.channels[0].muted);
+    assert_eq!(edited.extra_render_time, 2.);
+    assert_history(cx, &project, true, Some("Mute Channel"));
+    project_key(&mut view, "alt-z");
+    assert_history(cx, &project, true, Some("Set Extra Render Time"));
+    assert!(!mixer(cx, &project).channels[0].muted);
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project), original);
+    assert_history(cx, &project, false, None);
+
+    // Save from the focused input. This new value branches away from the mute.
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("0.75");
+    view.run_until_parked();
+    project_key(&mut view, "s");
+    let path = dir.path().join("score.blue");
+    let reopened = ProjectEditor::open(path.clone(), true);
+    assert_eq!(
+        reopened
+            .history()
+            .unwrap()
+            .document()
+            .mixer_snapshot()
+            .extra_render_time,
+        0.75
+    );
+    assert_history(cx, &project, false, Some("Set Extra Render Time"));
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().redo_label().is_none()));
+    let saved = mixer(cx, &project);
+    assert_eq!(saved.channels, original.channels);
+
+    std::fs::write(&path, b"external change").unwrap();
+    click(&mut view, "mixer-extra-render-time");
+    view.simulate_input("1.125");
+    view.run_until_parked();
+    project_key(&mut view, "s");
+    assert!(cx.has_pending_prompt());
+    assert_eq!(std::fs::read(&path).unwrap(), b"external change");
+    assert_eq!(mixer(cx, &project).extra_render_time, 1.125);
+    assert_history(cx, &project, true, Some("Set Extra Render Time"));
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project), saved);
+    assert_history(cx, &project, false, Some("Set Extra Render Time"));
 }

@@ -120,32 +120,65 @@ pub(in crate::project) struct MixerEntryLocation {
     pub index: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EntryPlace {
+    channel: NodeId,
+    tap: MixerTap,
+    index: usize,
+}
+
 #[derive(Clone, Debug, Default)]
 struct MixerEntries {
-    order: HashMap<MixerChannelSlot, [Vec<NodeId>; 2]>,
-    locations: HashMap<NodeId, MixerEntryLocation>,
+    sources: Vec<NodeId>,
+    subs: Vec<NodeId>,
+    master: Option<NodeId>,
+    channel_slots: HashMap<NodeId, MixerChannelSlot>,
+    order: HashMap<NodeId, [Vec<NodeId>; 2]>,
+    locations: HashMap<NodeId, EntryPlace>,
 }
 
 impl MixerEntries {
+    fn channel_key(&self, channel: MixerChannelSlot) -> NodeId {
+        match channel {
+            MixerChannelSlot::Source(i) => self.sources[i],
+            MixerChannelSlot::Submix(i) => self.subs[i],
+            MixerChannelSlot::Master => self.master.expect("master channel key"),
+        }
+    }
+
+    fn channel_slot(&self, key: NodeId) -> Option<MixerChannelSlot> {
+        self.channel_slots.get(&key).copied()
+    }
+
     fn keys(&self, channel: MixerChannelSlot, tap: MixerTap) -> &[NodeId] {
-        &self.order[&channel][tap.slot()]
+        let key = self.channel_key(channel);
+        &self.order[&key][tap.slot()]
     }
 
     fn insert(&mut self, at: MixerEntryLocation, key: NodeId) {
-        self.order.get_mut(&at.channel).unwrap()[at.tap.slot()].insert(at.index, key);
-        let old = self.locations.insert(key, at);
+        let channel = self.channel_key(at.channel);
+        self.order.get_mut(&channel).unwrap()[at.tap.slot()].insert(at.index, key);
+        let old = self.locations.insert(
+            key,
+            EntryPlace {
+                channel,
+                tap: at.tap,
+                index: at.index,
+            },
+        );
         debug_assert!(old.is_none());
-        self.update_slots(at.channel, at.tap, at.index + 1);
+        self.update_slots(channel, at.tap, at.index + 1);
     }
 
     fn remove(&mut self, at: MixerEntryLocation) -> NodeId {
-        let key = self.order.get_mut(&at.channel).unwrap()[at.tap.slot()].remove(at.index);
+        let channel = self.channel_key(at.channel);
+        let key = self.order.get_mut(&channel).unwrap()[at.tap.slot()].remove(at.index);
         self.locations.remove(&key);
-        self.update_slots(at.channel, at.tap, at.index);
+        self.update_slots(channel, at.tap, at.index);
         key
     }
 
-    fn update_slots(&mut self, channel: MixerChannelSlot, tap: MixerTap, start: usize) {
+    fn update_slots(&mut self, channel: NodeId, tap: MixerTap, start: usize) {
         let keys = &self.order[&channel][tap.slot()];
         for (index, key) in keys.iter().enumerate().skip(start) {
             self.locations.get_mut(key).unwrap().index = index;
@@ -177,28 +210,38 @@ impl IdentityIndex {
             index.insert(None, slot, branch);
         }
         for (channel, model) in project.mixer.channels() {
-            let chains = index.allocate(|next| {
+            let (channel_key, chains) = index.allocate(|next| {
+                let channel_key = allocate_id(next)?;
                 let mut keys = [vec![], vec![]];
                 for (chain, entries) in keys.iter_mut().zip(&model.chains) {
                     *chain = (0..entries.len())
                         .map(|_| allocate_id(next))
                         .collect::<Result<_, _>>()?;
                 }
-                Ok(keys)
+                Ok((channel_key, keys))
             })?;
+            match channel {
+                MixerChannelSlot::Source(_) => index.mixer_entries.sources.push(channel_key),
+                MixerChannelSlot::Submix(_) => index.mixer_entries.subs.push(channel_key),
+                MixerChannelSlot::Master => index.mixer_entries.master = Some(channel_key),
+            }
+            index
+                .mixer_entries
+                .channel_slots
+                .insert(channel_key, channel);
             for (tap, keys) in MixerTap::ALL.into_iter().zip(&chains) {
                 for (index_in_chain, &key) in keys.iter().enumerate() {
                     index.mixer_entries.locations.insert(
                         key,
-                        MixerEntryLocation {
-                            channel,
+                        EntryPlace {
+                            channel: channel_key,
                             tap,
                             index: index_in_chain,
                         },
                     );
                 }
             }
-            index.mixer_entries.order.insert(channel, chains);
+            index.mixer_entries.order.insert(channel_key, chains);
         }
         index.debug_validate(project);
         Ok(index)
@@ -347,6 +390,14 @@ impl IdentityIndex {
         }
     }
 
+    pub(in crate::project) fn mixer_channel_key(&self, channel: MixerChannelSlot) -> NodeId {
+        self.mixer_entries.channel_key(channel)
+    }
+
+    pub(in crate::project) fn mixer_channel_slot(&self, key: NodeId) -> Option<MixerChannelSlot> {
+        self.mixer_entries.channel_slot(key)
+    }
+
     pub(in crate::project) fn mixer_entry_keys(
         &self,
         channel: MixerChannelSlot,
@@ -359,7 +410,13 @@ impl IdentityIndex {
         &self,
         key: NodeId,
     ) -> Option<MixerEntryLocation> {
-        self.mixer_entries.locations.get(&key).copied()
+        let place = self.mixer_entries.locations.get(&key).copied()?;
+        let channel = self.mixer_entries.channel_slot(place.channel)?;
+        Some(MixerEntryLocation {
+            channel,
+            tap: place.tap,
+            index: place.index,
+        })
     }
 
     pub(in crate::project) fn insert_mixer_entry(&mut self, at: MixerEntryLocation, key: NodeId) {
@@ -516,12 +573,23 @@ impl IdentityIndex {
             assert!(node.children.is_empty());
             assert!(node.note_keys.is_empty());
         }
+        let mut live_channels = 0;
         let mut live_entries = 0;
+        assert_eq!(
+            self.mixer_entries.sources.len(),
+            project.mixer.sources.len()
+        );
+        assert_eq!(self.mixer_entries.subs.len(), project.mixer.subs.len());
+        assert!(self.mixer_entries.master.is_some());
         assert_eq!(
             self.mixer_entries.order.len(),
             project.mixer.channels().count()
         );
         for (channel, model) in project.mixer.channels() {
+            let channel_key = self.mixer_channel_key(channel);
+            assert!(seen.insert(channel_key));
+            assert_eq!(self.mixer_channel_slot(channel_key), Some(channel));
+            live_channels += 1;
             for tap in MixerTap::ALL {
                 let keys = self.mixer_entry_keys(channel, tap);
                 assert_eq!(keys.len(), model.chains[tap.slot()].len());
@@ -539,8 +607,12 @@ impl IdentityIndex {
                 }
             }
         }
+        assert_eq!(self.mixer_entries.channel_slots.len(), live_channels);
         assert_eq!(self.mixer_entries.locations.len(), live_entries);
-        assert_eq!(self.nodes.len() + live_notes + live_entries, seen.len());
+        assert_eq!(
+            self.nodes.len() + live_notes + live_channels + live_entries,
+            seen.len()
+        );
         let frontier = self.next.load(Ordering::Relaxed);
         assert!(seen.iter().all(|id| id.0 < frontier));
     }

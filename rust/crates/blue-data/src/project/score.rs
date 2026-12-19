@@ -106,6 +106,35 @@ impl super::BlueData {
 }
 
 impl Score {
+    pub(super) fn unique_track_group_slot(&self, association: &str) -> Option<usize> {
+        let mut found = None;
+        for (index, group) in self.groups.iter().enumerate() {
+            if let Group::Tracks { id, .. } = group
+                && id == association
+            {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(index);
+            }
+        }
+        found
+    }
+
+    pub(super) fn track_group_name(&self, slot: usize) -> Option<&str> {
+        match self.groups.get(slot)? {
+            Group::Tracks { name, .. } => Some(name.as_str()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn track_group_name_mut(&mut self, slot: usize) -> Option<&mut String> {
+        match self.groups.get_mut(slot)? {
+            Group::Tracks { name, .. } => Some(name),
+            _ => None,
+        }
+    }
+
     fn track_flags_use_mixer(&self, mixer_enabled: bool) -> bool {
         mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio)
     }

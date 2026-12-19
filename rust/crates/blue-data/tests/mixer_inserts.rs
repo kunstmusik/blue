@@ -281,7 +281,33 @@ fn send_reorder_remove_replay_and_branch_keep_sibling_keys() {
         .unwrap();
     let disabled_snapshot = doc.mixer_snapshot();
     assert!(!disabled_snapshot.enabled);
-    assert_eq!(disabled_snapshot.channels, before.channels);
+    for (disabled_ch, before_ch) in disabled_snapshot.channels.iter().zip(&before.channels) {
+        assert_eq!(
+            (
+                &disabled_ch.id,
+                disabled_ch.kind,
+                &disabled_ch.name,
+                disabled_ch.muted,
+                disabled_ch.solo,
+                &disabled_ch.pre,
+                &disabled_ch.post,
+            ),
+            (
+                &before_ch.id,
+                before_ch.kind,
+                &before_ch.name,
+                before_ch.muted,
+                before_ch.solo,
+                &before_ch.pre,
+                &before_ch.post,
+            )
+        );
+        assert!(!disabled_ch.output_included);
+        assert!(!disabled_ch.output_excluded_by_solo);
+        assert!(!disabled_ch.has_included_send);
+        assert!(!disabled_ch.has_audible_route);
+        assert!(!disabled_ch.reaches_audible_output);
+    }
     assert!(!load(&save(&doc)).mixer_snapshot().enabled);
     doc.replay(&disabled.inverse).unwrap();
     assert_eq!(doc.history_state(), undone_state);
@@ -404,4 +430,575 @@ fn activating_the_mixer_reserves_its_name_but_undo_can_restore_a_legacy_conflict
     assert_eq!(save(&doc), original);
     doc.replay(&redo.inverse).unwrap();
     assert_eq!(save(&doc), before.0);
+}
+
+#[test]
+fn channel_keys_stay_distinct_across_equal_captions_both_taps_and_history() {
+    let xml = STUDY.replace(
+        "<channelList list=\"channels\">",
+        r#"<channelListGroups>
+          <channelList listName="Drums" association="grp-a">
+            <channel association="trk-a"><name>Shared</name><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+          </channelList>
+          <channelList listName="Drums" association="grp-b">
+            <channel association="trk-b"><name>Shared</name><effectsChain bin="pre"/><effectsChain bin="post"/></channel>
+          </channelList>
+        </channelListGroups><channelList list="channels">"#,
+    );
+    let mut doc = load(&xml);
+    let foreign = load(&xml);
+    let before = doc.mixer_snapshot();
+    let original_xml = save(&doc);
+    let first_id = before.channels[0].id.clone();
+    let second_id = before.channels[1].id.clone();
+    assert_ne!(first_id, second_id);
+    assert_eq!(before.channels[0].name, before.channels[1].name);
+    assert_eq!(before.channels[0].group, before.channels[1].group);
+    assert_eq!(before.channels[0].track_group_start, Some(0));
+    assert_eq!(before.channels[1].track_group_start, Some(1));
+    assert!(!original_xml.contains(&first_id));
+    assert!(!original_xml.contains(&second_id));
+
+    let master_id = before.channels[4].id.clone();
+    let master_pre = before.channels[4].pre[0].id.clone();
+    let master_post = before.channels[4].post[0].id.clone();
+    let mute = submit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: first_id.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let moved = submit(
+        &mut doc,
+        MixerEdit::MoveEntry {
+            target: master_pre.clone(),
+            tap: MixerTap::Post,
+            index: 1,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let after = doc.mixer_snapshot();
+    assert!(after.channels[0].muted);
+    assert!(!after.channels[1].muted);
+    assert_eq!(after.channels[4].id, master_id);
+    assert_eq!(
+        after.channels[4]
+            .post
+            .iter()
+            .map(|e| &e.id)
+            .collect::<Vec<_>>(),
+        vec![&master_post, &master_pre]
+    );
+    let saved = save(&doc);
+    assert!(!saved.contains(&first_id));
+    assert!(!saved.contains(&master_id));
+    let reopened = load(&saved);
+    assert_ne!(reopened.mixer_snapshot().channels[0].id, first_id);
+
+    doc.replay(&moved.inverse).unwrap();
+    doc.replay(&mute.inverse).unwrap();
+    assert_eq!(doc.mixer_snapshot(), before);
+    assert_eq!(save(&doc), original_xml);
+
+    let foreign_id = foreign.mixer_snapshot().channels[0].id.clone();
+    assert_eq!(
+        doc.submit(ProjectOperation::Mixer(foreign.mixer_patch(
+            MixerEdit::SetChannelGates {
+                target: foreign_id.clone(),
+                muted: Some(true),
+                solo: None,
+            }
+        )))
+        .unwrap_err(),
+        EditError::WrongDocument
+    );
+    assert_eq!(
+        submit(
+            &mut doc,
+            MixerEdit::SetChannelGates {
+                target: foreign_id,
+                muted: Some(true),
+                solo: None,
+            }
+        )
+        .unwrap_err(),
+        EditError::InvalidMixerChannelTarget
+    );
+}
+
+#[test]
+fn muted_solo_return_keeps_upstream_send_gate_open_while_excluding_output() {
+    let xml = STUDY.replacen(
+        r#"<effectsChain bin="pre"/><effectsChain bin="post"/>"#,
+        r#"<effectsChain bin="pre"><send><sendChannel>Bus</sendChannel><level>0.5</level><enabled>true</enabled></send></effectsChain><effectsChain bin="post"/>"#,
+        1,
+    );
+    let mut doc = load(&xml);
+    let snap = doc.mixer_snapshot();
+    let source = snap.channels[0].id.clone();
+    let bus = snap.channels[1].id.clone();
+    let master = snap.channels[2].id.clone();
+
+    // Solo return (unmuted): send open, source dry excluded, return & master open.
+    submit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: bus.clone(),
+            muted: None,
+            solo: Some(true),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let playback = doc.to_realtime_playback_csd().unwrap();
+    let bindings = playback.mixer_gate_bindings.unwrap();
+    assert_eq!(
+        bindings.gates.iter().map(|g| g.initial).collect::<Vec<_>>(),
+        vec![1, 0, 1, 1]
+    );
+    let soloed = doc.mixer_snapshot();
+    assert!(!soloed.channels[0].output_included);
+    assert!(soloed.channels[0].output_excluded_by_solo);
+    assert!(soloed.channels[0].has_included_send);
+    assert!(soloed.channels[0].reaches_audible_output);
+
+    // Mute the soloed return: exact 4-gate vector [1, 0, 0, 0].
+    submit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: bus.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let playback = doc.to_realtime_playback_csd().unwrap();
+    let bindings = playback.mixer_gate_bindings.unwrap();
+    assert_eq!(
+        bindings.gates.iter().map(|g| g.initial).collect::<Vec<_>>(),
+        vec![1, 0, 0, 0]
+    );
+    let muted_solo = doc.mixer_snapshot();
+    assert!(muted_solo.channels[0].output_excluded_by_solo);
+    assert!(muted_solo.channels[0].has_included_send);
+    assert!(!muted_solo.channels[0].reaches_audible_output);
+    assert!(!muted_solo.channels[1].output_excluded_by_solo);
+    assert!(muted_solo.channels[1].solo_effective);
+
+    // Unmute return and mute Master: output gates close while solo stays intact.
+    submit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: bus.clone(),
+            muted: Some(false),
+            solo: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    submit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: master.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let playback = doc.to_realtime_playback_csd().unwrap();
+    assert_eq!(
+        playback
+            .mixer_gate_bindings
+            .unwrap()
+            .gates
+            .iter()
+            .map(|g| g.initial)
+            .collect::<Vec<_>>(),
+        vec![1, 0, 1, 0]
+    );
+    let master_muted = doc.mixer_snapshot();
+    assert!(!master_muted.channels[0].reaches_audible_output);
+    assert!(!master_muted.channels[1].reaches_audible_output);
+    assert!(!master_muted.channels[2].output_included);
+    assert!(master_muted.channels[1].solo);
+
+    // Explicit mute on source overrides send inclusion without clearing solo on return.
+    submit(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: source,
+            muted: Some(true),
+            solo: None,
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!doc.mixer_snapshot().channels[0].has_included_send);
+    assert!(doc.mixer_snapshot().channels[1].solo);
+}
+
+#[test]
+fn group_rename_and_extra_render_beats_validate_atomically_and_preserve_disjoint_names() {
+    let xml = STUDY
+        .replace(
+            "<channelList list=\"channels\">",
+            r#"<channelListGroups>
+              <channelList listName="Shared" association="grp-1">
+                <channel association="trk-1"><name>Kick</name></channel>
+              </channelList>
+              <channelList listName="Shared" association="grp-2">
+                <channel association="trk-2"><name>Snare</name></channel>
+              </channelList>
+              <channelList listName="Old Mixer" association="grp-disjoint">
+                <channel association="trk-3"><name>Hat</name></channel>
+              </channelList>
+              <channelList listName="Dup" association="grp-dup"/>
+              <channelList listName="Dup" association="grp-dup"/>
+            </channelListGroups><channelList list="channels">"#,
+        )
+        .replace(
+            "  </score>",
+            r#"  <trackLayerGroup name="Shared" uniqueId="grp-1"><tracks><track name="Kick" uniqueId="trk-1"/></tracks></trackLayerGroup>
+  <trackLayerGroup name="Shared" uniqueId="grp-2"><tracks><track name="Snare" uniqueId="trk-2"/></tracks></trackLayerGroup>
+  <trackLayerGroup name="Old Score" uniqueId="grp-disjoint"><tracks><track name="Hat" uniqueId="trk-3"/></tracks></trackLayerGroup>
+  <trackLayerGroup name="Dup" uniqueId="grp-dup"><tracks/></trackLayerGroup>
+  </score>"#,
+        );
+    let mut doc = load(&xml);
+    let before = save(&doc);
+    let snap = doc.mixer_snapshot();
+    assert_eq!(snap.channels[0].group_association.as_deref(), Some("grp-1"));
+    assert_eq!(snap.channels[1].group_association.as_deref(), Some("grp-2"));
+    assert_eq!(
+        snap.channels[2].group_association.as_deref(),
+        Some("grp-disjoint")
+    );
+
+    for (assoc, name, err) in [
+        ("grp-1", "", EditError::InvalidMixerGroupName),
+        ("grp-1", "   ", EditError::InvalidMixerGroupName),
+        ("grp-1", " null ", EditError::InvalidMixerGroupName),
+        ("grp-1", "\u{b}New Name", EditError::InvalidMixerGroupName),
+        (
+            " grp-1 ",
+            "Renamed",
+            EditError::InvalidMixerGroupAssociation,
+        ),
+        (
+            "missing",
+            "Renamed",
+            EditError::InvalidMixerGroupAssociation,
+        ),
+        (
+            "grp-dup",
+            "Renamed",
+            EditError::InvalidMixerGroupAssociation,
+        ),
+        ("", "Renamed", EditError::InvalidMixerGroupAssociation),
+        ("null", "Renamed", EditError::InvalidMixerGroupAssociation),
+    ] {
+        assert_eq!(
+            submit(
+                &mut doc,
+                MixerEdit::RenameGroup {
+                    association: assoc.into(),
+                    name: name.into(),
+                }
+            )
+            .unwrap_err(),
+            err,
+            "{assoc} -> {name:?}"
+        );
+    }
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.revision(), 0);
+
+    // A Score ID is opaque, including its leading and trailing spaces.
+    let padded_id = xml.replace(r#"uniqueId="grp-1""#, r#"uniqueId=" grp-1 ""#);
+    let mut padded_doc = load(&padded_id);
+    assert_eq!(
+        padded_doc.mixer_snapshot().channels[0].group_association,
+        None
+    );
+    let padded_before = save(&padded_doc);
+    assert_eq!(
+        submit(
+            &mut padded_doc,
+            MixerEdit::RenameGroup {
+                association: "grp-1".into(),
+                name: "Wrong Group".into(),
+            },
+        )
+        .unwrap_err(),
+        EditError::InvalidMixerGroupAssociation
+    );
+    assert_eq!(save(&padded_doc), padded_before);
+    assert_eq!(padded_doc.revision(), 0);
+
+    let padded_link = padded_id.replace(r#"association="grp-1""#, r#"association=" grp-1 ""#);
+    let mut padded_doc = load(&padded_link);
+    let padded_before = save(&padded_doc);
+    assert_eq!(
+        padded_doc.mixer_snapshot().channels[0]
+            .group_association
+            .as_deref(),
+        Some(" grp-1 ")
+    );
+    let renamed = submit(
+        &mut padded_doc,
+        MixerEdit::RenameGroup {
+            association: " grp-1 ".into(),
+            name: "  New Group  ".into(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(padded_doc.mixer_snapshot().channels[0].group, "New Group");
+    let padded_renamed = save(&padded_doc);
+    assert!(padded_renamed.contains(r#"<trackLayerGroup name="New Group" uniqueId=" grp-1 ">"#));
+    let redo = padded_doc.replay(&renamed.inverse).unwrap();
+    assert_eq!(save(&padded_doc), padded_before);
+    padded_doc.replay(&redo.inverse).unwrap();
+    assert_eq!(save(&padded_doc), padded_renamed);
+
+    let rename_shared = submit(
+        &mut doc,
+        MixerEdit::RenameGroup {
+            association: "grp-1".into(),
+            name: "Drums A".into(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let after_shared = doc.mixer_snapshot();
+    assert_eq!(after_shared.channels[0].group, "Drums A");
+    assert_eq!(after_shared.channels[1].group, "Shared");
+    let shared_xml = save(&doc);
+    assert!(shared_xml.contains(r#"<trackLayerGroup name="Drums A" uniqueId="grp-1">"#));
+    assert!(shared_xml.contains(r#"<trackLayerGroup name="Shared" uniqueId="grp-2">"#));
+    doc.replay(&rename_shared.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+
+    let rename_disjoint = submit(
+        &mut doc,
+        MixerEdit::RenameGroup {
+            association: "grp-disjoint".into(),
+            name: "Percussion".into(),
+        },
+    )
+    .unwrap()
+    .unwrap();
+    let renamed_xml = save(&doc);
+    assert!(renamed_xml.contains(r#"listName="Percussion""#));
+    assert!(renamed_xml.contains(r#"<trackLayerGroup name="Percussion" uniqueId="grp-disjoint">"#));
+    doc.replay(&rename_disjoint.inverse).unwrap();
+    let restored_xml = save(&doc);
+    assert!(restored_xml.contains(r#"listName="Old Mixer""#));
+    assert!(restored_xml.contains(r#"<trackLayerGroup name="Old Score" uniqueId="grp-disjoint">"#));
+
+    // Extra render time in score beats: 0.75 beats at constant 120 BPM == 0.375 seconds.
+    let mut tempo_doc = load(STUDY);
+    for invalid in [-0.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            submit(
+                &mut tempo_doc,
+                MixerEdit::SetExtraRenderTime { beats: invalid }
+            )
+            .unwrap_err(),
+            EditError::InvalidExtraRenderTime
+        );
+    }
+    assert_eq!(tempo_doc.revision(), 0);
+    assert!(
+        submit(&mut tempo_doc, MixerEdit::SetExtraRenderTime { beats: 0.0 })
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        submit(
+            &mut tempo_doc,
+            MixerEdit::SetExtraRenderTime { beats: -0.0 }
+        )
+        .unwrap()
+        .is_none()
+    );
+    let base_csd = tempo_doc.to_csd().unwrap();
+    let tail = submit(
+        &mut tempo_doc,
+        MixerEdit::SetExtraRenderTime { beats: 0.75 },
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(tempo_doc.mixer_snapshot().extra_render_time, 0.75);
+    let tail_xml = save(&tempo_doc);
+    assert!(tail_xml.contains("<extraRenderTime>0.75</extraRenderTime>"));
+    assert_eq!(load(&tail_xml).mixer_snapshot().extra_render_time, 0.75);
+    let tail_csd = tempo_doc.to_csd().unwrap();
+    assert_ne!(tail_csd, base_csd);
+    assert!(tail_csd.contains("i\"BlueMixer\"\t0.0\t"));
+    let beats_of = |csd: &str| -> f64 {
+        let line = csd
+            .lines()
+            .find(|l| l.starts_with("i\"BlueMixer\"\t0.0\t"))
+            .unwrap();
+        line.split('\t').nth(2).unwrap().parse().unwrap()
+    };
+    assert!((beats_of(&tail_csd) - beats_of(&base_csd) - 0.75).abs() < 1e-9);
+    let tempo = blue_data::time::TempoMap::new(
+        true,
+        vec![blue_data::time::TempoPoint {
+            beat: 0.0,
+            bpm: 120.0,
+            curve: blue_data::time::Curve::Constant,
+        }],
+    )
+    .unwrap();
+    let start_sec = tempo.beats_to_seconds(beats_of(&base_csd));
+    let end_sec = tempo.beats_to_seconds(beats_of(&tail_csd));
+    assert!((end_sec - start_sec - 0.375).abs() < 1e-9);
+    doc.replay(&tail.inverse).unwrap_err();
+    tempo_doc.replay(&tail.inverse).unwrap();
+    assert_eq!(tempo_doc.mixer_snapshot().extra_render_time, 0.0);
+}
+
+#[test]
+fn empty_linked_track_names_round_trip_and_reject_invalid_roles_or_links() {
+    let valid = STUDY
+        .replace(
+            "<channelList list=\"channels\">",
+            r#"<channelListGroups>
+              <channelList listName="Tracks A" association="g1">
+                <channel association="t1"><name></name></channel>
+                <channel><name/><association>t2</association></channel>
+              </channelList>
+              <channelList listName="Tracks B" association="g2">
+                <channel association="t3"><name></name></channel>
+              </channelList>
+            </channelListGroups><channelList list="channels">"#,
+        )
+        .replace(
+            "  </score>",
+            r#"  <trackLayerGroup name="Tracks A" uniqueId="g1"><tracks>
+    <track name="A1" uniqueId="t1"/><track name="A2" uniqueId="t2"/>
+  </tracks></trackLayerGroup>
+  <trackLayerGroup name="Tracks B" uniqueId="g2"><tracks>
+    <track name="B1" uniqueId="t3"/>
+  </tracks></trackLayerGroup>
+  </score>"#,
+        );
+    let mut doc = load(&valid);
+    let snap = doc.mixer_snapshot();
+    assert_eq!(snap.channels[0].name, "");
+    assert_eq!(snap.channels[1].name, "");
+    assert_eq!(snap.channels[2].name, "");
+    assert_eq!(snap.channels[0].track_group_start, Some(0));
+    assert_eq!(snap.channels[2].track_group_start, Some(2));
+    // Unrelated edit preserves empty names and associations.
+    submit(&mut doc, MixerEdit::SetExtraRenderTime { beats: 0.25 })
+        .unwrap()
+        .unwrap();
+    let saved = save(&doc);
+    assert!(!saved.contains("Track 1"));
+    let reloaded = load(&saved);
+    assert_eq!(reloaded.mixer_snapshot().channels[0].name, "");
+    assert_eq!(reloaded.mixer_snapshot().channels[0].association, "t1");
+    assert_eq!(reloaded.mixer_snapshot().channels[2].name, "");
+    assert_eq!(reloaded.mixer_snapshot().channels[2].association, "t3");
+
+    let cases = [
+        ("missing name", valid.replace("<name></name>", "")),
+        (
+            "unlinked empty grouped track",
+            valid.replace(r#"association="t1""#, ""),
+        ),
+        (
+            "unresolved empty grouped track",
+            valid.replace(r#"association="t1""#, r#"association="missing-track""#),
+        ),
+        (
+            "duplicate empty grouped track link",
+            valid.replace(
+                "<association>t2</association>",
+                "<association>t1</association>",
+            ),
+        ),
+        (
+            "duplicate score track ID",
+            valid.replace(r#"uniqueId="t3""#, r#"uniqueId="t1""#),
+        ),
+        (
+            "null association sentinel",
+            valid.replace(r#"association="t1""#, r#"association="null""#),
+        ),
+        (
+            "empty orchestra channel",
+            STUDY.replace("<name>1</name>", "<name></name>"),
+        ),
+        (
+            "empty subchannel",
+            STUDY.replace("<name>Bus</name>", "<name></name>"),
+        ),
+        (
+            "empty master",
+            STUDY.replace("<name>Master</name>", "<name></name>"),
+        ),
+    ];
+    for (label, bad_xml) in cases {
+        let mut guard = load(&valid);
+        let prev_xml = save(&guard);
+        let prev_doc = guard.mixer_snapshot().channels[0].id.clone();
+        let report = guard.load_xml(&bad_xml, "bad.blue", "bad");
+        assert!(!report.ok, "expected rejection for {label}");
+        assert_eq!(
+            save(&guard),
+            prev_xml,
+            "previous document replaced on {label}"
+        );
+        assert_eq!(guard.mixer_snapshot().channels[0].id, prev_doc);
+    }
+}
+
+#[test]
+fn gate_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
+    for valid in [
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","solo":false}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true,"solo":false}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"renameGroup","association":"g","name":"Drums"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setExtraRenderTime","beats":0.75}}"#,
+    ] {
+        assert!(serde_json::from_str::<MixerPatch>(valid).is_ok(), "{valid}");
+    }
+    let mute = r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true}}"#;
+    let mute_patch = serde_json::from_str::<MixerPatch>(mute).unwrap();
+    assert_eq!(
+        serde_json::to_value(&mute_patch).unwrap(),
+        serde_json::from_str::<serde_json::Value>(mute).unwrap()
+    );
+
+    for invalid in [
+        r#"{"document":"d","revision":1,"op":["setChannelGates","c",true,false]}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":null,"solo":true}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true,"solo":null}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":null}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","solo":"true"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true,"extra":1}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"restoreChannelGates","target":"c","muted":true}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"restoreGroupNames","association":"g","mixerName":"a","scoreName":"b"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"restoreExtraRenderTime","beats":1.0}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"renameGroup","association":"g","name":"x","extra":1}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setExtraRenderTime","beats":0.5,"value":0.5}}"#,
+    ] {
+        assert!(
+            serde_json::from_str::<MixerPatch>(invalid).is_err(),
+            "{invalid}"
+        );
+    }
 }

@@ -1,5 +1,6 @@
 //! The Mixer owns the insert selection and view state. The project owns
 //! committed mixer data, and Workbench publishes edits through history.
+mod drafts;
 mod inserts;
 mod view;
 
@@ -8,7 +9,11 @@ use crate::project::ProjectEditor;
 use blue_data::project::{
     MixerEdit, MixerEntry, MixerPatch, MixerSnapshot, MixerTap, ProjectOperation,
 };
+pub(super) use drafts::FinishDraft;
+use drafts::MixerDraft;
 use gpui_kit::*;
+#[cfg(test)]
+pub(in crate::workbench) use view::{display_name as view_display_name, mute_tooltip};
 
 pub(super) struct MixerPanel {
     project: Entity<ProjectEditor>,
@@ -18,6 +23,8 @@ pub(super) struct MixerPanel {
     /// Keep the key if history temporarily removes the entry. Only a row
     /// present in the current projection can be shown or acted on.
     selected: Option<String>,
+    draft: Option<MixerDraft>,
+    status: Option<String>,
     chains: Vec<[ChainState; 2]>,
     scroll: ScrollHandle,
     host: Option<AnyWindowHandle>,
@@ -91,6 +98,7 @@ struct Stamp {
     revision: u32,
 }
 
+#[derive(Clone)]
 pub(super) struct Request {
     presentation: u64,
     window: AnyWindowHandle,
@@ -151,6 +159,8 @@ impl MixerPanel {
             focus: cx.focus_handle(),
             state: None,
             selected: None,
+            draft: None,
+            status: None,
             chains: Vec::new(),
             scroll: ScrollHandle::default(),
             host: None,
@@ -170,6 +180,7 @@ impl MixerPanel {
         }
         self.host = host;
         self.presentation += 1;
+        self.draft = None;
         cx.notify();
     }
 
@@ -190,7 +201,18 @@ impl MixerPanel {
         }
         if stamp.as_ref().map(|p| &p.document) != previous.map(|p| &p.document) {
             self.selected = None;
+            self.status = None;
+            self.draft = None;
             self.chains.clear();
+        } else if let Some(next_stamp) = stamp.as_ref()
+            && self
+                .draft
+                .as_ref()
+                .is_some_and(|draft| !draft.same_stamp(next_stamp))
+        {
+            self.draft = None;
+        } else if stamp.is_none() {
+            self.draft = None;
         }
         self.state = stamp.map(|stamp| {
             let doc = self.project.read(cx).history().unwrap().document();

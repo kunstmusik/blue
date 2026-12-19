@@ -34,14 +34,55 @@ fn ids(snapshot: &Value) -> Vec<String> {
         .collect()
 }
 
-fn comparable_snapshot(mut snapshot: Value) -> Value {
+fn comparable_snapshot(mut snapshot: Value, gate_aware: bool) -> Value {
     let state = snapshot["state"].as_object_mut().unwrap();
-    state.retain(|field, _| matches!(field.as_str(), "enabled" | "channels"));
+    if gate_aware {
+        let mut groups = Vec::<Value>::new();
+        let mut last_start = None;
+        for channel in state["channels"].as_array().unwrap() {
+            if let Some(start) = channel["trackGroupStart"].as_u64()
+                && last_start != Some(start)
+            {
+                last_start = Some(start);
+                groups.push(json!({
+                    "association": channel["groupAssociation"],
+                    "name": channel["group"],
+                }));
+            }
+        }
+        state.insert("groups".into(), json!(groups));
+        state.retain(|field, _| {
+            matches!(
+                field.as_str(),
+                "enabled" | "extraRenderTime" | "groups" | "gates" | "channels" | "linkedTracks"
+            )
+        });
+    } else {
+        state.retain(|field, _| matches!(field.as_str(), "enabled" | "channels"));
+    }
     for channel in state.get_mut("channels").unwrap().as_array_mut().unwrap() {
-        channel
-            .as_object_mut()
-            .unwrap()
-            .retain(|field, _| matches!(field.as_str(), "kind" | "name" | "pre" | "post"));
+        channel.as_object_mut().unwrap().retain(|field, _| {
+            if gate_aware {
+                matches!(
+                    field.as_str(),
+                    "kind"
+                        | "name"
+                        | "muted"
+                        | "solo"
+                        | "pre"
+                        | "post"
+                        | "soloAvailable"
+                        | "soloEffective"
+                        | "outputIncluded"
+                        | "outputExcludedBySolo"
+                        | "hasIncludedSend"
+                        | "hasAudibleRoute"
+                        | "reachesAudibleOutput"
+                )
+            } else {
+                matches!(field.as_str(), "kind" | "name" | "pre" | "post")
+            }
+        });
         for tap in ["pre", "post"] {
             for entry in channel[tap].as_array_mut().unwrap() {
                 entry
@@ -59,20 +100,62 @@ pub(super) fn exercise_mixer(
     edits: Vec<MixerStep>,
     name: &str,
 ) -> Value {
-    let before = snapshot(doc);
+    let gate_aware = edits.iter().any(|step| {
+        matches!(
+            step.op["type"].as_str(),
+            Some("setChannelGates" | "renameGroup" | "setExtraRenderTime")
+        )
+    });
+    let snap = |doc: &ProjectDocument| {
+        let mut value = snapshot(doc);
+        if gate_aware {
+            let gates = doc
+                .to_realtime_playback_csd()
+                .unwrap()
+                .mixer_gate_bindings
+                .map(|b| b.gates.into_iter().map(|g| g.initial).collect::<Vec<_>>())
+                .unwrap_or_default();
+            value["state"]["gates"] = json!(gates);
+            value["state"]["linkedTracks"] = json!(
+                doc.score_layer_targets()
+                    .into_iter()
+                    .filter(|track| track.name == "Track One")
+                    .map(|track| json!({
+                        "name": track.name,
+                        "muted": track.muted,
+                        "solo": track.solo,
+                        "muteSoloAuthority": track.mute_solo_authority,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
+        value
+    };
+    let before = snap(doc);
     let initial_ids = ids(&before);
     let master = channels(&before)
         .iter()
         .find(|channel| channel["kind"] == "master")
         .unwrap();
+    let bus = channels(&before)
+        .iter()
+        .find(|channel| channel["kind"] == "submix")
+        .unwrap();
     let source = channels(&before)
         .iter()
         .find(|channel| channel["name"] == "1")
         .unwrap();
+    let track = channels(&before)
+        .iter()
+        .find(|channel| channel["association"] == "trk-1");
     let targets = json!({
         "first": master["pre"][0]["id"],
         "second": master["post"][0]["id"],
         "send": source["pre"][1]["id"],
+        "channel:source": source["id"],
+        "channel:track": track.map(|channel| &channel["id"]),
+        "channel:bus": bus["id"],
+        "channel:master": master["id"],
     });
     let mut previous = before.clone();
     let mut last_operation = None;
@@ -91,13 +174,18 @@ pub(super) fn exercise_mixer(
         let operation =
             ProjectOperation::Mixer(doc.mixer_patch(serde_json::from_value(op.clone()).unwrap()));
         let result = doc.submit(operation.clone());
-        let current = snapshot(doc);
+        let current = snap(doc);
         assert_eq!(doc.revision(), revision + u32::from(changed), "{op}");
         assert_eq!(current["xml"] != previous["xml"], changed, "{op}");
         if rejected {
             let error = match op["type"].as_str().unwrap() {
                 "moveEntry" => EditError::MixerEntryIndex,
                 "removeEntry" => EditError::MissingMixerEntryTarget,
+                "setChannelGates" if current["state"]["enabled"] == false => {
+                    EditError::MixerDisabled
+                }
+                "setChannelGates" => EditError::MasterSoloUnsupported,
+                "setExtraRenderTime" => EditError::InvalidExtraRenderTime,
                 _ => panic!("Unexpected rejected mixer operation: {op}"),
             };
             assert_eq!(result.unwrap_err(), error, "{name}: {op}");
@@ -111,10 +199,10 @@ pub(super) fn exercise_mixer(
             );
             let redo = doc.replay(&change.inverse).unwrap();
             assert_eq!(doc.history_state(), history);
-            assert_eq!(snapshot(doc), previous);
+            assert_eq!(snap(doc), previous);
             doc.replay(&redo.inverse).unwrap();
             assert_eq!(doc.history_state(), committed);
-            assert_eq!(snapshot(doc), current);
+            assert_eq!(snap(doc), current);
             last_operation = Some(operation);
         } else {
             assert!(!changed, "{name}: {op}");
@@ -125,7 +213,7 @@ pub(super) fn exercise_mixer(
         }
 
         previous = current.clone();
-        let mut current = comparable_snapshot(current);
+        let mut current = comparable_snapshot(current, gate_aware);
         current["changed"] = json!(changed);
         steps.push(current);
     }
@@ -135,12 +223,12 @@ pub(super) fn exercise_mixer(
         doc.submit(last_operation.unwrap()).unwrap_err(),
         EditError::WrongDocument,
     );
-    let reopened = snapshot(doc);
+    let reopened = snap(doc);
     assert!(ids(&reopened).iter().all(|id| !initial_ids.contains(id)));
-    let reopened = comparable_snapshot(reopened);
-    assert_eq!(reopened, comparable_snapshot(previous));
+    let reopened = comparable_snapshot(reopened, gate_aware);
+    assert_eq!(reopened, comparable_snapshot(previous, gate_aware));
     json!({
-        "before": comparable_snapshot(before),
+        "before": comparable_snapshot(before, gate_aware),
         "steps": steps,
         "reopened": reopened,
         "diagnostics": diagnostics,

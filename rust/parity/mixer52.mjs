@@ -3,8 +3,18 @@ import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { BSBKnob, BSBTextField, Effect, Send, UDOStyle, readProjectXml } =
-  referenceRequire('index.js');
+const {
+  BSBKnob,
+  BSBTextField,
+  Channel,
+  Effect,
+  Send,
+  TrackLayerGroup,
+  UDOStyle,
+  computeMixerGateStateForMixer,
+  readProjectXml,
+  sortSubChannelsForRendering,
+} = referenceRequire('index.js');
 
 export function mixerCases({ add }) {
   const study = readFileSync(
@@ -26,19 +36,9 @@ export function mixerCases({ add }) {
   assert.notEqual(xml, study);
   const input = readProjectXml(xml, { kind: 'project', label: 'mixer study' });
   assert.ok(input.ok, JSON.stringify(input.diagnostics));
-  const channels = channelsOf(input.value.getMixer());
   // Fill the omitted channel IDs once so every oracle uses the same authored parameters.
-  for (const [index, { channel }] of channels.entries()) {
-    const parameters = [
-      channel.getLevelParameter(),
-      channel.getPanParameter(),
-      channel.getPanWidthParameter(),
-      channel.getDualPanLeftParameter(),
-      channel.getDualPanRightParameter(),
-    ];
-    parameters.forEach((parameter, slot) =>
-      parameter.setUniqueId(`mixer-channel-${index}-${slot}`),
-    );
+  for (const [index, { channel }] of channelsOf(input.value.getMixer()).entries()) {
+    setChannelParameterIds(channel, `mixer-channel-${index}`);
   }
   const move = (target, tap, index) => ({ type: 'moveEntry', target, tap, index });
   const bypass = (target, enabled) => ({ type: 'setEntryEnabled', target, enabled });
@@ -114,6 +114,107 @@ export function mixerCases({ add }) {
       },
     ],
   });
+
+  const gates = (target, flags) => ({
+    op: { type: 'setChannelGates', target: 'channel:' + target, ...flags },
+    changed: true,
+  });
+  const linkedXml = xml
+    .replace('<score>', '<score trackLayerMuteSoloMode="audio">')
+    .replace(
+      '<channelList list="channels">',
+      `<channelListGroups>
+        <channelList listName="Tracks" association="grp-1">
+          <channel association="trk-1"><name></name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+            <effectsChain bin="pre"/><effectsChain bin="post"/>
+          </channel>
+        </channelList>
+      </channelListGroups><channelList list="channels">`,
+    )
+    .replace(
+      '  </score>',
+      `  <trackLayerGroup name="Tracks" uniqueId="grp-1"><tracks>
+        <track name="Track One" uniqueId="trk-1" muted="true"/>
+      </tracks></trackLayerGroup>
+      </score>`,
+    );
+  const linkedInput = readProjectXml(linkedXml, { kind: 'project', label: 'mixer linked study' });
+  assert.ok(linkedInput.ok, JSON.stringify(linkedInput.diagnostics));
+  for (const [index, { channel }] of channelsOf(linkedInput.value.getMixer()).entries()) {
+    setChannelParameterIds(channel, `linked-channel-${index}`);
+  }
+  const linkedCanonical = linkedInput.value.saveToString();
+  add('linked tracks and wet-only muted-solo gates', linkedCanonical, {
+    mixerSteps: [
+      gates('bus', { solo: true }),
+      gates('bus', { muted: true }),
+      gates('source', { muted: true }),
+      gates('source', { muted: false }),
+      { op: bypass('send', false), changed: true },
+      { op: bypass('send', true), changed: true },
+      gates('track', { solo: true }),
+      gates('track', { muted: true }),
+      gates('bus', { muted: false }),
+      gates('master', { muted: true }),
+      { ...gates('master', { muted: false, solo: false }), changed: false, rejected: true },
+      { op: { type: 'setEnabled', enabled: false }, changed: true },
+      { ...gates('track', { muted: false }), changed: false, rejected: true },
+      { op: { type: 'setEnabled', enabled: true }, changed: true },
+      gates('track', { muted: false }),
+      { op: { type: 'renameGroup', association: 'grp-1', name: 'Renamed Tracks' }, changed: true },
+      { op: { type: 'setExtraRenderTime', beats: 0.75 }, changed: true },
+      { op: { type: 'setExtraRenderTime', beats: -1 }, changed: false, rejected: true },
+    ],
+  });
+  add('muted solo four-gate wet-only return', canonical, {
+    mixerSteps: [
+      { op: { type: 'setChannelGates', target: 'channel:bus', solo: true }, changed: true },
+      { op: { type: 'setChannelGates', target: 'channel:bus', muted: true }, changed: true },
+    ],
+  });
+  for (const destination of ['Aux 1', 'Aux_1']) {
+    const renamedBus = canonical
+      .replace('<name>Bus</name>', '<name>Aux 1</name>')
+      .replace('<sendChannel>Bus</sendChannel>', '<sendChannel>Aux 1</sendChannel>')
+      .replace('<outChannel>Master</outChannel>', `<outChannel>${destination}</outChannel>`);
+    assert.notEqual(renamedBus, canonical);
+    add('solo policy with named output ' + destination, renamedBus, {
+      mixerSteps: [{ op: bypass('send', false), changed: true }, gates('bus', { solo: true })],
+    });
+    if (destination === 'Aux_1') {
+      const sourceCase = readProjectXml(renamedBus, { kind: 'project', label: 'source route' });
+      assert.ok(sourceCase.ok, JSON.stringify(sourceCase.diagnostics));
+      const namedSource = new Channel();
+      namedSource.setName('Aux_1');
+      namedSource.setSolo(true);
+      setChannelParameterIds(namedSource, 'alias-source');
+      sourceCase.value.getMixer().getChannels().unshift(namedSource);
+      add(
+        'solo policy resolves source names before Csound aliasing',
+        sourceCase.value.saveToString(),
+        {
+          mixerSteps: [{ op: bypass('send', false), changed: true }],
+        },
+      );
+    }
+  }
+  input.value.getMixer().getMaster().setOutChannel('Bus');
+  add('solo policy includes the authored Master output', input.value.saveToString(), {
+    mixerSteps: [
+      { op: bypass('send', false), changed: true },
+      gates('bus', { solo: true, muted: true }),
+    ],
+  });
+}
+
+function setChannelParameterIds(channel, prefix) {
+  [
+    channel.getLevelParameter(),
+    channel.getPanParameter(),
+    channel.getPanWidthParameter(),
+    channel.getDualPanLeftParameter(),
+    channel.getDualPanRightParameter(),
+  ].forEach((parameter, slot) => parameter.setUniqueId(`${prefix}-${slot}`));
 }
 
 function channelsOf(mixer) {
@@ -133,6 +234,49 @@ function describe(entries) {
       enabled: entry.isEnabled(),
     };
   });
+}
+
+function routeIndicators(indicator, kind) {
+  const {
+    soloAvailable = kind !== 'master',
+    soloEffective = false,
+    outputIncluded = false,
+    outputExcludedBySolo = false,
+    hasIncludedSend = false,
+    hasAudibleRoute = false,
+    reachesAudibleOutput = false,
+  } = indicator ?? {};
+  return {
+    soloAvailable,
+    soloEffective,
+    outputIncluded,
+    outputExcludedBySolo,
+    hasIncludedSend,
+    hasAudibleRoute,
+    reachesAudibleOutput,
+  };
+}
+
+function linkedTrackState(project) {
+  const score = project.getScore();
+  const track = Array.from(score)
+    .filter((candidate) => candidate instanceof TrackLayerGroup)
+    .flatMap((group) => Array.from(group))
+    .find((track) => track.getUniqueId() === 'trk-1');
+  if (!track) return [];
+  const mixer = project.getMixer();
+  const channel =
+    mixer.isEnabled() && score.trackLayerMuteSoloMode === 'audio'
+      ? mixer.getAllSourceChannels().find((channel) => channel.getAssociation() === 'trk-1')
+      : undefined;
+  return [
+    {
+      name: track.getName(),
+      muted: (channel ?? track).isMuted(),
+      solo: (channel ?? track).isSolo(),
+      muteSoloAuthority: channel ? 'audio' : 'event',
+    },
+  ];
 }
 
 function editEffect(entry, edits) {
@@ -189,24 +333,60 @@ export function mixerReference(name, xml, edits, load) {
   const project = input.value;
   const mixer = project.getMixer();
   const master = mixer.getMaster();
-  const source = mixer.getChannels()[0];
+  const source = mixer.getChannels().find((channel) => channel.getName() === '1');
+  assert.ok(source);
   const aliases = {
     first: { entry: master.getPreEffects()[0], channel: master },
     second: { entry: master.getPostEffects()[0], channel: master },
     send: { entry: source.getPreEffects()[1], channel: source },
   };
+  const channelAliases = {
+    'channel:source': source,
+    'channel:track': mixer
+      .getAllSourceChannels()
+      .find((channel) => channel.getAssociation() === 'trk-1'),
+    'channel:bus': mixer.getSubChannels()[0],
+    'channel:master': master,
+  };
+  const gateAware = edits.some(({ op }) =>
+    ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
+  );
   assert.equal(aliases.first.entry.getName(), aliases.second.entry.getName());
   assert.notEqual(aliases.first.entry.getCode(), aliases.second.entry.getCode());
   assert.ok(aliases.send.entry instanceof Send);
 
   function snapshot(project) {
     const m = project.getMixer();
+    const gateState = gateAware ? computeMixerGateStateForMixer(m) : null;
+    const channelEntries = channelsOf(m);
+    const groups = m.getChannelListGroups();
+    const routeOrder = [
+      ...m.getAllSourceChannels(),
+      ...sortSubChannelsForRendering(Array.from(m.getSubChannels())),
+      m.getMaster(),
+    ];
+    const indicators = new Map(
+      gateState?.channels.map((indicator, index) => [routeOrder[index], indicator]),
+    );
     return {
       state: {
         enabled: m.isEnabled(),
-        channels: channelsOf(m).map(({ kind, channel }) => ({
+        ...(gateAware && { extraRenderTime: m.getExtraRenderTime() }),
+        ...(gateAware && {
+          groups: groups.map((g) => ({
+            association: g.getAssociation(),
+            name: g.getListName(),
+          })),
+        }),
+        ...(gateAware && { gates: gateState.gates, linkedTracks: linkedTrackState(project) }),
+        channels: channelEntries.map(({ kind, channel }) => ({
           kind,
           name: channel.getName(),
+          ...(gateAware && {
+            muted: channel.isMuted(),
+            solo: channel.isSolo(),
+            ...routeIndicators(indicators.get(channel), kind),
+          }),
           pre: describe(channel.getPreEffects()),
           post: describe(channel.getPostEffects()),
         })),
@@ -222,6 +402,28 @@ export function mixerReference(name, xml, edits, load) {
     if (!rejected) {
       if (op.type === 'setEnabled') {
         mixer.setEnabled(op.enabled);
+      } else if (op.type === 'setExtraRenderTime') {
+        mixer.setExtraRenderTime(op.beats);
+      } else if (op.type === 'renameGroup') {
+        const group = mixer
+          .getChannelListGroups()
+          .find((candidate) => candidate.getAssociation() === op.association);
+        assert.ok(group);
+        group.setListName(op.name);
+        const scoreGroup = project
+          .getScore()
+          .find(
+            (candidate) =>
+              typeof candidate.getUniqueId === 'function' &&
+              candidate.getUniqueId() === op.association,
+          );
+        assert.ok(scoreGroup);
+        scoreGroup.setName(op.name);
+      } else if (op.type === 'setChannelGates') {
+        const channel = channelAliases[op.target];
+        assert.ok(channel);
+        if (op.muted !== undefined) channel.setMuted(op.muted);
+        if (op.solo !== undefined) channel.setSolo(op.solo);
       } else {
         const { entry, channel } = aliases[op.target];
         const pre = channel.getPreEffects();

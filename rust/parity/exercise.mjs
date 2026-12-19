@@ -712,19 +712,73 @@ function exerciseArrangement(handle, edits) {
 function exerciseMixer(handle, edits) {
   const save = () => handle.saveXml();
   const read = () => JSON.parse(handle.mixerSnapshot());
+  const gateAware = edits.some(({ op }) =>
+    ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
+  );
   const snapshot = () => {
-    const { enabled, channels } = read();
+    const { enabled, extraRenderTime, channels } = read();
     const describe = (entries) =>
       entries.map(({ kind, name, enabled }) => ({ kind, name, enabled }));
+    const groups = [];
+    let lastStart;
+    for (const channel of channels) {
+      if (channel.trackGroupStart !== null && channel.trackGroupStart !== lastStart) {
+        lastStart = channel.trackGroupStart;
+        groups.push({ association: channel.groupAssociation, name: channel.group });
+      }
+    }
+    const gates = gateAware
+      ? (JSON.parse(handle.toRealtimePlaybackCSD()).mixerGateBindings?.gates ?? []).map(
+          (g) => g.initial,
+        )
+      : undefined;
+    const linkedTracks = gateAware
+      ? JSON.parse(handle.scoreLayerTargets())
+          .filter(({ name }) => name === 'Track One')
+          .map(({ name, muted, solo, muteSoloAuthority }) => ({
+            name,
+            muted,
+            solo,
+            muteSoloAuthority,
+          }))
+      : undefined;
     return {
       state: {
         enabled,
-        channels: channels.map(({ kind, name, pre, post }) => ({
-          kind,
-          name,
-          pre: describe(pre),
-          post: describe(post),
-        })),
+        ...(gateAware && { extraRenderTime, groups, gates, linkedTracks }),
+        channels: channels.map(
+          ({
+            kind,
+            name,
+            muted,
+            solo,
+            pre,
+            post,
+            soloAvailable,
+            soloEffective,
+            outputIncluded,
+            outputExcludedBySolo,
+            hasIncludedSend,
+            hasAudibleRoute,
+            reachesAudibleOutput,
+          }) => ({
+            kind,
+            name,
+            ...(gateAware && {
+              muted,
+              solo,
+              soloAvailable,
+              soloEffective,
+              outputIncluded,
+              outputExcludedBySolo,
+              hasIncludedSend,
+              hasAudibleRoute,
+              reachesAudibleOutput,
+            }),
+            pre: describe(pre),
+            post: describe(post),
+          }),
+        ),
       },
       xml: save(),
       csd: compilePair(handle, save),
@@ -739,8 +793,18 @@ function exerciseMixer(handle, edits) {
   )
     throw new Error('Missing or duplicate mixer target');
   const master = read().channels.find(({ kind }) => kind === 'master');
+  const bus = read().channels.find(({ kind }) => kind === 'submix');
   const source = read().channels.find(({ name }) => name === '1');
-  const targets = { first: master.pre[0].id, second: master.post[0].id, send: source.pre[1].id };
+  const track = read().channels.find(({ association }) => association === 'trk-1');
+  const targets = {
+    first: master.pre[0].id,
+    second: master.post[0].id,
+    send: source.pre[1].id,
+    'channel:source': source.id,
+    'channel:track': track?.id,
+    'channel:bus': bus.id,
+    'channel:master': master.id,
+  };
   const apply = (patch) => handle.applyMixer(JSON.stringify(patch));
   const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
   const op = { type: 'moveEntry', target: targets.first, tap: 'post', index: 0 };

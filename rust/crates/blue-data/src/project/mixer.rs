@@ -1,6 +1,7 @@
 mod automation;
 mod editing;
 mod effect_editing;
+pub(super) mod gates;
 pub(super) use editing::MixerAction;
 pub use editing::{
     MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPatch,
@@ -144,6 +145,73 @@ impl Mixer {
         }
     }
 
+    pub(super) fn unique_group_slot(&self, association: &str) -> Option<usize> {
+        let mut found = None;
+        for (index, group) in self.groups.iter().enumerate() {
+            if group.association.as_deref() == Some(association) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(index);
+            }
+        }
+        found
+    }
+
+    pub(super) fn validate_track_associations(
+        &self,
+        score: &super::score::Score,
+        mixer_node: Option<&Element>,
+    ) -> Result<()> {
+        let Some(mixer_node) = mixer_node else {
+            return Ok(());
+        };
+        let Some(groups_node) = mixer_node.one("channelListGroups") else {
+            return Ok(());
+        };
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        for c in self.sources.iter().chain(&self.subs) {
+            if !c.association.is_empty() {
+                *counts.entry(c.association.as_str()).or_default() += 1;
+            }
+        }
+        let track_ids: std::collections::HashSet<_> =
+            score.track_addresses().map(|(_, track)| track).collect();
+        let mut source_index = 0;
+        for (group_index, list) in groups_node.many("channelList").enumerate() {
+            for (channel_index, item) in list.many("channel").enumerate() {
+                let channel = &self.sources[source_index];
+                source_index += 1;
+                if !channel.name.is_empty() {
+                    continue;
+                }
+                let assoc = channel.association.as_str();
+                let invalid = if assoc.is_empty() {
+                    Some("Empty channel name requires a linked Track association.")
+                } else if !track_ids.contains(assoc) {
+                    Some("Empty channel name references an unresolved Track association.")
+                } else if counts.get(assoc).copied().unwrap_or(0) != 1 {
+                    Some("Empty channel name requires a unique Track association.")
+                } else {
+                    None
+                };
+                if let Some(message) = invalid {
+                    let target = item.one("name").unwrap_or(item);
+                    return Err(target.issue(
+                        "reference",
+                        Some("name"),
+                        Some(assoc),
+                        &format!(
+                            "Channel list {group_index} channel {channel_index}: {message}"
+                        ),
+                        "Provide a channel name or uniquely link this grouped Track source to an existing Track.",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn source_slot(&self, association: &str) -> Option<usize> {
         self.sources
             .iter()
@@ -262,7 +330,11 @@ impl Mixer {
                 for list in groups.many("channelList") {
                     list.shape(&["association", "listName"], &["channel"], &["channel"])?;
                     for item in list.many("channel") {
-                        result.sources.push(read_channel(item, false, warnings)?);
+                        result.sources.push(read_channel(
+                            item,
+                            ChannelRole::GroupedTrack,
+                            warnings,
+                        )?);
                     }
                     result.groups.push(Group {
                         association: list
@@ -280,7 +352,7 @@ impl Mixer {
             }
             read_lists(mixer, &mut result, warnings)?;
             if let Some(master) = mixer.one("channel") {
-                result.master = read_channel(master, true, warnings)?;
+                result.master = read_channel(master, ChannelRole::Master, warnings)?;
             }
         }
         let mut unique = std::collections::BTreeSet::new();
@@ -466,13 +538,13 @@ fn read_lists(mixer: &Element, result: &mut Mixer, warnings: &mut Vec<Issue>) ->
             .attr("association")
             .filter(|&a| a != UNLINKED_ASSOCIATION)
             .map(str::to_owned);
-        let channels = if index == 0 {
-            &mut result.sources
+        let (channels, channel_role) = if index == 0 {
+            (&mut result.sources, ChannelRole::Orchestra)
         } else {
-            &mut result.subs
+            (&mut result.subs, ChannelRole::Submix)
         };
         for item in list.many("channel") {
-            channels.push(read_channel(item, false, warnings)?);
+            channels.push(read_channel(item, channel_role, warnings)?);
         }
         if let Some(value) = list.attr("list") {
             fixed_attr(
@@ -485,7 +557,15 @@ fn read_lists(mixer: &Element, result: &mut Mixer, warnings: &mut Vec<Issue>) ->
     Ok(())
 }
 
-fn read_channel(master: &Element, direct: bool, warnings: &mut Vec<Issue>) -> Result<Channel> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChannelRole {
+    GroupedTrack,
+    Orchestra,
+    Submix,
+    Master,
+}
+
+fn read_channel(master: &Element, role: ChannelRole, warnings: &mut Vec<Issue>) -> Result<Channel> {
     master.shape(
         &["association"],
         &[
@@ -509,10 +589,12 @@ fn read_channel(master: &Element, direct: bool, warnings: &mut Vec<Issue>) -> Re
     let mut channel = Channel::default();
     let name = master.required("name")?;
     channel.name = Channel::canonical_name(name.text()?).into();
-    fixed_text(
-        name,
-        !channel.name.is_empty() && (!direct || channel.name == MASTER),
-    )?;
+    let valid_name = match role {
+        ChannelRole::GroupedTrack => true,
+        ChannelRole::Orchestra | ChannelRole::Submix => !channel.name.is_empty(),
+        ChannelRole::Master => channel.name == MASTER,
+    };
+    fixed_text(name, valid_name)?;
     channel.output = master.string_or("outChannel", MASTER)?;
     if channel.output == "master" {
         channel.output = MASTER.into();
@@ -645,6 +727,13 @@ fn fixed(element: &Element, member: Option<&str>, value: Option<&str>, valid: bo
 // Rendering validates forward destinations before emitting any routing code.
 impl Mixer {
     pub(super) fn render_subs(&self) -> Vec<&Channel> {
+        self.render_sub_slots()
+            .into_iter()
+            .map(|i| &self.subs[i])
+            .collect()
+    }
+
+    pub(super) fn render_sub_slots(&self) -> Vec<usize> {
         let indices = self
             .subs
             .iter()
@@ -658,7 +747,7 @@ impl Mixer {
             while let Some((i, exit)) = pending.pop() {
                 let c = &self.subs[i];
                 if exit {
-                    ordered.push(c);
+                    ordered.push(i);
                     continue;
                 }
                 if seen[i] {

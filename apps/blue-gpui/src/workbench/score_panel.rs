@@ -618,7 +618,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.settle_effects(window, cx)
+        self.settle_mixer(None, window, cx)
+            && self.settle_effects(window, cx)
             && self.settle_arrangement(window, cx)
             && self.settle_score_editor(window, cx)
             && self.settle_properties(window, cx)

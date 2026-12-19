@@ -5,7 +5,10 @@ use super::{
 };
 use crate::project::{
     format::blue_number as number,
-    mixer::{Automation, Channel, Effect, Entry},
+    mixer::{
+        Automation, Channel, Effect, Entry,
+        gates::{ChannelRoutes, compute_for_channels, target_name},
+    },
     opcode::OpcodeCompilation,
 };
 use std::{
@@ -25,63 +28,25 @@ pub(super) struct Processing {
 }
 
 impl Processing {
-    // A send precedes its owner's output in gate order, even at a post-fader tap.
-    // Propagate each solo both up and down the routing DAG without opening siblings.
     pub fn plan(
         channels: &[&Channel],
+        routes: &[ChannelRoutes],
         sources: usize,
-        outputs: &[usize],
         o: &mut Orchestra,
         disk: bool,
     ) -> Result<Self, CompileError> {
-        let last = channels.len() - 1;
-        let mut targets = vec![Vec::new(); channels.len()];
-        for (i, c) in channels.iter().enumerate() {
-            for entry in c.chains.iter().flatten() {
-                if let Entry::Send(send) = entry
-                    && send.enabled
-                {
-                    let target = if send.target.is_empty() {
-                        "Master"
-                    } else {
-                        &send.target
-                    };
-                    let Some(j) = (sources..=last).find(|&j| channels[j].name == target) else {
-                        return Err(error("Missing send target."));
-                    };
-                    if j <= i {
-                        return Err(error("Cyclic or backwards send."));
-                    }
-                    targets[i].push(j);
-                }
-            }
-            if i != last {
-                targets[i].push(outputs[i]);
-            }
-        }
-        let mut selected = vec![!channels[..last].iter().any(|c| c.solo); channels.len()];
-        let mut reaches_solo = vec![false; channels.len()];
-        for i in 0..last {
-            selected[i] |= channels[i].solo;
-            if selected[i] && !channels[i].muted {
-                for &j in &targets[i] {
-                    selected[j] = true;
+        for (i, routes) in routes.iter().enumerate() {
+            for &target in &routes.sends {
+                // Only submix and Master buses may receive emitted sends.
+                let Some(target) = target.filter(|&target| target >= sources) else {
+                    return Err(error("Missing send target."));
+                };
+                if target <= i {
+                    return Err(error("Cyclic or backwards send."));
                 }
             }
         }
-        for i in (0..last).rev() {
-            reaches_solo[i] = !channels[i].muted
-                && (channels[i].solo || targets[i].iter().any(|&j| reaches_solo[j]));
-        }
-        for (i, list) in targets.iter().enumerate() {
-            for &j in list {
-                o.gates.push(u8::from(
-                    !channels[i].muted && (selected[i] || reaches_solo[j]),
-                ));
-            }
-        }
-        o.gates
-            .push(u8::from(!channels[last].muted && selected[last]));
+        o.gates = compute_for_channels(channels, routes).gates;
         Ok(Self {
             disk,
             parameter: o.parameter_base,
@@ -143,12 +108,7 @@ impl Processing {
                         if !send.enabled {
                             continue;
                         }
-                        let target = if send.target.is_empty() {
-                            "Master"
-                        } else {
-                            &send.target
-                        };
-                        let target = super::routing::alias(target);
+                        let target = super::routing::alias(target_name(&send.target));
                         let gate = self.output_gate();
                         if !self.disk {
                             writeln!(dst, "kMixSendGain = {amount} * kMixGateState_{gate}")
