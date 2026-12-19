@@ -745,3 +745,17 @@ A group rename SHALL change the associated score group and mixer list atomically
 
 - **WHEN** a tail of 0.75 beats at 120 BPM is accepted, followed by a negative or nonfinite value
 - **THEN** the valid duration survives save and reload and extends the enabled render by 0.375 seconds. The invalid request creates no history
+
+### Requirement: Reversible mixer levels
+
+Native and WASM edits SHALL accept finite manual strip levels from −96 to +12 dB inclusive and preserve unrelated parameters, stored automation and mute state.
+
+#### Scenario: Precise change
+
+- **WHEN** a user sets a single manual channel to −12 dB and saves, undoes and redoes
+- **THEN** only its gain changes, its parameter ID survives and the reloaded render reproduces the saved gain. A −96 dB setting remains distinct from mute
+
+#### Scenario: Ineligible change
+
+- **WHEN** a request is out of range, malformed, stale or targets an automated level
+- **THEN** the command is rejected without changing any value, automation, history position or prepared playback

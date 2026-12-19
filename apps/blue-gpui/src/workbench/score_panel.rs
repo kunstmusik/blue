@@ -467,6 +467,7 @@ impl Workbench {
             let editor = project.read(cx);
             let edited = self.arrangement_dirty(cx)
                 || self.effect_dirty(cx)
+                || self.mixer_editing(cx)
                 || self.score_editor_draft(cx)
                 || self.property_draft(cx)
                 || editor.pending(cx)

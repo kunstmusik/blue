@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
+import { playbackReference } from './playback4.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
 const {
@@ -166,6 +167,40 @@ export function mixerCases({ add }) {
       { op: { type: 'setExtraRenderTime', beats: -1 }, changed: false, rejected: true },
     ],
   });
+  const mixer = linkedInput.value.getMixer();
+  const automatedTrack = mixer
+    .getAllSourceChannels()
+    .find((channel) => channel.getAssociation() === 'trk-1');
+  assert.ok(automatedTrack);
+  const automatedLevel = automatedTrack.getLevelParameter();
+  automatedLevel.setAutomationEnabled(true);
+  automatedLevel.addPoint(0, -9);
+  automatedLevel.addPoint(0.5, -18);
+  const level = (target, level, changed = true, rejected = false) => ({
+    op: { type: 'setChannelLevel', target: 'channel:' + target, level },
+    changed,
+    rejected,
+  });
+  add(
+    'manual and automated mixer levels across bypass and reload',
+    linkedInput.value.saveToString(),
+    {
+      mixerSteps: [
+        level('source', -12),
+        level('source', -12, false),
+        level('bus', -96),
+        level('master', 12),
+        level('master', 12.01, false, true),
+        level('bus', -96.01, false, true),
+        level('track', -6, false, true),
+        { op: { type: 'setEnabled', enabled: false }, changed: true },
+        level('source', -7.125),
+        level('track', 0, false, true),
+        { op: { type: 'setEnabled', enabled: true }, changed: true },
+        level('bus', -4.375),
+      ],
+    },
+  );
   add('muted solo four-gate wet-only return', canonical, {
     mixerSteps: [
       { op: { type: 'setChannelGates', target: 'channel:bus', solo: true }, changed: true },
@@ -207,14 +242,20 @@ export function mixerCases({ add }) {
   });
 }
 
-function setChannelParameterIds(channel, prefix) {
-  [
+function channelParameters(channel) {
+  return [
     channel.getLevelParameter(),
     channel.getPanParameter(),
     channel.getPanWidthParameter(),
     channel.getDualPanLeftParameter(),
     channel.getDualPanRightParameter(),
-  ].forEach((parameter, slot) => parameter.setUniqueId(`${prefix}-${slot}`));
+  ];
+}
+
+function setChannelParameterIds(channel, prefix) {
+  channelParameters(channel).forEach((parameter, slot) =>
+    parameter.setUniqueId(`${prefix}-${slot}`),
+  );
 }
 
 function channelsOf(mixer) {
@@ -351,6 +392,7 @@ export function mixerReference(name, xml, edits, load) {
   const gateAware = edits.some(({ op }) =>
     ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
   );
+  const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
   assert.equal(aliases.first.entry.getName(), aliases.second.entry.getName());
   assert.notEqual(aliases.first.entry.getCode(), aliases.second.entry.getCode());
   assert.ok(aliases.send.entry instanceof Send);
@@ -368,6 +410,13 @@ export function mixerReference(name, xml, edits, load) {
     const indicators = new Map(
       gateState?.channels.map((indicator, index) => [routeOrder[index], indicator]),
     );
+    const levelParameters = levelAware
+      ? playbackReference(project)
+          .realtimePlayback.parameters.filter(({ name }) => name === 'Volume')
+          .map(({ uniqueId, value, automationEnabled }) => ({ uniqueId, value, automationEnabled }))
+      : null;
+    if (levelParameters)
+      assert.equal(levelParameters.length, m.isEnabled() ? channelEntries.length : 0);
     return {
       state: {
         enabled: m.isEnabled(),
@@ -382,6 +431,8 @@ export function mixerReference(name, xml, edits, load) {
         channels: channelEntries.map(({ kind, channel }) => ({
           kind,
           name: channel.getName(),
+          level: channel.getLevel(),
+          levelAutomated: channel.getLevelParameter().isAutomationEnabled(),
           ...(gateAware && {
             muted: channel.isMuted(),
             solo: channel.isSolo(),
@@ -393,13 +444,30 @@ export function mixerReference(name, xml, edits, load) {
       },
       xml: project.saveToString(),
       csd: compilePair(project, () => project.saveToString()),
+      ...(levelAware && { levelParameters }),
     };
   }
 
   const before = snapshot(project);
   let previous = before;
   const steps = edits.map(({ op, changed, rejected }) => {
-    if (!rejected) {
+    if (op.type === 'setChannelLevel') {
+      const channel = channelAliases[op.target];
+      assert.ok(channel);
+      const parameter = channel.getLevelParameter();
+      // The native editor protects an automation-owned parameter. Electron's
+      // setter only provides the reference for eligible manual updates.
+      assert.equal(rejected, parameter.isAutomationEnabled() || op.level < -96 || op.level > 12);
+      if (!rejected) {
+        const ids = channelParameters(channel).map((p) => p.getUniqueId());
+        channel.setLevel(op.level);
+        assert.equal(parameter.getFixedValue(), op.level);
+        assert.deepEqual(
+          channelParameters(channel).map((p) => p.getUniqueId()),
+          ids,
+        );
+      }
+    } else if (!rejected) {
       if (op.type === 'setEnabled') {
         mixer.setEnabled(op.enabled);
       } else if (op.type === 'setExtraRenderTime') {
@@ -456,9 +524,13 @@ export function mixerReference(name, xml, edits, load) {
     }
     const current = snapshot(project);
     assert.equal(current.xml !== previous.xml, changed, op.type);
-    if (op.type === 'editEffect') {
+    if (['editEffect', 'setChannelLevel'].includes(op.type)) {
       for (const method of ['toCSD', 'toDiskCSD'])
-        assert.equal(current.csd[method] !== previous.csd[method], changed, method);
+        assert.equal(
+          current.csd[method] !== previous.csd[method],
+          changed && (op.type === 'editEffect' || mixer.isEnabled()),
+          method,
+        );
     }
     previous = current;
     return { ...current, changed };

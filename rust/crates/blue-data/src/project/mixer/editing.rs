@@ -1,7 +1,7 @@
-//! Read projections and reversible edits for authored mixer chains.
+//! Read projections and reversible edits for the authored mixer.
 use super::{
     Effect, EffectEdit, EffectSnapshot, Entry, LISTS, MASTER, MixerChannelSlot,
-    UNLINKED_ASSOCIATION, gates, valid_text,
+    UNLINKED_ASSOCIATION, automation::PARAMETERS, gates, valid_text,
 };
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
@@ -16,6 +16,7 @@ use std::{collections::HashSet, mem};
 
 const CHANNEL_PREFIX: &str = "mixer-channel:";
 const ENTRY_PREFIX: &str = "mixer-entry:";
+const LEVEL_INDEX: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +95,8 @@ pub struct MixerChannel {
     pub has_audible_route: bool,
     pub reaches_audible_output: bool,
     pub level: f64,
+    /// Whether the Volume parameter is owned by automation.
+    pub level_automated: bool,
     pub pre: Vec<MixerEntry>,
     pub post: Vec<MixerEntry>,
 }
@@ -135,6 +138,10 @@ pub enum MixerEdit {
             skip_serializing_if = "Option::is_none"
         )]
         solo: Option<bool>,
+    },
+    SetChannelLevel {
+        target: String,
+        level: f64,
     },
     SetEntryEnabled {
         target: String,
@@ -188,6 +195,7 @@ impl MixerEdit {
                 ..
             } => "Unsolo Channel",
             Self::SetChannelGates { .. } => "Update Mixer Channel",
+            Self::SetChannelLevel { .. } => "Set Channel Level",
             Self::SetEntryEnabled { enabled: true, .. } => "Enable Mixer Entry",
             Self::SetEntryEnabled { enabled: false, .. } => "Bypass Mixer Entry",
             Self::MoveEntry { .. } => "Move Mixer Chain Entry",
@@ -223,6 +231,10 @@ pub(in crate::project) enum MixerAction {
         key: NodeId,
         muted: Option<bool>,
         solo: Option<bool>,
+    },
+    RestoreChannelLevel {
+        key: NodeId,
+        level: f64,
     },
     SwapEffect {
         key: NodeId,
@@ -366,7 +378,8 @@ impl ProjectDocument {
                     has_included_send: indicator.has_included_send,
                     has_audible_route: indicator.has_audible_route,
                     reaches_audible_output: indicator.reaches_audible_output,
-                    level: channel.values[0],
+                    level: channel.values[LEVEL_INDEX],
+                    level_automated: channel.automation[LEVEL_INDEX].enabled,
                     pre,
                     post,
                 }
@@ -594,6 +607,37 @@ impl ProjectDocument {
                     solo: old_solo,
                 }
             }
+            MixerAction::Edit(MixerEdit::SetChannelLevel { target, level }) => {
+                let (key, slot) = self.resolve_mixer_channel(target)?;
+                let volume = &PARAMETERS[LEVEL_INDEX];
+                if !(volume.min..=volume.max).contains(level) {
+                    return Err(EditError::InvalidMixerChannelLevel);
+                }
+                let channel = project.mixer.channel(slot);
+                if channel.automation[LEVEL_INDEX].enabled {
+                    return Err(EditError::AutomatedMixerChannelLevel);
+                }
+                if *level == channel.values[LEVEL_INDEX] {
+                    return Ok(None);
+                }
+                let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                MixerAction::RestoreChannelLevel {
+                    key,
+                    level: mem::replace(&mut channel.values[LEVEL_INDEX], *level),
+                }
+            }
+            MixerAction::RestoreChannelLevel { key, level } => {
+                let slot = self
+                    .identities
+                    .mixer_channel_slot(*key)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                // The saved level can predate the authoring range.
+                MixerAction::RestoreChannelLevel {
+                    key: *key,
+                    level: mem::replace(&mut channel.values[LEVEL_INDEX], *level),
+                }
+            }
             MixerAction::Edit(MixerEdit::SetEntryEnabled { target, enabled })
             | MixerAction::RestoreEntryEnabled { target, enabled } => {
                 let (_, location) = self.resolve_mixer_entry(target)?;
@@ -716,8 +760,34 @@ impl ProjectDocument {
             }
         };
         self.identities.debug_validate(self.project().unwrap());
+        // Apply and replay both produce a private inverse. Inspect the same
+        // affected owner in either direction, without rebuilding the Score.
+        let project = self.project().unwrap();
+        let headers = match &inverse {
+            MixerAction::RestoreEnabled(_) | MixerAction::RestoreGroupNames { .. } => true,
+            MixerAction::RestoreChannelGates { key, .. }
+                if project.score.track_flags_use_mixer(project.mixer.enabled) =>
+            {
+                self.identities
+                    .mixer_channel_slot(*key)
+                    .is_some_and(|slot| {
+                        let channel = project.mixer.channel(slot);
+                        let id = &channel.association;
+                        project.mixer.track_header_slot(id) == Some(slot)
+                            && project
+                                .score
+                                .track_addresses()
+                                .any(|(_, track)| track == id)
+                    })
+            }
+            _ => false,
+        };
         *action = inverse;
-        Ok(Some(ChangeKind::Mixer))
+        Ok(Some(if headers {
+            ChangeKind::MixerAndScore
+        } else {
+            ChangeKind::Mixer
+        }))
     }
 
     fn mixer_chain_mut(&mut self, at: MixerEntryLocation) -> &mut Vec<Entry> {

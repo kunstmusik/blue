@@ -3,6 +3,7 @@ import {
   type BsbEdit,
   type BsbInterface,
   type HostSession,
+  type MixerEdit,
   type PianoFieldDefinition,
   type PianoFieldValue,
   type PianoNoteDetails,
@@ -17,6 +18,63 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const title: string = project.inspect().title;
     const undo = project.edit({ title });
     project.edit(undo);
+    const mixer = project.mixerSnapshot();
+    const channel = mixer.channels[0];
+    const entry = channel.pre[0];
+    const edits: MixerEdit[] = [
+      { type: 'setEnabled', enabled: !mixer.enabled },
+      { type: 'setExtraRenderTime', beats: mixer.extraRenderTime + 0.5 },
+      { type: 'renameGroup', association: channel.groupAssociation ?? 'group', name: 'Rhythm' },
+      { type: 'setChannelGates', target: channel.id, muted: true, solo: false },
+      { type: 'setChannelLevel', target: channel.id, level: -12 },
+      { type: 'setEntryEnabled', target: entry.id, enabled: !entry.enabled },
+      { type: 'moveEntry', target: entry.id, tap: 'post', index: 0 },
+      { type: 'removeEntry', target: entry.id },
+      {
+        type: 'editEffect',
+        target: entry.id,
+        edits: [
+          {
+            type: 'definition',
+            name: 'Gain',
+            inputs: 2,
+            outputs: 2,
+            modern: false,
+            code: '',
+            comments: '',
+          },
+        ],
+      },
+    ];
+    const mixerPatch = project.patch(null, {});
+    for (const op of edits) {
+      const accepted: boolean = project.applyMixer({
+        document: mixerPatch.document,
+        revision: project.revision(),
+        op,
+      });
+      if (accepted && op.type === 'setChannelLevel' && channel.levelAutomated)
+        throw new Error('A manual change must not replace automation');
+    }
+    // @ts-expect-error a strip level must be numeric
+    edits.push({ type: 'setChannelLevel', target: channel.id, level: '-12' });
+    // @ts-expect-error bypass takes a boolean
+    edits.push({ type: 'setEnabled', enabled: 1 });
+    // @ts-expect-error tail time uses beats
+    edits.push({ type: 'setExtraRenderTime', seconds: 0.75 });
+    // @ts-expect-error group operations require an association
+    edits.push({ type: 'renameGroup', name: 'Rhythm' });
+    // @ts-expect-error a supplied solo flag cannot be null
+    edits.push({ type: 'setChannelGates', target: channel.id, solo: null });
+    // @ts-expect-error entry bypass takes a boolean
+    edits.push({ type: 'setEntryEnabled', target: entry.id, enabled: 'true' });
+    // @ts-expect-error chain taps must be pre or post
+    edits.push({ type: 'moveEntry', target: entry.id, tap: 'tail', index: 0 });
+    // @ts-expect-error removal requires an entry key
+    edits.push({ type: 'removeEntry', index: 0 });
+    // @ts-expect-error internal effect restores cannot be replayed by the public API
+    edits.push({ type: 'editEffect', target: entry.id, edits: [{ type: 'restore' }] });
+
     for (const { target } of project.scoreTimeline()[0].layers[0].objects) {
       if (target !== null) project.patch(target, { scoreText: '' });
     }

@@ -222,18 +222,22 @@ impl Mixer {
         self.sources.iter().position(|channel| channel.name == name)
     }
 
+    fn track_header_slot(&self, association: &str) -> Option<MixerChannelSlot> {
+        self.channels()
+            .find(|(slot, channel)| {
+                *slot != MixerChannelSlot::Master && channel.association == association
+            })
+            .map(|(slot, _)| slot)
+    }
+
     pub(super) fn track_header_channel(&self, association: &str) -> Option<&Channel> {
-        self.sources
-            .iter()
-            .chain(&self.subs)
-            .find(|channel| channel.association == association)
+        self.track_header_slot(association)
+            .map(|slot| self.channel(slot))
     }
 
     pub(super) fn track_header_channel_mut(&mut self, association: &str) -> Option<&mut Channel> {
-        self.sources
-            .iter_mut()
-            .chain(&mut self.subs)
-            .find(|channel| channel.association == association)
+        let slot = self.track_header_slot(association)?;
+        Some(self.channel_mut(slot))
     }
 
     pub(super) fn source_rename_changes_assignment_route(

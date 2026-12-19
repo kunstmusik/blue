@@ -203,6 +203,7 @@ impl ProjectHistory {
             | ChangeKind::Layer
             | ChangeKind::Marker
             | ChangeKind::Mixer
+            | ChangeKind::MixerAndScore
             | ChangeKind::Placement
             | ChangeKind::Selection(_)
             | ChangeKind::Structure(_) => label,

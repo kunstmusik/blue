@@ -20,6 +20,10 @@ pub(super) struct MixerDraft {
 
 pub(super) enum Field {
     ExtraRenderTime,
+    Level {
+        target: String,
+        original: f64,
+    },
     GroupRename {
         association: String,
         error: Option<String>,
@@ -77,7 +81,7 @@ impl MixerPanel {
         self.start_draft(scope, field, current_name, window, cx);
     }
 
-    fn start_draft(
+    pub(super) fn start_draft(
         &mut self,
         scope: &Scope,
         kind: Field,
@@ -103,7 +107,8 @@ impl MixerPanel {
             return;
         }
         let input = cx.new(|cx| InputState::new(window, cx).default_value(value));
-        let on_blur = matches!(kind, Field::ExtraRenderTime);
+        self.cancel_level_drag(cx);
+        let on_blur = !matches!(kind, Field::GroupRename { .. });
         let events = crate::workbench::listeners::listen(
             cx,
             &input,
@@ -157,13 +162,28 @@ impl MixerPanel {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<ProjectOperation> {
-        let draft = self.draft.as_ref()?;
+    ) -> Result<Option<ProjectOperation>, ()> {
+        let draft = self.draft.as_ref().ok_or(())?;
         if !draft.scope.matches_host(self, window, cx) || draft.is_composing(cx) {
-            return None;
+            return Err(());
         }
         let text = draft.input.read(cx).value();
         let op = match &draft.kind {
+            Field::Level { target, original } => {
+                match super::number::parse_level(&text, *original) {
+                    Ok(Some(level)) => MixerEdit::SetChannelLevel {
+                        target: target.clone(),
+                        level,
+                    },
+                    Ok(None) => return Ok(None),
+                    Err(message) => {
+                        self.cancel_draft(window, cx);
+                        self.status = Some(message.into());
+                        cx.notify();
+                        return Err(());
+                    }
+                }
+            }
             Field::ExtraRenderTime => {
                 let Some(beats) = text
                     .trim()
@@ -174,7 +194,7 @@ impl MixerPanel {
                     self.cancel_draft(window, cx);
                     self.status = Some("Enter a finite nonnegative number of beats.".into());
                     cx.notify();
-                    return None;
+                    return Err(());
                 };
                 MixerEdit::SetExtraRenderTime { beats }
             }
@@ -191,7 +211,7 @@ impl MixerPanel {
                         *error = Some("Enter a nonempty group name other than \"null\".".into());
                     }
                     cx.notify();
-                    return None;
+                    return Err(());
                 }
                 MixerEdit::RenameGroup {
                     association: association.clone(),
@@ -199,7 +219,7 @@ impl MixerPanel {
                 }
             }
         };
-        Some(draft.scope.operation(op))
+        Ok(Some(draft.scope.operation(op)))
     }
 }
 
@@ -230,20 +250,15 @@ impl Workbench {
             // A dialog requires explicit confirmation, even on Save.
             return false;
         }
-        if draft.is_composing(cx) || !self.ready_for_arrangement(window, cx) {
-            return false;
-        }
-        if self.arrangement_dirty(cx)
-            || self.effect_dirty(cx)
-            || self.property_draft(cx)
-            || self.score_editor_draft(cx)
-            || self.timeline_renaming(cx)
-        {
-            crate::workbench::files::alert(
-                "Finish the other pending edit or press Escape in its field first.",
+        if draft.is_composing(cx)
+            || !self.ready_for_arrangement(window, cx)
+            || !self.allow_publication(
+                Some(crate::workbench::PreparedField::Mixer),
+                false,
                 window,
                 cx,
-            );
+            )
+        {
             return false;
         }
         let Some(pane) = self.pane_for(PanelKey::Mixer, cx) else {
@@ -253,12 +268,19 @@ impl Workbench {
         if !self.active_panel(id, cx) {
             return false;
         }
-        let Some(Some(op)) = self.in_panel_window(id, window, cx, |w, cx| {
+        let Some(Ok(op)) = self.in_panel_window(id, window, cx, |w, cx| {
             view.update(cx, |panel, cx| panel.prepare_draft(w, cx))
         }) else {
             return false;
         };
-        if !self.run_project_command(op.into(), window, cx) {
+        if let Some(op) = op
+            && !self.run_prepared_project_command(
+                op.into(),
+                Some(crate::workbench::PreparedField::Mixer),
+                window,
+                cx,
+            )
+        {
             return false;
         }
         self.in_panel_window(id, window, cx, |w, cx| {
@@ -268,7 +290,7 @@ impl Workbench {
     }
 
     // A Kit button keeps focus on the input. Validate its original request
-    // first. Only our own synchronous tail edit can advance the stamp here.
+    // first. Only our own synchronous numeric edit can advance the stamp here.
     pub(in crate::workbench) fn prepare_mixer_request(
         &mut self,
         request: &Request,

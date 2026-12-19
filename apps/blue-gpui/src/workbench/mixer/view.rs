@@ -2,6 +2,7 @@ use super::{
     Chain, MixerPanel,
     drafts::{Field, MixerDraft, format_beats},
     inserts::Scope,
+    level::MIN_HEIGHT as MIN_FADER_HEIGHT,
 };
 use crate::style::{palette, unit};
 use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
@@ -20,7 +21,8 @@ use gpui_kit::{
 
 const STRIP_WIDTH: f32 = 88.;
 // Group, name, mute/solo, two labeled chains, level and output.
-const MIN_STRIP_HEIGHT: f32 = 25. + 25. + 16. + 2. * (19. + CHAIN_HEIGHT) + 96. + 24.;
+const LEVEL_HEIGHT: f32 = 19. + MIN_FADER_HEIGHT + 20. + 2.;
+const MIN_STRIP_HEIGHT: f32 = 25. + 25. + 16. + 2. * (19. + CHAIN_HEIGHT) + LEVEL_HEIGHT + 24.;
 const CHAIN_HEIGHT: f32 = 50.;
 const INPUT_FILL: u32 = 0x0a0f1a;
 const STRIP_FILL: u32 = 0x0d1524;
@@ -208,6 +210,7 @@ impl Render for MixerPanel {
                     ),
             )
             .when_some(rename_dialog, |panel, dialog| panel.child(dialog))
+            .child(Self::capture_level_mouse(cx))
     }
 }
 
@@ -333,6 +336,7 @@ impl MixerPanel {
     ) -> Div {
         let master = channel.kind == MixerChannelKind::Master;
         let (display, is_fallback) = display_name_parts(channel, index);
+        let displayed_level = self.displayed_level(channel);
         div()
             .debug_selector(move || format!("mixer-strip-{index}"))
             .flex()
@@ -399,7 +403,20 @@ impl MixerPanel {
                 scope,
                 cx,
             ))
-            .child(level(channel.level, index))
+            .child(
+                div()
+                    .debug_selector(move || format!("mixer-level-{index}"))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h(unit(LEVEL_HEIGHT))
+                    .items_center()
+                    .border_y_1()
+                    .border_color(rgba(palette::DIVIDER))
+                    .child(section_label("LEVEL".into()))
+                    .child(self.fader(index, channel, &display, displayed_level, scope, cx))
+                    .child(self.level_readout(index, channel, displayed_level, scope, cx)),
+            )
             .child(self.chain_view(
                 Chain {
                     channel: index,
@@ -877,67 +894,6 @@ fn section_label(label: String) -> Div {
         .text_size(unit(11.))
         .text_color(rgb(LABEL_COLOR))
         .child(label)
-}
-
-fn level(db: f64, index: usize) -> Div {
-    // Same cubic dB taper as the Electron fader. Only the painted position
-    // is clamped, so the numeric readout preserves the authored value.
-    let fraction = if db.is_finite() {
-        ((db + 96.) / 108.).clamp(0., 1.).powi(3) as f32
-    } else {
-        0.
-    };
-    div()
-        .debug_selector(move || format!("mixer-level-{index}"))
-        .flex()
-        .flex_col()
-        .flex_1()
-        .min_h(unit(96.))
-        .items_center()
-        .border_y_1()
-        .border_color(rgba(palette::DIVIDER))
-        .child(section_label("LEVEL".into()))
-        .child(
-            div().flex_1().min_h_0().w(unit(24.)).py(unit(8.)).child(
-                div()
-                    .relative()
-                    .h_full()
-                    .w_full()
-                    .child(
-                        div()
-                            .absolute()
-                            .left(unit(11.))
-                            .top_0()
-                            .bottom_0()
-                            .w(unit(2.))
-                            .bg(rgba(palette::DIVIDER)),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .left(unit(1.))
-                            .top(relative(1. - fraction))
-                            .mt(unit(-5.))
-                            .w(unit(22.))
-                            .h(unit(10.))
-                            .rounded(unit(1.))
-                            .border_1()
-                            .border_color(rgb(INPUT_FILL))
-                            .bg(rgb(palette::FOREGROUND))
-                            .flex()
-                            .items_center()
-                            .child(div().w_full().h(unit(1.)).bg(rgb(palette::PANEL_HEADER))),
-                    ),
-            ),
-        )
-        .child(
-            div()
-                .flex_none()
-                .h(unit(20.))
-                .text_size(unit(11.))
-                .text_color(rgb(palette::MUTED))
-                .child(format!("{db:.2} dB")),
-        )
 }
 
 fn output(name: &str, index: usize) -> Div {

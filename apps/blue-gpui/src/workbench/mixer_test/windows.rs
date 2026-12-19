@@ -51,7 +51,7 @@ fn dial_top(child: &mut VisualTestContext) -> Point<Pixels> {
     at
 }
 
-fn double_click(view: &mut VisualTestContext, selector: &'static str) {
+pub(super) fn double_click(view: &mut VisualTestContext, selector: &'static str) {
     let position = view.debug_bounds(selector).unwrap().center();
     let button = MouseButton::Left;
     let modifiers = Modifiers::default();

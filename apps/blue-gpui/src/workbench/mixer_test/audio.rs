@@ -1,5 +1,6 @@
 use super::{ProjectEditor, STUDY, assert_history, click, key, project_key, setup_with_xml};
-use crate::engine::Player;
+use crate::{engine::Player, history::ProjectHistory};
+use blue_data::project::{ChangeKind, MixerEdit, ProjectDocument, ProjectOperation};
 use gpui_kit::{self as gpui, TestAppContext};
 
 const SAMPLE_RATE: u32 = 44_100;
@@ -41,19 +42,23 @@ fn offline_mixer_gates_and_tempo_tail_survive_project_history(cx: &mut TestAppCo
                 .unwrap()
         })
     };
-    let baseline = Wave::render(&disk_csd(cx), 0.5);
-    assert!((1470..=1480).contains(&baseline.peak), "{baseline:?}");
+    let render = |csd: &str, duration| {
+        assert!(csd.lines().any(|line| line == "t 0 120.0"));
+        Wave::render(csd, duration)
+    };
+    let baseline = render(&disk_csd(cx), 0.5);
+    assert!((1470..=1480).contains(&baseline.peak()), "{baseline:?}");
 
     // Solo excludes the dry path while leaving the incoming send audible.
     click(&mut view, "mixer-solo-1");
     assert_history(cx, &project, true, Some("Solo Channel"));
     let wet_csd = disk_csd(cx);
-    let wet = Wave::render(&wet_csd, 0.5);
-    assert!((488..=497).contains(&wet.peak), "{wet:?}");
+    let wet = render(&wet_csd, 0.5);
+    assert!((488..=497).contains(&wet.peak()), "{wet:?}");
 
     click(&mut view, "mixer-mute-1");
     let muted_solo_csd = disk_csd(cx);
-    assert_eq!(Wave::render(&muted_solo_csd, 0.5).peak, 0, "muted solo");
+    assert_eq!(render(&muted_solo_csd, 0.5).peak(), 0, "muted solo");
     project_key(&mut view, "alt-z");
     assert_eq!(disk_csd(cx), wet_csd);
     project_key(&mut view, "alt-shift-z");
@@ -62,7 +67,7 @@ fn offline_mixer_gates_and_tempo_tail_survive_project_history(cx: &mut TestAppCo
 
     // Master mute must silence the same wet path with the return unmuted.
     click(&mut view, "mixer-mute-2");
-    assert_eq!(Wave::render(&disk_csd(cx), 0.5).peak, 0, "Master mute");
+    assert_eq!(render(&disk_csd(cx), 0.5).peak(), 0, "Master mute");
     project_key(&mut view, "alt-z");
     assert_eq!(disk_csd(cx), wet_csd);
 
@@ -72,8 +77,8 @@ fn offline_mixer_gates_and_tempo_tail_survive_project_history(cx: &mut TestAppCo
     key(&mut view, "enter");
     assert_history(cx, &project, true, Some("Set Extra Render Time"));
     let tail_csd = disk_csd(cx);
-    let tail = Wave::render(&tail_csd, 0.875);
-    assert_eq!(tail.peak, wet.peak);
+    let tail = render(&tail_csd, 0.875);
+    assert_eq!(tail.peak(), wet.peak());
     Wave::assert_duration(tail.frames - wet.frames, 0.375);
 
     project_key(&mut view, "s");
@@ -85,27 +90,129 @@ fn offline_mixer_gates_and_tempo_tail_survive_project_history(cx: &mut TestAppCo
     assert_eq!(doc.project().unwrap().save_xml(), saved_xml);
     let reopened_csd = doc.to_disk_csd().unwrap();
     assert_eq!(reopened_csd, tail_csd);
-    assert_eq!(Wave::render(&reopened_csd, 0.875), tail);
+    assert_eq!(render(&reopened_csd, 0.875), tail);
 
     // Bypass restores the instrument's unscaled direct output even when
     // Master is muted and a tail duration is still stored in the project.
     click(&mut view, "mixer-mute-2");
     click(&mut view, "mixer-enabled");
     assert_history(cx, &project, true, Some("Disable Mixer"));
-    let bypass = Wave::render(&disk_csd(cx), 0.5);
-    assert!((5238..=5248).contains(&bypass.peak), "{bypass:?}");
+    let bypass = render(&disk_csd(cx), 0.5);
+    assert!((5238..=5248).contains(&bypass.peak()), "{bypass:?}");
+}
+
+#[test]
+#[ignore = "requires the current Blue Engine with Csound 7, temporary WAV files only"]
+fn offline_mixer_level_attenuates_the_source_and_survives_reload() {
+    // One dry source with no sends, routed through the fixture's constant
+    // Master inserts. The fader is the only change between the first two renders.
+    let mut doc = ProjectDocument::default();
+    assert!(doc.load_xml(STUDY, "mixer level study", "mixer-level").ok);
+    let source = doc
+        .mixer_snapshot()
+        .channels
+        .into_iter()
+        .find(|channel| channel.name == "1")
+        .unwrap();
+    assert_eq!(source.level, 0.0);
+    assert!(!source.muted);
+    let mut history = ProjectHistory::new(doc);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("mixer-level.blue");
+    let render_saved = |history: &ProjectHistory| {
+        let doc = history.document();
+        let csd = doc.to_disk_csd().unwrap();
+        // The study's render span is one beat at 60 BPM, even though
+        // its tone lasts only half a beat.
+        let before = Wave::render(&csd, 1.0);
+        let xml = doc.project().unwrap().save_xml();
+        std::fs::write(&path, &xml).unwrap();
+        let reopened = ProjectEditor::open(path.clone(), true);
+        let doc = reopened.history().unwrap().document();
+        assert_eq!(doc.project().unwrap().save_xml(), xml);
+        let reopened_csd = doc.to_disk_csd().unwrap();
+        assert_eq!(reopened_csd, csd);
+        assert_eq!(Wave::render(&reopened_csd, 1.0), before);
+        before
+    };
+    assert!(!history.dirty());
+    let unity = render_saved(&history);
+    let unity_csd = history.document().to_disk_csd().unwrap();
+    assert!(
+        unity.peaks.iter().all(|peak| (982..=984).contains(peak)),
+        "{unity:?}"
+    );
+
+    let edit = MixerEdit::SetChannelLevel {
+        target: source.id.clone(),
+        level: -12.0,
+    };
+    let label = edit.label();
+    let patch = history.document().mixer_patch(edit);
+    assert!(matches!(
+        history
+            .perform(ProjectOperation::Mixer(patch), label, &[], None)
+            .unwrap(),
+        Some(ChangeKind::Mixer)
+    ));
+    assert!(history.dirty());
+    assert_eq!(history.undo_label(), Some("Set Channel Level"));
+    let attenuated = render_saved(&history);
+    let attenuated_csd = history.document().to_disk_csd().unwrap();
+    let expected = 10_f64.powf(-12.0 / 20.0);
+    for (channel, (unity_peak, attenuated_peak)) in
+        unity.peaks.into_iter().zip(attenuated.peaks).enumerate()
+    {
+        let unity_peak = f64::from(unity_peak);
+        let ratio = f64::from(attenuated_peak) / unity_peak;
+        eprintln!(
+            "Source output {channel}, unity {unity_peak}, -12 dB {attenuated_peak}, ratio {ratio}"
+        );
+        // Allow one 16-bit PCM count of error in each peak. Propagating both
+        // errors through the ratio gives about 0.00128 at this fixture's amplitude.
+        let tolerance = (1.0 + expected) / unity_peak;
+        assert!(
+            (ratio - expected).abs() <= tolerance,
+            "channel {channel}: {ratio} vs {expected}"
+        );
+    }
+
+    history.mark_saved(history.state());
+    assert!(!history.dirty());
+    history.travel(false).unwrap().unwrap();
+    assert!(history.dirty());
+    assert_eq!(history.document().to_disk_csd().unwrap(), unity_csd);
+    history.travel(true).unwrap().unwrap();
+    assert!(!history.dirty());
+    assert_eq!(history.document().to_disk_csd().unwrap(), attenuated_csd);
+
+    let mute = MixerEdit::SetChannelGates {
+        target: source.id,
+        muted: Some(true),
+        solo: None,
+    };
+    let label = mute.label();
+    let patch = history.document().mixer_patch(mute);
+    history
+        .perform(ProjectOperation::Mixer(patch), label, &[], None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(render_saved(&history).peaks, [0, 0]);
 }
 
 #[derive(Debug, PartialEq, Eq)]
 struct Wave {
     frames: usize,
-    peak: u16,
+    peaks: [u16; 2],
 }
 
 impl Wave {
+    fn peak(&self) -> u16 {
+        self.peaks[0].max(self.peaks[1])
+    }
+
     fn render(csd: &str, duration: f64) -> Self {
-        assert!(csd.lines().any(|line| line == "t 0 120.0"));
-        // One frame per control period avoids rounding to a full audio block.
+        // One frame per control period lets us check duration to a single frame.
         assert!(csd.lines().any(|line| line == "ksmps=1"));
         let bytes = Player::render_test_wave(csd);
         assert_eq!(&bytes[..4], b"RIFF");
@@ -126,15 +233,17 @@ impl Wave {
                 b"data" => {
                     assert!(format_checked, "WAV format chunk must precede data");
                     assert_eq!(body.len() % 4, 0, "incomplete stereo frame");
+                    let mut peaks = [0; 2];
+                    let (frames, _) = body.as_chunks::<4>();
+                    for &[left_low, left_high, right_low, right_high] in frames {
+                        peaks[0] =
+                            peaks[0].max(i16::from_le_bytes([left_low, left_high]).unsigned_abs());
+                        peaks[1] = peaks[1]
+                            .max(i16::from_le_bytes([right_low, right_high]).unsigned_abs());
+                    }
                     let wave = Self {
-                        frames: body.len() / 4,
-                        peak: body
-                            .as_chunks::<2>()
-                            .0
-                            .iter()
-                            .map(|v| i16::from_le_bytes(*v).unsigned_abs())
-                            .max()
-                            .unwrap(),
+                        frames: frames.len(),
+                        peaks,
                     };
                     Self::assert_duration(wave.frames, duration);
                     return wave;

@@ -264,3 +264,95 @@ test(
     );
   },
 );
+
+test(
+  'mixer wrapper applies precise manual levels and protects automated levels',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(fixture, 'utf8').replace(
+      '<effectsChain bin="pre"/><effectsChain bin="post"/>',
+      `<effectsChain bin="pre"/><effectsChain bin="post"/>
+        <parameter name="Volume" uniqueId="automated-volume" label="dB" min="-96" max="12"
+                   automationEnabled="true" value="-12" curve="STEP">
+          <points><point time="0" value="-12"/><point time="1" value="-6"/></points>
+        </parameter>`,
+    );
+    const report = doc.load(xml, 'levels.blue', 'levels');
+    assert.ok(report.ok, JSON.stringify(report.diagnostics));
+
+    const [source, bus, master] = doc.mixerSnapshot().channels;
+    assert.deepEqual(
+      [source.levelAutomated, bus.levelAutomated, master.levelAutomated],
+      [true, false, false],
+    );
+    const patch = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op };
+    };
+    const apply = (op) => doc.applyMixer(patch(op));
+    const edit = { type: 'setChannelLevel', target: master.id, level: -12.3456789 };
+    const originalXml = doc.saveXml();
+    const originalRevision = doc.revision();
+    const originalCsd = await doc.compile();
+    const stillCompiling = doc.compile();
+
+    for (const invalid of [
+      ['setChannelLevel', master.id, -12],
+      { type: edit.type, target: master.id },
+      { ...edit, level: null },
+      { ...edit, level: '-12' },
+      { ...edit, extra: 1 },
+      { type: 'restoreChannelLevel', key: master.id, level: 24.125 },
+    ]) {
+      assert.throws(() => apply(invalid));
+    }
+    const { document, revision, op } = patch(edit);
+    assert.throws(() => doc.applyMixer([document, revision, op]));
+    for (const level of [NaN, Infinity, -Infinity]) {
+      assert.throws(() => apply({ ...edit, level }), TypeError);
+    }
+    for (const level of [-96.01, 12.01]) {
+      assert.throws(() => apply({ ...edit, level }), /level.*finite number/i);
+    }
+    assert.throws(() => apply({ ...edit, target: source.id }), /level.*automation/i);
+    assert.throws(() => apply({ ...edit, target: master.pre[0].id }), /target/i);
+    assert.equal(apply({ ...edit, level: master.level }), false);
+    assert.equal(doc.revision(), originalRevision);
+    assert.equal(doc.saveXml(), originalXml);
+    assert.equal(await stillCompiling, originalCsd);
+
+    const stale = patch(edit);
+    const staleCompilation = doc.compile();
+    assert.equal(doc.applyMixer(stale), true);
+    await assert.rejects(staleCompilation, { name: 'AbortError' });
+    assert.throws(() => doc.applyMixer(stale), /stale/i);
+    assert.deepEqual(doc.mixerSnapshot().channels, [source, bus, { ...master, level: edit.level }]);
+    const saved = doc.saveXml();
+    const changedCsd = await doc.compile();
+    assert.notEqual(changedCsd, originalCsd);
+    assert.ok(doc.load(saved, 'levels-saved.blue', 'levels-reload').ok);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), changedCsd);
+
+    const [reopenedSource, reopenedBus, reopenedMaster] = doc.mixerSnapshot().channels;
+    assert.equal(reopenedSource.levelAutomated, true);
+    assert.equal(reopenedMaster.level, edit.level);
+    assert.equal(apply({ type: 'setEnabled', enabled: false }), true);
+    const bypassedRevision = doc.revision();
+    assert.throws(() => apply({ ...edit, target: reopenedSource.id }), /level.*automation/i);
+    assert.equal(doc.revision(), bypassedRevision);
+    assert.equal(apply({ ...edit, target: reopenedBus.id, level: -96 }), true);
+    const bypassed = doc.mixerSnapshot();
+    assert.equal(bypassed.enabled, false);
+    assert.equal(bypassed.channels[1].level, -96);
+    assert.equal(bypassed.channels[1].muted, false);
+  },
+);

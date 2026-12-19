@@ -2,6 +2,8 @@
 //! committed mixer data, and Workbench publishes edits through history.
 mod drafts;
 mod inserts;
+mod level;
+mod number;
 mod view;
 
 use super::{PanelKey, Workbench};
@@ -12,6 +14,8 @@ use blue_data::project::{
 pub(super) use drafts::FinishDraft;
 use drafts::MixerDraft;
 use gpui_kit::*;
+use level::{Fader, LevelDrag};
+use std::collections::HashMap;
 #[cfg(test)]
 pub(in crate::workbench) use view::{display_name as view_display_name, mute_tooltip};
 
@@ -26,6 +30,8 @@ pub(super) struct MixerPanel {
     draft: Option<MixerDraft>,
     status: Option<String>,
     chains: Vec<[ChainState; 2]>,
+    faders: HashMap<String, Fader>,
+    level_drag: Option<LevelDrag>,
     scroll: ScrollHandle,
     host: Option<AnyWindowHandle>,
     presentation: u64,
@@ -162,6 +168,8 @@ impl MixerPanel {
             draft: None,
             status: None,
             chains: Vec::new(),
+            faders: HashMap::new(),
+            level_drag: None,
             scroll: ScrollHandle::default(),
             host: None,
             presentation: 0,
@@ -181,6 +189,7 @@ impl MixerPanel {
         self.host = host;
         self.presentation += 1;
         self.draft = None;
+        self.level_drag = None;
         cx.notify();
     }
 
@@ -199,11 +208,13 @@ impl MixerPanel {
         if stamp.as_ref() == previous {
             return;
         }
+        self.level_drag = None;
         if stamp.as_ref().map(|p| &p.document) != previous.map(|p| &p.document) {
             self.selected = None;
             self.status = None;
             self.draft = None;
             self.chains.clear();
+            self.faders.clear();
         } else if let Some(next_stamp) = stamp.as_ref()
             && self
                 .draft
@@ -228,6 +239,19 @@ impl MixerPanel {
                 scroll: ScrollHandle::new(),
             })
         });
+        let mut previous_faders = std::mem::take(&mut self.faders);
+        self.faders = self
+            .state
+            .iter()
+            .flat_map(|state| &state.mixer.channels)
+            .map(|channel| {
+                let id = channel.id.clone();
+                let control = previous_faders
+                    .remove(&id)
+                    .unwrap_or_else(|| Fader::new(cx));
+                (id, control)
+            })
+            .collect();
         cx.notify();
     }
 

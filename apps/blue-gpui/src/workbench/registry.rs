@@ -214,6 +214,11 @@ impl Workbench {
         let Some(tab) = self.pane_for(key, cx) else {
             return;
         };
+        // Revealing a sibling can detach Mixer before its input receives
+        // Blur, including when a floating frame dispatches the command.
+        if key != PanelKey::Mixer && !self.settle_mixer(None, window, cx) {
+            return;
+        }
         if self.slideout(cx).is_some_and(|(_, _, _, pane)| pane != tab) {
             self.dismiss_slideout(window, cx);
             if self.slideout(cx).is_some() {

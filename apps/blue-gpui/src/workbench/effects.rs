@@ -59,10 +59,13 @@ impl Workbench {
     }
 
     pub(super) fn effect_dirty(&self, cx: &App) -> bool {
-        self.effects
-            .open
-            .values()
-            .any(|slot| slot.surface.read(cx).pending_field(cx))
+        self.other_effect_dirty(None, cx)
+    }
+
+    pub(super) fn other_effect_dirty(&self, except: Option<&str>, cx: &App) -> bool {
+        self.effects.open.iter().any(|(key, slot)| {
+            Some(key.as_str()) != except && slot.surface.read(cx).pending_field(cx)
+        })
     }
 
     pub(super) fn effect_editing(&self, cx: &App) -> bool {
@@ -128,24 +131,12 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self
-            .effects
-            .open
-            .iter()
-            .any(|(key, slot)| key != target && slot.surface.read(cx).pending_field(cx))
-            || self.arrangement_dirty(cx)
-            || self.property_draft(cx)
-            || self.score_editor_draft(cx)
-            || self.timeline_renaming(cx)
-        {
-            files::alert(
-                "Finish the other pending field or press Escape in it before applying an effect edit.",
-                window,
-                cx,
-            );
-            return false;
-        }
-        self.run_prepared_project_command(op.into(), window, cx)
+        self.run_prepared_project_command(
+            op.into(),
+            Some(super::PreparedField::Effect(target)),
+            window,
+            cx,
+        )
     }
 
     pub(super) fn settle_effects(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {

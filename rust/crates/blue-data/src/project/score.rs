@@ -135,7 +135,7 @@ impl Score {
         }
     }
 
-    fn track_flags_use_mixer(&self, mixer_enabled: bool) -> bool {
+    pub(super) fn track_flags_use_mixer(&self, mixer_enabled: bool) -> bool {
         mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio)
     }
 

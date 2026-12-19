@@ -966,13 +966,151 @@ fn empty_linked_track_names_round_trip_and_reject_invalid_roles_or_links() {
 }
 
 #[test]
-fn gate_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
+fn channel_level_history_preserves_legacy_values_keys_and_volume_curves() {
+    let xml = STUDY
+        .replacen(
+            "<level>0</level><muted>false</muted>",
+            "<level>24.125</level><muted>true</muted>",
+            1,
+        )
+        .replacen(
+            r#"<effectsChain bin="pre"/><effectsChain bin="post"/>"#,
+            r#"<effectsChain bin="pre"/><effectsChain bin="post"/>
+            <parameter name="Volume" uniqueId="source-volume" label="dB" min="-96" max="12"
+                       automationEnabled="false" value="-9" curve="STEP">
+              <points><point time="0" value="-9"/><point time="1" value="-5"/></points>
+            </parameter>"#,
+            1,
+        );
+    let mut doc = load(&xml);
+    let original_xml = save(&doc);
+    let original = doc.mixer_snapshot();
+    let saved_state = doc.history_state();
+    let target = &original.channels[0].id;
+    assert_eq!(original.channels[0].level, 24.125);
+    assert!(original.channels[0].muted);
+    assert!(!original.channels[0].level_automated);
+
+    for (level, xml_value) in [
+        (-96.0, "-96.0"),
+        (0.0, "0.0"),
+        (12.0, "12.0"),
+        (-12.3456789, "-12.3456789"),
+    ] {
+        let edit = MixerEdit::SetChannelLevel {
+            target: target.clone(),
+            level,
+        };
+        assert_eq!(edit.label(), "Set Channel Level");
+        let committed = submit(&mut doc, edit.clone()).unwrap().unwrap();
+        assert_eq!(committed.kind, ChangeKind::Mixer);
+        let edited_state = doc.history_state();
+        assert_ne!(edited_state, saved_state);
+        let mut expected = original.clone();
+        expected.channels[0].level = level;
+        assert_eq!(doc.mixer_snapshot(), expected);
+        let expected_xml = original_xml
+            .replacen(
+                "<level>24.125</level>",
+                &format!("<level>{xml_value}</level>"),
+                1,
+            )
+            .replacen(r#"value="24.125""#, &format!(r#"value="{xml_value}""#), 1);
+        assert_eq!(save(&doc), expected_xml);
+        assert_eq!(save(&load(&expected_xml)), expected_xml);
+        let before_noop = doc.revision();
+        assert!(submit(&mut doc, edit).unwrap().is_none());
+        assert_eq!(doc.revision(), before_noop);
+
+        let redo = doc.replay(&committed.inverse).unwrap();
+        assert_eq!(doc.history_state(), saved_state);
+        assert_eq!(doc.mixer_snapshot(), original);
+        assert_eq!(save(&doc), original_xml);
+        let undo = doc.replay(&redo.inverse).unwrap();
+        assert_eq!(doc.history_state(), edited_state);
+        assert_eq!(doc.mixer_snapshot(), expected);
+        assert_eq!(save(&doc), expected_xml);
+        doc.replay(&undo.inverse).unwrap();
+    }
+}
+
+#[test]
+fn level_rejection_preserves_redo_and_automation_even_when_bypassed() {
+    let xml = STUDY.replacen(
+        r#"<effectsChain bin="pre"/><effectsChain bin="post"/>"#,
+        r#"<effectsChain bin="pre"/><effectsChain bin="post"/>
+        <parameter name="Volume" uniqueId="automated-volume" label="dB" min="-96" max="12"
+                   automationEnabled="true" value="-12" curve="STEP">
+          <points><point time="0" value="-12"/><point time="1" value="-6"/></points>
+        </parameter>"#,
+        1,
+    );
+    let mut doc = load(&xml);
+    let original = doc.mixer_snapshot();
+    let [automated, manual, master] = original.channels.as_slice() else {
+        panic!("expected three mixer strips");
+    };
+    assert!(automated.level_automated);
+    assert!(!manual.level_automated);
+    assert!(!master.level_automated);
+
+    let edit = |target: &str, level| MixerEdit::SetChannelLevel {
+        target: target.into(),
+        level,
+    };
+    let stale = doc.mixer_patch(edit(&manual.id, 1.0));
+    assert_eq!(
+        submit(&mut doc, edit(&automated.id, automated.level)).unwrap_err(),
+        EditError::AutomatedMixerChannelLevel
+    );
+    submit(&mut doc, MixerEdit::SetEnabled { enabled: false })
+        .unwrap()
+        .unwrap();
+    let bypassed = doc.mixer_snapshot();
+    let manual_change = submit(&mut doc, edit(&manual.id, -12.0)).unwrap().unwrap();
+    let redo = doc.replay(&manual_change.inverse).unwrap();
+    let before = (save(&doc), doc.revision(), doc.history_state());
+    assert!(doc.mixer_snapshot().channels[0].level_automated);
+
+    for level in [-96.01, 12.01, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(
+            submit(&mut doc, edit(&manual.id, level)).unwrap_err(),
+            EditError::InvalidMixerChannelLevel
+        );
+    }
+    assert_eq!(
+        submit(&mut doc, edit(&automated.id, -24.0)).unwrap_err(),
+        EditError::AutomatedMixerChannelLevel
+    );
+    assert_eq!(
+        submit(&mut doc, edit(&master.pre[0].id, -12.0)).unwrap_err(),
+        EditError::InvalidMixerChannelTarget
+    );
+    assert_eq!(
+        doc.submit(ProjectOperation::Mixer(stale)).unwrap_err(),
+        EditError::StaleRevision
+    );
+    assert!(
+        submit(&mut doc, edit(&manual.id, manual.level))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!((save(&doc), doc.revision(), doc.history_state()), before);
+    doc.replay(&redo.inverse).unwrap();
+    let mut expected = bypassed;
+    expected.channels[1].level = -12.0;
+    assert_eq!(doc.mixer_snapshot(), expected);
+}
+
+#[test]
+fn mixer_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
     for valid in [
         r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","solo":false}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"setChannelGates","target":"c","muted":true,"solo":false}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"renameGroup","association":"g","name":"Drums"}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"setExtraRenderTime","beats":0.75}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":-12.345}}"#,
     ] {
         assert!(serde_json::from_str::<MixerPatch>(valid).is_ok(), "{valid}");
     }
@@ -995,6 +1133,15 @@ fn gate_wire_shapes_reject_unknown_fields_arrays_and_inverses() {
         r#"{"document":"d","revision":1,"op":{"type":"restoreExtraRenderTime","beats":1.0}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"renameGroup","association":"g","name":"x","extra":1}}"#,
         r#"{"document":"d","revision":1,"op":{"type":"setExtraRenderTime","beats":0.5,"value":0.5}}"#,
+        r#"["d",1,{"type":"setChannelLevel","target":"c","level":-12}]"#,
+        r#"{"document":"d","revision":1,"op":["setChannelLevel","c",-12]}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":null}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":"-12"}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":1e400}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":-12,"level":0}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"setChannelLevel","target":"c","level":-12,"extra":1}}"#,
+        r#"{"document":"d","revision":1,"op":{"type":"restoreChannelLevel","key":"c","level":24.125}}"#,
     ] {
         assert!(
             serde_json::from_str::<MixerPatch>(invalid).is_err(),

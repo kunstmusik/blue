@@ -134,6 +134,7 @@ export interface MixerChannel {
   hasAudibleRoute: boolean;
   reachesAudibleOutput: boolean;
   level: number;
+  levelAutomated: boolean;
   pre: MixerEntry[];
   post: MixerEntry[];
 }
@@ -168,6 +169,7 @@ export type MixerEdit =
   | { type: 'setExtraRenderTime'; beats: number }
   | { type: 'renameGroup'; association: string; name: string }
   | { type: 'setChannelGates'; target: string; muted?: boolean; solo?: boolean }
+  | { type: 'setChannelLevel'; target: string; level: number }
   | {
       type: 'setEntryEnabled';
       target: string;

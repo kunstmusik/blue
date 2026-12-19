@@ -69,7 +69,7 @@ fn position(t: &Transport, beat: f64, seconds: f64, unit: &str) -> String {
 
 // JS toFixed rounds exact ties away from zero. At one and two decimal
 // places the binary-representable ties are odd multiples of 1/4 and 1/8.
-fn fixed(value: f64, digits: usize) -> String {
+pub(in crate::workbench) fn fixed(value: f64, digits: usize) -> String {
     let tie = (value * (2_u32.pow(digits as u32) as f64)).fract().abs() == 0.5;
     let value = if tie {
         value.abs().next_up().copysign(value)

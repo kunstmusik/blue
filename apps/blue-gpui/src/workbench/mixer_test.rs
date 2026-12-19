@@ -1,6 +1,9 @@
 //! Exercise mixer commands through the workbench, including history and publication.
 mod audio;
 mod definition;
+mod history;
+mod level;
+mod number;
 mod windows;
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::open_score;
@@ -366,7 +369,7 @@ fn mixer_remove_requires_confirmation_and_preserves_a_new_draft(cx: &mut TestApp
     assert_history(cx, &project, false, None);
 }
 
-fn linked_study_xml() -> String {
+pub(super) fn linked_study_xml() -> String {
     STUDY
         .replacen("<score>", r#"<score trackLayerMuteSoloMode="audio">"#, 1)
         .replace(

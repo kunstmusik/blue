@@ -132,3 +132,90 @@ fn timeline_redraw_baseline(cx: &mut TestAppContext) {
         block.left() + px(100.)
     );
 }
+
+// Count projection rebuilds separately from regular paint and general edits.
+// Mixer operations all invalidate playback, but only linked headers and
+// their group titles require a new keyed Score walk.
+#[gpui::test]
+fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    use blue_data::project::{MixerEdit, ProjectOperation};
+    let (_dir, shell, project, mut view) =
+        setup(cx, &crate::workbench::mixer_test::linked_study_xml());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let channels = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .mixer_snapshot()
+            .channels
+    });
+    work(&timeline, &mut view);
+    for (edit, expected) in [
+        (
+            MixerEdit::SetChannelLevel {
+                target: channels[0].id.clone(),
+                level: -12.,
+            },
+            0,
+        ),
+        (MixerEdit::SetExtraRenderTime { beats: 0.75 }, 0),
+        (
+            MixerEdit::SetChannelGates {
+                target: channels[4].id.clone(),
+                muted: Some(true),
+                solo: None,
+            },
+            0,
+        ),
+        (
+            MixerEdit::SetEntryEnabled {
+                target: channels[4].pre[0].id.clone(),
+                enabled: false,
+            },
+            0,
+        ),
+        (
+            MixerEdit::SetChannelGates {
+                target: channels[0].id.clone(),
+                muted: Some(true),
+                solo: None,
+            },
+            1,
+        ),
+        (
+            MixerEdit::RenameGroup {
+                association: "grp-1".into(),
+                name: "Rhythm".into(),
+            },
+            1,
+        ),
+        (MixerEdit::SetEnabled { enabled: false }, 1),
+    ] {
+        let label = edit.label();
+        let patch = cx.read(|cx| {
+            project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .mixer_patch(edit)
+        });
+        for command in [
+            Command::from(ProjectOperation::Mixer(patch)),
+            Command::Undo,
+            Command::Redo,
+        ] {
+            view.update(|w, cx| {
+                shell.update(cx, |wb, cx| {
+                    assert!(wb.apply_project_command(command, w, cx))
+                })
+            });
+            let measured = work(&timeline, &mut view);
+            eprintln!("{label}: {measured:?}");
+            assert_eq!(measured.score_changes, expected, "{label}");
+        }
+    }
+}

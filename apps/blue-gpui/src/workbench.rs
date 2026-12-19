@@ -194,6 +194,14 @@ struct ProjectPanels {
     score_editor: Option<ScorePanel>,
 }
 
+/// The inline owner has already validated its field and its presentation.
+/// Other fields must stay recoverable until this publication succeeds.
+#[derive(Clone, Copy)]
+enum PreparedField<'a> {
+    Mixer,
+    Effect(&'a str),
+}
+
 pub struct Workbench {
     main_window: AnyWindowHandle,
     frames: frames::Frames,
@@ -255,7 +263,9 @@ impl Workbench {
             window,
             |this, player, window, cx| {
                 if Self::owns_window(window, cx) {
-                    if player.read(cx).failed {
+                    // A background failure must not displace a sibling tab
+                    // that still owns unsaved text. Output remains available.
+                    if player.read(cx).failed && !this.mixer_editing(cx) {
                         this.show_output(window, cx);
                     }
                     cx.notify();
@@ -517,14 +527,24 @@ impl Workbench {
             let id = tab.entity_id().into();
             // Layer and marker editors publish on blur and relinquish their text.
             // Prevent them from starting while Mixer has a competing draft.
-            subscriptions.push(Self::observe_main(cx, view, window, |this, _, _, cx| {
-                if let Some(timeline) = &this.timeline {
-                    let editing = this.mixer_editing(cx);
-                    if timeline.read(cx).mixer_draft != editing {
+            let mut editing = false;
+            subscriptions.push(Self::observe_main(
+                cx,
+                view,
+                window,
+                move |this, _, window, cx| {
+                    let next = this.mixer_editing(cx);
+                    if editing == next {
+                        return;
+                    }
+                    editing = next;
+                    if let Some(timeline) = &this.timeline {
                         timeline.update(cx, |t, _| t.mixer_draft = editing);
                     }
-                }
-            }));
+                    this.update_edited(window, cx);
+                    cx.notify();
+                },
+            ));
             subscriptions.push(Self::subscribe_main(
                 cx,
                 &tab,
@@ -924,6 +944,29 @@ impl Workbench {
         })
     }
 
+    fn redo_blocked_by_draft(&self, cx: &App) -> bool {
+        self.mixer_editing(cx)
+            || self.score_editor_draft(cx)
+            || self.arrangement_dirty(cx)
+            || self.effect_dirty(cx)
+    }
+
+    fn history_actions(&self, project: Option<&ProjectEditor>, cx: &App) -> (bool, bool) {
+        let Some(history) = project
+            .filter(|p| !p.pending(cx))
+            .and_then(ProjectEditor::history)
+        else {
+            return (false, false);
+        };
+        let blocks_redo = self.redo_blocked_by_draft(cx);
+        let can_undo = blocks_redo
+            || self.property_draft(cx)
+            || self.timeline_renaming(cx)
+            || history.undo_label().is_some();
+        let can_redo = !blocks_redo && history.redo_label().is_some();
+        (can_undo, can_redo)
+    }
+
     fn project_command(&mut self, cmd: Command<'_>, window: &mut Window, cx: &mut Context<Self>) {
         self.apply_project_command(cmd, window, cx);
     }
@@ -957,14 +1000,9 @@ impl Workbench {
         {
             return self.run_project_command(cmd, window, cx);
         }
-        // Publishing a score editor draft would drop the redo branch before we
+        // Publishing an editor draft would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
-        if matches!(cmd, Command::Redo)
-            && (self.mixer_editing(cx)
-                || self.score_editor_draft(cx)
-                || self.arrangement_dirty(cx)
-                || self.effect_dirty(cx))
-        {
+        if matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx) {
             return false;
         }
         // Publishing a property changes the revision. A previously prepared
@@ -1029,57 +1067,68 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if matches!(cmd, Command::Operation(..)) && self.effect_dirty(cx) {
-            files::alert(
-                "Finish the edit in the effect window or press Escape there before applying another change.",
-                window,
-                cx,
-            );
-            return false;
-        }
-        self.run_prepared_project_command(cmd, window, cx)
+        self.run_prepared_project_command(cmd, None, window, cx)
     }
 
-    // Effect fields use this only after checking all other inline owners.
+    // A conflicting owner must be caught before validation that may close
+    // a field, and again at publication when the prepared command arrives.
+    fn allow_publication(
+        &self,
+        field: Option<PreparedField<'_>>,
+        arrangement: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let effect = match field {
+            Some(PreparedField::Effect(target)) => Some(target),
+            _ => None,
+        };
+        let conflict = if self.other_effect_dirty(effect, cx) {
+            Some(
+                "Finish the edit in the effect window or press Escape there before applying another change.",
+            )
+        } else if self.mixer_editing(cx) && !matches!(field, Some(PreparedField::Mixer)) {
+            Some("Finish the pending Mixer edit or press Escape in its field first.")
+        } else if !arrangement && self.arrangement_dirty(cx) {
+            Some(
+                "Finish the edit in Orchestra or press Escape in its field before applying another change.",
+            )
+        } else if field.is_some()
+            && (self.property_draft(cx)
+                || self.score_editor_draft(cx)
+                || self.timeline_renaming(cx))
+        {
+            Some("Finish the pending score edit or press Escape in its field first.")
+        } else {
+            None
+        };
+        if let Some(message) = conflict {
+            files::alert(message, window, cx);
+            return false;
+        }
+        true
+    }
+
+    // All operations pass here, including fields submitted from another
+    // frame. Authority comes from the preparing owner, never the edit type.
     fn run_prepared_project_command(
         &mut self,
         cmd: Command<'_>,
+        field: Option<PreparedField<'_>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
-        // Inline edits in different windows can coexist. Direct inspector,
-        // clipboard and score-editor operations also come through here. Do
-        // not let them advance the document under a dirty Orchestra field.
         if let Command::Operation(op, _) = &cmd
-            && !matches!(op.as_ref(), ProjectOperation::Arrangement(_))
-            && self.arrangement_dirty(cx)
-        {
-            files::alert(
-                "Finish the edit in Orchestra or press Escape in its field before applying a score edit.",
+            && !self.allow_publication(
+                field,
+                matches!(op.as_ref(), ProjectOperation::Arrangement(_)),
                 window,
                 cx,
-            );
-            return false;
-        }
-        if let Command::Operation(op, _) = &cmd
-            && self.mixer_editing(cx)
-            && !matches!(
-                op.as_ref(),
-                ProjectOperation::Mixer(blue_data::project::MixerPatch {
-                    op: blue_data::project::MixerEdit::SetExtraRenderTime { .. }
-                        | blue_data::project::MixerEdit::RenameGroup { .. },
-                    ..
-                })
             )
         {
-            files::alert(
-                "Finish the pending Mixer edit or press Escape in its field first.",
-                window,
-                cx,
-            );
             return false;
         }
         // The roll form owns validation feedback. Stale transport gestures
@@ -1315,18 +1364,7 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
-        let inline_edit = self.score_editor_draft(cx)
-            || self.property_draft(cx)
-            || self.timeline_renaming(cx)
-            || self.arrangement_dirty(cx)
-            || self.effect_dirty(cx);
-        let can_undo =
-            !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
-        let can_redo = !pending
-            && !self.score_editor_draft(cx)
-            && !self.arrangement_dirty(cx)
-            && !self.effect_dirty(cx)
-            && history.is_some_and(|h| h.redo_label().is_some());
+        let (can_undo, can_redo) = self.history_actions(p, cx);
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);
         self.window_commands(div(), cx)

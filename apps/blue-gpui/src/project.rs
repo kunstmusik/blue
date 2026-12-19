@@ -293,7 +293,7 @@ impl ProjectEditor {
             &outcome.change,
             Some(
                 ChangeKind::Layer
-                    | ChangeKind::Mixer
+                    | ChangeKind::MixerAndScore
                     | ChangeKind::ObjectProperties
                     | ChangeKind::Placement
                     | ChangeKind::Structure(_)

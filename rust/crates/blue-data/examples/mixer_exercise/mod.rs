@@ -1,4 +1,4 @@
-use blue_data::project::{ChangeKind, EditError, ProjectDocument, ProjectOperation};
+use blue_data::project::{ChangeKind, EditError, MixerEdit, ProjectDocument, ProjectOperation};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -20,6 +20,13 @@ fn snapshot(doc: &ProjectDocument) -> Value {
 
 fn channels(snapshot: &Value) -> &[Value] {
     snapshot["state"]["channels"].as_array().unwrap()
+}
+
+fn channel_ids(snapshot: &Value) -> Vec<&str> {
+    channels(snapshot)
+        .iter()
+        .map(|channel| channel["id"].as_str().unwrap())
+        .collect()
 }
 
 fn ids(snapshot: &Value) -> Vec<String> {
@@ -69,6 +76,8 @@ fn comparable_snapshot(mut snapshot: Value, gate_aware: bool) -> Value {
                         | "name"
                         | "muted"
                         | "solo"
+                        | "level"
+                        | "levelAutomated"
                         | "pre"
                         | "post"
                         | "soloAvailable"
@@ -80,7 +89,10 @@ fn comparable_snapshot(mut snapshot: Value, gate_aware: bool) -> Value {
                         | "reachesAudibleOutput"
                 )
             } else {
-                matches!(field.as_str(), "kind" | "name" | "pre" | "post")
+                matches!(
+                    field.as_str(),
+                    "kind" | "name" | "level" | "levelAutomated" | "pre" | "post"
+                )
             }
         });
         for tap in ["pre", "post"] {
@@ -106,14 +118,19 @@ pub(super) fn exercise_mixer(
             Some("setChannelGates" | "renameGroup" | "setExtraRenderTime")
         )
     });
+    let level_aware = edits
+        .iter()
+        .any(|step| step.op["type"] == "setChannelLevel");
     let snap = |doc: &ProjectDocument| {
         let mut value = snapshot(doc);
+        let playback = (gate_aware || level_aware).then(|| doc.to_realtime_playback_csd().unwrap());
         if gate_aware {
-            let gates = doc
-                .to_realtime_playback_csd()
+            let gates = playback
+                .as_ref()
                 .unwrap()
                 .mixer_gate_bindings
-                .map(|b| b.gates.into_iter().map(|g| g.initial).collect::<Vec<_>>())
+                .as_ref()
+                .map(|b| b.gates.iter().map(|g| g.initial).collect::<Vec<_>>())
                 .unwrap_or_default();
             value["state"]["gates"] = json!(gates);
             value["state"]["linkedTracks"] = json!(
@@ -129,10 +146,26 @@ pub(super) fn exercise_mixer(
                     .collect::<Vec<_>>()
             );
         }
+        if level_aware {
+            value["levelParameters"] = json!(
+                playback
+                    .unwrap()
+                    .parameters
+                    .into_iter()
+                    .filter(|parameter| parameter.name == "Volume")
+                    .map(|parameter| json!({
+                        "uniqueId": parameter.unique_id,
+                        "value": parameter.value,
+                        "automationEnabled": parameter.automation_enabled,
+                    }))
+                    .collect::<Vec<_>>()
+            );
+        }
         value
     };
     let before = snap(doc);
     let initial_ids = ids(&before);
+    let initial_channel_ids = channel_ids(&before);
     let master = channels(&before)
         .iter()
         .find(|channel| channel["kind"] == "master")
@@ -171,10 +204,14 @@ pub(super) fn exercise_mixer(
         }
         let history = doc.history_state();
         let revision = doc.revision();
-        let operation =
-            ProjectOperation::Mixer(doc.mixer_patch(serde_json::from_value(op.clone()).unwrap()));
+        let edit: MixerEdit = serde_json::from_value(op.clone()).unwrap();
+        if op["type"] == "setChannelLevel" {
+            assert_eq!(edit.label(), "Set Channel Level");
+        }
+        let operation = ProjectOperation::Mixer(doc.mixer_patch(edit));
         let result = doc.submit(operation.clone());
         let current = snap(doc);
+        assert_eq!(channel_ids(&current), initial_channel_ids, "{op}");
         assert_eq!(doc.revision(), revision + u32::from(changed), "{op}");
         assert_eq!(current["xml"] != previous["xml"], changed, "{op}");
         if rejected {
@@ -186,11 +223,23 @@ pub(super) fn exercise_mixer(
                 }
                 "setChannelGates" => EditError::MasterSoloUnsupported,
                 "setExtraRenderTime" => EditError::InvalidExtraRenderTime,
+                "setChannelLevel" if !(-96.0..=12.0).contains(&op["level"].as_f64().unwrap()) => {
+                    EditError::InvalidMixerChannelLevel
+                }
+                "setChannelLevel" => EditError::AutomatedMixerChannelLevel,
                 _ => panic!("Unexpected rejected mixer operation: {op}"),
             };
             assert_eq!(result.unwrap_err(), error, "{name}: {op}");
         } else if let Some(change) = result.unwrap() {
-            assert!(changed && matches!(change.kind, ChangeKind::Mixer));
+            assert!(changed);
+            if op["type"] == "setChannelLevel" {
+                assert!(matches!(change.kind, ChangeKind::Mixer));
+            } else {
+                assert!(matches!(
+                    change.kind,
+                    ChangeKind::Mixer | ChangeKind::MixerAndScore
+                ));
+            }
             let committed = doc.history_state();
             assert_ne!(history, committed);
             assert_eq!(
@@ -225,6 +274,11 @@ pub(super) fn exercise_mixer(
     );
     let reopened = snap(doc);
     assert!(ids(&reopened).iter().all(|id| !initial_ids.contains(id)));
+    assert!(
+        channel_ids(&reopened)
+            .iter()
+            .all(|id| !initial_channel_ids.contains(id))
+    );
     let reopened = comparable_snapshot(reopened, gate_aware);
     assert_eq!(reopened, comparable_snapshot(previous, gate_aware));
     json!({

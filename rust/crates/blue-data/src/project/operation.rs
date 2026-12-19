@@ -103,6 +103,8 @@ pub enum ChangeKind {
     Transport,
     Marker,
     Mixer,
+    /// A mixer edit that also changes the visible Score headers.
+    MixerAndScore,
     Placement,
     Structure(super::StructureChange),
     Selection(super::SelectionChange),

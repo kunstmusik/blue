@@ -212,17 +212,7 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
     };
     let history = project.and_then(ProjectEditor::history);
     let pending = project.is_some_and(|p| p.pending(cx));
-    let inline_edit = owner.score_editor_draft(cx)
-        || owner.property_draft(cx)
-        || owner.timeline_renaming(cx)
-        || owner.arrangement_dirty(cx)
-        || owner.effect_dirty(cx);
-    let can_undo = !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
-    let can_redo = !pending
-        && !owner.score_editor_draft(cx)
-        && !owner.arrangement_dirty(cx)
-        && !owner.effect_dirty(cx)
-        && history.is_some_and(|h| h.redo_label().is_some());
+    let (can_undo, can_redo) = owner.history_actions(project, cx);
     let can_cue = project.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
     let area = owner.area.read(cx);
     let mut actions: Vec<Box<dyn Action>> = vec![

@@ -242,3 +242,34 @@ fn effect_enter_leaves_an_open_mixer_dialog_and_the_effect_input_recoverable(
     assert_eq!(effect_text(&snapshot(cx, &project, &pre)), PRE_TEXT);
     assert_eq!(mixer(cx, &project).channels[0].group, "Old Mixer");
 }
+
+#[gpui::test]
+fn pending_effect_blocks_level_validation_and_tab_replacement(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut main) = field_study(cx);
+    let original = mixer(cx, &project);
+    let pre = &original.channels[2].pre[0].id;
+    double_click(&mut main, PRE_GAIN);
+    let mut child = effect_window(cx, handle(cx, &shell, pre));
+    edit_effect_field(&mut child, PRE_TEXT);
+    main.update(|window, _| window.activate_window());
+    double_click(&mut main, "mixer-level-value-1");
+    main.simulate_input("1.2junk");
+    main.run_until_parked();
+    for action in 0..3 {
+        match action {
+            0 => key(&mut main, "enter"),
+            1 => child.dispatch_action(crate::SaveProject),
+            _ => main.dispatch_action(crate::ShowOutput),
+        }
+        main.run_until_parked();
+        dismiss_alert(cx);
+        assert!(main.debug_bounds("mixer-level-input-1").is_some());
+        assert!(child.debug_bounds(FIELD).is_some());
+        assert_eq!(mixer(cx, &project), original);
+        assert_history(cx, &project, false, None);
+    }
+    key(&mut main, "escape");
+    child.update(|window, _| window.activate_window());
+    key(&mut child, "enter");
+    assert_eq!(effect_text(&snapshot(cx, &project, pre)), PRE_TEXT);
+}

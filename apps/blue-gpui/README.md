@@ -552,8 +552,14 @@ flags.
 
 Select an insert and use **Alt+Up** or **Alt+Down** to reorder it. Right-click
 to move it between Pre and Post, enable or bypass it, or confirm removal.
-Space toggles a selected send. The level and output displays show the authored
-settings. Fader, routing and meter controls are pending.
+Space toggles a selected send. The output display shows its current destination.
+
+Drag a fader relative to its current level or focus it and use the arrow keys
+for 0.1 dB steps. Shift+Arrow and Page Up or Page Down move 1 dB. Home sets
+−96 dB and End sets +12 dB. Double-click the rail to reset to unity or the
+number to enter a precise value. Enter or blur commits and Escape cancels.
+Manual levels remain editable under bypass. Automation owns its assigned
+faders. Use **M** for silence. Changes take effect on the next playback.
 
 Double-click an effect or press Enter on its row to open the interface.
 A second request focuses the same window. Each insert has its own controls
