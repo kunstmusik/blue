@@ -428,6 +428,7 @@ impl Workbench {
 
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
         self.orchestra_layout_changed(cx);
+        self.mixer_layout_changed(cx);
         if let Some(panel) = self.score_panel() {
             let host = self.panel_window(panel.id, cx);
             panel.pattern.update(cx, |view, cx| view.set_host(host, cx));

@@ -1,0 +1,281 @@
+//! The Mixer owns the insert selection and view state. The project owns
+//! committed mixer data, and Workbench publishes edits through history.
+mod inserts;
+mod view;
+
+use super::{PanelKey, Workbench};
+use crate::project::ProjectEditor;
+use blue_data::project::{
+    MixerEdit, MixerEntry, MixerPatch, MixerSnapshot, MixerTap, ProjectOperation,
+};
+use gpui_kit::*;
+
+pub(super) struct MixerPanel {
+    project: Entity<ProjectEditor>,
+    owner: WeakEntity<Workbench>,
+    focus: FocusHandle,
+    state: Option<Projection>,
+    /// Keep the key if history temporarily removes the entry. Only a row
+    /// present in the current projection can be shown or acted on.
+    selected: Option<String>,
+    chains: Vec<[ChainState; 2]>,
+    scroll: ScrollHandle,
+    host: Option<AnyWindowHandle>,
+    presentation: u64,
+}
+
+struct Projection {
+    stamp: Stamp,
+    mixer: MixerSnapshot,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Chain {
+    channel: usize,
+    tap: MixerTap,
+}
+
+struct ChainState {
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+}
+
+impl Chain {
+    fn ui_id(self) -> String {
+        format!("{}-{}", self.channel, self.label().to_ascii_lowercase())
+    }
+
+    fn label(self) -> &'static str {
+        match self.tap {
+            MixerTap::Pre => "Pre",
+            MixerTap::Post => "Post",
+        }
+    }
+
+    fn other(self) -> Self {
+        Self {
+            channel: self.channel,
+            tap: match self.tap {
+                MixerTap::Pre => MixerTap::Post,
+                MixerTap::Post => MixerTap::Pre,
+            },
+        }
+    }
+
+    fn entries(self, snapshot: &MixerSnapshot) -> &[MixerEntry] {
+        snapshot
+            .channels
+            .get(self.channel)
+            .map_or(&[], |channel| match self.tap {
+                MixerTap::Pre => &channel.pre,
+                MixerTap::Post => &channel.post,
+            })
+    }
+}
+
+impl Workbench {
+    pub(super) fn mixer_layout_changed(&self, cx: &mut App) {
+        if let Some(view) = &self.mixer
+            && let Some(pane) = self.pane_for(PanelKey::Mixer, cx)
+        {
+            let id = pane.entity_id().into();
+            let host = self.active_panel(id, cx).then(|| self.panel_window(id, cx));
+            view.update(cx, |view, cx| view.presentation_changed(host, cx));
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct Stamp {
+    document: String,
+    revision: u32,
+}
+
+pub(super) struct Request {
+    presentation: u64,
+    window: AnyWindowHandle,
+    pub(super) op: ProjectOperation,
+}
+
+impl Request {
+    pub(super) fn current(&self, panel: &MixerPanel, host: AnyWindowHandle, cx: &App) -> bool {
+        self.window == host
+            && panel.presentation == self.presentation
+            && matches!(&self.op,
+            ProjectOperation::Mixer(patch) if panel.stamp(cx).is_some_and(|s|s.document==patch.document && s.revision==patch.revision))
+    }
+}
+
+impl EventEmitter<Request> for MixerPanel {}
+
+impl Focusable for MixerPanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+impl MixerPanel {
+    pub(super) fn new(
+        project: Entity<ProjectEditor>,
+        owner: WeakEntity<Workbench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&project, |this, _, cx| this.refresh(cx))
+            .detach();
+        let mut panel = Self {
+            project,
+            owner,
+            focus: cx.focus_handle(),
+            state: None,
+            selected: None,
+            chains: Vec::new(),
+            scroll: ScrollHandle::default(),
+            host: None,
+            presentation: 0,
+        };
+        panel.refresh(cx);
+        panel
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.state.as_ref().is_some_and(|s| s.mixer.enabled)
+    }
+
+    fn presentation_changed(&mut self, host: Option<AnyWindowHandle>, cx: &mut Context<Self>) {
+        if self.host == host {
+            return;
+        }
+        self.host = host;
+        self.presentation += 1;
+        cx.notify();
+    }
+
+    fn stamp(&self, cx: &App) -> Option<Stamp> {
+        let doc = self.project.read(cx).history()?.document();
+        let patch = doc.mixer_patch(MixerEdit::SetEnabled { enabled: false });
+        Some(Stamp {
+            document: patch.document,
+            revision: patch.revision,
+        })
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let stamp = self.stamp(cx);
+        let previous = self.state.as_ref().map(|state| &state.stamp);
+        if stamp.as_ref() == previous {
+            return;
+        }
+        if stamp.as_ref().map(|p| &p.document) != previous.map(|p| &p.document) {
+            self.selected = None;
+            self.chains.clear();
+        }
+        self.state = stamp.map(|stamp| {
+            let doc = self.project.read(cx).history().unwrap().document();
+            Projection {
+                stamp,
+                mixer: doc.mixer_snapshot(),
+            }
+        });
+        let channels = self.state.as_ref().map_or(0, |s| s.mixer.channels.len());
+        self.chains.resize_with(channels, || {
+            std::array::from_fn(|_| ChainState {
+                focus: cx.focus_handle().tab_stop(true),
+                scroll: ScrollHandle::new(),
+            })
+        });
+        cx.notify();
+    }
+
+    pub(super) fn follow_replay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.host != Some(window.window_handle())
+            || !self
+                .chains
+                .iter()
+                .flatten()
+                .any(|list| list.focus.is_focused(window))
+        {
+            return;
+        }
+        if let Some(target) = self.selected.clone() {
+            self.reveal_entry(&target, window, cx);
+        }
+    }
+
+    // Menu dismissal normally restores the source list. A committed move
+    // must leave keyboard commands on the same entry in its new list.
+    pub(super) fn follow_move(
+        &mut self,
+        op: &ProjectOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let ProjectOperation::Mixer(MixerPatch {
+            op: MixerEdit::MoveEntry { target, .. },
+            ..
+        }) = op
+        else {
+            return;
+        };
+        self.reveal_entry(target, window, cx);
+    }
+
+    fn reveal_entry(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh(cx);
+        let Some(state) = &self.state else { return };
+        for channel in 0..state.mixer.channels.len() {
+            for tap in [MixerTap::Pre, MixerTap::Post] {
+                let chain = Chain { channel, tap };
+                if let Some(row) = chain
+                    .entries(&state.mixer)
+                    .iter()
+                    .position(|e| e.id == target)
+                {
+                    let list = self.chain_state(chain);
+                    list.scroll.scroll_to_item(row);
+                    let bounds = list.scroll.bounds();
+                    let viewport = self.scroll.bounds();
+                    if bounds.top() < viewport.top() {
+                        self.scroll.set_offset(point(px(0.), px(0.)));
+                    } else if bounds.bottom() > viewport.bottom() {
+                        self.scroll.scroll_to_bottom();
+                    }
+                    self.select(chain, Some(target), window, cx);
+                    return;
+                }
+            }
+        }
+    }
+
+    fn chain_state(&self, chain: Chain) -> &ChainState {
+        &self.chains[chain.channel][usize::from(chain.tap == MixerTap::Post)]
+    }
+
+    fn owns_panel(&self, window: &Window, cx: &App) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        let owner = owner.read(cx);
+        let Some(pane) = owner.pane_for(PanelKey::Mixer, cx) else {
+            return false;
+        };
+        let id = pane.entity_id().into();
+        owner.panel_window(id, cx) == window.window_handle() && owner.active_panel(id, cx)
+    }
+
+    fn select(
+        &mut self,
+        chain: Chain,
+        id: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.project.read(cx).prompt_active() {
+            return;
+        }
+        self.chain_state(chain).focus.focus(window, cx);
+        if self.selected.as_deref() != id {
+            self.selected = id.map(str::to_owned);
+            cx.notify();
+        }
+    }
+}

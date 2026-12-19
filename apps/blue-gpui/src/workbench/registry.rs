@@ -16,11 +16,12 @@ pub(crate) enum PanelKey {
     Properties,
     ScoreEditor,
     Output,
+    Mixer,
     Syntax,
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 10] = [
         Self::Score,
         Self::Orchestra,
         Self::Generated,
@@ -29,6 +30,7 @@ impl PanelKey {
         Self::Properties,
         Self::ScoreEditor,
         Self::Output,
+        Self::Mixer,
         Self::Syntax,
     ];
 
@@ -42,6 +44,7 @@ impl PanelKey {
             Self::Properties => "SoundObjectPropertiesTopComponent",
             Self::ScoreEditor => "ScoreObjectEditorTopComponent",
             Self::Output => "OutputTopComponent",
+            Self::Mixer => "MixerTopComponent",
             Self::Syntax => "Syntax",
         }
     }
@@ -56,6 +59,7 @@ impl PanelKey {
             Self::Properties => "Score Object Properties",
             Self::ScoreEditor => "Score Object Editor",
             Self::Output => "Output",
+            Self::Mixer => "Mixer",
             Self::Syntax => "Syntax",
         }
     }
@@ -64,7 +68,7 @@ impl PanelKey {
         match self {
             Self::Score | Self::Orchestra | Self::Generated | Self::Source => DockPlacement::Center,
             Self::Details | Self::Properties => DockPlacement::Right,
-            Self::ScoreEditor | Self::Output | Self::Syntax => DockPlacement::Bottom,
+            Self::ScoreEditor | Self::Output | Self::Mixer | Self::Syntax => DockPlacement::Bottom,
         }
     }
 
@@ -77,7 +81,7 @@ impl PanelKey {
     }
 
     pub(super) fn initial(self) -> bool {
-        !matches!(self, Self::Orchestra | Self::Properties)
+        !matches!(self, Self::Orchestra | Self::Properties | Self::Mixer)
     }
 
     // Standalone buffers are the window's document. Only the guarded window
@@ -118,6 +122,7 @@ impl PanelKey {
                     "ctrl-shift-e"
                 }
             }
+            Self::Mixer => "shift-f5",
             Self::Output => {
                 if mac {
                     "cmd-shift-o"
@@ -139,6 +144,7 @@ impl PanelKey {
             Self::Properties => Box::new(crate::ShowProperties),
             Self::ScoreEditor => Box::new(crate::ShowScoreEditor),
             Self::Output => Box::new(crate::ShowOutput),
+            Self::Mixer => Box::new(crate::ShowMixer),
             Self::Syntax => Box::new(crate::ShowSyntax),
         }
     }
@@ -242,6 +248,7 @@ impl Workbench {
                         .map(|d| d.score.focus_handle(cx))
                 }
             }
+            (PanelKey::Mixer, _) => self.mixer.as_ref().map(|view| view.focus_handle(cx)),
             (PanelKey::Orchestra, Playback::Project(project)) => {
                 let p = project.read(cx);
                 if let Some(editor) = p.instrument_editor(p.instrument_tab()).cloned() {
@@ -380,6 +387,7 @@ mod tests {
         });
         for key in [
             PanelKey::Output,
+            PanelKey::Mixer,
             PanelKey::Orchestra,
             PanelKey::Orchestra,
             PanelKey::Details,

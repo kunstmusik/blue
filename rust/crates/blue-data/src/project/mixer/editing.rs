@@ -70,6 +70,9 @@ pub struct MixerSnapshot {
 pub struct MixerChannel {
     pub kind: MixerChannelKind,
     pub group: String,
+    /// First source row of this track list. Equal display names do not merge lists.
+    #[serde(rename = "trackGroupStart")]
+    pub track_group_start: Option<usize>,
     pub name: String,
     pub association: String,
     pub output: String,
@@ -201,13 +204,14 @@ impl ProjectDocument {
         };
         let mixer = &project.mixer;
         let mut groups = mixer.groups.iter().peekable();
+        let mut group_start = 0;
         let channels = mixer
             .channels()
             .map(|(slot, channel)| {
                 let (kind, group) = match slot {
                     MixerChannelSlot::Source(i) => {
                         while groups.peek().is_some_and(|group| group.end <= i) {
-                            groups.next();
+                            group_start = groups.next().unwrap().end;
                         }
                         let group = groups.peek().map_or(LISTS[0].1, |group| &group.name);
                         (MixerChannelKind::Source, group)
@@ -240,6 +244,9 @@ impl ProjectDocument {
                 MixerChannel {
                     kind,
                     group: group.to_owned(),
+                    track_group_start: (kind == MixerChannelKind::Source
+                        && groups.peek().is_some())
+                    .then_some(group_start),
                     name: channel.name.clone(),
                     association: channel.association.clone(),
                     output: channel.output.clone(),

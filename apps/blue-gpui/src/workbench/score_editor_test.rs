@@ -55,7 +55,8 @@ fn list_and_timeline_picks_replace_output(cx: &mut TestAppContext) {
     cx.read(|cx| {
         let bottom = &shell.read(cx).groups[2].1;
         assert_eq!(bottom[0].read(cx).title, "Score Object Editor");
-        assert_eq!(bottom.last().unwrap().read(cx).title, "Output");
+        assert_eq!(bottom[1].read(cx).title, "Output");
+        assert_eq!(bottom[2].read(cx).title, "Mixer");
     });
     assert!(
         view.debug_bounds("project-score").unwrap().top()

@@ -23,6 +23,7 @@ use score_panel::ScorePanel;
 mod arrangement;
 mod bsb;
 pub(crate) mod files;
+mod mixer;
 mod orchestra;
 use crate::style::unit;
 use orchestra::Orchestra;
@@ -205,6 +206,7 @@ pub struct Workbench {
     locations: locations::PanelLocations,
     timeline: Option<Entity<Timeline>>,
     orchestra: Option<Entity<Orchestra>>,
+    mixer: Option<Entity<mixer::MixerPanel>>,
     project_panels: Option<ProjectPanels>,
     playback: Playback,
     player: Entity<Player>,
@@ -272,6 +274,7 @@ impl Workbench {
         }));
         let mut timeline = None;
         let mut orchestra = None;
+        let mut mixer = None;
         let mut project_panels = None;
         let playback = match input {
             Input::Project(preview) => {
@@ -405,6 +408,8 @@ impl Workbench {
                         cx,
                     ));
                     orchestra = Some(instruments);
+                    let owner = cx.weak_entity();
+                    mixer = Some(cx.new(|cx| mixer::MixerPanel::new(preview.clone(), owner, cx)));
                     center.push(orchestra_tab);
                     score_editor = Some(ScorePanel::install(
                         &preview,
@@ -499,6 +504,37 @@ impl Workbench {
         let output_pane = pane(PanelKey::Output, output, PaneFocus::TrackContainer, cx);
         let output = PanelId::from(output_pane.entity_id());
         bottom.push(output_pane);
+        if let Some(view) = &mixer {
+            let tab = pane(PanelKey::Mixer, view.clone(), PaneFocus::TrackContainer, cx);
+            let id = tab.entity_id().into();
+            subscriptions.push(Self::subscribe_main(
+                cx,
+                &tab,
+                window,
+                |this, _, _: &PaneActivity, _, cx| this.mixer_layout_changed(cx),
+            ));
+            subscriptions.push(Self::subscribe_main(
+                cx,
+                view,
+                window,
+                move |this, view, request: &mixer::Request, window, cx| {
+                    let op = &request.op;
+                    if this.active_panel(id, cx)
+                        && request.current(view.read(cx), this.panel_window(id, cx), cx)
+                        && this.ready_for_arrangement(window, cx)
+                        && this.settle_timeline_edits(window, cx)
+                        && this.active_panel(id, cx)
+                        && request.current(view.read(cx), this.panel_window(id, cx), cx)
+                        && this.apply_project_command(op.clone().into(), window, cx)
+                    {
+                        this.in_panel_window(id, window, cx, |window, cx| {
+                            view.update(cx, |v, cx| v.follow_move(op, window, cx));
+                        });
+                    }
+                },
+            ));
+            bottom.push(tab);
+        }
         let groups = [
             (DockPlacement::Center, center),
             (DockPlacement::Right, right),
@@ -553,6 +589,7 @@ impl Workbench {
             locations: Default::default(),
             timeline,
             orchestra,
+            mixer,
             project_panels,
             playback,
             player,
@@ -640,6 +677,9 @@ impl Workbench {
             inspector.active = false;
             self.refresh_inspector(window, cx);
         }
+        // Offer the bottom slideout on mixer projects while keeping the
+        // existing score layout for projects that have no active mixer.
+        let offer_mixer = self.mixer.as_ref().is_some_and(|v| v.read(cx).enabled());
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
             area.remove_dock(DockPlacement::Left, window, cx);
@@ -649,7 +689,10 @@ impl Workbench {
                     continue;
                 }
                 let mut tabs = DockLayout::tabs();
-                for pane in group.iter().filter(|pane| pane.read(cx).key.initial()) {
+                for pane in group.iter().filter(|pane| {
+                    let key = pane.read(cx).key;
+                    key.initial() || (offer_mixer && key == PanelKey::Mixer)
+                }) {
                     tabs = tabs.panel_view(panel_handle(pane.clone()), cx);
                 }
                 area.set_dock(*placement, tabs, window, cx);
@@ -661,6 +704,9 @@ impl Workbench {
             }
         });
         self.reset_locations(cx);
+        if offer_mixer && let Some(pane) = self.pane_for(PanelKey::Mixer, cx) {
+            self.minimize(pane.entity_id().into(), false, window, cx);
+        }
         self.default_rails(window, cx);
         self.extents = Self::default_extents(&self.playback, cx);
         self.geometry = None;
@@ -930,6 +976,7 @@ impl Workbench {
             },
             _ => false,
         };
+        let replay = matches!(cmd, Command::Undo | Command::Redo);
         let focused = self.detached_draft_editors(cx);
         let changed = preview.update(cx, |p, cx| {
             p.command(
@@ -954,6 +1001,11 @@ impl Workbench {
             files::alert(&message, window, cx);
         }
         if changed {
+            if replay && let Some(view) = &self.mixer {
+                self.in_view_window(PanelKey::Mixer, window, cx, |window, cx| {
+                    view.update(cx, |v, cx| v.follow_replay(window, cx));
+                });
+            }
             // Coalesced observations may skip individual undo steps. Rebind
             // now so each row transition applies exactly once.
             self.sync_score_panel(window, cx);
@@ -1283,6 +1335,8 @@ mod floating_test;
 #[cfg(test)]
 mod files_test;
 
+#[cfg(test)]
+mod mixer_test;
 #[cfg(test)]
 mod orchestra_test;
 

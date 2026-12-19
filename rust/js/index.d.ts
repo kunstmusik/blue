@@ -114,6 +114,7 @@ export type MixerTap = 'pre' | 'post';
 export interface MixerChannel {
   kind: 'source' | 'submix' | 'master';
   group: string;
+  trackGroupStart: number | null;
   name: string;
   association: string;
   output: string;

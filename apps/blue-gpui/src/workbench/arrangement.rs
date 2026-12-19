@@ -80,7 +80,7 @@ impl Workbench {
         ]
     }
 
-    fn ready_for_arrangement(&self, window: &mut Window, cx: &mut App) -> bool {
+    pub(super) fn ready_for_arrangement(&self, window: &mut Window, cx: &mut App) -> bool {
         let Playback::Project(project) = &self.playback else {
             return false;
         };
@@ -90,7 +90,7 @@ impl Workbench {
                 if self.arrangement_dirty(cx) {
                     "Two edits are pending. Click the edited instrument field and press Escape to cancel that edit. To keep the instrument edit and discard pending project text, choose Edit → Discard Draft."
                 } else {
-                    "Apply or discard pending project edits before changing the arrangement."
+                    "Apply or discard pending project edits first."
                 },
                 window,
                 cx,

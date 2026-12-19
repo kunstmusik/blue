@@ -55,6 +55,21 @@ fn invalid_sends_cannot_be_activated_but_legacy_bypass_can_be_undone() {
     }
 }
 
+#[test]
+fn equal_track_list_labels_do_not_merge_with_each_other_or_the_orchestra() {
+    let xml = STUDY.replace(
+        "<channelList list=\"channels\">",
+        r#"<channelListGroups>
+          <channelList listName="Orchestra" association="a"><channel association="a-1"><name>First</name></channel></channelList>
+          <channelList listName="Orchestra" association="b"><channel association="b-1"><name>Second</name></channel></channelList>
+        </channelListGroups><channelList list="channels">"#,
+    );
+    let channels = load(&xml).mixer_snapshot().channels;
+    assert_eq!(channels[0].track_group_start, Some(0));
+    assert_eq!(channels[1].track_group_start, Some(1));
+    assert_eq!(channels[2].track_group_start, None);
+}
+
 fn with_sends() -> String {
     STUDY.replacen(r#"<effectsChain bin="pre"/>"#, SENDS, 1)
 }

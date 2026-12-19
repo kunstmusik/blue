@@ -158,7 +158,12 @@ fn window_menu_has_only_registered_commands() {
         ("Properties", &[PanelKey::Details, PanelKey::Properties]),
         (
             "Output",
-            &[PanelKey::ScoreEditor, PanelKey::Output, PanelKey::Syntax],
+            &[
+                PanelKey::ScoreEditor,
+                PanelKey::Output,
+                PanelKey::Mixer,
+                PanelKey::Syntax,
+            ],
         ),
     ];
     assert_eq!(window.items.len(), expected.len() + 2);

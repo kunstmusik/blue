@@ -54,6 +54,7 @@ gpui::actions!(
         ShowProperties,
         ShowScoreEditor,
         ShowOutput,
+        ShowMixer,
         ShowSyntax,
         ToggleGroupZoom,
         ToggleLeftDock,
