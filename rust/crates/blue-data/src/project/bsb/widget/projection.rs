@@ -13,6 +13,7 @@ use serde::Serialize;
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BsbInterface {
+    pub grid: crate::project::BsbGrid,
     pub widgets: Vec<BsbWidget>,
     pub channels: Vec<String>,
     pub presets: Vec<BsbPreset>,
@@ -224,7 +225,7 @@ pub struct BsbDropdownItem {
     pub value: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum BsbLineSeparator {
     Space,
@@ -252,6 +253,7 @@ impl Widget {
         parameters: &[Parameter],
         presets: Option<&Preset>,
         channels: Vec<String>,
+        grid: crate::project::BsbGrid,
     ) -> Result<BsbInterface, EditError> {
         let Settings::Group { children, .. } = &self.settings else {
             unreachable!("the interface root is a group");
@@ -277,6 +279,7 @@ impl Widget {
             collect_presets(children, &mut Vec::new(), &mut choices, &mut remaining)?;
         }
         Ok(BsbInterface {
+            grid,
             widgets,
             channels,
             presets: choices,

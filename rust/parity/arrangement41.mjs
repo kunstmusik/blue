@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
@@ -7,6 +8,48 @@ const { GenericInstrument, readProjectXml } = referenceRequire('index.js');
 // Alias the original assignments by their authored IDs and bind new aliases at
 // creation. Renumbered targets are used through their original aliases.
 export function arrangementCases({ add, canonical }) {
+  const study = readFileSync(
+    new URL('../crates/blue-data/tests/bsb-controls.blue', import.meta.url),
+    'utf8',
+  );
+  const move = {
+    type: 'moveWidgets',
+    positions: [
+      { widget: 'gain-control', x: 25, y: 18 },
+      { widget: 'head', x: 130, y: 10 },
+    ],
+  };
+  // Materialize the fixture's missing default mixer parameter IDs once so
+  // every implementation starts with the same exact history snapshots.
+  const seed = readProjectXml(study, { kind: 'project', label: 'BSB design' });
+  assert.ok(seed.ok, JSON.stringify(seed.diagnostics));
+  add('arrangement BSB design grid and nested geometry', seed.value.saveToString(), {
+    arrangementSteps: [
+      { edit: { type: 'setGrid', style: 'LINE', width: 8, height: 12, snap: true } },
+      { edit: move },
+      { edit: move, noop: true },
+      { edit: { type: 'resize', widget: 'gain-control', width: 75 } },
+      { edit: { type: 'resizeFrom', widget: 'gain-control', width: 80, x: 20, y: 18 } },
+      {
+        edit: {
+          type: 'setProperty',
+          widget: 'head',
+          property: { type: 'label', value: 'Nested & measured' },
+        },
+      },
+      {
+        edit: {
+          type: 'setProperty',
+          widget: 'section',
+          property: { type: 'titleEnabled', value: false },
+        },
+      },
+      { edit: { type: 'removeWidgets', widgets: ['head'] } },
+    ].map(({ edit, noop }) => ({
+      op: { type: 'bsb', target: '1', edit },
+      outcome: noop ? null : 'bsb',
+    })),
+  });
   const voice = [
     '<instrumentAssignment arrangementId="7" isEnabled="true">',
     '<instrument type="blue.orchestra.GenericInstrument">',
@@ -75,6 +118,50 @@ export function arrangementReference(name, xml, steps, inspect, load) {
     } else {
       const target = aliases.get(op.target);
       switch (op.type) {
+        case 'bsb': {
+          const { instr } = target;
+          const change = op.edit;
+          const tree = instr.getGraphicInterface();
+          switch (change.type) {
+            case 'setGrid':
+              instr.setBsbGridSettings({
+                enabled: change.style !== 'NONE',
+                gridStyle: change.style,
+                width: change.width,
+                height: change.height,
+                snapEnabled: change.snap,
+              });
+              break;
+            case 'moveWidgets':
+              for (const { widget, x, y } of change.positions) {
+                const node = tree.findWidgetById(widget);
+                node.x = x;
+                node.y = y;
+              }
+              break;
+            case 'resizeFrom':
+              instr.updateWidgetProperties(change.widget, {
+                knobWidth: change.width,
+                x: change.x,
+                y: change.y,
+              });
+              break;
+            case 'resize':
+              instr.updateWidgetProperties(change.widget, { knobWidth: change.width });
+              break;
+            case 'setProperty':
+              instr.updateWidgetProperties(change.widget, {
+                [change.property.type]: change.property.value,
+              });
+              break;
+            case 'removeWidgets':
+              for (const id of change.widgets) assert.ok(instr.removeWidget(id));
+              break;
+            default:
+              assert.fail('Unknown designer fixture operation');
+          }
+          break;
+        }
         case 'add': {
           const id = arrangement.getNextInstrumentId();
           arrangement.addInstrument(new GenericInstrument());

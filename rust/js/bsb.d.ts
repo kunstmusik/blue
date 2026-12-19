@@ -1,4 +1,89 @@
+export type BsbWidgetType =
+  | 'group'
+  | 'knob'
+  | 'hSlider'
+  | 'hSliderBank'
+  | 'vSlider'
+  | 'vSliderBank'
+  | 'checkBox'
+  | 'label'
+  | 'dropdown'
+  | 'subChannelDropdown'
+  | 'fileSelector'
+  | 'xyController'
+  | 'lineObject'
+  | 'textField'
+  | 'value';
+export type BsbGridStyle = 'NONE' | 'DOT' | 'LINE';
+export interface BsbGrid {
+  style: BsbGridStyle;
+  width: number;
+  height: number;
+  snap: boolean;
+}
+export interface BsbPosition {
+  widget: string;
+  x: number;
+  y: number;
+}
+
+export type BsbProperty =
+  | {
+      type:
+        | 'comment'
+        | 'label'
+        | 'groupName'
+        | 'resolution'
+        | 'backgroundColor'
+        | 'borderColor'
+        | 'labelTextColor';
+      value: string;
+    }
+  | {
+      type:
+        | 'titleEnabled'
+        | 'labelEnabled'
+        | 'valueDisplayEnabled'
+        | 'randomizable'
+        | 'stringChannelEnabled'
+        | 'leadingZero'
+        | 'relativeXValues'
+        | 'locked'
+        | 'automationAllowed';
+      value: boolean;
+    }
+  | { type: 'separator'; value: BsbLineSeparator }
+  | { type: 'gap' | 'fontSize'; value: number }
+  | { type: 'xMax'; value: number }
+  | { type: 'range' | 'xRange' | 'yRange'; minimum: number; maximum: number }
+  | { type: 'font'; family: string; size: number; style: number };
+
+export type BsbDesignEdit =
+  | {
+      type: 'addWidget';
+      widget: string;
+      parent?: string | null;
+      kind: BsbWidgetType;
+      x: number;
+      y: number;
+    }
+  | { type: 'removeWidgets'; widgets: string[] }
+  | { type: 'renameWidget'; widget: string; name: string }
+  | { type: 'moveWidgets'; positions: BsbPosition[] }
+  | {
+      type: 'resizeFrom';
+      widget: string;
+      x: number;
+      y: number;
+      width?: number | null;
+      height?: number | null;
+    }
+  | { type: 'resize'; widget: string; width?: number | null; height?: number | null }
+  | ({ type: 'setGrid' } & BsbGrid)
+  | { type: 'setProperty'; widget: string; property: BsbProperty };
+
 export interface BsbInterface {
+  grid: BsbGrid;
   widgets: BsbWidget[];
   channels: string[];
   presets: BsbPreset[];

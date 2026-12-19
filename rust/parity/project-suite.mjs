@@ -34,6 +34,7 @@ const {
   AudioClip,
   GenericScore,
   GenericInstrument,
+  BlueSynthBuilder,
   PolyObject,
   TrackLayerGroup,
   PatternsLayerGroup,
@@ -54,11 +55,29 @@ function instrumentReference(project) {
       enabled,
       name: instr.getName(),
       kind: instr.saveAsXML().getAttribute('type'),
-      text: instr instanceof GenericInstrument ? instr.getText() : null,
-      comment: instr instanceof GenericInstrument ? instr.getComment() : null,
-      globalOrc: instr instanceof GenericInstrument ? instr.getGlobalOrc() : null,
-      globalSco: instr instanceof GenericInstrument ? instr.getGlobalSco() : null,
-      udoCode: instr instanceof GenericInstrument ? instr.getOpcodeList().toString() : null,
+      text:
+        instr instanceof BlueSynthBuilder
+          ? instr.getInstrumentText()
+          : instr instanceof GenericInstrument
+            ? instr.getText()
+            : null,
+      ...(instr instanceof BlueSynthBuilder ? { alwaysOn: instr.getAlwaysOnInstrumentText() } : {}),
+      comment:
+        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
+          ? instr.getComment()
+          : null,
+      globalOrc:
+        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
+          ? instr.getGlobalOrc()
+          : null,
+      globalSco:
+        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
+          ? instr.getGlobalSco()
+          : null,
+      udoCode:
+        instr instanceof GenericInstrument || instr instanceof BlueSynthBuilder
+          ? instr.getOpcodeList().toString()
+          : null,
     }));
 }
 

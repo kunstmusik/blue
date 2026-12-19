@@ -5,9 +5,11 @@ mod preset;
 mod widget;
 pub use widget::projection::*;
 mod controls;
+mod design;
 use super::mixer::Parameter;
 use super::xml::{Element, Issue, Result, Writer};
 pub use controls::BsbEdit;
+pub use design::*;
 pub(super) use preset::Preset;
 use widget::Widget;
 
@@ -22,6 +24,62 @@ pub(super) struct Interface {
 }
 
 impl Interface {
+    pub(in crate::project) fn grid(&self) -> BsbGrid {
+        BsbGrid {
+            style: match self.style.as_str() {
+                "LINE" => BsbGridStyle::Line,
+                "DOT" => BsbGridStyle::Dot,
+                _ => BsbGridStyle::None,
+            },
+            width: self.width,
+            height: self.height,
+            snap: self.snap,
+        }
+    }
+
+    pub(in crate::project) fn edit(
+        &mut self,
+        parameters: &mut Vec<Parameter>,
+        presets: &mut Option<Preset>,
+        channels: &[String],
+        edit: &BsbEdit,
+    ) -> std::result::Result<bool, super::EditError> {
+        match edit {
+            BsbEdit::SetGrid {
+                style,
+                width,
+                height,
+                snap,
+            } => {
+                if [*width, *height]
+                    .iter()
+                    .any(|n| !(1..=i64::from(i32::MAX)).contains(n))
+                {
+                    return Err(super::EditError::InvalidBsbDesign);
+                }
+                let old = self.grid();
+                self.width = *width;
+                self.height = *height;
+                self.snap = *snap;
+                self.style = match style {
+                    BsbGridStyle::None => "NONE",
+                    BsbGridStyle::Dot => "DOT",
+                    BsbGridStyle::Line => "LINE",
+                }
+                .into();
+                Ok(old != self.grid())
+            }
+            BsbEdit::AddWidget { .. }
+            | BsbEdit::RenameWidget { .. }
+            | BsbEdit::RemoveWidgets { .. }
+            | BsbEdit::MoveWidgets { .. }
+            | BsbEdit::ResizeFrom { .. }
+            | BsbEdit::Resize { .. }
+            | BsbEdit::SetProperty { .. } => self.root.edit_design(parameters, presets, edit),
+            _ => self.root.edit_controls(parameters, presets, channels, edit),
+        }
+    }
+
     pub(super) fn requires_string_channels(&self) -> bool {
         self.root.requires_string_channels()
     }

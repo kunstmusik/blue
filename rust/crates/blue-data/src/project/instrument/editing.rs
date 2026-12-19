@@ -18,7 +18,12 @@ use references::{
     ChannelIdentity, next_assignment, prepare_enable, prepare_removal, prepare_renumber,
 };
 use serde::{Deserialize, Serialize};
-use std::{cmp::Ordering, collections::HashMap, mem, sync::Arc};
+use std::{
+    cmp::Ordering,
+    collections::{HashMap, HashSet},
+    mem,
+    sync::Arc,
+};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
@@ -197,6 +202,132 @@ fn subchannels(project: &BlueData) -> Vec<String> {
         .collect()
 }
 
+fn reserve_new_bindings(project: &BlueData, slot: usize, next: &mut Builder) {
+    let existing = project.assignment.0[slot].instrument.parameters();
+    let old: HashSet<_> = existing.iter().map(|p| p.id.as_str()).collect();
+    if next.parameters.iter().all(|p| old.contains(p.id.as_str())) {
+        return;
+    }
+    let mut used = HashSet::new();
+    for owner in &project.assignment.0 {
+        let instrument = &owner.instrument;
+        used.extend(instrument.parameters().iter().map(|p| p.id.clone()));
+        if let Some(voice) = &instrument.blue_x7 {
+            used.extend(voice.parameters(0.).into_iter().map(|(id, _, _)| id));
+        }
+    }
+    let mixer = &project.mixer;
+    for channel in mixer
+        .sources
+        .iter()
+        .chain(&mixer.subs)
+        .chain([&mixer.master])
+    {
+        channel.visit_controls(true, |id, _, _, _| {
+            used.insert(id.to_owned());
+        });
+    }
+    // Legacy files can retain lanes whose original owner is missing. New
+    // controls must not silently take ownership of those lanes.
+    let mut suffix = 0;
+    for p in &mut next.parameters {
+        if old.contains(p.id.as_str()) {
+            continue;
+        }
+        loop {
+            if !p.id.is_empty()
+                && used.insert(p.id.clone())
+                && !project
+                    .score
+                    .references_automation(&HashSet::from([p.id.as_str()]))
+            {
+                break;
+            }
+            suffix += 1;
+            p.id = format!("bsb-design-{suffix}");
+        }
+    }
+}
+
+fn validate_design_depth(next: &Builder) -> Result<(), EditError> {
+    // Match the real nesting depth when adding descendants. Keep the writer's
+    // project-wide byte and node check at the existing file boundary.
+    let mut w = Writer::default();
+    let path = [
+        "blueData",
+        "arrangement",
+        "instrumentAssignment",
+        "instrument",
+    ];
+    for name in path {
+        w.open(name, &[]);
+    }
+    next.interface.write(&mut w);
+    for name in path.into_iter().rev() {
+        w.close(name);
+    }
+    Element::parse(&w.finish()).map_err(|_| EditError::InvalidBsbDesign)?;
+    Ok(())
+}
+
+/// A design edit may remove bindings. Keep code and score references valid
+/// without rewriting arbitrary code or discarding an automation lane.
+fn verify_design_links(
+    project: &BlueData,
+    slot: usize,
+    next: &Builder,
+    edit: &BsbEdit,
+) -> Result<(), EditError> {
+    let voice = &project.assignment.0[slot].instrument;
+    if matches!(
+        edit,
+        BsbEdit::RemoveWidgets { .. } | BsbEdit::RenameWidget { .. }
+    ) {
+        let before = voice
+            .builder
+            .as_ref()
+            .ok_or(EditError::MissingBsbInstrument)?
+            .interface
+            .root
+            .design_replacement_keys();
+        let after = next.interface.root.design_replacement_keys();
+        let buffers = [
+            &voice.text,
+            &voice.always_on,
+            &voice.global_orc,
+            &voice.global_sco,
+        ];
+        let values = next.interface.root.design_replacement_values();
+        for key in before.difference(&after) {
+            let token = format!("<{key}>");
+            if buffers
+                .into_iter()
+                .chain(&values)
+                .any(|s| s.contains(&token))
+            {
+                return Err(EditError::BsbDesignConflict);
+            }
+        }
+    }
+    if matches!(
+        edit,
+        BsbEdit::RemoveWidgets { .. } | BsbEdit::SetProperty { .. }
+    ) {
+        let live: std::collections::HashSet<_> =
+            next.parameters.iter().map(|p| p.id.as_str()).collect();
+        let removed: std::collections::HashSet<_> = voice
+            .parameters()
+            .iter()
+            .map(|p| p.id.as_str())
+            .filter(|id| !live.contains(id))
+            .collect();
+        if !removed.is_empty() && project.score.references_automation(&removed) {
+            return Err(EditError::ArrangementAutomationReference);
+        }
+    }
+    Ok(())
+}
+
 impl ProjectDocument {
     /// Return only the requested interface. A hidden Orchestra never needs a
     /// complete set of widget trees for every assignment in the project.
@@ -212,6 +343,7 @@ impl ProjectDocument {
             &builder.parameters,
             builder.presets.as_ref(),
             subchannels(project),
+            builder.interface.grid(),
         )
     }
 
@@ -359,7 +491,7 @@ fn prepare(
                 .clone()
                 .ok_or(EditError::MissingBsbInstrument)?;
             let next = Arc::make_mut(&mut state);
-            if !next.interface.root.edit_controls(
+            if !next.interface.edit(
                 &mut next.parameters,
                 &mut next.presets,
                 &subchannels(project),
@@ -367,6 +499,18 @@ fn prepare(
             )? {
                 return Ok(None);
             }
+            if matches!(
+                edit,
+                BsbEdit::AddWidget { .. }
+                    | BsbEdit::SetProperty { .. }
+                    | BsbEdit::RenameWidget { .. }
+            ) {
+                reserve_new_bindings(project, slot, next);
+            }
+            if matches!(edit, BsbEdit::AddWidget { .. }) {
+                validate_design_depth(next)?;
+            }
+            verify_design_links(project, slot, next, edit)?;
             let code = &assignments[slot].instrument.always_on;
             if code.contains('<') {
                 references::check_builder(project, slot, next, code, false)?;

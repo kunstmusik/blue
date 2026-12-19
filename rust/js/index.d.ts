@@ -1,4 +1,4 @@
-import type { BsbInterface } from './bsb.js';
+import type { BsbDesignEdit, BsbInterface } from './bsb.js';
 
 export type * from './bsb.js';
 
@@ -479,6 +479,7 @@ export interface InstrumentClipboard {
 }
 
 export type BsbEdit =
+  | BsbDesignEdit
   | { type: 'setValue'; widget: string; value: number }
   | { type: 'setChecked'; widget: string; checked: boolean }
   | { type: 'selectItem'; widget: string; item: string }

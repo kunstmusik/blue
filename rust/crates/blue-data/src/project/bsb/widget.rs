@@ -1,4 +1,5 @@
 mod choices;
+mod design;
 mod label;
 mod lines;
 mod multi_value;

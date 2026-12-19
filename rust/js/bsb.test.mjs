@@ -8,6 +8,70 @@ import { builder, widget } from '../parity/project4.mjs';
 const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
 const targetXml = new URL('../crates/blue-data/tests/targets.blue', import.meta.url);
 
+test(
+  'designer edits preserve nested targets, validate wire objects and round-trip authored sizes',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(projectXml(), 'controls.blue', 'designer').ok);
+    const target = doc.instrumentTargets()[1].id;
+    const patch = (edit) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op: { type: 'bsb', target, edit } };
+    };
+    const apply = (edit) => doc.applyArrangement(patch(edit));
+    const widget = 'gain-knob';
+    const position = { widget, x: 17, y: 32 };
+    const move = patch({ type: 'moveWidgets', positions: [position] });
+    const before = doc.saveXml();
+    const running = doc.compile();
+    for (const edit of [
+      { type: 'moveWidgets', positions: [[widget, 17, 32]] },
+      { type: 'moveWidgets', positions: [{ ...position, inverse: true }] },
+      { type: 'moveWidgets', positions: [position, position] },
+      { type: 'setProperty', widget, property: { type: 'comment', value: 'draft', restore: [] } },
+      { type: 'resize', widget, width: 0 },
+      { type: 'restore', state: {} },
+    ])
+      assert.throws(() => apply(edit));
+    assert.equal(doc.saveXml(), before);
+    const original = await running;
+    const superseded = doc.compile();
+    assert.equal(doc.applyArrangement(move).action, 'bsb');
+    await assert.rejects(superseded, { name: 'AbortError' });
+    assert.throws(() => doc.applyArrangement(move), /stale/i);
+    assert.equal(apply(move.op.edit), null);
+    const grid = { style: 'LINE', width: 12, height: 16, snap: true };
+    apply({ type: 'setGrid', ...grid });
+    apply({ type: 'resize', widget, width: 81 });
+    apply({ type: 'addWidget', parent: 'controls', widget: 'title', kind: 'label', x: 40, y: 120 });
+    apply({
+      type: 'setProperty',
+      widget: 'title',
+      property: { type: 'label', value: 'Level & range' },
+    });
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'saved.blue', 'reopened').ok);
+    const ui = doc.bsbInterface(doc.instrumentTargets()[1].id);
+    assert.deepEqual(ui.grid, grid);
+    const knob = nestedKnob(ui);
+    assert.deepEqual([knob.x, knob.y, knob.kind.width], [17, 32, 81]);
+    assert.equal(
+      ui.widgets[0].kind.children.find((w) => w.id === 'title').kind.label,
+      'Level & range',
+    );
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), original);
+  },
+);
+
 function projectXml() {
   const knob = widget(
     'Knob',

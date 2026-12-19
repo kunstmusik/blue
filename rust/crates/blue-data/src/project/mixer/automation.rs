@@ -366,6 +366,23 @@ impl Parameter {
             },
         }
     }
+    pub(in crate::project) fn set_control_bounds(&mut self, min: f64, max: f64, fixed: f64) {
+        self.min = min;
+        self.max = max;
+        self.automation.fixed = fixed;
+    }
+
+    pub(in crate::project) fn set_control_resolution(
+        &mut self,
+        resolution: Resolution,
+        fixed: Option<f64>,
+    ) {
+        self.automation.resolution = resolution;
+        if let Some(fixed) = fixed {
+            self.automation.fixed = fixed;
+        }
+    }
+
     fn descriptor(&self) -> ParameterDefault<'_> {
         ParameterDefault {
             name: &self.name,

@@ -46,6 +46,7 @@ impl Widget {
             BsbEdit::Recall { preset } => {
                 return preset::recall(self, presets, preset, &mut context);
             }
+            _ => return Err(EditError::InvalidBsbDesign),
         };
         let widget = self.find_control(id).ok_or(EditError::MissingBsbWidget)?;
         let changed = widget
