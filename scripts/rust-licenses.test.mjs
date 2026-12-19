@@ -90,9 +90,13 @@ test(
     const run = (mode) => execFileSync('sh', [script, mode, folder], { stdio: 'pipe' });
     run('stage');
     run('check');
+    const blueX7 = 'rust/crates/blue-data/resources/blue-x7-modern';
     for (const [source, name] of [
       ['rust/licenses/foldhash-Zlib.txt', 'foldhash-Zlib.txt'],
-      ['packages/blue-data/resources/blue-x7-modern/provenance.json', 'BlueX7-provenance.json'],
+      [blueX7 + '/ATTRIBUTION.md', 'BlueX7-ATTRIBUTION.md'],
+      [blueX7 + '/provenance.json', 'BlueX7-provenance.json'],
+      [blueX7 + '/LICENSES/Apache-2.0.txt', 'LICENSES/Apache-2.0.txt'],
+      [blueX7 + '/LICENSES/MIT.txt', 'Blue-data-MIT.txt'],
       ['apps/blue-gpui/assets/tree-sitter-MIT.txt', 'tree-sitter-MIT.txt'],
       ['apps/blue-gpui/assets/tree-sitter-csound-MIT.txt', 'tree-sitter-csound-MIT.txt'],
     ]) {

@@ -28,7 +28,7 @@ stage() {
     cp "$1" "$2.new"
     mv -f "$2.new" "$2"
 }
-stage ../../packages/blue-app/assets/blue.icns "$app/Resources/blue.icns"
+stage assets/blue.icns "$app/Resources/blue.icns"
 sh notices.sh stage "$app/Resources/licenses"
 stage "$engine" target/debug/blue-engine
 stage "$engine" "$app/MacOS/blue-engine"

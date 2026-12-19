@@ -653,7 +653,7 @@ cargo test --locked offline_arrangement_plays_the_authored_instrument_after_reop
 
 From this directory, run `sh macos.sh` after building Blue Engine.
 The script stages the engine beside the debug binary and inside
-`target/Blue GPUI.app`. The bundle uses [Blue’s icon](../../packages/blue-app/assets/blue.icns) and stages [licenses and notices](notices.sh). Check the finished bundle with `sh notices.sh check "target/Blue GPUI.app/Contents/Resources/licenses"`. Follow the [distribution checklist](../../LICENSING.md#rust-dependency-and-bundle-review) before distributing binaries. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
+`target/Blue GPUI.app`. The bundle uses [Blue’s local icon](assets/blue.icns) and stages [licenses and notices](notices.sh). Check the finished bundle with `sh notices.sh check "target/Blue GPUI.app/Contents/Resources/licenses"`. Follow the [distribution checklist](../../LICENSING.md#rust-dependency-and-bundle-review) before distributing binaries. Launch the bundle through Finder for the macOS app icon. Running the bare executable bypasses bundle metadata.
 
 The script uses `BLUE_ENGINE_PATH`, the current worktree's
 engine build or the main checkout's build. Rebuild after changing either
@@ -725,7 +725,9 @@ The app uses the following components.
   binding's grammar and highlight query. It maps two capture names to Kit
   theme categories. Embedded language injections are disabled.
 
-The local bundle also carries [foldhash 0.2.0](https://crates.io/crates/foldhash/0.2.0) under [Zlib](../../rust/licenses/foldhash-Zlib.txt) and the [BlueX7 source record](../../packages/blue-data/resources/blue-x7-modern/provenance.json) with its attribution.
+The [macOS icon](assets/blue.icns) is a byte-for-byte copy of [Blue’s GPL-3.0-or-later artwork at abe0168c7](https://github.com/kunstmusik/blue/blob/abe0168c7481789f66693c3ff37261da846299a0/packages/blue-app/assets/blue.icns).
+
+The local bundle also carries [foldhash 0.2.0](https://crates.io/crates/foldhash/0.2.0) under [Zlib](../../rust/licenses/foldhash-Zlib.txt) and the [BlueX7 source record](../../rust/crates/blue-data/resources/blue-x7-modern/provenance.json) with its [attribution](../../rust/crates/blue-data/resources/blue-x7-modern/ATTRIBUTION.md) and linked Apache license.
 
 Before distributing binaries, review the [locked desktop inventory](../../rust/licenses/gpui.json) and
 include corresponding source, license texts, copyrights and required notices

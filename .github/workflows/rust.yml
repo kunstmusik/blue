@@ -44,14 +44,17 @@ jobs:
         run: |
           test -s .agents/skills/OpenSpec-MIT.txt
           test -s rust/LICENSE-blue-data-MIT
-          test -s packages/blue-data/LICENSES/Apache-2.0.txt
-          test -s packages/blue-data/resources/blue-x7-modern/ATTRIBUTION.md
-          test -s packages/blue-data/resources/blue-x7-modern/provenance.json
+          test -s rust/crates/blue-data/resources/blue-x7-modern/LICENSES/Apache-2.0.txt
+          test -s rust/crates/blue-data/resources/blue-x7-modern/LICENSES/MIT.txt
+          test -s rust/crates/blue-data/resources/blue-x7-modern/ATTRIBUTION.md
+          test -s rust/crates/blue-data/resources/blue-x7-modern/provenance.json
           test -s rust/licenses/rquickjs-MIT.txt
           test -s rust/licenses/quickjs-ng-MIT.txt
           test -s rust/licenses/foldhash-Zlib.txt
       - name: Verify Rust, WASM, TypeScript parity and opt-in hosts
-        run: pnpm rust:verify
+        run: |
+          cmp packages/blue-data/LICENSES/Apache-2.0.txt rust/crates/blue-data/resources/blue-x7-modern/LICENSES/Apache-2.0.txt
+          pnpm rust:verify
 
   gpui:
     runs-on: macos-15
@@ -74,7 +77,7 @@ jobs:
         run: node ../../scripts/rust-licenses.mjs gpui
       - name: Check desktop assets and font notices
         run: |
-          test -s ../../packages/blue-app/assets/blue.icns
+          test -s assets/blue.icns
           test -s ../../LICENSES/Apache-2.0.txt
           test -s assets/fonts/NOTICE.txt
       - name: Check the desktop app without an audio device

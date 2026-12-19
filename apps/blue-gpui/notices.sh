@@ -7,7 +7,7 @@ case "${1:-}" in
 esac
 dest=${2:?Missing bundle licenses directory}
 root=$(CDPATH= cd "$(dirname "$0")/../.." && pwd)
-if [ "$1" = stage ]; then mkdir -p "$dest"; fi
+if [ "$1" = stage ]; then mkdir -p "$dest/LICENSES"; fi
 
 notice() {
     source_file=$root/$1
@@ -38,7 +38,9 @@ notice rust/licenses/roxmltree-MIT.txt roxmltree-MIT.txt
 notice rust/licenses/ego-tree-ISC.txt ego-tree-ISC.txt
 notice rust/licenses/foldhash-Zlib.txt foldhash-Zlib.txt
 notice rust/licenses/ryu-js-BOOST.txt ryu-js-BOOST.txt
-notice packages/blue-data/resources/blue-x7-modern/ATTRIBUTION.md BlueX7-ATTRIBUTION.md
-notice packages/blue-data/resources/blue-x7-modern/provenance.json BlueX7-provenance.json
+# Keep the relative license link in the unmodified BlueX7 attribution usable.
+notice rust/crates/blue-data/resources/blue-x7-modern/LICENSES/Apache-2.0.txt LICENSES/Apache-2.0.txt
+notice rust/crates/blue-data/resources/blue-x7-modern/ATTRIBUTION.md BlueX7-ATTRIBUTION.md
+notice rust/crates/blue-data/resources/blue-x7-modern/provenance.json BlueX7-provenance.json
 notice native/blue-engine/LICENSE.txt Blue-Engine-MIT.txt
 notice native/blue-engine/THIRD_PARTY_NOTICES.md Blue-Engine-THIRD-PARTY-NOTICES.md
