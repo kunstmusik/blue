@@ -232,7 +232,10 @@ impl Timeline {
             .track_focus(&self.focus)
             .cursor_crosshair()
             .on_key_down(cx.listener(|s, e: &KeyDownEvent, _, cx| {
-                if e.keystroke.key == "escape" && s.gesture.is_some() {
+                if e.keystroke.key == "escape"
+                    && !e.keystroke.modifiers.shift
+                    && s.gesture.is_some()
+                {
                     s.cancel(cx);
                     cx.stop_propagation();
                 }

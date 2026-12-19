@@ -41,6 +41,7 @@ fn visible_tab(area: &DockArea, panel: PanelId) -> Option<(DockPlacement, NodeId
 
 pub(super) struct ScorePanelDock {
     area: WeakEntity<DockArea>,
+    rails: Entity<super::presentation::Rails>,
     id: PanelId,
 }
 
@@ -49,6 +50,7 @@ pub(super) struct ScorePanelGeometry {
     placement: DockPlacement,
     group: NodeId,
     zoomed: bool,
+    overlay: bool,
     docks: [Option<Pixels>; 3],
     splits: Vec<SplitGeometry>,
 }
@@ -92,11 +94,14 @@ impl ScorePanelDock {
     pub(super) fn geometry(&self, cx: &App) -> Option<ScorePanelGeometry> {
         let area = self.area.upgrade()?;
         let area = area.read(cx);
-        let (placement, group) = visible_tab(area, self.id)?;
+        let slide = self.rails.read(cx).active(self.id);
+        let (placement, group) = slide
+            .map(|s| (s.placement, s.node))
+            .or_else(|| visible_tab(area, self.id))?;
         let zoomed = area.is_zoomed();
         let mut docks = [None; 3];
         let mut splits = Vec::new();
-        if !zoomed {
+        if !zoomed && slide.is_none() {
             // The side docks span the full height. The bottom dock shares
             // the width left over by both sides and the height with center.
             for (i, region) in REGIONS[1..].iter().copied().enumerate() {
@@ -112,6 +117,7 @@ impl ScorePanelDock {
             placement,
             group,
             zoomed,
+            overlay: slide.is_some(),
             docks,
             splits,
         })
@@ -128,6 +134,7 @@ impl ScorePanel {
     pub(super) fn install(
         project: &Entity<ProjectEditor>,
         area: &Entity<DockArea>,
+        rails: &Entity<super::presentation::Rails>,
         bottom: &mut Vec<Entity<Pane>>,
         subscriptions: &mut Vec<Subscription>,
         window: &mut Window,
@@ -138,16 +145,19 @@ impl ScorePanel {
         let id = tab.entity_id().into();
         let dock = ScorePanelDock {
             area: area.downgrade(),
+            rails: rails.clone(),
             id,
         };
         let piano_roll = cx.new(|cx| PianoRollEditor::new(project.clone(), dock, window, cx));
         let editor =
             cx.new(|cx| ScoreEditor::new(project.clone(), pattern.clone(), piano_roll.clone(), cx));
+        let owner = cx.weak_entity();
         let tab = cx.insert_entity(tab, |cx| {
             Pane::new(
                 super::PanelKey::ScoreEditor,
                 editor,
                 PaneFocus::TrackContainer,
+                owner,
                 cx,
             )
         });
@@ -301,7 +311,7 @@ impl ScorePanel {
                 if !activity.0
                     && this
                         .score_panel()
-                        .is_some_and(|p| super::locations::selected(this.area.read(cx), p.id))
+                        .is_some_and(|p| this.active_panel(p.id, cx))
                 {
                     return;
                 }
@@ -342,8 +352,10 @@ impl Workbench {
     }
 
     pub(super) fn score_panel_visible(&self, cx: &App) -> bool {
-        self.score_panel()
-            .is_some_and(|panel| visible_tab(self.area.read(cx), panel.id).is_some())
+        self.score_panel().is_some_and(|panel| {
+            self.rails.read(cx).active(panel.id).is_some()
+                || visible_tab(self.area.read(cx), panel.id).is_some()
+        })
     }
 
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {

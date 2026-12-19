@@ -151,11 +151,14 @@ impl Workbench {
     }
 
     pub(super) fn dock_changed(&mut self, cx: &mut Context<Self>) {
+        self.invalidate_edge_drag(cx);
+        self.sync_drag_origins(cx);
         self.locations.remember(self.area.read(cx));
         self.score_panel_layout_changed(cx);
     }
 
-    pub(super) fn reset_locations(&mut self, cx: &App) {
+    pub(super) fn reset_locations(&mut self, cx: &mut App) {
+        self.sync_drag_origins(cx);
         self.locations = PanelLocations::default();
         self.locations.remember(self.area.read(cx));
     }
@@ -175,10 +178,16 @@ impl Workbench {
         el
     }
 
-    fn activate_panel(&self, key: PanelKey, window: &mut Window, cx: &mut App) {
+    fn activate_panel(&mut self, key: PanelKey, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.pane_for(key, cx) else {
             return;
         };
+        if self.slideout(cx).is_some_and(|(_, _, _, pane)| pane != tab) {
+            self.dismiss_slideout(window, cx);
+            if self.slideout(cx).is_some() {
+                return;
+            }
+        }
         self.show_panel(tab.entity_id().into(), window, cx);
         // Programmatic reveals (including an engine diagnostic) retain their
         // caller's focus. A Window command explicitly transfers the keyboard.

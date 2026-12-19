@@ -1174,3 +1174,32 @@ fn wheel_save_and_redo_cancel_resizes(cx: &mut TestAppContext) {
     emit_edit(&mut view, &roll, queued_redo);
     assert_eq!(cx.read(bound), redone);
 }
+#[gpui::test]
+fn slideout_note_move_works_without_an_underlying_dock(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let original = cx.read(|cx| binding(&project, cx));
+    view.update(|window, cx| {
+        shell.update(cx, |s, cx| {
+            let id = s.score_panel().unwrap().id;
+            s.minimize(id, false, window, cx);
+            assert!(!s.area.read(cx).has_dock(DockPlacement::Bottom));
+            s.toggle_slideout(id, window, cx);
+        })
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("blue-slideout").is_some());
+    let to = drag(&mut view, &roll);
+    release(&mut view, to);
+    let moved = cx.read(|cx| binding(&project, cx));
+    assert_eq!(moved.revision, original.revision + 1);
+    assert_eq!(moved.roll.notes[0].start, 1.);
+    assert_eq!(moved.roll.notes[0].scale_degree, 1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| binding(&project, cx).roll.clone()),
+        original.roll
+    );
+}

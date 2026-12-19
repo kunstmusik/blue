@@ -226,6 +226,15 @@ fn invalid_property_survives_tab_switch_and_close_until_cancelled(cx: &mut TestA
     for close in [false, true] {
         replace_field(&mut view, DURATION, "0");
         let focus = view.update(|window, cx| window.focused(cx).unwrap());
+        for zoomed in [true, false] {
+            view.simulate_keystrokes("shift-escape");
+            view.run_until_parked();
+            view.update(|window, cx| {
+                assert_eq!(area.read(cx).is_zoomed(), zoomed);
+                assert!(shell.read(cx).property_draft(cx));
+                assert!(focus.is_focused(window));
+            });
+        }
         if close {
             view.update(|window, cx| {
                 area.update(cx, |area, cx| area.remove_panel(pane.clone(), window, cx));

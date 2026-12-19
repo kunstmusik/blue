@@ -302,6 +302,11 @@ fn first_phrase_reveals_editor_and_last_removal_reuses_its_panel(cx: &mut TestAp
             project.read(cx).draft.as_ref().unwrap().score.clone(),
         )
     });
+    // No text is selected at startup. The first explicit reveal opens the
+    // retained empty editor before we hide it and create a phrase.
+    assert!(view.debug_bounds("project-score-empty").is_none());
+    view.dispatch_action(crate::ShowScoreEditor);
+    view.run_until_parked();
     assert!(view.debug_bounds("project-score-empty").is_some());
     view.update(|window, cx| {
         shell.read(cx).area.clone().update(cx, |area, cx| {

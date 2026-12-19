@@ -55,6 +55,8 @@ gpui::actions!(
         ShowScoreEditor,
         ShowOutput,
         ShowSyntax,
+        ToggleGroupZoom,
+        ToggleLeftDock,
         ToggleRightDock,
         ToggleBottomDock,
         ResetLayout,
@@ -103,6 +105,7 @@ fn bind_actions(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new(QUIT_KEY, Quit, None),
         KeyBinding::new(RUN_KEY, ToggleCsd, None),
+        KeyBinding::new("shift-escape", ToggleGroupZoom, None),
         KeyBinding::new(
             if cfg!(target_os = "macos") {
                 "cmd-shift-f"

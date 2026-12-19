@@ -1,7 +1,7 @@
 //! The dock owns visibility. The editor owns accepted placement identity.
 //! A field may publish only while both still match its gesture.
 use super::{
-    Pane, PaneFocus, Playback, ProjectOperation, Workbench, files, locations, pane,
+    Pane, PaneFocus, Playback, ProjectOperation, Workbench, files, pane,
     properties::{PropertiesBinding, ScoreObjectProperties},
 };
 use crate::project::ProjectEditor;
@@ -40,7 +40,7 @@ impl Inspector {
                 {
                     return;
                 }
-                if activity.0 != locations::selected(this.area.read(cx), id) {
+                if activity.0 != this.active_panel(id, cx) {
                     // Kit may deliver a removal after the same panel has
                     // already been reinserted and selected in this turn.
                     return;

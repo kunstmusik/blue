@@ -450,7 +450,7 @@ impl PatternEditor {
                 return;
             }
             match event.keystroke.key.as_str() {
-                "escape" => {
+                "escape" if !event.keystroke.modifiers.shift => {
                     let _ = view.update(cx, |s, cx| s.cancel_focused_text(window, cx));
                 }
                 "enter" if event.keystroke.modifiers == Modifiers::default() => {

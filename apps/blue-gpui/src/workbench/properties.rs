@@ -167,7 +167,10 @@ impl ScoreObjectProperties {
         let view = cx.weak_entity();
         let own_window = window.window_handle();
         let escape = cx.intercept_keystrokes(move |event, window, cx| {
-            if event.keystroke.key == "escape" && window.window_handle() == own_window {
+            if event.keystroke.key == "escape"
+                && !event.keystroke.modifiers.shift
+                && window.window_handle() == own_window
+            {
                 let _ = view.update(cx, |this, cx| {
                     if this.color.is_some()
                         || this.pending.is_some_and(|field| {

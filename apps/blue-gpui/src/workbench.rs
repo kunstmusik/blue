@@ -1,6 +1,12 @@
 mod clipboard;
+mod dock_commands;
+mod geometry;
 mod inspector;
 mod locations;
+mod movement;
+mod origin;
+mod presentation;
+mod rail;
 pub(crate) mod registry;
 use registry::PanelKey;
 pub(crate) mod pattern_editor;
@@ -40,6 +46,8 @@ enum PaneFocus {
 }
 
 struct Pane {
+    owner: WeakEntity<Workbench>,
+    drag_origin: Option<NodeId>,
     key: PanelKey,
     title: &'static str,
     focus: FocusHandle,
@@ -69,11 +77,26 @@ impl BasePanel for Pane {
     }
 }
 impl Panel for Pane {
-    fn title(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        self.title
+    fn title(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.tab_title(cx)
     }
     fn inner_padding(&self, _: &App) -> bool {
         false
+    }
+    fn title_suffix(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement> {
+        movement::drag_grip(self, window, cx)
+    }
+    fn dropdown_menu(
+        &mut self,
+        menu: component::menu::PopupMenu,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> component::menu::PopupMenu {
+        self.dock_menu(menu, window, cx)
     }
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
         Some(PanelControl::Toolbar)
@@ -97,9 +120,10 @@ fn pane(
     key: PanelKey,
     view: impl Into<AnyView>,
     focus_policy: PaneFocus,
-    cx: &mut App,
+    cx: &mut Context<Workbench>,
 ) -> Entity<Pane> {
-    cx.new(|cx| Pane::new(key, view, focus_policy, cx))
+    let owner = cx.weak_entity();
+    cx.new(|cx| Pane::new(key, view, focus_policy, owner, cx))
 }
 
 impl Pane {
@@ -107,9 +131,12 @@ impl Pane {
         key: PanelKey,
         view: impl Into<AnyView>,
         focus_policy: PaneFocus,
+        owner: WeakEntity<Workbench>,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
+            owner,
+            drag_origin: None,
             key,
             title: key.title(),
             content: view.into(),
@@ -153,7 +180,9 @@ struct ProjectPanels {
 }
 
 pub struct Workbench {
-    extents: [DockExtent; 2],
+    extents: [DockExtent; 3],
+    edge_drag: Option<movement::EdgeDrag>,
+    rails: Entity<presentation::Rails>,
     geometry: Option<(Size<Pixels>, f32)>,
     area: Entity<DockArea>,
     groups: [(DockPlacement, Vec<Entity<Pane>>); 3],
@@ -182,6 +211,7 @@ impl Workbench {
     pub fn new(input: Input, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (area, skin) = DockSkin::dock_area("blue", None, window, cx);
         skin.set_panel_style(PanelStyle::TabBar, cx);
+        let rails = cx.new(|_| presentation::Rails::default());
         let mut center = vec![];
         let mut bottom = vec![];
         let mut right = vec![];
@@ -324,6 +354,7 @@ impl Workbench {
                     score_editor = Some(ScorePanel::install(
                         &preview,
                         &area,
+                        &rails,
                         &mut bottom,
                         &mut subscriptions,
                         window,
@@ -343,7 +374,8 @@ impl Workbench {
                         cx.notify();
                     }
                 }));
-                let generated = cx.new(|cx| Self::project_pane(&preview, window, cx));
+                let owner = cx.weak_entity();
+                let generated = cx.new(|cx| Self::project_pane(&preview, owner, window, cx));
                 let first = timeline_pane.as_ref().unwrap_or(&generated);
                 window.focus(&Focusable::focus_handle(first, cx), cx);
                 center.push(generated.clone());
@@ -374,7 +406,10 @@ impl Workbench {
                 let source = cx.new(|cx| Source::new(name, text, window, cx));
                 let focus = source.read(cx).editor.focus_handle(cx);
                 window.focus(&focus, cx);
+                let owner = cx.weak_entity();
                 center.push(cx.new(|_| Pane {
+                    owner,
+                    drag_origin: None,
                     key: PanelKey::Source,
                     title: if playable { "CSD" } else { "Source" },
                     focus,
@@ -409,8 +444,21 @@ impl Workbench {
         ];
         subscriptions.extend([
             cx.observe(&area, |this, _, cx| this.dock_changed(cx)),
-            cx.subscribe(&area, |this, _, _: &DockEvent, cx| {
-                this.dock_changed(cx);
+            cx.subscribe_in(&area, window, |this, _, _: &DockEvent, window, cx| {
+                if Self::owns_window(window, cx) {
+                    this.clean_docks(window, cx);
+                }
+            }),
+            cx.observe_in(&rails, window, |this, _, window, cx| {
+                this.geometry = None;
+                this.reflow(window, cx);
+                this.score_panel_layout_changed(cx);
+                cx.notify();
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if !window.is_window_active() {
+                    this.cancel_edge_drag(window, cx);
+                }
             }),
             cx.observe_window_bounds(window, Self::geometry_changed),
             cx.observe_global_in::<Theme>(window, Self::geometry_changed),
@@ -432,6 +480,8 @@ impl Workbench {
         let mut this = Self {
             extents: Self::default_extents(&playback, cx),
             geometry: None,
+            edge_drag: None,
+            rails,
             area,
             groups,
             locations: Default::default(),
@@ -489,7 +539,9 @@ impl Workbench {
     }
 
     // Keep each view alive across moves and resets, including its local undo stack.
-    fn layout(&mut self, window: &mut Window, cx: &mut App) {
+    fn layout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_edge_drag(window, cx);
+        self.clear_rails(cx);
         // Replacing the dock tree doesn't send deactivation to the old tab.
         if let Some(panel) = self.score_panel() {
             panel.cancel_preview(cx);
@@ -504,6 +556,7 @@ impl Workbench {
         }
         self.area.update(cx, |area, cx| {
             area.set_zoomed_out(window, cx);
+            area.remove_dock(DockPlacement::Left, window, cx);
             for (placement, group) in &self.groups {
                 if group.is_empty() {
                     area.remove_dock(*placement, window, cx);
@@ -522,88 +575,23 @@ impl Workbench {
             }
         });
         self.reset_locations(cx);
+        self.default_rails(window, cx);
         self.extents = Self::default_extents(&self.playback, cx);
         self.geometry = None;
         self.reflow(window, cx);
     }
 
-    fn default_extents(playback: &Playback, cx: &App) -> [DockExtent; 2] {
-        [
-            DockExtent::new(DockPlacement::Right, 310.),
-            DockExtent::new(
-                DockPlacement::Bottom,
-                match playback {
-                    Playback::Project(p) if p.read(cx).history().is_some() => 245.,
-                    Playback::Project(_) => 175.,
-                    _ => 275.,
-                },
-            ),
-        ]
-    }
-
-    fn reflow(&mut self, window: &mut Window, cx: &mut App) {
-        let viewport = window.viewport_size();
-        // Kit applies the theme's rem size during frame preparation. A
-        // theme notification can arrive before the window has drawn that frame.
-        let rem = cx.theme().font_size;
-        let scale = crate::style::scale(rem);
-        let previous = self.geometry.replace((viewport, scale));
-        if previous == self.geometry {
-            return;
-        }
-        let old_scale = previous.map_or(scale, |(_, factor)| factor);
-        self.area.update(cx, |area, cx| {
-            let top =
-                transport::Layout::for_viewport(viewport, rem).height_rem() + crate::menus::ROW_REM;
-            let height = (viewport.height - rem * top).max(px(0.));
-            // Kit's unscaled minimum is 100px. Reserve space for the editor
-            // during edge drags too, without consuming a small viewport.
-            let reserve = |available: Pixels| (px(100.) * scale).min(available * 0.5);
-            // Keep a tab, a source line and its status strip visible when
-            // an even split would squeeze out the editor. Kit still enforces
-            // its fixed 100px lower bound on the bottom dock.
-            let center_height = match self.playback {
-                // Project score editors live in the bottom dock.
-                Playback::Project(_) => reserve(height),
-                _ => reserve(height).max((px(84.) * scale).min(height)),
-            };
-            area.set_center_min_size(size(reserve(viewport.width), center_height), cx);
-            for extent in &mut self.extents {
-                let placement = extent.placement;
-                let Some(actual) = area.dock_size(placement) else {
-                    continue;
-                };
-                if extent.applied.is_some_and(|last| last != actual) {
-                    // A user resize since the last projection becomes the new baseline.
-                    extent.desired = actual;
-                    extent.resized_at = Some(old_scale);
-                }
-                let available = if placement == DockPlacement::Right {
-                    viewport.width
-                } else {
-                    height
-                };
-                let limit = if placement == DockPlacement::Bottom {
-                    height - center_height
-                } else {
-                    available - reserve(available)
-                };
-                // Default docks take at most half the viewport.
-                // Preserve larger user drags and restore exact sizes at their original scale.
-                let projected = match extent.resized_at {
-                    Some(at) => extent.desired * (scale / at),
-                    None => (extent.desired * scale).min(available * 0.5),
-                };
-                area.set_dock_size(placement, projected.min(limit), window, cx);
-                extent.applied = area.dock_size(placement);
-            }
-        });
-    }
-
-    fn project_pane(preview: &Entity<ProjectEditor>, window: &mut Window, cx: &mut App) -> Pane {
+    fn project_pane(
+        preview: &Entity<ProjectEditor>,
+        owner: WeakEntity<Workbench>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Pane {
         if let Some(csd) = preview.read(cx).csd() {
             let source = cx.new(|cx| Source::generated(&csd, window, cx));
             Pane {
+                owner,
+                drag_origin: None,
                 key: PanelKey::Generated,
                 title: "Generated CSD",
                 focus: source.read(cx).editor.focus_handle(cx),
@@ -613,6 +601,8 @@ impl Workbench {
         } else {
             let error = cx.new(|_| Unavailable(preview.clone()));
             Pane {
+                owner,
+                drag_origin: None,
                 key: PanelKey::Generated,
                 title: if preview.read(cx).java_enabled() {
                     "Generated CSD"
@@ -855,7 +845,7 @@ impl Workbench {
             let tab = &panels.generated;
             let focused = Focusable::focus_handle(tab, cx).is_focused(window);
             tab.update(cx, |pane, cx| {
-                *pane = Self::project_pane(preview, window, cx);
+                *pane = Self::project_pane(preview, pane.owner.clone(), window, cx);
                 cx.notify();
             });
             if focused {
@@ -996,9 +986,14 @@ impl Workbench {
         else {
             return;
         };
-        let placement = pane.read(cx).key.placement();
+        let rail = self.release_rail(panel, cx);
         self.area.update(cx, |area, cx| {
-            self.locations.reveal(pane, placement, area, window, cx);
+            if let Some(origin) = rail {
+                origin.restore(pane, area, window, cx);
+            } else {
+                let placement = pane.read(cx).key.placement();
+                self.locations.reveal(pane, placement, area, window, cx);
+            }
         });
         // Dock notifications can coalesce if another tab is selected and
         // restored before the next frame. Invalidate the hidden edit now.
@@ -1068,22 +1063,25 @@ impl Render for Workbench {
                     this.layout(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &crate::ToggleGroupZoom, window, cx| {
+                if this.dismiss_overlay_for_zoom(window, cx) {
+                    this.toggle_group_zoom(window, cx);
+                }
+            }))
+            .when(area.has_dock(DockPlacement::Left), |el| {
+                el.on_action(cx.listener(|this, _: &crate::ToggleLeftDock, window, cx| {
+                    this.toggle_edge(DockPlacement::Left, window, cx);
+                }))
+            })
             .when(area.has_dock(DockPlacement::Right), |el| {
                 el.on_action(cx.listener(|this, _: &crate::ToggleRightDock, window, cx| {
-                    this.area.update(cx, |area, cx| {
-                        area.toggle_dock(DockPlacement::Right, window, cx)
-                    })
+                    this.toggle_edge(DockPlacement::Right, window, cx)
                 }))
             })
             .when(area.has_dock(DockPlacement::Bottom), |el| {
                 el.on_action(
                     cx.listener(|this, _: &crate::ToggleBottomDock, window, cx| {
-                        if !this.settle_score_editor(window, cx) {
-                            return;
-                        }
-                        this.area.update(cx, |area, cx| {
-                            area.toggle_dock(DockPlacement::Bottom, window, cx)
-                        })
+                        this.toggle_edge(DockPlacement::Bottom, window, cx)
                     }),
                 )
             })
@@ -1121,7 +1119,22 @@ impl Render for Workbench {
                 el.child(crate::menus::row(window, cx, checks))
             })
             .child(self.transport_bar(transport::Layout::new(window), cx))
-            .child(div().min_h_0().flex_1().child(self.area.clone()))
+            .child(
+                self.rail_layout(
+                    self.edge_drop_targets(
+                        div()
+                            .relative()
+                            .min_h_0()
+                            .min_w_0()
+                            .flex_1()
+                            .child(self.area.clone()),
+                        window,
+                        cx,
+                    ),
+                    window,
+                    cx,
+                ),
+            )
     }
 }
 

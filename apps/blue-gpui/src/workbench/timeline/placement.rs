@@ -413,7 +413,10 @@ impl Timeline {
         let own_window = window.window_handle();
         let timeline = cx.weak_entity();
         let escape = cx.intercept_keystrokes(move |e, w, cx| {
-            if e.keystroke.key == "escape" && w.window_handle() == own_window {
+            if e.keystroke.key == "escape"
+                && !e.keystroke.modifiers.shift
+                && w.window_handle() == own_window
+            {
                 let _ = timeline.update(cx, |s, cx| {
                     if s.placement.is_some() {
                         s.cancel_placement(cx);

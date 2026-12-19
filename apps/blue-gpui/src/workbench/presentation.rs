@@ -1,0 +1,406 @@
+//! A minimized pane is detached from Kit, but still owned by this project.
+//! The rail keeps its return slot and can lend one live view to the overlay.
+use super::{
+    Pane, PaneActivity, Playback, Workbench,
+    locations::{self, Slot, locate},
+    origin::Origin,
+};
+use gpui_kit::{component::dock::*, *};
+
+#[derive(Default)]
+pub(super) struct Rails {
+    tabs: Vec<(PanelId, Origin)>,
+    open: Option<PanelId>,
+}
+
+impl Rails {
+    pub(super) fn active(&self, panel: PanelId) -> Option<Slot> {
+        if self.open != Some(panel) {
+            return None;
+        }
+        self.tabs
+            .iter()
+            .find(|(id, _)| *id == panel)
+            .map(|(_, origin)| origin.slot)
+    }
+
+    fn remove(&mut self, panel: PanelId) -> Option<Origin> {
+        let index = self.tabs.iter().position(|(id, _)| *id == panel)?;
+        if self.open == Some(panel) {
+            self.open = None;
+        }
+        Some(self.tabs.remove(index).1)
+    }
+}
+
+impl Workbench {
+    pub(super) fn pane_by_id(&self, id: PanelId) -> Option<Entity<Pane>> {
+        self.panes()
+            .find(|p| PanelId::from(p.entity_id()) == id)
+            .cloned()
+    }
+
+    pub(super) fn active_panel(&self, id: PanelId, cx: &App) -> bool {
+        self.rails.read(cx).active(id).is_some() || locations::selected(self.area.read(cx), id)
+    }
+
+    pub(super) fn rail_items(&self, cx: &App) -> Vec<(PanelId, DockPlacement, &'static str)> {
+        self.rails
+            .read(cx)
+            .tabs
+            .iter()
+            .filter_map(|(id, slot)| {
+                let pane = self.pane_by_id(*id)?;
+                Some((*id, slot.slot.placement, pane.read(cx).title))
+            })
+            .collect()
+    }
+
+    pub(super) fn slideout(
+        &self,
+        cx: &App,
+    ) -> Option<(PanelId, DockPlacement, Pixels, Entity<Pane>)> {
+        let rails = self.rails.read(cx);
+        let id = rails.open?;
+        let edge = rails.active(id)?.placement;
+        let extent = self.extents.iter().find(|e| e.placement == edge)?;
+        let scale = crate::style::scale(component::Theme::global(cx).font_size);
+        let height = extent.desired * (scale / extent.resized_at.unwrap_or(1.));
+        Some((id, edge, height, self.pane_by_id(id)?))
+    }
+
+    fn notify_activity(&self, panel: PanelId, active: bool, cx: &mut App) {
+        if let Some(pane) = self.pane_by_id(panel) {
+            pane.update(cx, |_, cx| cx.emit(PaneActivity(active)));
+        }
+    }
+
+    pub(super) fn clear_rails(&self, cx: &mut App) {
+        if self.rails.read(cx).tabs.is_empty() {
+            return;
+        }
+        let old = self.rails.update(cx, |state, cx| {
+            cx.notify();
+            std::mem::take(state).open
+        });
+        if let Some(id) = old {
+            self.notify_activity(id, false, cx);
+        }
+    }
+
+    pub(super) fn default_rails(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The editable Rust session auto-selects an existing GenericScore.
+        // With no text target, give the score room until an editor is requested.
+        if let Playback::Project(p) = &self.playback
+            && p.read(cx).history().is_some()
+            && p.read(cx).selected_phrase().is_none()
+            && self.score_panel().is_some()
+        {
+            self.minimize(self.output, false, window, cx);
+            self.area.update(cx, |area, cx| {
+                if area.is_dock_open(DockPlacement::Bottom) {
+                    area.toggle_dock(DockPlacement::Bottom, window, cx);
+                }
+            });
+        }
+    }
+
+    pub(super) fn clean_docks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.area.update(cx, |area, cx| {
+            for edge in [
+                DockPlacement::Left,
+                DockPlacement::Bottom,
+                DockPlacement::Right,
+            ] {
+                if area
+                    .layout(edge)
+                    .is_some_and(|tree| tree.panels().next().is_none())
+                {
+                    area.remove_dock(edge, window, cx);
+                }
+            }
+        });
+        self.dock_changed(cx);
+        self.reflow(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn toggle_edge(
+        &mut self,
+        edge: DockPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settle_editor_drafts(window, cx) {
+            return;
+        }
+        self.area.update(cx, |area, cx| {
+            area.set_zoomed_out(window, cx);
+            if area.has_dock(edge) {
+                area.toggle_dock(edge, window, cx);
+            }
+        });
+    }
+
+    pub(super) fn minimize(
+        &mut self,
+        id: PanelId,
+        group: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.movable(id, group, cx) || !self.settle_editor_drafts(window, cx) {
+            return;
+        }
+        let area = self.area.read(cx);
+        let Some(slot) = locate(area, id) else { return };
+        if slot.placement == DockPlacement::Center {
+            return;
+        }
+        let mut items = area
+            .layout(slot.placement)
+            .into_iter()
+            .flat_map(|tree| tree.panels())
+            .filter(|panel| group || *panel == id)
+            .filter_map(|panel| {
+                let origin = Origin::capture(area, panel)?;
+                (origin.slot.node == slot.node).then_some((panel, origin))
+            })
+            .collect::<Vec<_>>();
+        items.sort_by_key(|(_, s)| s.slot.index);
+        if items.is_empty() {
+            return;
+        }
+        self.locations.remember(area);
+        self.area.update(cx, |area, cx| {
+            area.set_zoomed_out(window, cx);
+            for &(panel, _) in &items {
+                if let Some(pane) = self.pane_by_id(panel) {
+                    area.remove_panel(pane, window, cx);
+                }
+            }
+            if area
+                .layout(slot.placement)
+                .is_some_and(|tree| tree.panels().next().is_none())
+            {
+                area.remove_dock(slot.placement, window, cx);
+            }
+        });
+        self.rails.update(cx, |rails, cx| {
+            for (id, origin) in &mut items {
+                origin.remember_siblings(*id, &rails.tabs);
+            }
+            rails.tabs.extend(items);
+            cx.notify();
+        });
+        self.score_panel_layout_changed(cx);
+    }
+
+    pub(super) fn release_rail(&self, id: PanelId, cx: &mut App) -> Option<Origin> {
+        self.rails.update(cx, |rails, cx| {
+            let edge = rails.remove(id)?;
+            cx.notify();
+            Some(edge)
+        })
+    }
+
+    pub(super) fn dismiss_overlay_for_zoom(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(id) = self.rails.read(cx).open {
+            self.pin_slideout(id, window, cx);
+            return self.rails.read(cx).open.is_none();
+        }
+        true
+    }
+
+    pub(super) fn dismiss_slideout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.rails.read(cx).open
+            && self.settle_editor_drafts(window, cx)
+        {
+            self.rails.update(cx, |rails, cx| {
+                rails.open = None;
+                cx.notify();
+            });
+            self.notify_activity(id, false, cx);
+            self.score_panel_layout_changed(cx);
+        }
+    }
+
+    pub(super) fn toggle_slideout(
+        &mut self,
+        id: PanelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !Self::owns_window(window, cx) || !self.rails.read(cx).tabs.iter().any(|(p, _)| *p == id)
+        {
+            return;
+        }
+        let closing = self.rails.read(cx).open == Some(id);
+        self.dismiss_slideout(window, cx);
+        if closing || self.rails.read(cx).open.is_some() {
+            return;
+        }
+        if !self.settle_editor_drafts(window, cx) {
+            return;
+        }
+        self.area
+            .update(cx, |area, cx| area.set_zoomed_out(window, cx));
+        self.rails.update(cx, |rails, cx| {
+            rails.open = Some(id);
+            cx.notify();
+        });
+        self.notify_activity(id, true, cx);
+        if let Some(pane) = self.pane_by_id(id) {
+            window.focus(&Focusable::focus_handle(&pane, cx), cx);
+        }
+    }
+
+    pub(super) fn close_slideout(
+        &mut self,
+        id: PanelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rails.read(cx).open == Some(id) && self.settle_editor_drafts(window, cx) {
+            self.release_rail(id, cx);
+            self.notify_activity(id, false, cx);
+            self.score_panel_layout_changed(cx);
+        }
+    }
+
+    pub(super) fn pin_slideout(
+        &mut self,
+        id: PanelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.rails.read(cx).open == Some(id) && self.settle_editor_drafts(window, cx) {
+            self.show_panel(id, window, cx);
+            if let Some(pane) = self.pane_by_id(id) {
+                window.focus(&Focusable::focus_handle(&pane, cx), cx);
+            }
+        }
+    }
+
+    pub(super) fn restore_edge(
+        &mut self,
+        edge: DockPlacement,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.settle_editor_drafts(window, cx) {
+            return;
+        }
+        let tabs = self.rails.read(cx).tabs.clone();
+        let active = self.rails.read(cx).open;
+        let edge_tabs = tabs.iter().filter(|(_, o)| o.slot.placement == edge);
+        for (id, _) in edge_tabs.clone() {
+            self.show_panel(*id, window, cx);
+        }
+        // Selecting a tab is per group. Restore its active member after all
+        // of its siblings have rejoined, with a visible slideout taking priority.
+        for (id, origin) in edge_tabs.clone() {
+            if origin.active == *id {
+                self.show_panel(*id, window, cx);
+            }
+        }
+        if let Some(id) = active
+            && edge_tabs.clone().any(|(p, _)| *p == id)
+        {
+            self.show_panel(id, window, cx);
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use crate::test_support::{TARGETS, open_score};
+    use crate::workbench::{
+        locations::{locate, selected},
+        registry::PanelKey,
+    };
+    use gpui_kit::{
+        self as gpui, TestAppContext,
+        component::dock::{DockPlacement, PanelId},
+    };
+
+    #[gpui::test]
+    fn group_restore_recovers_active_order_and_separate_split(cx: &mut TestAppContext) {
+        check_split(cx, false);
+    }
+
+    #[gpui::test]
+    fn tabs_minimized_separately_rejoin_the_same_split(cx: &mut TestAppContext) {
+        check_split(cx, true);
+    }
+
+    fn check_split(cx: &mut TestAppContext, separately: bool) {
+        let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        let [editor, output, details] = cx.read(|cx| {
+            [PanelKey::ScoreEditor, PanelKey::Output, PanelKey::Details]
+                .map(|key| PanelId::from(shell.read(cx).pane_for(key, cx).unwrap().entity_id()))
+        });
+        let right = DockPlacement::Right;
+        view.update(|window, cx| {
+            shell.update(cx, |s, cx| s.move_panels(output, true, right, window, cx))
+        });
+        view.run_until_parked();
+        if separately {
+            view.update(|window, cx| {
+                shell.update(cx, |s, cx| s.minimize(output, false, window, cx))
+            });
+            view.run_until_parked();
+        }
+        view.update(|window, cx| {
+            shell.update(cx, |s, cx| s.minimize(editor, !separately, window, cx))
+        });
+        view.run_until_parked();
+        view.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                assert_eq!(s.rail_items(cx).len(), 2);
+                s.restore_edge(right, window, cx);
+            })
+        });
+        view.run_until_parked();
+        cx.read(|cx| {
+            let area = shell.read(cx).area.read(cx);
+            let slot = locate(area, editor).unwrap();
+            assert_ne!(slot.node, locate(area, details).unwrap().node);
+            assert_eq!(slot.node, locate(area, output).unwrap().node);
+            assert_eq!((slot.index, locate(area, output).unwrap().index), (0, 1));
+            assert!(selected(area, editor));
+        });
+    }
+
+    #[gpui::test]
+    fn window_reveal_dismisses_a_different_slideout_before_group_zoom(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = open_score(cx, TARGETS, true);
+        let output = cx.read(|cx| shell.read(cx).output);
+        view.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                s.minimize(output, false, window, cx);
+                s.toggle_slideout(output, window, cx);
+            })
+        });
+        view.run_until_parked();
+        assert!(view.debug_bounds("blue-slideout").is_some());
+        view.simulate_keystrokes(PanelKey::Score.shortcut().unwrap());
+        view.run_until_parked();
+        assert!(view.debug_bounds("blue-slideout").is_none());
+        view.simulate_keystrokes("shift-escape");
+        view.run_until_parked();
+        cx.read(|cx| {
+            let s = shell.read(cx);
+            let score = s.pane_for(PanelKey::Score, cx).unwrap();
+            let area = s.area.read(cx);
+            assert_eq!(
+                area.zoomed_group(),
+                Some(locate(area, score.entity_id().into()).unwrap().node)
+            );
+            assert!(area.panel(output).is_none());
+        });
+    }
+}

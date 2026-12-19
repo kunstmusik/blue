@@ -417,7 +417,10 @@ impl Timeline {
             row = row
                 .track_focus(&self.marker_focus)
                 .capture_key_down(cx.listener(|s, e: &KeyDownEvent, window, cx| {
-                    if e.keystroke.key == "escape" && s.marker_activity.is_some() {
+                    if e.keystroke.key == "escape"
+                        && !e.keystroke.modifiers.shift
+                        && s.marker_activity.is_some()
+                    {
                         s.cancel_marker(cx);
                         window.focus(&s.marker_focus, cx);
                         cx.stop_propagation();
