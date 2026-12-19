@@ -1,3 +1,5 @@
+mod fields;
+mod rows;
 mod tabs;
 
 use super::{Playback, ProjectEditor, Workbench};
@@ -60,7 +62,17 @@ fn show(view: &mut VisualTestContext, shell: &Entity<Workbench>) {
 }
 
 fn click(view: &mut VisualTestContext, selector: &'static str) {
-    let point = view.debug_bounds(selector).unwrap().center();
+    let bounds = view
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"));
+    // Electron inputs edit their own row without selecting the instrument.
+    let mut point = bounds.center();
+    if selector
+        .strip_prefix("instrument-")
+        .is_some_and(|s| s.parse::<usize>().is_ok())
+    {
+        point.x = bounds.left() + px(4.);
+    }
     view.simulate_click(point, Modifiers::default());
     view.run_until_parked();
 }

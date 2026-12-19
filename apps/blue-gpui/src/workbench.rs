@@ -20,6 +20,7 @@ mod score_panel;
 mod snap;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
+mod arrangement;
 pub(crate) mod files;
 mod orchestra;
 use crate::style::unit;
@@ -202,6 +203,7 @@ pub struct Workbench {
     groups: [(DockPlacement, Vec<Entity<Pane>>); 3],
     locations: locations::PanelLocations,
     timeline: Option<Entity<Timeline>>,
+    orchestra: Option<Entity<Orchestra>>,
     project_panels: Option<ProjectPanels>,
     playback: Playback,
     player: Entity<Player>,
@@ -268,6 +270,7 @@ impl Workbench {
             }
         }));
         let mut timeline = None;
+        let mut orchestra = None;
         let mut project_panels = None;
         let playback = match input {
             Input::Project(preview) => {
@@ -377,10 +380,11 @@ impl Workbench {
                     let tab = pane(PanelKey::Score, score, PaneFocus::TrackContainer, cx);
                     timeline_pane = Some(tab.clone());
                     center.push(tab);
-                    let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
+                    let owner = cx.weak_entity();
+                    let instruments = cx.new(|cx| Orchestra::new(preview.clone(), owner, cx));
                     let orchestra_tab = pane(
                         PanelKey::Orchestra,
-                        orchestra,
+                        instruments.clone(),
                         PaneFocus::TrackContainer,
                         cx,
                     );
@@ -392,6 +396,13 @@ impl Workbench {
                             this.reflow(window, cx);
                         },
                     ));
+                    subscriptions.extend(Self::bind_arrangement(
+                        &instruments,
+                        orchestra_tab.entity_id().into(),
+                        window,
+                        cx,
+                    ));
+                    orchestra = Some(instruments);
                     center.push(orchestra_tab);
                     score_editor = Some(ScorePanel::install(
                         &preview,
@@ -539,6 +550,7 @@ impl Workbench {
             groups,
             locations: Default::default(),
             timeline,
+            orchestra,
             project_panels,
             playback,
             player,
@@ -815,13 +827,17 @@ impl Workbench {
         // inspector and roll inputs. Discard must leave their drafts intact.
         if matches!(cmd, Command::Discard)
             && preview.read(cx).pending(cx)
-            && (self.score_editor_draft(cx) || self.property_draft(cx))
+            && (self.score_editor_draft(cx)
+                || self.property_draft(cx)
+                || self.arrangement_editing(cx))
         {
             return self.run_project_command(cmd, window, cx);
         }
         // Publishing a score editor draft would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
-        if matches!(cmd, Command::Redo) && self.score_editor_draft(cx) {
+        if matches!(cmd, Command::Redo)
+            && (self.score_editor_draft(cx) || self.arrangement_dirty(cx))
+        {
             return false;
         }
         // Publishing a property changes the revision. A previously prepared
@@ -837,7 +853,9 @@ impl Workbench {
             return false;
         }
         if matches!(cmd, Command::Operation(..))
-            && (self.property_draft(cx) || self.score_editor_draft(cx))
+            && (self.property_draft(cx)
+                || self.score_editor_draft(cx)
+                || self.arrangement_dirty(cx))
         {
             self.settle_editor_drafts(window, cx);
             return false;
@@ -1111,12 +1129,15 @@ impl Render for Workbench {
         let pending = p.is_some_and(|p| p.pending(cx));
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
-        let inline_edit =
-            self.score_editor_draft(cx) || self.property_draft(cx) || self.timeline_renaming(cx);
+        let inline_edit = self.score_editor_draft(cx)
+            || self.property_draft(cx)
+            || self.timeline_renaming(cx)
+            || self.arrangement_dirty(cx);
         let can_undo =
             !pending && (inline_edit || history.is_some_and(|h| h.undo_label().is_some()));
         let can_redo = !pending
             && !self.score_editor_draft(cx)
+            && !self.arrangement_dirty(cx)
             && history.is_some_and(|h| h.redo_label().is_some());
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);

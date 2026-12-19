@@ -164,6 +164,7 @@ fn detached_paste_preserves_instrument_payload_and_allocates_an_interior_id() {
     let mut doc = load(&xml);
     let target = doc.instrument_targets()[0].id.clone();
     let clipboard = doc.copy_instrument(&target).unwrap();
+    assert!(doc.can_insert_instrument_after(Some(&target)));
     let disabled = submit(
         &mut doc,
         ArrangementEdit::SetEnabled {
@@ -226,6 +227,9 @@ fn invalid_operations_keep_the_document_and_redo_unchanged() {
     ));
     let target = doc.instrument_targets()[0].id.clone();
     let clipboard = doc.copy_instrument(&target).unwrap();
+    assert!(doc.can_insert_instrument_after(None));
+    assert!(!doc.can_insert_instrument_after(Some(&target)));
+    assert!(!doc.can_insert_instrument_after(Some("foreign")));
     let stale = ProjectOperation::Arrangement(doc.arrangement_patch(ArrangementEdit::Add {}));
     let other = load(XML);
     let foreign = ProjectOperation::Arrangement(other.arrangement_patch(ArrangementEdit::Add {}));

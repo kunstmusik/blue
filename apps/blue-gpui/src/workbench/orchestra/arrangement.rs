@@ -1,10 +1,12 @@
-//! Read-only arrangement cells. The whole row selects its stable assignment.
-use super::Orchestra;
+//! Arrangement rows select by assignment identity. Each control owns its press.
+use super::{BeginField, FieldKind, Orchestra};
 use crate::project::Target;
 use crate::style::{palette, unit};
 use blue_data::project::InstrumentTarget;
 use gpui_kit::{
-    component::{ActiveTheme, Icon, IconName, tooltip::Tooltip},
+    component::{
+        ActiveTheme, Icon, IconName, Sizable, Size as InputSize, input::Textarea, tooltip::Tooltip,
+    },
     prelude::FluentBuilder,
     *,
 };
@@ -37,8 +39,9 @@ impl Orchestra {
                     .h(unit(48.))
                     .flex_none()
                     .flex()
-                    .flex_col()
-                    .justify_center()
+                    .items_center()
+                    .justify_between()
+                    .gap(unit(4.))
                     .px(unit(12.))
                     .bg(rgb(palette::SIDEBAR))
                     .border_b_1()
@@ -46,17 +49,24 @@ impl Orchestra {
                     .text_color(rgb(palette::MUTED))
                     .child(
                         div()
-                            .truncate()
-                            .font_weight(FontWeight::BOLD)
-                            .child("A R R A N G E M E N T"),
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("A R R A N G E M E N T"),
+                            )
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(unit(12.))
+                                    .line_height(unit(15.))
+                                    .child(format!("{} instruments", rows.len())),
+                            ),
                     )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(unit(12.))
-                            .line_height(unit(15.))
-                            .child(format!("{} instruments", rows.len())),
-                    ),
+                    .child(self.add_button(cx)),
             )
             .child(
                 div()
@@ -76,6 +86,17 @@ impl Orchestra {
             .child(
                 div()
                     .id("assignments")
+                    .debug_selector(|| "orchestra-table".into())
+                    .track_focus(&self.table_focus)
+                    .tab_index(0)
+                    .on_key_down(cx.listener(Self::paste_from_table))
+                    .on_action(cx.listener(
+                        |this, _: &gpui_kit::component::input::Paste, window, cx| {
+                            if !this.paste_selected(window, cx) {
+                                cx.propagate();
+                            }
+                        },
+                    ))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -101,9 +122,9 @@ impl Orchestra {
         };
         let tip = format!("{}   {name}\n{kind}", row.arrangement_id);
         let enabled = if row.enabled { "Enabled" } else { "Disabled" };
-        let mono = cx.theme().mono_font_family.clone();
+        let selected_id = id.clone();
 
-        div()
+        let row_element = div()
             .id(SharedString::from(format!("assignment-{id}")))
             .debug_selector(move || format!("instrument-{index}"))
             .role(Role::Row)
@@ -125,16 +146,10 @@ impl Orchestra {
             .child(
                 use_column()
                     .justify_center()
-                    .child(enabled_mark(row.enabled)),
+                    .child(self.use_cell(index, row, cx)),
             )
-            .child(
-                id_column().child(
-                    cell()
-                        .font_family(mono)
-                        .child(div().truncate().child(row.arrangement_id.clone())),
-                ),
-            )
-            .child(name_column().child(cell().child(div().truncate().child(name.to_owned()))))
+            .child(id_column().child(self.text_cell(index, row, FieldKind::Id, cx)))
+            .child(name_column().child(self.text_cell(index, row, FieldKind::Name, cx)))
             .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
             .on_mouse_down(MouseButton::Left, |_, window, _| {
                 // Keep the current editor focused until the project accepts a switch.
@@ -142,10 +157,112 @@ impl Orchestra {
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.project.update(cx, |project, cx| {
-                    project.request_switch(Target::Instrument(id.clone()), window, cx);
+                    project.request_switch(Target::Instrument(selected_id.clone()), window, cx);
                 });
+            }));
+        self.arrangement_menu(row_element, id, cx)
+    }
+
+    fn use_cell(&self, index: usize, row: &InstrumentTarget, cx: &Context<Self>) -> Stateful<Div> {
+        let id = row.id.clone();
+        div()
+            .id("assignment-use")
+            .debug_selector(move || format!("instrument-use-{index}"))
+            .role(Role::CheckBox)
+            .aria_label(if row.enabled {
+                "Disable assignment"
+            } else {
+                "Enable assignment"
+            })
+            .aria_toggled(if row.enabled {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .tab_index(0)
+            .flex()
+            .items_center()
+            .justify_center()
+            .size(unit(18.))
+            .rounded(unit(2.))
+            .cursor_pointer()
+            .focus_visible(|style| style.bg(rgb(palette::BUTTON_HOVER)))
+            .child(enabled_mark(row.enabled))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event, window, cx| {
+                    preserve_selection(event, window, cx);
+                    // Commit the previous value before release captures the
+                    // toggle operation's document revision.
+                    this.finish_field(cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.toggle_assignment(id.clone(), window, cx);
             }))
     }
+
+    fn text_cell(
+        &self,
+        index: usize,
+        row: &InstrumentTarget,
+        kind: FieldKind,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let (which, label, value) = match kind {
+            FieldKind::Id => ("id", "Instrument ID", row.arrangement_id.as_str()),
+            FieldKind::Name => ("name", "Instrument Name", row.name.as_str()),
+        };
+        let id = row.id.clone();
+        let active = self.field_input(kind, &id);
+        let wrapper = cell()
+            .id(which)
+            .debug_selector(move || format!("instrument-{which}-{index}"))
+            .when(kind == FieldKind::Id, |cell| {
+                cell.font_family(cx.theme().mono_font_family.clone())
+            });
+        if let Some(input) = active {
+            return wrapper
+                .border_color(rgb(palette::PRIMARY))
+                .on_click(|_, _, cx| cx.stop_propagation())
+                .child(
+                    Textarea::new(input)
+                        .with_size(InputSize::XSmall)
+                        .h(unit(20.))
+                        .w_full()
+                        .px_0()
+                        .py_0()
+                        .text_size(unit(13.))
+                        .line_height(unit(16.))
+                        .appearance(false)
+                        .aria_label(label)
+                        .when(kind == FieldKind::Id, |input| {
+                            input.font_family(cx.theme().mono_font_family.clone())
+                        }),
+                );
+        }
+        wrapper
+            .role(Role::Button)
+            .aria_label(format!("{label}, {value}"))
+            .tab_index(0)
+            .cursor_text()
+            .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
+            .child(div().truncate().child(if value.is_empty() {
+                "(unnamed)".to_owned()
+            } else {
+                value.to_owned()
+            }))
+            .on_mouse_down(MouseButton::Left, preserve_selection)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.stop_propagation();
+                cx.emit(BeginField(kind, id.clone()));
+            }))
+    }
+}
+
+fn preserve_selection(_: &MouseDownEvent, window: &mut Window, _: &mut App) {
+    window.prevent_default();
 }
 
 fn column() -> Div {

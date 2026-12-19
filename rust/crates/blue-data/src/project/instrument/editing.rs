@@ -178,6 +178,24 @@ impl ProjectDocument {
         }
     }
 
+    /// Share slot availability with the menu. The operation rechecks it on
+    /// submission, including mixer and Track reservations in this revision.
+    pub fn can_insert_instrument_after(&self, target: Option<&str>) -> bool {
+        let Some(project) = self.project() else {
+            return false;
+        };
+        let slot = match target {
+            Some(target) => {
+                let Ok((_, row)) = resolve(&self.document, &self.identities, target) else {
+                    return false;
+                };
+                row + 1
+            }
+            None => project.assignment.0.len(),
+        };
+        next_assignment(project, slot).is_ok()
+    }
+
     pub fn copy_instrument(&self, target: &str) -> Result<InstrumentClipboard, EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
         let (_, slot) = resolve(&self.document, &self.identities, target)?;

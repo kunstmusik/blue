@@ -432,6 +432,40 @@ mod tests {
         assert_eq!(Progress::default().seconds(), None);
     }
 
+    impl Player {
+        /// Use the same snapshot, child and progress reader as Play, directing
+        /// output into a fresh directory so tests never open an audio device.
+        pub(crate) fn render_test_wave(csd: &str) -> Vec<u8> {
+            let dir = tempfile::tempdir().unwrap();
+            let mut player = Self::default();
+            let run = Performance::launch(
+                &executable().unwrap(),
+                csd,
+                Some(dir.path()),
+                false,
+                // Csound defaults to AIFF on macOS even with a .wav extension.
+                "-Wsorender.wav",
+                player.log.clone(),
+            )
+            .unwrap();
+            let progress = run.process.progress.clone();
+            player.run = Some(run);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while player.active() {
+                player.poll();
+                assert!(Instant::now() < deadline, "{}", player.messages());
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(player.status(), "Finished", "{}", player.messages());
+            assert!(
+                progress.seconds().is_some_and(|s| s > 0.),
+                "{}",
+                player.messages()
+            );
+            std::fs::read(dir.path().join("render.wav")).unwrap()
+        }
+    }
+
     #[test]
     #[ignore = "requires the current Blue Engine with Csound 7, renders silently with -n"]
     fn offline_project_repeats_one_snapshot_and_stops() {

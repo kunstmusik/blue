@@ -1,18 +1,27 @@
 //! The project owns selection and draft buffers. Orchestra presents those
 //! buffers and owns the local split and the tab to return to from Comments.
 mod arrangement;
+mod field;
+mod menu;
 mod split;
+
+pub(super) use field::{FieldKind, FinishField};
 
 use crate::panels::CodeViewport;
 use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
 use crate::style::{palette, unit};
-use blue_data::project::InstrumentTarget;
+use blue_data::project::{InstrumentClipboard, InstrumentTarget, ProjectOperation};
 use gpui_kit::{
     base::{Tab, Tabs},
     component::{ActiveTheme, input::Editor},
     prelude::FluentBuilder,
     *,
 };
+
+pub(super) struct BeginField(pub FieldKind, pub String);
+
+impl EventEmitter<BeginField> for Orchestra {}
+impl EventEmitter<ProjectOperation> for Orchestra {}
 
 const EDITOR_FILL: u32 = 0x0d1524;
 
@@ -35,20 +44,32 @@ const EDITOR_TABS: [TabItem; 4] = [
 
 pub(super) struct Orchestra {
     project: Entity<ProjectEditor>,
+    owner: WeakEntity<super::Workbench>,
     viewport: CodeViewport,
     inner_tab: InstrumentTab,
     split: split::Split,
+    field: Option<field::Field>,
+    clipboard: Option<InstrumentClipboard>,
+    table_focus: FocusHandle,
 }
 
 impl Orchestra {
-    pub(super) fn new(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        project: Entity<ProjectEditor>,
+        owner: WeakEntity<super::Workbench>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&project, |_, _, _: &DraftReplaced, cx| cx.notify())
             .detach();
         Self {
             project,
+            owner,
             viewport: Default::default(),
             inner_tab: InstrumentTab::Body,
             split: split::Split::new(cx),
+            field: None,
+            clipboard: None,
+            table_focus: cx.focus_handle().tab_stop(true),
         }
     }
 

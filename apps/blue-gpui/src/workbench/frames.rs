@@ -653,6 +653,7 @@ impl Workbench {
         // This is a reply to an earlier open. A later draft is never
         // published by the completion of an old drag or menu action.
         if self.frame_prompt_active(cx)
+            || self.arrangement_editing(cx)
             || self.timeline_renaming(cx)
             || self.property_draft(cx)
             || self.score_editor_draft(cx)

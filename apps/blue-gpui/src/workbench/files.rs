@@ -105,9 +105,10 @@ impl Workbench {
                 let owner = cx.weak_entity();
                 p.update(cx, |p, cx| {
                     p.should_close(window, cx, move |cx| {
-                        owner
-                            .upgrade()
-                            .is_some_and(|w| !w.read(cx).score_editor_draft(cx))
+                        owner.upgrade().is_some_and(|w| {
+                            !w.read(cx).score_editor_draft(cx)
+                                && !w.read(cx).arrangement_editing(cx)
+                        })
                     })
                 })
             }
@@ -187,7 +188,11 @@ impl Workbench {
                 }
                 match result {
                     Ok(None) => {}
-                    Ok(Some(path)) if current && !shell.score_editor_draft(cx) => {
+                    Ok(Some(path))
+                        if current
+                            && !shell.score_editor_draft(cx)
+                            && !shell.arrangement_editing(cx) =>
+                    {
                         shell.project_command(Command::SaveAs(&path), window, cx)
                     }
                     Ok(Some(_)) => alert(

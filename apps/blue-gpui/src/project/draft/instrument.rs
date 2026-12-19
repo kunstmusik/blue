@@ -31,6 +31,7 @@ impl InstrumentTab {
         cx.new(|cx| {
             let editor = if self == Self::Comments {
                 EditorState::new(window, cx)
+                    .placeholder("Instrument comments")
                     .auto_close(false)
                     .smart_indent(false)
                     .line_number(false)
@@ -38,7 +39,7 @@ impl InstrumentTab {
                     .folding(false)
                     .soft_wrap(true)
             } else {
-                code_editor(window, cx)
+                code_editor(window, cx).placeholder("Enter instrument Csound code")
             };
             // Electron's GenericInstrument editor groups typing for 500 ms.
             editor

@@ -469,6 +469,30 @@ sounds an octave lower. Editing does not replace code in a running engine.
 
 Other instrument classes keep their data and have no GenericInstrument editor.
 
+### Manage the arrangement
+
+Choose **+ Add → Generic Instrument**. Click the row outside the input fields
+and checkbox to select the new instrument. Adding an instrument keeps the
+previous selection when there is one. Use **Use** to enable or disable a row.
+
+Click **Instr ID** or **Instr Name** to edit. Press Enter or leave the field
+to commit, or Escape to cancel. Choose an unused positive number or a name
+that starts with an ASCII letter and contains only ASCII letters, digits and
+underscores. The table trims surrounding whitespace and keeps the same
+assignment selected when the order changes. Apply or discard pending project
+text before changing the arrangement.
+
+Right-click a row to **Copy**, **Paste** or **Remove**. Copy takes an
+independent snapshot of a GenericInstrument for this project window.
+Paste uses an available numeric ID after the clicked row. It is disabled
+when there is no gap. With the table focused, Cmd/Ctrl+V pastes after the
+selection. Focus a text field for ordinary text paste.
+
+**Check references after renumbering or removing an instrument.** Blue
+guards against unsafe changes to linked mixer channels, Tracks and automation.
+References in score text, Piano Roll and tracker objects remain unchanged.
+Update those references before playing the project.
+
 ### Apply and save
 
 Switching tabs keeps your edits. Choosing a different score or instrument
@@ -534,11 +558,13 @@ monitor and snapshot. Stopping cancels monitoring before terminating and
 reaping the child. Completion, failure and teardown release the snapshot.
 Each run has its own log.
 
-To test a real loop without opening an audio device, set `BLUE_ENGINE_PATH`
-to the newly built executable and run this from `apps/blue-gpui`.
+To test a real loop and render a new instrument to a temporary WAV without
+opening an audio device, set `BLUE_ENGINE_PATH` to the newly built executable
+and run these tests from `apps/blue-gpui`.
 
 ```sh
 cargo test --locked offline_project_repeats_one_snapshot_and_stops -- --ignored
+cargo test --locked offline_arrangement_plays_the_authored_instrument_after_reopening -- --ignored
 ```
 
 ## Local macOS bundle
