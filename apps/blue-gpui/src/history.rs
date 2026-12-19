@@ -119,6 +119,7 @@ impl ProjectHistory {
             (Some(old), Some(text)) => Some(InstrumentEdit {
                 target: old.target.clone(),
                 text,
+                ..Default::default()
             }),
             (None, None) => None,
             _ => return Err(CommandError::InstrumentDraftMismatch),
@@ -172,6 +173,7 @@ impl ProjectHistory {
                 (false, false, false) => unreachable!("no-op edits have no inverse"),
             },
             ChangeKind::Transport
+            | ChangeKind::Arrangement(_)
             | ChangeKind::ObjectProperties
             | ChangeKind::PatternGrid
             | ChangeKind::PianoRoll

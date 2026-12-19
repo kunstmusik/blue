@@ -263,7 +263,7 @@ fn structure(
     view.update(|window, cx| {
         let operation = ProjectOperation::Structure(document(project, cx).structure_patch(edit));
         shell.update(cx, |shell, cx| {
-            shell.project_command(Command::Operation(operation, label), window, cx);
+            shell.project_command(Command::Operation(Box::new(operation), label), window, cx);
         });
     });
     view.run_until_parked();

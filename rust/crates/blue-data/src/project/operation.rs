@@ -4,6 +4,7 @@
 use super::{
     EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectDocument, ProjectEdit,
     ProjectPatch, RenderRange, TransportPatch,
+    instrument::editing::ArrangementAction,
     markers::MarkerAction,
     score::{
         layers::LayerAction, object_properties::ObjectPropertiesAction,
@@ -76,6 +77,7 @@ impl Eq for HistoryState {}
 #[derive(Clone, Debug)]
 pub enum ProjectOperation {
     Text(ProjectPatch),
+    Arrangement(super::ArrangementPatch),
     Transport(TransportPatch),
     Structure(super::StructurePatch),
     Placement(super::PlacementPatch),
@@ -89,6 +91,7 @@ pub enum ProjectOperation {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ChangeKind {
+    Arrangement(super::ArrangementChange),
     Text {
         title: bool,
         score: bool,
@@ -140,6 +143,7 @@ pub struct ProjectChange {
 // identities across history travel. Public commands never deserialize them.
 #[derive(Clone, Debug)]
 enum UndoOperation {
+    Arrangement(ArrangementAction),
     Text {
         target: Option<String>,
         edit: ProjectEdit,
@@ -180,6 +184,11 @@ impl ProjectOperation {
                     target: patch.target,
                     edit: patch.edit,
                 },
+            ),
+            Self::Arrangement(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Arrangement(ArrangementAction::Edit(patch.op)),
             ),
             Self::Transport(patch) => (
                 patch.document,
@@ -293,6 +302,7 @@ impl ProjectDocument {
     ) -> Result<Option<ProjectChange>, EditError> {
         let kind = match &mut operation {
             UndoOperation::Text { target, edit } => self.swap_text(target.as_deref(), edit)?,
+            UndoOperation::Arrangement(action) => self.swap_arrangement(action)?,
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,

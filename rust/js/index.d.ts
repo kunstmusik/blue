@@ -4,6 +4,8 @@ export interface ProjectBindings {
     inspect(): string;
     scoreTimeline(): string;
     instrumentTargets(): string;
+    copyInstrument(target: string): string;
+    applyArrangement(input: string): string;
     scoreTargets(): string;
     transport(): string;
     applyTransport(input: string): string;
@@ -455,7 +457,38 @@ export interface InstrumentTarget {
   name: string;
   kind: string;
   enabled: boolean;
+  /** Editable GenericInstrument body, or null for another instrument class. */
   text: string | null;
+  comment: string | null;
+  globalOrc: string | null;
+  globalSco: string | null;
+  /** Rendered instrument opcodes for inspection. */
+  udoCode: string | null;
+}
+
+/** Detached, standalone GenericInstrument XML including its authored opcodes. */
+export interface InstrumentClipboard {
+  instrumentXml: string;
+}
+
+export type ArrangementEdit =
+  | { type: 'add' }
+  | { type: 'setEnabled'; target: string; enabled: boolean }
+  | { type: 'renumber'; target: string; id: string }
+  | { type: 'rename'; target: string; name: string }
+  | { type: 'remove'; target: string }
+  | { type: 'paste'; insertAfter?: string | null; clipboard: InstrumentClipboard };
+
+export interface ArrangementPatch {
+  document: string;
+  revision: number;
+  op: ArrangementEdit;
+}
+
+export interface ArrangementChange {
+  /** The affected assignment's stable target. Removal invalidates this target. */
+  target: string;
+  action: 'add' | 'paste' | 'enable' | 'disable' | 'renumber' | 'rename' | 'remove';
 }
 
 export interface ScoreTarget {
@@ -498,7 +531,13 @@ export interface ProjectPatch {
 export interface ProjectEdit {
   title?: string | null;
   scoreText?: string | null;
-  instrument?: { target: string; text: string } | null;
+  instrument?: {
+    target: string;
+    text: string;
+    comment?: string | null;
+    globalOrc?: string | null;
+    globalSco?: string | null;
+  } | null;
 }
 
 export interface HostNote {
@@ -542,6 +581,10 @@ export class BlueProject {
   inspect(): ProjectView;
   scoreTimeline(): TimelineGroup[];
   instrumentTargets(): InstrumentTarget[];
+  /** Copy a GenericInstrument by stable target into an independent snapshot. */
+  copyInstrument(target: string): InstrumentClipboard;
+  /** Commit a revision-bound assignment edit and return its effect, or null when unchanged. */
+  applyArrangement(patch: ArrangementPatch): ArrangementChange | null;
   scoreTargets(): ScoreTarget[];
   revision(): number;
   patch(target: string | null, change: ProjectEdit): ProjectPatch;

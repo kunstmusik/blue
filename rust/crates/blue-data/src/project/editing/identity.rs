@@ -128,11 +128,15 @@ impl IdentityIndex {
             index.insert(None, index.groups.len(), branch);
         }
         for slot in 0..project.assignment.iter().len() {
-            let branch = index.allocate(|next| DetachedKeys::allocate(Kind::Assignment, next))?;
+            let branch = index.allocate_assignment()?;
             index.insert(None, slot, branch);
         }
         index.debug_validate(project);
         Ok(index)
+    }
+
+    pub(in crate::project) fn allocate_assignment(&self) -> Result<DetachedKeys, EditError> {
+        self.allocate(|next| DetachedKeys::allocate(Kind::Assignment, next))
     }
 
     pub(in crate::project) fn allocate_score_branch(
@@ -326,6 +330,25 @@ impl IdentityIndex {
             .then_some((parent, node.slot))
     }
 
+    /// Apply a prepared permutation and report the corresponding model swaps.
+    pub(in crate::project) fn reorder_assignments(
+        &mut self,
+        order: &[NodeId],
+        mut swap: impl FnMut(usize, usize),
+    ) {
+        debug_assert_eq!(self.assignments.len(), order.len());
+        for (slot, &key) in order.iter().enumerate() {
+            let current = self.nodes[&key].slot;
+            if current != slot {
+                let displaced = self.assignments[slot];
+                self.assignments.swap(current, slot);
+                self.nodes.get_mut(&key).unwrap().slot = slot;
+                self.nodes.get_mut(&displaced).unwrap().slot = current;
+                swap(current, slot);
+            }
+        }
+    }
+
     pub(in crate::project) fn assignment_slot(&self, key: NodeId) -> Option<usize> {
         let node = self.nodes.get(&key)?;
         (node.kind == Kind::Assignment).then_some(node.slot)
@@ -464,6 +487,7 @@ mod tests {
             instrument: Some(InstrumentEdit {
                 target: before[1].id.clone(),
                 text: edited.into(),
+                ..Default::default()
             }),
             ..Default::default()
         })

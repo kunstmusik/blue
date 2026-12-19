@@ -156,7 +156,7 @@ fn draft_and_stale_range_cannot_stop_a_run_or_replace_text(cx: &mut TestAppConte
         shell.update(cx, |s, cx| {
             s.project_command(
                 Command::Operation(
-                    blue_data::project::ProjectOperation::Transport(old.clone()),
+                    Box::new(blue_data::project::ProjectOperation::Transport(old.clone())),
                     "Stale",
                 ),
                 window,

@@ -38,7 +38,37 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       });
     }
     for (const { id, text } of project.instrumentTargets()) {
-      if (text !== null) project.patch(null, { instrument: { target: id, text } });
+      if (text !== null) {
+        const patch = project.patch(null, {
+          instrument: { target: id, text, comment: '', globalOrc: 'giTest init 1', globalSco: '' },
+        });
+        const { document, revision } = patch;
+        const clipboard = project.copyInstrument(id);
+        const paste = project.applyArrangement({
+          document,
+          revision,
+          op: { type: 'paste', insertAfter: id, clipboard },
+        });
+        if (paste !== null) {
+          project.applyArrangement({
+            document,
+            revision: project.revision(),
+            op: { type: 'renumber', target: paste.target, id: '7' },
+          });
+        }
+        project.applyArrangement({
+          document,
+          revision,
+          // @ts-expect-error internal restoration is not an authorable operation
+          op: { type: 'restore', target: id },
+        });
+        project.applyArrangement({
+          document,
+          revision,
+          // @ts-expect-error a paste requires a named clipboard payload
+          op: { type: 'paste', clipboard: ['<instrument/>'] },
+        });
+      }
       // @ts-expect-error an instrument edit requires a target
       project.patch(null, { instrument: { text: '' } });
     }

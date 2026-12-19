@@ -818,10 +818,9 @@ impl Workbench {
         // Publishing a property changes the revision. A previously prepared
         // gesture must then wait for a new press on the current geometry.
         if matches!(
-            cmd,
-            Command::Operation(
-                ProjectOperation::PatternGrid(_) | ProjectOperation::PianoRoll(_),
-                _
+            &cmd,
+            Command::Operation(op, _) if matches!(op.as_ref(),
+                ProjectOperation::PatternGrid(_) | ProjectOperation::PianoRoll(_)
             )
         ) && self.timeline_renaming(cx)
         {
@@ -881,10 +880,11 @@ impl Workbench {
         // are ignored silently, as before.
         let alert_on_error = match &cmd {
             Command::Apply | Command::Save | Command::SaveAs(_) => true,
-            Command::Operation(ProjectOperation::PianoRoll(_), _) => !self.piano_property_draft(cx),
-            Command::Operation(operation, _) => {
-                !matches!(operation, ProjectOperation::Transport(_))
-            }
+            Command::Operation(operation, _) => match operation.as_ref() {
+                ProjectOperation::PianoRoll(_) => !self.piano_property_draft(cx),
+                ProjectOperation::Transport(_) => false,
+                _ => true,
+            },
             _ => false,
         };
         let focused = self.detached_draft_handles(cx);

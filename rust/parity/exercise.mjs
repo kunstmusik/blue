@@ -634,6 +634,81 @@ function exerciseStructure(handle, start, reload) {
   return { created, duplicated, edited, deleted, reopened: snapshot() };
 }
 
+function exerciseArrangement(handle, edits) {
+  const save = () => handle.saveXml();
+  const targets = () => JSON.parse(handle.instrumentTargets());
+  const snapshot = () => ({
+    targets: targets().map(({ id: _id, ...target }) => target),
+    xml: save(),
+    csd: compilePair(handle, save),
+  });
+  const ids = new Map(targets().map(({ id, arrangementId }) => [arrangementId, id]));
+  const apply = (input) => JSON.parse(handle.applyArrangement(JSON.stringify(input)));
+  const patch = () => JSON.parse(handle.patch(undefined, '{}'));
+  const before = snapshot();
+  let previous = before;
+  let lastPatch;
+  const steps = edits.map(({ op, edit, copy, remember, outcome }) => {
+    const { document, revision } = patch();
+    if (edit) {
+      const input = handle.patch(
+        undefined,
+        JSON.stringify({ instrument: { ...edit, target: ids.get(edit.target) } }),
+      );
+      const inverse = handle.applyPatch(input);
+      const changed = snapshot();
+      if (changed.xml === previous.xml) throw new Error('Instrument text patch made no change');
+      const redo = handle.applyPatch(inverse);
+      if (JSON.stringify(snapshot()) !== JSON.stringify(previous))
+        throw new Error('Instrument text inverse did not restore original content');
+      handle.applyPatch(redo);
+      if (JSON.stringify(snapshot()) !== JSON.stringify(changed))
+        throw new Error('Instrument text redo did not restore edited content');
+    } else {
+      const wire = { ...op };
+      if (op.target !== undefined) wire.target = ids.get(op.target);
+      if (op.insertAfter !== undefined) wire.insertAfter = ids.get(op.insertAfter);
+      if (copy !== undefined) wire.clipboard = JSON.parse(handle.copyInstrument(ids.get(copy)));
+      const input = { document, revision, op: wire };
+      const change = apply(input);
+      if ((change?.action ?? null) !== outcome)
+        throw new Error('Unexpected arrangement edit result for ' + op.type);
+      if (handle.revision() !== revision + Number(outcome !== null))
+        throw new Error('Incorrect arrangement revision after ' + op.type);
+      if (remember) {
+        if ([...ids.values()].includes(change.target))
+          throw new Error('Arrangement edit reused a target key');
+        ids.set(remember, change.target);
+      } else if (change && change.target !== wire.target)
+        throw new Error('Arrangement edit changed a different target');
+      if (outcome !== null) {
+        lastPatch = input;
+        expectError(() => apply(input));
+      }
+      const present = new Set(targets().map(({ id }) => id));
+      const affected = change?.target;
+      if (affected && present.has(affected) === (op.type === 'remove'))
+        throw new Error('Arrangement target did not survive or detach as expected');
+    }
+    const next = snapshot();
+    if ((next.xml !== previous.xml) !== (outcome !== null))
+      throw new Error('Incorrect XML after arrangement edit');
+    if (outcome === null && JSON.stringify(next) !== JSON.stringify(previous))
+      throw new Error('No-op arrangement edit changed the snapshot');
+    previous = next;
+    return { ...next, outcome: edit ? 'text' : outcome };
+  });
+  const report = JSON.parse(handle.loadXml(previous.xml, 'saved.blue', 'arrangement-reload'));
+  if (!report.ok) throw new Error('Arrangement reload failed');
+  expectError(() => apply(lastPatch));
+  const reopened = snapshot();
+  if (JSON.stringify(reopened) !== JSON.stringify(previous))
+    throw new Error('Arrangement XML reload changed the snapshot');
+  if (targets().some(({ id }) => [...ids.values()].includes(id)))
+    throw new Error('Arrangement reload reused a target key');
+  return { before, steps, reopened, diagnostics: report.diagnostics };
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }) {
   const handle = new Project();
   const independent = new Project();
@@ -681,6 +756,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         objectPropertySteps,
         patternGridSteps,
         pianoRollSteps,
+        arrangementSteps,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -703,6 +779,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (patternGridSteps)
           return { report, patternGrid: exercisePatternGrid(handle, patternGridSteps) };
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
+        if (arrangementSteps)
+          return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
         let reopen;
         function reload(saved) {
           const status = JSON.parse(handle.loadXml(saved, 'saved.blue', 'reload'));

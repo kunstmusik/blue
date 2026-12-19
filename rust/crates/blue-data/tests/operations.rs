@@ -103,6 +103,7 @@ fn combined_changes_are_atomic_and_only_replay_at_their_own_successor() {
             instrument: Some(InstrumentEdit {
                 target: voice.id,
                 text: "bad\0".into(),
+                ..Default::default()
             }),
         },
     );

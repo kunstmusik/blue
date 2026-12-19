@@ -34,6 +34,24 @@ impl Project {
         Ok(serde_json::to_string(&self.0.instrument_targets())?)
     }
 
+    /// Return a detached GenericInstrument clipboard without runtime keys.
+    #[wasm_bindgen(js_name=copyInstrument)]
+    pub fn copy_instrument(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.copy_instrument(target)?)?)
+    }
+
+    /// Apply a revision-bound assignment edit. Return its JSON result or null.
+    #[wasm_bindgen(js_name=applyArrangement)]
+    pub fn apply_arrangement(&mut self, patch: &str) -> Result<String, JsError> {
+        let operation = ProjectOperation::Arrangement(serde_json::from_str(patch)?);
+        let change = self.0.submit(operation)?.map(|change| match change.kind {
+            ChangeKind::Arrangement(arrangement) => arrangement,
+            _ => unreachable!("arrangement operation returned a different change kind"),
+        });
+        Ok(serde_json::to_string(&change)?)
+    }
+
     #[wasm_bindgen(js_name=scoreTargets)]
     pub fn score_targets(&self) -> Result<String, JsError> {
         self.current()?;

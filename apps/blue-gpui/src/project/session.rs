@@ -226,10 +226,13 @@ impl ProjectSession {
         .then(|| document.score_targets());
         let instruments = matches!(
             change,
-            None | Some(ChangeKind::Text {
-                instrument: true,
-                ..
-            })
+            None | Some(
+                ChangeKind::Arrangement(_)
+                    | ChangeKind::Text {
+                        instrument: true,
+                        ..
+                    }
+            )
         )
         .then(|| document.instrument_targets());
         let generated = self
@@ -374,6 +377,74 @@ mod tests {
 
     fn xml(session: &ProjectSession) -> String {
         session.document().unwrap().project().unwrap().save_xml()
+    }
+
+    #[test]
+    fn arrangement_history_restores_the_saved_assignment_and_only_stops_on_change() {
+        use blue_data::project::ArrangementEdit;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("instrument.blue");
+        fs::write(&file, SINE).unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None);
+        let edit = |s: &ProjectSession, op: ArrangementEdit| {
+            let label = op.label();
+            Edit::Operation(
+                ProjectOperation::Arrangement(s.document().unwrap().arrangement_patch(op)),
+                label,
+                None,
+            )
+        };
+        let first = session.instruments[0].clone();
+        let original = session.csd.clone().unwrap();
+        let add = edit(&session, ArrangementEdit::Add {});
+        let stale = edit(&session, ArrangementEdit::Add {});
+        let mut stopped = 0;
+        let mut stop = || stopped += 1;
+        let outcome = session
+            .execute(add, Some(Save::Existing), &mut stop)
+            .unwrap();
+        assert_eq!(outcome.publication.unwrap(), Publication::Saved);
+        let second = session.instruments[1].clone();
+        let label = ArrangementEdit::Add {}.label();
+        assert_eq!(session.history().unwrap().undo_label(), Some(label));
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(ProjectSession::open(file, true, None).instruments.len(), 2);
+        assert!(matches!(
+            session.execute(stale, None, || panic!("stale edit")),
+            Err(CommandError::Edit(
+                blue_data::project::EditError::StaleRevision
+            ))
+        ));
+        session.execute(Edit::Undo, None, &mut stop).unwrap();
+        assert_eq!(session.instruments, std::slice::from_ref(&first));
+        assert!(session.history().unwrap().dirty());
+        assert_eq!(session.csd.as_ref(), Some(&original));
+        let noop = edit(
+            &session,
+            ArrangementEdit::SetEnabled {
+                target: first.id.clone(),
+                enabled: first.enabled,
+            },
+        );
+        assert!(
+            session
+                .execute(noop, None, || panic!("no change"))
+                .unwrap()
+                .change
+                .is_none()
+        );
+        assert_eq!(session.history().unwrap().redo_label(), Some(label));
+        session.execute(Edit::Redo, None, &mut stop).unwrap();
+        assert_eq!(session.instruments, [first, second.clone()]);
+        assert!(!session.history().unwrap().dirty());
+        session.execute(Edit::Undo, None, &mut stop).unwrap();
+        let branch = edit(&session, ArrangementEdit::Add {});
+        session.execute(branch, None, &mut stop).unwrap();
+        assert_ne!(session.instruments[1].id, second.id);
+        assert!(session.history().unwrap().dirty());
+        assert_eq!(session.history().unwrap().redo_label(), None);
+        assert_eq!(stopped, 5);
     }
 
     #[test]

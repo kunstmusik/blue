@@ -229,6 +229,35 @@ impl Score {
                     .filter_map(move |l| l.id.as_deref().map(|id| (group, id)))
             })
     }
+    pub(super) fn track_routing_keys(&self) -> impl Iterator<Item = &str> {
+        self.groups
+            .iter()
+            .filter_map(|group| match group {
+                Group::Tracks { layers, .. } => Some(layers),
+                _ => None,
+            })
+            .flatten()
+            .flat_map(|layer| layer.id.as_deref().into_iter().chain([layer.name.as_str()]))
+    }
+
+    pub(super) fn references_automation(&self, ids: &HashSet<&str>) -> bool {
+        use nodes::{ScoreNode, ScoreNodeKind};
+
+        fn node_references(node: ScoreNode<'_>, ids: &HashSet<&str>) -> bool {
+            matches!(node.0, ScoreNodeKind::Layer(layer)
+                if layer.automation_ids.iter().any(|id| ids.contains(id.as_str())))
+                || node.children().any(|child| node_references(child, ids))
+        }
+
+        self.group_nodes()
+            .chain(
+                self.library
+                    .iter()
+                    .map(|(_, object)| ScoreNode(ScoreNodeKind::Placement(object))),
+            )
+            .any(|node| node_references(node, ids))
+    }
+
     pub(super) fn time_context(&self) -> &TimeContext {
         &self.context
     }

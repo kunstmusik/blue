@@ -21,6 +21,7 @@ import { blueX7Cases } from './blue-x7.mjs';
 import { runtimeNames, playbackCases, playbackReference, runtimeReference } from './playback4.mjs';
 import { scoreCases } from './score4.mjs';
 import { orchestraCases } from './orchestra4.mjs';
+import { arrangementCases, arrangementReference } from './arrangement41.mjs';
 import { compilePair } from './exercise.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -54,6 +55,10 @@ function instrumentReference(project) {
       name: instr.getName(),
       kind: instr.saveAsXML().getAttribute('type'),
       text: instr instanceof GenericInstrument ? instr.getText() : null,
+      comment: instr instanceof GenericInstrument ? instr.getComment() : null,
+      globalOrc: instr instanceof GenericInstrument ? instr.getGlobalOrc() : null,
+      globalSco: instr instanceof GenericInstrument ? instr.getGlobalSco() : null,
+      udoCode: instr instanceof GenericInstrument ? instr.getOpcodeList().toString() : null,
     }));
 }
 
@@ -192,6 +197,16 @@ export function projectSuite(matches, prefixes = new Map()) {
         pianoRollSteps: options.pianoRollSteps,
       });
       expected.push(pianoRollReference(name, xml, options.pianoRollSteps));
+    } else if (options?.arrangementSteps) {
+      const { arrangementSteps } = options;
+      cases.push({
+        name,
+        xml,
+        edit: {},
+        prefix: prefixes.get(name) ?? randomUUID(),
+        arrangementSteps,
+      });
+      expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
     } else evaluate(name, xml, options);
   }
   return {
@@ -722,7 +737,7 @@ for (const [category, suites] of Object.entries({
     lineCases,
     machineCases,
   ],
-  orchestra: [orchestraCases, widgetCases],
+  orchestra: [orchestraCases, arrangementCases, widgetCases],
   playback: [playbackCases],
   'blue-x7': [blueX7Cases],
 })) {
@@ -830,6 +845,10 @@ function verifyProjects(host, results, cases, expected) {
       verifyPianoRoll(result, reference, label);
       continue;
     }
+    if (reference?.arrangement) {
+      assert.deepEqual(result, reference, label);
+      continue;
+    }
     if (!reference) {
       assert.equal(result.report.ok, false, label);
       const error = result.report.diagnostics.at(-1);
@@ -897,7 +916,7 @@ function verifyProjects(host, results, cases, expected) {
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');
   }
   const compiled = cases.filter(
-    (test) => test.compile || test.patternGridSteps || test.pianoRollSteps,
+    (test) => test.compile || test.patternGridSteps || test.pianoRollSteps || test.arrangementSteps,
   ).length;
   console.log(
     host +

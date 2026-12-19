@@ -193,7 +193,10 @@ impl Workbench {
                 patch.range.end = -1.;
                 let expected = patch.range;
                 self.project_command(
-                    Command::Operation(ProjectOperation::Transport(patch), "Rewind to start"),
+                    Command::Operation(
+                        Box::new(ProjectOperation::Transport(patch)),
+                        "Rewind to start",
+                    ),
                     window,
                     cx,
                 );
@@ -224,7 +227,7 @@ impl Workbench {
             }
         };
         self.project_command(
-            Command::Operation(ProjectOperation::Transport(patch), label),
+            Command::Operation(Box::new(ProjectOperation::Transport(patch)), label),
             window,
             cx,
         );

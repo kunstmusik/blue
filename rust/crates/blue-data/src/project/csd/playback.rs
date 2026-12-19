@@ -153,7 +153,9 @@ impl BlueData {
         instruments.finish_live_mixer(&mut score)?;
         score.push_str("e 36000");
         let body = &mut instruments.body;
-        body.push_str("\n\n\tinstr blueAllNotesOff\nkoff init 0\nif (koff == 0) then\n");
+        body.push_str("\n\n\tinstr ");
+        body.push_str(crate::project::instrument::ALL_NOTES_OFF_ID);
+        body.push_str("\nkoff init 0\nif (koff == 0) then\n");
         for (i, id) in self.live_ids().enumerate() {
             for (j, label) in id
                 .split(',')

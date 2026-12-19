@@ -1,3 +1,4 @@
+pub(super) mod editing;
 mod envelope;
 mod library;
 use super::bsb::{Interface, Preset};
@@ -7,6 +8,7 @@ use super::opcode::OpcodeList;
 use super::xml::{Element, Issue, Result, Writer};
 pub(super) use library::resolve_library;
 
+pub(super) const ALL_NOTES_OFF_ID: &str = "blueAllNotesOff";
 pub(super) const GENERIC: &str = "blue.orchestra.GenericInstrument";
 
 const PYTHON: &str = "blue.orchestra.PythonInstrument";
@@ -71,10 +73,7 @@ pub(super) struct Assignment {
 
 impl Assignment {
     pub(super) fn number(&self) -> Option<u32> {
-        self.id
-            .parse::<u32>()
-            .ok()
-            .filter(|&n| n > 0 && n < u32::MAX && !self.id.starts_with('+'))
+        arrangement_number(&self.id)
     }
 
     pub(super) fn expand_target(&self, text: &str) -> String {
@@ -153,6 +152,16 @@ impl Assignment {
     }
 }
 
+fn arrangement_number(id: &str) -> Option<u32> {
+    id.parse::<u32>()
+        .ok()
+        .filter(|&n| n > 0 && n < u32::MAX && !id.starts_with('+'))
+}
+
+pub(super) fn named_always_on_id(source: &str) -> Option<String> {
+    (!source.bytes().all(|c| c.is_ascii_digit())).then(|| format!("{source}_alwaysOn"))
+}
+
 #[derive(Clone, Debug)]
 struct Builder {
     editable: bool,
@@ -166,7 +175,7 @@ pub(super) struct GenericInstrument {
     pub(super) kind: &'static str,
     enabled: bool,
     pub(super) name: String,
-    comment: String,
+    pub(super) comment: String,
     pub(super) global_orc: String,
     pub(super) global_sco: String,
     pub text: String,

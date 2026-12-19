@@ -45,6 +45,19 @@ async function withSession(handle, disk, openSession, signal, pythonProcessor) {
   }
 }
 
+// JSON coerces non-finite numbers to null, which would silently omit these fields.
+function validateOptionalEditString(key, value) {
+  if (
+    (key === 'insertAfter' || key === 'comment' || key === 'globalOrc' || key === 'globalSco') &&
+    value !== null &&
+    value !== undefined &&
+    typeof value !== 'string'
+  ) {
+    throw new TypeError(key + ' must be a string or null');
+  }
+  return value;
+}
+
 export class BlueProject {
   #handle;
   #active;
@@ -72,6 +85,17 @@ export class BlueProject {
 
   instrumentTargets() {
     return JSON.parse(this.#current().instrumentTargets());
+  }
+
+  copyInstrument(target) {
+    return JSON.parse(this.#current().copyInstrument(target));
+  }
+
+  applyArrangement(patch) {
+    const input = JSON.stringify(patch, validateOptionalEditString);
+    const change = JSON.parse(this.#current().applyArrangement(input));
+    if (change !== null) this.#active?.abort();
+    return change;
   }
 
   scoreTargets() {
@@ -196,12 +220,12 @@ export class BlueProject {
   }
 
   patch(target, change) {
-    const input = JSON.stringify(change);
+    const input = JSON.stringify(change, validateOptionalEditString);
     return JSON.parse(this.#current().patch(target, input));
   }
 
   applyPatch(patch) {
-    const input = JSON.stringify(patch);
+    const input = JSON.stringify(patch, validateOptionalEditString);
     const inverse = this.#current().applyPatch(input);
     this.#active?.abort();
     return JSON.parse(inverse);
@@ -212,7 +236,7 @@ export class BlueProject {
   }
 
   edit(change) {
-    const input = JSON.stringify(change);
+    const input = JSON.stringify(change, validateOptionalEditString);
     const inverse = this.#current().edit(input);
     this.#active?.abort();
     return JSON.parse(inverse);

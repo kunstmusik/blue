@@ -8,6 +8,7 @@ use super::xml::Issue;
 use super::xml::{Element, Result, Writer, double, valid_text};
 pub(super) use effects::{Effect, Entry};
 
+pub(super) const UNLINKED_ASSOCIATION: &str = "null";
 const MASTER: &str = "Master";
 const METER_PROFILE: &str = "peak-rms-linear-plus-6";
 
@@ -218,11 +219,11 @@ impl Mixer {
                     result.groups.push(Group {
                         association: list
                             .attr("association")
-                            .filter(|&a| a != "null")
+                            .filter(|&a| a != UNLINKED_ASSOCIATION)
                             .map(str::to_owned),
                         name: list
                             .attr("listName")
-                            .filter(|&a| a != "null")
+                            .filter(|&a| a != UNLINKED_ASSOCIATION)
                             .unwrap_or("")
                             .into(),
                         end: result.sources.len(),
@@ -415,7 +416,7 @@ fn read_lists(mixer: &Element, result: &mut Mixer, warnings: &mut Vec<Issue>) ->
         seen[index] = true;
         result.list_associations[index] = list
             .attr("association")
-            .filter(|&a| a != "null")
+            .filter(|&a| a != UNLINKED_ASSOCIATION)
             .map(str::to_owned);
         let channels = if index == 0 {
             &mut result.sources
@@ -476,7 +477,7 @@ fn read_channel(master: &Element, direct: bool, warnings: &mut Vec<Issue>) -> Re
     } else {
         channel.association = master.string_or("association", "")?;
     }
-    if channel.association == "null" {
+    if channel.association == UNLINKED_ASSOCIATION {
         channel.association.clear();
     }
     channel.mode = master.string_or("stereoPanMode", "balance")?;

@@ -73,7 +73,7 @@ impl Workbench {
         if let Some(edit) = edit {
             let operation = ProjectOperation::Selection(doc.selection_patch(edit));
             let action = if matches!(command.request, Cut) {
-                Command::Operation(operation, "Cut Score Objects")
+                Command::Operation(Box::new(operation), "Cut Score Objects")
             } else {
                 operation.into()
             };

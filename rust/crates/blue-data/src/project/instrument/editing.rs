@@ -1,0 +1,456 @@
+//! Authored arrangement changes and their private history inverses.
+mod references;
+
+use super::{Assignment, GENERIC, GenericInstrument};
+use crate::project::{
+    AssignmentKey, BlueData, ChangeKind, EditError, ProjectDocument,
+    editing::{
+        identity::{DetachedKeys, IdentityIndex, NodeId},
+        target_key,
+    },
+    operation::{named, named_patch},
+    xml::{Element, Writer, valid_text},
+};
+use references::{
+    ChannelIdentity, next_assignment, prepare_enable, prepare_removal, prepare_renumber,
+};
+use serde::{Deserialize, Serialize};
+use std::{cmp::Ordering, mem, sync::Arc};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ArrangementEdit {
+    Add {},
+    Paste {
+        insert_after: Option<String>,
+        clipboard: InstrumentClipboard,
+    },
+    SetEnabled {
+        target: String,
+        enabled: bool,
+    },
+    Renumber {
+        target: String,
+        id: String,
+    },
+    Rename {
+        target: String,
+        name: String,
+    },
+    Remove {
+        target: String,
+    },
+}
+
+impl ArrangementEdit {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Add {} => "Add Instrument",
+            Self::Paste { .. } => "Paste Instrument",
+            Self::SetEnabled { enabled: true, .. } => "Enable Instrument",
+            Self::SetEnabled { enabled: false, .. } => "Disable Instrument",
+            Self::Renumber { .. } => "Renumber Instrument",
+            Self::Rename { .. } => "Rename Instrument",
+            Self::Remove { .. } => "Remove Instrument",
+        }
+    }
+}
+
+/// Standalone instrument contents detached from the originating document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstrumentClipboard {
+    instrument_xml: String,
+}
+
+impl<'de> Deserialize<'de> for InstrumentClipboard {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            instrument_xml: String,
+        }
+        let Fields { instrument_xml } = named(d)?;
+        Ok(Self { instrument_xml })
+    }
+}
+
+impl InstrumentClipboard {
+    fn read(&self) -> Result<GenericInstrument, EditError> {
+        let invalid = EditError::InvalidInstrumentClipboard;
+        let item = Element::parse(&self.instrument_xml).map_err(|_| invalid)?;
+        if item.name != "instrument" || item.attr("type") != Some(GENERIC) {
+            return Err(invalid);
+        }
+        let mut warnings = vec![];
+        let instrument = GenericInstrument::read(&item, &mut warnings, "").map_err(|_| invalid)?;
+        if !warnings.is_empty() {
+            return Err(invalid);
+        }
+        Ok(instrument)
+    }
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct ArrangementPatch {
+    pub document: String,
+    pub revision: u32,
+    pub op: ArrangementEdit,
+}
+
+named_patch! { ArrangementPatch {
+    #[serde(deserialize_with = "named")]
+    op: ArrangementEdit,
+} }
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct ArrangementChange {
+    pub target: String,
+    pub action: ArrangementActionKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ArrangementActionKind {
+    Add,
+    Paste,
+    Enable,
+    Disable,
+    Renumber,
+    Rename,
+    Remove,
+}
+
+#[derive(Clone, Debug)]
+pub(in crate::project) enum ArrangementAction {
+    Edit(ArrangementEdit),
+    Restore(ArrangementInverse),
+}
+
+/// Only a trusted history step can carry detached keys or mixer positions.
+#[derive(Clone, Debug)]
+pub(in crate::project) struct ArrangementInverse {
+    restore: Restore,
+    order: Option<Arc<[NodeId]>>,
+}
+
+#[derive(Clone, Debug)]
+enum Restore {
+    Attach(Arc<DetachedAssignment>),
+    Detach {
+        key: NodeId,
+        restore_as: ArrangementActionKind,
+    },
+    Enable {
+        key: NodeId,
+        enabled: bool,
+    },
+    Id {
+        key: NodeId,
+        id: String,
+        channel: Option<ChannelIdentity>,
+    },
+    Name {
+        key: NodeId,
+        name: String,
+    },
+}
+
+#[derive(Debug)]
+struct DetachedAssignment {
+    assignment: Assignment,
+    keys: DetachedKeys,
+    slot: usize,
+    restore_as: ArrangementActionKind,
+}
+
+impl ProjectDocument {
+    pub fn arrangement_patch(&self, op: ArrangementEdit) -> ArrangementPatch {
+        ArrangementPatch {
+            document: self.document.clone(),
+            revision: self.revision,
+            op,
+        }
+    }
+
+    pub fn copy_instrument(&self, target: &str) -> Result<InstrumentClipboard, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, slot) = resolve(&self.document, &self.identities, target)?;
+        let instrument = &project.assignment.0[slot].instrument;
+        if instrument.kind != GENERIC {
+            return Err(EditError::UnsupportedInstrumentClipboard);
+        }
+        let mut writer = Writer::default();
+        instrument.write(&mut writer);
+        Ok(InstrumentClipboard {
+            instrument_xml: writer.finish(),
+        })
+    }
+
+    pub(in crate::project) fn swap_arrangement(
+        &mut self,
+        action: &mut ArrangementAction,
+    ) -> Result<Option<ChangeKind>, EditError> {
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+        let index = &mut self.identities;
+        let (restore, sort, order) = match action {
+            ArrangementAction::Edit(edit) => {
+                let Some(restore) = prepare(project, index, &self.document, edit)? else {
+                    return Ok(None);
+                };
+                let sort = matches!(
+                    edit,
+                    ArrangementEdit::Add {} | ArrangementEdit::Renumber { .. }
+                );
+                (restore, sort, None)
+            }
+            ArrangementAction::Restore(inverse) => {
+                (inverse.restore.clone(), false, inverse.order.clone())
+            }
+        };
+        let previous_order = (sort || order.is_some()).then(|| Arc::from(index.assignments()));
+        let (restore, key, kind) = restore.swap(project, index)?;
+        if sort {
+            let mut slots: Vec<_> = (0..project.assignment.0.len()).collect();
+            slots.sort_by(|&a, &b| compare(&project.assignment.0[a], &project.assignment.0[b]));
+            let sorted: Vec<_> = slots
+                .into_iter()
+                .map(|slot| index.assignments()[slot])
+                .collect();
+            index.reorder_assignments(&sorted, |a, b| project.assignment.0.swap(a, b));
+        } else if let Some(order) = order {
+            index.reorder_assignments(&order, |a, b| project.assignment.0.swap(a, b));
+        }
+        *action = ArrangementAction::Restore(ArrangementInverse {
+            restore,
+            order: previous_order,
+        });
+        index.debug_validate(project);
+        let target = AssignmentKey::new(&Arc::from(self.document.as_str()), key).to_opaque_id();
+        Ok(Some(ChangeKind::Arrangement(ArrangementChange {
+            target,
+            action: kind,
+        })))
+    }
+}
+
+fn compare(a: &Assignment, b: &Assignment) -> Ordering {
+    match (a.number(), b.number()) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => {
+            a.id.bytes()
+                .map(name_sort_weight)
+                .cmp(b.id.bytes().map(name_sort_weight))
+                .then_with(|| b.id.cmp(&a.id))
+        }
+    }
+}
+
+fn name_sort_weight(b: u8) -> u8 {
+    match b {
+        b'_' => 1,
+        b => b.to_ascii_lowercase(),
+    }
+}
+
+fn resolve(
+    document: &str,
+    index: &IdentityIndex,
+    target: &str,
+) -> Result<(NodeId, usize), EditError> {
+    let key = target
+        .strip_prefix("instrument:")
+        .and_then(|target| target_key(document, target))
+        .ok_or(EditError::InvalidInstrumentTarget)?;
+    Ok((key, assignment_slot(index, key)?))
+}
+
+fn assignment_slot(index: &IdentityIndex, key: NodeId) -> Result<usize, EditError> {
+    index
+        .assignment_slot(key)
+        .ok_or(EditError::MissingAssignmentTarget)
+}
+
+fn prepare(
+    project: &BlueData,
+    index: &IdentityIndex,
+    document: &str,
+    edit: &ArrangementEdit,
+) -> Result<Option<Restore>, EditError> {
+    let assignments = &project.assignment.0;
+    let restore = match edit {
+        ArrangementEdit::Add {} => attach_new(
+            project,
+            index,
+            assignments.len(),
+            GenericInstrument::audio("untitled", String::new()),
+            ArrangementActionKind::Add,
+        )?,
+        ArrangementEdit::Paste {
+            insert_after,
+            clipboard,
+        } => {
+            let slot = match insert_after {
+                Some(target) => resolve(document, index, target)?.1 + 1,
+                None => assignments.len(),
+            };
+            attach_new(
+                project,
+                index,
+                slot,
+                clipboard.read()?,
+                ArrangementActionKind::Paste,
+            )?
+        }
+        ArrangementEdit::SetEnabled { target, enabled } => {
+            let (key, slot) = resolve(document, index, target)?;
+            if assignments[slot].enabled == *enabled {
+                return Ok(None);
+            }
+            if *enabled {
+                prepare_enable(project, slot)?;
+            }
+            Restore::Enable {
+                key,
+                enabled: *enabled,
+            }
+        }
+        ArrangementEdit::Renumber { target, id } => {
+            let (key, slot) = resolve(document, index, target)?;
+            if !valid_text(id) {
+                return Err(EditError::InvalidArrangementId);
+            }
+            let id = id.trim();
+            let old = &assignments[slot].id;
+            if old == id {
+                return Ok(None);
+            }
+            let channel = prepare_renumber(project, slot, id)?;
+            Restore::Id {
+                key,
+                id: id.to_owned(),
+                channel,
+            }
+        }
+        ArrangementEdit::Rename { target, name } => {
+            let (key, slot) = resolve(document, index, target)?;
+            let instrument = &assignments[slot].instrument;
+            if !valid_text(name) {
+                return Err(EditError::InvalidInstrumentName);
+            }
+            let name = name.trim();
+            if instrument.name == name {
+                return Ok(None);
+            }
+            Restore::Name {
+                key,
+                name: name.to_owned(),
+            }
+        }
+        ArrangementEdit::Remove { target } => {
+            let (key, slot) = resolve(document, index, target)?;
+            prepare_removal(project, &assignments[slot])?;
+            Restore::Detach {
+                key,
+                restore_as: ArrangementActionKind::Add,
+            }
+        }
+    };
+    Ok(Some(restore))
+}
+
+fn attach_new(
+    project: &BlueData,
+    index: &IdentityIndex,
+    slot: usize,
+    instrument: GenericInstrument,
+    restore_as: ArrangementActionKind,
+) -> Result<Restore, EditError> {
+    let id = next_assignment(project, slot)?;
+    let assignment = Assignment {
+        id,
+        enabled: true,
+        private: false,
+        track: None,
+        instrument,
+    };
+    Ok(Restore::Attach(Arc::new(DetachedAssignment {
+        assignment,
+        keys: index.allocate_assignment()?,
+        slot,
+        restore_as,
+    })))
+}
+
+impl Restore {
+    fn swap(
+        self,
+        project: &mut BlueData,
+        index: &mut IdentityIndex,
+    ) -> Result<(Self, NodeId, ArrangementActionKind), EditError> {
+        use ArrangementActionKind as Kind;
+        let assignments = &mut project.assignment.0;
+        Ok(match self {
+            Self::Attach(detached) => {
+                let key = detached.keys.id();
+                if index.assignment_slot(key).is_some() || detached.slot > assignments.len() {
+                    return Err(EditError::HistoryStateMismatch);
+                }
+                assignments.insert(detached.slot, detached.assignment.clone());
+                index.insert(None, detached.slot, detached.keys.clone());
+                let restore_as = detached.restore_as;
+                (Self::Detach { key, restore_as }, key, restore_as)
+            }
+            Self::Detach { key, restore_as } => {
+                let slot = assignment_slot(index, key)?;
+                let keys = index.remove(key).ok_or(EditError::HistoryStateMismatch)?;
+                let assignment = assignments.remove(slot);
+                let detached = DetachedAssignment {
+                    assignment,
+                    keys,
+                    slot,
+                    restore_as,
+                };
+                (Self::Attach(Arc::new(detached)), key, Kind::Remove)
+            }
+            Self::Enable { key, enabled } => {
+                let voice = &mut assignments[assignment_slot(index, key)?];
+                let previous = mem::replace(&mut voice.enabled, enabled);
+                let kind = if enabled { Kind::Enable } else { Kind::Disable };
+                (
+                    Self::Enable {
+                        key,
+                        enabled: previous,
+                    },
+                    key,
+                    kind,
+                )
+            }
+            Self::Id { key, id, channel } => {
+                let slot = assignment_slot(index, key)?;
+                // The saved mixer position is trusted only at this history state.
+                let channel = channel
+                    .map(|channel| channel.swap(&mut project.mixer))
+                    .transpose()?;
+                let id = mem::replace(&mut assignments[slot].id, id);
+                (Self::Id { key, id, channel }, key, Kind::Renumber)
+            }
+            Self::Name { key, name } => {
+                let instrument = &mut assignments[assignment_slot(index, key)?].instrument;
+                // BlueX7 serializes the name on the voice itself as well.
+                if let Some(voice) = &mut instrument.blue_x7 {
+                    voice.name.clone_from(&name);
+                }
+                let name = mem::replace(&mut instrument.name, name);
+                (Self::Name { key, name }, key, Kind::Rename)
+            }
+        })
+    }
+}

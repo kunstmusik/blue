@@ -32,12 +32,24 @@ pub struct InstrumentTarget {
     pub kind: &'static str,
     pub enabled: bool,
     pub text: Option<String>,
+    pub comment: Option<String>,
+    pub global_orc: Option<String>,
+    pub global_sco: Option<String>,
+    pub udo_code: Option<String>,
 }
 
-#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+/// Body-only callers leave the other authored fields untouched.
+#[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct InstrumentEdit {
     pub target: String,
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub global_orc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub global_sco: Option<String>,
 }
 
 // serde's derived struct decoder also accepts [target, text]. An edit must
@@ -45,14 +57,28 @@ pub struct InstrumentEdit {
 impl<'de> Deserialize<'de> for InstrumentEdit {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
         struct Fields {
             target: String,
             text: String,
+            comment: Option<String>,
+            global_orc: Option<String>,
+            global_sco: Option<String>,
         }
-        let Fields { target, text } =
-            named_with_description(deserializer, "an instrument edit object")?;
-        Ok(Self { target, text })
+        let Fields {
+            target,
+            text,
+            comment,
+            global_orc,
+            global_sco,
+        } = named_with_description(deserializer, "an instrument edit object")?;
+        Ok(Self {
+            target,
+            text,
+            comment,
+            global_orc,
+            global_sco,
+        })
     }
 }
 
@@ -147,13 +173,18 @@ impl ProjectDocument {
             .zip(self.identities.assignments())
             .map(|(assignment, &key)| {
                 let voice = &assignment.instrument;
+                let generic = voice.kind == GENERIC;
                 InstrumentTarget {
                     id: instrument_id(&self.document, key),
                     arrangement_id: assignment.id.clone(),
                     name: voice.name.clone(),
                     kind: voice.kind,
                     enabled: assignment.enabled,
-                    text: (voice.kind == GENERIC).then(|| voice.text.clone()),
+                    text: generic.then(|| voice.text.clone()),
+                    comment: generic.then(|| voice.comment.clone()),
+                    global_orc: generic.then(|| voice.global_orc.clone()),
+                    global_sco: generic.then(|| voice.global_sco.clone()),
+                    udo_code: generic.then(|| voice.opcodes.render()),
                 }
             })
             .collect()
@@ -218,10 +249,17 @@ impl ProjectDocument {
     ) -> Result<Option<super::ChangeKind>, EditError> {
         if edit.title.as_deref().is_some_and(|s| !valid_text(s))
             || edit.score_text.as_deref().is_some_and(|s| !valid_text(s))
-            || edit
-                .instrument
-                .as_ref()
-                .is_some_and(|e| !valid_text(&e.text))
+            || edit.instrument.as_ref().is_some_and(|e| {
+                [
+                    Some(&e.text),
+                    e.comment.as_ref(),
+                    e.global_orc.as_ref(),
+                    e.global_sco.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|text| !valid_text(text))
+            })
         {
             return Err(EditError::InvalidProjectText);
         }
@@ -242,7 +280,7 @@ impl ProjectDocument {
                 .nth(index)
                 .filter(|a| a.instrument.kind == GENERIC)
                 .ok_or(EditError::MissingInstrumentTarget)?;
-            Some((&mut assignment.instrument.text, &mut change.text))
+            Some((&mut assignment.instrument, change))
         } else {
             None
         };
@@ -275,7 +313,19 @@ impl ProjectDocument {
             .as_mut()
             .is_some_and(|value| swap((&mut project.properties.title, value)));
         let score = score.is_some_and(swap);
-        let instrument = instrument.is_some_and(swap);
+        let instrument = instrument.is_some_and(|(voice, edit)| {
+            let mut changed = swap((&mut voice.text, &mut edit.text));
+            for (current, value) in [
+                (&mut voice.comment, &mut edit.comment),
+                (&mut voice.global_orc, &mut edit.global_orc),
+                (&mut voice.global_sco, &mut edit.global_sco),
+            ] {
+                if let Some(proposed) = value {
+                    changed |= swap((current, proposed));
+                }
+            }
+            changed
+        });
         Ok(
             (title || score || instrument).then_some(super::ChangeKind::Text {
                 title,

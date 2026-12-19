@@ -187,7 +187,7 @@ impl ScorePanel {
                 let op = ProjectOperation::PianoRoll(submission.patch);
                 if let Some(clipboard) = submission.cut {
                     if this.apply_project_command(
-                        Command::Operation(op, "Cut Piano Roll Notes"),
+                        Command::Operation(Box::new(op), "Cut Piano Roll Notes"),
                         window,
                         cx,
                     ) && let Playback::Project(project) = &this.playback

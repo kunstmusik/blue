@@ -1,4 +1,7 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
+mod arrangement_exercise;
+use arrangement_exercise::{ArrangementStep, exercise_arrangement};
+
 use blue_data::project::{
     ChangeKind, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState,
     ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit, PianoRollEdit, PianoRollTarget,
@@ -50,6 +53,8 @@ struct Case {
     pattern_grid_steps: Option<Vec<PatternGridStep>>,
     #[serde(rename = "pianoRollSteps")]
     piano_roll_steps: Option<Vec<PianoRollStep>>,
+    #[serde(rename = "arrangementSteps")]
+    arrangement_steps: Option<Vec<ArrangementStep>>,
 }
 
 #[derive(Deserialize)]
@@ -988,6 +993,12 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             "pianoRoll": exercise_piano_roll(doc, edits, &case.name),
         });
     }
+    if let Some(edits) = case.arrangement_steps {
+        return json!({
+            "report": report,
+            "arrangement": exercise_arrangement(doc, edits, &case.name),
+        });
+    }
     let project = doc.project().unwrap();
     let before = project.save_xml();
     let projection = case.timeline.then(|| timeline(doc));
@@ -1012,6 +1023,7 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         edit.instrument = Some(InstrumentEdit {
             target: targets[1].id.clone(),
             text,
+            ..Default::default()
         });
         targets
     });

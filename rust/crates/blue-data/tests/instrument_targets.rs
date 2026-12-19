@@ -15,6 +15,7 @@ fn change(target: &str) -> ProjectEdit {
         instrument: Some(InstrumentEdit {
             target: target.into(),
             text: BODY.into(),
+            ..Default::default()
         }),
         title: Some("Edited".into()),
         score_text: Some("i1 0 1".into()),
@@ -95,6 +96,78 @@ fn script_bodies_are_read_only() {
     assert_eq!(voice.text, None);
     assert!(doc.edit(change(&voice.id)).is_err());
     assert_eq!(doc.project().unwrap().save_xml(), original);
+}
+
+#[test]
+fn expanded_editor_fields_commit_atomically_and_replay_without_retargeting() {
+    use blue_data::project::{ChangeKind, EditError, ProjectOperation};
+    let mut doc = load(SINE);
+    let original = doc.project().unwrap().save_xml();
+    let id = doc.instrument_targets()[0].id.clone();
+    let score = doc.score_targets()[0].id.clone();
+    let mut combined = change(&id);
+    let instrument = combined.instrument.as_mut().unwrap();
+    instrument.comment = Some("two\tlines <&>\r\n ".into());
+    instrument.global_orc = Some("giTest init 0.5".into());
+    instrument.global_sco = Some("; global score\n".into());
+    let operation =
+        |doc: &ProjectDocument, edit| ProjectOperation::Text(doc.patch(Some(score.clone()), edit));
+    for field in 0..3 {
+        let mut bad = combined.clone();
+        let i = bad.instrument.as_mut().unwrap();
+        let invalid = [&mut i.comment, &mut i.global_orc, &mut i.global_sco][field]
+            .as_mut()
+            .unwrap();
+        invalid.push('\0');
+        assert_eq!(
+            doc.submit(operation(&doc, bad)).unwrap_err(),
+            EditError::InvalidProjectText
+        );
+        assert_eq!(doc.revision(), 0);
+        assert_eq!(doc.project().unwrap().save_xml(), original);
+    }
+    let committed = doc
+        .submit(operation(&doc, combined.clone()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        committed.kind,
+        ChangeKind::Text {
+            title: true,
+            score: true,
+            instrument: true
+        }
+    );
+    let edited = doc.project().unwrap().save_xml();
+    let voice = doc.instrument_targets().remove(0);
+    assert_eq!(voice.comment.as_deref(), Some("two\tlines <&>\r\n "));
+    assert_eq!(voice.global_orc.as_deref(), Some("giTest init 0.5"));
+    assert_eq!(voice.global_sco.as_deref(), Some("; global score\n"));
+    assert_eq!(voice.udo_code.as_deref(), Some(""));
+    assert_eq!(load(&edited).project().unwrap().save_xml(), edited);
+    let csd = doc.to_csd().unwrap();
+    assert!(csd.contains("giTest init 0.5") && csd.contains("; global score"));
+    assert!(doc.submit(operation(&doc, combined)).unwrap().is_none());
+    let undone = doc.replay(&committed.inverse).unwrap();
+    assert_eq!(doc.project().unwrap().save_xml(), original);
+    doc.replay(&undone.inverse).unwrap();
+    assert_eq!(doc.instrument_targets(), [voice]);
+    assert_eq!(doc.project().unwrap().save_xml(), edited);
+    let legacy = serde_json::json!({"target":id,"text":"; body"});
+    let inverse = doc
+        .edit(ProjectEdit {
+            instrument: Some(serde_json::from_value(legacy).unwrap()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(inverse.instrument).unwrap(),
+        serde_json::json!({"target":id,"text":BODY})
+    );
+    assert_eq!(
+        doc.instrument_targets()[0].comment.as_deref(),
+        Some("two\tlines <&>\r\n ")
+    );
 }
 
 #[test]

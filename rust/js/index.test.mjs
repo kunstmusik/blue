@@ -2107,6 +2107,10 @@ test(
       kind: 'blue.orchestra.GenericInstrument',
       enabled: true,
       text: doc.inspect().instrumentText,
+      comment: '',
+      globalOrc: '',
+      globalSco: '',
+      udoCode: '',
     });
     const text = instrument.text.replace('ifreq = p4', 'ifreq = p4 * 2');
     instrument.text = 'detached';
@@ -2166,7 +2170,9 @@ test(
     assert.equal(doc.saveXml(), initialXml);
     assert.equal(await stillCurrent, initialCsd);
     const compiling = doc.compile();
-    const inverse = doc.edit({ instrument: { target: doc.instrumentTargets()[0].id, text } });
+    const newTarget = doc.instrumentTargets()[0];
+    const inverse = doc.edit({ instrument: { target: newTarget.id, text } });
+    assert.deepEqual(inverse.instrument, { target: newTarget.id, text: newTarget.text });
     await assert.rejects(compiling, aborted);
     assert.equal(doc.inspect().instrumentText, text);
     doc.edit(inverse);
@@ -2177,7 +2183,8 @@ test(
     );
     assert.ok(doc.load(script, 'script.blue', 'script').ok);
     const [readOnly] = doc.instrumentTargets();
-    assert.equal(readOnly.text, null);
+    for (const field of ['text', 'comment', 'globalOrc', 'globalSco', 'udoCode'])
+      assert.equal(readOnly[field], null);
     rejectBody(readOnly.id, /missing GenericInstrument target/i);
   },
 );
@@ -2267,3 +2274,163 @@ test('processor replay snapshots a reused host note buffer', async (t) => {
   });
   assert.equal(result, '220 440');
 });
+
+test(
+  'arrangement bindings keep assignment identities, validate commands and detach pasted instruments',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    const raw = new bindings.Project();
+    t.after(() => {
+      raw.free();
+      doc.close();
+    });
+    const xml = readFileSync(
+      new URL('../crates/blue-data/tests/targets.blue', import.meta.url),
+      'utf8',
+    );
+    assert.ok(doc.load(xml, 'targets.blue', 'arrangement').ok);
+    assert.ok(JSON.parse(raw.loadXml(xml, 'other.blue', 'other')).ok);
+    const [original] = doc.instrumentTargets();
+    const [foreign] = JSON.parse(raw.instrumentTargets());
+    const submit = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyArrangement({ document, revision, op });
+    };
+    const firstXml = doc.saveXml();
+    const pending = doc.compile();
+    assert.equal(submit({ type: 'setEnabled', target: original.id, enabled: true }), null);
+    assert.throws(() => submit({ type: 'remove', target: foreign.id }), /instrument target/i);
+    assert.throws(() => doc.copyInstrument(foreign.id), /instrument target/i);
+    const originalClipboard = doc.copyInstrument(original.id);
+    const originalPatch = doc.patch(null, {});
+    for (const invalid of [NaN, Infinity, -Infinity]) {
+      assert.throws(
+        () => submit({ type: 'paste', insertAfter: invalid, clipboard: originalClipboard }),
+        /insertAfter must be a string or null/,
+      );
+      for (const field of ['comment', 'globalOrc', 'globalSco']) {
+        const edit = { instrument: { target: original.id, text: '; changed', [field]: invalid } };
+        const error = new RegExp(field + ' must be a string or null');
+        assert.throws(() => doc.edit(edit), error);
+        assert.throws(() => doc.patch(null, edit), error);
+        assert.throws(() => doc.applyPatch({ ...originalPatch, edit }), error);
+      }
+    }
+    assert.equal(doc.revision(), 0);
+    assert.equal(doc.saveXml(), firstXml);
+    assert.equal(await pending, raw.toCSD());
+
+    const unchanged = raw.saveXml();
+    const { document, revision } = JSON.parse(raw.patch(undefined, '{}'));
+    const clipboard = JSON.parse(raw.copyInstrument(foreign.id));
+    for (const input of [
+      [document, revision, { type: 'add' }],
+      { document, revision, op: ['remove', foreign.id] },
+      { document, revision, op: { type: 'add', target: foreign.id } },
+      { document, revision, op: { type: 'restore', target: foreign.id } },
+      { document, revision, op: { type: 'paste', clipboard: [clipboard.instrumentXml] } },
+      {
+        document,
+        revision,
+        op: { type: 'paste', clipboard: { ...clipboard, target: foreign.id } },
+      },
+      { document, revision, op: { type: 'paste', clipboard: { instrumentXml: '<instrument/>' } } },
+    ]) {
+      assert.throws(() => raw.applyArrangement(JSON.stringify(input)));
+      assert.equal(raw.revision(), revision);
+      assert.equal(raw.saveXml(), unchanged);
+    }
+
+    const { document: startDocument, revision: startRevision } = doc.patch(null, {});
+    const compiling = doc.compile();
+    const added = submit({ type: 'add' });
+    assert.equal(added.action, 'add');
+    assert.notEqual(added.target, original.id);
+    await assert.rejects(compiling, aborted);
+    assert.throws(
+      () =>
+        doc.applyArrangement({
+          document: startDocument,
+          revision: startRevision,
+          op: { type: 'add' },
+        }),
+      /stale/i,
+    );
+    assert.deepEqual(submit({ type: 'renumber', target: added.target, id: ' 4 ' }), {
+      target: added.target,
+      action: 'renumber',
+    });
+    assert.equal(doc.instrumentTargets().find(({ id }) => id === added.target).arrangementId, '4');
+    assert.throws(() => submit({ type: 'renumber', target: added.target, id: '1' }));
+
+    const authorship = {
+      target: added.target,
+      text: '; body',
+      comment: 'A & B\n\tnotes',
+      globalOrc: 'giVoice<INSTR_NAME> init 1',
+      globalSco: '; <INSTR_ID>',
+    };
+    const originalXml = doc.saveXml();
+    const patch = doc.patch(null, { instrument: authorship });
+    const invalid = {
+      ...patch,
+      edit: {
+        title: 'Unpublished',
+        instrument: { ...authorship, globalSco: '\u0001' },
+      },
+    };
+    const revisionBeforeText = doc.revision();
+    assert.throws(() => doc.applyPatch(invalid));
+    assert.equal(doc.revision(), revisionBeforeText);
+    assert.equal(doc.saveXml(), originalXml);
+    const inverse = doc.applyPatch(patch);
+    const authoredXml = doc.saveXml();
+    const edited = doc.instrumentTargets().find(({ id }) => id === added.target);
+    assert.equal(edited.comment, authorship.comment);
+    assert.equal(edited.globalOrc, authorship.globalOrc);
+    assert.equal(edited.globalSco, authorship.globalSco);
+    const redo = doc.applyPatch(inverse);
+    assert.equal(doc.saveXml(), originalXml);
+    doc.applyPatch(redo);
+    assert.equal(doc.saveXml(), authoredXml);
+
+    const captured = doc.copyInstrument(added.target);
+    assert.match(captured.instrumentXml, /A &amp; B/);
+    assert.ok(!captured.instrumentXml.includes(added.target));
+    submit({ type: 'rename', target: added.target, name: 'Only the original' });
+    const pasted = submit({ type: 'paste', insertAfter: original.id, clipboard: captured });
+    const [first, second, third] = doc.instrumentTargets();
+    assert.deepEqual([first.id, second.id, third.id], [original.id, pasted.target, added.target]);
+    assert.equal(second.arrangementId, '2');
+    assert.equal(second.name, 'untitled');
+    assert.equal(second.comment, authorship.comment);
+    assert.equal(pasted.action, 'paste');
+    assert.equal(submit({ type: 'remove', target: added.target }).action, 'remove');
+    assert.throws(() => submit({ type: 'rename', target: added.target, name: 'Detached' }));
+    assert.throws(() => doc.copyInstrument(added.target));
+    const saved = doc.saveXml();
+    const csd = await doc.compile({ disk: true });
+    assert.match(csd, /giVoice2 init 1/);
+    const old = doc.patch(null, {});
+    assert.ok(doc.load(saved, 'saved.blue', 'reopen').ok);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile({ disk: true }), csd);
+    assert.throws(
+      () =>
+        doc.applyArrangement({
+          document: old.document,
+          revision: old.revision,
+          op: { type: 'add' },
+        }),
+      /wrong document/i,
+    );
+    assert.notEqual(doc.instrumentTargets()[1].id, pasted.target);
+  },
+);

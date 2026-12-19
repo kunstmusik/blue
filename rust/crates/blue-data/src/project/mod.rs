@@ -10,6 +10,10 @@ mod format;
 mod host;
 pub use host::{CompileHost, HostNote, HostReply, HostRequest};
 mod instrument;
+pub use instrument::editing::{
+    ArrangementActionKind, ArrangementChange, ArrangementEdit, ArrangementPatch,
+    InstrumentClipboard,
+};
 mod markers;
 pub use markers::{MARKER_SNAP_VALUES, MarkerEdit, MarkerPatch, MarkerSnapshot, MarkerState};
 mod metadata;

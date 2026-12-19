@@ -64,7 +64,7 @@ impl OpcodeList {
         }
         w.close("opcodeList");
     }
-    fn render(&self) -> String {
+    pub(super) fn render(&self) -> String {
         self.0
             .iter()
             .map(Opcode::render)

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 pub enum Command<'a> {
     Apply,
-    Operation(ProjectOperation, &'static str),
+    Operation(Box<ProjectOperation>, &'static str),
     Undo,
     Redo,
     Save,
@@ -33,6 +33,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Transport(p) if p.range.end < 0. => "Set render start",
             ProjectOperation::Transport(_) => "Set render range",
             ProjectOperation::Text(_) => "Edit project",
+            ProjectOperation::Arrangement(p) => p.op.label(),
             ProjectOperation::Marker(p) => p.op.label(),
             ProjectOperation::Layer(p) => p.op.label(),
             ProjectOperation::Placement(p) => p.op.label(),
@@ -42,7 +43,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Structure(p) => p.op.label(),
             ProjectOperation::Selection(p) => p.op.label(),
         };
-        Self::Operation(edit, label)
+        Self::Operation(Box::new(edit), label)
     }
 }
 
@@ -254,7 +255,7 @@ impl ProjectEditor {
         };
         let edit = match cmd {
             Command::Operation(operation, label) => {
-                Edit::Operation(operation, label, draft.base.target.as_deref())
+                Edit::Operation(*operation, label, draft.base.target.as_deref())
             }
             Command::Undo => Edit::Undo,
             Command::Redo => Edit::Redo,

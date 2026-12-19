@@ -25,7 +25,11 @@ try {
 }
 ```
 
-Use `instrumentTargets()` for detached snapshots in arrangement order. Each entry reports the assignment’s `arrangementId` and `enabled` flag, the instrument name and class, and an opaque document-local `id`. Only GenericInstrument entries have editable, non-null `text`. Pass the opaque ID in `project.patch(null, { instrument: { target: id, text } })`. To edit a score in the same transaction, supply its target instead of `null` and include `scoreText` alongside `instrument`. Apply with `applyPatch()` and keep the returned inverse for undo. Refresh IDs after reloading.
+Use `instrumentTargets()` for detached snapshots in arrangement order. Each entry includes the assignment’s `arrangementId`, `enabled` flag and stable document-local `id`, plus its instrument name and class. GenericInstrument entries have editable `text`, `comment`, `globalOrc` and `globalSco` strings and read-only `udoCode` for inspection. Entries for other instrument classes report `null` for these fields.
+
+Pass the stable ID in `project.patch(null, { instrument: { target: id, text } })`. Omit `comment`, `globalOrc` and `globalSco` or pass `null` to retain their current values. To edit a score in the same transaction, supply its target in place of `null` and include `scoreText` alongside `instrument`. Apply with `applyPatch()` and keep the returned inverse for undo at its expected revision.
+
+Use `applyArrangement({ document, revision, op })` to add a GenericInstrument, change an assignment’s enabled state, renumber, rename, remove or paste. Capture `document` and `revision` with `patch(null, {})`. Use stable IDs in `op.target` and `op.insertAfter`. Renumbering preserves the stable ID. Use `copyInstrument(target)` to capture a GenericInstrument with its authored opcodes. Paste allocates a fresh assignment ID and stable target and accepts an optional insertion anchor. The arrangement method returns `{ target, action }` for a commit or `null` when unchanged. Rejected and unchanged commands preserve the revision and pending compilation.
 
 Use `scoreTimeline()` for a detached snapshot of groups, layers and objects. Each object's `kind` is its fully qualified type and `color` is a signed 32-bit integer. Nested PolyObject layers use local beats. Track layers report audio clip counts and pattern layers show each source once. Only GenericScores have a non-null `target`. Match it to a `scoreTargets()` ID for text or pass it to `patch()`. Refresh the snapshot after a successful load.
 

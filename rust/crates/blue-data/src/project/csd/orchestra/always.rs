@@ -1,6 +1,7 @@
 //! Always-on helpers are allocated after the optional end marker and before
 //! automation helpers. Each projection has its own allocation and schedule.
 use super::{CompileError, Mixer, Orchestra, blue_number, instrument, routing};
+use crate::project::instrument::named_always_on_id;
 use std::fmt::Write;
 
 impl Orchestra {
@@ -20,14 +21,13 @@ impl Orchestra {
     }
     fn emit_helpers(&mut self, mut schedule: impl FnMut(&str, bool)) {
         for (source, text) in self.always.drain(..) {
-            let numeric = source.bytes().all(|c| c.is_ascii_digit());
-            let id = if numeric {
+            let named = named_always_on_id(&source);
+            let numeric = named.is_none();
+            let id = named.unwrap_or_else(|| {
                 let id = self.next_id;
                 self.next_id += 1;
                 id.to_string()
-            } else {
-                format!("{source}_alwaysOn")
-            };
+            });
             let literal = if numeric {
                 id.clone()
             } else {

@@ -119,6 +119,7 @@ impl ProjectEditor {
             Some(Target::Instrument(id)) => Some(id.as_str()),
             _ => self
                 .selected_instrument()
+                .filter(|id| self.instruments().iter().any(|i| i.id == *id))
                 .or_else(|| self.instruments().first().map(|i| i.id.as_str())),
         };
         let instrument = self
@@ -134,6 +135,7 @@ impl ProjectEditor {
             Some(InstrumentEdit {
                 target: i.id.clone(),
                 text: i.text.clone()?,
+                ..Default::default()
             })
         });
         let title_text = h.document().project().unwrap().view().title;
