@@ -283,27 +283,29 @@ impl IdentityIndex {
         &self.nodes[&placement].note_keys
     }
 
+    pub(in crate::project) fn piano_note_keys_mut(
+        &mut self,
+        placement: NodeId,
+    ) -> &mut Vec<NodeId> {
+        let node = self
+            .nodes
+            .get_mut(&placement)
+            .expect("validated piano roll");
+        debug_assert_eq!(node.kind, Kind::Placement);
+        &mut node.note_keys
+    }
+
     pub(in crate::project) fn insert_piano_note(
         &mut self,
         placement: NodeId,
         slot: usize,
         key: NodeId,
     ) {
-        let node = self
-            .nodes
-            .get_mut(&placement)
-            .expect("validated piano roll");
-        debug_assert_eq!(node.kind, Kind::Placement);
-        node.note_keys.insert(slot, key);
+        self.piano_note_keys_mut(placement).insert(slot, key);
     }
 
     pub(in crate::project) fn remove_piano_note(&mut self, placement: NodeId, slot: usize) {
-        let node = self
-            .nodes
-            .get_mut(&placement)
-            .expect("validated piano roll");
-        debug_assert_eq!(node.kind, Kind::Placement);
-        node.note_keys.remove(slot);
+        self.piano_note_keys_mut(placement).remove(slot);
     }
 
     pub(in crate::project) fn contains(&self, key: NodeId) -> bool {

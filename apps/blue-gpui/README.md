@@ -187,11 +187,19 @@ Shift-click empty space to add a note, or Shift-drag to set its length.
 The press sets the pitch and the local start. A click adds one snap step
 or, with snapping off, five pixels at 100% zoom. New notes use the
 roll's field defaults and template. Adding a note preserves the previous
-selection. Click a note and press Delete or Backspace to remove it.
+selection.
+
+Click a note to select it. Shift-click other notes to add or remove them
+from the selection, or drag a rectangle from empty space. Click empty
+space to clear the selection. With the roll focused, Cmd/Ctrl+A selects
+all notes, including offscreen ones. Delete or Backspace removes the
+selected notes in one edit.
 
 Drag the middle of a note left or right for timing and
 up or down for pitch. Drag either end to resize that edge while keeping
-the opposite edge and pitch fixed. The pointer switches to a horizontal
+the opposite edge and pitch fixed. Dragging a selected note moves or
+resizes the entire group. The highest and lowest notes limit pitch changes,
+and the shortest note limits how far the whole group can shrink. The pointer switches to a horizontal
 resize cursor over either edge. Short notes keep their middle movable.
 The roll uses its own snap interval. Moving preserves the offset from
 the grid. Resizing uses a minimum duration of five pixels at 100% app
@@ -201,7 +209,7 @@ pitches and Shift-scroll through time. If space is tight, expand the
 bottom dock to see the template and snap setting.
 
 The ruler shows local beats. The template and snap setting are read-only.
-Editing groups of notes and clipboard operations are still pending.
+Note clipboard operations and the context menu are still pending.
 
 ### Audition a passage
 

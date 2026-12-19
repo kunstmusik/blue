@@ -55,6 +55,8 @@ pub enum EditError {
     MissingPianoRollTarget,
     UnsupportedPianoRollTarget,
     PianoNoteIndex,
+    EmptyPianoNoteSelection,
+    DuplicatePianoNoteIndex,
     InvalidPianoNoteTime,
     InvalidPianoNoteStart,
     InvalidPianoNoteDuration,
@@ -128,6 +130,8 @@ impl fmt::Display for EditError {
             Self::MissingPianoRollTarget => "Missing placed PianoRoll",
             Self::UnsupportedPianoRollTarget => "Target is not an editable placed PianoRoll",
             Self::PianoNoteIndex => "Piano roll note index outside the authored list",
+            Self::EmptyPianoNoteSelection => "No piano roll notes selected",
+            Self::DuplicatePianoNoteIndex => "Piano roll note index appears more than once",
             Self::InvalidPianoNoteTime => "Piano roll note start and end must be finite",
             Self::InvalidPianoNoteStart => "Piano roll note start must be nonnegative",
             Self::InvalidPianoNoteDuration => {

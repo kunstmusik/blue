@@ -16,7 +16,8 @@ export function pianoRollCases({ add }) {
     'Review the updated PianoRoll example before generation',
   );
   const move = { type: 'moveNote', index: 0, start: 0.5, octave: 9, scaleDegree: 1 };
-  const noteLine = (beat, pitch) => `i1\t${beat}\t3\t${pitch}\t${pitch}\t80\t0\t1`;
+  const noteLine = (beat, pitch, duration = '3') =>
+    `i1\t${beat}\t${duration}\t${pitch}\t${pitch}\t80\t0\t1`;
   const moved = noteLine('5.375', '854.0888976620281');
   add('placed PianoRoll note move', xml, {
     pianoRollSteps: [
@@ -86,6 +87,39 @@ export function pianoRollCases({ add }) {
     ],
   });
 
+  // Reopen the original example after each gesture in the desktop reference.
+  // Only the final state of a differential case crosses the reload boundary.
+  const chordStart = [originalEvent, noteLine('5.0', '309.80147127654806')];
+  const chordPitch = ['284.69629922067605', '337.120440502706'];
+  const chordMoved = chordPitch.map((pitch) => noteLine('5.75', pitch));
+  const chordTrimmed = chordPitch.map((pitch) => noteLine('6.5', pitch, '2.25'));
+  const indices = [0, 2];
+  const chord = [
+    {
+      op: {
+        type: 'moveNotes',
+        notes: indices.map((index) => ({ index, start: 1, octave: 8, scaleDegree: index + 1 })),
+      },
+      eventChanges: chordStart.map((line, i) => [line, chordMoved[i]]),
+    },
+    {
+      op: {
+        type: 'resizeNotes',
+        notes: indices.map((index) => ({ index, start: 2, duration: 3 })),
+      },
+      eventChanges: chordMoved.map((line, i) => [line, chordTrimmed[i]]),
+    },
+    {
+      op: { type: 'removeNotes', indices },
+      eventChanges: chordTrimmed.map((line) => [line]),
+    },
+  ];
+  for (const [i, step] of chord.entries()) {
+    add('placed PianoRoll chord reload after ' + step.op.type, xml, {
+      pianoRollSteps: chord.slice(0, i + 1),
+    });
+  }
+
   // Give the first roll two ordered defaults and one middle note its own values and template.
   const fieldsXml = xml
     .replace('80 0 1</noteTemplate>', '&lt;gain&gt; &lt;route&gt; 1</noteTemplate>')
@@ -144,6 +178,61 @@ export function pianoRollCases({ add }) {
             '&lt;gain&gt; &lt;route&gt; 0</noteTemplate><field name="gain" val="71.25"/>' +
             '<field name="route" val="3"/></pianoNote>',
         },
+      },
+    ],
+  });
+
+  const moves = [
+    { index: 7, start: 3, octave: 8, scaleDegree: 4 },
+    { index: 1, start: 1, octave: 9, scaleDegree: 1 },
+  ];
+  const spans = [
+    { index: 7, start: 4, duration: 3 },
+    { index: 1, start: 2, duration: 3 },
+  ];
+  const groupMove = { type: 'moveNotes', notes: moves };
+  const groupResize = { type: 'resizeNotes', notes: spans };
+  const groupRemove = { type: 'removeNotes', indices: [7, 5] };
+  const movedSeventh = noteLine('7.25', '366.84848423206205');
+  const resizedSeventh = 'i1\t8.0\t2.25\t366.84848423206205\t366.84848423206205\t80\t0\t1';
+  add('placed PianoRoll atomic group edits', fieldsXml, {
+    pianoRollSteps: [
+      { op: { ...groupMove, notes: [] }, invalid: 'empty' },
+      {
+        op: { ...groupMove, notes: [moves[0], { ...moves[1], scaleDegree: 13 }] },
+        invalid: 'pitch',
+      },
+      {
+        op: groupMove,
+        eventChanges: [
+          [noteLine('8.0', '337.120440502706'), movedSeventh],
+          [noteLine('5.0', '784.87674'), noteLine('5.75', '854.0888976620281')],
+        ],
+      },
+      { op: groupMove },
+      { op: { ...groupResize, notes: [spans[0], spans[0]] }, invalid: 'duplicate' },
+      {
+        op: { ...groupResize, notes: [spans[0], { ...spans[1], duration: 0 }] },
+        invalid: 'duration',
+      },
+      {
+        op: groupResize,
+        eventChanges: [
+          [movedSeventh, resizedSeventh],
+          [
+            noteLine('5.75', '854.0888976620281'),
+            'i1\t6.5\t2.25\t854.0888976620281\t854.0888976620281\t80\t0\t1',
+          ],
+        ],
+      },
+      { op: groupResize },
+      { op: { ...groupRemove, indices: [7, 11] }, invalid: 'index' },
+      {
+        op: groupRemove,
+        eventChanges: [
+          [resizedSeventh],
+          ['i1\t5.0\t3\t609.11118121882\t609.11118121882\t71.25\t3\t0'],
+        ],
       },
     ],
   });
@@ -211,7 +300,8 @@ export function pianoRollReference(name, xml, edits) {
   assert.equal(before.rolls[0].degrees, 13);
   assert.deepEqual(before.rolls[0].notes[0], { start: 0, duration: 4, octave: 8, scaleDegree: 0 });
   let previous = before;
-  const steps = edits.map(({ op, invalid, replaces, extendsRoll, added, removed }) => {
+  const steps = edits.map((step) => {
+    const { op, invalid, replaces, extendsRoll, added, removed, eventChanges } = step;
     if (!invalid) {
       switch (op.type) {
         case 'addNote': {
@@ -225,19 +315,30 @@ export function pianoRollReference(name, xml, edits) {
           break;
         }
         case 'removeNote':
-          roll.removeNote(op.index);
-          break;
-        case 'resizeNote': {
-          const note = roll.getNotes()[op.index];
-          note.setStart(op.start);
-          note.setDuration(op.duration);
+        case 'removeNotes': {
+          const indices = new Set(op.type === 'removeNote' ? [op.index] : op.indices);
+          roll.setNotes(roll.getNotes().filter((_, index) => !indices.has(index)));
           break;
         }
-        case 'moveNote': {
-          const note = roll.getNotes()[op.index];
-          note.setStart(op.start);
-          note.setOctave(op.octave);
-          note.setScaleDegree(op.scaleDegree);
+        case 'resizeNote':
+        case 'resizeNotes': {
+          const spans = op.type === 'resizeNote' ? [op] : op.notes;
+          const notes = roll.getNotes();
+          for (const { index, start, duration } of spans) {
+            notes[index].setStart(start);
+            notes[index].setDuration(duration);
+          }
+          break;
+        }
+        case 'moveNote':
+        case 'moveNotes': {
+          const positions = op.type === 'moveNote' ? [op] : op.notes;
+          const notes = roll.getNotes();
+          for (const { index, start, octave, scaleDegree } of positions) {
+            notes[index].setStart(start);
+            notes[index].setOctave(octave);
+            notes[index].setScaleDegree(scaleDegree);
+          }
           break;
         }
         default:
@@ -246,15 +347,23 @@ export function pianoRollReference(name, xml, edits) {
     }
     const snapshot = capture(project);
     const changed = snapshot.xml !== previous.xml;
-    assert.equal(changed, Boolean(replaces || extendsRoll || added || removed));
-    if (replaces) {
-      const [oldEvent, movedEvent] = replaces;
+    assert.equal(changed, Boolean(replaces || eventChanges || extendsRoll || added || removed));
+    if (replaces || eventChanges) {
+      const changes = eventChanges ?? [replaces];
+      const removedEvents = changes.map(([oldEvent]) => oldEvent);
+      const addedEvents = changes.flatMap(([, newEvent]) =>
+        newEvent === undefined ? [] : [newEvent],
+      );
       for (const profile of ['toCSD', 'toDiskCSD']) {
         const lines = previous.csd[profile].split('\n');
-        assert.equal(lines.filter((line) => line === oldEvent).length, 1);
-        assert.ok(!lines.includes(movedEvent));
-        const expected = lines.map((line) => (line === oldEvent ? movedEvent : line)).sort();
-        assert.deepEqual(snapshot.csd[profile].split('\n').sort(), expected);
+        for (const oldEvent of removedEvents) {
+          assert.equal(lines.filter((line) => line === oldEvent).length, 1, profile);
+        }
+        for (const newEvent of addedEvents) {
+          assert.ok(!lines.includes(newEvent), profile);
+        }
+        const expected = lines.filter((line) => !removedEvents.includes(line)).concat(addedEvents);
+        assert.deepEqual(snapshot.csd[profile].split('\n').sort(), expected.sort(), profile);
       }
     } else if (added || removed) {
       const delta = added ?? removed;

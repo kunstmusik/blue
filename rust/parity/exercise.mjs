@@ -332,6 +332,8 @@ function exercisePianoRoll(handle, edits) {
   };
   const before = capture(originalTargets);
   const messages = {
+    empty: 'No piano roll notes selected',
+    duplicate: 'Piano roll note index appears more than once',
     index: 'Piano roll note index outside the authored list',
     pitch: 'Piano roll note pitch outside the authored grid',
     time: 'Piano roll note start and end must be finite',

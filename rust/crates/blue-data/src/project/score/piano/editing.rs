@@ -1,4 +1,6 @@
 //! Detached piano roll projections and reversible note edits in authored order.
+mod groups;
+
 use super::{
     super::{Content, Object, nodes::ScoreNodeMut},
     Event, Piano,
@@ -9,6 +11,8 @@ use crate::project::{
     operation::{named, named_patch},
     timing::snap_step,
 };
+use groups::GroupHistory;
+pub use groups::{PianoNoteMove, PianoNoteResize};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
@@ -75,6 +79,12 @@ pub enum PianoRollEdit {
     },
     /// Remove one note at the current revision's authored index.
     RemoveNote { index: usize },
+    /// Move distinct notes in one history step.
+    MoveNotes { notes: Vec<PianoNoteMove> },
+    /// Resize distinct notes in one history step.
+    ResizeNotes { notes: Vec<PianoNoteResize> },
+    /// Remove distinct notes while preserving the authored order of survivors.
+    RemoveNotes { indices: Vec<usize> },
 }
 
 impl PianoRollEdit {
@@ -84,6 +94,9 @@ impl PianoRollEdit {
             Self::ResizeNote { .. } => "Resize Piano Roll Note",
             Self::AddNote { .. } => "Add Piano Roll Note",
             Self::RemoveNote { .. } => "Remove Piano Roll Note",
+            Self::MoveNotes { .. } => "Move Piano Roll Notes",
+            Self::ResizeNotes { .. } => "Resize Piano Roll Notes",
+            Self::RemoveNotes { .. } => "Remove Piano Roll Notes",
         }
     }
 }
@@ -126,6 +139,7 @@ enum Action {
         key: NodeId,
         event: Event,
     },
+    RestoreGroup(GroupHistory),
 }
 
 impl From<PianoRollEdit> for PianoRollAction {
@@ -280,6 +294,14 @@ impl ProjectDocument {
             identities.piano_note_keys(placement).len()
         );
         match action.0 {
+            Action::Edit(
+                PianoRollEdit::MoveNotes { .. }
+                | PianoRollEdit::ResizeNotes { .. }
+                | PianoRollEdit::RemoveNotes { .. },
+            )
+            | Action::RestoreGroup(_) => {
+                groups::swap(piano, identities.piano_note_keys_mut(placement), action)
+            }
             Action::Edit(PianoRollEdit::MoveNote {
                 index,
                 start,

@@ -302,25 +302,30 @@ export interface PianoRollProjection {
   template: string;
 }
 
+export interface PianoNoteMove {
+  /** Zero-based index in the roll's authored note order at the patch revision. */
+  index: number;
+  /** Start in local Csound beats. */
+  start: number;
+  octave: number;
+  scaleDegree: number;
+}
+
+export interface PianoNoteResize {
+  /** Zero-based index in the roll's authored note order at the patch revision. */
+  index: number;
+  /** Start in local Csound beats. */
+  start: number;
+  /** Duration in local Csound beats. */
+  duration: number;
+}
+
 export type PianoRollEdit =
-  | {
-      type: 'moveNote';
-      /** Zero-based index in the roll's authored note order at the patch revision. */
-      index: number;
-      /** Start in local Csound beats. */
-      start: number;
-      octave: number;
-      scaleDegree: number;
-    }
-  | {
-      type: 'resizeNote';
-      /** Zero-based index in the roll's authored note order at the patch revision. */
-      index: number;
-      /** Start in local Csound beats. */
-      start: number;
-      /** Duration in local Csound beats. */
-      duration: number;
-    }
+  | ({ type: 'moveNote' } & PianoNoteMove)
+  | ({ type: 'resizeNote' } & PianoNoteResize)
+  | { type: 'moveNotes'; notes: readonly PianoNoteMove[] }
+  | { type: 'resizeNotes'; notes: readonly PianoNoteResize[] }
+  | { type: 'removeNotes'; indices: readonly number[] }
   | {
       type: 'addNote';
       /** Nonnegative start in local Csound beats. */

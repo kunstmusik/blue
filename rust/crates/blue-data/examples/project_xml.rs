@@ -99,6 +99,8 @@ struct PianoRollStep {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum InvalidPianoRollEdit {
+    Empty,
+    Duplicate,
     Index,
     Pitch,
     Time,
@@ -478,6 +480,8 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
         let change = match invalid {
             Some(invalid) => {
                 let expected = match invalid {
+                    InvalidPianoRollEdit::Empty => EditError::EmptyPianoNoteSelection,
+                    InvalidPianoRollEdit::Duplicate => EditError::DuplicatePianoNoteIndex,
                     InvalidPianoRollEdit::Index => EditError::PianoNoteIndex,
                     InvalidPianoRollEdit::Pitch => EditError::InvalidPianoNotePitch,
                     InvalidPianoRollEdit::Time => EditError::InvalidPianoNoteTime,

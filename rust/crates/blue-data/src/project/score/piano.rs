@@ -2,7 +2,8 @@
 mod editing;
 pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
-    PianoNoteProjection, PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
+    PianoNoteMove, PianoNoteProjection, PianoNoteResize, PianoRollEdit, PianoRollPatch,
+    PianoRollProjection, PianoRollTarget,
 };
 
 use super::super::{

@@ -1199,6 +1199,109 @@ test(
 );
 
 test(
+  'generated Node bindings enforce group piano roll shapes and cancel only for committed groups',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    const moves = [
+      { index: 1, start: 1, octave: 9, scaleDegree: 1 },
+      { index: 0, start: 1, octave: 8, scaleDegree: 2 },
+    ];
+    const spans = [
+      { index: 0, start: 2, duration: 3 },
+      { index: 1, start: 2, duration: 3 },
+    ];
+    const move = { type: 'moveNotes', notes: moves };
+    const resize = { type: 'resizeNotes', notes: spans };
+    const remove = { type: 'removeNotes', indices: [5, 0] };
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-note-groups')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawPatch = { document: rawDocument, revision: rawRevision, target: rawTarget };
+    const rawBefore = raw.saveXml();
+    for (const op of [
+      { ...move, notes: [moves[0], [0, 1, 8, 2]] },
+      { ...move, notes: [moves[0], { ...moves[1], duration: 2 }] },
+      { ...move, notes: [moves[0], { index: 0, start: 1, octave: 8 }] },
+      { ...resize, notes: [spans[0], [1, 2, 3]] },
+      { ...resize, notes: [spans[0], { ...spans[1], octave: 9 }] },
+      { ...resize, notes: [spans[0], { index: 1, start: 2 }] },
+      { ...remove, indices: [5, { index: 0 }] },
+      { ...remove, indices: [5, 0.5] },
+      { ...remove, noteKeys: [] },
+      { ...remove, type: 'restoreNotes' },
+    ]) {
+      assert.throws(
+        () => raw.applyPianoRoll(JSON.stringify({ ...rawPatch, op })),
+        JSON.stringify(op),
+      );
+    }
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-note-groups').ok);
+    const [{ id: target }] = doc.pianoRollTargets();
+    const { document, revision } = doc.patch(null, {});
+    const apply = (op) => doc.applyPianoRoll({ document, revision: doc.revision(), target, op });
+    const before = doc.saveXml();
+    const expected = doc.pianoRoll(target).notes;
+    const originalCsd = await doc.compile();
+    const pendingInvalid = doc.compile();
+    assert.throws(
+      () => apply({ ...move, notes: [moves[0], { ...moves[1], scaleDegree: 13 }] }),
+      /Piano roll note pitch outside the authored grid/,
+    );
+    assert.throws(
+      () => apply({ ...resize, notes: [spans[0], { ...spans[1], duration: 0 }] }),
+      /Piano roll note duration must be positive and advance past start/,
+    );
+    assert.throws(
+      () => apply({ ...remove, indices: [5, expected.length] }),
+      /Piano roll note index outside the authored list/,
+    );
+    assert.equal(await pendingInvalid, originalCsd);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+
+    for (const op of [move, resize]) {
+      const current = doc.revision();
+      const pending = doc.compile();
+      assert.equal(apply(op), true);
+      await assert.rejects(pending, aborted);
+      assert.equal(doc.revision(), current + 1);
+      const csd = await doc.compile();
+      const pendingNoop = doc.compile();
+      assert.equal(apply(op), false);
+      assert.equal(await pendingNoop, csd);
+      assert.equal(doc.revision(), current + 1);
+    }
+
+    const pendingRemove = doc.compile({ disk: true });
+    assert.equal(apply(remove), true);
+    await assert.rejects(pendingRemove, aborted);
+    assert.equal(doc.revision(), revision + 3);
+    expected[1] = { start: 2, duration: 3, octave: 9, scaleDegree: 1 };
+    assert.deepEqual(
+      doc.pianoRoll(target).notes,
+      expected.filter((_, index) => !remove.indices.includes(index)),
+    );
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

@@ -768,3 +768,5 @@ fn creation_and_note_hits_agree_at_the_projected_pitch_boundary() {
     assert!(grid.hit_note_at(above, &roll.notes).is_some());
     assert_eq!(grid.domain.row(&grid.new_note_at(above)), Some(14));
 }
+
+mod groups;

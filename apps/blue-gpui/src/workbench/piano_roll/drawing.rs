@@ -3,6 +3,7 @@ use super::geometry::{PITCH_WIDTH, Space};
 use crate::style::{palette, unit};
 use blue_data::project::{PianoNoteProjection, PianoRollProjection};
 use gpui_kit::{prelude::FluentBuilder, *};
+use std::collections::HashSet;
 
 pub(super) fn ruler(space: Option<Space>) -> Div {
     div()
@@ -56,7 +57,11 @@ pub(super) fn ruler(space: Option<Space>) -> Div {
         )
 }
 
-pub(super) fn pitch_header(space: Option<Space>, selected_pitch: Option<i64>) -> Div {
+pub(super) fn pitch_header(
+    space: Option<Space>,
+    selected_pitches: &HashSet<i64>,
+    preview_pitch: Option<i64>,
+) -> Div {
     div()
         .debug_selector(|| "piano-roll-pitch-header".into())
         .relative()
@@ -94,26 +99,39 @@ pub(super) fn pitch_header(space: Option<Space>, selected_pitch: Option<i64>) ->
                     .justify_end()
                     .pr(unit(4.))
                     .children(space.domain.label(row))
-                    .when(selected_pitch == Some(pitch), |el| {
-                        el.child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .h_full()
-                                .w(unit(4.))
-                                .bg(rgb(palette::PIANO_SELECTED_PITCH).opacity(0.7)),
-                        )
-                    })
+                    .when(
+                        preview_pitch.map_or_else(
+                            || selected_pitches.contains(&pitch),
+                            |selected| selected == pitch,
+                        ),
+                        |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .top_0()
+                                    .h_full()
+                                    .w(unit(4.))
+                                    .bg(rgb(palette::PIANO_SELECTED_PITCH).opacity(0.7)),
+                            )
+                        },
+                    )
             })
         }))
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Overlay<'a> {
+    Group(&'a [usize], &'a [PianoNoteProjection]),
+    Create(&'a PianoNoteProjection),
+    Marquee(Bounds<Pixels>),
 }
 
 pub(super) fn paint(
     space: Space,
     roll: &PianoRollProjection,
-    selection: Option<usize>,
-    preview: Option<(Option<usize>, &PianoNoteProjection)>,
+    selection: &HashSet<usize>,
+    overlay: Option<Overlay<'_>>,
     window: &mut Window,
 ) {
     let (width, height) = space.ends();
@@ -181,22 +199,55 @@ pub(super) fn paint(
             {
                 window.paint_quad(fill(bounds, rgb(palette::CANVAS).opacity(0.35)));
             }
-            for (index, note) in ordered_notes(&roll.notes, preview) {
-                paint_note(space, note, selection == Some(index), window);
+            for (_, note, selected) in notes_to_paint(&roll.notes, selection, overlay) {
+                paint_note(space, note, selected, window);
+            }
+            if let Some(Overlay::Marquee(mut bounds)) = overlay {
+                bounds.size.width = bounds.size.width.max(px(1.));
+                bounds.size.height = bounds.size.height.max(px(1.));
+                let focus = rgb(palette::FOCUS);
+                window.paint_quad(quad(
+                    bounds,
+                    px(0.),
+                    focus.opacity(0.1),
+                    px(1.),
+                    focus.opacity(0.6),
+                    BorderStyle::Solid,
+                ));
             }
         },
     );
 }
 
-pub(super) fn ordered_notes<'a>(
+pub(super) fn notes_to_paint<'a>(
     notes: &'a [PianoNoteProjection],
-    preview: Option<(Option<usize>, &'a PianoNoteProjection)>,
-) -> impl Iterator<Item = (usize, &'a PianoNoteProjection)> {
+    selection: &'a HashSet<usize>,
+    overlay: Option<Overlay<'a>>,
+) -> impl Iterator<Item = (usize, &'a PianoNoteProjection, bool)> {
+    let group_moves = matches!(overlay, Some(Overlay::Group(..)));
+    let (indices, moved): (&[usize], &[PianoNoteProjection]) = match overlay {
+        Some(Overlay::Group(indices, moved)) => (indices, moved),
+        _ => (&[], &[]),
+    };
+    let added = match overlay {
+        Some(Overlay::Create(note)) => Some((notes.len(), note, false)),
+        _ => None,
+    };
     notes
         .iter()
         .enumerate()
-        .filter(move |(index, _)| preview.and_then(|(replaced, _)| replaced) != Some(*index))
-        .chain(preview.map(|(index, note)| (index.unwrap_or(notes.len()), note)))
+        .filter_map(move |(index, note)| {
+            let selected = selection.contains(&index);
+            (!selected || !group_moves).then_some((index, note, selected))
+        })
+        .chain(
+            indices
+                .iter()
+                .copied()
+                .zip(moved)
+                .map(|(index, note)| (index, note, true)),
+        )
+        .chain(added)
 }
 
 fn paint_note(space: Space, note: &PianoNoteProjection, selected: bool, window: &mut Window) {

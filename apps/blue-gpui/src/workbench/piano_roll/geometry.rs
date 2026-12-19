@@ -5,6 +5,8 @@ use std::{cell::Cell, ops::Range, rc::Rc};
 
 use crate::{style::scale, zoom::preferences::Level};
 
+mod groups;
+
 pub(super) const PITCH_WIDTH: f32 = 72.;
 pub(super) const SCROLLBAR_WIDTH: f32 = 10.;
 const MIDI_ROWS: i64 = 128;
@@ -442,7 +444,17 @@ impl Space {
 
     pub(super) fn drag_beat(self, x: Pixels) -> f64 {
         let beat = self.beat_at(x);
-        self.domain.snap.map_or(beat, |step| round_snap(beat, step))
+        self.domain.snap.map_or(beat, |step| {
+            // Compare in the pointer's coordinate system. At 110% zoom the
+            // pixel for beat 7.5 converts back to just below the half step.
+            let index = (beat / step).floor();
+            let boundary = self.absolute_x(self.x((index + 0.5) * step));
+            if x < boundary {
+                index * step
+            } else {
+                (index + 1.) * step
+            }
+        })
     }
 
     pub(super) fn new_note_at(self, point: Point<Pixels>) -> PianoNoteProjection {
@@ -519,6 +531,7 @@ impl Space {
         raw
     }
 
+    #[cfg(test)]
     pub(super) fn resize_note(
         self,
         note: &PianoNoteProjection,
@@ -526,76 +539,15 @@ impl Space {
         press_x: Pixels,
         pointer_x: Pixels,
     ) -> Option<(f64, f64)> {
-        let start = note.start;
-        let duration = note.duration;
-        if pointer_x == press_x {
-            return Some((start, duration));
-        }
-        let end = start + duration;
-        let min_duration = 5. / self.domain.beat_width;
-        let anchor = match edge {
-            ResizeEdge::Right => end,
-            ResizeEdge::Left => start,
-        };
-        let raw = self.edge_displacement(edge, anchor, press_x, pointer_x);
-        if raw == 0. {
-            return Some((start, duration));
-        }
-        if !start.is_finite()
-            || !duration.is_finite()
-            || !end.is_finite()
-            || !min_duration.is_finite()
-            || !raw.is_finite()
-        {
-            return None;
-        }
-        // Keep Electron's arithmetic order so floating-point snap ties match.
-        let next = match edge {
-            ResizeEdge::Right => {
-                let mut adjust = raw.max(-duration + min_duration);
-                if let Some(step) = self.domain.snap {
-                    let snapped = round_snap(end + adjust, step) - end;
-                    adjust = if snapped < adjust {
-                        snapped + step
-                    } else {
-                        snapped
-                    };
-                }
-                (start, min_duration.max(duration + adjust))
-            }
-            ResizeEdge::Left => {
-                if end < min_duration {
-                    return Some((start, duration));
-                }
-                let limit = duration - min_duration;
-                let mut adjust = raw.max(-start).min(limit);
-                if let Some(step) = self.domain.snap {
-                    let snapped = round_snap(start + adjust, step) - start;
-                    adjust = if snapped > limit {
-                        snapped - step
-                    } else {
-                        snapped
-                    };
-                }
-                let next_start = (start + adjust).max(0.);
-                if next_start == start && duration >= min_duration {
-                    return Some((start, duration));
-                }
-                (next_start, min_duration.max(end - next_start))
-            }
-        };
-        if next == (start, duration) {
-            return Some(next);
-        }
-        if !next.0.is_finite()
-            || !next.1.is_finite()
-            || next.1 <= 0.
-            || !(next.0 + next.1).is_finite()
-            || next.0 + next.1 <= next.0
-        {
-            return None;
-        }
-        Some(next)
+        let resized = self.resize_group(
+            std::slice::from_ref(note),
+            &[0],
+            0,
+            edge,
+            press_x,
+            pointer_x,
+        )?;
+        Some((resized[0].start, resized[0].duration))
     }
 
     pub(super) fn displaced_pitch(self, note: &PianoNoteProjection, delta: i64) -> (i64, i64) {

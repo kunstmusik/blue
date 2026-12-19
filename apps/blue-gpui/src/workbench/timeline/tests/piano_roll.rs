@@ -1,3 +1,5 @@
+mod group_save;
+mod groups;
 mod structure;
 
 use super::*;
@@ -115,8 +117,10 @@ fn creation_previews_initial_duration_and_uses_actual_release_position(cx: &mut 
     let previous = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap().center());
     view.simulate_click(previous, Modifiers::default());
     view.simulate_click(previous, shift_only());
-    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), None);
     assert_eq!(cx.read(|cx| roll.read(cx).preview_note(index)), None);
+    view.simulate_click(previous, shift_only());
+    assert_eq!(cx.read(|cx| roll.read(cx).selected_note()), Some(0));
 
     view.simulate_mouse_down(press, Left, shift_only());
     view.run_until_parked();

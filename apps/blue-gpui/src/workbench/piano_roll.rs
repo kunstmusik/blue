@@ -1,7 +1,8 @@
-//! The inspected PianoRoll's viewport and one disposable note edit preview.
+//! The inspected PianoRoll's viewport, selection and one disposable gesture.
 //! ProjectEditor and history remain the owners of committed note coordinates.
 mod drawing;
 mod geometry;
+mod gesture;
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
@@ -10,16 +11,18 @@ use crate::{
 };
 use blue_data::project::{PianoNoteProjection, PianoRollEdit, PianoRollPatch, PianoRollProjection};
 use geometry::{Domain, NotePart, ResizeEdge, RollScroll, SCROLLBAR_WIDTH, Scroll, Space, pixels};
+use gesture::{Gesture, GestureMode, Preview};
 use gpui_kit::{
     base::ElementExt,
     component::{
-        ActiveTheme,
+        ActiveTheme, input,
         scroll::{Scrollbar, ScrollbarMode},
     },
     *,
 };
 use std::{
     cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
     rc::Rc,
 };
 
@@ -30,7 +33,7 @@ pub(crate) struct PianoRollEditor {
     domain: Option<Domain>,
     editable: bool,
     inspector_pending: bool,
-    selected: Option<usize>,
+    selected: Rc<NoteSelection>,
     scroll: RollScroll,
     pane_height: Rc<Cell<Option<Pixels>>>,
     measured_frame: Rc<RefCell<Option<GridFrame>>>,
@@ -52,17 +55,64 @@ pub(crate) struct NoteEditRequest {
 
 impl EventEmitter<NoteEditRequest> for PianoRollEditor {}
 
-enum GestureMode {
-    Move {
-        index: usize,
-        anchor_beat: f64,
-        anchor_pitch: i64,
-    },
-    Resize {
-        index: usize,
-        edge: ResizeEdge,
-    },
-    Create(PianoNoteProjection),
+#[derive(Clone, Default)]
+struct NoteSelection {
+    order: Vec<usize>,
+    members: HashSet<usize>,
+    pitches: HashSet<i64>,
+}
+
+impl NoteSelection {
+    fn new(order: Vec<usize>, binding: &PianoRollBinding, domain: Domain) -> Rc<Self> {
+        let mut selection = Self {
+            members: order.iter().copied().collect(),
+            order,
+            pitches: HashSet::new(),
+        };
+        selection.refresh_pitches(binding, domain);
+        Rc::new(selection)
+    }
+
+    fn toggle(&mut self, index: usize, binding: &PianoRollBinding, domain: Domain) {
+        if self.members.insert(index) {
+            self.order.push(index);
+        } else {
+            self.members.remove(&index);
+            self.order.retain(|&selected| selected != index);
+        }
+        self.refresh_pitches(binding, domain);
+    }
+
+    fn refresh_pitches(&mut self, binding: &PianoRollBinding, domain: Domain) {
+        self.pitches.clear();
+        self.pitches.extend(self.order.iter().filter_map(|&index| {
+            domain
+                .row(&binding.roll.notes[index])
+                .map(|row| domain.pitch_at_row(row))
+        }));
+    }
+
+    fn after_refresh(
+        &self,
+        before: &PianoRollBinding,
+        after: &PianoRollBinding,
+        domain: Domain,
+    ) -> Rc<Self> {
+        let by_key: HashMap<_, _> = after
+            .keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| (key, index))
+            .collect();
+        Self::new(
+            self.order
+                .iter()
+                .filter_map(|&index| by_key.get(&before.keys[index]).copied())
+                .collect(),
+            after,
+            domain,
+        )
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -71,114 +121,16 @@ struct GridFrame {
     dock: ScorePanelGeometry,
 }
 
-struct PointerCapture {
+struct EditGeometry {
     space: Space,
     frame: GridFrame,
 }
 
 struct PendingEdit {
     binding: Rc<PianoRollBinding>,
-    pointer: Option<PointerCapture>,
+    selection: Rc<NoteSelection>,
+    geometry: EditGeometry,
     _guards: [Subscription; 3],
-}
-
-struct Gesture {
-    binding: Rc<PianoRollBinding>,
-    mode: GestureMode,
-    pointer: PointerCapture,
-    pressed: Point<Pixels>,
-    dragged: bool,
-    preview: Option<PianoNoteProjection>,
-    guards: [Subscription; 3],
-}
-
-impl Gesture {
-    fn index(&self) -> Option<usize> {
-        match self.mode {
-            GestureMode::Move { index, .. } | GestureMode::Resize { index, .. } => Some(index),
-            GestureMode::Create(_) => None,
-        }
-    }
-
-    fn draw_preview(&self) -> Option<(Option<usize>, &PianoNoteProjection)> {
-        self.preview.as_ref().map(|note| (self.index(), note))
-    }
-
-    fn candidate(&self, point: Point<Pixels>) -> Option<PianoNoteProjection> {
-        let space = self.pointer.space;
-        match &self.mode {
-            GestureMode::Move {
-                index,
-                anchor_beat,
-                anchor_pitch,
-            } => {
-                let source = &self.binding.roll.notes[*index];
-                if point == self.pressed {
-                    return Some(source.clone());
-                }
-                let delta = space.drag_beat(point.x) - anchor_beat;
-                let start = source.start + delta;
-                let pitch_delta = space.pitch_at(point.y) - anchor_pitch;
-                let (octave, scale_degree) = space.displaced_pitch(source, pitch_delta);
-                start.is_finite().then_some(PianoNoteProjection {
-                    start,
-                    octave,
-                    scale_degree,
-                    ..source.clone()
-                })
-            }
-            GestureMode::Resize { index, edge } => {
-                let source = &self.binding.roll.notes[*index];
-                let (start, duration) =
-                    space.resize_note(source, *edge, self.pressed.x, point.x)?;
-                Some(PianoNoteProjection {
-                    start,
-                    duration,
-                    ..source.clone()
-                })
-            }
-            // A release can report a different coordinate without a drag event.
-            GestureMode::Create(note) if !self.dragged => Some(note.clone()),
-            GestureMode::Create(note) => Some(PianoNoteProjection {
-                duration: space.creation_duration(note, self.pressed.x, point.x)?,
-                ..note.clone()
-            }),
-        }
-    }
-
-    fn edit(&self, note: &PianoNoteProjection) -> Option<PianoRollEdit> {
-        if self
-            .index()
-            .is_some_and(|i| self.binding.roll.notes[i] == *note)
-        {
-            return None;
-        }
-        let PianoNoteProjection {
-            start,
-            duration,
-            octave,
-            scale_degree,
-        } = *note;
-        Some(match self.mode {
-            GestureMode::Move { index, .. } => PianoRollEdit::MoveNote {
-                index,
-                start,
-                octave,
-                scale_degree,
-            },
-            GestureMode::Resize { index, .. } => PianoRollEdit::ResizeNote {
-                index,
-                start,
-                duration,
-            },
-            GestureMode::Create(_) => PianoRollEdit::AddNote {
-                start,
-                duration,
-                octave,
-                scale_degree,
-            },
-        })
-    }
 }
 
 fn is_resize_hit(space: Space, notes: &[PianoNoteProjection], point: Point<Pixels>) -> bool {
@@ -210,7 +162,7 @@ impl PianoRollEditor {
             domain: None,
             editable: false,
             inspector_pending: false,
-            selected: None,
+            selected: Rc::default(),
             scroll: RollScroll::default(),
             pane_height: Rc::new(Cell::new(None)),
             measured_frame: Rc::new(RefCell::new(None)),
@@ -241,20 +193,23 @@ impl PianoRollEditor {
         if unchanged && editable == self.editable {
             return;
         }
+        let domain = if unchanged {
+            self.domain
+        } else {
+            after.map(|b| Domain::new(&b.roll))
+        };
         if !same_placement {
-            self.selected = None;
+            self.selected = Rc::default();
             self.scroll.offset.set(Scroll::default());
             self.scroll.measured.set(None);
             self.center_on_measurement.set(true);
-        } else {
-            self.selected = self.selected.and_then(|index| {
-                let key = before?.keys.get(index)?;
-                after?.keys.iter().position(|candidate| candidate == key)
-            });
+        } else if !same_projection
+            && !self.selected.order.is_empty()
+            && let Some(((before, after), domain)) = before.zip(after).zip(domain)
+        {
+            self.selected = self.selected.after_refresh(before, after, domain);
         }
-        if !unchanged {
-            self.domain = after.map(|b| Domain::new(&b.roll));
-        }
+        self.domain = domain;
         self.cancel(cx);
         self.binding = binding;
         self.editable = editable;
@@ -282,7 +237,12 @@ impl PianoRollEditor {
 
     #[cfg(test)]
     pub(crate) fn selected_note(&self) -> Option<usize> {
-        self.selected
+        self.selected_notes().first().copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn selected_notes(&self) -> &[usize] {
+        &self.selected.order
     }
 
     #[cfg(test)]
@@ -304,22 +264,30 @@ impl PianoRollEditor {
 
     #[cfg(test)]
     pub(crate) fn preview_note(&self, index: usize) -> Option<(f64, f64)> {
-        let (source, note) = self.gesture.as_ref()?.draw_preview()?;
-        (source.unwrap_or(self.binding.as_ref()?.roll.notes.len()) == index)
-            .then_some((note.start, note.duration))
+        let count = self.binding.as_ref()?.roll.notes.len();
+        let note = self.gesture.as_ref()?.preview_note(index, count)?;
+        Some((note.start, note.duration))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn marquee(&self) -> Option<Bounds<Pixels>> {
+        match self.gesture.as_ref()?.overlay()? {
+            drawing::Overlay::Marquee(bounds) => Some(bounds),
+            _ => None,
+        }
     }
 
     #[cfg(test)]
     pub(crate) fn paint_order(&self) -> Option<Vec<usize>> {
         let binding = self.binding.as_ref()?;
-        let preview = self
+        let overlay = self
             .gesture
             .as_ref()
             .filter(|drag| Rc::ptr_eq(&drag.binding, binding))
-            .and_then(Gesture::draw_preview);
+            .and_then(Gesture::overlay);
         Some(
-            drawing::ordered_notes(&binding.roll.notes, preview)
-                .map(|(index, _)| index)
+            drawing::notes_to_paint(&binding.roll.notes, &self.selected.members, overlay)
+                .map(|(index, _, _)| index)
                 .collect(),
         )
     }
@@ -347,17 +315,9 @@ impl PianoRollEditor {
     ) -> bool {
         self.generation == request.generation
             && self.pending.as_ref().is_some_and(|pending| {
-                self.valid_target(&pending.binding, window, cx)
-                    && match request.op {
-                        PianoRollEdit::MoveNote { index, .. }
-                        | PianoRollEdit::ResizeNote { index, .. }
-                        | PianoRollEdit::RemoveNote { index } => self.selected == Some(index),
-                        PianoRollEdit::AddNote { .. } => true,
-                    }
-                    && pending.pointer.as_ref().map_or_else(
-                        || self.dock.geometry(cx).is_some(),
-                        |pointer| self.valid_pointer(pointer, window, cx),
-                    )
+                Rc::ptr_eq(&self.selected, &pending.selection)
+                    && self.valid_target(&pending.binding, true, window, cx)
+                    && self.valid_geometry(&pending.geometry, window, cx)
             })
     }
 
@@ -376,18 +336,17 @@ impl PianoRollEditor {
         valid.then(|| pending.binding.patch(request.op.clone()))
     }
 
-    fn captured_geometry(&self) -> Option<(Space, &GridFrame)> {
+    fn captured_geometry(&self) -> Option<&EditGeometry> {
         self.gesture
             .as_ref()
-            .map(|drag| &drag.pointer)
-            .or_else(|| self.pending.as_ref()?.pointer.as_ref())
-            .map(|pointer| (pointer.space, &pointer.frame))
+            .map(|drag| &drag.geometry)
+            .or_else(|| self.pending.as_ref().map(|pending| &pending.geometry))
     }
 
     pub(super) fn cancel_if_dock_changed(&mut self, cx: &mut Context<Self>) {
         if self
             .captured_geometry()
-            .is_some_and(|(_, frame)| self.dock.geometry(cx).as_ref() != Some(&frame.dock))
+            .is_some_and(|geometry| self.dock.geometry(cx).as_ref() != Some(&geometry.frame.dock))
         {
             self.cancel(cx);
         }
@@ -400,13 +359,20 @@ impl PianoRollEditor {
         })
     }
 
-    fn valid_binding(&self, binding: &Rc<PianoRollBinding>, cx: &App) -> bool {
-        let project = self.project.read(cx);
-        !self.inspector_pending
-            && project.can_set_range(cx)
-            && project
-                .inspected_piano_roll()
-                .is_some_and(|b| Rc::ptr_eq(binding, &b))
+    fn measured_geometry(&self, window: &Window, cx: &App) -> Option<EditGeometry> {
+        let space = self.space(window.rem_size())?;
+        let frame = self.frame(window, cx)?;
+        (self.scroll.measured.get() == Some(space)
+            && self.measured_frame.borrow().as_ref() == Some(&frame)
+            && cx.theme().font_size == space.rem)
+            .then_some(EditGeometry { space, frame })
+    }
+
+    fn current_binding(&self, binding: &Rc<PianoRollBinding>, cx: &App) -> bool {
+        self.project
+            .read(cx)
+            .inspected_piano_roll()
+            .is_some_and(|b| Rc::ptr_eq(binding, &b))
     }
 
     fn space(&self, rem: Pixels) -> Option<Space> {
@@ -473,15 +439,14 @@ impl PianoRollEditor {
             shift: true,
             ..Modifiers::default()
         };
-        let create = event.modifiers == shift;
-        let Some((space, frame)) = self.space(window.rem_size()).zip(self.frame(window, cx)) else {
+        let extend = event.modifiers == shift;
+        let Some(geometry) = self.measured_geometry(window, cx) else {
             return;
         };
-        if self.scroll.measured.get() != Some(space)
-            || self.measured_frame.borrow().as_ref() != Some(&frame)
-            || cx.theme().font_size != space.rem
-            || !space.contains_grid(event.position)
-            || (!create && event.modifiers != Modifiers::default())
+        let space = geometry.space;
+        if !space.contains_grid(event.position)
+            || (!extend && event.modifiers != Modifiers::default())
+            || !self.current_binding(&binding, cx)
             || self
                 .binding
                 .as_ref()
@@ -490,42 +455,57 @@ impl PianoRollEditor {
             return;
         }
         let hit = space.hit_note_at(event.position, &binding.roll.notes);
-        if !create {
-            self.selected = hit.map(|hit| hit.index);
-        }
         window.focus(&self.focus, cx);
         cx.stop_propagation();
         cx.notify();
-        if !self.valid_target(&binding, window, cx) {
+        let mode = match (hit, extend) {
+            (Some(hit), true) => {
+                Rc::make_mut(&mut self.selected).toggle(hit.index, &binding, space.domain);
+                return;
+            }
+            (None, true) => GestureMode::Create(space.new_note_at(event.position)),
+            (None, false) => {
+                self.selected = Rc::default();
+                GestureMode::Marquee
+            }
+            (Some(hit), false) => {
+                if !self.selected.members.contains(&hit.index) {
+                    self.selected = NoteSelection::new(vec![hit.index], &binding, space.domain);
+                }
+                match hit.part {
+                    NotePart::Left | NotePart::Right => GestureMode::Resize {
+                        index: hit.index,
+                        edge: if hit.part == NotePart::Left {
+                            ResizeEdge::Left
+                        } else {
+                            ResizeEdge::Right
+                        },
+                    },
+                    NotePart::Body => GestureMode::Move {
+                        anchor_beat: space.press_beat(event.position.x),
+                        anchor_pitch: space.pitch_at(event.position.y),
+                    },
+                }
+            }
+        };
+        if !self.valid_target(&binding, !mode.is_marquee(), window, cx) {
             return;
         }
-        let mode = match (hit, create) {
-            (None, true) => GestureMode::Create(space.new_note_at(event.position)),
-            (Some(hit), false) => match hit.part {
-                NotePart::Left => GestureMode::Resize {
-                    index: hit.index,
-                    edge: ResizeEdge::Left,
-                },
-                NotePart::Right => GestureMode::Resize {
-                    index: hit.index,
-                    edge: ResizeEdge::Right,
-                },
-                NotePart::Body => GestureMode::Move {
-                    index: hit.index,
-                    anchor_beat: space.press_beat(event.position.x),
-                    anchor_pitch: space.pitch_at(event.position.y),
-                },
-            },
-            _ => return,
-        };
+        let mut indices = Vec::new();
+        if matches!(mode, GestureMode::Move { .. } | GestureMode::Resize { .. }) {
+            indices.clone_from(&self.selected.order);
+            indices.sort_unstable();
+        }
         let preview = match &mode {
-            GestureMode::Create(note) => Some(note.clone()),
+            GestureMode::Create(note) => Some(Preview::Create(note.clone())),
             _ => None,
         };
         self.gesture = Some(Gesture {
             binding,
+            selection: self.selected.clone(),
+            indices,
             mode,
-            pointer: PointerCapture { space, frame },
+            geometry,
             pressed: event.position,
             dragged: false,
             preview,
@@ -560,14 +540,21 @@ impl PianoRollEditor {
         [escape, blur, activation]
     }
 
-    fn valid_target(&self, binding: &Rc<PianoRollBinding>, window: &Window, cx: &App) -> bool {
+    fn valid_target(
+        &self,
+        binding: &Rc<PianoRollBinding>,
+        needs_edit: bool,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         self.focus.is_focused(window)
             && window.is_window_active()
-            && self.valid_binding(binding, cx)
+            && self.current_binding(binding, cx)
+            && (!needs_edit || (!self.inspector_pending && self.project.read(cx).can_set_range(cx)))
     }
 
-    fn valid_pointer(&self, pointer: &PointerCapture, window: &Window, cx: &App) -> bool {
-        let PointerCapture { space, frame } = pointer;
+    fn valid_geometry(&self, geometry: &EditGeometry, window: &Window, cx: &App) -> bool {
+        let EditGeometry { space, frame } = geometry;
         // Theme and viewport changes can precede measurement of the next frame.
         cx.theme().font_size == space.rem
             && window.viewport_size() == frame.viewport
@@ -576,10 +563,9 @@ impl PianoRollEditor {
     }
 
     fn valid_gesture(&self, drag: &Gesture, window: &Window, cx: &App) -> bool {
-        drag.index()
-            .is_none_or(|index| self.selected == Some(index))
-            && self.valid_target(&drag.binding, window, cx)
-            && self.valid_pointer(&drag.pointer, window, cx)
+        Rc::ptr_eq(&self.selected, &drag.selection)
+            && self.valid_target(&drag.binding, !drag.mode.is_marquee(), window, cx)
+            && self.valid_geometry(&drag.geometry, window, cx)
     }
 
     fn drag_note(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -590,7 +576,9 @@ impl PianoRollEditor {
             return;
         }
         let unchanged = event.position == drag.pressed && drag.preview.is_none();
-        if unchanged || !drag.pointer.space.contains_grid(event.position) {
+        if unchanged
+            || (!drag.mode.is_marquee() && !drag.geometry.space.contains_grid(event.position))
+        {
             return;
         }
         let drag = self.gesture.as_mut().unwrap();
@@ -616,7 +604,8 @@ impl PianoRollEditor {
         self.queue_pending(
             PendingEdit {
                 binding: drag.binding,
-                pointer: Some(drag.pointer),
+                selection: drag.selection,
+                geometry: drag.geometry,
                 _guards: drag.guards,
             },
             op,
@@ -633,17 +622,35 @@ impl PianoRollEditor {
 
     fn editor_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
-        if !self.focus.is_focused(window)
-            || !matches!(key.key.as_str(), "backspace" | "delete")
-            || key.modifiers.alt
-            || key.modifiers.control
-            || key.modifiers.platform
-        {
+        if !self.focus.is_focused(window) || key.modifiers.alt {
+            return;
+        }
+        let modified = key.modifiers.control || key.modifiers.platform;
+        match key.key.as_str() {
+            "a" if modified && !key.modifiers.shift => self.select_all(window, cx),
+            "backspace" | "delete" if !modified => {
+                cx.stop_propagation();
+                if let Some(request) = self.removal_request(window, cx) {
+                    cx.emit(request);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn select_all(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
             return;
         }
         cx.stop_propagation();
-        if let Some(request) = self.removal_request(window, cx) {
-            cx.emit(request);
+        self.cancel(cx);
+        if let Some((binding, domain)) = self.binding.as_ref().zip(self.domain)
+            && self.valid_target(binding, false, window, cx)
+            && self.dock.geometry(cx).is_some()
+        {
+            self.selected =
+                NoteSelection::new((0..binding.roll.notes.len()).collect(), binding, domain);
+            cx.notify();
         }
     }
 
@@ -653,20 +660,26 @@ impl PianoRollEditor {
         cx: &mut Context<Self>,
     ) -> Option<NoteEditRequest> {
         self.cancel(cx);
-        let (binding, index) = self.binding.clone().zip(self.selected)?;
-        if self.dock.geometry(cx).is_none()
-            || !self.valid_target(&binding, window, cx)
-            || index >= binding.roll.notes.len()
-        {
+        let binding = self.binding.clone()?;
+        if !self.valid_target(&binding, true, window, cx) {
             return None;
         }
+        let geometry = self.measured_geometry(window, cx)?;
+        let op = match self.selected.order.as_slice() {
+            [] => return None,
+            &[index] => PianoRollEdit::RemoveNote { index },
+            indices => PianoRollEdit::RemoveNotes {
+                indices: indices.to_vec(),
+            },
+        };
         Some(self.queue_pending(
             PendingEdit {
                 binding,
-                pointer: None,
+                selection: self.selected.clone(),
+                geometry,
                 _guards: self.edit_guards(window, cx),
             },
-            PianoRollEdit::RemoveNote { index },
+            op,
         ))
     }
 
@@ -676,10 +689,19 @@ impl PianoRollEditor {
         };
         cx.notify();
         cx.stop_propagation();
-        if drag.preview.is_none()
+        if (!drag.dragged && !matches!(drag.mode, GestureMode::Create(_)))
             || !self.valid_gesture(&drag, window, cx)
-            || !drag.pointer.space.contains_grid(event.position)
+            || !drag.geometry.space.contains_grid(event.position)
         {
+            return;
+        }
+        if drag.mode.is_marquee() {
+            let space = drag.geometry.space;
+            self.selected = NoteSelection::new(
+                space.notes_in_rect(&drag.binding.roll.notes, drag.pressed, event.position),
+                &drag.binding,
+                space.domain,
+            );
             return;
         }
         if let Some(op) = drag
@@ -706,7 +728,9 @@ impl PianoRollEditor {
         let pane_measured = self.pane_height.get().is_some();
         let selected = self
             .selected
-            .and_then(|index| binding.roll.notes.get(index))
+            .order
+            .first()
+            .and_then(|&index| binding.roll.notes.get(index))
             .cloned();
         let measure = cx.weak_entity();
         let view = cx.weak_entity();
@@ -742,9 +766,10 @@ impl PianoRollEditor {
                     let measure = measure.clone();
                     cx.defer(move |cx| {
                         let _ = measure.update(cx, |editor, cx| {
-                            if editor.captured_geometry().is_some_and(|(space, frame)| {
-                                Some(space) != editor.scroll.measured.get()
-                                    || Some(frame) != editor.measured_frame.borrow().as_ref()
+                            if editor.captured_geometry().is_some_and(|geometry| {
+                                Some(geometry.space) != editor.scroll.measured.get()
+                                    || Some(&geometry.frame)
+                                        != editor.measured_frame.borrow().as_ref()
                             }) {
                                 editor.cancel(cx);
                             } else {
@@ -761,7 +786,7 @@ impl PianoRollEditor {
                 let editor = view.read(cx);
                 let dragging_resize = editor.gesture.as_ref().is_some_and(|drag| {
                     matches!(drag.mode, GestureMode::Resize { .. })
-                        && drag.pointer.space == space
+                        && drag.geometry.space == space
                         && Rc::ptr_eq(&drag.binding, &binding)
                 });
                 let cursor = if dragging_resize {
@@ -784,10 +809,16 @@ impl PianoRollEditor {
                     .gesture
                     .as_ref()
                     .filter(|drag| {
-                        drag.pointer.space == space && Rc::ptr_eq(&drag.binding, &binding)
+                        drag.geometry.space == space && Rc::ptr_eq(&drag.binding, &binding)
                     })
-                    .and_then(Gesture::draw_preview);
-                drawing::paint(space, &binding.roll, editor.selected, preview, window);
+                    .and_then(Gesture::overlay);
+                drawing::paint(
+                    space,
+                    &binding.roll,
+                    &editor.selected.members,
+                    preview,
+                    window,
+                );
 
                 let pointer = view.downgrade();
                 window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -819,17 +850,22 @@ impl PianoRollEditor {
         .size_full()
     }
 
-    fn selected_pitch(&self, binding: &PianoRollBinding, space: Option<Space>) -> Option<i64> {
-        let index = self.selected?;
-        let note = binding.roll.notes.get(index)?;
+    fn single_note_preview_pitch(
+        &self,
+        binding: &PianoRollBinding,
+        space: Option<Space>,
+    ) -> Option<i64> {
+        let drag = self.gesture.as_ref()?;
         let domain = self.domain?;
-        let preview = self
-            .gesture
-            .as_ref()
-            .filter(|drag| Some(drag.pointer.space) == space && drag.index() == Some(index))
-            .and_then(|drag| drag.preview.as_ref())
-            .unwrap_or(note);
-        domain.row(preview).map(|row| domain.pitch_at_row(row))
+        if Some(drag.geometry.space) == space
+            && std::ptr::eq(drag.binding.as_ref(), binding)
+            && let Some(Preview::Group(notes)) = &drag.preview
+            && let [note] = notes.as_slice()
+        {
+            // Single-note moves have shown a live pitch mark since Phase 27.
+            return domain.row(note).map(|row| domain.pitch_at_row(row));
+        }
+        None
     }
 }
 
@@ -965,7 +1001,8 @@ impl Render for PianoRollEditor {
                     .on_scroll(cx.listener(Self::scroll_wheel))
                     .child(drawing::pitch_header(
                         space,
-                        self.selected_pitch(binding, space),
+                        &self.selected.pitches,
+                        self.single_note_preview_pitch(binding, space),
                     ))
                     .child(
                         div()
@@ -975,6 +1012,9 @@ impl Render for PianoRollEditor {
                             .aria_label("Piano roll notes")
                             .track_focus(&self.focus)
                             .on_key_down(cx.listener(Self::editor_key))
+                            .on_action(cx.listener(|editor, _: &input::SelectAll, window, cx| {
+                                editor.select_all(window, cx);
+                            }))
                             .relative()
                             .flex_1()
                             .min_w_0()

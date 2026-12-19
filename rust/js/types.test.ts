@@ -249,6 +249,36 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error removeNote accepts an index only
         op: { type: 'removeNote', index: 0, start },
       });
+      const current = { document, revision: project.revision(), target };
+      const movedGroup: boolean = project.applyPianoRoll({
+        ...current,
+        op: { type: 'moveNotes', notes: [{ index: 0, start, octave, scaleDegree }] },
+      });
+      const resizedGroup: boolean = project.applyPianoRoll({
+        ...current,
+        op: { type: 'resizeNotes', notes: [{ index: 0, start, duration: note.duration }] },
+      });
+      if (movedGroup || resizedGroup) throw new Error('Reapplying the same note group changed it');
+      const removedGroup: boolean = project.applyPianoRoll({
+        ...current,
+        op: { type: 'removeNotes', indices: [0] },
+      });
+      if (!removedGroup) throw new Error('Removing a note group must change the project');
+      project.applyPianoRoll({
+        ...current,
+        // @ts-expect-error group moves take named records
+        op: { type: 'moveNotes', notes: [[0, start, octave, scaleDegree]] },
+      });
+      project.applyPianoRoll({
+        ...current,
+        // @ts-expect-error group resize records require duration
+        op: { type: 'resizeNotes', notes: [{ index: 0, start }] },
+      });
+      project.applyPianoRoll({
+        ...current,
+        // @ts-expect-error group removal takes an array of indices
+        op: { type: 'removeNotes', indices: 0 },
+      });
     }
     const { document, revision, snapValue } = project.markerState();
     const changed: boolean = project.applyMarker({
