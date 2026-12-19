@@ -309,11 +309,23 @@ fn details_preserve_large_coordinates_and_display_the_effective_clock() {
 
 fn menu(view: &mut VisualTestContext, group: &str, label: &str) {
     view.update(|window, cx| {
+        let (group, submenu) = group
+            .split_once('/')
+            .map_or((group, None), |(g, s)| (g, Some(s)));
         let action = cx
             .get_menus()
             .unwrap()
             .iter()
             .find(|menu| menu.name.as_ref() == group)
+            .and_then(|menu| match submenu {
+                Some(sub) => menu.items.iter().find_map(|item| match item {
+                    gpui::OwnedMenuItem::Submenu(group) if group.name.as_ref() == sub => {
+                        Some(group)
+                    }
+                    _ => None,
+                }),
+                None => Some(menu),
+            })
             .and_then(|menu| {
                 menu.items.iter().find_map(|item| match item {
                     gpui::OwnedMenuItem::Action { name, action, .. } if name == label => {
@@ -378,11 +390,11 @@ fn view_menu_restores_docks_and_failure_reveals_output_once(cx: &mut TestAppCont
     menu(&mut view, "View", "Toggle Right Dock");
     menu(&mut view, "View", "Toggle Bottom Dock");
     assert!(!open(Right) && !open(Bottom));
-    menu(&mut view, "View", "Output");
+    menu(&mut view, "Window/Output", "Output");
     assert!(open(Bottom) && !open(Right));
     assert!(view.debug_bounds("output-status").is_some());
     menu(&mut view, "View", "Toggle Bottom Dock");
-    menu(&mut view, "View", "Reset Layout");
+    menu(&mut view, "Window", "Reset Windows");
     assert!(open(Right) && open(Bottom));
     menu(&mut view, "View", "Toggle Bottom Dock");
     assert!(!open(Bottom));

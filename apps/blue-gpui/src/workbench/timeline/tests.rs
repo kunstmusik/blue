@@ -1,6 +1,7 @@
 mod object_properties;
 mod pattern_grid;
 mod piano_roll;
+mod redraw;
 use super::{Axis, MAX_ZOOM, ProjectEditor};
 use crate::{
     workbench::{Playback, Workbench},

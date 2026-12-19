@@ -1,7 +1,7 @@
 //! The dock owns visibility. The editor owns accepted placement identity.
 //! A field may publish only while both still match its gesture.
 use super::{
-    Pane, PaneFocus, Playback, ProjectOperation, Workbench, files, pane,
+    Pane, PaneFocus, Playback, ProjectOperation, Workbench, files, locations, pane,
     properties::{PropertiesBinding, ScoreObjectProperties},
 };
 use crate::project::ProjectEditor;
@@ -25,20 +25,39 @@ impl Inspector {
     ) -> Self {
         let view = cx.new(|cx| ScoreObjectProperties::new(window, cx));
         let tab = pane(
-            "Score Object Properties",
+            super::PanelKey::Properties,
             view.clone(),
-            PaneFocus::LeaveUntracked,
+            PaneFocus::TrackContainer,
             cx,
         );
         let id = tab.entity_id().into();
         subscriptions.push(cx.subscribe_in(
             &tab,
             window,
-            |this, _, activity: &PaneActivity, w, cx| {
-                if !activity.0 && this.property_draft(cx) && Workbench::owns_window(w, cx) {
-                    // Kit switches tabs asynchronously. Finish the old field
-                    // while its target is still the active binding.
-                    this.settle_editor_drafts(w, cx);
+            move |this, _, activity: &PaneActivity, w, cx| {
+                if !Workbench::owns_window(w, cx)
+                    || !this.inspector().is_some_and(|inspector| inspector.id == id)
+                {
+                    return;
+                }
+                if activity.0 != locations::selected(this.area.read(cx), id) {
+                    // Kit may deliver a removal after the same panel has
+                    // already been reinserted and selected in this turn.
+                    return;
+                }
+                if !activity.0
+                    && this.property_draft(cx)
+                    && !(this.settle_score_editor(w, cx) && this.finish_properties(w, cx, false))
+                {
+                    // Keep the previous binding and the invalid text alive.
+                    // Reveal is idempotent if the tab has already returned.
+                    this.show_panel(id, w, cx);
+                    if let Some(inspector) = this.inspector() {
+                        inspector
+                            .view
+                            .update(cx, |view, cx| view.refocus_draft(w, cx));
+                    }
+                    return;
                 }
                 if let Some(inspector) = this
                     .project_panels
@@ -169,6 +188,15 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.finish_properties(window, cx, true)
+    }
+
+    fn finish_properties(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        alert: bool,
+    ) -> bool {
         let Some(inspector) = self.inspector().filter(|i| i.active) else {
             return true;
         };
@@ -176,7 +204,11 @@ impl Workbench {
         let edit = match view.read(cx).prepare_draft(cx) {
             Ok(edit) => edit,
             Err(error) => {
-                files::alert(&error, window, cx);
+                if alert {
+                    files::alert(&error, window, cx);
+                } else {
+                    view.update(cx, |view, cx| view.show_draft_error(error, cx));
+                }
                 return false;
             }
         };

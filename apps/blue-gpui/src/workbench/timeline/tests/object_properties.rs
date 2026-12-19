@@ -3,6 +3,8 @@ use blue_data::project::{ObjectPropertyEdit, PlacementKey, ProjectOperation, Str
 use std::sync::atomic::Ordering;
 
 const NAME: &str = "score-properties-name";
+const DURATION: &str = "score-properties-duration";
+const ERROR: &str = "score-properties-error";
 
 fn group(editor: &Entity<ProjectEditor>, cx: &App) -> PlacementKey {
     editor
@@ -203,6 +205,81 @@ fn stop_cancels_preparation_even_with_an_invalid_duration(cx: &mut TestAppContex
             .active
     }));
     assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
+}
+
+#[gpui::test]
+fn invalid_property_survives_tab_switch_and_close_until_cancelled(cx: &mut TestAppContext) {
+    let (_dir, shell, editor, mut view) = setup(cx, TARGETS);
+    click(&mut view, SECOND);
+    let details = if cfg!(target_os = "macos") {
+        "cmd-7"
+    } else {
+        "ctrl-7"
+    };
+    let (area, pane) = view.update(|_, cx| {
+        let shell = shell.read(cx);
+        let pane = shell
+            .pane_for(crate::workbench::registry::PanelKey::Properties, cx)
+            .unwrap();
+        (shell.area.clone(), pane)
+    });
+    for close in [false, true] {
+        replace_field(&mut view, DURATION, "0");
+        let focus = view.update(|window, cx| window.focused(cx).unwrap());
+        if close {
+            view.update(|window, cx| {
+                area.update(cx, |area, cx| area.remove_panel(pane.clone(), window, cx));
+            });
+        } else {
+            view.simulate_keystrokes(details);
+        }
+        view.run_until_parked();
+        assert!(!cx.has_pending_prompt());
+        assert!(view.debug_bounds(ERROR).is_some());
+        view.update(|window, cx| {
+            assert!(shell.read(cx).property_draft(cx));
+            assert!(focus.is_focused(window));
+        });
+
+        view.simulate_keystrokes("f3");
+        view.run_until_parked();
+        assert!(view.debug_bounds(ERROR).is_some());
+        click(&mut view, DURATION);
+        view.simulate_keystrokes("escape");
+        view.run_until_parked();
+        assert!(view.debug_bounds(ERROR).is_none());
+        assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
+        assert!(!cx.read(|cx| editor.read(cx).history().unwrap().dirty()));
+
+        view.simulate_keystrokes(details);
+        view.run_until_parked();
+        assert!(view.debug_bounds(DURATION).is_none());
+        view.simulate_keystrokes("f3");
+        view.run_until_parked();
+        assert!(view.debug_bounds(DURATION).is_some());
+    }
+}
+
+#[gpui::test]
+fn removing_and_revealing_selected_inspector_in_one_turn_keeps_the_binding(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, _editor, mut view) = setup(cx, TARGETS);
+    click(&mut view, SECOND);
+    assert!(view.debug_bounds(DURATION).is_some());
+    view.update(|window, cx| {
+        let workbench = shell.read(cx);
+        let pane = workbench
+            .pane_for(crate::workbench::registry::PanelKey::Properties, cx)
+            .unwrap();
+        let panel = pane.entity_id().into();
+        let area = workbench.area.clone();
+        area.update(cx, |area, cx| area.remove_panel(pane, window, cx));
+        shell.update(cx, |workbench, cx| workbench.show_panel(panel, window, cx));
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds(DURATION).is_some());
+    assert!(!cx.has_pending_prompt());
 }
 
 #[gpui::test]

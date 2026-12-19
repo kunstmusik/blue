@@ -46,7 +46,15 @@ gpui::actions!(
         NextMarker,
         Rewind,
         ToggleLoop,
+        ShowScore,
+        ShowOrchestra,
+        ShowGenerated,
+        ShowSource,
+        ShowDetails,
+        ShowProperties,
+        ShowScoreEditor,
         ShowOutput,
+        ShowSyntax,
         ToggleRightDock,
         ToggleBottomDock,
         ResetLayout,
@@ -113,6 +121,7 @@ fn bind_actions(cx: &mut App) {
         KeyBinding::new(undo, UndoProject, None),
         KeyBinding::new(redo, RedoProject, None),
     ]);
+    menus::bind_panel_shortcuts(cx);
     cx.on_action(|_: &NewProject, cx| {
         open_workbench(Input::from(project::ProjectEditor::untitled()), cx)
     })

@@ -266,7 +266,18 @@ struct BarPlacement {
     layer: Option<LayerKey>,
 }
 
+#[cfg(test)]
+#[derive(Debug, Default, PartialEq, Eq)]
+struct TimelineWork {
+    renders: usize,
+    project_notifications: usize,
+    player_notifications: usize,
+    score_changes: usize,
+}
+
 pub(super) struct Timeline {
+    #[cfg(test)]
+    work: TimelineWork,
     pub(super) roll_draft: bool,
     pub(super) follow_playhead: bool,
     project: Entity<ProjectEditor>,
@@ -314,13 +325,33 @@ impl Timeline {
                 this.path.truncate(depth);
                 this.cancel_placement(cx);
                 this.cancel_layer_activity(cx);
+                #[cfg(test)]
+                {
+                    this.work.score_changes += 1;
+                }
                 cx.notify();
             },
         )
         .detach();
-        cx.observe(&project, |_, _, cx| cx.notify()).detach();
-        cx.observe(&player, |_, _, cx| cx.notify()).detach();
+        cx.observe(&project, |_this, _, cx| {
+            #[cfg(test)]
+            {
+                _this.work.project_notifications += 1;
+            }
+            cx.notify();
+        })
+        .detach();
+        cx.observe(&player, |_this, _, cx| {
+            #[cfg(test)]
+            {
+                _this.work.player_notifications += 1;
+            }
+            cx.notify();
+        })
+        .detach();
         Self {
+            #[cfg(test)]
+            work: TimelineWork::default(),
             player,
             follow_playhead: true,
             roll_draft: false,
@@ -794,6 +825,10 @@ impl Timeline {
 
 impl Render for Timeline {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.work.renders += 1;
+        }
         self.invalidate_placement(window, cx);
         self.invalidate_layer_activity(window, cx);
         let menu_axis = self.open_menu_axis(window, cx);

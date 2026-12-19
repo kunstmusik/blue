@@ -1,4 +1,4 @@
-use super::{ZoomIn, row};
+use super::{PanelKey, ZoomIn, row};
 use gpui_kit::{
     self as gpui,
     component::{Root, Theme},
@@ -13,6 +13,7 @@ struct MenuHost {
     editor: FocusHandle,
     next: bool,
     previous: bool,
+    orchestra: bool,
 }
 
 impl Render for MenuHost {
@@ -24,7 +25,10 @@ impl Render for MenuHost {
             .child(
                 div()
                     .track_focus(&self.editor)
-                    .on_action(cx.listener(|this, _: &crate::NextMarker, _, _| this.next = true)),
+                    .on_action(cx.listener(|this, _: &crate::NextMarker, _, _| this.next = true))
+                    .on_action(
+                        cx.listener(|this, _: &crate::ShowOrchestra, _, _| this.orchestra = true),
+                    ),
             )
     }
 }
@@ -48,6 +52,7 @@ fn open(
             editor,
             next: false,
             previous: false,
+            orchestra: false,
         });
         host = Some(content.clone());
         Root::new(content, window, cx)
@@ -69,10 +74,10 @@ fn keyboard_first(cx: &mut TestAppContext) {
         assert!(window.is_action_available(&crate::PreviousMarker, cx));
         assert!(!window.is_action_available(&crate::NextMarker, cx));
     });
-    view.simulate_keystrokes("enter up up enter");
+    view.simulate_keystrokes("enter up up up up up enter");
     view.run_until_parked();
     assert!(zoom.get());
-    view.simulate_keystrokes("space up enter");
+    view.simulate_keystrokes("space up up up up enter");
     view.run_until_parked();
     view.update(|_, cx| assert!(host.read(cx).previous));
 }
@@ -80,16 +85,32 @@ fn keyboard_first(cx: &mut TestAppContext) {
 fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
     let (host, zoom, view) = open(cx, width);
     assert_eq!(view.debug_bounds("blue-view").is_none(), compact);
+    assert_eq!(view.debug_bounds("blue-window").is_none(), compact);
     for (id, keys) in [
         (
             "blue-view",
             if compact {
-                "up up up enter"
+                "up up up up up up enter"
             } else {
                 "down enter"
             },
         ),
-        ("blue-playback", "up enter"),
+        (
+            "blue-playback",
+            if compact {
+                "up up up up enter"
+            } else {
+                "up enter"
+            },
+        ),
+        (
+            "blue-window",
+            if compact {
+                "up up up enter enter"
+            } else {
+                "down enter enter"
+            },
+        ),
     ] {
         let button = view
             .debug_bounds(if compact { "blue-file" } else { id })
@@ -103,7 +124,11 @@ fn exercise(cx: &mut TestAppContext, width: f32, compact: bool) {
         zoom.set(false);
         view.update(|window, cx| assert!(host.read(cx).editor.is_focused(window)));
     }
-    view.update(|_, cx| assert!(host.read(cx).next));
+    view.update(|_, cx| {
+        let host = host.read(cx);
+        assert!(host.next);
+        assert!(host.orchestra);
+    });
 }
 
 #[gpui::test]
@@ -114,6 +139,72 @@ fn separate_menus(cx: &mut TestAppContext) {
 #[gpui::test]
 fn compact_menu(cx: &mut TestAppContext) {
     exercise(cx, 480., true);
+}
+
+#[test]
+fn window_menu_has_only_registered_commands() {
+    let menus = super::application();
+    let window = menus.iter().find(|menu| menu.name == "Window").unwrap();
+    let expected = [
+        (
+            "Editors",
+            &[
+                PanelKey::Score,
+                PanelKey::Orchestra,
+                PanelKey::Generated,
+                PanelKey::Source,
+            ][..],
+        ),
+        ("Properties", &[PanelKey::Details, PanelKey::Properties]),
+        (
+            "Output",
+            &[PanelKey::ScoreEditor, PanelKey::Output, PanelKey::Syntax],
+        ),
+    ];
+    assert_eq!(window.items.len(), expected.len() + 2);
+    for (item, (name, keys)) in window.items.iter().zip(expected) {
+        let gpui::MenuItem::Submenu(group) = item else {
+            panic!("Expected a submenu for {name}");
+        };
+        assert_eq!(group.name, name);
+        assert_eq!(group.items.len(), keys.len());
+        for (item, key) in group.items.iter().zip(keys) {
+            let gpui::MenuItem::Action { name, action, .. } = item else {
+                panic!("Expected a command for {}", key.title());
+            };
+            assert_eq!(name, key.title());
+            assert!(action.partial_eq(&*key.action()));
+        }
+    }
+    assert!(matches!(window.items[3], gpui::MenuItem::Separator));
+    assert!(matches!(
+        &window.items[4],
+        gpui::MenuItem::Action { name, action, .. }
+            if name == "Reset Windows" && action.as_any().is::<crate::ResetLayout>()
+    ));
+}
+
+#[gpui::test]
+fn orchestra_shortcut_from_generated_editor(cx: &mut TestAppContext) {
+    let (_dir, _shell, mut view) =
+        crate::test_support::open_score(cx, crate::test_support::SINE, true);
+    assert!(view.debug_bounds("orchestra").is_none());
+    view.dispatch_action(crate::ShowGenerated);
+    view.run_until_parked();
+    let source = view.debug_bounds("source-editor").unwrap();
+    view.simulate_click(source.center(), Modifiers::default());
+    view.run_until_parked();
+    let editor = view.update(|window, cx| window.focused(cx).unwrap());
+
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-2"
+    } else {
+        "ctrl-2"
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("orchestra").is_some());
+    assert!(view.debug_bounds("source-editor").is_none());
+    view.update(|window, _| assert!(!editor.is_focused(window)));
 }
 
 #[gpui::test]

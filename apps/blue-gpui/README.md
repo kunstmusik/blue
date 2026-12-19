@@ -96,8 +96,18 @@ The source status strip hides in very short windows to preserve editing space.
 Standalone orchestra, score and other text files have syntax inspection
 with playback disabled. Source edits stay in memory. Blue prompts before discarding them on close.
 
-Drag tabs to move or split groups. Use **View** to toggle the bottom dock
-or the project details dock. **View → Reset Layout** keeps editor buffers and undo stacks.
+Use **Window → Editors**, **Properties** and **Output** to bring a tab forward or reopen it. Orchestra opens on demand. On macOS use Cmd, elsewhere Ctrl.
+
+| Panel                   | Shortcut         |
+| ----------------------- | ---------------- |
+| Score                   | Cmd/Ctrl+1       |
+| Orchestra               | Cmd/Ctrl+2       |
+| Project details         | Cmd/Ctrl+7       |
+| Score Object Properties | F3               |
+| Score Object Editor     | Cmd/Ctrl+Shift+E |
+| Output                  | Cmd/Ctrl+Shift+O |
+
+Drag tabs to move or split groups. **View** toggles dock visibility. **Window → Reset Windows** keeps editor buffers and undo stacks. Closing a panel retains its view for this project window. Inline fields follow their usual validation on blur. Finish or cancel a rejected field before leaving the panel. Cmd/Ctrl+W still closes the guarded window.
 **Output** shows engine diagnostics. **Syntax** reports Tree-sitter issues. Inspection pauses above
 128 KiB. Csound compilation can still fail after a clean parse.
 

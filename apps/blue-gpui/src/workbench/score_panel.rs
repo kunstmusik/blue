@@ -144,7 +144,12 @@ impl ScorePanel {
         let editor =
             cx.new(|cx| ScoreEditor::new(project.clone(), pattern.clone(), piano_roll.clone(), cx));
         let tab = cx.insert_entity(tab, |cx| {
-            Pane::new("Score Object Editor", editor, PaneFocus::TrackContainer, cx)
+            Pane::new(
+                super::PanelKey::ScoreEditor,
+                editor,
+                PaneFocus::TrackContainer,
+                cx,
+            )
         });
         subscriptions.push(cx.subscribe_in(
             &piano_roll,
@@ -293,6 +298,13 @@ impl ScorePanel {
             &tab,
             window,
             |this, _, activity: &PaneActivity, w, cx| {
+                if !activity.0
+                    && this
+                        .score_panel()
+                        .is_some_and(|p| super::locations::selected(this.area.read(cx), p.id))
+                {
+                    return;
+                }
                 if !activity.0 && Workbench::owns_window(w, cx) {
                     this.settle_score_editor(w, cx);
                 }

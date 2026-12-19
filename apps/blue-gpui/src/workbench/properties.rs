@@ -269,6 +269,20 @@ impl ScoreObjectProperties {
         }
     }
 
+    pub(super) fn show_draft_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.error = self.pending.map(|field| (field, message));
+        cx.notify();
+    }
+
+    pub(super) fn refocus_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.color = None;
+        self.interaction += 1;
+        if let Some(field) = self.pending {
+            self.input(field).state.focus_handle(cx).focus(window, cx);
+        }
+        cx.notify();
+    }
+
     pub(super) fn cancel_activity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(field) = self.pending {
             self.input(field).restore(window, cx);

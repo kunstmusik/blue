@@ -1,15 +1,17 @@
 //! Share the native command list with the separate menu row on Linux and Windows.
 use crate::style::palette;
+use crate::workbench::registry::PanelKey;
 use crate::zoom::{ActualSize, ZoomIn, ZoomOut};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     component::{
         button::{Button, ButtonVariants},
         input,
-        menu::DropdownMenu,
+        menu::{DropdownMenu, PopupMenu},
     },
     *,
 };
+use std::rc::Rc;
 
 pub(crate) const PLAYBACK_MENU: &str = "Playback";
 pub(crate) const FOLLOW_PLAYBACK: &str = "Follow Playback";
@@ -40,11 +42,11 @@ pub(crate) fn sync_native(checks: PlaybackChecks, cx: &mut App) {
     }
 }
 
-pub(crate) fn application() -> [Menu; 5] {
+pub(crate) fn application() -> [Menu; 6] {
     with_checks(PlaybackChecks::default())
 }
 
-fn with_checks(checks: PlaybackChecks) -> [Menu; 5] {
+fn with_checks(checks: PlaybackChecks) -> [Menu; 6] {
     [
         Menu::new("Blue").items([MenuItem::action("Quit Blue", crate::Quit)]),
         crate::workbench::files::menu(),
@@ -67,10 +69,8 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 5] {
             MenuItem::action("Zoom Out", ZoomOut),
             MenuItem::action("Actual Size", ActualSize),
             MenuItem::separator(),
-            MenuItem::action("Output", crate::ShowOutput),
             MenuItem::action("Toggle Bottom Dock", crate::ToggleBottomDock),
             MenuItem::action("Toggle Right Dock", crate::ToggleRightDock),
-            MenuItem::action("Reset Layout", crate::ResetLayout),
         ]),
         Menu::new(PLAYBACK_MENU).items([
             MenuItem::action("Play or Stop", crate::ToggleCsd),
@@ -81,7 +81,42 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 5] {
             MenuItem::action(FOLLOW_PLAYBACK, crate::ToggleFollow).checked(checks.follow),
             MenuItem::action(LOOP_RENDERING, crate::ToggleLoop).checked(checks.looping),
         ]),
+        window_menu(),
     ]
+}
+
+fn window_menu() -> Menu {
+    let groups = ["Editors", "Properties", "Output"].map(|group| {
+        MenuItem::submenu(
+            Menu::new(group).items(
+                PanelKey::ALL
+                    .into_iter()
+                    .filter(|key| key.menu_group() == group)
+                    .map(|key| MenuItem::Action {
+                        name: key.title().into(),
+                        action: key.action(),
+                        os_action: None,
+                        checked: false,
+                        disabled: false,
+                    }),
+            ),
+        )
+    });
+    Menu::new("Window").items(groups.into_iter().chain([
+        MenuItem::separator(),
+        MenuItem::action("Reset Windows", crate::ResetLayout),
+    ]))
+}
+
+pub(crate) fn bind_panel_shortcuts(cx: &mut App) {
+    let bindings = PanelKey::ALL
+        .into_iter()
+        .filter_map(|key| {
+            let shortcut = key.shortcut()?;
+            Some(KeyBinding::load(shortcut, key.action(), None, false, None, cx).unwrap())
+        })
+        .collect::<Vec<_>>();
+    cx.bind_keys(bindings);
 }
 
 const MENU_HEIGHT: f32 = 2.;
@@ -94,11 +129,13 @@ pub(crate) const ROW_REM: f32 = if cfg!(target_os = "macos") {
 pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> Div {
     // The popover builds while GPUI is rebuilding the dispatch tree. Capture
     // enabled commands on the last complete frame, before focus moves.
-    let commands = window.use_keyed_state("menu-commands", cx, |_, _| (None, Vec::new()));
+    let commands = window.use_keyed_state("menu-commands", cx, |_, _| {
+        (None, Rc::<[Box<dyn Action>]>::default())
+    });
     let state = commands.clone();
     let capture = move |window: &mut Window, cx: &mut App| {
         state.update(cx, |state, cx| {
-            *state = (window.focused(cx), window.available_actions(cx));
+            *state = (window.focused(cx), window.available_actions(cx).into());
         });
     };
     let click = capture.clone();
@@ -117,6 +154,7 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         (2, "blue-edit", "Edit"),
         (3, "blue-view", "View"),
         (4, "blue-playback", PLAYBACK_MENU),
+        (5, "blue-window", "Window"),
     ] {
         let title = if compact { "Menu" } else { title };
         let commands = commands.clone();
@@ -125,42 +163,16 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
             .label(title)
             .accessibility_label(title)
             .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
-                let (target, actions) = commands.read(cx);
-                let size = window.viewport_size();
-                let mut menu = menu
-                    .when_some(target.clone(), |menu, focus| menu.action_context(focus))
-                    .scrollable(true)
-                    .max_w(size.width * 0.95)
-                    .max_h(size.height * 0.75);
+                let (target, actions) = commands.read(cx).clone();
+                let mut menu = bounded_popup(menu, window)
+                    .when_some(target, |menu, focus| menu.action_context(focus));
                 for (i, group) in with_checks(checks).into_iter().enumerate().skip(1) {
                     if compact {
-                        menu = menu.label(group.name);
+                        menu = menu.label(group.name.clone());
                     } else if index != i {
                         continue;
                     }
-                    for item in group.items {
-                        match item {
-                            MenuItem::Action {
-                                name,
-                                action,
-                                checked,
-                                ..
-                            } => {
-                                let available = actions.iter().any(|a| a.partial_eq(&*action));
-                                menu = if action.as_any().is::<crate::ToggleFollow>()
-                                    || action.as_any().is::<crate::ToggleLoop>()
-                                {
-                                    menu.menu_with_check_and_disabled(
-                                        name, checked, action, !available,
-                                    )
-                                } else {
-                                    menu.menu_with_disabled(name, action, !available)
-                                };
-                            }
-                            MenuItem::Separator => menu = menu.separator(),
-                            _ => {}
-                        }
-                    }
+                    menu = popup_items(menu, group.owned().items, &actions, window, cx);
                 }
                 menu
             });
@@ -170,6 +182,57 @@ pub(crate) fn row(window: &mut Window, cx: &mut App, checks: PlaybackChecks) -> 
         }
     }
     row
+}
+
+fn bounded_popup(menu: PopupMenu, window: &Window) -> PopupMenu {
+    let size = window.viewport_size();
+    menu.scrollable(true)
+        .max_w(size.width * 0.95)
+        .max_h(size.height * 0.75)
+}
+
+fn popup_items(
+    mut menu: PopupMenu,
+    items: Vec<OwnedMenuItem>,
+    actions: &Rc<[Box<dyn Action>]>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    for item in items {
+        menu = match item {
+            OwnedMenuItem::Action {
+                name,
+                action,
+                checked,
+                disabled,
+                ..
+            } => {
+                let disabled = disabled || !actions.iter().any(|a| a.partial_eq(&*action));
+                if action.as_any().is::<crate::ToggleFollow>()
+                    || action.as_any().is::<crate::ToggleLoop>()
+                {
+                    menu.menu_with_check_and_disabled(name, checked, action, disabled)
+                } else {
+                    menu.menu_with_disabled(name, action, disabled)
+                }
+            }
+            OwnedMenuItem::Submenu(submenu) => {
+                let actions = actions.clone();
+                menu.submenu(submenu.name, window, cx, move |menu, window, cx| {
+                    popup_items(
+                        bounded_popup(menu, window),
+                        submenu.items.clone(),
+                        &actions,
+                        window,
+                        cx,
+                    )
+                })
+            }
+            OwnedMenuItem::Separator => menu.separator(),
+            OwnedMenuItem::SystemMenu(_) => menu,
+        };
+    }
+    menu
 }
 
 #[cfg(test)]

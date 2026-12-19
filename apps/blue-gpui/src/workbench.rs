@@ -1,5 +1,8 @@
 mod clipboard;
 mod inspector;
+mod locations;
+pub(crate) mod registry;
+use registry::PanelKey;
 pub(crate) mod pattern_editor;
 pub(crate) mod piano_roll;
 mod properties;
@@ -37,6 +40,7 @@ enum PaneFocus {
 }
 
 struct Pane {
+    key: PanelKey,
     title: &'static str,
     focus: FocusHandle,
     content: AnyView,
@@ -55,10 +59,13 @@ impl BasePanel for Pane {
     }
 
     fn panel_name(&self) -> &'static str {
-        self.title
+        self.key.name()
+    }
+    fn on_removed(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        cx.emit(PaneActivity(false));
     }
     fn closable(&self, _: &App) -> bool {
-        false
+        self.key.closable()
     }
 }
 impl Panel for Pane {
@@ -87,23 +94,24 @@ impl Render for Pane {
 }
 
 fn pane(
-    title: &'static str,
+    key: PanelKey,
     view: impl Into<AnyView>,
     focus_policy: PaneFocus,
     cx: &mut App,
 ) -> Entity<Pane> {
-    cx.new(|cx| Pane::new(title, view, focus_policy, cx))
+    cx.new(|cx| Pane::new(key, view, focus_policy, cx))
 }
 
 impl Pane {
     fn new(
-        title: &'static str,
+        key: PanelKey,
         view: impl Into<AnyView>,
         focus_policy: PaneFocus,
         cx: &mut Context<Self>,
     ) -> Self {
         Self {
-            title,
+            key,
+            title: key.title(),
             content: view.into(),
             focus: cx.focus_handle(),
             focus_policy,
@@ -149,6 +157,7 @@ pub struct Workbench {
     geometry: Option<(Size<Pixels>, f32)>,
     area: Entity<DockArea>,
     groups: [(DockPlacement, Vec<Entity<Pane>>); 3],
+    locations: locations::PanelLocations,
     timeline: Option<Entity<Timeline>>,
     project_panels: Option<ProjectPanels>,
     playback: Playback,
@@ -302,11 +311,16 @@ impl Workbench {
                         cx.notify();
                     }));
                     timeline = Some(score.clone());
-                    let tab = pane("Score", score, PaneFocus::TrackContainer, cx);
+                    let tab = pane(PanelKey::Score, score, PaneFocus::TrackContainer, cx);
                     timeline_pane = Some(tab.clone());
                     center.push(tab);
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
-                    center.push(pane("Orchestra", orchestra, PaneFocus::TrackContainer, cx));
+                    center.push(pane(
+                        PanelKey::Orchestra,
+                        orchestra,
+                        PaneFocus::TrackContainer,
+                        cx,
+                    ));
                     score_editor = Some(ScorePanel::install(
                         &preview,
                         &area,
@@ -334,7 +348,7 @@ impl Workbench {
                 window.focus(&Focusable::focus_handle(first, cx), cx);
                 center.push(generated.clone());
                 let details = cx.new(|cx| ProjectDetails::new(preview.clone(), cx));
-                let details = pane("Project details", details, PaneFocus::LeaveUntracked, cx);
+                let details = pane(PanelKey::Details, details, PaneFocus::TrackContainer, cx);
                 let details_id = details.entity_id().into();
                 right.push(details);
                 let inspector = score_editor
@@ -361,6 +375,7 @@ impl Workbench {
                 let focus = source.read(cx).editor.focus_handle(cx);
                 window.focus(&focus, cx);
                 center.push(cx.new(|_| Pane {
+                    key: PanelKey::Source,
                     title: if playable { "CSD" } else { "Source" },
                     focus,
                     content: source.clone().into(),
@@ -370,7 +385,12 @@ impl Workbench {
                     cx.observe(&source, |_, _, cx| cx.notify()).detach();
                     Syntax(source.clone())
                 });
-                bottom.push(pane("Syntax", syntax, PaneFocus::LeaveUntracked, cx));
+                bottom.push(pane(
+                    PanelKey::Syntax,
+                    syntax,
+                    PaneFocus::TrackContainer,
+                    cx,
+                ));
                 if playable {
                     Playback::Editor(source, directory)
                 } else {
@@ -379,7 +399,7 @@ impl Workbench {
             }
         };
         let output = cx.new(|cx| Output::new(&player, cx));
-        let output_pane = pane("Output", output, PaneFocus::LeaveUntracked, cx);
+        let output_pane = pane(PanelKey::Output, output, PaneFocus::TrackContainer, cx);
         let output = PanelId::from(output_pane.entity_id());
         bottom.push(output_pane);
         let groups = [
@@ -388,9 +408,9 @@ impl Workbench {
             (DockPlacement::Bottom, bottom),
         ];
         subscriptions.extend([
-            cx.observe(&area, |this, _, cx| this.score_panel_layout_changed(cx)),
+            cx.observe(&area, |this, _, cx| this.dock_changed(cx)),
             cx.subscribe(&area, |this, _, _: &DockEvent, cx| {
-                this.score_panel_layout_changed(cx);
+                this.dock_changed(cx);
             }),
             cx.observe_window_bounds(window, Self::geometry_changed),
             cx.observe_global_in::<Theme>(window, Self::geometry_changed),
@@ -414,6 +434,7 @@ impl Workbench {
             geometry: None,
             area,
             groups,
+            locations: Default::default(),
             timeline,
             project_panels,
             playback,
@@ -489,7 +510,7 @@ impl Workbench {
                     continue;
                 }
                 let mut tabs = DockLayout::tabs();
-                for pane in group {
+                for pane in group.iter().filter(|pane| pane.read(cx).key.initial()) {
                     tabs = tabs.panel_view(panel_handle(pane.clone()), cx);
                 }
                 area.set_dock(*placement, tabs, window, cx);
@@ -500,6 +521,7 @@ impl Workbench {
                 }
             }
         });
+        self.reset_locations(cx);
         self.extents = Self::default_extents(&self.playback, cx);
         self.geometry = None;
         self.reflow(window, cx);
@@ -582,6 +604,7 @@ impl Workbench {
         if let Some(csd) = preview.read(cx).csd() {
             let source = cx.new(|cx| Source::generated(&csd, window, cx));
             Pane {
+                key: PanelKey::Generated,
                 title: "Generated CSD",
                 focus: source.read(cx).editor.focus_handle(cx),
                 content: source.into(),
@@ -590,6 +613,7 @@ impl Workbench {
         } else {
             let error = cx.new(|_| Unavailable(preview.clone()));
             Pane {
+                key: PanelKey::Generated,
                 title: if preview.read(cx).java_enabled() {
                     "Generated CSD"
                 } else {
@@ -966,18 +990,15 @@ impl Workbench {
     }
 
     fn show_panel(&self, panel: PanelId, window: &mut Window, cx: &mut App) {
+        let Some(pane) = self
+            .panes()
+            .find(|pane| PanelId::from(pane.entity_id()) == panel)
+        else {
+            return;
+        };
+        let placement = pane.read(cx).key.placement();
         self.area.update(cx, |area, cx| {
-            area.set_zoomed_out(window, cx);
-            for place in [DockPlacement::Bottom, DockPlacement::Right] {
-                if area
-                    .layout(place)
-                    .is_some_and(|tree| tree.contains_panel(panel))
-                    && !area.is_dock_open(place)
-                {
-                    area.toggle_dock(place, window, cx);
-                }
-            }
-            area.select_panel(panel, window, cx);
+            self.locations.reveal(pane, placement, area, window, cx);
         });
         // Dock notifications can coalesce if another tab is selected and
         // restored before the next frame. Invalidate the hidden edit now.
@@ -1004,7 +1025,7 @@ impl Render for Workbench {
             && history.is_some_and(|h| h.redo_label().is_some());
         let checks = self.playback_checks(cx);
         let area = self.area.read(cx);
-        div()
+        self.window_commands(div(), cx)
             .track_focus(&self.focus)
             .on_action(
                 cx.listener(|this, _: &crate::OpenProject, window, cx| {
@@ -1042,9 +1063,6 @@ impl Render for Workbench {
                     },
                 ))
             })
-            .on_action(
-                cx.listener(|this, _: &crate::ShowOutput, window, cx| this.show_output(window, cx)),
-            )
             .on_action(cx.listener(|this, _: &crate::ResetLayout, window, cx| {
                 if this.settle_editor_drafts(window, cx) {
                     this.layout(window, cx);
