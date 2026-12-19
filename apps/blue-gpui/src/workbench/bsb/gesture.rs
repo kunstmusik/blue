@@ -24,7 +24,12 @@ impl Frame {
             rem: window.rem_size(),
         }
     }
-    fn point(self, p: Point<Pixels>) -> (f32, f32) {
+    pub(super) fn current(self, window: &Window, cx: &App) -> bool {
+        self.rem == window.rem_size()
+            && self.host == window.window_handle()
+            && self.root == crate::window_content_id(window, cx)
+    }
+    pub(super) fn point(self, p: Point<Pixels>) -> (f32, f32) {
         let origin = self.bounds.origin;
         let z = scale(self.rem);
         (f32::from(p.x - origin.x) / z, f32::from(p.y - origin.y) / z)
@@ -79,7 +84,8 @@ impl Drag {
 
 impl BsbSurface {
     pub(super) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.drag.take().is_some() {
+        let design = self.designer.cancel_drag();
+        if self.drag.take().is_some() || design {
             cx.notify();
             true
         } else {
@@ -87,7 +93,7 @@ impl BsbSurface {
         }
     }
 
-    fn guards(
+    pub(super) fn guards(
         &self,
         frame: Frame,
         focus: &FocusHandle,
@@ -172,6 +178,10 @@ impl BsbSurface {
         {
             return;
         }
+        if self.designer.active {
+            self.design_press(event, frame, binding, window, cx);
+            return;
+        }
         let pos = frame.point(event.position);
         let Some((index, item)) = layout
             .items
@@ -250,6 +260,10 @@ impl BsbSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.designer.active {
+            self.advance_design(p, release, window, cx);
+            return;
+        }
         let Some(mut drag) = self.drag.take() else {
             return;
         };
@@ -307,11 +321,15 @@ impl BsbSurface {
         }
     }
 
+    fn dragging(&self) -> bool {
+        self.drag.is_some() || self.designer.dragging()
+    }
+
     pub(super) fn capture(view: WeakEntity<Self>, window: &mut Window) {
         let moves = view.clone();
         window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture
-                && moves.upgrade().is_some_and(|v| v.read(cx).drag.is_some())
+                && moves.upgrade().is_some_and(|v| v.read(cx).dragging())
             {
                 let _ = moves.update(cx, |s, cx| {
                     if e.pressed_button == Some(MouseButton::Left) {
@@ -326,7 +344,7 @@ impl BsbSurface {
         window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
             if phase == DispatchPhase::Capture
                 && e.button == MouseButton::Left
-                && up.upgrade().is_some_and(|v| v.read(cx).drag.is_some())
+                && up.upgrade().is_some_and(|v| v.read(cx).dragging())
             {
                 let _ = up.update(cx, |s, cx| {
                     s.advance(e.position, e.modifiers, true, window, cx)

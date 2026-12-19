@@ -55,7 +55,10 @@ pub(super) struct FilePick {
     project_path: Option<PathBuf>,
 }
 
+use super::designer::SheetEntry;
+
 enum EntryKind {
+    Property(Box<SheetEntry>),
     Text,
     Path,
     Number {
@@ -81,6 +84,7 @@ impl Entry {
         }
         let widget = self.widget.clone();
         let edit = match self.kind {
+            EntryKind::Property(ref entry) => return entry.edit(text),
             EntryKind::Text | EntryKind::Path => BsbEdit::SetText {
                 widget,
                 value: text.into(),
@@ -403,6 +407,57 @@ impl BsbSurface {
         true
     }
 
+    fn property_field(&self, id: &str) -> Option<&Field> {
+        self.field
+            .as_ref()
+            .filter(|f| matches!(&f.entry.kind,EntryKind::Property(entry) if entry.id==id))
+    }
+
+    pub(super) fn property_input(&self, id: &str) -> Option<Entity<TextareaState>> {
+        self.property_field(id).map(|f| f.input.clone())
+    }
+
+    pub(super) fn property_invalid(&self, id: &str) -> bool {
+        self.property_field(id).is_some_and(|f| f.invalid)
+    }
+
+    pub(super) fn start_property(
+        &mut self,
+        property: SheetEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(binding), Some(root)) =
+            (self.binding.clone(), crate::window_content_id(window, cx))
+        else {
+            return;
+        };
+        if !self.designer.active
+            || !self.current(&binding, window, cx)
+            || self.file_pick.is_some()
+            || self.settle_field_press(window, cx)
+            || !self.project.read(cx).can_set_range(cx)
+        {
+            return;
+        }
+        self.cancel(cx);
+        self.begin_field(
+            Scope {
+                binding,
+                root,
+                host: window.window_handle(),
+            },
+            Entry {
+                rect: Rect::default(),
+                widget: String::new(),
+                original: property.value.clone(),
+                kind: EntryKind::Property(Box::new(property)),
+            },
+            window,
+            cx,
+        );
+    }
+
     fn begin_field(
         &mut self,
         scope: Scope,
@@ -625,6 +680,7 @@ impl BsbSurface {
         let rect = field.entry.rect;
         let numeric = matches!(field.entry.kind, EntryKind::Number { .. });
         let (label, background, padding, font_size, line_height) = match field.entry.kind {
+            EntryKind::Property(_) => return None,
             EntryKind::Text => ("BlueSynthBuilder text", 0x0a0f1a, 7., 13., 17.),
             EntryKind::Path => ("BlueSynthBuilder file path", 0x0a0f1a, 5., 13., 17.),
             EntryKind::Number { .. } => ("BlueSynthBuilder value", 0x141d2d, 3., 12., 14.),

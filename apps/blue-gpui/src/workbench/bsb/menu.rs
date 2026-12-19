@@ -281,5 +281,6 @@ impl BsbSurface {
                         .child("modified"),
                 )
             })
+            .child(self.edit_toggle(cx))
     }
 }

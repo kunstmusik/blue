@@ -19,7 +19,7 @@ pub(super) fn paint(
     origin: Point<Pixels>,
     scale: f32,
     preview: Option<(usize, std::rc::Rc<Placed>)>,
-    lines: &[usize],
+    lines: Option<&[usize]>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -36,7 +36,8 @@ pub(super) fn paint(
             .filter(|(i, _)| *i == index)
             .map_or(item, |(_, p)| p.as_ref());
         if canvas.bounds(item.outer).intersects(&clip) {
-            canvas.widget(item, lines[index]);
+            // Edit mode does not own a performance line selection.
+            canvas.widget(item, lines.and_then(|l| l.get(index).copied()));
         }
     }
 }
@@ -49,7 +50,7 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    fn widget(&mut self, item: &Placed, line: usize) {
+    fn widget(&mut self, item: &Placed, line: Option<usize>) {
         match &item.widget.kind {
             BsbKind::Group {
                 background_color,
@@ -159,6 +160,22 @@ impl Canvas<'_> {
                     self.label(label, &item.text, rgb(palette::EMPHASIS), false);
                 }
             }
+            BsbKind::Value { .. } if line.is_none() => {
+                self.boxed(item.body, 4., rgba(0x16213e4d), rgba(0x273c5e66));
+                let name = if item.widget.name.is_empty() {
+                    "BSBValue"
+                } else {
+                    &item.widget.name
+                };
+                self.text(
+                    item.body,
+                    name,
+                    font("Roboto"),
+                    12.,
+                    rgb(palette::MUTED),
+                    TextAlign::Center,
+                );
+            }
             BsbKind::Value { value, .. } => {
                 self.boxed(item.body, 4., rgb(INPUT), rgba(SOFT_BORDER));
                 self.text(
@@ -225,7 +242,13 @@ impl Canvas<'_> {
                 lines,
                 ..
             } => {
-                self.line_object(item, *width as f32, *height as f32, lines, line);
+                self.line_object(
+                    item,
+                    *width as f32,
+                    *height as f32,
+                    lines,
+                    line.unwrap_or_default(),
+                );
             }
         }
     }

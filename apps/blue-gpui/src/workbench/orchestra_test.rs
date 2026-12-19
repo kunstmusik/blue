@@ -1,6 +1,7 @@
 mod bsb;
 mod bsb_fields;
 mod controls;
+mod designer;
 mod fields;
 mod performance;
 mod rows;

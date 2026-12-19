@@ -1,0 +1,364 @@
+//! Edit mode shares the performance layout. Only the current group's direct
+//! children can receive a design gesture. Selection and navigation are local.
+mod canvas;
+mod commands;
+mod geometry;
+mod sheet;
+
+use super::{Binding, BsbSurface, Frame, Layout, layout::Placed};
+use crate::style::{palette, scale, unit};
+use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbWidget};
+use gpui_kit::{
+    component::{Icon, IconName},
+    prelude::FluentBuilder,
+    *,
+};
+pub(super) use sheet::SheetEntry;
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Default)]
+pub(super) struct Designer {
+    pub(super) active: bool,
+    path: Vec<String>,
+    selection: Vec<String>,
+    grid_tab: bool,
+    layout: Option<Rc<Layout>>,
+    drag: Option<Drag>,
+    sheet_width: Option<f32>,
+    viewport: Rc<Cell<f32>>,
+    anchor: (f32, f32),
+    next_id: u64,
+}
+
+enum Action {
+    Move,
+    Resize(geometry::Handle),
+    Split(f32),
+}
+
+struct Drag {
+    frame: Frame,
+    binding: Binding,
+    start: (f32, f32),
+    action: Action,
+    preview: Option<Rc<Layout>>,
+    width: Option<f32>,
+    _guards: [Subscription; 3],
+}
+
+fn group<'a>(siblings: &'a [BsbWidget], id: &str) -> Option<(&'a str, &'a [BsbWidget])> {
+    let w = siblings.iter().find(|w| w.id == id)?;
+    match &w.kind {
+        BsbKind::Group {
+            title, children, ..
+        } => Some((title, children)),
+        _ => None,
+    }
+}
+
+impl Designer {
+    pub(super) fn reset(&mut self) {
+        self.active = false;
+        self.path.clear();
+        self.selection.clear();
+        self.grid_tab = false;
+        self.anchor = (0., 0.);
+        self.discard();
+    }
+
+    pub(super) fn discard(&mut self) {
+        self.drag = None;
+        self.layout = None;
+    }
+
+    pub(super) fn refresh(&mut self, interface: &BsbInterface, cx: &App) {
+        self.discard();
+        if !self.active {
+            return;
+        }
+        let mut siblings = interface.widgets.as_slice();
+        let mut depth = 0;
+        for id in &self.path {
+            let Some((_, children)) = group(siblings, id) else {
+                break;
+            };
+            depth += 1;
+            siblings = children;
+        }
+        self.path.truncate(depth);
+        self.selection
+            .retain(|id| siblings.iter().any(|w| &w.id == id));
+        self.layout = Some(Rc::new(Layout::widgets(siblings, cx)));
+    }
+
+    pub(super) fn cancel_drag(&mut self) -> bool {
+        self.drag.take().is_some()
+    }
+    pub(super) fn dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    fn selected(&self) -> Option<&Placed> {
+        let [id] = self.selection.as_slice() else {
+            return None;
+        };
+        self.layout
+            .as_ref()?
+            .items
+            .iter()
+            .find(|i| &i.widget.id == id)
+    }
+
+    fn hit(&self, siblings: &[BsbWidget], point: (f32, f32)) -> Option<&Placed> {
+        self.layout
+            .as_ref()?
+            .items
+            .iter()
+            .rev()
+            .find(|i| i.outer.contains(point) && siblings.iter().any(|w| w.id == i.widget.id))
+    }
+}
+
+impl BsbSurface {
+    fn siblings(&self) -> &[BsbWidget] {
+        let Some(interface) = &self.interface else {
+            return &[];
+        };
+        let mut widgets = &interface.widgets[..];
+        for id in &self.designer.path {
+            let Some((_, children)) = group(widgets, id) else {
+                return &[];
+            };
+            widgets = children;
+        }
+        widgets
+    }
+
+    pub(super) fn edit_toggle(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let active = self.designer.active;
+        div()
+            .id("bsb-edit-mode")
+            .debug_selector(|| "bsb-edit-mode".into())
+            .cursor_pointer()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(unit(6.))
+            .text_size(unit(13.))
+            .role(Role::CheckBox)
+            .aria_label("Edit Mode")
+            .aria_toggled(if active {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .child(
+                div()
+                    .size(unit(13.))
+                    .rounded(unit(2.))
+                    .border_1()
+                    .border_color(rgb(if active {
+                        palette::PRIMARY
+                    } else {
+                        palette::MUTED
+                    }))
+                    .bg(rgb(if active {
+                        palette::PRIMARY
+                    } else {
+                        palette::SIDEBAR
+                    }))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(active, |d| {
+                        d.child(
+                            Icon::new(IconName::Check)
+                                .text_color(rgb(palette::ON_PRIMARY))
+                                .size(unit(12.)),
+                        )
+                    }),
+            )
+            .child("Edit Mode")
+            .on_click(cx.listener(|s, _, window, cx| {
+                let Some(binding) = s.binding.clone() else {
+                    return;
+                };
+                if !s.current(&binding, window, cx)
+                    || s.settle_field_press(window, cx)
+                    || s.file_pick.is_some()
+                {
+                    return;
+                }
+                s.cancel(cx);
+                let active = !s.designer.active;
+                s.designer.reset();
+                s.designer.active = active;
+                s.navigate(0, window, cx);
+            }))
+    }
+
+    fn navigate(&mut self, depth: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settle_field_press(window, cx) {
+            return;
+        }
+        self.cancel(cx);
+        self.frame.set(None);
+        self.designer.path.truncate(depth);
+        self.designer.selection.clear();
+        self.designer.anchor = (0., 0.);
+        if let Some(interface) = &self.interface {
+            self.designer.refresh(interface, cx);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn design_edit(
+        &mut self,
+        binding: &Binding,
+        edit: BsbEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.designer.active
+            && self.current(binding, window, cx)
+            && !self.settle_field_press(window, cx)
+        {
+            self.cancel(cx);
+            self.submit(binding, edit, window, cx);
+        }
+    }
+
+    fn show_grid(&mut self, show: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settle_field_press(window, cx) {
+            return;
+        }
+        self.cancel(cx);
+        self.designer.grid_tab = show;
+        cx.notify();
+    }
+
+    pub(super) fn design_press(
+        &mut self,
+        event: &MouseDownEvent,
+        frame: Frame,
+        binding: Binding,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pos = frame.point(event.position);
+        window.prevent_default();
+        cx.stop_propagation();
+        window.focus(&self.focus, cx);
+        let handle = self.designer.selected().and_then(|item| {
+            geometry::handles(item)
+                .into_iter()
+                .find(|(_, rect)| rect.contains(pos))
+        });
+        let action = if let Some((edge, _)) = handle {
+            Action::Resize(edge)
+        } else {
+            let hit = self.designer.hit(self.siblings(), pos).map(|i| {
+                (
+                    i.widget.id.clone(),
+                    matches!(i.widget.kind, BsbKind::Group { .. }),
+                )
+            });
+            let Some((id, is_group)) = hit else {
+                self.designer.anchor = pos;
+                self.designer.selection.clear();
+                cx.notify();
+                return;
+            };
+            if is_group && event.click_count == 2 {
+                self.designer.path.push(id);
+                self.navigate(self.designer.path.len(), window, cx);
+                return;
+            }
+            self.designer.selection = vec![id];
+            Action::Move
+        };
+        self.begin_design_drag(frame, binding, pos, action, window, cx);
+    }
+
+    fn begin_design_drag(
+        &mut self,
+        frame: Frame,
+        binding: Binding,
+        start: (f32, f32),
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.designer.drag = Some(Drag {
+            frame,
+            binding,
+            start,
+            action,
+            preview: None,
+            width: None,
+            _guards: self.guards(frame, &self.focus, window, cx),
+        });
+        cx.notify();
+    }
+
+    pub(super) fn advance_design(
+        &mut self,
+        p: Point<Pixels>,
+        release: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(mut drag) = self.designer.drag.take() else {
+            return;
+        };
+        cx.notify();
+        if !self.focus.is_focused(window)
+            || !self.current(&drag.binding, window, cx)
+            || !drag.frame.current(window, cx)
+            || (!matches!(drag.action, Action::Split(_)) && self.frame.get() != Some(drag.frame))
+        {
+            return;
+        }
+        cx.stop_propagation();
+        let pos = drag.frame.point(p);
+        let delta = (pos.0 - drag.start.0, pos.1 - drag.start.1);
+        let Some(grid) = self.interface.as_ref().map(|i| i.grid) else {
+            return;
+        };
+        let edit = match drag.action {
+            Action::Move => {
+                let positions =
+                    geometry::movement(self.siblings(), &self.designer.selection, delta, grid);
+                (!positions.is_empty()).then_some(BsbEdit::MoveWidgets { positions })
+            }
+            Action::Resize(edge) => self
+                .designer
+                .selected()
+                .and_then(|item| geometry::resize(item, edge, delta, grid)),
+            Action::Split(width) => {
+                let w =
+                    (width - delta.0).clamp(180., (self.designer.viewport.get() - 212.).max(180.));
+                if release {
+                    self.designer.sheet_width = Some(w);
+                } else {
+                    drag.width = Some(w);
+                    self.designer.drag = Some(drag);
+                }
+                return;
+            }
+        };
+        if release {
+            if let Some(edit) = edit {
+                self.submit(&drag.binding, edit, window, cx);
+            }
+        } else {
+            drag.preview = edit.map(|edit| {
+                let mut preview = self.siblings().to_vec();
+                geometry::apply_preview(&mut preview, &edit);
+                Rc::new(Layout::widgets(&preview, cx))
+            });
+            self.designer.drag = Some(drag);
+        }
+    }
+}

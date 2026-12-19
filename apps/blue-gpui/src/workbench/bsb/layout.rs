@@ -115,8 +115,12 @@ pub(super) fn option_text(name: &str, value: &str, index: usize, cx: &App) -> St
 
 impl Layout {
     pub(super) fn new(interface: &BsbInterface, cx: &App) -> Self {
-        Self::measure(
-            interface,
+        Self::widgets(&interface.widgets, cx)
+    }
+
+    pub(super) fn widgets(widgets: &[BsbWidget], cx: &App) -> Self {
+        Self::measure_widgets(
+            widgets,
             &Measure::new(
                 WindowTextSystem::new(cx.text_system().clone()),
                 cx.theme().font_family.as_ref(),
@@ -124,9 +128,14 @@ impl Layout {
         )
     }
 
+    #[cfg(test)]
     fn measure(interface: &BsbInterface, measure: &Measure) -> Self {
+        Self::measure_widgets(&interface.widgets, measure)
+    }
+
+    fn measure_widgets(widgets: &[BsbWidget], measure: &Measure) -> Self {
         let mut items = Vec::new();
-        for widget in interface.widgets.iter().cloned() {
+        for widget in widgets.iter().cloned() {
             place(widget, 0., 0., measure, &mut items);
         }
         let (right, bottom) = items.iter().fold((1_f32, 1_f32), |(right, bottom), item| {

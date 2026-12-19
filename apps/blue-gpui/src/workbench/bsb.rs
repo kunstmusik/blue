@@ -1,5 +1,6 @@
 //! One reusable measured surface per Orchestra. The binding follows the
 //! document-local assignment key, which includes the document identity.
+mod designer;
 mod field;
 mod gesture;
 mod layout;
@@ -48,6 +49,7 @@ pub(super) struct BsbSurface {
     focus: FocusHandle,
     stops: Vec<ControlFocus>,
     drag: Option<Drag>,
+    designer: designer::Designer,
     lines: Rc<Vec<usize>>,
     field: Option<field::Field>,
     file_pick: Option<Rc<field::FilePick>>,
@@ -83,6 +85,7 @@ impl BsbSurface {
             focus: cx.focus_handle(),
             stops: Vec::new(),
             drag: None,
+            designer: designer::Designer::default(),
             lines: Rc::default(),
             field: None,
             file_pick: None,
@@ -97,24 +100,36 @@ impl BsbSurface {
             return;
         }
         if self.binding.as_ref().map(|b| &b.target) != binding.as_ref().map(|b| &b.target) {
+            self.designer.reset();
             self.stops.clear();
             self.lines = Rc::default();
         }
         self.cancel_field(cx);
         self.binding = binding;
         self.drag = None;
+        self.designer.discard();
         self.frame.set(None);
         self.error = None;
         self.interface = None;
-        self.layout = None;
+        let previous = self.layout.take();
         if let Some(binding) = &self.binding
             && let Some(history) = self.project.read(cx).history()
         {
             match history.document().bsb_interface(&binding.target) {
                 Ok(interface) => {
                     let layout = Layout::new(&interface, cx);
-                    // The performance editor cannot reorder widgets. Preserve
-                    // keyboard focus across value changes on this assignment.
+                    // Indices are stable only for value edits. Do not transfer
+                    // line selection or focus to a new occupant of an old slot.
+                    if let Some(old) = &previous
+                        && !old
+                            .items
+                            .iter()
+                            .map(|i| &i.widget.id)
+                            .eq(layout.items.iter().map(|i| &i.widget.id))
+                    {
+                        self.stops.clear();
+                        self.lines = Rc::default();
+                    }
                     let mut old = std::mem::take(&mut self.stops).into_iter();
                     Rc::make_mut(&mut self.lines).resize(layout.items.len(), 0);
                     for (index, item) in layout.items.iter().enumerate() {
@@ -139,6 +154,7 @@ impl BsbSurface {
                             });
                         }
                     }
+                    self.designer.refresh(&interface, cx);
                     self.layout = Some(Rc::new(layout));
                     self.interface = Some(Rc::new(interface));
                 }
@@ -199,6 +215,11 @@ impl Render for BsbSurface {
                 .p(unit(12.))
                 .child(self.error.clone().unwrap_or_default());
         };
+        if self.designer.active {
+            return panel
+                .child(self.preset_bar(cx))
+                .child(self.design_canvas(cx));
+        }
         let frame = self.frame.clone();
         let view = cx.weak_entity();
         let lines = self.lines.clone();
@@ -240,7 +261,7 @@ impl Render for BsbSurface {
                             bounds.origin,
                             scale(window.rem_size()),
                             preview,
-                            &lines,
+                            Some(&lines),
                             window,
                             cx,
                         );
