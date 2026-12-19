@@ -41,6 +41,14 @@ impl Project {
         Ok(serde_json::to_string(&self.0.bsb_interface(target)?)?)
     }
 
+    /// Return a checked, detached widget selection for later paste.
+    #[wasm_bindgen(js_name=copyBsbWidgets)]
+    pub fn copy_bsb_widgets(&self, target: &str, widgets: &str) -> Result<String, JsError> {
+        self.current()?;
+        let widgets: Vec<String> = serde_json::from_str(widgets)?;
+        Ok(self.0.copy_bsb_widgets(target, &widgets)?)
+    }
+
     /// Return a detached GenericInstrument clipboard without runtime keys.
     #[wasm_bindgen(js_name=copyInstrument)]
     pub fn copy_instrument(&self, target: &str) -> Result<String, JsError> {

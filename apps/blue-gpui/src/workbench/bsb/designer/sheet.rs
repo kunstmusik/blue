@@ -44,6 +44,7 @@ impl Row {
 enum Control {
     Text(SheetEntry),
     ReadOnly(String),
+    Font(String),
     Check(bool, BsbEdit),
     Choice(Vec<Choice>),
 }
@@ -183,6 +184,20 @@ fn render_row(row: Row, view: &BsbSurface, grid: bool, cx: &mut Context<BsbSurfa
     let fill = if grid { INPUT } else { RAISED };
     let control = match row.control {
         Control::Text(entry) => text_field(view, entry, row.label, fill, cx),
+        Control::Font(value) => div()
+            .flex()
+            .items_center()
+            .gap(unit(4.))
+            .child(
+                field_shell(fill, false, false)
+                    .flex_1()
+                    .min_w_0()
+                    .px(unit(6.))
+                    .text_color(rgb(palette::BRIGHT))
+                    .child(div().truncate().child(value)),
+            )
+            .child(super::fonts::button(view, cx))
+            .into_any_element(),
         Control::ReadOnly(value) => field_shell(fill, false, false)
             .debug_selector(move || row.id.clone())
             .px(unit(8.))

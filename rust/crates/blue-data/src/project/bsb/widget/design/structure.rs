@@ -1,5 +1,6 @@
 //! Construction, removal, and renaming of controls on the detached builder.
 mod defaults;
+mod selection;
 
 use super::super::{MAX_EXPANDED_KEY_BYTES, Settings, Widget, binding_name, performance::Bindings};
 use super::{
@@ -15,6 +16,9 @@ pub(super) fn apply(
     edit: &BsbEdit,
 ) -> Result<bool, EditError> {
     match edit {
+        BsbEdit::MakeGroup { .. } | BsbEdit::BreakGroup { .. } | BsbEdit::PasteWidgets { .. } => {
+            selection::apply(root, parameters, presets, edit)
+        }
         BsbEdit::AddWidget {
             parent,
             widget,

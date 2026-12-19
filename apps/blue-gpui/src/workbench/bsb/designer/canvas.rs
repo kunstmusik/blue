@@ -20,6 +20,10 @@ impl BsbSurface {
             .or(d.sheet_width)
             .unwrap_or(250.);
         let measured = d.viewport.clone();
+        let resized = cx.weak_entity();
+        let (available, height) = measured.get();
+        let canvas_width = available - 12. - width;
+        let canvas_height = height - if d.path.is_empty() { 0. } else { 29. };
         let view = cx.weak_entity();
         let menu = view.clone();
         let frame = self.frame.clone();
@@ -38,6 +42,7 @@ impl BsbSurface {
             .and_then(|p| p.preview.clone())
             .unwrap_or_else(|| layout.clone());
         let selection = d.selection.clone();
+        let marquee = d.drag.as_ref().and_then(|p| p.marquee);
         let count = selection.len();
         let selected = d.selected().map(|i| &i.widget);
         let content = div()
@@ -46,12 +51,33 @@ impl BsbSurface {
             .track_focus(&self.focus)
             .relative()
             .flex_none()
-            .w(unit(layout.width.max(600.)))
-            .h(unit(layout.height.max(400.)))
+            .w(unit(layout.width.max(600.).max(canvas_width)))
+            .h(unit(layout.height.max(400.).max(canvas_height)))
             .min_w_full()
             .min_h_full()
             .on_mouse_down(MouseButton::Left, self.press_handler(cx))
             .on_key_down(cx.listener(Self::design_key))
+            .on_action(
+                cx.listener(|s, _: &gpui_kit::component::input::Paste, w, cx| {
+                    if !s.clipboard_action("v", w, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|s, _: &gpui_kit::component::input::Copy, w, cx| {
+                    if !s.clipboard_action("c", w, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|s, _: &gpui_kit::component::input::Cut, w, cx| {
+                    if !s.clipboard_action("x", w, cx) {
+                        cx.propagate();
+                    }
+                }),
+            )
             .child(
                 gpui_kit::canvas(
                     |_, _, _| {},
@@ -88,6 +114,20 @@ impl BsbSurface {
                         draw_grid(grid, bounds, zoom, window);
                         paint::paint(&preview, bounds.origin, zoom, None, None, window, cx);
                         draw_selection(&preview, &selection, bounds.origin, zoom, window);
+                        if let Some(r) = marquee {
+                            let a = Bounds::new(
+                                bounds.origin + point(px(r.x * zoom), px(r.y * zoom)),
+                                size(px(r.w * zoom), px(r.h * zoom)),
+                            );
+                            window.paint_quad(quad(
+                                a,
+                                px(0.),
+                                rgba(0x60a5fa26),
+                                px(zoom),
+                                rgb(palette::FOCUS),
+                                BorderStyle::Solid,
+                            ));
+                        }
                         Self::capture(view, window);
                     },
                 )
@@ -97,12 +137,15 @@ impl BsbSurface {
                 let Some(entity) = menu.upgrade() else {
                     return items;
                 };
-                entity.update(cx, |s, cx| {
+                let Some(design) = entity.update(cx, |s, cx| {
                     if s.binding != owner || s.designer.path != path {
-                        return items;
+                        return None;
                     }
-                    s.design_menu(items, pointer.take(), window, cx)
-                })
+                    s.design_menu(pointer.take(), window, cx)
+                }) else {
+                    return items;
+                };
+                design.render(items, window, cx)
             });
         let mut left = div().flex_1().min_w(unit(200.)).min_h_0().flex().flex_col();
         if !d.path.is_empty() {
@@ -166,7 +209,7 @@ impl BsbSurface {
                         cx.notify();
                         return;
                     }
-                    let width = width.min((s.designer.viewport.get() - 212.).max(180.));
+                    let width = width.min((s.designer.viewport.get().0 - 212.).max(180.));
                     s.begin_design_drag(
                         frame,
                         binding,
@@ -187,8 +230,17 @@ impl BsbSurface {
             .child(
                 gpui_kit::canvas(
                     |_, _, _| {},
-                    move |bounds, (), window, _| {
-                        measured.set(f32::from(bounds.size.width) / scale(window.rem_size()));
+                    move |bounds, (), window, cx| {
+                        let zoom = scale(window.rem_size());
+                        let size = (
+                            f32::from(bounds.size.width) / zoom,
+                            f32::from(bounds.size.height) / zoom,
+                        );
+                        if measured.replace(size) != size {
+                            cx.defer(move |cx| {
+                                let _ = resized.update(cx, |_, cx| cx.notify());
+                            });
+                        }
                     },
                 )
                 .absolute()

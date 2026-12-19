@@ -241,21 +241,28 @@ impl Score {
     }
 
     pub(super) fn references_automation(&self, ids: &HashSet<&str>) -> bool {
+        !self.automation_ids().is_disjoint(ids)
+    }
+
+    pub(super) fn automation_ids(&self) -> HashSet<&str> {
         use nodes::{ScoreNode, ScoreNodeKind};
-
-        fn node_references(node: ScoreNode<'_>, ids: &HashSet<&str>) -> bool {
-            matches!(node.0, ScoreNodeKind::Layer(layer)
-                if layer.automation_ids.iter().any(|id| ids.contains(id.as_str())))
-                || node.children().any(|child| node_references(child, ids))
+        fn collect<'a>(node: ScoreNode<'a>, ids: &mut HashSet<&'a str>) {
+            if let ScoreNodeKind::Layer(layer) = node.0 {
+                ids.extend(layer.automation_ids.iter().map(String::as_str));
+            }
+            for child in node.children() {
+                collect(child, ids);
+            }
         }
-
-        self.group_nodes()
-            .chain(
-                self.library
-                    .iter()
-                    .map(|(_, object)| ScoreNode(ScoreNodeKind::Placement(object))),
-            )
-            .any(|node| node_references(node, ids))
+        let mut ids = HashSet::new();
+        for node in self.group_nodes().chain(
+            self.library
+                .iter()
+                .map(|(_, object)| ScoreNode(ScoreNodeKind::Placement(object))),
+        ) {
+            collect(node, &mut ids);
+        }
+        ids
     }
 
     pub(super) fn time_context(&self) -> &TimeContext {

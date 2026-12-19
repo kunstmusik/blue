@@ -16,7 +16,10 @@ impl Widget {
         edit: &BsbEdit,
     ) -> Result<bool, EditError> {
         match edit {
-            BsbEdit::AddWidget { .. }
+            BsbEdit::MakeGroup { .. }
+            | BsbEdit::BreakGroup { .. }
+            | BsbEdit::PasteWidgets { .. }
+            | BsbEdit::AddWidget { .. }
             | BsbEdit::RemoveWidgets { .. }
             | BsbEdit::RenameWidget { .. } => structure::apply(self, parameters, presets, edit),
             BsbEdit::Resize { .. } | BsbEdit::ResizeFrom { .. } | BsbEdit::SetProperty { .. } => {

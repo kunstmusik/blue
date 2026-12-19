@@ -229,18 +229,20 @@ fn reserve_new_bindings(project: &BlueData, slot: usize, next: &mut Builder) {
     }
     // Legacy files can retain lanes whose original owner is missing. New
     // controls must not silently take ownership of those lanes.
+    used.extend(
+        project
+            .score
+            .automation_ids()
+            .into_iter()
+            .map(str::to_owned),
+    );
     let mut suffix = 0;
     for p in &mut next.parameters {
         if old.contains(p.id.as_str()) {
             continue;
         }
         loop {
-            if !p.id.is_empty()
-                && used.insert(p.id.clone())
-                && !project
-                    .score
-                    .references_automation(&HashSet::from([p.id.as_str()]))
-            {
+            if !p.id.is_empty() && used.insert(p.id.clone()) {
                 break;
             }
             suffix += 1;
@@ -279,6 +281,35 @@ fn verify_design_links(
     edit: &BsbEdit,
 ) -> Result<(), EditError> {
     let voice = &project.assignment.0[slot].instrument;
+    if matches!(edit, BsbEdit::PasteWidgets { .. }) {
+        voice
+            .builder
+            .as_ref()
+            .ok_or(EditError::MissingBsbInstrument)?
+            .interface
+            .root
+            .validate_paste(
+                &next.interface.root,
+                &subchannels(project),
+                [
+                    &voice.text,
+                    &voice.always_on,
+                    &voice.global_orc,
+                    &voice.global_sco,
+                ],
+            )?;
+    }
+    if matches!(edit, BsbEdit::MakeGroup { .. } | BsbEdit::BreakGroup { .. })
+        && !voice
+            .builder
+            .as_ref()
+            .ok_or(EditError::MissingBsbInstrument)?
+            .interface
+            .root
+            .preserves_substitution_order(&next.interface.root)
+    {
+        return Err(EditError::BsbDesignConflict);
+    }
     if matches!(
         edit,
         BsbEdit::RemoveWidgets { .. } | BsbEdit::RenameWidget { .. }
@@ -345,6 +376,18 @@ impl ProjectDocument {
             subchannels(project),
             builder.interface.grid(),
         )
+    }
+
+    /// A clipboard snapshot has no reference to the document or its history.
+    pub fn copy_bsb_widgets(&self, target: &str, widgets: &[String]) -> Result<String, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, slot) = resolve(&self.document, &self.identities, target)?;
+        let builder = project.assignment.0[slot]
+            .instrument
+            .builder
+            .as_ref()
+            .ok_or(EditError::MissingBsbInstrument)?;
+        builder.interface.root.copy_widgets(widgets)
     }
 
     pub fn arrangement_patch(&self, op: ArrangementEdit) -> ArrangementPatch {
@@ -502,12 +545,18 @@ fn prepare(
             if matches!(
                 edit,
                 BsbEdit::AddWidget { .. }
+                    | BsbEdit::PasteWidgets { .. }
                     | BsbEdit::SetProperty { .. }
                     | BsbEdit::RenameWidget { .. }
             ) {
                 reserve_new_bindings(project, slot, next);
             }
-            if matches!(edit, BsbEdit::AddWidget { .. }) {
+            if matches!(
+                edit,
+                BsbEdit::AddWidget { .. }
+                    | BsbEdit::MakeGroup { .. }
+                    | BsbEdit::PasteWidgets { .. }
+            ) {
                 validate_design_depth(next)?;
             }
             verify_design_links(project, slot, next, edit)?;

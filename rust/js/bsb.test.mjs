@@ -69,6 +69,31 @@ test(
     );
     assert.equal(doc.saveXml(), saved);
     assert.equal(await doc.compile(), original);
+    const fresh = doc.instrumentTargets()[1].id;
+    const submit = (edit) =>
+      doc.applyArrangement({ ...patch(edit), op: { type: 'bsb', target: fresh, edit } });
+    submit({ type: 'makeGroup', group: 'rack', widgets: ['title', widget] });
+    const xml = doc.copyBsbWidgets(fresh, ['rack']);
+    const grouped = doc.saveXml();
+    assert.throws(() => doc.copyBsbWidgets(target, ['rack']));
+    assert.throws(() =>
+      submit({ type: 'pasteWidgets', xml: '<unexpected/>', seed: 'copy', x: 4, y: 5 }),
+    );
+    assert.equal(doc.saveXml(), grouped);
+    submit({ type: 'breakGroup', group: 'rack' });
+    submit({ type: 'pasteWidgets', parent: 'controls', seed: 'copy', xml, x: 250, y: 100 });
+    const children = doc.bsbInterface(fresh).widgets[0].kind.children;
+    const pasted = children.at(-1);
+    assert.deepEqual([pasted.x, pasted.y], [250, 100]);
+    assert.equal(pasted.kind.children.length, 2);
+    assert.notEqual(pasted.kind.children[0].id, widget);
+    const finalXml = doc.saveXml();
+    assert.ok(doc.load(finalXml, 'copy.blue', 'copied').ok);
+    assert.equal(doc.saveXml(), finalXml);
+    assert.deepEqual(
+      doc.bsbInterface(doc.instrumentTargets()[1].id).widgets[0].kind.children,
+      children,
+    );
   },
 );
 

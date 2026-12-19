@@ -64,6 +64,17 @@ struct ControlFocus {
 
 impl EventEmitter<ProjectOperation> for BsbSurface {}
 
+/// Workbench publishes a cut clipboard only after history accepts removal.
+pub(super) struct CutWidgets(pub ProjectOperation, pub String);
+impl EventEmitter<CutWidgets> for BsbSurface {}
+struct Clipboard(String);
+impl Global for Clipboard {}
+impl CutWidgets {
+    pub(super) fn publish(&self, cx: &mut App) {
+        cx.set_global(Clipboard(self.1.clone()));
+    }
+}
+
 impl BsbSurface {
     pub(super) fn new(
         project: Entity<ProjectEditor>,

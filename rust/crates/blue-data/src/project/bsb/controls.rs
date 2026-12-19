@@ -10,6 +10,20 @@ use serde::{Deserialize, Serialize};
     deny_unknown_fields
 )]
 pub enum BsbEdit {
+    MakeGroup {
+        widgets: Vec<String>,
+        group: String,
+    },
+    BreakGroup {
+        group: String,
+    },
+    PasteWidgets {
+        parent: Option<String>,
+        xml: String,
+        seed: String,
+        x: i64,
+        y: i64,
+    },
     AddWidget {
         parent: Option<String>,
         widget: String,
@@ -93,6 +107,9 @@ impl BsbEdit {
     pub(crate) fn label(&self) -> &'static str {
         match self {
             Self::AddWidget { .. } => "Add BlueSynthBuilder widget",
+            Self::MakeGroup { .. } => "Group BlueSynthBuilder widgets",
+            Self::BreakGroup { .. } => "Ungroup BlueSynthBuilder widgets",
+            Self::PasteWidgets { .. } => "Paste BlueSynthBuilder widgets",
             Self::RemoveWidgets { .. } => "Remove BlueSynthBuilder widgets",
             Self::MoveWidgets { .. } => "Move BlueSynthBuilder widgets",
             Self::RenameWidget { .. } => "Rename BlueSynthBuilder widget",

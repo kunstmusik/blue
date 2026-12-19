@@ -69,7 +69,10 @@ impl Interface {
                 .into();
                 Ok(old != self.grid())
             }
-            BsbEdit::AddWidget { .. }
+            BsbEdit::MakeGroup { .. }
+            | BsbEdit::BreakGroup { .. }
+            | BsbEdit::PasteWidgets { .. }
+            | BsbEdit::AddWidget { .. }
             | BsbEdit::RenameWidget { .. }
             | BsbEdit::RemoveWidgets { .. }
             | BsbEdit::MoveWidgets { .. }

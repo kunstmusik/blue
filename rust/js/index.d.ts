@@ -9,6 +9,7 @@ export interface ProjectBindings {
     scoreTimeline(): string;
     instrumentTargets(): string;
     bsbInterface(target: string): string;
+    copyBsbWidgets(target: string, widgets: string): string;
     copyInstrument(target: string): string;
     applyArrangement(input: string): string;
     scoreTargets(): string;
@@ -604,6 +605,7 @@ export class BlueProject {
   instrumentTargets(): InstrumentTarget[];
   /** Inspect BlueSynthBuilder controls, bindings and presets by stable assignment target. */
   bsbInterface(target: string): BsbInterface;
+  copyBsbWidgets(target: string, widgets: readonly string[]): string;
   /** Copy a GenericInstrument by stable target into an independent snapshot. */
   copyInstrument(target: string): InstrumentClipboard;
   /** Commit a revision-bound assignment edit and return its effect, or null when unchanged. */

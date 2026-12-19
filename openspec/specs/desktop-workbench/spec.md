@@ -729,3 +729,17 @@ The Orchestra interface SHALL offer a reversible designer for selected instrumen
 
 - **WHEN** the user cancels or a gesture loses its frame, geometry or target
 - **THEN** the document stays unchanged and no performance gesture is delivered
+
+### Requirement: BlueSynthBuilder design selection tools
+
+The designer SHALL support multi-selection, clipboard actions, alignment, distribution, grouping and a font chooser.
+
+#### Scenario: Align a selection
+
+- **WHEN** the user selects multiple siblings and aligns or distributes them
+- **THEN** the result uses the visible control bounds and produces a single history entry
+
+#### Scenario: Change fonts
+
+- **WHEN** the user picks a family, style and size
+- **THEN** the designer previews the choice, applies on confirmation and preserves the original on cancel

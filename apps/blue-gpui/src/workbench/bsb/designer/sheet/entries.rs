@@ -496,7 +496,11 @@ impl WidgetRows<'_> {
             3 => "Bold Italic",
             _ => "Plain",
         };
-        self.readonly(key, label, format!("{} {} {style}", font.name, font.size));
+        self.row(
+            key,
+            label,
+            Control::Font(format!("{} {} {style}", font.name, font.size)),
+        );
     }
 }
 
@@ -563,7 +567,7 @@ mod tests {
         let (_, _, rows) = widget_rows(label);
         assert!(matches!(
             &rows.last().unwrap().control,
-            Control::ReadOnly(font) if font == "Missing Blue Font 14 Bold Italic"
+            Control::Font(font) if font == "Missing Blue Font 14 Bold Italic"
         ));
     }
 }

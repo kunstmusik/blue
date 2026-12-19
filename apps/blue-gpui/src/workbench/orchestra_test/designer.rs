@@ -48,6 +48,37 @@ fn interface(project: &ProjectEditor) -> BsbInterface {
         .unwrap()
 }
 
+#[gpui::test]
+fn rejected_cut_keeps_the_previous_widget_clipboard(cx: &mut TestAppContext) {
+    let (_dir, project, mut view) = setup(cx, STUDY);
+    enter_oscillator(&mut view);
+    let mods = Modifiers::none();
+    let (copy, cut, paste) = if cfg!(target_os = "macos") {
+        ("cmd-c", "cmd-x", "cmd-v")
+    } else {
+        ("ctrl-c", "ctrl-x", "ctrl-v")
+    };
+    for (x, y, key) in [(100., 21., copy), (40., 56., cut), (280., 170., paste)] {
+        let pos = canvas_point(&mut view, x, y);
+        view.simulate_click(pos, mods);
+        view.run_until_parked();
+        view.simulate_keystrokes(key);
+        view.run_until_parked();
+        if key == cut {
+            cx.simulate_prompt_answer("OK");
+            view.run_until_parked();
+        }
+    }
+    cx.read(|cx| {
+        let state = interface(project.read(cx));
+        let siblings = oscillator_children(&state);
+        assert_eq!(siblings.len(), 5);
+        assert!(
+            matches!(&siblings.last().unwrap().kind,BsbKind::Label{label,..} if label=="Signal")
+        );
+    });
+}
+
 fn gain_mut(interface: &mut BsbInterface) -> &mut BsbWidget {
     let group = interface
         .widgets
@@ -206,14 +237,17 @@ fn nested_resize_preserves_binding_and_tracks_the_saved_revision(cx: &mut TestAp
     cx.read(|cx| assert_history(project.read(cx), &resized, Some(RESIZE), false));
 }
 
-#[gpui::test]
-fn grid_width_draft_cancels_and_committed_width_snaps_nested_moves(cx: &mut TestAppContext) {
-    let source = STUDY.replace(
+fn snapped_study() -> String {
+    STUDY.replace(
         r#"<graphicInterface editEnabled="false">"#,
         r#"<graphicInterface editEnabled="false">
           <gridSettings><gridStyle>NONE</gridStyle><snapGridEnabled>true</snapGridEnabled></gridSettings>"#,
-    );
-    let (_dir, project, mut view) = setup(cx, &source);
+    )
+}
+
+#[gpui::test]
+fn grid_width_draft_cancels_and_committed_width_snaps_nested_moves(cx: &mut TestAppContext) {
+    let (_dir, project, mut view) = setup(cx, &snapped_study());
     let before = cx.read(|cx| interface(project.read(cx)));
     assert!(before.grid.snap);
     assert_eq!(before.grid.width, 10);
@@ -256,4 +290,129 @@ fn grid_width_draft_cancels_and_committed_width_snaps_nested_moves(cx: &mut Test
     view.dispatch_action(crate::RedoProject);
     view.run_until_parked();
     cx.read(|cx| assert_history(project.read(cx), &moved, Some(MOVE), true));
+}
+
+#[gpui::test]
+fn marquee_selects_oscillator_children_for_one_snapped_move(cx: &mut TestAppContext) {
+    let (_dir, project, mut view) = setup(cx, &snapped_study());
+    let before = cx.read(|cx| interface(project.read(cx)));
+    enter_oscillator(&mut view);
+
+    let to = drag(&mut view, (2., 2.), (250., 112.));
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+    release(&mut view, to);
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+
+    // Starting inside Gain keeps the marquee selection active for a joint drag.
+    let to = drag(&mut view, (40., 56.), (26., 14.));
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+    release(&mut view, to);
+    let mut moved = before.clone();
+    let section = &mut moved.widgets[0];
+    assert_eq!(section.id, "section");
+    let BsbKind::Group { children, .. } = &mut section.kind else {
+        panic!("expected Oscillator group");
+    };
+    assert_eq!(children.len(), 4);
+    for widget in children {
+        widget.x += 30;
+        widget.y += 10;
+    }
+    cx.read(|cx| assert_history(project.read(cx), &moved, Some(MOVE), true));
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_history(project.read(cx), &moved, Some(MOVE), true));
+}
+
+fn oscillator_children(interface: &BsbInterface) -> &[BsbWidget] {
+    let section = &interface.widgets[0];
+    assert_eq!(section.id, "section");
+    let BsbKind::Group { children, .. } = &section.kind else {
+        panic!("expected Oscillator group");
+    };
+    children
+}
+
+#[gpui::test]
+fn shift_selection_can_copy_and_paste_independent_nested_controls(cx: &mut TestAppContext) {
+    let (_dir, project, mut view) = setup(cx, STUDY);
+    let before = cx.read(|cx| interface(project.read(cx)));
+    enter_oscillator(&mut view);
+
+    let gain = canvas_point(&mut view, 40., 56.);
+    let tone = canvas_point(&mut view, 105., 84.);
+    view.simulate_click(gain, Modifiers::none());
+    view.run_until_parked();
+    view.simulate_click(
+        tone,
+        Modifiers {
+            shift: true,
+            ..Modifiers::none()
+        },
+    );
+    view.run_until_parked();
+    let (copy, paste) = if cfg!(target_os = "macos") {
+        ("cmd-c", "cmd-v")
+    } else {
+        ("ctrl-c", "ctrl-v")
+    };
+    view.simulate_keystrokes(copy);
+    view.run_until_parked();
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
+
+    let anchor = canvas_point(&mut view, 280., 170.);
+    view.simulate_click(anchor, Modifiers::none());
+    view.run_until_parked();
+    view.simulate_keystrokes(paste);
+    view.run_until_parked();
+
+    let pasted = cx.read(|cx| {
+        let project = project.read(cx);
+        let history = project.history().unwrap();
+        assert_eq!(history.undo_label(), Some("Paste BlueSynthBuilder widgets"));
+        assert!(history.dirty());
+        interface(project)
+    });
+    assert_eq!(&pasted.widgets[1..], &before.widgets[1..]);
+    let original = oscillator_children(&before);
+    let children = oscillator_children(&pasted);
+    assert_eq!(children.len(), original.len() + 2);
+    assert_eq!(&children[..original.len()], original);
+
+    let copies = &children[original.len()..];
+    assert_ne!(copies[0].id, copies[1].id);
+    for copy in copies {
+        assert!(original.iter().all(|widget| widget.id != copy.id));
+    }
+    assert_eq!(
+        (copies[0].name.as_str(), copies[0].x, copies[0].y),
+        ("gain1", 280, 170)
+    );
+    assert_eq!(
+        (copies[1].name.as_str(), copies[1].x, copies[1].y),
+        ("tone1", 360, 236)
+    );
+    let BsbKind::Knob { binding, value, .. } = &copies[0].kind else {
+        panic!("expected a copied Gain knob");
+    };
+    assert_eq!(*value, 0.25);
+    assert!(
+        binding
+            .parameter_id
+            .as_deref()
+            .is_some_and(|id| id != "gain-id")
+    );
+    assert!(!binding.automation_enabled);
+    assert!(matches!(
+        &copies[1].kind,
+        BsbKind::CheckBox { selected: true, .. }
+    ));
+
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    cx.read(|cx| assert_history(project.read(cx), &before, None, false));
 }

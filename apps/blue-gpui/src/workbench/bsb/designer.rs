@@ -2,7 +2,9 @@
 //! children can receive a design gesture. Selection and navigation are local.
 mod canvas;
 mod commands;
+mod fonts;
 mod geometry;
+mod selection;
 mod sheet;
 
 use super::{Binding, BsbSurface, Frame, Layout, layout::Placed};
@@ -25,12 +27,13 @@ pub(super) struct Designer {
     layout: Option<Rc<Layout>>,
     drag: Option<Drag>,
     sheet_width: Option<f32>,
-    viewport: Rc<Cell<f32>>,
+    viewport: Rc<Cell<(f32, f32)>>,
     anchor: (f32, f32),
     next_id: u64,
 }
 
 enum Action {
+    Marquee(bool),
     Move,
     Resize(geometry::Handle),
     Split(f32),
@@ -41,6 +44,7 @@ struct Drag {
     binding: Binding,
     start: (f32, f32),
     action: Action,
+    marquee: Option<super::layout::Rect>,
     preview: Option<Rc<Layout>>,
     width: Option<f32>,
     _guards: [Subscription; 3],
@@ -266,8 +270,17 @@ impl BsbSurface {
             });
             let Some((id, is_group)) = hit else {
                 self.designer.anchor = pos;
-                self.designer.selection.clear();
-                cx.notify();
+                if event.modifiers.platform && self.clipboard_action("v", window, cx) {
+                    return;
+                }
+                self.begin_design_drag(
+                    frame,
+                    binding,
+                    pos,
+                    Action::Marquee(event.modifiers.shift),
+                    window,
+                    cx,
+                );
                 return;
             };
             if is_group && event.click_count == 2 {
@@ -275,7 +288,15 @@ impl BsbSurface {
                 self.navigate(self.designer.path.len(), window, cx);
                 return;
             }
-            self.designer.selection = vec![id];
+            if event.modifiers.shift {
+                selection::toggle(&mut self.designer.selection, id.clone());
+                if !self.designer.selection.contains(&id) {
+                    cx.notify();
+                    return;
+                }
+            } else if !self.designer.selection.contains(&id) {
+                self.designer.selection = vec![id];
+            }
             Action::Move
         };
         self.begin_design_drag(frame, binding, pos, action, window, cx);
@@ -296,6 +317,7 @@ impl BsbSurface {
             start,
             action,
             preview: None,
+            marquee: None,
             width: None,
             _guards: self.guards(frame, &self.focus, window, cx),
         });
@@ -327,6 +349,16 @@ impl BsbSurface {
             return;
         };
         let edit = match drag.action {
+            Action::Marquee(shift) => {
+                let area = selection::marquee(drag.start, pos);
+                if release {
+                    self.finish_marquee(area, shift);
+                } else {
+                    drag.marquee = area;
+                    self.designer.drag = Some(drag);
+                }
+                return;
+            }
             Action::Move => {
                 let positions =
                     geometry::movement(self.siblings(), &self.designer.selection, delta, grid);
@@ -337,8 +369,8 @@ impl BsbSurface {
                 .selected()
                 .and_then(|item| geometry::resize(item, edge, delta, grid)),
             Action::Split(width) => {
-                let w =
-                    (width - delta.0).clamp(180., (self.designer.viewport.get() - 212.).max(180.));
+                let w = (width - delta.0)
+                    .clamp(180., (self.designer.viewport.get().0 - 212.).max(180.));
                 if release {
                     self.designer.sheet_width = Some(w);
                 } else {

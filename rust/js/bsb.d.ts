@@ -59,6 +59,16 @@ export type BsbProperty =
   | { type: 'font'; family: string; size: number; style: number };
 
 export type BsbDesignEdit =
+  | { type: 'makeGroup'; widgets: string[]; group: string }
+  | { type: 'breakGroup'; group: string }
+  | {
+      type: 'pasteWidgets';
+      parent?: string | null;
+      xml: string;
+      seed: string;
+      x: number;
+      y: number;
+    }
   | {
       type: 'addWidget';
       widget: string;

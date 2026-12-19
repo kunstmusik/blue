@@ -10,9 +10,24 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 4] {
+    ) -> [Subscription; 5] {
         let mut dirty = false;
+        let surface = view.read(cx).surface.clone();
         [
+            Self::subscribe_main(
+                cx,
+                &surface,
+                window,
+                move |owner, _, cut: &super::bsb::CutWidgets, window, cx| {
+                    if owner.active_panel(panel, cx)
+                        && owner.ready_for_arrangement(window, cx)
+                        && owner.settle_timeline_edits(window, cx)
+                        && owner.apply_project_command(cut.0.clone().into(), window, cx)
+                    {
+                        cut.publish(cx);
+                    }
+                },
+            ),
             Self::subscribe_panel(
                 view,
                 panel,

@@ -95,6 +95,10 @@ export class BlueProject {
     return JSON.parse(this.#current().bsbInterface(target));
   }
 
+  copyBsbWidgets(target, widgets) {
+    return this.#current().copyBsbWidgets(target, JSON.stringify(widgets));
+  }
+
   copyInstrument(target) {
     return JSON.parse(this.#current().copyInstrument(target));
   }
