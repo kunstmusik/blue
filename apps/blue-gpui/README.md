@@ -474,6 +474,18 @@ cancels an active drag. Choose **Presets → Dynamics → Loud** to change sever
 values at once. One Undo restores the previous settings. Press Play again
 to hear committed changes. Automated controls keep their automation.
 
+Drag sliders, individual bank members or the XY pad. On the pad, the
+horizontal arrows adjust X and the vertical arrows adjust Y. Double-click a
+slider readout to type a value. Click text or a path to edit it. Press Enter
+to accept, or Escape to cancel. The file button opens a native picker.
+For an unlocked line, click to insert a point, drag to move it and right-click
+an interior point to remove it. Hold Alt or Option when inserting to start on
+the curve. Use the arrows under the graph to choose a line.
+
+A group can grow to fit its children and their readouts. Editing a control
+preserves the group’s stored minimum size. See the [group measurements and
+control checks](../../openspec/specs/desktop-workbench/evidence.md#phase-47-performance-controls).
+
 Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
 **Global Sco**. Apply or discard pending changes before adjusting controls.
 **Comments** shares the same draft. **UDO** is read-only. Interface design,

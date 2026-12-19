@@ -82,6 +82,142 @@ fn signal_uses_one_readout_and_authored_positions(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn group_growth_uses_each_childs_complete_display_extent_once(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        for (stored_w, stored_h, show, expected) in [
+            (20, 20, true, (267., 174.)),
+            (300, 200, true, (300., 220.)),
+            (20, 20, false, (267., 154.)),
+            (300, 20, true, (300., 174.)),
+            (20, 200, true, (267., 220.)),
+        ] {
+            let mut interface = fixture(SIGNAL);
+            let child = interface.widgets.remove(0);
+            let mut rack = child.clone();
+            rack.x = 8;
+            rack.y = 9;
+            let BsbKind::Group {
+                width,
+                height,
+                title,
+                title_enabled,
+                children,
+                ..
+            } = &mut rack.kind
+            else {
+                unreachable!()
+            };
+            *width = stored_w;
+            *height = stored_h;
+            *title_enabled = show;
+            *title = "Rack".into();
+            *children = vec![child];
+            interface.widgets = vec![rack];
+            let layout = Layout::new(&interface, cx);
+            let origin = if show { 42. } else { 22. };
+            assert_eq!(
+                layout.items[0].outer,
+                Rect::new(8., 9., expected.0, expected.1)
+            );
+            // Rightmost is the slider plus its readout. Lowest is the
+            // dial with both a label and a readout. Include the child title.
+            assert_eq!(layout.items[1].outer, Rect::new(21., origin, 245., 132.));
+            assert_eq!(
+                by_name(&layout, "gain").body,
+                Rect::new(32., origin + 47., 60., 60.)
+            );
+            assert_eq!(
+                (layout.width, layout.height),
+                (8. + expected.0 + 10., 9. + expected.1 + 10.)
+            );
+        }
+    });
+}
+
+#[gpui::test]
+fn empty_title_and_negative_child_bounds_do_not_rebase_the_group(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        let mut interface = fixture(SIGNAL);
+        interface.widgets.truncate(1);
+        let BsbKind::Group {
+            title,
+            title_enabled,
+            children,
+            ..
+        } = &mut interface.widgets[0].kind
+        else {
+            unreachable!()
+        };
+        let mut child = children.remove(0);
+        children.clear();
+        *title = "A very wide title for a small group".into();
+        *title_enabled = true;
+        let layout = Layout::new(&interface, cx);
+        let group = &layout.items[0];
+        let (width, height) = text_size(&group.text);
+        assert_eq!(
+            group.outer,
+            Rect::new(12., 12., width + 2., 20. + height.max(20.))
+        );
+        let BsbKind::Group { title_enabled, .. } = &mut interface.widgets[0].kind else {
+            unreachable!()
+        };
+        *title_enabled = false;
+        assert_eq!(
+            Layout::new(&interface, cx).items[0].outer,
+            Rect::new(12., 12., 20., 20.)
+        );
+        let BsbKind::Knob {
+            label_enabled,
+            value_display_enabled,
+            ..
+        } = &mut child.kind
+        else {
+            unreachable!()
+        };
+        *label_enabled = false;
+        *value_display_enabled = false;
+        child.x = -15;
+        child.y = -20;
+        for (w, h, resolved) in [(20, 20, (55., 50.)), (120, 90, (120., 90.))] {
+            let BsbKind::Group {
+                width,
+                height,
+                children,
+                ..
+            } = &mut interface.widgets[0].kind
+            else {
+                unreachable!()
+            };
+            *width = w;
+            *height = h;
+            *children = vec![child.clone()];
+            let layout = Layout::new(&interface, cx);
+            assert_eq!(
+                layout.items[0].body,
+                Rect::new(12., 12., resolved.0, resolved.1)
+            );
+            assert_eq!(layout.items[1].body, Rect::new(-2., -7., 60., 60.));
+        }
+    });
+}
+
+#[gpui::test]
+fn dropdowns_present_visible_names_without_exposing_markup(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui::init(cx);
+        assert_eq!(option_text("", "Value", 1, cx), "Value");
+        assert_eq!(option_text("", "", 2, cx), "Item 2");
+        assert_eq!(
+            option_text("<html><b>Bright</b> &amp; soft</html>", "1", 0, cx),
+            "Bright & soft"
+        );
+    });
+}
+
+#[gpui::test]
 fn nested_groups_use_each_border_and_title_with_optional_controls(cx: &mut TestAppContext) {
     cx.update(|cx| {
         gpui::init(cx);

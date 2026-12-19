@@ -394,6 +394,7 @@ impl Workbench {
                         &orchestra_tab,
                         window,
                         |this, _, _: &PaneActivity, window, cx| {
+                            this.orchestra_layout_changed(cx);
                             this.reflow(window, cx);
                         },
                     ));
@@ -904,6 +905,20 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
+        // Inline edits in different windows can coexist. Direct inspector,
+        // clipboard and score-editor operations also come through here. Do
+        // not let them advance the document under a dirty Orchestra field.
+        if let Command::Operation(op, _) = &cmd
+            && !matches!(op.as_ref(), ProjectOperation::Arrangement(_))
+            && self.arrangement_dirty(cx)
+        {
+            files::alert(
+                "Finish the edit in Orchestra or press Escape in its field before applying a score edit.",
+                window,
+                cx,
+            );
+            return false;
+        }
         // The roll form owns validation feedback. Stale transport gestures
         // are ignored silently, as before.
         let alert_on_error = match &cmd {

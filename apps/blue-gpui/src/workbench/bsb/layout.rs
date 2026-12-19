@@ -9,6 +9,8 @@ use text::{Measure, roboto, text_size};
 
 const SCROLL_PADDING: f32 = 10.;
 const GROUP_BORDER: f32 = 1.;
+const GROUP_PADDING: f32 = 10.;
+const MIN_GROUP_BODY: f32 = 20.;
 const SLIDER_WIDTH: f32 = 50.;
 const SLIDER_HEIGHT: f32 = 30.;
 const XY_READOUT_HEIGHT: f32 = 18.;
@@ -32,6 +34,21 @@ impl Rect {
     }
     fn bottom(self) -> f32 {
         self.y + self.h
+    }
+
+    pub(super) fn contains(self, (x, y): (f32, f32)) -> bool {
+        x >= self.x && y >= self.y && x < self.right() && y < self.bottom()
+    }
+
+    pub(super) fn clipped_to(self, bounds: Self) -> Self {
+        let x = self.x.max(bounds.x);
+        let y = self.y.max(bounds.y);
+        Self::new(
+            x,
+            y,
+            (self.right().min(bounds.right()) - x).max(0.),
+            (self.bottom().min(bounds.bottom()) - y).max(0.),
+        )
     }
 
     fn inset(self) -> Self {
@@ -69,6 +86,31 @@ pub(super) struct Layout {
     pub(super) height: f32,
     /// Descendants follow their group's background. Siblings retain authored order.
     pub(super) items: Vec<Placed>,
+}
+
+pub(super) fn option_text(name: &str, value: &str, index: usize, cx: &App) -> String {
+    let text = if name.is_empty() { value } else { name };
+    if text.is_empty() {
+        return format!("Item {index}");
+    }
+    if !text.trim_start().starts_with('<') {
+        return text.to_owned();
+    }
+    let metrics = Measure::new(
+        WindowTextSystem::new(cx.text_system().clone()),
+        cx.theme().font_family.as_ref(),
+    );
+    metrics
+        .label(text, &roboto(13.))
+        .iter()
+        .map(|line| {
+            line.runs
+                .iter()
+                .map(|run| run.text.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 impl Layout {
@@ -149,8 +191,8 @@ fn place(
             title_height.max(20.)
         };
         let (mut w, mut h) = (
-            (*width as f32).max(title_width + 2.).max(20.),
-            (*height as f32).max(20.),
+            (*width as f32).max(title_width + 2.).max(MIN_GROUP_BODY),
+            (*height as f32).max(MIN_GROUP_BODY),
         );
         // The border shifts child coordinates, while the padding is computed
         // from their authored local offsets as in the Electron renderer.
@@ -160,8 +202,8 @@ fn place(
             let right = child.x as f32;
             let bottom = child.y as f32;
             let extent = place(child, child_x, child_y, measure, items);
-            w = w.max(right + extent.w + SCROLL_PADDING);
-            h = h.max(bottom + extent.h + SCROLL_PADDING);
+            w = w.max(right + extent.w + GROUP_PADDING);
+            h = h.max(bottom + extent.h + GROUP_PADDING);
         }
         let item = &mut items[index];
         item.outer = Rect::new(x, y, w, h + title_height);

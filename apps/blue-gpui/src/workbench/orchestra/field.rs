@@ -69,6 +69,7 @@ impl Orchestra {
 
     pub(in crate::workbench) fn field_dirty(&self, cx: &App) -> bool {
         self.field.as_ref().is_some_and(|field| field.dirty(cx))
+            || self.surface.read(cx).field_dirty(cx)
     }
 
     pub(in crate::workbench) fn take_field(

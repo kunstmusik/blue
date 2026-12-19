@@ -1,7 +1,8 @@
 //! Bind a menu to the frame, document revision and assignment that opened it.
+use super::layout::{Layout, Rect, option_text};
 use super::{Binding, BsbSurface};
 use crate::style::{palette, unit};
-use blue_data::project::{BsbEdit, BsbInterface};
+use blue_data::project::{BsbEdit, BsbInterface, BsbKind};
 use gpui_kit::{
     component::{
         Icon, IconName,
@@ -22,20 +23,52 @@ struct MenuScope {
 }
 
 impl MenuScope {
+    fn open(view: &WeakEntity<BsbSurface>, window: &mut Window, cx: &mut App) -> Option<Self> {
+        let surface = view.upgrade()?;
+        let owner = surface.read(cx).owner.upgrade()?;
+        if !owner.update(cx, |w, cx| {
+            w.owns_project_window(window, cx) && w.settle_arrangement(window, cx)
+        }) {
+            return None;
+        }
+        let s = surface.read(cx);
+        let binding = Binding::current(s.project.read(cx))?;
+        if s.binding.as_ref()?.target != binding.target {
+            return None;
+        }
+        Some(Self {
+            view: view.clone(),
+            binding,
+            host: window.window_handle(),
+            root: crate::window_content_id(window, cx)?,
+        })
+    }
+
     fn item(&self, label: String, edit: BsbEdit) -> PopupMenuItem {
         let scope = self.clone();
         let name = label.clone();
-        PopupMenuItem::element(move |_, _| div().child(name.clone()))
-            .accessibility_label(label)
-            .on_click(move |_, window, cx| {
-                if window.window_handle() == scope.host
-                    && crate::window_content_id(window, cx) == Some(scope.root)
-                {
-                    let _ = scope.view.update(cx, |s, cx| {
-                        s.submit(&scope.binding, edit.clone(), window, cx)
-                    });
-                }
-            })
+        let selector = match &edit {
+            BsbEdit::SelectItem { item, .. } => format!("bsb-option-{item}"),
+            BsbEdit::Recall { preset } => format!("bsb-preset-{preset}"),
+            BsbEdit::SetChannel { channel, .. } => format!("bsb-channel-{channel}"),
+            _ => unreachable!("only choices are presented in this menu"),
+        };
+        PopupMenuItem::element(move |_, _| {
+            let selector = selector.clone();
+            div()
+                .debug_selector(move || selector.clone())
+                .child(name.clone())
+        })
+        .accessibility_label(label)
+        .on_click(move |_, window, cx| {
+            if window.window_handle() == scope.host
+                && crate::window_content_id(window, cx) == Some(scope.root)
+            {
+                let _ = scope.view.update(cx, |s, cx| {
+                    s.submit(&scope.binding, edit.clone(), window, cx)
+                });
+            }
+        })
     }
 
     // Paths in the projection are depth-first in authored order. Use ranges
@@ -83,6 +116,102 @@ impl MenuScope {
 }
 
 impl BsbSurface {
+    pub(super) fn choice_buttons(&self, layout: Rc<Layout>, cx: &Context<Self>) -> Vec<AnyElement> {
+        let mut controls = Vec::new();
+        let mut triggers: Vec<Rect> = Vec::new();
+        for (index, item) in layout.items.iter().enumerate() {
+            let label = match &item.widget.kind {
+                BsbKind::Dropdown { binding, items, .. }
+                    if binding.lock.is_none() && !items.is_empty() =>
+                {
+                    "Select an item"
+                }
+                BsbKind::SubChannelDropdown { lock: None, .. } => "Select a subchannel",
+                _ => {
+                    // Kit popovers are above the painted canvas. A later
+                    // widget must still win the same overlap as a canvas hit.
+                    let r = item.outer;
+                    if triggers.iter().any(|t| {
+                        r.x < t.x + t.w && t.x < r.x + r.w && r.y < t.y + t.h && t.y < r.y + r.h
+                    }) {
+                        controls.push(
+                            div()
+                                .absolute()
+                                .left(unit(r.x))
+                                .top(unit(r.y))
+                                .w(unit(r.w))
+                                .h(unit(r.h))
+                                .block_mouse_except_scroll()
+                                .on_mouse_down(MouseButton::Left, self.press_handler(cx))
+                                .on_mouse_down(MouseButton::Right, self.press_handler(cx))
+                                .into_any_element(),
+                        );
+                    }
+                    continue;
+                }
+            };
+            let r = item.body;
+            triggers.push(r);
+            let view = cx.weak_entity();
+            let list = layout.clone();
+            let control = div()
+                .absolute()
+                .left(unit(r.x))
+                .top(unit(r.y))
+                .w(unit(r.w))
+                .h(unit(r.h))
+                .child(
+                    Button::new(("bsb-choice", index))
+                        .ghost()
+                        .p_0()
+                        .w(unit(r.w))
+                        .h(unit(r.h))
+                        .opacity(0.)
+                        .accessibility_label(label)
+                        .debug_selector(move || format!("bsb-choice-{index}"))
+                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |mut menu, window, cx| {
+                            let Some(scope) = MenuScope::open(&view, window, cx) else {
+                                return menu;
+                            };
+                            let widget = &list.items[index].widget;
+                            menu = menu.min_w(window.rem_size() * (r.w.max(110.) / 16.));
+                            match &widget.kind {
+                                BsbKind::Dropdown { items, .. } => {
+                                    for (index, option) in items.iter().enumerate() {
+                                        menu = menu.item(scope.item(
+                                            option_text(&option.name, &option.value, index, cx),
+                                            BsbEdit::SelectItem {
+                                                widget: widget.id.clone(),
+                                                item: option.id.clone(),
+                                            },
+                                        ));
+                                    }
+                                }
+                                BsbKind::SubChannelDropdown { .. } => {
+                                    if let Some(s) = view.upgrade()
+                                        && let Some(interface) = &s.read(cx).interface
+                                    {
+                                        for channel in &interface.channels {
+                                            menu = menu.item(scope.item(
+                                                channel.clone(),
+                                                BsbEdit::SetChannel {
+                                                    widget: widget.id.clone(),
+                                                    channel: channel.clone(),
+                                                },
+                                            ));
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                            menu
+                        }),
+                );
+            controls.push(control.into_any_element());
+        }
+        controls
+    }
+
     pub(super) fn preset_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
         let view = cx.weak_entity();
         let interface = self.interface.clone();
@@ -129,32 +258,9 @@ impl BsbSurface {
                     .child("Presets")
                     .child(Icon::new(IconName::ChevronDown).size(unit(12.)))
                     .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
-                        let Some(surface) = view.upgrade() else {
-                            return menu;
-                        };
-                        let Some(owner) = surface.read(cx).owner.upgrade() else {
-                            return menu;
-                        };
-                        if !owner.update(cx, |owner, cx| {
-                            owner.owns_project_window(window, cx)
-                                && owner.settle_arrangement(window, cx)
-                        }) {
-                            return menu;
-                        }
-                        let surface = surface.read(cx);
-                        let project = surface.project.read(cx);
-                        let (Some(binding), Some(root)) = (
-                            Binding::current(project),
-                            crate::window_content_id(window, cx),
-                        ) else {
-                            return menu;
-                        };
-                        let Some(list) = interface.as_ref().filter(|_| {
-                            surface
-                                .binding
-                                .as_ref()
-                                .is_some_and(|b| b.target == binding.target)
-                        }) else {
+                        let (Some(list), Some(scope)) =
+                            (&interface, MenuScope::open(&view, window, cx))
+                        else {
                             return menu;
                         };
                         if list.presets.is_empty() {
@@ -163,12 +269,6 @@ impl BsbSurface {
                                     .disabled(true),
                             );
                         }
-                        let scope = MenuScope {
-                            view: view.clone(),
-                            binding,
-                            root,
-                            host: window.window_handle(),
-                        };
                         scope.presets(menu, list.clone(), 0..list.presets.len(), 0, window, cx)
                     }),
             )

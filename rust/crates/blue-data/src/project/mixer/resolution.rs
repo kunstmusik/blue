@@ -101,12 +101,16 @@ impl Resolution {
             .ok_or_else(|| legacy.unsupported("legacy slider resolution"))
     }
     fn parse(node: &Element, text: &str) -> Result<Self> {
+        Self::decimal(text)
+            .ok_or_else(|| node.unsupported("decimal resolution outside supported scale"))
+    }
+
+    pub(in crate::project) fn decimal(text: &str) -> Option<Self> {
         // BigDecimal preserves scale, including significant trailing zeroes.
-        let invalid = || node.unsupported("decimal resolution outside supported scale");
-        let value = text.parse::<f64>().map_err(|_| invalid())?;
+        let value = text.parse::<f64>().ok()?;
         let unsigned = text.trim_start_matches(['-', '+']);
         let (digits, exp) = if let Some((digits, e)) = unsigned.split_once(['e', 'E']) {
-            (digits, e.parse::<i32>().map_err(|_| invalid())?)
+            (digits, e.parse::<i32>().ok()?)
         } else {
             (unsigned, 0)
         };
@@ -115,15 +119,12 @@ impl Resolution {
             || whole.len() + fraction.len() > 30
             || !digits.chars().all(|c| c.is_ascii_digit() || c == '.')
         {
-            return Err(invalid());
+            return None;
         }
         let scale = (fraction.len() as i32)
             .checked_sub(exp)
-            .filter(|s| (-15..=15).contains(s))
-            .ok_or_else(invalid)?;
-        let unsigned_units = format!("{whole}{fraction}")
-            .parse::<i128>()
-            .map_err(|_| invalid())?;
+            .filter(|s| (-15..=15).contains(s))?;
+        let unsigned_units = format!("{whole}{fraction}").parse::<i128>().ok()?;
         let units = if value < 0.0 {
             -unsigned_units
         } else {
@@ -148,7 +149,7 @@ impl Resolution {
             let (left, right) = padded.split_at(padded.len() - scale);
             format!("{sign}{left}.{right}")
         };
-        Ok(Self {
+        Some(Self {
             text: canonical,
             value,
             units,

@@ -601,6 +601,21 @@ impl From<&Font> for BsbFont {
     }
 }
 
+impl BsbResolution {
+    /// Validate a pointer or keyboard preview on the exact same decimal
+    /// grid as a committed slider edit, including any anchored endpoints.
+    pub fn snap_slider(&self, value: f64, min: f64, max: f64) -> Option<f64> {
+        if !value.is_finite() || !min.is_finite() || !max.is_finite() || min > max {
+            return None;
+        }
+        let resolution = Resolution::decimal(&self.text)?;
+        if resolution.value != self.value {
+            return None;
+        }
+        super::performance::slider(value.clamp(min, max), min, max, &resolution).ok()
+    }
+}
+
 impl From<&Resolution> for BsbResolution {
     fn from(resolution: &Resolution) -> Self {
         Self {

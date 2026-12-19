@@ -19,6 +19,7 @@ pub(super) fn paint(
     origin: Point<Pixels>,
     scale: f32,
     preview: Option<(usize, std::rc::Rc<Placed>)>,
+    lines: &[usize],
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -35,7 +36,7 @@ pub(super) fn paint(
             .filter(|(i, _)| *i == index)
             .map_or(item, |(_, p)| p.as_ref());
         if canvas.bounds(item.outer).intersects(&clip) {
-            canvas.widget(item);
+            canvas.widget(item, lines[index]);
         }
     }
 }
@@ -48,7 +49,7 @@ struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
-    fn widget(&mut self, item: &Placed) {
+    fn widget(&mut self, item: &Placed, line: usize) {
         match &item.widget.kind {
             BsbKind::Group {
                 background_color,
@@ -62,7 +63,9 @@ impl Canvas<'_> {
                 if let Some(label) = item.label {
                     self.rect(label, 0., edge);
                     self.label(
-                        inset_x(label, 4.),
+                        // The title can set the group's minimum width. Keep
+                        // its full measured run inside the centered clip.
+                        label,
                         &item.text,
                         authored_color(label_text_color, rgb(palette::BRIGHT)),
                         true,
@@ -222,7 +225,7 @@ impl Canvas<'_> {
                 lines,
                 ..
             } => {
-                self.line_object(item, *width as f32, *height as f32, lines);
+                self.line_object(item, *width as f32, *height as f32, lines, line);
             }
         }
     }

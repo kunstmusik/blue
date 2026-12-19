@@ -245,6 +245,40 @@ fn a_widget_expanding_into_always_on_code_cannot_claim_an_existing_name() {
 }
 
 #[test]
+fn slider_preview_and_committed_bank_value_share_the_same_grid() {
+    let mut doc = load(XML);
+    let ui = state(&doc);
+    let BsbKind::SliderBank {
+        resolution,
+        min,
+        max,
+        ..
+    } = &ui.widgets.iter().find(|w| w.id == "H-bank").unwrap().kind
+    else {
+        panic!()
+    };
+    let snap = |v| resolution.snap_slider(v, *min, *max);
+    assert_eq!(snap(f64::NAN), None);
+    assert_eq!(snap(-1.), Some(0.));
+    assert_eq!(snap(1.4), Some(1.));
+    for v in [0.0625, 0.435, 0.63, 0.9375] {
+        let edit = BsbEdit::SetSlider {
+            widget: "H-bank".into(),
+            index: 0,
+            value: v,
+        };
+        doc.submit(op(&doc, edit)).unwrap();
+        let ui = state(&doc);
+        let BsbKind::SliderBank { sliders, .. } =
+            &ui.widgets.iter().find(|w| w.id == "H-bank").unwrap().kind
+        else {
+            panic!()
+        };
+        assert_eq!(snap(v), Some(sliders[0].value));
+    }
+}
+
+#[test]
 fn a_continuous_slider_reuses_the_exact_submitted_value() {
     let mut doc = load(&XML.replace(
         "<value>0.1</value><bdresolution>0.05",

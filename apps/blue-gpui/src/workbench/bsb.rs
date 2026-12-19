@@ -1,8 +1,11 @@
 //! One reusable measured surface per Orchestra. The binding follows the
 //! document-local assignment key, which includes the document identity.
+mod field;
 mod gesture;
 mod layout;
+mod line;
 mod menu;
+mod numeric;
 mod paint;
 
 use super::{PanelKey, Workbench};
@@ -45,10 +48,14 @@ pub(super) struct BsbSurface {
     focus: FocusHandle,
     stops: Vec<ControlFocus>,
     drag: Option<Drag>,
+    lines: Rc<Vec<usize>>,
+    field: Option<field::Field>,
+    file_pick: Option<Rc<field::FilePick>>,
 }
 
 struct ControlFocus {
     index: usize,
+    part: usize,
     rect: layout::Rect,
     handle: FocusHandle,
 }
@@ -76,20 +83,24 @@ impl BsbSurface {
             focus: cx.focus_handle(),
             stops: Vec::new(),
             drag: None,
+            lines: Rc::default(),
+            field: None,
+            file_pick: None,
         };
         surface.refresh(cx);
         surface
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
-        let p = self.project.read(cx);
-        let binding = Binding::current(p);
+        let binding = Binding::current(self.project.read(cx));
         if self.binding == binding {
             return;
         }
         if self.binding.as_ref().map(|b| &b.target) != binding.as_ref().map(|b| &b.target) {
             self.stops.clear();
+            self.lines = Rc::default();
         }
+        self.cancel_field(cx);
         self.binding = binding;
         self.drag = None;
         self.frame.set(None);
@@ -97,7 +108,7 @@ impl BsbSurface {
         self.interface = None;
         self.layout = None;
         if let Some(binding) = &self.binding
-            && let Some(history) = p.history()
+            && let Some(history) = self.project.read(cx).history()
         {
             match history.document().bsb_interface(&binding.target) {
                 Ok(interface) => {
@@ -105,16 +116,25 @@ impl BsbSurface {
                     // The performance editor cannot reorder widgets. Preserve
                     // keyboard focus across value changes on this assignment.
                     let mut old = std::mem::take(&mut self.stops).into_iter();
+                    Rc::make_mut(&mut self.lines).resize(layout.items.len(), 0);
                     for (index, item) in layout.items.iter().enumerate() {
-                        if matches!(&item.widget.kind,blue_data::project::BsbKind::Knob{binding,..} if binding.lock.is_none())
-                        {
+                        let regions = match &item.widget.kind {
+                            blue_data::project::BsbKind::CheckBox { binding, .. }
+                                if binding.lock.is_none() =>
+                            {
+                                vec![(0, item.outer)]
+                            }
+                            _ => numeric::regions(item),
+                        };
+                        for (part, rect) in regions {
                             let handle = old
                                 .next()
-                                .filter(|s| s.index == index)
+                                .filter(|s| s.index == index && s.part == part)
                                 .map_or_else(|| cx.focus_handle().tab_stop(true), |s| s.handle);
                             self.stops.push(ControlFocus {
                                 index,
-                                rect: item.body,
+                                part,
+                                rect,
                                 handle,
                             });
                         }
@@ -181,6 +201,9 @@ impl Render for BsbSurface {
         };
         let frame = self.frame.clone();
         let view = cx.weak_entity();
+        let lines = self.lines.clone();
+        let menus = self.choice_buttons(layout.clone(), cx);
+        let controls = layout.clone();
         let preview = self.drag.as_ref().map(|d| (d.index, d.preview.clone()));
         let content = div()
             .id("bsb-performance")
@@ -190,24 +213,9 @@ impl Render for BsbSurface {
             .w(unit(layout.width))
             .h(unit(layout.height))
             .track_focus(&self.focus)
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::press))
+            .on_mouse_down(MouseButton::Left, self.press_handler(cx))
+            .on_mouse_down(MouseButton::Right, self.press_handler(cx))
             .on_key_down(cx.listener(Self::key))
-            .children(self.stops.iter().map(|stop| {
-                let r = stop.rect;
-                let name = layout.items[stop.index].widget.name.clone();
-                div()
-                    .id(("bsb-stop", stop.index))
-                    .absolute()
-                    .left(unit(r.x))
-                    .top(unit(r.y))
-                    .w(unit(r.w))
-                    .h(unit(r.h))
-                    .track_focus(&stop.handle)
-                    .tab_index(0)
-                    .aria_label(name)
-                    .cursor_pointer()
-                    .focus_visible(|s| s.border_1().border_color(rgb(palette::FOCUS)))
-            }))
             .child(
                 canvas(
                     |_, _, _| {},
@@ -232,6 +240,7 @@ impl Render for BsbSurface {
                             bounds.origin,
                             scale(window.rem_size()),
                             preview,
+                            &lines,
                             window,
                             cx,
                         );
@@ -239,7 +248,25 @@ impl Render for BsbSurface {
                     },
                 )
                 .size_full(),
-            );
+            )
+            .children(self.stops.iter().enumerate().map(|(slot, stop)| {
+                let r = stop.rect;
+                let name = controls.items[stop.index].widget.name.clone();
+                div()
+                    .id(("bsb-stop", slot))
+                    .absolute()
+                    .left(unit(r.x))
+                    .top(unit(r.y))
+                    .w(unit(r.w))
+                    .h(unit(r.h))
+                    .track_focus(&stop.handle)
+                    .tab_index(0)
+                    .aria_label(name)
+                    .cursor_pointer()
+                    .focus_visible(|s| s.border_1().border_color(rgb(palette::FOCUS)))
+            }))
+            .children(menus)
+            .children(self.render_field(cx));
         panel.child(self.preset_bar(cx)).child(
             div()
                 .flex_1()

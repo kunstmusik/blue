@@ -1,9 +1,6 @@
 //! A drag owns its listeners and one detached preview. Cancellation drops
 //! both. The release is the only point where the preview can enter history.
-use super::{
-    Binding, BsbSurface,
-    layout::{Placed, Rect},
-};
+use super::{Binding, BsbSurface, layout::Placed, line, numeric};
 use crate::style::scale;
 use blue_data::project::{BsbEdit, BsbKind};
 use gpui_kit::*;
@@ -39,37 +36,43 @@ pub(super) struct Drag {
     pub(super) index: usize,
     pub(super) preview: Rc<Placed>,
     edit: Option<BsbEdit>,
+    kind: DragKind,
+    focus: FocusHandle,
     _guards: [Subscription; 3],
 }
 
-fn contains(r: Rect, (x, y): (f32, f32)) -> bool {
-    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
-}
-
-/// Electron's 270 degree clockwise arc starts at the lower left.
-/// Moving into the gap retains the last value until the dial is re-entered.
-fn dial(r: Rect, (x, y): (f32, f32)) -> Option<f64> {
-    let angle = f64::from(r.y + r.h * 0.5 - y)
-        .atan2(f64::from(x - r.x - r.w * 0.5))
-        .to_degrees();
-    let arc = (225. - angle).rem_euclid(360.);
-    (arc <= 270.).then_some(arc / 270.)
+enum DragKind {
+    Numeric(usize),
+    Line(line::LineDrag),
+    Toggle(bool),
 }
 
 impl Drag {
-    fn update(&mut self, p: Point<Pixels>) {
-        let item = Rc::make_mut(&mut self.preview);
+    fn update(&mut self, p: Point<Pixels>, modifiers: Modifiers, release: bool) {
         let pos = self.frame.point(p);
-        if let BsbKind::Knob {
-            value, min, max, ..
-        } = &mut item.widget.kind
-            && let Some(fraction) = dial(item.body, pos)
-        {
-            *value = *min + (*max - *min) * fraction;
-            self.edit = Some(BsbEdit::SetValue {
-                widget: item.widget.id.clone(),
-                value: *value,
-            });
+        let item = Rc::make_mut(&mut self.preview);
+        match &self.kind {
+            DragKind::Numeric(part) => {
+                // The knob gap and an unrepresentable step retain the last valid value.
+                if let Some(edit) = numeric::pointer(item, *part, pos) {
+                    self.edit = Some(edit);
+                }
+            }
+            DragKind::Toggle(initial) => {
+                let inside = item.outer.contains(pos);
+                let next = *initial ^ inside;
+                if let BsbKind::CheckBox { selected, .. } = &mut item.widget.kind {
+                    *selected = next;
+                }
+                self.edit = inside.then(|| BsbEdit::SetChecked {
+                    widget: item.widget.id.clone(),
+                    checked: next,
+                });
+            }
+            DragKind::Line(gesture) if !release => {
+                self.edit = gesture.update(item, pos, modifiers);
+            }
+            DragKind::Line(_) => {}
         }
     }
 }
@@ -111,15 +114,54 @@ impl BsbSurface {
         [escape, blur, activation]
     }
 
-    pub(super) fn press(
-        &mut self,
-        event: &MouseDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn press_handler(
+        &self,
+        cx: &Context<Self>,
+    ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + use<> {
+        let receiver = cx.weak_entity();
+        let owner = self.owner.clone();
+        move |event, window, cx| {
+            let (Some(surface), Some(owner)) = (receiver.upgrade(), owner.upgrade()) else {
+                return;
+            };
+            // An arrangement cell may still own focus. Settle it before
+            // borrowing the surface so its late Blur cannot consume the
+            // new input. Rename/renumber does not move the widget.
+            let table_edit = owner
+                .read(cx)
+                .orchestra
+                .as_ref()
+                .is_some_and(|v| v.read(cx).current_field().is_some());
+            if table_edit && !owner.update(cx, |w, cx| w.settle_arrangement(window, cx)) {
+                window.prevent_default();
+                cx.stop_propagation();
+                return;
+            }
+            surface.update(cx, |s, cx| {
+                if table_edit {
+                    let frame = s.frame.get();
+                    let previous = s.binding.clone();
+                    s.refresh(cx);
+                    if s.binding.as_ref().map(|b| &b.target) != previous.as_ref().map(|b| &b.target)
+                    {
+                        return;
+                    }
+                    s.frame.set(frame);
+                }
+                s.press(event, window, cx);
+            });
+        }
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel(cx);
+        if self.file_pick.is_some() || self.settle_field_press(window, cx) {
+            window.prevent_default();
+            cx.stop_propagation();
+            return;
+        }
         let (Some(frame), Some(binding), Some(layout)) =
-            (self.frame.get(), self.binding.clone(), self.layout.as_ref())
+            (self.frame.get(), self.binding.clone(), self.layout.clone())
         else {
             return;
         };
@@ -136,31 +178,66 @@ impl BsbSurface {
             .iter()
             .enumerate()
             .rev()
-            .find(|(_, i)| contains(i.outer, pos))
+            .find(|(_, i)| i.outer.contains(pos))
         else {
             return;
         };
-        if !matches!(&item.widget.kind,BsbKind::Knob{binding,..} if binding.lock.is_none())
-            || !contains(item.body, pos)
-        {
+        let right = event.button == MouseButton::Right;
+        if !right && self.press_field(item, pos, event, window, cx) {
             return;
         }
-        let preview = Rc::new(item.clone());
+        let (kind, focus) = match &item.widget.kind {
+            BsbKind::LineObject { .. } => {
+                let selected = self.lines.get(index).copied().unwrap_or(0);
+                let Some(action) = line::press(item, selected, pos, right, event.modifiers) else {
+                    return;
+                };
+                window.prevent_default();
+                cx.stop_propagation();
+                window.focus(&self.focus, cx);
+                match action {
+                    line::Action::Select(next) => {
+                        Rc::make_mut(&mut self.lines)[index] = next;
+                        cx.notify();
+                        return;
+                    }
+                    line::Action::Delete(edit) => {
+                        self.submit(&binding, edit, window, cx);
+                        return;
+                    }
+                    line::Action::Drag(line) => (DragKind::Line(line), self.focus.clone()),
+                }
+            }
+            _ if right => return,
+            _ => {
+                let Some(stop) = self
+                    .stops
+                    .iter()
+                    .find(|s| s.index == index && s.rect.contains(pos))
+                else {
+                    return;
+                };
+                let kind = match item.widget.kind {
+                    BsbKind::CheckBox { selected, .. } => DragKind::Toggle(selected),
+                    _ => DragKind::Numeric(stop.part),
+                };
+                (kind, stop.handle.clone())
+            }
+        };
         window.prevent_default();
         cx.stop_propagation();
-        let Some(stop) = self.stops.iter().find(|s| s.index == index) else {
-            return;
-        };
-        window.focus(&stop.handle, cx);
+        window.focus(&focus, cx);
         let mut drag = Drag {
             binding,
             frame,
             index,
-            preview,
+            kind,
+            preview: Rc::new(item.clone()),
             edit: None,
-            _guards: self.guards(frame, &stop.handle, window, cx),
+            _guards: self.guards(frame, &focus, window, cx),
+            focus,
         };
-        drag.update(event.position);
+        drag.update(event.position, event.modifiers, false);
         self.drag = Some(drag);
         cx.notify();
     }
@@ -168,6 +245,7 @@ impl BsbSurface {
     fn advance(
         &mut self,
         p: Point<Pixels>,
+        modifiers: Modifiers,
         release: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -178,13 +256,10 @@ impl BsbSurface {
         if self.frame.get() == Some(drag.frame)
             && drag.frame.rem == window.rem_size()
             && drag.frame.root == crate::window_content_id(window, cx)
-            && self
-                .stops
-                .iter()
-                .any(|stop| stop.index == drag.index && stop.handle.is_focused(window))
+            && drag.focus.is_focused(window)
             && self.current(&drag.binding, window, cx)
         {
-            drag.update(p);
+            drag.update(p, modifiers, release);
             if release {
                 if let Some(edit) = drag.edit {
                     self.submit(&drag.binding, edit, window, cx);
@@ -207,53 +282,26 @@ impl BsbSurface {
         if m.platform || m.control || m.alt || self.drag.is_some() {
             return;
         }
-        let Some(item) = self.layout.as_ref().and_then(|l| {
-            l.items.get(
-                self.stops
-                    .iter()
-                    .find(|s| s.handle.is_focused(window))?
-                    .index,
-            )
-        }) else {
-            return;
-        };
-        let BsbKind::Knob {
-            value,
-            min,
-            max,
-            binding,
-            ..
-        } = &item.widget.kind
-        else {
-            return;
-        };
-        if binding.lock.is_some() {
+        if self.field.is_some() || self.file_pick.is_some() {
             return;
         }
+        let Some(stop) = self.stops.iter().find(|s| s.handle.is_focused(window)) else {
+            return;
+        };
+        let Some(item) = self.layout.as_ref().and_then(|l| l.items.get(stop.index)) else {
+            return;
+        };
         let key = event.keystroke.key.as_str();
-        let step = (max - min)
-            * if m.shift || matches!(key, "pageup" | "pagedown") {
-                0.1
-            } else {
-                0.01
-            };
-        let next = match key {
-            "up" | "right" | "pageup" => value + step,
-            "left" | "down" | "pagedown" => value - step,
-            "home" => *min,
-            "end" => *max,
-            _ => return,
+        let edit = match item.widget.kind {
+            BsbKind::CheckBox { selected, .. } if matches!(key, "space" | "enter") => {
+                Some(BsbEdit::SetChecked {
+                    widget: item.widget.id.clone(),
+                    checked: !selected,
+                })
+            }
+            _ => numeric::key(item, stop.part, key, m.shift),
         };
-        let next = if matches!(key, "home" | "end") {
-            next
-        } else {
-            format!("{next:.4}").parse::<f64>().unwrap_or(next)
-        };
-        let edit = BsbEdit::SetValue {
-            widget: item.widget.id.clone(),
-            value: next.clamp(*min, *max),
-        };
-        if let Some(binding) = self.binding.clone() {
+        if let (Some(binding), Some(edit)) = (self.binding.clone(), edit) {
             cx.stop_propagation();
             self.submit(&binding, edit, window, cx);
         }
@@ -267,7 +315,7 @@ impl BsbSurface {
             {
                 let _ = moves.update(cx, |s, cx| {
                     if e.pressed_button == Some(MouseButton::Left) {
-                        s.advance(e.position, false, window, cx);
+                        s.advance(e.position, e.modifiers, false, window, cx);
                     } else {
                         s.cancel(cx);
                     }
@@ -280,7 +328,9 @@ impl BsbSurface {
                 && e.button == MouseButton::Left
                 && up.upgrade().is_some_and(|v| v.read(cx).drag.is_some())
             {
-                let _ = up.update(cx, |s, cx| s.advance(e.position, true, window, cx));
+                let _ = up.update(cx, |s, cx| {
+                    s.advance(e.position, e.modifiers, true, window, cx)
+                });
             }
         });
         window.on_mouse_event(move |_: &MouseExitEvent, phase, _, cx| {

@@ -57,7 +57,7 @@ pub(super) struct Orchestra {
     project: Entity<ProjectEditor>,
     owner: WeakEntity<super::Workbench>,
     viewport: CodeViewport,
-    surface: Entity<super::bsb::BsbSurface>,
+    pub(super) surface: Entity<super::bsb::BsbSurface>,
     split: split::Split,
     field: Option<field::Field>,
     clipboard: Option<InstrumentClipboard>,
@@ -73,6 +73,19 @@ impl Orchestra {
         cx.subscribe(&project, |_, _, _: &DraftReplaced, cx| cx.notify())
             .detach();
         let surface = cx.new(|cx| super::bsb::BsbSurface::new(project.clone(), owner.clone(), cx));
+        let mut dirty = false;
+        cx.observe(&surface, move |_, surface, cx| {
+            let next = surface.read(cx).field_dirty(cx);
+            if next != dirty {
+                dirty = next;
+                cx.notify();
+            }
+        })
+        .detach();
+        cx.subscribe(&surface, |_, _, request: &FinishField, cx| {
+            cx.emit(FinishField(request.0));
+        })
+        .detach();
         cx.subscribe(&surface, |_, _, op: &ProjectOperation, cx| {
             cx.emit(op.clone());
         })
@@ -100,6 +113,16 @@ impl Orchestra {
         if project.selected_instrument() != Some(owner) {
             return;
         }
+        if self.surface.read(cx).has_field()
+            && self
+                .surface
+                .update(cx, |s, cx| s.settle_field_press(window, cx))
+        {
+            return;
+        }
+        self.surface.update(cx, |s, cx| {
+            s.cancel_field(cx);
+        });
         self.project.update(cx, |project, cx| {
             project.set_instrument_tab(tab, window, cx)
         });

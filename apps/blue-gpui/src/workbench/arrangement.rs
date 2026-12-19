@@ -32,7 +32,9 @@ impl Workbench {
                 view,
                 window,
                 |owner, view, request: &FinishField, window, cx| {
-                    if view.read(cx).current_field() == Some(request.0) {
+                    if view.read(cx).current_field() == Some(request.0)
+                        || view.read(cx).surface.read(cx).field_id() == Some(request.0)
+                    {
                         owner.settle_arrangement(window, cx);
                     }
                 },
@@ -71,7 +73,7 @@ impl Workbench {
         if !p.prompt_active() && p.pending(cx) {
             files::alert(
                 if self.arrangement_dirty(cx) {
-                    "Two edits are pending. Click the instrument ID or name and press Escape to cancel that edit. To keep the table edit and discard pending project text, choose Edit → Discard Draft."
+                    "Two edits are pending. Click the edited instrument field and press Escape to cancel that edit. To keep the instrument edit and discard pending project text, choose Edit → Discard Draft."
                 } else {
                     "Apply or discard pending project edits before changing the arrangement."
                 },
@@ -80,7 +82,33 @@ impl Workbench {
             );
             return false;
         }
+        if !p.prompt_active()
+            && self.arrangement_dirty(cx)
+            && (self.property_draft(cx)
+                || self.score_editor_draft(cx)
+                || self.timeline_renaming(cx))
+        {
+            files::alert(
+                "A score field and an instrument field are both being edited. Press Escape in the field you want to cancel before applying the other.",
+                window,
+                cx,
+            );
+            return false;
+        }
         p.can_set_range(cx)
+    }
+
+    pub(super) fn orchestra_layout_changed(&self, cx: &mut App) {
+        if let Some(view) = &self.orchestra
+            && let Some(pane) = self.pane_for(PanelKey::Orchestra, cx)
+        {
+            let id = pane.entity_id().into();
+            let host = self.active_panel(id, cx).then(|| self.panel_window(id, cx));
+            view.read(cx)
+                .surface
+                .clone()
+                .update(cx, |s, cx| s.dock_changed(host, cx));
+        }
     }
 
     pub(super) fn arrangement_dirty(&self, cx: &App) -> bool {
@@ -90,9 +118,9 @@ impl Workbench {
     }
 
     pub(super) fn arrangement_editing(&self, cx: &App) -> bool {
-        self.orchestra
-            .as_ref()
-            .is_some_and(|v| v.read(cx).current_field().is_some())
+        self.orchestra.as_ref().is_some_and(|v| {
+            v.read(cx).current_field().is_some() || v.read(cx).surface.read(cx).has_field()
+        })
     }
 
     // Enter, blur and a synchronous Save can all arrive for the same input.
@@ -105,7 +133,8 @@ impl Workbench {
         let Some(view) = self.orchestra.as_ref().cloned() else {
             return true;
         };
-        if view.read(cx).current_field().is_none() {
+        let surface = view.read(cx).surface.clone();
+        if view.read(cx).current_field().is_none() && !surface.read(cx).has_field() {
             return true;
         }
         if view.read(cx).field_composing(cx) {
@@ -119,6 +148,37 @@ impl Workbench {
         };
         let id = pane.entity_id().into();
         let active = self.active_panel(id, cx);
+        if let Some(id_field) = surface.read(cx).field_id() {
+            let Some(result) = self.in_panel_window(id, window, cx, |window, cx| {
+                surface.update(cx, |s, cx| s.prepare_field(window, cx))
+            }) else {
+                return false;
+            };
+            match result {
+                Ok(Some(op)) => {
+                    if !self.run_project_command(op.into(), window, cx) {
+                        return false;
+                    }
+                }
+                Ok(None) => {}
+                Err(message) => {
+                    files::alert(message, window, cx);
+                    return false;
+                }
+            }
+            // Validation can reject even well-formed text after expanding
+            // always-on code. Only release the input after acceptance.
+            self.in_panel_window(id, window, cx, |window, cx| {
+                if surface.read(cx).field_id() == Some(id_field) {
+                    let focused = surface.read(cx).field_focused(window, cx);
+                    surface.update(cx, |s, cx| s.cancel_field(cx));
+                    if focused && active {
+                        window.focus(&pane.focus_handle(cx), cx);
+                    }
+                }
+            });
+            return true;
+        }
         let Some(operation) = self.in_panel_window(id, window, cx, |window, cx| {
             let focused = view.read(cx).field_focused(window, cx);
             let op = view.update(cx, |v, cx| v.take_field(cx));

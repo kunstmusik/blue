@@ -1,3 +1,4 @@
+use super::super::{line, numeric::SLIDER_THUMB_RADIUS as THUMB_RADIUS};
 use super::*;
 
 use blue_data::project::{BsbAxis, BsbLine};
@@ -73,7 +74,6 @@ impl Canvas<'_> {
     }
 
     pub(super) fn slider(&mut self, rect: Rect, orientation: BsbOrientation, value: f32) {
-        const THUMB_RADIUS: f32 = 7.;
         const TRACK_WIDTH: f32 = 4.;
         let cx = rect.x + rect.w / 2.;
         let cy = rect.y + rect.h / 2.;
@@ -156,16 +156,18 @@ impl Canvas<'_> {
             canvas.circle(x, y, 4., rgb(palette::PRIMARY));
         });
         if let Some(row) = item.value {
-            self.rect(Rect { h: 1., ..row }, 0., rgba(FAINT_BORDER));
-            let text = format!("x: {:.2}   y: {:.2}", x_axis.value, y_axis.value);
-            self.text(
-                row,
-                &text,
-                font("Roboto"),
-                12.,
-                rgb(palette::MUTED),
-                TextAlign::Center,
-            );
+            self.clipped(row, |canvas| {
+                canvas.rect(Rect { h: 1., ..row }, 0., rgba(FAINT_BORDER));
+                let text = format!("x: {:.2}   y: {:.2}", x_axis.value, y_axis.value);
+                canvas.text(
+                    row,
+                    &text,
+                    font("Roboto"),
+                    12.,
+                    rgb(palette::MUTED),
+                    TextAlign::Center,
+                );
+            });
         }
     }
 
@@ -175,19 +177,13 @@ impl Canvas<'_> {
         width: f32,
         height: f32,
         lines: &[BsbLine],
+        selected: usize,
     ) {
         self.boxed(item.outer, 4., rgb(INPUT), rgba(SOFT_BORDER));
 
         // The Electron SVG centers its authored viewbox in the plot's flex slot.
         let body = item.body;
-        if width > 0. && height > 0. {
-            let ratio = (body.w / width).min(body.h / height);
-            let plot = Rect {
-                x: body.x + (body.w - width * ratio) / 2. + 5. * ratio,
-                y: body.y + (body.h - height * ratio) / 2. + 5. * ratio,
-                w: (width - 10.) * ratio,
-                h: (height - 10.) * ratio,
-            };
+        if let Some((plot, ratio)) = line::plot(body, width, height) {
             self.clipped(body, |canvas| {
                 canvas.rect(plot, 0., rgb(PLOT));
                 let edge = 0.5;
@@ -202,36 +198,28 @@ impl Canvas<'_> {
                     rgba(0),
                     rgb(0xd3d3d3),
                 );
-                if let Some((selected, others)) = lines.split_first() {
-                    for line in others {
-                        canvas.plot_line(plot, line, false, ratio);
+                for (index, curve) in lines.iter().enumerate() {
+                    if index != selected {
+                        canvas.plot_line(plot, curve, false, ratio);
                     }
-                    canvas.plot_line(plot, selected, true, ratio);
+                }
+                if let Some(curve) = lines.get(selected) {
+                    canvas.plot_line(plot, curve, true, ratio);
                 }
             });
         }
 
         if let Some(row) = item.value {
             self.rect(Rect { h: 1., ..row }, 0., rgba(SOFT_BORDER));
-            let first = lines.first();
-            let label = first.map_or("No lines", |line| {
-                if line.name.is_empty() {
-                    "Line 1"
+            let fallback = format!("Line {}", selected + 1);
+            let label = lines.get(selected).map_or("No lines", |curve| {
+                if curve.name.is_empty() {
+                    fallback.as_str()
                 } else {
-                    &line.name
+                    curve.name.as_str()
                 }
             });
-            let button_y = row.y + (row.h - 20.) / 2.;
-            let left = Rect {
-                x: row.x + 4.,
-                y: button_y,
-                w: 28.,
-                h: 20.,
-            };
-            let right = Rect {
-                x: row.x + row.w - 32.,
-                ..left
-            };
+            let [left, right] = line::selector(row);
             for (button, direction) in [(left, Chevron::Left), (right, Chevron::Right)] {
                 self.boxed(button, 4., rgba(0), rgba(SOFT_BORDER));
                 self.chevron(
@@ -265,12 +253,7 @@ impl Canvas<'_> {
         let points = || {
             line.points
                 .iter()
-                .map(|(x, y)| {
-                    (
-                        plot.x + *x as f32 * plot.w,
-                        plot.y + (1. - normalized(*y, line.min, line.max)) * plot.h,
-                    )
-                })
+                .map(|p| line::point_position(plot, line, *p))
                 .filter(|(x, y)| x.is_finite() && y.is_finite())
         };
 

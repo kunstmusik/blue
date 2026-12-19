@@ -222,7 +222,12 @@ fn bounded(value: f64, min: f64, max: f64) -> Result<f64, EditError> {
         .ok_or(EditError::InvalidBsbValue)
 }
 
-fn slider(value: f64, min: f64, max: f64, resolution: &Resolution) -> Result<f64, EditError> {
+pub(super) fn slider(
+    value: f64,
+    min: f64,
+    max: f64,
+    resolution: &Resolution,
+) -> Result<f64, EditError> {
     let value = bounded(value, min, max)?;
     let value = slider_value(value, min, max, resolution).ok_or(EditError::InvalidBsbValue)?;
     let value = bounded(value, min, max)?;
