@@ -344,6 +344,11 @@ function exercisePianoRoll(handle, edits) {
     template: 'Piano roll note template contains a character forbidden in XML 1.0',
     propertyText: 'Project text contains a character forbidden in XML 1.0',
     templateCollision: 'Piano roll template matches an explicit note override',
+    scaleCount:
+      'Scala scale must declare between 1 and 4096 intervals and contain all declared intervals',
+    scaleCents: 'Invalid Scala cents',
+    scaleRatio: 'Invalid Scala ratio',
+    scaleInterval: 'Scala interval must produce a positive finite ratio',
     baseFrequency: 'Piano roll base frequency must be finite and positive',
     pitchMethod: 'Piano roll pitch generation method must be 0, 1, or 2',
     transposition: 'Piano roll transposition must be a signed 32-bit integer',

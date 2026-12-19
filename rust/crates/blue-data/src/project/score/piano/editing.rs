@@ -2,6 +2,7 @@
 mod clipboard;
 mod groups;
 mod properties;
+mod scale;
 
 use super::{
     super::{Content, Object, nodes::ScoreNodeMut},
@@ -10,6 +11,7 @@ use super::{
 use crate::project::{
     ChangeKind, EditError, PianoNoteKey, ProjectDocument,
     editing::identity::{IdentityIndex, NodeId},
+    midi::Scale,
     operation::{named, named_patch},
     timing::snap_step,
 };
@@ -104,6 +106,10 @@ pub enum PianoRollEdit {
         pch_generation_method: i64,
         transposition: i64,
     },
+    /// Replace the tuning from Scala text while preserving authored note coordinates.
+    ImportScale { text: String },
+    /// Restore the canonical 12TET tuning, including its base frequency.
+    ResetScale {},
 }
 
 impl PianoRollEdit {
@@ -118,6 +124,8 @@ impl PianoRollEdit {
             Self::RemoveNotes { .. } => "Remove Piano Roll Notes",
             Self::PasteNotes { .. } => "Paste Piano Roll Notes",
             Self::SetProperties { .. } => "Edit Piano Roll Properties",
+            Self::ImportScale { .. } => "Import Piano Roll Scale",
+            Self::ResetScale {} => "Reset Piano Roll Scale",
         }
     }
 }
@@ -162,6 +170,7 @@ enum Action {
     },
     RestoreGroup(GroupHistory),
     RestoreProperties(Properties),
+    RestoreScale(Scale),
 }
 
 impl From<PianoRollEdit> for PianoRollAction {
@@ -324,6 +333,8 @@ impl ProjectDocument {
             Action::Edit(PianoRollEdit::SetProperties { .. }) | Action::RestoreProperties(_) => {
                 properties::swap(piano, action)
             }
+            Action::Edit(PianoRollEdit::ImportScale { .. } | PianoRollEdit::ResetScale {})
+            | Action::RestoreScale(_) => scale::swap(piano, action),
             Action::Edit(
                 PianoRollEdit::MoveNotes { .. }
                 | PianoRollEdit::ResizeNotes { .. }

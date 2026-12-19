@@ -1,5 +1,8 @@
 //! Local form buffers anchored to one revision of the inspected roll.
 mod form;
+mod scales;
+pub(super) use scales::ScalePress;
+pub(crate) use scales::{PianoScaleCompletion, PianoScaleRequest};
 
 use super::*;
 use blue_data::project::PianoRollPatch;
@@ -26,6 +29,7 @@ const FIELDS: [Field; 4] = [
     Field::Transposition,
 ];
 
+const SCALE_ROW: usize = 2;
 const PITCH_ROW: usize = 4;
 
 impl Field {
@@ -57,11 +61,13 @@ pub(super) struct SettingsDraft {
     clean: [Rope; 4],
     pitch_method: i64,
     radio_focus: [FocusHandle; 3],
+    scale_focus: FocusHandle,
     form_viewport: Rc<Cell<Option<FormViewport>>>,
     last_changed: Option<Field>,
     error: Option<String>,
     _events: [Subscription; 4],
     _radio_events: [Subscription; 3],
+    _scale_focus_event: Subscription,
 }
 
 #[derive(PartialEq)]
@@ -130,6 +136,18 @@ impl SettingsDraft {
                 }
             })
         });
+        let scale_focus = cx.focus_handle().tab_index(0).tab_stop(true);
+        let scale_focus_event = cx.on_focus(&scale_focus, window, |editor, window, cx| {
+            if editor.tab == RollTab::Properties
+                && editor
+                    .properties
+                    .as_ref()
+                    .is_some_and(|draft| draft.scale_focus.is_focused(window))
+            {
+                editor.property_scroll.scroll_to_item(SCALE_ROW);
+                cx.notify();
+            }
+        });
         let pitch_method = binding.roll.pch_generation_method;
         Self {
             binding,
@@ -137,11 +155,13 @@ impl SettingsDraft {
             clean: display.each_ref().map(|value| Rope::from(value.as_str())),
             pitch_method,
             radio_focus,
+            scale_focus,
             form_viewport: Rc::new(Cell::new(None)),
             last_changed: None,
             error: None,
             _events: events,
             _radio_events: radio_events,
+            _scale_focus_event: scale_focus_event,
         }
     }
 
@@ -206,6 +226,7 @@ impl SettingsDraft {
                     .is_focused(window)
             })
             .map(Field::row)
+            .or_else(|| self.scale_focus.is_focused(window).then_some(SCALE_ROW))
             .or_else(|| self.radio_is_focused(window).then_some(PITCH_ROW))
     }
 
@@ -432,10 +453,14 @@ impl PianoRollEditor {
                 cx.notify();
             }
             InputEvent::Change => {
-                if draft.field_pending(field, cx) {
+                let changed = draft.field_pending(field, cx);
+                if changed {
                     draft.last_changed = Some(field);
                 }
                 draft.error = None;
+                if changed {
+                    self.invalidate_scale();
+                }
                 cx.notify();
             }
             InputEvent::Blur | InputEvent::PressEnter { .. }
@@ -512,6 +537,7 @@ impl PianoRollEditor {
         if self.tab == RollTab::Properties {
             self.tab = RollTab::Notes;
             self.property_generation += 1;
+            self.invalidate_scale();
             self.scroll.measured.set(None);
             self.measured_frame.borrow_mut().take();
             window.focus(&self.focus, cx);
@@ -573,6 +599,10 @@ impl PianoRollEditor {
                 return;
             }
             let _ = view.update(cx, |editor, cx| {
+                if key.key == "escape" && editor.scale_press.take().is_some() {
+                    cx.stop_propagation();
+                    return;
+                }
                 let Some(draft) = editor.properties.as_ref() else {
                     return;
                 };

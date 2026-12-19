@@ -339,6 +339,8 @@ export interface PianoNotePaste extends PianoNoteProjection {
 
 export type PianoRollEdit =
   | ({ type: 'setProperties' } & PianoRollProperties)
+  | { type: 'importScale'; text: string }
+  | { type: 'resetScale' }
   | ({ type: 'moveNote' } & PianoNoteMove)
   | ({ type: 'resizeNote' } & PianoNoteResize)
   | { type: 'moveNotes'; notes: readonly PianoNoteMove[] }

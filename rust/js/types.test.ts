@@ -202,6 +202,32 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error the numbered methods are 0, 1 and 2
         op: { ...settings, pchGenerationMethod: 3 },
       });
+      const scalePatch = { document, revision, target };
+      project.applyPianoRoll({
+        ...scalePatch,
+        op: { type: 'importScale', text: 'Narrow tuning\n2\n3/2\n3' },
+      });
+      project.applyPianoRoll({ ...scalePatch, op: { type: 'resetScale' } });
+      project.applyPianoRoll({
+        ...scalePatch,
+        // @ts-expect-error Scala imports require source text
+        op: { type: 'importScale' },
+      });
+      project.applyPianoRoll({
+        ...scalePatch,
+        // @ts-expect-error Scala import takes text
+        op: { type: 'importScale', text: ['Narrow tuning', '2', '3/2', '3'] },
+      });
+      project.applyPianoRoll({
+        ...scalePatch,
+        // @ts-expect-error reset uses the canonical default
+        op: { type: 'resetScale', text: 'Narrow tuning' },
+      });
+      project.applyPianoRoll({
+        ...scalePatch,
+        // @ts-expect-error scale edits cannot replay history
+        op: { type: 'restoreScale' },
+      });
       const note = notes[0];
       if (!note) continue;
       const { start, octave, scaleDegree } = note;

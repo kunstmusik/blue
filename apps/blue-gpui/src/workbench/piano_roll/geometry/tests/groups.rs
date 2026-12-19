@@ -63,7 +63,7 @@ fn chord_movement_preserves_order_and_intervals_at_both_pitch_limits() {
 }
 
 #[test]
-fn select_all_can_return_an_imported_midi_pitch_to_range() {
+fn group_pitch_calculation_can_return_an_imported_midi_pitch_to_range() {
     let notes = [pitch(5, 0), pitch(10, 8)];
     let sp = space(&projection(notes[0].clone(), true), px(16.));
     let moved = sp.move_group(&notes, &[0, 1], 1., -1).unwrap();

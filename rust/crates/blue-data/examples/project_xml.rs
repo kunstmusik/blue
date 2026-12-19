@@ -122,6 +122,10 @@ enum InvalidPianoRollEdit {
     Template,
     PropertyText,
     TemplateCollision,
+    ScaleCount,
+    ScaleCents,
+    ScaleRatio,
+    ScaleInterval,
     BaseFrequency,
     PitchMethod,
     Transposition,
@@ -525,6 +529,10 @@ fn exercise_piano_roll(doc: &mut ProjectDocument, edits: Vec<PianoRollStep>, nam
                     InvalidPianoRollEdit::TemplateCollision => {
                         EditError::PianoNoteTemplateCollision
                     }
+                    InvalidPianoRollEdit::ScaleCount => EditError::InvalidScalaIntervalCount,
+                    InvalidPianoRollEdit::ScaleCents => EditError::InvalidScalaCents,
+                    InvalidPianoRollEdit::ScaleRatio => EditError::InvalidScalaRatio,
+                    InvalidPianoRollEdit::ScaleInterval => EditError::InvalidScalaInterval,
                     InvalidPianoRollEdit::BaseFrequency => EditError::InvalidPianoRollBaseFrequency,
                     InvalidPianoRollEdit::PitchMethod => EditError::InvalidPianoRollPitchMethod,
                     InvalidPianoRollEdit::Transposition => EditError::InvalidPianoRollTransposition,

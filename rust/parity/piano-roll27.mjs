@@ -5,7 +5,8 @@ import { matchExampleParameterIds } from './example-parameter-ids.mjs';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { PianoNote, PianoRoll, getSnapValue, readProjectXml } = referenceRequire('index.js');
+const { PianoNote, PianoRoll, Scale, getSnapValue, parseScalaScale, readProjectXml } =
+  referenceRequire('index.js');
 const fixture = '../../examples/soundObjects/pianoRoll.blue';
 
 export function pianoRollCases({ add }) {
@@ -147,6 +148,7 @@ export function pianoRollCases({ add }) {
         '<field name="gain" val="71.25"/><field name="route" val="3"/>',
     );
   pianoRollPropertiesCases(add, xml, fieldsXml, noteLine);
+  pianoRollScaleCases(add, fieldsXml);
   const append = { type: 'addNote', start: 2, duration: 1, octave: 10, scaleDegree: 0 };
   add('placed PianoRoll note creation', fieldsXml, {
     pianoRollSteps: [
@@ -393,6 +395,59 @@ function pianoRollPropertiesCases(add, xml, fieldsXml, noteLine) {
   });
 }
 
+function pianoRollScaleCases(add, xml) {
+  const importScale = (text) => ({ type: 'importScale', text });
+  const ratios = importScale(
+    '\uFEFF! Tuning example\r\nNarrow & wide\r\n 2 \r\n  ! skipped\r\n3/2 fifth\r\n3 period\r\n',
+  );
+  const cents = importScale('Cents scale\r3\r-1200.0 descending\r+100.0 step\r2400.0 period');
+  const reset = { type: 'resetScale' };
+
+  add('placed PianoRoll scale import with non-octave ratios', xml, {
+    pianoRollSteps: [
+      { op: importScale('Truncated\n3\n3/2\n3'), invalid: 'scaleCount' },
+      { op: importScale('Invalid ratio\n1\n2/0'), invalid: 'scaleRatio' },
+      { op: importScale('Invalid cents\n1\n1.2.3'), invalid: 'scaleCents' },
+      { op: importScale('Overflow\n1\n12345678.0'), invalid: 'scaleInterval' },
+      { op: ratios, scaleChanged: true },
+      { op: importScale('Narrow & wide\n2\n6/4\n6/2') },
+    ],
+  });
+
+  // With unison as the only degree, the authored degree six raises the
+  // non-octave period to the sixth power during CSD generation.
+  add('placed PianoRoll scale import with a single 4/3 period', xml, {
+    pianoRollSteps: [{ op: importScale('Scala\n1\n4/3'), scaleChanged: true }],
+  });
+
+  add('placed PianoRoll scale import with cents', xml, {
+    pianoRollSteps: [{ op: cents, scaleChanged: true }],
+  });
+
+  const lastBitCents = importScale('Non-octave cents\n4\n508.0\n606.15234375\n727.734375\n1100.0');
+  add('placed PianoRoll scale import with a 1100-cent period', xml, {
+    pianoRollSteps: [{ op: lastBitCents, scaleChanged: true }],
+  });
+
+  // Start every Rust host from the live TypeScript save. The import must
+  // preserve the document revision, full XML and both CSD profiles.
+  const reference = readProjectXml(xml, { kind: 'project', label: 'Scala cents source' });
+  assert.ok(reference.ok, JSON.stringify(reference.diagnostics));
+  const [roll] = pianoRolls(reference.value);
+  roll.setScale(parseScalaScale(lastBitCents.text));
+  add('placed PianoRoll scale reimport after TypeScript save', reference.value.saveToString(), {
+    pianoRollSteps: [{ op: lastBitCents }],
+  });
+
+  add('placed PianoRoll scale reset to default', xml, {
+    pianoRollSteps: [
+      { op: ratios, scaleChanged: true },
+      { op: reset, scaleChanged: true },
+      { op: reset },
+    ],
+  });
+}
+
 function pianoRolls(project) {
   const rolls = [];
   for (const group of project.getScore()) {
@@ -490,7 +545,6 @@ export function pianoRollReference(name, xml, edits) {
 
   const before = capture(project);
   const [roll] = pianoRolls(project);
-  assert.equal(before.rolls[0].degrees, 13);
   assert.deepEqual(before.rolls[0].notes[0], { start: 0, duration: 4, octave: 8, scaleDegree: 0 });
   let previous = before;
   const steps = edits.map((step) => {
@@ -504,9 +558,19 @@ export function pianoRollReference(name, xml, edits) {
       eventChanges,
       pasted,
       propertyEvents,
+      scaleChanged,
     } = step;
+    if (invalid && op.type === 'importScale') {
+      assert.throws(() => parseScalaScale(op.text), /Invalid Scala/);
+    }
     if (!invalid) {
       switch (op.type) {
+        case 'importScale':
+          roll.setScale(parseScalaScale(op.text));
+          break;
+        case 'resetScale':
+          roll.setScale(new Scale());
+          break;
         case 'setProperties':
           roll.setInstrumentId(op.instrumentId);
           roll.setNoteTemplate(op.template);
@@ -570,7 +634,14 @@ export function pianoRollReference(name, xml, edits) {
     assert.equal(
       changed,
       Boolean(
-        replaces || eventChanges || extendsRoll || added || removed || pasted || propertyEvents,
+        replaces ||
+        eventChanges ||
+        extendsRoll ||
+        added ||
+        removed ||
+        pasted ||
+        propertyEvents ||
+        scaleChanged,
       ),
     );
     if (replaces || eventChanges) {
@@ -642,6 +713,18 @@ export function pianoRollReference(name, xml, edits) {
         for (const event of propertyEvents) {
           assert.equal(lines.filter((line) => line === event).length, 1, profile);
         }
+      }
+    } else if (scaleChanged) {
+      const withoutFirstScale = (source) => source.replace(/<scale>[\s\S]*?<\/scale>/, '');
+      assert.equal(withoutFirstScale(snapshot.xml), withoutFirstScale(previous.xml));
+      const { scaleName, baseFrequency, degrees } = snapshot.rolls[0];
+      assert.deepEqual(snapshot.rolls, [
+        { ...previous.rolls[0], scaleName, baseFrequency, degrees },
+        ...previous.rolls.slice(1),
+      ]);
+      assert.equal(baseFrequency, 261.625565);
+      for (const profile of ['toCSD', 'toDiskCSD']) {
+        assert.notEqual(snapshot.csd[profile], previous.csd[profile], profile);
       }
     } else if (extendsRoll) {
       // The local extent changes from 8 to 12. The placement still spans beats

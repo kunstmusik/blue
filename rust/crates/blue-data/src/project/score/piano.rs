@@ -1,10 +1,12 @@
 //! PianoRoll pitch and template expansion. The scale is shared with MIDI input.
 mod editing;
+mod tuning;
 pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
     PianoNoteClipboard, PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize,
     PianoRollEdit, PianoRollPatch, PianoRollProjection, PianoRollTarget,
 };
+use tuning::octave_factor;
 
 use super::super::{
     CompileError,
@@ -494,24 +496,4 @@ fn substitute(
     expanded.push_str(&text[end..]);
     *text = Cow::Owned(expanded);
     Ok(())
-}
-
-fn octave_factor(ratio: f64, offset: i64) -> f64 {
-    exact_integral_power(ratio, offset).unwrap_or_else(|| ratio.powf(offset as f64))
-}
-
-fn exact_integral_power(ratio: f64, offset: i64) -> Option<f64> {
-    let base = ratio as u32;
-    if base == 0 || f64::from(base) != ratio {
-        return None;
-    }
-    let exponent = u32::try_from(offset.unsigned_abs()).ok()?;
-    let power = u64::from(base).checked_pow(exponent)?;
-    let exact = power as f64;
-    if exact as u128 != u128::from(power) {
-        return None;
-    }
-    // Round the reciprocal of the exact power once so CSD pitch is stable
-    // across native and WebAssembly math implementations.
-    Some(if offset < 0 { exact.recip() } else { exact })
 }

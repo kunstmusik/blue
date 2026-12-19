@@ -1507,6 +1507,109 @@ test(
 );
 
 test(
+  'generated Node bindings import and reset piano roll scales with strict operations',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    );
+    const importScale = { type: 'importScale', text: 'Narrow tuning\n2\n3/2\n3' };
+    const reset = { type: 'resetScale' };
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-scale')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawPatch = { document: rawDocument, revision: rawRevision, target: rawTarget };
+    const rawBefore = raw.saveXml();
+    for (const op of [
+      ['importScale', importScale.text],
+      ['resetScale'],
+      { type: 'importScale' },
+      { type: 'importScale', text: 3 },
+      { ...importScale, scaleName: 'unexpected' },
+      { ...reset, text: importScale.text },
+      { type: 'restoreScale', text: importScale.text },
+    ]) {
+      assert.throws(
+        () => raw.applyPianoRoll(JSON.stringify({ ...rawPatch, op })),
+        JSON.stringify(op),
+      );
+    }
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-scale').ok);
+    const [{ id: target }] = doc.pianoRollTargets();
+    const { document, revision } = doc.patch(null, {});
+    const apply = (op, atRevision = doc.revision()) =>
+      doc.applyPianoRoll({ document, revision: atRevision, target, op });
+    const initial = doc.pianoRoll(target);
+    const before = doc.saveXml();
+    const csd = await doc.compile();
+    const pendingInvalid = doc.compile();
+    assert.throws(
+      () => apply({ ...importScale, text: 'Bad scale\n1\n2/0' }),
+      /Invalid Scala ratio/,
+    );
+    assert.throws(() => apply({ ...reset, text: importScale.text }));
+    assert.equal(await pendingInvalid, csd);
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+
+    const pendingImport = doc.compile();
+    assert.equal(apply(importScale), true);
+    await assert.rejects(pendingImport, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.deepEqual(doc.pianoRoll(target), {
+      ...initial,
+      scaleName: 'Narrow tuning',
+      baseFrequency: 261.625565,
+      degrees: 2,
+    });
+    const imported = doc.saveXml();
+    const importedCsd = await doc.compile();
+    assert.notEqual(importedCsd, csd);
+
+    const pendingUnchangedImport = doc.compile();
+    assert.equal(apply(importScale), false);
+    assert.throws(() => apply(reset, revision), /stale/i);
+    assert.equal(await pendingUnchangedImport, importedCsd);
+    assert.equal(doc.revision(), revision + 1);
+    assert.equal(doc.saveXml(), imported);
+
+    const pendingReset = doc.compile({ disk: true });
+    assert.equal(apply(reset), true);
+    await assert.rejects(pendingReset, aborted);
+    assert.equal(doc.revision(), revision + 2);
+    assert.deepEqual(doc.pianoRoll(target), {
+      ...initial,
+      scaleName: '12TET',
+      baseFrequency: 261.625565,
+      degrees: 12,
+    });
+    const resetXml = doc.saveXml();
+    const resetCsd = await doc.compile();
+    assert.notEqual(resetCsd, importedCsd);
+
+    const pendingUnchangedReset = doc.compile();
+    assert.equal(apply(reset), false);
+    assert.equal(await pendingUnchangedReset, resetCsd);
+    assert.equal(doc.revision(), revision + 2);
+    assert.equal(doc.saveXml(), resetXml);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

@@ -1,10 +1,11 @@
 //! Fixed tabs and a scrollable, compact Piano Roll Properties form.
-use super::*;
+use super::{scales::ScaleControl, *};
 use gpui_kit::{
     base::{Radio, RadioGroup},
     component::{
         button::{Button, ButtonVariants},
         input::Input,
+        tooltip::Tooltip,
     },
     prelude::FluentBuilder,
 };
@@ -193,17 +194,7 @@ impl PianoRollEditor {
                         .children([
                             row(Field::Instrument.label(), field(Field::Instrument)),
                             row(Field::Template.label(), field(Field::Template)),
-                            row(
-                                "Scale",
-                                control()
-                                    .debug_selector(|| "piano-roll-scale".into())
-                                    .px(unit(8.))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .child(draft.binding.roll.scale_name.clone()),
-                                    ),
-                            ),
+                            row("Scale", self.scale_controls(draft, disabled, cx)),
                             row(Field::Frequency.label(), field(Field::Frequency)),
                             row("Pitch Generation", div().min_h(unit(16.)).child(method)),
                             row(Field::Transposition.label(), field(Field::Transposition)),
@@ -222,6 +213,83 @@ impl PianoRollEditor {
                         .child(error.clone())
                 })),
         )
+    }
+
+    fn scale_controls(&self, draft: &SettingsDraft, disabled: bool, cx: &Context<Self>) -> Div {
+        const LOAD: &str = "Load .scl scale file";
+        const RESET: &str = "Right-click to reset to 12TET";
+        let generation = (self.scale_generation, self.property_generation);
+        let field = control()
+            .id(("piano-roll-scale", generation.0))
+            .debug_selector(|| "piano-roll-scale".into())
+            .flex_1()
+            .min_w_0()
+            .px(unit(8.))
+            .child(
+                div()
+                    .truncate()
+                    .child(draft.binding.roll.scale_name.clone()),
+            )
+            .when(!disabled, |field| {
+                field
+                    .tooltip(|window, cx| Tooltip::new(RESET).build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |editor, _, window, cx| {
+                            editor.press_scale(ScaleControl::Reset, generation, window, cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Right,
+                        cx.listener(|editor, _, _, _| {
+                            editor.scale_press = None;
+                        }),
+                    )
+                    .on_aux_click(cx.listener(move |editor, event, window, cx| {
+                        editor.activate_scale(ScaleControl::Reset, generation, event, window, cx);
+                    }))
+            });
+        let load = control()
+            .id(("piano-roll-load-scale", generation.0))
+            .debug_selector(|| "piano-roll-load-scale".into())
+            .role(accesskit::Role::Button)
+            .aria_label(LOAD)
+            .flex_none()
+            .w(unit(28.3))
+            .justify_center()
+            .line_height(unit(16.))
+            .text_color(rgb(palette::MUTED))
+            .child("...")
+            .when(disabled, |button| button.opacity(0.54))
+            .when(!disabled, |button| {
+                button
+                    .track_focus(&draft.scale_focus)
+                    .cursor_pointer()
+                    .hover(|style| style.bg(rgba((palette::SURFACE_EDGE << 8) | 0x4d)))
+                    .focus_visible(|style| style.border_color(rgb(palette::FOCUS)))
+                    .tooltip(|window, cx| Tooltip::new(LOAD).build(window, cx))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |editor, _, window, cx| {
+                            editor.press_scale(ScaleControl::Load, generation, window, cx);
+                        }),
+                    )
+                    .on_mouse_up_out(
+                        MouseButton::Left,
+                        cx.listener(|editor, _, _, _| {
+                            editor.scale_press = None;
+                        }),
+                    )
+                    .on_click(cx.listener(move |editor, event, window, cx| {
+                        editor.activate_scale(ScaleControl::Load, generation, event, window, cx);
+                    }))
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap(unit(4.))
+            .child(field)
+            .child(load)
     }
 
     fn property_input(

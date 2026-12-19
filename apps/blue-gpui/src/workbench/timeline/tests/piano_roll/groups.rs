@@ -273,7 +273,9 @@ fn changed_selection_cancels_a_queued_group_and_escape_cancels_marquee(cx: &mut 
 }
 
 #[gpui::test]
-fn a_valid_group_release_recovers_after_an_invalid_pitch_preview(cx: &mut TestAppContext) {
+fn group_move_ignores_outside_grid_samples_and_selects_only_notes_with_rows(
+    cx: &mut TestAppContext,
+) {
     let mut xml = fixture().replacen(
         "<pchGenerationMethod>0</pchGenerationMethod>",
         "<pchGenerationMethod>2</pchGenerationMethod>",
@@ -289,6 +291,10 @@ fn a_valid_group_release_recovers_after_an_invalid_pitch_preview(cx: &mut TestAp
           <start>0</start><duration>4</duration>
         </pianoNote>
         <pianoNote>
+          <octave>10</octave><scaleDegree>7</scaleDegree>
+          <start>0</start><duration>4</duration>
+        </pianoNote>
+        <pianoNote>
           <octave>10</octave><scaleDegree>10</scaleDegree>
           <start>0</start><duration>4</duration>
         </pianoNote>
@@ -300,15 +306,14 @@ fn a_valid_group_release_recovers_after_an_invalid_pitch_preview(cx: &mut TestAp
     let bound = |cx: &App| binding(&project, cx);
     let original = cx.read(bound);
     assert!(original.roll.midi);
-    assert_eq!(original.roll.notes.len(), 2);
+    assert_eq!(original.roll.notes.len(), 3);
+    let grid = view.debug_bounds(GRID).unwrap();
     let visible = cx.read(|cx| roll.read(cx).note_hit_bounds(0).unwrap());
-    assert!(cx.read(|cx| roll.read(cx).note_hit_bounds(1)).is_none());
+    let offscreen = cx.read(|cx| roll.read(cx).note_hit_bounds(1).unwrap());
+    assert!(!grid.contains(&offscreen.center()));
+    assert!(cx.read(|cx| roll.read(cx).note_hit_bounds(2)).is_none());
     select(&mut view, &roll, 0, false);
-    view.simulate_keystrokes(if cfg!(target_os = "macos") {
-        "cmd-a"
-    } else {
-        "ctrl-a"
-    });
+    view.dispatch_action(gpui_kit::component::input::SelectAll);
     view.run_until_parked();
     assert_eq!(
         cx.read(|cx| roll.read(cx).selected_notes().to_vec()),
@@ -316,26 +321,26 @@ fn a_valid_group_release_recovers_after_an_invalid_pitch_preview(cx: &mut TestAp
     );
 
     let press = point(visible.left() + px(16.), visible.center().y);
-    let end = press + point(px(64.), px(0.));
-    let invalid = end + point(px(0.), px(15.));
-    let grid = view.debug_bounds(GRID).unwrap();
-    assert!(grid.contains(&press) && grid.contains(&end) && grid.contains(&invalid));
+    let preview = press + point(px(64.), px(0.));
+    let invalid = point(grid.left() - px(4.), press.y);
+    let release_at = press + point(px(128.), px(0.));
+    assert!(grid.contains(&press) && grid.contains(&preview) && grid.contains(&release_at));
     let mods = Modifiers::default();
     view.simulate_mouse_down(press, Left, mods);
-    view.simulate_mouse_move(end, Left, mods);
+    view.simulate_mouse_move(preview, Left, mods);
     view.run_until_parked();
     assert_eq!(cx.read(|cx| roll.read(cx).preview_note(1)), Some((1., 4.)));
     view.simulate_mouse_move(invalid, Left, mods);
     view.run_until_parked();
-    assert!(cx.read(|cx| roll.read(cx).preview_note(1)).is_none());
+    assert_eq!(cx.read(|cx| roll.read(cx).preview_note(1)), Some((1., 4.)));
+    assert!(cx.read(|cx| roll.read(cx).preview_note(2)).is_none());
     assert!(Rc::ptr_eq(&cx.read(bound), &original));
 
-    release(&mut view, end);
+    release(&mut view, release_at);
     let moved = cx.read(bound);
     let mut expected = original.roll.clone();
-    for note in &mut expected.notes {
-        note.start = 1.;
-    }
+    expected.notes[0].start = 2.;
+    expected.notes[1].start = 2.;
     assert_eq!(moved.roll, expected);
     assert_eq!(moved.keys, original.keys);
     assert_eq!(moved.revision, original.revision + 1);

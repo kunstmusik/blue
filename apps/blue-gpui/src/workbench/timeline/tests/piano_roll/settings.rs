@@ -240,6 +240,7 @@ fn tab_focus_reveals_lower_properties_in_a_compact_dock(cx: &mut TestAppContext)
     click(&mut view, INSTRUMENT);
     for (control, row) in [
         (TEMPLATE, 1),
+        ("piano-roll-load-scale", 2),
         (FREQUENCY, 3),
         ("piano-roll-pitch-frequency", 4),
         (TRANSPOSITION, 5),

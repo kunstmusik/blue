@@ -22,7 +22,7 @@ const DEFAULT_SCALE_RATIOS: [f64; 12] = [
     1.887748625363388,
 ];
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Scale {
     pub(super) name: String,
     pub(super) base: f64,

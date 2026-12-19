@@ -6,7 +6,7 @@ mod geometry;
 mod gesture;
 mod menu;
 mod settings;
-pub(crate) use settings::PianoPropertiesRequest;
+pub(crate) use settings::{PianoPropertiesRequest, PianoScaleCompletion, PianoScaleRequest};
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
@@ -25,7 +25,7 @@ use gpui_kit::{
     },
     *,
 };
-use settings::{RollTab, SettingsDraft};
+use settings::{RollTab, ScalePress, SettingsDraft};
 use std::{
     cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
@@ -56,6 +56,8 @@ pub(crate) struct PianoRollEditor {
     tab: RollTab,
     properties: Option<SettingsDraft>,
     property_generation: u64,
+    scale_generation: u64,
+    scale_press: Option<ScalePress>,
     property_scroll: ScrollHandle,
     _property_keys: Subscription,
     generation: u64,
@@ -76,7 +78,9 @@ struct NoteSelection {
 }
 
 impl NoteSelection {
-    fn new(order: Vec<usize>, binding: &PianoRollBinding, domain: Domain) -> Rc<Self> {
+    fn new(mut order: Vec<usize>, binding: &PianoRollBinding, domain: Domain) -> Rc<Self> {
+        // Keep authored notes outside the grid out of edit commands.
+        order.retain(|&index| domain.row(&binding.roll.notes[index]).is_some());
         let mut selection = Self {
             members: order.iter().copied().collect(),
             order,
@@ -194,6 +198,8 @@ impl PianoRollEditor {
             tab: RollTab::Notes,
             properties: None,
             property_generation: 0,
+            scale_generation: 0,
+            scale_press: None,
             property_scroll: ScrollHandle::new(),
             _property_keys: Self::watch_property_keys(window, cx),
             generation: 0,
@@ -213,8 +219,10 @@ impl PianoRollEditor {
         let same_placement = before.zip(after).is_some_and(|(a, b)| {
             same_target(a, b) && (same_projection || a.revision != b.revision)
         });
-        let pitch_method_changed = before.zip(after).is_some_and(|(before, after)| {
+        let pitch_changed = before.zip(after).is_some_and(|(before, after)| {
             before.roll.pch_generation_method != after.roll.pch_generation_method
+                || before.roll.degrees != after.roll.degrees
+                || before.roll.scale_name != after.roll.scale_name
         });
         let unchanged = before.is_none() && after.is_none() || same_projection;
         if unchanged && editable == self.editable && prompt_epoch == self.prompt_epoch {
@@ -237,7 +245,7 @@ impl PianoRollEditor {
         {
             self.selected = self.selected.after_refresh(before, after, domain);
         }
-        if pitch_method_changed {
+        if pitch_changed {
             self.paste_target = None;
             self.scroll.measured.set(None);
             self.measured_frame.borrow_mut().take();
@@ -254,13 +262,14 @@ impl PianoRollEditor {
     }
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
+        let scale_pressed = self.invalidate_scale();
         let pending = self.pending.take().is_some();
         let active = self.gesture.take().is_some();
         let menu = self.menu.take().is_some();
-        if active || pending || menu {
+        if active || pending || menu || scale_pressed {
             cx.notify();
         }
-        active || pending || menu
+        active || pending || menu || scale_pressed
     }
 
     pub(crate) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {

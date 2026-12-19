@@ -2,6 +2,8 @@ mod clipboard;
 mod group_save;
 mod groups;
 mod menu;
+mod scale_session;
+mod scales;
 mod settings;
 mod settings_session;
 mod structure;

@@ -65,6 +65,8 @@ Use `{ type: 'pasteNotes', notes }` to append a nonempty ordered phrase. Each re
 
 The piano roll projection also returns `instrumentId`, `scaleName`, `template`, `baseFrequency`, `pchGenerationMethod` and `transposition`. Use `{ type: 'setProperties', instrumentId, template, baseFrequency, pchGenerationMethod, transposition }` to update all five editable values in one operation. Supply a positive finite base frequency, method 0 for Frequency, 1 for PCH or 2 for MIDI, and a signed 32-bit transposition in scale degrees. Scale name and ratios are retained. A roll template that matches an explicit note override is rejected to keep the override intact through reload. A committed edit cancels pending compilation. Rejected or unchanged values leave it active.
 
+Use `{ type: 'importScale', text }` with Scala file contents, or `{ type: 'resetScale' }` for the default 12TET tuning. Both set the base frequency to 261.625565 Hz and retain the notes' authored octaves and degrees. A committed change advances the revision and cancels pending compilation. An identical tuning returns `false`, and invalid text throws. Both leave the revision and pending compilation intact.
+
 `saveXml()` checks the XML reader limits before returning content for publication. If a large edit exceeds those limits, keep the previous file and reduce the score before retrying.
 
 The caller owns persistence, playback and history. Only `applyPatch()` and `applyTransport()` return public inverses bound to the document and revision. Marker, placement, structure, layer, score object property, pattern grid and piano roll operations return a change flag.

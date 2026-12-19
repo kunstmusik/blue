@@ -70,6 +70,11 @@ pub enum EditError {
     InvalidPianoRollBaseFrequency,
     InvalidPianoRollPitchMethod,
     InvalidPianoRollTransposition,
+    PianoRollScaleTextLimit,
+    InvalidScalaIntervalCount,
+    InvalidScalaCents,
+    InvalidScalaRatio,
+    InvalidScalaInterval,
     PianoNoteTemplateCollision,
     MarkerIndex,
     InvalidMarkerName,
@@ -172,6 +177,13 @@ impl fmt::Display for EditError {
             Self::InvalidPianoRollTransposition => {
                 "Piano roll transposition must be a signed 32-bit integer"
             }
+            Self::PianoRollScaleTextLimit => "Scala scale text exceeds 1 MiB",
+            Self::InvalidScalaIntervalCount => {
+                "Scala scale must declare between 1 and 4096 intervals and contain all declared intervals"
+            }
+            Self::InvalidScalaCents => "Invalid Scala cents",
+            Self::InvalidScalaRatio => "Invalid Scala ratio",
+            Self::InvalidScalaInterval => "Scala interval must produce a positive finite ratio",
             Self::PianoNoteTemplateCollision => {
                 "Piano roll template matches an explicit note override"
             }

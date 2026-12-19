@@ -228,8 +228,16 @@ The ruler shows local beats. The Notes view shows the template and snap setting.
 
 Open **Properties** next to **Notes** to change the instrument ID, note
 template, base frequency, pitch generation (Frequency, PCH or MIDI) or
-transposition. Scroll inside the form to reach the lower rows. The scale
-name is read-only.
+transposition. Scroll inside the form to reach the lower rows. Use **...** next
+to **Scale** to choose a UTF-8 Scala file (`.scl`, up to 1 MiB and 4096
+intervals). Right-click the scale name to reset to 12TET. Both actions set
+the base frequency to 261.625565 Hz and can be undone.
+
+The first degree is unison and the last interval is the repeating period.
+Changing tuning keeps each note's octave and degree. If a note has no row
+anywhere in the new grid it stays in the project, outside the selection.
+Undo or choose a wider scale to edit it again. MIDI pitch generation is
+independent of the tuning.
 
 Press Enter or leave a field to apply it in one undo step. Saving applies
 the current field first. Escape cancels uncommitted text. Correct or cancel
