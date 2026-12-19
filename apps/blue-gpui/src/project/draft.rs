@@ -1,5 +1,8 @@
 //! A single shared draft captures the selected score, assignment and title
 //! against the same document revision. All confirmations check the live buffers.
+mod instrument;
+pub(crate) use instrument::InstrumentTab;
+
 use super::{ProjectEditor, ScoreRevealed, ScoreTarget};
 use blue_data::project::{InstrumentEdit, ProjectEdit, ProjectPatch, StructureChange};
 use gpui_kit::{
@@ -12,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 struct Values {
     title: Rope,
     score: Rope,
-    body: Option<Rope>,
+    instrument: [Option<Rope>; 4],
 }
 
 pub(crate) struct EditSnapshot {
@@ -43,23 +46,53 @@ pub(crate) struct Draft {
     pub(crate) title: Entity<EditorState>,
     pub(crate) score: Entity<EditorState>,
     pub(crate) body: Option<Entity<EditorState>>,
+    global_orc: Option<Entity<EditorState>>,
+    global_sco: Option<Entity<EditorState>>,
+    comments: Option<Entity<EditorState>>,
     instrument_id: Option<String>,
 }
 
+impl Draft {
+    fn editors(&self) -> impl Iterator<Item = &Entity<EditorState>> {
+        [&self.title, &self.score].into_iter().chain(
+            InstrumentTab::EDITABLE
+                .into_iter()
+                .filter_map(|tab| self.instrument_editor(tab)),
+        )
+    }
+
+    fn instrument_pending(&self, cx: &App) -> bool {
+        let Some(baseline) = &self.base.edit.instrument else {
+            return false;
+        };
+        InstrumentTab::EDITABLE.into_iter().any(|tab| {
+            let current = self
+                .instrument_editor(tab)
+                .map(|editor| editor.read(cx).text());
+            match (current, tab.value(baseline)) {
+                (Some(current), Some(saved)) => current != saved,
+                (None, None) => false,
+                _ => true,
+            }
+        })
+    }
+}
+
+fn code_editor(window: &mut Window, cx: &mut Context<EditorState>) -> EditorState {
+    EditorState::new(window, cx)
+        .language(crate::csound::LANGUAGE)
+        .line_number(true)
+        .indent_guides(true)
+        .folding(true)
+        .soft_wrap(false)
+        .tab_size(TabSize {
+            tab_size: 4,
+            hard_tabs: false,
+        })
+}
+
 fn code_buffer(text: &str, window: &mut Window, cx: &mut App) -> Entity<EditorState> {
-    cx.new(|cx| {
-        EditorState::new(window, cx)
-            .language(crate::csound::LANGUAGE)
-            .line_number(true)
-            .indent_guides(true)
-            .folding(true)
-            .soft_wrap(false)
-            .tab_size(TabSize {
-                tab_size: 4,
-                hard_tabs: false,
-            })
-            .default_value(text.to_owned())
-    })
+    cx.new(|cx| code_editor(window, cx).default_value(text.to_owned()))
 }
 
 fn score_buffer(
@@ -135,7 +168,9 @@ impl ProjectEditor {
             Some(InstrumentEdit {
                 target: i.id.clone(),
                 text: i.text.clone()?,
-                ..Default::default()
+                global_orc: i.global_orc.clone(),
+                global_sco: i.global_sco.clone(),
+                comment: i.comment.clone(),
             })
         });
         let title_text = h.document().project().unwrap().view().title;
@@ -156,35 +191,8 @@ impl ProjectEditor {
                 })
             });
         let score = score_buffer(previous, score_id, original, window, cx);
-        let body = instrument_edit.as_ref().map(|i| {
-            previous
-                .filter(|d| d.instrument_id == instrument_id)
-                .and_then(|d| d.body.as_ref())
-                .filter(|e| e.read(cx).value().as_ref() == i.text)
-                .cloned()
-                .unwrap_or_else(|| code_buffer(&i.text, window, cx))
-        });
-        if let Some(previous) = &self.draft {
-            let focus = if previous.title.focus_handle(cx).is_focused(window) {
-                Some(&title)
-            } else if previous.score.focus_handle(cx).is_focused(window) {
-                if target.is_none() {
-                    window.blur(cx);
-                }
-                target.map(|_| &score)
-            } else if previous
-                .body
-                .as_ref()
-                .is_some_and(|e| e.focus_handle(cx).is_focused(window))
-            {
-                body.as_ref()
-            } else {
-                None
-            };
-            if let Some(editor) = focus {
-                editor.update(cx, |e, cx| e.focus(window, cx));
-            }
-        }
+        let [body, global_orc, global_sco, comments] =
+            instrument::buffers(previous, instrument_edit.as_ref(), window, cx);
         let base = h.document().patch(
             target.map(|s| s.id.clone()),
             ProjectEdit {
@@ -193,12 +201,28 @@ impl ProjectEditor {
                 instrument: instrument_edit,
             },
         );
-        let subscriptions = [&title, &score]
-            .into_iter()
-            .chain(body.iter())
-            .map(|e| {
-                cx.subscribe(e, |this, _, event: &InputEvent, cx| {
-                    if matches!(event, InputEvent::Change) {
+        let mut draft = Draft {
+            base,
+            title,
+            score,
+            body,
+            global_orc,
+            global_sco,
+            comments,
+            instrument_id,
+            announced_pending: false,
+            _subscriptions: Vec::new(),
+        };
+        draft._subscriptions = draft
+            .editors()
+            .map(|editor| {
+                cx.subscribe(editor, |this, source, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change)
+                        && this
+                            .draft
+                            .as_ref()
+                            .is_some_and(|draft| draft.editors().any(|editor| editor == &source))
+                    {
                         // Keep prompt replies revision-bound even while the draft
                         // stays dirty. The buffer paints its own intermediate text.
                         this.revision += 1;
@@ -213,26 +237,42 @@ impl ProjectEditor {
                 })
             })
             .collect();
+        if let Some(previous) = previous {
+            let active_tab = self.instrument_tab;
+            let focus = if previous.title.focus_handle(cx).is_focused(window) {
+                Some(&draft.title)
+            } else if previous.score.focus_handle(cx).is_focused(window) {
+                if target.is_none() {
+                    window.blur(cx);
+                }
+                target.map(|_| &draft.score)
+            } else if previous
+                .instrument_editor(active_tab)
+                .is_some_and(|editor| editor.focus_handle(cx).is_focused(window))
+            {
+                let editor = draft.instrument_editor(active_tab);
+                if editor.is_none() {
+                    window.blur(cx);
+                }
+                editor
+            } else {
+                None
+            };
+            if let Some(editor) = focus {
+                editor.update(cx, |e, cx| e.focus(window, cx));
+            }
+        }
         self.revision += 1;
-        self.draft = Some(Box::new(Draft {
-            base,
-            title,
-            score,
-            body,
-            instrument_id,
-            announced_pending: false,
-            _subscriptions: subscriptions,
-        }));
+        self.draft = Some(Box::new(draft));
         cx.emit(super::DraftReplaced);
         cx.notify();
     }
 
     pub fn pending(&self, cx: &App) -> bool {
         let Some(d) = &self.draft else { return false };
-        d.title.read(cx).value().as_ref() != d.base.edit.title.as_deref().unwrap()
-            || d.score.read(cx).value().as_ref() != d.base.edit.score_text.as_deref().unwrap()
-            || d.body.as_ref().map(|e| e.read(cx).value()).as_deref()
-                != d.base.edit.instrument.as_ref().map(|i| i.text.as_str())
+        d.title.read(cx).text() != d.base.edit.title.as_deref().unwrap()
+            || d.score.read(cx).text() != d.base.edit.score_text.as_deref().unwrap()
+            || d.instrument_pending(cx)
     }
 
     pub(crate) fn begin_prompt(&mut self, cx: &mut Context<Self>) -> Option<EditSnapshot> {
@@ -397,8 +437,8 @@ impl ProjectEditor {
         if let Target::Score(id) = target {
             self.session.selected = vec![id.clone()];
             self.focus_score(window, cx);
-        } else if let Some(body) = self.draft.as_ref().and_then(|d| d.body.as_ref()) {
-            body.update(cx, |editor, cx| editor.focus(window, cx));
+        } else if let Some(editor) = self.instrument_editor(self.instrument_tab) {
+            editor.update(cx, |editor, cx| editor.focus(window, cx));
         }
     }
 
@@ -508,7 +548,11 @@ impl ProjectEditor {
         Some(Values {
             title: draft.title.read(cx).text().clone(),
             score: draft.score.read(cx).text().clone(),
-            body: draft.body.as_ref().map(|e| e.read(cx).text().clone()),
+            instrument: InstrumentTab::EDITABLE.map(|tab| {
+                draft
+                    .instrument_editor(tab)
+                    .map(|editor| editor.read(cx).text().clone())
+            }),
         })
     }
 
@@ -558,7 +602,7 @@ impl ProjectEditor {
 
 #[cfg(test)]
 mod tests {
-    use super::{ProjectEditor, Target};
+    use super::{InstrumentTab, ProjectEditor, Target};
     use crate::project::ProjectDetails;
     use gpui_kit::{self as gpui, AppContext, TestAppContext, component::Root};
     use std::path::PathBuf;
@@ -607,6 +651,53 @@ mod tests {
             assert_eq!(draft.body.as_ref(), Some(&body));
             assert_eq!(title.read(cx).selections(), vec![(1..4, false)]);
             assert!(!project.pending(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn a_hidden_instrument_buffer_invalidates_a_pending_selection(cx: &mut TestAppContext) {
+        cx.update(gpui::init);
+        let mut project = None;
+        let (_, view) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| {
+                let mut editor = ProjectEditor::open(
+                    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                        .join("../../rust/crates/blue-data/tests/targets.blue"),
+                    true,
+                );
+                editor.reset_draft(window, cx);
+                editor
+            });
+            project = Some(editor.clone());
+            Root::new(cx.new(|cx| ProjectDetails::new(editor, cx)), window, cx)
+        });
+        view.update(|window, cx| {
+            project.unwrap().update(cx, |project, cx| {
+                let comments = project
+                    .instrument_editor(InstrumentTab::Comments)
+                    .unwrap()
+                    .clone();
+                let target = project.session.targets[1].id.clone();
+                let selection = project.selection(Target::Score(target), cx);
+                let snapshot = project.begin_prompt(cx).unwrap();
+                assert_eq!(project.instrument_tab(), InstrumentTab::Body);
+
+                comments.update(cx, |editor, cx| {
+                    editor.set_value("Hidden\n\ttext", window, cx)
+                });
+                assert!(project.pending(cx));
+                assert!(!project.finish_prompt(snapshot, cx));
+                assert!(!project.selection_is_current(&selection, cx));
+                assert!(!project.history().unwrap().dirty());
+
+                project.set_instrument_tab(InstrumentTab::Comments, window, cx);
+                assert_eq!(
+                    project.instrument_editor(InstrumentTab::Comments),
+                    Some(&comments)
+                );
+                assert_eq!(comments.read(cx).text(), "Hidden\n\ttext");
+                assert!(project.instrument_editor(InstrumentTab::Udo).is_none());
+            });
         });
     }
 

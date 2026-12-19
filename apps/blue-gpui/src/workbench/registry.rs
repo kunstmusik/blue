@@ -242,12 +242,14 @@ impl Workbench {
                         .map(|d| d.score.focus_handle(cx))
                 }
             }
-            (PanelKey::Orchestra, Playback::Project(project)) => project
-                .read(cx)
-                .draft
-                .as_ref()
-                .and_then(|d| d.body.as_ref())
-                .map(|editor| editor.focus_handle(cx)),
+            (PanelKey::Orchestra, Playback::Project(project)) => {
+                let p = project.read(cx);
+                if let Some(editor) = p.instrument_editor(p.instrument_tab()).cloned() {
+                    editor.update(cx, |editor, cx| editor.focus(window, cx));
+                    return;
+                }
+                None
+            }
             _ => None,
         }
         .unwrap_or_else(|| tab.focus_handle(cx));

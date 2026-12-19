@@ -182,18 +182,27 @@ pub struct CodeViewport {
 
 impl CodeViewport {
     pub fn element(&self, editor: &Entity<EditorState>, label: &'static str) -> Div {
+        self.element_with(editor, label, |editor| editor)
+    }
+
+    pub fn element_with(
+        &self,
+        editor: &Entity<EditorState>,
+        label: &'static str,
+        style: impl FnOnce(Editor) -> Editor,
+    ) -> Div {
         let last = self.last.clone();
         let editor = editor.clone();
         div()
             .flex_1()
             .min_h(rems(1.25))
-            .child(
+            .child(style(
                 Editor::new(&editor)
                     .aria_label(label)
                     .bordered(false)
                     .h(relative(1.))
                     .gutter_style(GutterStyle::default().with_gap(unit(6.))),
-            )
+            ))
             .on_prepaint(move |bounds, window, cx| {
                 if !editor.focus_handle(cx).is_focused(window) {
                     last.set(None);

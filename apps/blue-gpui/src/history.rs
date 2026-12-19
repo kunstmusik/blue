@@ -72,6 +72,23 @@ impl ScoreSelection {
     }
 }
 
+fn instrument_label(old: &InstrumentEdit, next: &InstrumentEdit) -> &'static str {
+    let changed =
+        |old: Option<&str>, next: Option<&str>| next.is_some_and(|value| old != Some(value));
+    match (
+        old.text != next.text,
+        changed(old.global_orc.as_deref(), next.global_orc.as_deref()),
+        changed(old.global_sco.as_deref(), next.global_sco.as_deref()),
+        changed(old.comment.as_deref(), next.comment.as_deref()),
+    ) {
+        (true, false, false, false) => "Edit GenericInstrument body",
+        (false, true, false, false) => "Edit GenericInstrument global orchestra",
+        (false, false, true, false) => "Edit GenericInstrument global score",
+        (false, false, false, true) => "Edit GenericInstrument comments",
+        _ => "Edit GenericInstrument fields",
+    }
+}
+
 struct Step {
     selection: Option<Box<ScoreSelection>>,
     inverse: UndoRecord,
@@ -113,15 +130,11 @@ impl ProjectHistory {
         base: &ProjectPatch,
         title: String,
         score: String,
-        body: Option<String>,
+        instrument: Option<InstrumentEdit>,
     ) -> Result<Option<ChangeKind>, CommandError> {
-        let instrument = match (&base.edit.instrument, body) {
-            (Some(old), Some(text)) => Some(InstrumentEdit {
-                target: old.target.clone(),
-                text,
-                ..Default::default()
-            }),
-            (None, None) => None,
+        let label = match (&base.edit.instrument, &instrument) {
+            (Some(old), Some(next)) if old.target == next.target => instrument_label(old, next),
+            (None, None) => "Edit project",
             _ => return Err(CommandError::InstrumentDraftMismatch),
         };
         let patch = ProjectPatch {
@@ -134,7 +147,7 @@ impl ProjectHistory {
                 instrument,
             },
         };
-        self.perform(ProjectOperation::Text(patch), "Edit project", &[], None)
+        self.perform(ProjectOperation::Text(patch), label, &[], None)
     }
 
     pub(crate) fn perform(
@@ -163,7 +176,8 @@ impl ProjectHistory {
                 score,
                 instrument,
             } => match (title, score, instrument) {
-                (false, false, true) => "Edit GenericInstrument body",
+                (false, false, true) if label == "Edit project" => "Edit GenericInstrument body",
+                (false, false, true) => label,
                 (false, true, true) => "Edit score and instrument",
                 (true, false, true) => "Edit project title and instrument",
                 (true, true, true) => "Edit project title, score and instrument",
@@ -282,6 +296,45 @@ mod tests {
             assert_eq!(h.document().project().unwrap().save_xml(), before);
         }
     }
+    #[test]
+    fn editing_instrument_comments_has_its_own_history_label() {
+        let mut h = opened();
+        let mut base = base(&h);
+        let original = h.document().instrument_targets().remove(0);
+        let old = InstrumentEdit {
+            target: original.id.clone(),
+            text: original.text.clone().unwrap(),
+            comment: original.comment.clone(),
+            global_orc: original.global_orc.clone(),
+            global_sco: original.global_sco.clone(),
+        };
+        base.edit.instrument = Some(old.clone());
+        let next = InstrumentEdit {
+            comment: Some("One\n\tTwo".into()),
+            ..old
+        };
+        let title = base.edit.title.clone().unwrap();
+        let score = base.edit.score_text.clone().unwrap();
+
+        assert!(
+            h.commit(&base, title, score, Some(next.clone()))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(h.undo_label(), Some("Edit GenericInstrument comments"));
+        assert!(h.dirty());
+        let edited = h.document().instrument_targets().remove(0);
+        assert_eq!(edited.id, original.id);
+        assert_eq!(edited.comment, next.comment);
+
+        h.travel(false).unwrap();
+        assert_eq!(h.redo_label(), Some("Edit GenericInstrument comments"));
+        assert_eq!(h.document().instrument_targets().remove(0), original);
+        assert!(!h.dirty());
+        h.travel(true).unwrap();
+        assert_eq!(h.document().instrument_targets().remove(0), edited);
+    }
+
     #[test]
     fn branch_and_checkpoint_preserve_identity() {
         let mut h = opened();

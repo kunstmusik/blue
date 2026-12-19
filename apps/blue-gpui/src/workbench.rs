@@ -378,12 +378,21 @@ impl Workbench {
                     timeline_pane = Some(tab.clone());
                     center.push(tab);
                     let orchestra = cx.new(|cx| Orchestra::new(preview.clone(), cx));
-                    center.push(pane(
+                    let orchestra_tab = pane(
                         PanelKey::Orchestra,
                         orchestra,
                         PaneFocus::TrackContainer,
                         cx,
+                    );
+                    subscriptions.push(Self::subscribe_main(
+                        cx,
+                        &orchestra_tab,
+                        window,
+                        |this, _, _: &PaneActivity, window, cx| {
+                            this.reflow(window, cx);
+                        },
                     ));
+                    center.push(orchestra_tab);
                     score_editor = Some(ScorePanel::install(
                         &preview,
                         &area,
@@ -887,7 +896,7 @@ impl Workbench {
             },
             _ => false,
         };
-        let focused = self.detached_draft_handles(cx);
+        let focused = self.detached_draft_editors(cx);
         let changed = preview.update(cx, |p, cx| {
             p.command(
                 cmd,

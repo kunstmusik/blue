@@ -456,14 +456,18 @@ back across a committed change. Local text undo covers the current draft.
 
 ### Edit an instrument
 
-Open **Orchestra** and select a numbered assignment. The arrangement lists
-disabled assignments with **Off**. A GenericInstrument opens its Csound body
-in the editor. On the starter, try changing `aTone poscil aEnv, p4` to
-`aTone poscil aEnv, p4 * 0.5` and applying it. The instrument now plays an
-octave lower. **Generated CSD** shows the updated body.
+Open **Orchestra** with Cmd/Ctrl+2 and select an assignment. A tick in **Use**
+marks an enabled instrument. Drag the divider or use its arrow keys to resize.
+Narrow panes stack the arrangement over the editor. Scroll to reach the rest
+of a small pane when zoomed in.
 
-Other instrument classes appear as read-only entries. Names, global code,
-opcodes and assignment settings are preserved in the project.
+For a GenericInstrument, choose **Instrument**, **Global Orc**, **Global Sco**
+or **Comments**. The **UDO** tab displays embedded opcodes for inspection.
+On the starter, change `aTone poscil aEnv, p4` to `aTone poscil aEnv, p4 * 0.5`
+and apply. **Generated CSD** shows the updated body and the next playback
+sounds an octave lower. Editing does not replace code in a running engine.
+
+Other instrument classes keep their data and have no GenericInstrument editor.
 
 ### Apply and save
 

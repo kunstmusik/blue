@@ -1,3 +1,5 @@
+mod tabs;
+
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::{init, open};
 use crate::{Input, zoom};

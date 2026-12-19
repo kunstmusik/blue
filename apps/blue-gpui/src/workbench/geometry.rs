@@ -51,6 +51,9 @@ impl Workbench {
         .max(px(0.));
         let height = body_height - rail_extent(DockPlacement::Bottom, rail.height);
 
+        let orchestra = self
+            .pane_for(PanelKey::Orchestra, cx)
+            .map(|pane| PanelId::from(pane.entity_id()));
         let score_editor = self
             .pane_for(PanelKey::ScoreEditor, cx)
             .map(|pane| PanelId::from(pane.entity_id()));
@@ -70,6 +73,19 @@ impl Workbench {
                     // entire half of a short viewport before drawing any notes.
                     (px(96.) * scale).min((height - PANEL_MIN_SIZE).max(px(0.)))
                 });
+            // At high zoom the score editor's preferred minimum can leave
+            // only the center tab bar. Share the height when Orchestra is
+            // active so both its table and code remain scrollable.
+            let browsing_orchestra = orchestra.is_some_and(|id| {
+                locations::locate(area, id)
+                    .is_some_and(|slot| slot.placement == DockPlacement::Center)
+                    && locations::selected(area, id)
+            });
+            let score_editor_min = if browsing_orchestra {
+                score_editor_min.min(height * 0.5)
+            } else {
+                score_editor_min
+            };
             let center_height = match self.playback {
                 Playback::Project(_) => reserve(height).min(height - score_editor_min),
                 _ => reserve(height).max((px(84.) * scale).min(height)),
@@ -128,7 +144,11 @@ impl Workbench {
                     continue;
                 };
                 let size = if placement == DockPlacement::Bottom {
-                    if same_geometry && extent.applied.is_some() && extent.resized_at.is_some() {
+                    if same_geometry
+                        && extent.applied.is_some()
+                        && extent.resized_at.is_some()
+                        && (!browsing_orchestra || actual <= height - center_height)
+                    {
                         // Kit has already settled a splitter resize. Keep it
                         // through its own notification and later tab selections.
                         extent.applied = Some(actual);

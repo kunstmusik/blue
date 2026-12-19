@@ -98,6 +98,12 @@ pub(crate) mod palette {
 
 pub(crate) fn apply_theme(cx: &mut App) {
     Theme::update(cx, |t| {
+        // Kit ties blur subscriptions to the window that created an input.
+        // A buffer can move to another frame with its undo stack intact.
+        // Bound caret timers even when that frame owns the eventual blur.
+        t.cursor_blink = t
+            .cursor_blink
+            .with_idle_timeout(std::time::Duration::from_secs(5));
         t.background = rgb(palette::BACKGROUND).into();
         t.foreground = rgb(palette::FOREGROUND).into();
         t.muted_foreground = rgb(palette::MUTED).into();

@@ -1,169 +1,332 @@
-//! The draft owns the body editor. This dock only selects and displays it.
+//! The project owns selection and draft buffers. Orchestra presents those
+//! buffers and owns the local split and the tab to return to from Comments.
+mod arrangement;
+mod split;
+
 use crate::panels::CodeViewport;
-use crate::project::{ProjectEditor, Target};
-use crate::style::palette;
+use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
+use crate::style::{palette, unit};
+use blue_data::project::InstrumentTarget;
 use gpui_kit::{
-    component::{ActiveTheme, tooltip::Tooltip},
+    base::{Tab, Tabs},
+    component::{ActiveTheme, input::Editor},
     prelude::FluentBuilder,
     *,
 };
 
+const EDITOR_FILL: u32 = 0x0d1524;
+
+type TabItem = (&'static str, &'static str, InstrumentTab);
+
+const EDITOR_TABS: [TabItem; 4] = [
+    ("orchestra-tab-body", "Instrument", InstrumentTab::Body),
+    ("orchestra-tab-udo", "UDO", InstrumentTab::Udo),
+    (
+        "orchestra-tab-global-orc",
+        "Global Orc",
+        InstrumentTab::GlobalOrc,
+    ),
+    (
+        "orchestra-tab-global-sco",
+        "Global Sco",
+        InstrumentTab::GlobalSco,
+    ),
+];
+
 pub(super) struct Orchestra {
     project: Entity<ProjectEditor>,
     viewport: CodeViewport,
+    inner_tab: InstrumentTab,
+    split: split::Split,
 }
 
 impl Orchestra {
     pub(super) fn new(project: Entity<ProjectEditor>, cx: &mut Context<Self>) -> Self {
-        cx.subscribe(&project, |_, _, _: &crate::project::DraftReplaced, cx| {
-            cx.notify()
-        })
-        .detach();
+        cx.subscribe(&project, |_, _, _: &DraftReplaced, cx| cx.notify())
+            .detach();
         Self {
             project,
             viewport: Default::default(),
+            inner_tab: InstrumentTab::Body,
+            split: split::Split::new(cx),
         }
+    }
+
+    fn activate_tab(
+        &mut self,
+        owner: &str,
+        tab: InstrumentTab,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let project = self.project.read(cx);
+        if project.selected_instrument() != Some(owner) {
+            return;
+        }
+        let active = project.instrument_tab();
+        if tab == InstrumentTab::Comments && active != InstrumentTab::Comments {
+            self.inner_tab = active;
+        }
+        self.project.update(cx, |project, cx| {
+            project.set_instrument_tab(tab, window, cx)
+        });
+        cx.notify();
+    }
+
+    fn tabs(
+        &self,
+        strip: &'static str,
+        owner: &str,
+        tabs: &[TabItem],
+        active: InstrumentTab,
+        cx: &Context<Self>,
+    ) -> Tabs {
+        Tabs::new(strip)
+            .flex()
+            .flex_wrap()
+            .flex_none()
+            .min_w_0()
+            .min_h(unit(35.))
+            .px(unit(8.))
+            .gap_x(unit(4.))
+            .bg(rgb(palette::SIDEBAR))
+            .text_size(unit(13.))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .children(tabs.iter().map(|&(selector, label, tab)| {
+                let owner = owner.to_owned();
+                let selected = active == tab;
+                Tab::new(selector)
+                    .debug_selector(move || selector.into())
+                    .accessibility_label(label)
+                    .selected(selected)
+                    .relative()
+                    .flex_none()
+                    .max_w_full()
+                    .h(unit(34.))
+                    .px(unit(12.))
+                    .pb(unit(2.))
+                    .text_color(rgb(if selected {
+                        palette::BRIGHT
+                    } else {
+                        palette::MUTED
+                    }))
+                    .cursor_pointer()
+                    .hover(|style| style.text_color(rgb(palette::BRIGHT)))
+                    .focus_visible(|style| style.bg(rgb(palette::BUTTON)))
+                    .child(div().truncate().child(label))
+                    .when(selected, |tab| {
+                        tab.child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .right_0()
+                                .bottom_0()
+                                .h(unit(2.))
+                                .bg(rgb(palette::PRIMARY)),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate_tab(&owner, tab, window, cx);
+                    }))
+            }))
+    }
+
+    fn editor(
+        &self,
+        project: &ProjectEditor,
+        item: Option<&InstrumentTarget>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let panel = div()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .bg(rgb(palette::BACKGROUND))
+            .debug_selector(|| "orchestra-editor".into());
+
+        let Some(item) = item else {
+            return panel
+                .child(editor_header())
+                .child(guidance("This project has no assigned instruments.".into()));
+        };
+        let Some(_) = project.instrument_editor(InstrumentTab::Body) else {
+            let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
+            return panel.child(editor_header()).child(guidance(format!(
+                "{kind} editing is unavailable. Select a GenericInstrument to edit Csound text."
+            )));
+        };
+
+        let active = project.instrument_tab();
+        let in_comments = active == InstrumentTab::Comments;
+        let inner = if in_comments { self.inner_tab } else { active };
+        let outer = [
+            ("orchestra-tab-editor", "Instrument Editor", inner),
+            (
+                "orchestra-tab-comments",
+                "Comments",
+                InstrumentTab::Comments,
+            ),
+        ];
+        panel
+            .child(self.tabs("orchestra-editor-tabs", &item.id, &outer, active, cx))
+            .when(!in_comments, |el| {
+                el.child(self.tabs("orchestra-code-tabs", &item.id, &EDITOR_TABS, active, cx))
+            })
+            .child(if active == InstrumentTab::Udo {
+                udo_view(item.udo_code.as_deref().unwrap_or_default(), cx)
+            } else if let Some(input) = project.instrument_editor(active) {
+                if in_comments {
+                    comments_view(input, cx)
+                } else {
+                    let (selector, label) = match active {
+                        InstrumentTab::GlobalOrc => {
+                            ("instrument-global-orc", "Global orchestra code")
+                        }
+                        InstrumentTab::GlobalSco => ("instrument-global-sco", "Global score code"),
+                        _ => ("instrument-body", "GenericInstrument body"),
+                    };
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .p(unit(12.))
+                        .child(
+                            code_frame().py(unit(8.)).child(
+                                self.viewport
+                                    .element_with(input, label, |editor| {
+                                        editor
+                                            .appearance(false)
+                                            .bg(rgb(EDITOR_FILL))
+                                            .line_height(unit(18.2))
+                                    })
+                                    .debug_selector(move || selector.into()),
+                            ),
+                        )
+                }
+            } else {
+                guidance("Select another instrument tab.".into())
+            })
     }
 }
 
 impl Render for Orchestra {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.project.read(cx);
-        let selected = p.selected_instrument();
-        let current = p
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let project = self.project.read(cx);
+        let selected = project.selected_instrument();
+        let current = project
             .instruments()
             .iter()
-            .find(|i| Some(i.id.as_str()) == selected);
-        let body = p.draft.as_ref().and_then(|d| d.body.as_ref());
-        let bg = cx.theme().background;
-        let border = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
-
-        div()
-            .size_full()
-            .flex()
-            .bg(bg)
-            .debug_selector(|| "orchestra".into())
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .w(relative(0.32))
-                    .max_w(rems(15.))
-                    .min_w_0()
-                    .bg(rgb(palette::SIDEBAR))
-                    .border_r_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .px_2()
-                            .py_2()
-                            .truncate()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Arrangement"),
-                    )
-                    .child(
-                        div()
-                            .id("assignments")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .children(p.instruments().iter().enumerate().map(|(i, assignment)| {
-                                let id = assignment.id.clone();
-                                let kind = assignment
-                                    .kind
-                                    .rsplit('.')
-                                    .next()
-                                    .unwrap_or(assignment.kind);
-                                let enabled = if assignment.enabled { "" } else { "Off  ·  " };
-                                let name =
-                                    format!("{}   {}", assignment.arrangement_id, assignment.name);
-                                let detail = format!("{enabled}{kind}");
-                                let tip = format!("{name}\n{detail}");
-                                div()
-                                    .id(("instrument", i))
-                                    .debug_selector(|| format!("instrument-{i}"))
-                                    .px_2()
-                                    .py_2()
-                                    .cursor_pointer()
-                                    .overflow_hidden()
-                                    .border_l_2()
-                                    .border_color(rgb(palette::SIDEBAR))
-                                    .when(selected == Some(id.as_str()), |row| {
-                                        row.bg(rgb(palette::SELECTED_TAB)).border_color(cx.theme().primary)
-                                    })
-                                    .hover(|row| row.bg(rgb(palette::BUTTON_HOVER)))
-                                    .child(div().truncate().child(name))
-                                    .child(
-                                        div()
-                                            .truncate()
-                                            .text_color(muted)
-                                            .text_size(rems(0.75))
-                                            .child(detail),
-                                    )
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(tip.clone()).build(window, cx)
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, window, _| {
-                                        window.prevent_default()
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.project.update(cx, |p, cx| {
-                                            p.request_switch(
-                                                Target::Instrument(id.clone()),
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                    }))
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w_0()
-                    .bg(rgb(palette::CANVAS))
-                    .when_some(current, |el, item| {
-                        el.child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .truncate()
-                                .bg(rgb(palette::PANEL_HEADER))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(format!(
-                                    "{}   {}  ·  {}",
-                                    item.arrangement_id,
-                                    item.name,
-                                    if body.is_some() {
-                                        "Instrument body"
-                                    } else {
-                                        "Read only"
-                                    }
-                                )),
-                        )
-                    })
-                    .when_some(body, |el, editor| {
-                        el.child(
-                            self.viewport
-                                .element(editor, "GenericInstrument body")
-                                .debug_selector(|| "instrument-body".into()),
-                        )
-                    })
-                    .when(body.is_none(), |el| {
-                        let guidance = match current {
-                            None => "This project has no assigned instruments.".to_string(),
-                            Some(i) => {
-                                let kind = i.kind.rsplit('.').next().unwrap_or(i.kind);
-                                format!("{kind} editing is unavailable. Its data is preserved. Select a GenericInstrument to edit Csound text.")
-                            }
-                        };
-                        el.child(div().id("instrument-info").debug_selector(|| "instrument-info".into())
-                            .flex_1().min_h_0().overflow_y_scroll().p_3().text_color(muted).child(guidance))
-                    }),
-            )
+            .find(|item| selected == Some(item.id.as_str()));
+        self.split.element(
+            self.arrangement(project.instruments(), selected, cx),
+            self.editor(project, current, cx),
+            window,
+            cx,
+        )
     }
+}
+
+fn editor_header() -> Div {
+    div()
+        .h(unit(35.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .px(unit(12.))
+        .bg(rgb(palette::SIDEBAR))
+        .text_color(rgb(palette::MUTED))
+        .text_size(unit(13.))
+        .border_b_1()
+        .border_color(rgb(palette::SURFACE_EDGE))
+        .child(div().truncate().child("Instrument Editor"))
+}
+
+fn guidance(message: String) -> Div {
+    div().flex().flex_col().flex_1().min_h_0().child(
+        div()
+            .id("instrument-info")
+            .debug_selector(|| "instrument-info".into())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .p(unit(16.))
+            .text_size(unit(13.))
+            .line_height(unit(16.))
+            .text_color(rgb(palette::MUTED))
+            .child(message),
+    )
+}
+
+fn code_frame() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_hidden()
+        .rounded(unit(8.))
+        .border_1()
+        .border_color(rgb(palette::SURFACE_EDGE))
+        .bg(rgb(EDITOR_FILL))
+}
+
+fn udo_view(code: &str, cx: &App) -> Div {
+    let content = if code.is_empty() {
+        guidance("No embedded UDOs.".into()).into_any_element()
+    } else {
+        div()
+            .id("embedded-udo-code")
+            .flex_1()
+            .min_h_0()
+            .overflow_scroll()
+            .p(unit(12.))
+            .font_family(cx.theme().mono_font_family.clone())
+            .text_size(unit(13.))
+            .line_height(unit(18.2))
+            .text_color(rgb(palette::EMPHASIS))
+            .children(code.lines().map(|line| {
+                div()
+                    .min_h(unit(18.2))
+                    .whitespace_nowrap()
+                    .child(line.to_owned())
+            }))
+            .into_any_element()
+    };
+    div()
+        .debug_selector(|| "instrument-udo".into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .p(unit(12.))
+        .child(code_frame().child(content))
+}
+
+fn comments_view(input: &Entity<gpui_kit::component::input::EditorState>, cx: &App) -> Div {
+    div()
+        .debug_selector(|| "instrument-comments".into())
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_h_0()
+        .p(unit(16.))
+        .child(
+            Editor::new(input)
+                .aria_label("Instrument comments")
+                .appearance(false)
+                .bordered(false)
+                .h(relative(1.))
+                .font_family(cx.theme().font_family.clone())
+                .text_size(unit(13.))
+                .line_height(unit(16.))
+                .px(unit(4.))
+                .py(unit(4.))
+                .rounded(unit(8.))
+                .border_1()
+                .border_color(rgb(palette::SURFACE_EDGE))
+                .bg(rgb(arrangement::INPUT)),
+        )
 }

@@ -1,8 +1,8 @@
 use super::file::ProjectFile;
 use crate::history::{CommandError, ProjectHistory};
 use blue_data::project::{
-    ChangeKind, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation, ProjectPatch,
-    ScoreTarget, Transport,
+    ChangeKind, InstrumentEdit, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation,
+    ProjectPatch, ScoreTarget, Transport,
 };
 use std::{
     io,
@@ -24,7 +24,7 @@ pub(super) enum Edit<'a> {
         base: &'a ProjectPatch,
         title: String,
         score: String,
-        body: Option<String>,
+        instrument: Option<InstrumentEdit>,
     },
     Operation(ProjectOperation, &'static str, Option<&'a str>),
     Undo,
@@ -265,8 +265,8 @@ impl ProjectSession {
                 base,
                 title,
                 score,
-                body,
-            } => history.commit(base, title, score, body),
+                instrument,
+            } => history.commit(base, title, score, instrument),
             Edit::Operation(operation, label, editor) => {
                 history.perform(operation, label, &self.selected, editor)
             }
@@ -367,7 +367,7 @@ mod tests {
             base,
             title: title.into(),
             score: base.edit.score_text.clone().unwrap(),
-            body: None,
+            instrument: None,
         }
     }
 

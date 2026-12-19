@@ -12,7 +12,7 @@ use blue_data::project::{
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::Draft;
-pub(crate) use draft::{Selection, Target};
+pub(crate) use draft::{InstrumentTab, Selection, Target};
 use gpui_kit::*;
 use session::{Edit, ProjectSession, Publication, Save};
 use std::path::{Path, PathBuf};
@@ -64,6 +64,7 @@ pub struct ProjectEditor {
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
+    instrument_tab: InstrumentTab,
     pub(crate) message: String,
     prompt: Option<u64>,
     // A closed prompt still invalidates requests captured before it opened.
@@ -76,6 +77,7 @@ impl ProjectEditor {
         Self {
             session,
             draft: None,
+            instrument_tab: InstrumentTab::default(),
             clipboard: None,
             piano_note_clipboard: None,
             inspection: None,
@@ -263,10 +265,7 @@ impl ProjectEditor {
                 base: &draft.base,
                 title: draft.title.read(cx).value().to_string(),
                 score: draft.score.read(cx).value().to_string(),
-                body: draft
-                    .body
-                    .as_ref()
-                    .map(|body| body.read(cx).value().to_string()),
+                instrument: draft.instrument_edit(cx),
             },
         };
         let outcome = match self.session.execute(edit, save, || stop(cx)) {
