@@ -7,6 +7,7 @@ use super::{
     editing::TextOrigin,
     instrument::editing::ArrangementAction,
     markers::MarkerAction,
+    mixer::MixerAction,
     score::{
         layers::LayerAction, object_properties::ObjectPropertiesAction,
         pattern_grid::PatternGridAction, piano::PianoRollAction, placement::PlacementAction,
@@ -83,6 +84,7 @@ pub enum ProjectOperation {
     Structure(super::StructurePatch),
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
+    Mixer(super::MixerPatch),
     Layer(super::LayerPatch),
     Selection(super::SelectionPatch),
     ObjectProperties(super::ObjectPropertiesPatch),
@@ -100,6 +102,7 @@ pub enum ChangeKind {
     },
     Transport,
     Marker,
+    Mixer,
     Placement,
     Structure(super::StructureChange),
     Selection(super::SelectionChange),
@@ -157,6 +160,7 @@ enum UndoOperation {
         action: PlacementAction,
     },
     Marker(MarkerAction),
+    Mixer(MixerAction),
     Layer {
         target: String,
         action: LayerAction,
@@ -195,6 +199,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::Transport(patch.range),
+            ),
+            Self::Mixer(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Mixer(MixerAction::Edit(patch.op)),
             ),
             Self::Marker(patch) => (
                 patch.document,
@@ -314,6 +323,7 @@ impl ProjectDocument {
             UndoOperation::Arrangement(action) => self.swap_arrangement(action)?,
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,
+            UndoOperation::Mixer(action) => self.swap_mixer(action)?,
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
             UndoOperation::Structure(action) => self.swap_structure(action)?,
             UndoOperation::Selection(action) => self.swap_selection(action)?,

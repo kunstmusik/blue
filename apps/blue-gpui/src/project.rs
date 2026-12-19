@@ -35,6 +35,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Text(_) => "Edit project",
             ProjectOperation::Arrangement(p) => p.op.label(),
             ProjectOperation::Marker(p) => p.op.label(),
+            ProjectOperation::Mixer(p) => p.op.label(),
             ProjectOperation::Layer(p) => p.op.label(),
             ProjectOperation::Placement(p) => p.op.label(),
             ProjectOperation::ObjectProperties(p) => p.op.label(),
@@ -268,6 +269,13 @@ impl ProjectEditor {
                 instrument: draft.instrument_edit(cx),
             },
         };
+        let mixer_enabled = |session: &ProjectSession| {
+            session
+                .document()
+                .and_then(|doc| doc.project())
+                .is_some_and(|data| data.mixer_enabled())
+        };
+        let was_enabled = mixer_enabled(&self.session);
         let outcome = match self.session.execute(edit, save, || stop(cx)) {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -297,7 +305,8 @@ impl ProjectEditor {
                     | ChangeKind::Structure(_)
                     | ChangeKind::Selection(_)
             )
-        ) {
+        ) || was_enabled != mixer_enabled(&self.session)
+        {
             cx.emit(ScoreChanged);
         }
         let changed = outcome.change.is_some();

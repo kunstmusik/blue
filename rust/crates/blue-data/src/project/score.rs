@@ -73,6 +73,38 @@ pub(super) struct RenderedNotes {
     pub(super) duration: f64,
 }
 
+impl super::BlueData {
+    pub(super) fn references_automation(&self, ids: &HashSet<&str>) -> bool {
+        !self.automation_ids().is_disjoint(ids)
+    }
+
+    pub(super) fn automation_ids(&self) -> HashSet<&str> {
+        use nodes::{ScoreNode, ScoreNodeKind};
+        fn collect<'a>(node: ScoreNode<'a>, ids: &mut HashSet<&'a str>) {
+            if let ScoreNodeKind::Layer(layer) = node.0 {
+                ids.extend(layer.automation_ids.iter().map(String::as_str));
+            }
+            for child in node.children() {
+                collect(child, ids);
+            }
+        }
+        let mut ids = HashSet::new();
+        for node in self.score.group_nodes() {
+            collect(node, &mut ids);
+        }
+        for object in self
+            .score
+            .library
+            .iter()
+            .map(|(_, object)| object)
+            .chain(self.live.sounds())
+        {
+            collect(ScoreNode(ScoreNodeKind::Placement(object)), &mut ids);
+        }
+        ids
+    }
+}
+
 impl Score {
     fn track_flags_use_mixer(&self, mixer_enabled: bool) -> bool {
         mixer_enabled && matches!(self.mute_solo_mode, MuteSoloMode::Audio)
@@ -238,31 +270,6 @@ impl Score {
             })
             .flatten()
             .flat_map(|layer| layer.id.as_deref().into_iter().chain([layer.name.as_str()]))
-    }
-
-    pub(super) fn references_automation(&self, ids: &HashSet<&str>) -> bool {
-        !self.automation_ids().is_disjoint(ids)
-    }
-
-    pub(super) fn automation_ids(&self) -> HashSet<&str> {
-        use nodes::{ScoreNode, ScoreNodeKind};
-        fn collect<'a>(node: ScoreNode<'a>, ids: &mut HashSet<&'a str>) {
-            if let ScoreNodeKind::Layer(layer) = node.0 {
-                ids.extend(layer.automation_ids.iter().map(String::as_str));
-            }
-            for child in node.children() {
-                collect(child, ids);
-            }
-        }
-        let mut ids = HashSet::new();
-        for node in self.group_nodes().chain(
-            self.library
-                .iter()
-                .map(|(_, object)| ScoreNode(ScoreNodeKind::Placement(object))),
-        ) {
-            collect(node, &mut ids);
-        }
-        ids
     }
 
     pub(super) fn time_context(&self) -> &TimeContext {

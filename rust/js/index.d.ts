@@ -16,6 +16,8 @@ export interface ProjectBindings {
     scoreTargets(): string;
     transport(): string;
     applyTransport(input: string): string;
+    mixerSnapshot(): string;
+    applyMixer(input: string): boolean;
     markerState(): string;
     applyMarker(input: string): boolean;
     applyPlacement(input: string): boolean;
@@ -98,6 +100,47 @@ export interface MarkerPatch {
   document: string;
   revision: number;
   op: MarkerEdit;
+}
+
+export interface MixerEntry {
+  id: string;
+  name: string;
+  kind: 'effect' | 'send';
+  enabled: boolean;
+}
+
+export type MixerTap = 'pre' | 'post';
+
+export interface MixerChannel {
+  kind: 'source' | 'submix' | 'master';
+  group: string;
+  name: string;
+  association: string;
+  output: string;
+  muted: boolean;
+  solo: boolean;
+  level: number;
+  pre: MixerEntry[];
+  post: MixerEntry[];
+}
+
+export interface MixerSnapshot {
+  enabled: boolean;
+  extraRenderTime: number;
+  channels: MixerChannel[];
+}
+
+export type MixerEdit =
+  | { type: 'setEnabled'; enabled: boolean }
+  | { type: 'setEntryEnabled'; target: string; enabled: boolean }
+  /** Destination slot in the specified tap before removing the source entry. */
+  | { type: 'moveEntry'; target: string; tap: MixerTap; index: number }
+  | { type: 'removeEntry'; target: string };
+
+export interface MixerPatch {
+  document: string;
+  revision: number;
+  op: MixerEdit;
 }
 
 export type PlacementEdit =
@@ -617,6 +660,8 @@ export class BlueProject {
   patch(target: string | null, change: ProjectEdit): ProjectPatch;
   transport(): { patch: TransportPatch; markers: [string, number][]; scoreEnd: number };
   applyTransport(patch: TransportPatch): TransportPatch;
+  mixerSnapshot(): MixerSnapshot;
+  applyMixer(patch: MixerPatch): boolean;
   markerState(): MarkerState;
   applyMarker(patch: MarkerPatch): boolean;
   applyPlacement(patch: PlacementPatch): boolean;

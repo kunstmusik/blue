@@ -380,6 +380,65 @@ mod tests {
     }
 
     #[test]
+    fn bypass_uses_one_history_step_and_only_stops_a_changed_project() {
+        use blue_data::project::{EditError, MixerEdit};
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mixer.blue");
+        fs::write(
+            &file,
+            include_str!("../../../../rust/crates/blue-data/tests/mixer-insert-study.blue"),
+        )
+        .unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None);
+        let snapshot = |s: &ProjectSession| s.document().unwrap().mixer_snapshot();
+        let master = snapshot(&session).channels.pop().unwrap();
+        let original = session.csd.clone().unwrap();
+        let edit = |s: &ProjectSession, enabled| {
+            let op = MixerEdit::SetEntryEnabled {
+                target: master.pre[0].id.clone(),
+                enabled,
+            };
+            let label = op.label();
+            Edit::Operation(
+                ProjectOperation::Mixer(s.document().unwrap().mixer_patch(op)),
+                label,
+                None,
+            )
+        };
+        let stale = edit(&session, false);
+        let stops = std::cell::Cell::new(0);
+        let stop = || stops.set(stops.get() + 1);
+        let unchanged = session.execute(edit(&session, true), None, stop).unwrap();
+        assert!(unchanged.change.is_none());
+        assert_eq!(stops.get(), 0);
+        let committed = session
+            .execute(edit(&session, false), Some(Save::Existing), stop)
+            .unwrap();
+        assert_eq!(committed.publication.unwrap(), Publication::Saved);
+        assert_ne!(session.csd.as_ref(), Some(&original));
+        assert!(!session.history().unwrap().dirty());
+        let reopened = ProjectSession::open(file, true, None);
+        let saved = snapshot(&reopened).channels.pop().unwrap();
+        assert!(!saved.pre[0].enabled && saved.post[0].enabled);
+        assert_eq!(session.csd, reopened.csd);
+        assert!(matches!(
+            session.execute(stale, None, stop),
+            Err(CommandError::Edit(EditError::StaleRevision))
+        ));
+        assert_eq!(stops.get(), 1);
+        session.execute(Edit::Undo, None, stop).unwrap();
+        assert_eq!(session.csd.as_ref(), Some(&original));
+        assert!(session.history().unwrap().dirty());
+        let restored = snapshot(&session).channels.pop().unwrap();
+        assert_eq!(restored.pre[0].id, master.pre[0].id);
+        assert!(restored.pre[0].enabled && restored.post[0].enabled);
+        session.execute(Edit::Redo, None, stop).unwrap();
+        assert_eq!(session.csd, reopened.csd);
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(stops.get(), 3);
+    }
+
+    #[test]
     fn arrangement_history_restores_the_saved_assignment_and_only_stops_on_change() {
         use blue_data::project::ArrangementEdit;
 

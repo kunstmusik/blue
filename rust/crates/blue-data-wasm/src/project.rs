@@ -98,6 +98,19 @@ impl Project {
         Ok(serde_json::to_string(&inverse)?)
     }
 
+    /// The IDs in this projection belong to the current open document.
+    #[wasm_bindgen(js_name=mixerSnapshot)]
+    pub fn mixer_snapshot(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.mixer_snapshot())?)
+    }
+
+    #[wasm_bindgen(js_name=applyMixer)]
+    pub fn apply_mixer(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::Mixer(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Return a detached JSON marker and snap snapshot for the current revision.
     #[wasm_bindgen(js_name=markerState)]
     pub fn marker_state(&self) -> Result<String, JsError> {

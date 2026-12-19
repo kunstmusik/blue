@@ -21,6 +21,10 @@ mod metadata;
 mod midi;
 mod migration;
 mod mixer;
+pub use mixer::{
+    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPatch,
+    MixerSnapshot, MixerTap,
+};
 mod opcode;
 mod properties;
 mod resource;
@@ -226,6 +230,11 @@ pub struct BlueData {
 }
 
 impl BlueData {
+    /// Mixer activation also determines where audio-mode track flags come from.
+    pub fn mixer_enabled(&self) -> bool {
+        self.mixer.enabled
+    }
+
     fn read(xml: &str, id_prefix: &str, warnings: &mut Vec<Issue>) -> Result<Self> {
         let mut root = Element::parse(xml)?;
         migration::prepare(&mut root, warnings)?;

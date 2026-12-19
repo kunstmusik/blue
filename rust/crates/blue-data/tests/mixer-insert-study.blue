@@ -1,0 +1,111 @@
+<blueData version="2.10.1">
+  <projectProperties>
+    <title>Mixer insert study</title>
+    <sampleRate>44100</sampleRate><ksmps>64</ksmps><channels>2</channels><useZeroDbFS>true</useZeroDbFS><zeroDbFS>1</zeroDbFS>
+    <diskSampleRate>44100</diskSampleRate><diskKsmps>1</diskKsmps><diskChannels>2</diskChannels><diskUseZeroDbFS>true</diskUseZeroDbFS><diskZeroDbFS>1</diskZeroDbFS>
+  </projectProperties>
+  <arrangement>
+    <instrumentAssignment arrangementId="1" isEnabled="true">
+      <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+        <name>Sine</name>
+        <instrumentText>aTone poscil 0.16, 440
+blueMixerOut aTone, aTone</instrumentText>
+      </instrument>
+    </instrumentAssignment>
+  </arrangement>
+  <mixer>
+    <enabled>true</enabled>
+    <extraRenderTime>0</extraRenderTime>
+    <channelList list="channels">
+      <channel><name>1</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+      </channel>
+    </channelList>
+    <channelList list="subChannels">
+      <channel><name>Bus</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+        <effectsChain bin="pre"/><effectsChain bin="post"/>
+      </channel>
+    </channelList>
+    <channel>
+      <name>Master</name><outChannel>Master</outChannel><level>0</level><muted>false</muted><solo>false</solo>
+      <effectsChain bin="pre">
+        <effect>
+          <style>CLASSIC</style>
+          <name>Gain</name>
+          <enabled>true</enabled>
+          <numIns>2</numIns><numOuts>2</numOuts>
+          <code>; Master Pre gain
+aout1 = ain1 * &lt;gain&gt;
+aout2 = ain2 * &lt;gain&gt;</code>
+          <comments>Master Pre gain. Same display name, independent instance.</comments>
+          <opcodeList>
+            <udo><opcodeName>PreScale</opcodeName><outTypes>k</outTypes><inTypes>kk</inTypes>
+              <codeBody>kValue, kGain xin
+xout kValue * kGain</codeBody><comments>Pre example opcode.</comments>
+            </udo>
+          </opcodeList>
+          <graphicInterface editEnabled="false">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" uniqueId="pre-label" version="2">
+                <x>12</x><y>10</y><label>Master Pre</label>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="pre-knob" version="2">
+                <objectName>gain</objectName><x>12</x><y>36</y>
+                <minimum>0</minimum><maximum>1</maximum><value>0.25</value>
+                <label>Gain</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>
+                <valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>
+              </bsbObject>
+            </bsbObject>
+          </graphicInterface>
+          <parameterList><parameter name="gain" uniqueId="master-pre-gain" min="0" max="1" value="0.25" bdresolution="-1"/></parameterList>
+        </effect>
+      </effectsChain>
+      <effectsChain bin="post">
+        <effect>
+          <style>CLASSIC</style>
+          <name>Gain</name>
+          <enabled>true</enabled>
+          <numIns>2</numIns><numOuts>2</numOuts>
+          <code>; Master Post gain
+aout1 = ain1 * &lt;gain&gt;
+aout2 = ain2 * &lt;gain&gt;</code>
+          <comments>Master Post gain. Same display name, independent instance.</comments>
+          <opcodeList>
+            <udo><opcodeName>PostScale</opcodeName><outTypes>k</outTypes><inTypes>kk</inTypes>
+              <codeBody>kValue, kGain xin
+xout kValue * kGain</codeBody><comments>Post example opcode.</comments>
+            </udo>
+          </opcodeList>
+          <graphicInterface editEnabled="false">
+            <bsbObject type="blue.orchestra.blueSynthBuilder.BSBGroup">
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBLabel" uniqueId="post-label" version="2">
+                <x>12</x><y>10</y><label>Master Post</label>
+              </bsbObject>
+              <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="post-knob" version="2">
+                <objectName>gain</objectName><x>12</x><y>36</y>
+                <minimum>0</minimum><maximum>1</maximum><value>0.75</value>
+                <label>Gain</label><labelEnabled>true</labelEnabled><knobWidth>60</knobWidth>
+                <valueDisplayEnabled>true</valueDisplayEnabled><automationAllowed>true</automationAllowed>
+              </bsbObject>
+            </bsbObject>
+          </graphicInterface>
+          <parameterList><parameter name="gain" uniqueId="master-post-gain" min="0" max="1" value="0.75" bdresolution="-1"/></parameterList>
+        </effect>
+      </effectsChain>
+    </channel>
+  </mixer>
+  <score>
+    <soundObject type="blue.soundObject.PolyObject">
+      <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+      <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+      <name>Score</name><timeBehavior>2</timeBehavior>
+      <soundLayer name="Layer 1">
+        <soundObject type="blue.soundObject.GenericScore">
+          <startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime>
+          <subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration>
+          <name>Tone</name><score>i1 0 0.5</score>
+        </soundObject>
+      </soundLayer>
+    </soundObject>
+  </score>
+</blueData>

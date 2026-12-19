@@ -709,6 +709,103 @@ function exerciseArrangement(handle, edits) {
   return { before, steps, reopened, diagnostics: report.diagnostics };
 }
 
+function exerciseMixer(handle, edits) {
+  const save = () => handle.saveXml();
+  const read = () => JSON.parse(handle.mixerSnapshot());
+  const snapshot = () => {
+    const { enabled, channels } = read();
+    const describe = (entries) =>
+      entries.map(({ kind, name, enabled }) => ({ kind, name, enabled }));
+    return {
+      state: {
+        enabled,
+        channels: channels.map(({ kind, name, pre, post }) => ({
+          kind,
+          name,
+          pre: describe(pre),
+          post: describe(post),
+        })),
+      },
+      xml: save(),
+      csd: compilePair(handle, save),
+    };
+  };
+  const ids = () =>
+    read().channels.flatMap(({ pre, post }) => [...pre, ...post].map(({ id }) => id));
+  const initialIds = ids();
+  if (
+    new Set(initialIds).size !== initialIds.length ||
+    initialIds.some((id) => typeof id !== 'string' || !id)
+  )
+    throw new Error('Missing or duplicate mixer target');
+  const master = read().channels.find(({ kind }) => kind === 'master');
+  const source = read().channels.find(({ name }) => name === '1');
+  const targets = { first: master.pre[0].id, second: master.post[0].id, send: source.pre[1].id };
+  const apply = (patch) => handle.applyMixer(JSON.stringify(patch));
+  const { document, revision } = JSON.parse(handle.patch(undefined, '{}'));
+  const op = { type: 'moveEntry', target: targets.first, tap: 'post', index: 0 };
+  const patch = { document, revision, op };
+  const before = snapshot();
+  const original = handle.mixerSnapshot();
+  for (const invalid of [
+    [document, revision, op],
+    { ...patch, op: ['moveEntry', targets.first, 'post', 0] },
+    { ...patch, op: { ...op, index: 0.5 } },
+    { ...patch, op: { ...op, tap: 'input' } },
+    { ...patch, op: { ...op, tap: { post: null } } },
+    { ...patch, op: { ...op, target: JSON.parse(handle.instrumentTargets())[0].id } },
+    { ...patch, op: { ...op, extra: true } },
+    { ...patch, op: { type: 'restore' } },
+    { ...patch, extra: true },
+  ])
+    expectError(() => apply(invalid));
+  if (
+    handle.mixerSnapshot() !== original ||
+    save() !== before.xml ||
+    handle.revision() !== revision
+  )
+    throw new Error('Rejected mixer wire input changed the project');
+
+  let previous = before;
+  let lastPatch;
+  let remaining = initialIds;
+  const steps = edits.map(({ op, changed, rejected }) => {
+    const rev = handle.revision();
+    const wire = op.target === undefined ? op : { ...op, target: targets[op.target] };
+    const patch = { document, revision: rev, op: wire };
+    if (rejected) expectError(() => apply(patch));
+    else if (apply(patch) !== changed) throw new Error('Wrong mixer outcome for ' + op.type);
+    if (changed) {
+      lastPatch = patch;
+      const stale = expectError(() => apply(patch));
+      if (!/stale/i.test(stale.message)) throw stale;
+      if (op.type === 'removeEntry') remaining = remaining.filter((id) => id !== wire.target);
+    }
+    const current = snapshot();
+    const liveIds = ids();
+    if (
+      handle.revision() !== rev + Number(changed) ||
+      (current.xml !== previous.xml) !== changed ||
+      (!changed && JSON.stringify(current) !== JSON.stringify(previous)) ||
+      liveIds.length !== remaining.length ||
+      remaining.some((id) => !liveIds.includes(id))
+    )
+      throw new Error('Wrong mixer revision, contents or identity after ' + op.type);
+    previous = current;
+    return { ...current, changed };
+  });
+
+  const report = JSON.parse(handle.loadXml(previous.xml, 'saved.blue', 'mixer-reload'));
+  if (!report.ok || ids().some((id) => initialIds.includes(id)))
+    throw new Error('Mixer reload failed or reused an entry key');
+  const stale = expectError(() => apply(lastPatch));
+  if (!/wrong document/i.test(stale.message)) throw stale;
+  const reopened = snapshot();
+  if (JSON.stringify(reopened) !== JSON.stringify(previous))
+    throw new Error('Mixer reload changed the snapshot');
+  return { before, steps, reopened, diagnostics: report.diagnostics };
+}
+
 export function exerciseProjects(Project, cases, { canonical, voice }) {
   const handle = new Project();
   const independent = new Project();
@@ -757,6 +854,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         patternGridSteps,
         pianoRollSteps,
         arrangementSteps,
+        mixerSteps,
       }) => {
         const profiles = (p) => ({
           ...(playback && {
@@ -781,6 +879,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
+        if (mixerSteps) return { report, mixer: exerciseMixer(handle, mixerSteps) };
         let reopen;
         function reload(saved) {
           const status = JSON.parse(handle.loadXml(saved, 'saved.blue', 'reload'));

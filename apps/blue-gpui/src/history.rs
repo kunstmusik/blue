@@ -202,6 +202,7 @@ impl ProjectHistory {
             | ChangeKind::PatternRows { .. }
             | ChangeKind::Layer
             | ChangeKind::Marker
+            | ChangeKind::Mixer
             | ChangeKind::Placement
             | ChangeKind::Selection(_)
             | ChangeKind::Structure(_) => label,

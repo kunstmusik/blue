@@ -138,6 +138,16 @@ export class BlueProject {
     return JSON.parse(inverse);
   }
 
+  mixerSnapshot() {
+    return JSON.parse(this.#current().mixerSnapshot());
+  }
+
+  applyMixer(patch) {
+    const changed = this.#current().applyMixer(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   markerState() {
     return JSON.parse(this.#current().markerState());
   }

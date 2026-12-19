@@ -231,7 +231,7 @@ pub(super) fn prepare_removal(
     if parameters
         .iter()
         .any(|parameter| parameter.automation.enabled)
-        || (!ids.is_empty() && project.score.references_automation(&ids))
+        || (!ids.is_empty() && project.references_automation(&ids))
     {
         return Err(EditError::ArrangementAutomationReference);
     }

@@ -1,4 +1,10 @@
 mod automation;
+mod editing;
+pub(super) use editing::MixerAction;
+pub use editing::{
+    MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPatch,
+    MixerSnapshot, MixerTap,
+};
 mod resolution;
 pub(super) use automation::{Automation, Parameter};
 use automation::{PARAMETERS, ParameterDefault};
@@ -95,7 +101,47 @@ pub(super) struct Mixer {
     pub subs: Vec<Channel>,
     pub master: Channel,
 }
+/// Positions within authored channel lists. Phase 52 does not splice those lists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(in crate::project) enum MixerChannelSlot {
+    Source(usize),
+    Submix(usize),
+    Master,
+}
+
 impl Mixer {
+    pub(in crate::project) fn channels(
+        &self,
+    ) -> impl Iterator<Item = (MixerChannelSlot, &Channel)> {
+        self.sources
+            .iter()
+            .enumerate()
+            .map(|(i, channel)| (MixerChannelSlot::Source(i), channel))
+            .chain(
+                self.subs
+                    .iter()
+                    .enumerate()
+                    .map(|(i, channel)| (MixerChannelSlot::Submix(i), channel)),
+            )
+            .chain([(MixerChannelSlot::Master, &self.master)])
+    }
+
+    fn channel(&self, slot: MixerChannelSlot) -> &Channel {
+        match slot {
+            MixerChannelSlot::Source(i) => &self.sources[i],
+            MixerChannelSlot::Submix(i) => &self.subs[i],
+            MixerChannelSlot::Master => &self.master,
+        }
+    }
+
+    pub(in crate::project) fn channel_mut(&mut self, slot: MixerChannelSlot) -> &mut Channel {
+        match slot {
+            MixerChannelSlot::Source(i) => &mut self.sources[i],
+            MixerChannelSlot::Submix(i) => &mut self.subs[i],
+            MixerChannelSlot::Master => &mut self.master,
+        }
+    }
+
     pub(super) fn source_slot(&self, association: &str) -> Option<usize> {
         self.sources
             .iter()

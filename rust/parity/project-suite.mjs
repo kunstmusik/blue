@@ -22,6 +22,7 @@ import { runtimeNames, playbackCases, playbackReference, runtimeReference } from
 import { scoreCases } from './score4.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
+import { mixerCases, mixerReference, verifyMixer } from './mixer52.mjs';
 import { compilePair } from './exercise.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -227,6 +228,16 @@ export function projectSuite(matches, prefixes = new Map()) {
         arrangementSteps,
       });
       expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
+    } else if (options?.mixerSteps) {
+      const { mixerSteps } = options;
+      cases.push({
+        name,
+        xml,
+        edit: {},
+        prefix: prefixes.get(name) ?? randomUUID(),
+        mixerSteps,
+      });
+      expected.push(mixerReference(name, xml, mixerSteps, load));
     } else evaluate(name, xml, options);
   }
   return {
@@ -762,7 +773,7 @@ for (const [category, suites] of Object.entries({
     lineCases,
     machineCases,
   ],
-  orchestra: [orchestraCases, arrangementCases, widgetCases],
+  orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases],
   playback: [playbackCases],
   'blue-x7': [blueX7Cases],
 })) {
@@ -874,6 +885,10 @@ function verifyProjects(host, results, cases, expected) {
       assert.deepEqual(result, reference, label);
       continue;
     }
+    if (reference?.mixer) {
+      verifyMixer(result, reference, label);
+      continue;
+    }
     if (!reference) {
       assert.equal(result.report.ok, false, label);
       const error = result.report.diagnostics.at(-1);
@@ -941,7 +956,12 @@ function verifyProjects(host, results, cases, expected) {
     assert.equal(fromRust.saveToString(), result.edited, label + ' TS re-save');
   }
   const compiled = cases.filter(
-    (test) => test.compile || test.patternGridSteps || test.pianoRollSteps || test.arrangementSteps,
+    (test) =>
+      test.compile ||
+      test.patternGridSteps ||
+      test.pianoRollSteps ||
+      test.arrangementSteps ||
+      test.mixerSteps,
   ).length;
   console.log(
     host +

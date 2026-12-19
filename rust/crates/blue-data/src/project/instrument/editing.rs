@@ -230,13 +230,7 @@ fn reserve_new_bindings(project: &BlueData, slot: usize, next: &mut Builder) {
     }
     // Legacy files can retain lanes whose original owner is missing. New
     // controls must not silently take ownership of those lanes.
-    used.extend(
-        project
-            .score
-            .automation_ids()
-            .into_iter()
-            .map(str::to_owned),
-    );
+    used.extend(project.automation_ids().into_iter().map(str::to_owned));
     let mut suffix = 0;
     for p in &mut next.parameters {
         if old.contains(p.id.as_str()) {
@@ -356,7 +350,7 @@ fn verify_design_links(
             .map(|p| p.id.as_str())
             .filter(|id| !live.contains(id))
             .collect();
-        if !removed.is_empty() && project.score.references_automation(&removed) {
+        if !removed.is_empty() && project.references_automation(&removed) {
             return Err(EditError::ArrangementAutomationReference);
         }
     }

@@ -6,7 +6,11 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use crate::project::{BlueData, score::nodes::ScoreNode};
+use crate::project::{
+    BlueData,
+    mixer::{MixerChannelSlot, MixerTap},
+    score::nodes::ScoreNode,
+};
 
 macro_rules! document_key {
     ($name:ident, $prefix:literal) => {
@@ -109,6 +113,46 @@ fn allocate_id(next: &mut u64) -> Result<NodeId, EditError> {
     Ok(id)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::project) struct MixerEntryLocation {
+    pub channel: MixerChannelSlot,
+    pub tap: MixerTap,
+    pub index: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+struct MixerEntries {
+    order: HashMap<MixerChannelSlot, [Vec<NodeId>; 2]>,
+    locations: HashMap<NodeId, MixerEntryLocation>,
+}
+
+impl MixerEntries {
+    fn keys(&self, channel: MixerChannelSlot, tap: MixerTap) -> &[NodeId] {
+        &self.order[&channel][tap.slot()]
+    }
+
+    fn insert(&mut self, at: MixerEntryLocation, key: NodeId) {
+        self.order.get_mut(&at.channel).unwrap()[at.tap.slot()].insert(at.index, key);
+        let old = self.locations.insert(key, at);
+        debug_assert!(old.is_none());
+        self.update_slots(at.channel, at.tap, at.index + 1);
+    }
+
+    fn remove(&mut self, at: MixerEntryLocation) -> NodeId {
+        let key = self.order.get_mut(&at.channel).unwrap()[at.tap.slot()].remove(at.index);
+        self.locations.remove(&key);
+        self.update_slots(at.channel, at.tap, at.index);
+        key
+    }
+
+    fn update_slots(&mut self, channel: MixerChannelSlot, tap: MixerTap, start: usize) {
+        let keys = &self.order[&channel][tap.slot()];
+        for (index, key) in keys.iter().enumerate().skip(start) {
+            self.locations.get_mut(key).unwrap().index = index;
+        }
+    }
+}
+
 /// Ordered siblings and their reverse locators. Slots never leave the document.
 /// A clone retains its logical keys. The monotonic frontier is shared because
 /// snapshots of the same document can otherwise allocate colliding keys.
@@ -117,6 +161,7 @@ pub(in crate::project) struct IdentityIndex {
     next: Arc<AtomicU64>,
     groups: Vec<NodeId>,
     assignments: Vec<NodeId>,
+    mixer_entries: MixerEntries,
     nodes: HashMap<NodeId, Node>,
 }
 
@@ -130,6 +175,30 @@ impl IdentityIndex {
         for slot in 0..project.assignment.iter().len() {
             let branch = index.allocate_assignment()?;
             index.insert(None, slot, branch);
+        }
+        for (channel, model) in project.mixer.channels() {
+            let chains = index.allocate(|next| {
+                let mut keys = [vec![], vec![]];
+                for (chain, entries) in keys.iter_mut().zip(&model.chains) {
+                    *chain = (0..entries.len())
+                        .map(|_| allocate_id(next))
+                        .collect::<Result<_, _>>()?;
+                }
+                Ok(keys)
+            })?;
+            for (tap, keys) in MixerTap::ALL.into_iter().zip(&chains) {
+                for (index_in_chain, &key) in keys.iter().enumerate() {
+                    index.mixer_entries.locations.insert(
+                        key,
+                        MixerEntryLocation {
+                            channel,
+                            tap,
+                            index: index_in_chain,
+                        },
+                    );
+                }
+            }
+            index.mixer_entries.order.insert(channel, chains);
         }
         index.debug_validate(project);
         Ok(index)
@@ -278,6 +347,29 @@ impl IdentityIndex {
         }
     }
 
+    pub(in crate::project) fn mixer_entry_keys(
+        &self,
+        channel: MixerChannelSlot,
+        tap: MixerTap,
+    ) -> &[NodeId] {
+        self.mixer_entries.keys(channel, tap)
+    }
+
+    pub(in crate::project) fn mixer_entry_location(
+        &self,
+        key: NodeId,
+    ) -> Option<MixerEntryLocation> {
+        self.mixer_entries.locations.get(&key).copied()
+    }
+
+    pub(in crate::project) fn insert_mixer_entry(&mut self, at: MixerEntryLocation, key: NodeId) {
+        self.mixer_entries.insert(at, key);
+    }
+
+    pub(in crate::project) fn remove_mixer_entry(&mut self, at: MixerEntryLocation) -> NodeId {
+        self.mixer_entries.remove(at)
+    }
+
     pub(in crate::project) fn groups(&self) -> &[NodeId] {
         &self.groups
     }
@@ -424,7 +516,31 @@ impl IdentityIndex {
             assert!(node.children.is_empty());
             assert!(node.note_keys.is_empty());
         }
-        assert_eq!(self.nodes.len() + live_notes, seen.len());
+        let mut live_entries = 0;
+        assert_eq!(
+            self.mixer_entries.order.len(),
+            project.mixer.channels().count()
+        );
+        for (channel, model) in project.mixer.channels() {
+            for tap in MixerTap::ALL {
+                let keys = self.mixer_entry_keys(channel, tap);
+                assert_eq!(keys.len(), model.chains[tap.slot()].len());
+                for (index, &key) in keys.iter().enumerate() {
+                    assert!(seen.insert(key));
+                    assert_eq!(
+                        self.mixer_entry_location(key),
+                        Some(MixerEntryLocation {
+                            channel,
+                            tap,
+                            index
+                        })
+                    );
+                    live_entries += 1;
+                }
+            }
+        }
+        assert_eq!(self.mixer_entries.locations.len(), live_entries);
+        assert_eq!(self.nodes.len() + live_notes + live_entries, seen.len());
         let frontier = self.next.load(Ordering::Relaxed);
         assert!(seen.iter().all(|id| id.0 < frontier));
     }

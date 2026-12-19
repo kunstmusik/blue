@@ -1,6 +1,8 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 mod arrangement_exercise;
+mod mixer_exercise;
 use arrangement_exercise::{ArrangementStep, exercise_arrangement};
+use mixer_exercise::{MixerStep, exercise_mixer};
 
 use blue_data::project::{
     ChangeKind, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState,
@@ -55,6 +57,8 @@ struct Case {
     piano_roll_steps: Option<Vec<PianoRollStep>>,
     #[serde(rename = "arrangementSteps")]
     arrangement_steps: Option<Vec<ArrangementStep>>,
+    #[serde(rename = "mixerSteps")]
+    mixer_steps: Option<Vec<MixerStep>>,
 }
 
 #[derive(Deserialize)]
@@ -997,6 +1001,12 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         return json!({
             "report": report,
             "arrangement": exercise_arrangement(doc, edits, &case.name),
+        });
+    }
+    if let Some(edits) = case.mixer_steps {
+        return json!({
+            "report": report,
+            "mixer": exercise_mixer(doc, edits, &case.name),
         });
     }
     let project = doc.project().unwrap();
