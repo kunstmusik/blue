@@ -2,6 +2,7 @@
 mod clipboard;
 mod fields;
 mod groups;
+mod note_details;
 mod properties;
 mod scale;
 
@@ -21,6 +22,8 @@ use fields::FieldHistory;
 pub use fields::{PianoFieldDefinition, PianoFieldType};
 use groups::GroupHistory;
 pub use groups::{PianoNoteMove, PianoNoteResize};
+use note_details::NoteDetailsHistory;
+pub use note_details::{PianoFieldValue, PianoNoteDetails};
 use properties::Properties;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -37,6 +40,8 @@ pub struct PianoRollProjection {
     pub id: String,
     /// Notes in authored order. Each index is valid only at this revision.
     pub notes: Vec<PianoNoteProjection>,
+    /// Details in the same authored order and revision as `notes`.
+    pub note_details: Vec<PianoNoteDetails>,
     pub degrees: usize,
     pub midi: bool,
     pub duration_beats: f64,
@@ -129,6 +134,13 @@ pub enum PianoRollEdit {
     RemoveField { index: usize },
     /// Move one definition to its final authored index.
     MoveField { index: usize, to: usize },
+    /// Replace one note's template. Empty text or the roll template inherits.
+    SetNoteTemplate { index: usize, template: String },
+    /// Set one field on distinct notes at the patch's revision.
+    SetFieldValues {
+        field: usize,
+        values: Vec<PianoFieldValue>,
+    },
 }
 
 impl PianoRollEdit {
@@ -149,6 +161,8 @@ impl PianoRollEdit {
             Self::UpdateField { .. } => "Edit Piano Roll Field",
             Self::RemoveField { .. } => "Remove Piano Roll Field",
             Self::MoveField { .. } => "Move Piano Roll Field",
+            Self::SetNoteTemplate { .. } => "Edit Piano Roll Note Template",
+            Self::SetFieldValues { .. } => "Edit Piano Roll Field Values",
         }
     }
 }
@@ -195,6 +209,7 @@ enum Action {
     RestoreProperties(Properties),
     RestoreScale(Scale),
     RestoreField(FieldHistory),
+    RestoreNoteDetails(NoteDetailsHistory),
 }
 
 impl From<PianoRollEdit> for PianoRollAction {
@@ -261,18 +276,28 @@ impl ProjectDocument {
 
     pub fn piano_roll(&self, target: &str) -> Result<PianoRollProjection, EditError> {
         let (_, object, piano) = self.placed_piano_roll(target)?;
+        let (notes, note_details) = piano
+            .events
+            .iter()
+            .map(|note| {
+                (
+                    PianoNoteProjection {
+                        start: note.start,
+                        duration: note.duration,
+                        octave: note.octave,
+                        scale_degree: note.degree,
+                    },
+                    PianoNoteDetails {
+                        note_template: note.template.clone(),
+                        field_values: note.field_values_in_definition_order(),
+                    },
+                )
+            })
+            .unzip();
         Ok(PianoRollProjection {
             id: target.into(),
-            notes: piano
-                .events
-                .iter()
-                .map(|note| PianoNoteProjection {
-                    start: note.start,
-                    duration: note.duration,
-                    octave: note.octave,
-                    scale_degree: note.degree,
-                })
-                .collect(),
+            notes,
+            note_details,
             degrees: piano.degree_count(),
             midi: piano.uses_midi(),
             duration_beats: object.basic.duration.beats,
@@ -367,6 +392,10 @@ impl ProjectDocument {
                 | PianoRollEdit::MoveField { .. },
             )
             | Action::RestoreField(_) => fields::swap(piano, action),
+            Action::Edit(
+                PianoRollEdit::SetNoteTemplate { .. } | PianoRollEdit::SetFieldValues { .. },
+            )
+            | Action::RestoreNoteDetails(_) => note_details::swap(piano, action),
             Action::Edit(
                 PianoRollEdit::MoveNotes { .. }
                 | PianoRollEdit::ResizeNotes { .. }

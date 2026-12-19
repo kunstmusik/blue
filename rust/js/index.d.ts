@@ -308,9 +308,18 @@ export interface PianoFieldDefinition {
   defaultValue: number;
 }
 
+export interface PianoNoteDetails {
+  /** Use the roll's template when this is null. */
+  noteTemplate: string | null;
+  /** Values in the roll's field-definition order. */
+  fieldValues: number[];
+}
+
 export interface PianoRollProjection extends PianoRollProperties {
   id: string;
   notes: PianoNoteProjection[];
+  /** Details at the same authored indices as notes. */
+  noteDetails: PianoNoteDetails[];
   /** Definitions in authored order. */
   fieldDefinitions: PianoFieldDefinition[];
   degrees: number;
@@ -349,6 +358,12 @@ export interface PianoNotePaste extends PianoNoteProjection {
   noteTemplate: string | null;
 }
 
+export interface PianoFieldValue {
+  /** Zero-based note index at the patch revision. */
+  index: number;
+  value: number;
+}
+
 export type PianoRollEdit =
   | ({ type: 'setProperties' } & PianoRollProperties)
   | { type: 'importScale'; text: string }
@@ -357,6 +372,8 @@ export type PianoRollEdit =
   | { type: 'updateField'; index: number; definition: PianoFieldDefinition }
   | { type: 'removeField'; index: number }
   | { type: 'moveField'; index: number; to: number }
+  | { type: 'setNoteTemplate'; index: number; template: string }
+  | { type: 'setFieldValues'; field: number; values: readonly PianoFieldValue[] }
   | ({ type: 'moveNote' } & PianoNoteMove)
   | ({ type: 'resizeNote' } & PianoNoteResize)
   | { type: 'moveNotes'; notes: readonly PianoNoteMove[] }

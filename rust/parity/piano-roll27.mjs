@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import { matchExampleParameterIds } from './example-parameter-ids.mjs';
 import { compilePair } from './exercise.mjs';
 import { editReferenceFields, pianoRollFieldCases } from './piano-roll-fields34.mjs';
+import { pianoNoteValueCases } from './piano-roll-note-values35.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
 const { PianoNote, PianoRoll, Scale, getSnapValue, parseScalaScale, readProjectXml } =
@@ -151,6 +152,7 @@ export function pianoRollCases({ add }) {
   pianoRollPropertiesCases(add, xml, fieldsXml, noteLine);
   pianoRollScaleCases(add, fieldsXml);
   pianoRollFieldCases(add, fieldsXml, noteLine);
+  pianoNoteValueCases(add, fieldsXml, noteLine);
   const append = { type: 'addNote', start: 2, duration: 1, octave: 10, scaleDegree: 0 };
   add('placed PianoRoll note creation', fieldsXml, {
     pianoRollSteps: [
@@ -515,14 +517,27 @@ export function pianoRollReference(name, xml, edits) {
       const snapValue = roll.getSnapValueEnum();
       const snap = getSnapValue(snapValue);
       assert.equal(snap.category, 'MUSICAL');
+      const definitions = roll.getFieldDefinitions();
+      const notes = roll.getNotes();
       return {
-        notes: roll.getNotes().map(({ start, duration, octave, scaleDegree }) => ({
+        notes: notes.map(({ start, duration, octave, scaleDegree }) => ({
           start,
           duration,
           octave,
           scaleDegree,
         })),
-        fieldDefinitions: roll.getFieldDefinitions().map((definition) => ({
+        noteDetails: notes.map((note) => {
+          const values = note.getFields();
+          return {
+            noteTemplate: note.getNoteTemplate() || null,
+            fieldValues: definitions.map((definition) =>
+              values
+                .find((field) => field.getFieldDef().getFieldName() === definition.getFieldName())
+                .getValue(),
+            ),
+          };
+        }),
+        fieldDefinitions: definitions.map((definition) => ({
           fieldName: definition.getFieldName(),
           fieldType: definition.getFieldType(),
           minValue: definition.getMinValue(),
@@ -587,6 +602,24 @@ export function pianoRollReference(name, xml, edits) {
         case 'moveField':
           editReferenceFields(roll, op);
           break;
+        case 'setNoteTemplate': {
+          const note = roll.getNotes()[op.index];
+          note.setNoteTemplate(
+            !op.template || op.template === roll.getNoteTemplate() ? null : op.template,
+          );
+          break;
+        }
+        case 'setFieldValues': {
+          const notes = roll.getNotes();
+          const name = roll.getFieldDefinitions()[op.field].getFieldName();
+          for (const { index, value } of op.values) {
+            notes[index]
+              .getFields()
+              .find((field) => field.getFieldDef().getFieldName() === name)
+              .setValue(value);
+          }
+          break;
+        }
         case 'setProperties':
           roll.setInstrumentId(op.instrumentId);
           roll.setNoteTemplate(op.template);
@@ -732,11 +765,15 @@ export function pianoRollReference(name, xml, edits) {
         }
       }
     } else if (fieldsChanged) {
-      const { fieldDefinitions } = snapshot.rolls[0];
+      const { fieldDefinitions, noteDetails } = snapshot.rolls[0];
       assert.deepEqual(snapshot.rolls, [
-        { ...previous.rolls[0], fieldDefinitions },
+        { ...previous.rolls[0], fieldDefinitions, noteDetails },
         ...previous.rolls.slice(1),
       ]);
+      assert.deepEqual(
+        noteDetails.map(({ noteTemplate }) => noteTemplate),
+        previous.rolls[0].noteDetails.map(({ noteTemplate }) => noteTemplate),
+      );
       assert.deepEqual(snapshot.csd, previous.csd);
     } else if (scaleChanged) {
       const withoutFirstScale = (source) => source.replace(/<scale>[\s\S]*?<\/scale>/, '');

@@ -1,4 +1,5 @@
 //! Detached authored note phrases and validation of their destination payloads.
+use super::super::note_template_override;
 use super::{
     EditError, Event, NoteSpan, Piano, PianoRollEdit, PianoRollProjection, ProjectDocument,
     groups::validate_indices, named, validate_grid_pitch, validate_pitch,
@@ -76,16 +77,12 @@ impl ProjectDocument {
             .iter()
             .map(|&index| {
                 let event = &piano.events[index];
-                let mut field_values = vec![0.; piano.defs.len()];
-                for &(definition, value) in &event.values {
-                    field_values[definition] = value;
-                }
                 PianoNotePaste {
                     start: event.start,
                     duration: event.duration,
                     octave: event.octave,
                     scale_degree: event.degree,
-                    field_values,
+                    field_values: event.field_values_in_definition_order(),
                     note_template: event.template.clone(),
                 }
             })
@@ -293,7 +290,7 @@ fn prepare_note(piano: &Piano, note: &PianoNotePaste) -> Result<Event, EditError
         template: note
             .note_template
             .as_deref()
-            .filter(|value| !value.is_empty() && *value != piano.template)
+            .and_then(|text| note_template_override(text, &piano.template))
             .map(str::to_owned),
         values,
     })

@@ -185,6 +185,21 @@ impl ScorePanel {
         subscriptions.push(cx.subscribe_in(
             &piano_roll,
             window,
+            |this, view, request: &super::piano_roll::TemplateRequest, window, cx| {
+                if Workbench::owns_window(window, cx)
+                    && this.score_panel_visible(cx)
+                    && this.score_panel().is_some_and(|p| p.piano_roll == *view)
+                    && view.read(cx).template_request_is_current(request, cx)
+                    && this.settle_piano_properties(window, cx)
+                    && request.properties
+                {
+                    view.update(cx, |v, cx| v.show_properties(window, cx));
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe_in(
+            &piano_roll,
+            window,
             |this, view, request: &PianoPropertiesRequest, window, cx| {
                 if Workbench::owns_window(window, cx)
                     && this.score_panel_visible(cx)

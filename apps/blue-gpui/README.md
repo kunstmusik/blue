@@ -224,6 +224,23 @@ or a pitch outside the roll, the whole paste is rejected.
 
 The ruler shows local beats. The Notes view shows the template and snap setting.
 
+#### Edit a note template or field value
+
+Select one note and check **Override** to edit its copy of the template.
+Press Enter, leave the field or save to apply the change. Escape cancels a
+draft. Uncheck **Override** to use the shared template again. An empty
+template or one identical to the shared template also restores inheritance.
+
+If the roll has [additional fields](#additional-fields), choose a field
+below the pitch labels. Drag a pin up or down to change the value, or
+hold Cmd/Ctrl and drag a note vertically. Select multiple notes to adjust
+their values together. Release to make one undoable edit or press Escape
+to cancel. Drag the divider to resize the lane. Expand the bottom dock
+if there is too little room for both the notes and the lane.
+
+Use the field name in angle brackets, such as `<gain>`, in the template
+to hear the new value on the next playback.
+
 ### Edit piano roll properties
 
 Open **Properties** next to **Notes** to change the instrument ID, note

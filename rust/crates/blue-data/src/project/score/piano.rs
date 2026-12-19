@@ -3,9 +3,9 @@ mod editing;
 mod tuning;
 pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
-    PianoFieldDefinition, PianoFieldType, PianoNoteClipboard, PianoNoteMove, PianoNotePaste,
-    PianoNoteProjection, PianoNoteResize, PianoRollEdit, PianoRollPatch, PianoRollProjection,
-    PianoRollTarget,
+    PianoFieldDefinition, PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails,
+    PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit,
+    PianoRollPatch, PianoRollProjection, PianoRollTarget,
 };
 use tuning::octave_factor;
 
@@ -83,6 +83,20 @@ struct Event {
     duration: f64,
     template: Option<String>,
     values: Vec<(usize, f64)>,
+}
+
+impl Event {
+    fn field_values_in_definition_order(&self) -> Vec<f64> {
+        let mut values = vec![0.; self.values.len()];
+        for &(definition, value) in &self.values {
+            values[definition] = value;
+        }
+        values
+    }
+}
+
+fn note_template_override<'a>(template: &'a str, inherited: &str) -> Option<&'a str> {
+    (!template.is_empty() && template != inherited).then_some(template)
 }
 
 fn integer(node: &Element, name: &str, default: i64, min: i64, max: i64) -> Result<i64> {
@@ -201,7 +215,7 @@ impl Piano {
                     .one("noteTemplate")
                     .map(Element::text)
                     .transpose()?
-                    .filter(|t| !t.is_empty() && *t != template)
+                    .and_then(|text| note_template_override(text, &template))
                     .map(str::to_owned),
                 values,
             });

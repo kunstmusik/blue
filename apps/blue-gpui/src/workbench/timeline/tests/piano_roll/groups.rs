@@ -1,6 +1,6 @@
 use super::*;
 
-fn select(
+pub(super) fn select(
     view: &mut VisualTestContext,
     roll: &Entity<PianoRollEditor>,
     index: usize,
@@ -193,8 +193,10 @@ fn moving_trimming_and_removing_selected_notes_each_publish_once(cx: &mut TestAp
     view.simulate_keystrokes("backspace");
     view.run_until_parked();
     let removed = cx.read(bound);
-    expected.notes.remove(2);
-    expected.notes.remove(0);
+    for index in [2, 0] {
+        expected.notes.remove(index);
+        expected.note_details.remove(index);
+    }
     assert_eq!(removed.roll, expected);
     assert_eq!(removed.revision, trimmed.revision + 1);
     assert!(cx.read(selected).is_empty());

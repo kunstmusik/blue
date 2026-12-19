@@ -2,6 +2,8 @@ import {
   BlueProject,
   type HostSession,
   type PianoFieldDefinition,
+  type PianoFieldValue,
+  type PianoNoteDetails,
   type PianoNotePaste,
   type ProjectBindings,
 } from '@blue/project-wasm';
@@ -270,6 +272,38 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       });
       const note = notes[0];
       if (!note) continue;
+      const detail: PianoNoteDetails = project.pianoRoll(target).noteDetails[0];
+      const value: PianoFieldValue = { index: 0, value: detail.fieldValues[0] };
+      if (definition) {
+        project.applyPianoRoll({
+          ...fieldPatch,
+          op: { type: 'setFieldValues', field: 0, values: [value] },
+        });
+      }
+      project.applyPianoRoll({
+        ...fieldPatch,
+        op: { type: 'setNoteTemplate', index: 0, template: detail.noteTemplate ?? '' },
+      });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error clear a template with an empty string
+        op: { type: 'setNoteTemplate', index: 0, template: null },
+      });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error values require named note indices and numbers
+        op: { type: 'setFieldValues', field: 0, values: [[0, 1]] },
+      });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error field values address a zero-based definition index
+        op: { type: 'setFieldValues', field: 'depth', values: [value] },
+      });
+      project.applyPianoRoll({
+        ...fieldPatch,
+        // @ts-expect-error note value edits cannot replay history
+        op: { type: 'restoreNoteDetails' },
+      });
       const { start, octave, scaleDegree } = note;
       const changed: boolean = project.applyPianoRoll({
         document,

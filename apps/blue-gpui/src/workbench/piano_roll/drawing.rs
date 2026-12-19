@@ -268,7 +268,7 @@ fn paint_note(space: Space, note: &PianoNoteProjection, selected: bool, window: 
     }
 }
 
-fn visible_beats(space: Space, step: f64) -> impl Iterator<Item = f64> {
+pub(super) fn visible_beats(space: Space, step: f64) -> impl Iterator<Item = f64> {
     let first = (space.scroll.beat / step).floor();
     let (width, _) = space.ends();
     let count = ((width / space.beat_px / step).ceil() as usize)

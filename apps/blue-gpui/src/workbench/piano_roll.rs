@@ -2,13 +2,16 @@
 //! ProjectEditor and history remain the owners of committed note coordinates.
 mod clipboard;
 mod drawing;
+mod field_lane;
 mod geometry;
 mod gesture;
 mod menu;
 mod settings;
+mod template;
 pub(crate) use settings::{
     PianoFieldRequest, PianoPropertiesRequest, PianoScaleCompletion, PianoScaleRequest,
 };
+pub(crate) use template::TemplateRequest;
 
 use super::score_panel::{ScorePanelDock, ScorePanelGeometry};
 use crate::{
@@ -17,6 +20,7 @@ use crate::{
 };
 use blue_data::project::{PianoNoteProjection, PianoRollEdit, PianoRollProjection};
 use clipboard::{NoteCommand, NoteEdit, NotePasteTarget};
+use field_lane::{FieldLane, LaneFrame};
 use geometry::{Domain, NotePart, ResizeEdge, RollScroll, SCROLLBAR_WIDTH, Scroll, Space, pixels};
 use gesture::{Gesture, GestureMode, Preview};
 use gpui_kit::{
@@ -44,6 +48,7 @@ pub(crate) struct PianoRollEditor {
     inspector_pending: bool,
     selected: Rc<NoteSelection>,
     scroll: RollScroll,
+    field_lane: FieldLane,
     pane_height: Rc<Cell<Option<Pixels>>>,
     measured_frame: Rc<RefCell<Option<GridFrame>>>,
     hover_resize: Rc<Cell<bool>>,
@@ -57,6 +62,7 @@ pub(crate) struct PianoRollEditor {
     paste_target: Option<NotePasteTarget>,
     tab: RollTab,
     properties: Option<SettingsDraft>,
+    template: Option<template::TemplateDraft>,
     property_generation: u64,
     field_generation: u64,
     scale_generation: u64,
@@ -145,6 +151,7 @@ struct GridFrame {
 struct EditGeometry {
     space: Space,
     frame: GridFrame,
+    lane: Option<LaneFrame>,
 }
 
 struct PendingEdit {
@@ -187,6 +194,7 @@ impl PianoRollEditor {
             inspector_pending: false,
             selected: Rc::default(),
             scroll: RollScroll::default(),
+            field_lane: FieldLane::default(),
             pane_height: Rc::new(Cell::new(None)),
             measured_frame: Rc::new(RefCell::new(None)),
             hover_resize: Rc::new(Cell::new(false)),
@@ -200,6 +208,7 @@ impl PianoRollEditor {
             paste_target: None,
             tab: RollTab::Notes,
             properties: None,
+            template: None,
             property_generation: 0,
             field_generation: 0,
             scale_generation: 0,
@@ -255,6 +264,11 @@ impl PianoRollEditor {
             self.measured_frame.borrow_mut().take();
             self.center_on_measurement.set(true);
         }
+        self.field_lane.refresh(
+            before.map(Rc::as_ref),
+            after.map(Rc::as_ref),
+            same_placement,
+        );
         let prompt_changed = self.prompt_epoch != prompt_epoch;
         self.domain = domain;
         self.cancel(cx);
@@ -267,14 +281,15 @@ impl PianoRollEditor {
 
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let scale_pressed = self.invalidate_scale();
+        let split = self.field_lane.cancel_split();
         let field_menu = self.invalidate_fields();
         let pending = self.pending.take().is_some();
         let active = self.gesture.take().is_some();
         let menu = self.menu.take().is_some();
-        if active || pending || menu || scale_pressed || field_menu {
+        if active || pending || menu || scale_pressed || field_menu || split {
             cx.notify();
         }
-        active || pending || menu || scale_pressed || field_menu
+        active || pending || menu || scale_pressed || field_menu || split
     }
 
     pub(crate) fn set_inspector_pending(&mut self, pending: bool, cx: &mut Context<Self>) {
@@ -382,9 +397,11 @@ impl PianoRollEditor {
     }
 
     pub(super) fn cancel_if_dock_changed(&mut self, cx: &mut Context<Self>) {
+        let dock = self.dock.geometry(cx);
         if self
             .captured_geometry()
-            .is_some_and(|geometry| self.dock.geometry(cx).as_ref() != Some(&geometry.frame.dock))
+            .is_some_and(|geometry| dock.as_ref() != Some(&geometry.frame.dock))
+            || self.field_lane.resize_dock_changed(dock.as_ref())
         {
             self.cancel(cx);
         }
@@ -403,7 +420,11 @@ impl PianoRollEditor {
         (self.scroll.measured.get() == Some(space)
             && self.measured_frame.borrow().as_ref() == Some(&frame)
             && cx.theme().font_size == space.rem)
-            .then_some(EditGeometry { space, frame })
+            .then_some(EditGeometry {
+                space,
+                frame,
+                lane: None,
+            })
     }
 
     fn current_binding(&self, binding: &Rc<PianoRollBinding>, cx: &App) -> bool {
@@ -504,7 +525,9 @@ impl PianoRollEditor {
         cx.stop_propagation();
         cx.notify();
         if quick_paste {
-            if hit.is_none() {
+            if let Some(hit) = hit {
+                self.start_field_drag(binding, hit.index, geometry, event, window, cx);
+            } else {
                 self.run_note_command(NoteCommand::Paste, target, window, cx);
             }
             return;
@@ -608,12 +631,13 @@ impl PianoRollEditor {
     }
 
     fn valid_geometry(&self, geometry: &EditGeometry, window: &Window, cx: &App) -> bool {
-        let EditGeometry { space, frame } = geometry;
+        let EditGeometry { space, frame, lane } = geometry;
         // Theme and viewport changes can precede measurement of the next frame.
         cx.theme().font_size == space.rem
             && window.viewport_size() == frame.viewport
             && self.dock.geometry(cx).as_ref() == Some(&frame.dock)
             && self.space(window.rem_size()) == Some(*space)
+            && lane.is_none_or(|lane| self.field_lane.measured_is(lane))
     }
 
     fn valid_gesture(&self, drag: &Gesture, window: &Window, cx: &App) -> bool {
@@ -623,6 +647,10 @@ impl PianoRollEditor {
     }
 
     fn drag_note(&mut self, event: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field_lane.resizing() {
+            self.drag_lane_split(event, window, cx);
+            return;
+        }
         let Some(drag) = &self.gesture else { return };
         if event.pressed_button != Some(MouseButton::Left) || !self.valid_gesture(drag, window, cx)
         {
@@ -630,9 +658,7 @@ impl PianoRollEditor {
             return;
         }
         let unchanged = event.position == drag.pressed && drag.preview.is_none();
-        if unchanged
-            || (!drag.mode.is_marquee() && !drag.geometry.space.contains_grid(event.position))
-        {
+        if unchanged || (!drag.mode.is_marquee() && !drag.accepts_cursor(event.position)) {
             return;
         }
         let drag = self.gesture.as_mut().unwrap();
@@ -672,14 +698,18 @@ impl PianoRollEditor {
     }
 
     fn release(&mut self, event: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.field_lane.resizing() {
+            self.release_lane_split(event, window, cx);
+            return;
+        }
         let Some(drag) = self.gesture.take() else {
             return;
         };
         cx.notify();
         cx.stop_propagation();
-        if (!drag.dragged && !matches!(drag.mode, GestureMode::Create(_)))
+        if (!drag.dragged && !matches!(drag.mode, GestureMode::Create(_) | GestureMode::Field(_)))
             || !self.valid_gesture(&drag, window, cx)
-            || !drag.geometry.space.contains_grid(event.position)
+            || !drag.accepts_cursor(event.position)
         {
             return;
         }
@@ -777,7 +807,14 @@ impl PianoRollEditor {
                         && drag.geometry.space == space
                         && Rc::ptr_eq(&drag.binding, &binding)
                 });
-                let cursor = if dragging_resize {
+                let dragging_field = editor
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|drag| matches!(drag.mode, GestureMode::Field(_)));
+                let cursor = if dragging_field || editor.field_lane.resizing() {
+                    window.set_window_cursor_style(CursorStyle::ResizeUpDown);
+                    Some(CursorStyle::ResizeUpDown)
+                } else if dragging_resize {
                     window.set_window_cursor_style(CursorStyle::ResizeLeftRight);
                     Some(CursorStyle::ResizeLeftRight)
                 } else if editor.gesture.is_none()
@@ -858,14 +895,16 @@ impl PianoRollEditor {
 }
 
 fn active_gesture(view: &WeakEntity<PianoRollEditor>, cx: &App) -> Option<Entity<PianoRollEditor>> {
-    view.upgrade()
-        .filter(|view| view.read(cx).gesture.is_some())
+    view.upgrade().filter(|view| {
+        let editor = view.read(cx);
+        editor.gesture.is_some() || editor.field_lane.resizing()
+    })
 }
 
 fn active_edit(view: &WeakEntity<PianoRollEditor>, cx: &App) -> Option<Entity<PianoRollEditor>> {
     view.upgrade().filter(|view| {
         let editor = view.read(cx);
-        editor.gesture.is_some() || editor.pending.is_some()
+        editor.gesture.is_some() || editor.pending.is_some() || editor.field_lane.resizing()
     })
 }
 
@@ -877,7 +916,11 @@ fn snap_label(roll: &PianoRollProjection) -> &'static str {
     }
 }
 
-fn details(roll: &PianoRollProjection, cx: &App) -> Div {
+fn details(
+    editor: &PianoRollEditor,
+    roll: &PianoRollProjection,
+    cx: &Context<PianoRollEditor>,
+) -> Div {
     div()
         .flex()
         .flex_none()
@@ -887,21 +930,7 @@ fn details(roll: &PianoRollProjection, cx: &App) -> Div {
         .px(unit(8.))
         .border_b_1()
         .border_color(rgb(palette::SURFACE_EDGE))
-        .child(div().child("Template"))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .px(unit(8.))
-                .py(unit(2.))
-                .rounded(unit(4.))
-                .border_1()
-                .border_color(rgba(palette::DIVIDER))
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_color(rgb(palette::MUTED))
-                .truncate()
-                .child(roll.template.clone()),
-        )
+        .child(editor.template_controls(roll, cx))
         .child(
             div()
                 .flex_none()
@@ -936,6 +965,7 @@ impl Render for PianoRollEditor {
                     });
                 }
             });
+        self.sync_template(window, cx);
         let (Some(binding), Some(domain)) = (&self.binding, self.domain) else {
             return panel
                 .items_center()
@@ -964,10 +994,24 @@ impl Render for PianoRollEditor {
         };
         let show_details = fits_with_grid(50.);
         let show_ruler = fits_with_grid(20.);
+        let lane_height = self.field_lane.height(
+            height.map(|height| {
+                height
+                    - tab_height
+                    - if show_details {
+                        50.
+                    } else if show_ruler {
+                        20.
+                    } else {
+                        0.
+                    }
+            }),
+            domain.row_height + f64::from(SCROLLBAR_WIDTH),
+        );
         panel
             .children(self.render_note_menu(cx))
             .child(self.property_tabs(tab_height as f32, cx))
-            .children(show_details.then(|| details(&binding.roll, cx)))
+            .children(show_details.then(|| details(self, &binding.roll, cx)))
             .children(show_ruler.then(|| drawing::ruler(space)))
             .child(
                 div()
@@ -1047,5 +1091,6 @@ impl Render for PianoRollEditor {
                             ),
                     ),
             )
+            .children(lane_height.map(|height| self.field_lane_view(binding, height, cx)))
     }
 }

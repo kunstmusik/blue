@@ -1,8 +1,11 @@
 //! Captured roll gestures and their disposable feedback.
 use super::{
-    EditGeometry, NoteSelection, PianoRollBinding, drawing::Overlay, geometry::ResizeEdge,
+    EditGeometry, NoteSelection, PianoRollBinding, drawing::Overlay, field_lane::FieldDrag,
+    geometry::ResizeEdge,
 };
-use blue_data::project::{PianoNoteMove, PianoNoteProjection, PianoNoteResize, PianoRollEdit};
+use blue_data::project::{
+    PianoFieldValue, PianoNoteMove, PianoNoteProjection, PianoNoteResize, PianoRollEdit,
+};
 use gpui_kit::{Bounds, Pixels, Point, Subscription, point, size};
 use std::rc::Rc;
 
@@ -10,6 +13,7 @@ pub(super) enum GestureMode {
     Move { anchor_beat: f64, anchor_pitch: i64 },
     Resize { index: usize, edge: ResizeEdge },
     Create(PianoNoteProjection),
+    Field(FieldDrag),
     Marquee,
 }
 
@@ -23,6 +27,7 @@ impl GestureMode {
 pub(super) enum Preview {
     Group(Vec<PianoNoteProjection>),
     Create(PianoNoteProjection),
+    Field(Vec<PianoFieldValue>),
     Marquee(Bounds<Pixels>),
 }
 
@@ -44,6 +49,7 @@ impl Gesture {
             Preview::Group(notes) => Overlay::Group(&self.indices, notes),
             Preview::Create(note) => Overlay::Create(note),
             Preview::Marquee(bounds) => Overlay::Marquee(*bounds),
+            Preview::Field(_) => return None,
         })
     }
 
@@ -54,6 +60,10 @@ impl Gesture {
             Preview::Create(note) if index == count => Some(note),
             _ => None,
         }
+    }
+
+    pub(super) fn accepts_cursor(&self, position: Point<Pixels>) -> bool {
+        matches!(self.mode, GestureMode::Field(_)) || self.geometry.space.contains_grid(position)
     }
 
     pub(super) fn candidate(&self, position: Point<Pixels>) -> Option<Preview> {
@@ -94,6 +104,7 @@ impl Gesture {
                     ..note.clone()
                 })
             }
+            GestureMode::Field(field) => Preview::Field(field.candidate(self, position.y)),
             GestureMode::Marquee => {
                 let press = self.pressed;
                 let left = press.x.min(position.x);
@@ -118,6 +129,12 @@ impl Gesture {
                     octave: note.octave,
                     scale_degree: note.scale_degree,
                 });
+            }
+            Preview::Field(values) => {
+                let GestureMode::Field(drag) = &self.mode else {
+                    return None;
+                };
+                return drag.operation(&self.binding.roll, values);
             }
             Preview::Group(notes) => notes,
             Preview::Marquee(_) => return None,

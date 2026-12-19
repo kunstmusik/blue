@@ -353,18 +353,25 @@ impl PianoRollEditor {
     }
 
     pub(crate) fn has_property_error(&self) -> bool {
-        self.properties
-            .as_ref()
-            .is_some_and(|draft| draft.error.is_some())
+        self.template_error()
+            || self
+                .properties
+                .as_ref()
+                .is_some_and(|draft| draft.error.is_some())
     }
 
     pub(crate) fn has_property_draft(&self, cx: &App) -> bool {
-        self.properties
-            .as_ref()
-            .is_some_and(|draft| draft.pending(cx))
+        self.template_pending(cx)
+            || self
+                .properties
+                .as_ref()
+                .is_some_and(|draft| draft.pending(cx))
     }
 
     pub(crate) fn prepare_properties(&self, cx: &App) -> Result<Option<PianoRollPatch>, String> {
+        if self.template_pending(cx) {
+            return self.prepare_template(cx);
+        }
         let Some(draft) = self.properties.as_ref().filter(|draft| draft.pending(cx)) else {
             return Ok(None);
         };
@@ -378,6 +385,7 @@ impl PianoRollEditor {
     }
 
     pub(crate) fn finish_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.finish_template(window, cx);
         if let Some((draft, binding)) = self.properties.as_mut().zip(self.binding.clone()) {
             draft.reset(binding, window, cx);
             self.property_generation += 1;
@@ -391,6 +399,10 @@ impl PianoRollEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if self.template_pending(cx) {
+            self.show_template_error(error, window, cx);
+            return;
+        }
         if let Some(draft) = self.properties.as_mut() {
             let field = draft
                 .operation(cx)
@@ -464,6 +476,7 @@ impl PianoRollEditor {
             self.property_generation += 1;
         }
         if !same_placement {
+            self.template = None;
             self.properties = None;
             self.property_scroll = ScrollHandle::new();
         }
@@ -481,7 +494,7 @@ impl PianoRollEditor {
         }
     }
 
-    fn properties_editable(&self, binding: &Rc<PianoRollBinding>, cx: &App) -> bool {
+    pub(super) fn properties_editable(&self, binding: &Rc<PianoRollBinding>, cx: &App) -> bool {
         !self.inspector_pending
             && self.current_binding(binding, cx)
             && self.project.read(cx).can_set_range(cx)
@@ -568,7 +581,11 @@ impl PianoRollEditor {
         });
     }
 
-    fn show_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn show_properties(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.template_pending(cx) {
+            self.request_template(true, cx);
+            return;
+        }
         if self.tab != RollTab::Properties {
             self.cancel(cx);
             self.tab = RollTab::Properties;
@@ -669,6 +686,10 @@ impl PianoRollEditor {
                 return;
             }
             let _ = view.update(cx, |editor, cx| {
+                if editor.template_key(&key.key, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if key.key == "escape"
                     && (editor.scale_press.take().is_some() || editor.cancel_field_press(None))
                 {

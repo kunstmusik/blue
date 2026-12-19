@@ -1177,6 +1177,7 @@ test(
     assert.equal(doc.revision(), revision + 1);
     const expected = structuredClone(initial);
     expected[0].notes.push(note);
+    expected[0].noteDetails.push({ noteTemplate: null, fieldValues: [] });
     assert.deepEqual(doc.pianoRoll(target), expected[0]);
 
     const pendingStale = doc.compile();
@@ -1189,6 +1190,7 @@ test(
     await assert.rejects(pendingRemove, aborted);
     assert.equal(doc.revision(), revision + 2);
     expected[0].notes.splice(remove.index, 1);
+    expected[0].noteDetails.splice(remove.index, 1);
     assert.deepEqual(doc.pianoRollTargets(), targets);
     assert.deepEqual(
       targets.map(({ id }) => doc.pianoRoll(id)),
@@ -1680,7 +1682,15 @@ test(
     assert.equal(apply(add), true);
     await assert.rejects(pendingAdd, aborted);
     assert.equal(doc.revision(), revision + 1);
-    assert.deepEqual(doc.pianoRoll(target), { ...initial, fieldDefinitions: [depth] });
+    const withField = (definition) => ({
+      ...initial,
+      fieldDefinitions: [definition],
+      noteDetails: initial.noteDetails.map(({ noteTemplate }) => ({
+        noteTemplate,
+        fieldValues: [definition.defaultValue],
+      })),
+    });
+    assert.deepEqual(doc.pianoRoll(target), withField(depth));
     const afterAdd = doc.saveXml();
     assert.equal(
       Array.from(afterAdd.matchAll(/<field name="depth" val="0.5"\/>/g)).length,
@@ -1715,10 +1725,118 @@ test(
     const pendingRemove = doc.compile({ disk: true });
     assert.equal(apply({ type: 'removeField', index: 1 }), true);
     await assert.rejects(pendingRemove, aborted);
-    assert.deepEqual(doc.pianoRoll(target), { ...initial, fieldDefinitions: [route] });
+    assert.deepEqual(doc.pianoRoll(target), withField(route));
     assert.deepEqual(doc.pianoRollTargets(), targets);
     assert.equal(doc.revision(), revision + 4);
     assert.equal(await doc.compile(), csd);
+  },
+);
+
+test(
+  'generated Node bindings edit piano roll note values and templates atomically',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    )
+      .replace('80 0 1</noteTemplate>', '&lt;gain&gt; &lt;route&gt; 1</noteTemplate>')
+      .replace(/(<pianoNote>[\s\S]*?)<noteTemplate>[^<]*<\/noteTemplate>/, '$1')
+      .replace(
+        '<pianoNote>',
+        '<fieldDef name="gain" fieldType="CONTINUOUS" min="0" max="1" default="0.5"/>' +
+          '<fieldDef name="route" fieldType="DISCRETE" min="0" max="4" default="0"/><pianoNote>',
+      );
+    const values = (field, ...entries) => ({
+      type: 'setFieldValues',
+      field,
+      values: entries.map(([index, value]) => ({ index, value })),
+    });
+    const template = (template) => ({ type: 'setNoteTemplate', index: 0, template });
+    const batch = values(0, [0, 0.75], [1, 0.8]);
+    const raw = new bindings.Project();
+    t.after(() => raw.free());
+    assert.ok(JSON.parse(raw.loadXml(xml, 'pianoRoll.blue', 'raw-note-values')).ok);
+    const [{ id: rawTarget }] = JSON.parse(raw.pianoRollTargets());
+    const { document: rawDocument, revision: rawRevision } = JSON.parse(raw.patch(undefined, '{}'));
+    const rawPatch = { document: rawDocument, revision: rawRevision, target: rawTarget };
+    const rawBefore = raw.saveXml();
+    for (const op of [
+      ['setFieldValues', 0, batch.values],
+      { ...batch, values: [[0, 0.75]] },
+      { ...batch, values: [{ index: 0 }] },
+      { ...batch, values: [{ index: 0, value: 0.75, field: 1 }] },
+      { ...batch, field: '0' },
+      { type: 'setNoteTemplate', index: 0 },
+      template(null),
+      { ...template('x'), noteTemplate: 'x' },
+      { type: 'restoreNoteDetails' },
+    ]) {
+      assert.throws(
+        () => raw.applyPianoRoll(JSON.stringify({ ...rawPatch, op })),
+        JSON.stringify(op),
+      );
+    }
+    assert.equal(raw.revision(), rawRevision);
+    assert.equal(raw.saveXml(), rawBefore);
+
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'wrapper-note-values').ok);
+    const targets = doc.pianoRollTargets();
+    const [{ id: target }] = targets;
+    const { document, revision } = doc.patch(null, {});
+    const apply = (op, atRevision = doc.revision()) =>
+      doc.applyPianoRoll({ document, revision: atRevision, target, op });
+    const initial = doc.pianoRoll(target);
+    assert.equal(initial.noteDetails.length, initial.notes.length);
+    assert.deepEqual(initial.noteDetails[0], { noteTemplate: null, fieldValues: [0.5, 0] });
+    const detached = doc.pianoRoll(target);
+    detached.noteDetails[0].fieldValues[0] = 1;
+    assert.deepEqual(doc.pianoRoll(target), initial);
+    const original = await doc.compile();
+    const pendingBatch = doc.compile();
+    assert.equal(apply(batch), true);
+    await assert.rejects(pendingBatch, aborted);
+    assert.equal(doc.revision(), revision + 1);
+    assert.deepEqual(doc.pianoRoll(target).noteDetails.slice(0, 2), [
+      { noteTemplate: null, fieldValues: [0.75, 0] },
+      { ...initial.noteDetails[1], fieldValues: [0.8, 0] },
+    ]);
+    const edited = await doc.compile();
+    assert.notEqual(edited, original);
+    const afterBatch = doc.saveXml();
+
+    const pendingUnchanged = doc.compile();
+    assert.equal(apply(batch), false);
+    assert.equal(apply(template(initial.template)), false);
+    assert.throws(() => apply(template(''), revision), /stale/i);
+    assert.throws(() => apply(values(0, [0, NaN])), /require finite numbers/);
+    assert.throws(() => apply(values(0, [0, 0.8], [0, 0.9])), /note index appears more than once/i);
+    assert.throws(() => apply(values(1, [0, 1], [1, 1.5])), /field value is outside/i);
+    assert.throws(() => apply(template('invalid\0text')), /template contains a character/i);
+    assert.equal(await pendingUnchanged, edited);
+    assert.equal(doc.revision(), revision + 1);
+    assert.equal(doc.saveXml(), afterBatch);
+
+    const pendingTemplate = doc.compile({ disk: true });
+    const override = initial.template.replace(/ 1$/, ' 2');
+    assert.equal(apply(template(override)), true);
+    await assert.rejects(pendingTemplate, aborted);
+    assert.equal(doc.pianoRoll(target).noteDetails[0].noteTemplate, override);
+    assert.notEqual(await doc.compile(), edited);
+    assert.equal(apply(template('')), true);
+    assert.equal(doc.pianoRoll(target).noteDetails[0].noteTemplate, null);
+    assert.equal(doc.revision(), revision + 3);
+    assert.deepEqual(doc.pianoRollTargets(), targets);
+    assert.equal(doc.saveXml(), afterBatch);
+    assert.equal(await doc.compile(), edited);
   },
 );
 
