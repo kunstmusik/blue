@@ -17,8 +17,35 @@ pub struct BsbInterface {
     pub widgets: Vec<BsbWidget>,
     pub channels: Vec<String>,
     pub presets: Vec<BsbPreset>,
+    /// Unlike the flat recall list this includes empty and same-name folders.
+    pub preset_tree: Option<BsbPresetNode>,
     pub selected_preset_id: Option<String>,
     pub preset_modified: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BsbPresetNode {
+    pub name: String,
+    pub preset_id: Option<String>,
+    pub children: Vec<Self>,
+}
+
+impl From<&Preset> for BsbPresetNode {
+    fn from(entry: &Preset) -> Self {
+        match entry {
+            Preset::Group { name, children, .. } => Self {
+                name: name.clone(),
+                preset_id: None,
+                children: children.iter().map(Self::from).collect(),
+            },
+            Preset::Value { name, id, .. } => Self {
+                name: name.clone(),
+                preset_id: Some(id.clone()),
+                children: Vec::new(),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -275,30 +302,51 @@ impl Widget {
         {
             selected_preset_id = (!selected.is_empty()).then(|| selected.clone());
             preset_modified = *modified;
-            let mut remaining = super::MAX_EXPANDED_KEY_BYTES;
-            collect_presets(children, &mut Vec::new(), &mut choices, &mut remaining)?;
+            visit_preset_paths(children, |name, id, path| {
+                choices.push(BsbPreset {
+                    id: id.to_owned(),
+                    name: name.to_owned(),
+                    path: path.iter().map(|part| (*part).to_owned()).collect(),
+                });
+            })?;
         }
         Ok(BsbInterface {
             grid,
             widgets,
             channels,
             presets: choices,
+            preset_tree: presets.map(BsbPresetNode::from),
             selected_preset_id,
             preset_modified,
         })
     }
 }
 
-fn collect_presets(
+pub(in crate::project) fn validate_preset_paths(presets: Option<&Preset>) -> Result<(), EditError> {
+    if let Some(Preset::Group { children, .. }) = presets {
+        visit_preset_paths(children, |_, _, _| ())?;
+    }
+    Ok(())
+}
+
+fn visit_preset_paths(
     nodes: &[Preset],
-    path: &mut Vec<String>,
-    choices: &mut Vec<BsbPreset>,
+    mut visit: impl FnMut(&str, &str, &[&str]),
+) -> Result<(), EditError> {
+    let mut remaining = super::MAX_EXPANDED_KEY_BYTES;
+    walk_preset_paths(nodes, &mut Vec::new(), &mut remaining, &mut visit)
+}
+
+fn walk_preset_paths<'a>(
+    nodes: &'a [Preset],
+    path: &mut Vec<&'a str>,
     remaining: &mut usize,
+    visit: &mut impl FnMut(&str, &str, &[&str]),
 ) -> Result<(), EditError> {
     for node in nodes {
         match node {
             Preset::Value { name, id, .. } => {
-                path.push(name.clone());
+                path.push(name);
                 // Repeated paths in the detached menu can be much larger
                 // than the single copy of each folder name in XML.
                 for component in path.iter() {
@@ -306,16 +354,12 @@ fn collect_presets(
                         .checked_sub(component.len() + size_of::<String>())
                         .ok_or(EditError::BsbPresetPathsTooLarge)?;
                 }
-                choices.push(BsbPreset {
-                    id: id.clone(),
-                    name: name.clone(),
-                    path: path.clone(),
-                });
+                visit(name, id, path);
                 path.pop();
             }
             Preset::Group { name, children, .. } => {
-                path.push(name.clone());
-                collect_presets(children, path, choices, remaining)?;
+                path.push(name);
+                walk_preset_paths(children, path, remaining, visit)?;
                 path.pop();
             }
         }

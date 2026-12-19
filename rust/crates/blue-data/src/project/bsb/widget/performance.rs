@@ -216,7 +216,7 @@ impl Settings {
     }
 }
 
-fn bounded(value: f64, min: f64, max: f64) -> Result<f64, EditError> {
+pub(super) fn bounded(value: f64, min: f64, max: f64) -> Result<f64, EditError> {
     (min..=max)
         .contains(&value)
         .then_some(value)
@@ -270,7 +270,7 @@ fn set_text(
     Ok(true)
 }
 
-fn validate_points(
+pub(super) fn validate_points(
     line: &Line,
     points: &[(f64, f64)],
     x_max: f64,

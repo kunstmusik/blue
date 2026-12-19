@@ -1,4 +1,5 @@
 //! Preset order and selections are durable. Values use JavaScript UTF-16 key order.
+pub(in crate::project) mod author;
 use super::{Element, Result, Writer};
 use std::collections::HashSet;
 

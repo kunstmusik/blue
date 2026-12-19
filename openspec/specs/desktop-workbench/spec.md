@@ -743,3 +743,17 @@ The designer SHALL support multi-selection, clipboard actions, alignment, distri
 
 - **WHEN** the user picks a family, style and size
 - **THEN** the designer previews the choice, applies on confirmation and preserves the original on cancel
+
+### Requirement: Instrument preset manager
+
+The interface SHALL expose the preset tree and authoring actions on the current BlueSynthBuilder instrument.
+
+#### Scenario: Manage the selected preset
+
+- **WHEN** the user opens the preset manager and selects a nested entry
+- **THEN** commands target the selected item in the originating assignment and the tree reflects accepted history edits
+
+#### Scenario: Avoid stale dialog commands
+
+- **WHEN** a prompt is cancelled or loses its document or frame
+- **THEN** no stale command is published

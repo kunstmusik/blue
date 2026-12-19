@@ -11,6 +11,8 @@ use super::xml::{Element, Issue, Result, Writer};
 pub use controls::BsbEdit;
 pub use design::*;
 pub(super) use preset::Preset;
+pub use preset::author::BsbPresetEdit;
+pub(in crate::project) use preset::author::export as export_preset;
 use widget::Widget;
 
 #[derive(Clone, Debug)]
@@ -45,6 +47,9 @@ impl Interface {
         edit: &BsbEdit,
     ) -> std::result::Result<bool, super::EditError> {
         match edit {
+            BsbEdit::Presets { edit } => {
+                preset::author::apply(&self.root, parameters, presets, edit)
+            }
             BsbEdit::SetGrid {
                 style,
                 width,

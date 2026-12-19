@@ -8,6 +8,7 @@ mod line;
 mod menu;
 mod numeric;
 mod paint;
+mod presets;
 
 use super::{PanelKey, Workbench};
 use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
@@ -53,6 +54,8 @@ pub(super) struct BsbSurface {
     lines: Rc<Vec<usize>>,
     field: Option<field::Field>,
     file_pick: Option<Rc<field::FilePick>>,
+    preset_manager: Option<WeakEntity<presets::manager::Manager>>,
+    preset_file: Option<Rc<presets::files::Request>>,
 }
 
 struct ControlFocus {
@@ -65,13 +68,22 @@ struct ControlFocus {
 impl EventEmitter<ProjectOperation> for BsbSurface {}
 
 /// Workbench publishes a cut clipboard only after history accepts removal.
-pub(super) struct CutWidgets(pub ProjectOperation, pub String);
-impl EventEmitter<CutWidgets> for BsbSurface {}
+pub(super) struct CutSelection(pub ProjectOperation, CutContent);
+impl EventEmitter<CutSelection> for BsbSurface {}
+enum CutContent {
+    Widgets(String),
+    Presets(String),
+}
 struct Clipboard(String);
 impl Global for Clipboard {}
-impl CutWidgets {
+struct PresetClipboard(String);
+impl Global for PresetClipboard {}
+impl CutSelection {
     pub(super) fn publish(&self, cx: &mut App) {
-        cx.set_global(Clipboard(self.1.clone()));
+        match &self.1 {
+            CutContent::Widgets(xml) => cx.set_global(Clipboard(xml.clone())),
+            CutContent::Presets(xml) => cx.set_global(PresetClipboard(xml.clone())),
+        }
     }
 }
 
@@ -100,6 +112,8 @@ impl BsbSurface {
             lines: Rc::default(),
             field: None,
             file_pick: None,
+            preset_manager: None,
+            preset_file: None,
         };
         surface.refresh(cx);
         surface
@@ -197,16 +211,27 @@ impl BsbSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Some(op) = self.operation(binding, edit, window, cx) {
+            cx.emit(op);
+        }
+    }
+
+    fn operation(
+        &self,
+        binding: &Binding,
+        edit: BsbEdit,
+        window: &Window,
+        cx: &App,
+    ) -> Option<ProjectOperation> {
         if !self.current(binding, window, cx) {
-            return;
+            return None;
         }
-        if let Some(history) = self.project.read(cx).history() {
-            let patch = history.document().arrangement_patch(ArrangementEdit::Bsb {
-                target: binding.target.clone(),
-                edit,
-            });
-            cx.emit(ProjectOperation::Arrangement(patch));
-        }
+        let document = self.project.read(cx).history()?.document();
+        let patch = document.arrangement_patch(ArrangementEdit::Bsb {
+            target: binding.target.clone(),
+            edit,
+        });
+        Some(ProjectOperation::Arrangement(patch))
     }
 }
 

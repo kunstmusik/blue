@@ -1,3 +1,4 @@
+mod capture;
 mod choices;
 mod design;
 mod label;

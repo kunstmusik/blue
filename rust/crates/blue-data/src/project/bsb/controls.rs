@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
     deny_unknown_fields
 )]
 pub enum BsbEdit {
+    Presets {
+        edit: super::BsbPresetEdit,
+    },
     MakeGroup {
         widgets: Vec<String>,
         group: String,
@@ -116,6 +119,7 @@ impl BsbEdit {
             Self::Resize { .. } | Self::ResizeFrom { .. } => "Resize BlueSynthBuilder widget",
             Self::SetGrid { .. } => "Change BlueSynthBuilder grid",
             Self::SetProperty { .. } => "Edit BlueSynthBuilder property",
+            Self::Presets { edit } => edit.label(),
             Self::Recall { .. } => "Recall BlueSynthBuilder preset",
             Self::SetLine { .. } => "Edit BlueSynthBuilder line",
             _ => "Change BlueSynthBuilder control",

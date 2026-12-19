@@ -486,10 +486,26 @@ A group can grow to fit its children and their readouts. Editing a control
 preserves the group’s stored minimum size. See the [group measurements and
 control checks](../../openspec/specs/desktop-workbench/evidence.md#phase-47-performance-controls).
 
+Turn on **Edit Mode** to design the interface. Right-click empty space to add
+a control or paste a copy. Select a control to edit its **Properties**. Use
+the **Grid** tab to change spacing and snapping. Double-click a group to work
+inside it and follow the breadcrumbs back out. Shift-click or drag a selection
+box around siblings, then right-click the selection to align, distribute or
+group them. Drag a control or a resize handle and press Escape to cancel.
+Switch off **Edit Mode** to play with the resulting controls.
+
+Use **Presets → Add Preset** to capture the current settings. Change a control
+and click **Update** to replace the current preset. **Synchronize Presets**
+fills missing settings from the interface and removes settings for names that
+have disappeared. In **Manage Presets**, drag entries to move them, double-click
+or press F2 to rename and right-click for commands. Export a preset or folder
+as a `.preset` file. Import it on a folder to create an independent copy.
+
 Under **Code**, choose **Instrument**, **Always On**, **Global Orc** or
 **Global Sco**. Apply or discard pending changes before adjusting controls.
-**Comments** shares the same draft. **UDO** is read-only. Interface design,
-preset management and live parameter changes remain future work.
+**Comments** shares the same draft. **UDO** is read-only. Editing bank counts,
+dropdown item lists and line definitions remains future work. Restart playback
+to hear changes.
 Other instrument classes keep their data.
 
 ### Manage the arrangement

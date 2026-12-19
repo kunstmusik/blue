@@ -1,11 +1,11 @@
 //! Bind a menu to the frame, document revision and assignment that opened it.
 use super::layout::{Layout, Rect, option_text};
-use super::{Binding, BsbSurface};
+use super::{Binding, BsbSurface, presets::Action};
 use crate::style::{palette, unit};
-use blue_data::project::{BsbEdit, BsbInterface, BsbKind};
+use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbPresetEdit};
 use gpui_kit::{
     component::{
-        Icon, IconName,
+        Disableable, Icon, IconName,
         button::{Button, ButtonRounded, ButtonVariants},
         menu::{DropdownMenu, PopupMenu, PopupMenuItem},
     },
@@ -71,45 +71,88 @@ impl MenuScope {
         })
     }
 
-    // Paths in the projection are depth-first in authored order. Use ranges
-    // over that list so nested menus share the same revision and names.
+    fn command(
+        &self,
+        selector: &'static str,
+        label: &'static str,
+        action: Action,
+    ) -> PopupMenuItem {
+        let scope = self.clone();
+        PopupMenuItem::element(move |_, _| {
+            div().debug_selector(move || selector.into()).child(label)
+        })
+        .accessibility_label(label)
+        .on_click(move |_, window, cx| {
+            if window.window_handle() == scope.host
+                && crate::window_content_id(window, cx) == Some(scope.root)
+            {
+                let _ = scope.view.update(cx, |s, cx| {
+                    if s.current(&scope.binding, window, cx) {
+                        s.preset_command(action, &scope.binding, window, cx);
+                    }
+                });
+            }
+        })
+    }
+
+    // Folder names need not be unique. Use the tree's order for addressing,
+    // even though Electron lists folders before presets in the dropdown.
     fn presets(
         &self,
         mut menu: PopupMenu,
         list: Rc<BsbInterface>,
-        range: std::ops::Range<usize>,
-        depth: usize,
+        path: &[usize],
         window: &mut Window,
         cx: &mut Context<PopupMenu>,
     ) -> PopupMenu {
-        menu = menu.min_w(window.rem_size() * (150. / 16.));
-        let mut index = range.start;
-        while index < range.end {
-            let p = &list.presets[index];
-            if p.path.len() <= depth + 1 {
+        menu = menu
+            .scrollable(true)
+            .min_w(window.rem_size() * (150. / 16.));
+        let folder = list
+            .preset_tree
+            .as_ref()
+            .and_then(|root| path.iter().try_fold(root, |node, &i| node.children.get(i)));
+        let children = folder.map_or(&[][..], |node| node.children.as_slice());
+        for (index, folder) in children
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.preset_id.is_none())
+        {
+            let scope = self.clone();
+            let list = list.clone();
+            let mut subpath = path.to_vec();
+            subpath.push(index);
+            menu = menu.submenu(folder.name.clone(), window, cx, move |menu, window, cx| {
+                scope.presets(menu, list.clone(), &subpath, window, cx)
+            });
+        }
+        for p in children {
+            if let Some(preset) = &p.preset_id {
                 menu = menu.item(self.item(
                     p.name.clone(),
                     BsbEdit::Recall {
-                        preset: p.id.clone(),
+                        preset: preset.clone(),
                     },
                 ));
-                index += 1;
-                continue;
             }
-            let folder = &p.path[depth];
-            let start = index;
-            index += 1;
-            while index < range.end
-                && list.presets[index].path.len() > depth + 1
-                && list.presets[index].path[depth] == *folder
-            {
-                index += 1;
+        }
+        if path.is_empty() {
+            if !children.is_empty() {
+                menu = menu.separator();
             }
-            let scope = self.clone();
-            let children = list.clone();
-            menu = menu.submenu(folder.clone(), window, cx, move |menu, window, cx| {
-                scope.presets(menu, children.clone(), start..index, depth + 1, window, cx)
-            });
+            menu = menu
+                .item(self.command("bsb-preset-folder", "Add Folder", Action::AddFolder))
+                .item(self.command("bsb-preset-add", "Add Preset", Action::AddPreset))
+                .separator()
+                .item(self.command(
+                    "bsb-preset-sync",
+                    "Synchronize Presets",
+                    Action::Synchronize,
+                ))
+                .item(self.command("bsb-preset-manage", "Manage Presets", Action::Manage));
+        } else if children.is_empty() {
+            menu =
+                menu.item(PopupMenuItem::element(|_, _| div().child("No presets")).disabled(true));
         }
         menu
     }
@@ -226,6 +269,8 @@ impl BsbSurface {
             |p| format!("Current Preset: / {}", p.name),
         );
         let modified = interface.as_ref().is_some_and(|i| i.preset_modified);
+        let update = selected.filter(|_| modified).map(|p| p.id.clone());
+        let updater = view.clone();
         div()
             .flex()
             .flex_none()
@@ -258,21 +303,56 @@ impl BsbSurface {
                     .child("Presets")
                     .child(Icon::new(IconName::ChevronDown).size(unit(12.)))
                     .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, window, cx| {
-                        let (Some(list), Some(scope)) =
-                            (&interface, MenuScope::open(&view, window, cx))
+                        let Some(scope) = MenuScope::open(&view, window, cx) else {
+                            return menu;
+                        };
+                        let Some(list) = view.upgrade().and_then(|s| s.read(cx).interface.clone())
                         else {
                             return menu;
                         };
-                        if list.presets.is_empty() {
-                            return menu.item(
-                                PopupMenuItem::element(|_, _| div().child("No presets"))
-                                    .disabled(true),
-                            );
-                        }
-                        scope.presets(menu, list.clone(), 0..list.presets.len(), 0, window, cx)
+                        scope.presets(menu, list, &[], window, cx)
                     }),
             )
             .child(div().min_w_0().flex_1().truncate().child(title))
+            .child(
+                Button::new("bsb-preset-update")
+                    .ghost()
+                    .debug_selector(|| "bsb-preset-update".into())
+                    .h(unit(26.))
+                    .px(unit(8.))
+                    .py_0()
+                    .rounded(ButtonRounded::Small)
+                    .border_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .bg(rgb(palette::SIDEBAR))
+                    .text_color(rgb(palette::BRIGHT))
+                    .text_size(unit(13.))
+                    .child("Update")
+                    .accessibility_label("Update")
+                    .disabled(update.is_none())
+                    .when(update.is_none(), |button| button.opacity(0.5))
+                    .on_click(move |_, window, cx| {
+                        let (Some(id), Some(scope)) =
+                            (&update, MenuScope::open(&updater, window, cx))
+                        else {
+                            return;
+                        };
+                        let _ = updater.update(cx, |s, cx| {
+                            if s.interface.as_ref().is_some_and(|i| {
+                                i.preset_modified && i.selected_preset_id.as_ref() == Some(id)
+                            }) {
+                                s.submit(
+                                    &scope.binding,
+                                    BsbEdit::Presets {
+                                        edit: BsbPresetEdit::Update { id: id.clone() },
+                                    },
+                                    window,
+                                    cx,
+                                );
+                            }
+                        });
+                    }),
+            )
             .when(modified, |row| {
                 row.child(
                     div()

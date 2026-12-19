@@ -97,6 +97,58 @@ test(
   },
 );
 
+test(
+  'preset authoring uses captured tree indices and rekeys transferred values',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    assert.ok(doc.load(projectXml(), 'presets.blue', 'presets').ok);
+    const target = doc.instrumentTargets()[1].id;
+    const ui = () => doc.bsbInterface(target);
+    const children = () => ui().presetTree.children;
+    const submit = (edit) => {
+      const { document, revision } = doc.patch(null, {});
+      return doc.applyArrangement({ document, revision, op: { type: 'bsb', target, edit } });
+    };
+    const manage = (edit) => submit({ type: 'presets', edit });
+    const before = await doc.compile();
+    manage({ kind: 'addFolder', parent: [], name: 'New' });
+    const folder = children().findIndex((node) => node.name === 'New');
+    assert.deepEqual(children()[folder].children, []);
+    manage({ kind: 'addPreset', parent: [folder], id: 'copy', name: 'Capture' });
+    assert.equal(ui().selectedPresetId, 'copy');
+    submit({ type: 'setValue', widget: 'gain-knob', value: 0.5 });
+    manage({ kind: 'update', id: 'copy' });
+    const exported = doc.exportBsbPreset(target, [folder, 0]);
+    assert.match(exported, /0\.5/);
+    manage({ kind: 'import', parent: [folder], xml: exported, seed: 'paste' });
+    const pasted = children()[folder].children[1].presetId;
+    assert.notEqual(pasted, 'copy');
+    const xml = doc.saveXml();
+    assert.throws(() => manage({ kind: 'synchronize', path: [folder] }));
+    assert.throws(() => manage({ kind: 'move', path: [folder], parent: [folder], index: 0 }));
+    assert.equal(doc.saveXml(), xml);
+    manage({ kind: 'remove', path: [folder, 0] });
+    assert.equal(ui().selectedPresetId, null);
+    submit({ type: 'recall', preset: 'initial' });
+    assert.equal(await doc.compile(), before);
+    submit({ type: 'recall', preset: pasted });
+    assert.notEqual(await doc.compile(), before);
+    const saved = doc.saveXml(),
+      state = ui();
+    assert.ok(doc.load(saved, 'presets.blue', 'reload').ok);
+    assert.deepEqual(doc.bsbInterface(doc.instrumentTargets()[1].id), state);
+    assert.equal(doc.saveXml(), saved);
+  },
+);
+
 function projectXml() {
   const knob = widget(
     'Knob',

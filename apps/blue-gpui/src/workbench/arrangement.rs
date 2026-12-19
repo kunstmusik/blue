@@ -18,7 +18,7 @@ impl Workbench {
                 cx,
                 &surface,
                 window,
-                move |owner, _, cut: &super::bsb::CutWidgets, window, cx| {
+                move |owner, _, cut: &super::bsb::CutSelection, window, cx| {
                     if owner.active_panel(panel, cx)
                         && owner.ready_for_arrangement(window, cx)
                         && owner.settle_timeline_edits(window, cx)

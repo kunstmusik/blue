@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { GenericInstrument, readProjectXml } = referenceRequire('index.js');
+const { GenericInstrument, Preset, readProjectXml } = referenceRequire('index.js');
 
 // Alias the original assignments by their authored IDs and bind new aliases at
 // creation. Renumbered targets are used through their original aliases.
@@ -49,6 +49,15 @@ export function arrangementCases({ add, canonical }) {
       op: { type: 'bsb', target: '1', edit },
       outcome: noop ? null : 'bsb',
     })),
+  });
+  add('arrangement BSB preset capture and recall', seed.value.saveToString(), {
+    arrangementSteps: [
+      { type: 'presets', edit: { kind: 'addPreset', parent: [], name: 'Capture', id: 'capture' } },
+      { type: 'recall', preset: 'loud' },
+      { type: 'presets', edit: { kind: 'update', id: 'loud' } },
+      { type: 'presets', edit: { kind: 'synchronize' } },
+      { type: 'recall', preset: 'capture' },
+    ].map((edit) => ({ op: { type: 'bsb', target: '1', edit }, outcome: 'bsb' })),
   });
   const voice = [
     '<instrumentAssignment arrangementId="7" isEnabled="true">',
@@ -123,6 +132,32 @@ export function arrangementReference(name, xml, steps, inspect, load) {
           const change = op.edit;
           const tree = instr.getGraphicInterface();
           switch (change.type) {
+            case 'recall':
+              assert.ok(instr.applyPreset(change.preset));
+              break;
+            case 'presets': {
+              const group = instr.getPresetGroup();
+              const { edit } = change;
+              if (edit.kind === 'addPreset') {
+                // Supply a shared ID in place of Electron's generated UUID.
+                assert.deepEqual(edit.parent, []);
+                assert.equal(group.presets.length, 0);
+                const preset = new Preset();
+                preset.updatePresets(tree);
+                preset.setPresetName(edit.name);
+                preset.uniqueId = edit.id;
+                group.presets.push(preset);
+                group.setCurrentPresetUniqueId(edit.id);
+                group.setCurrentPresetModified(false);
+              } else if (edit.kind === 'update') {
+                group.findPresetByUniqueId(edit.id).updatePresets(tree);
+                group.setCurrentPresetModified(false);
+              } else {
+                assert.equal(edit.kind, 'synchronize');
+                group.synchronizePresets(tree);
+              }
+              break;
+            }
             case 'setGrid':
               instr.setBsbGridSettings({
                 enabled: change.style !== 'NONE',

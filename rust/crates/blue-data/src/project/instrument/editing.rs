@@ -6,6 +6,7 @@ pub(in crate::project) use references::check_always_on;
 use super::{Assignment, Builder, GENERIC, GenericInstrument};
 use crate::project::{
     AssignmentKey, BlueData, ChangeKind, EditError, ProjectDocument,
+    bsb::validate_preset_paths,
     editing::{
         identity::{DetachedKeys, IdentityIndex, NodeId},
         target_key,
@@ -265,6 +266,9 @@ fn validate_design_depth(next: &Builder) -> Result<(), EditError> {
         w.open(name, &[]);
     }
     next.interface.write(&mut w);
+    if let Some(presets) = &next.presets {
+        presets.write(&mut w);
+    }
     for name in path.into_iter().rev() {
         w.close(name);
     }
@@ -376,6 +380,18 @@ impl ProjectDocument {
             subchannels(project),
             builder.interface.grid(),
         )
+    }
+
+    /// Export one node using the canonical preset serializer and tree order.
+    pub fn export_bsb_preset(&self, target: &str, path: &[usize]) -> Result<String, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, slot) = resolve(&self.document, &self.identities, target)?;
+        let builder = project.assignment.0[slot]
+            .instrument
+            .builder
+            .as_ref()
+            .ok_or(EditError::MissingBsbInstrument)?;
+        crate::project::bsb::export_preset(builder.presets.as_ref(), path)
     }
 
     /// A clipboard snapshot has no reference to the document or its history.
@@ -554,10 +570,14 @@ fn prepare(
             if matches!(
                 edit,
                 BsbEdit::AddWidget { .. }
+                    | BsbEdit::Presets { .. }
                     | BsbEdit::MakeGroup { .. }
                     | BsbEdit::PasteWidgets { .. }
             ) {
                 validate_design_depth(next)?;
+            }
+            if matches!(edit, BsbEdit::Presets { .. }) {
+                validate_preset_paths(next.presets.as_ref())?;
             }
             verify_design_links(project, slot, next, edit)?;
             let code = &assignments[slot].instrument.always_on;

@@ -41,6 +41,14 @@ impl Project {
         Ok(serde_json::to_string(&self.0.bsb_interface(target)?)?)
     }
 
+    /// Serialize the exact node in the current projected tree.
+    #[wasm_bindgen(js_name=exportBsbPreset)]
+    pub fn export_bsb_preset(&self, target: &str, path: &str) -> Result<String, JsError> {
+        self.current()?;
+        let path: Vec<usize> = serde_json::from_str(path)?;
+        Ok(self.0.export_bsb_preset(target, &path)?)
+    }
+
     /// Return a checked, detached widget selection for later paste.
     #[wasm_bindgen(js_name=copyBsbWidgets)]
     pub fn copy_bsb_widgets(&self, target: &str, widgets: &str) -> Result<String, JsError> {

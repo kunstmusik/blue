@@ -58,7 +58,24 @@ export type BsbProperty =
   | { type: 'range' | 'xRange' | 'yRange'; minimum: number; maximum: number }
   | { type: 'font'; family: string; size: number; style: number };
 
+export type BsbPresetEdit =
+  | { kind: 'addPreset'; parent: number[]; name: string; id: string }
+  | { kind: 'addFolder'; parent: number[]; name: string }
+  | { kind: 'update'; id: string }
+  | { kind: 'synchronize' }
+  | { kind: 'rename'; path: number[]; name: string }
+  | { kind: 'move'; path: number[]; parent: number[]; index: number }
+  | { kind: 'remove'; path: number[] }
+  | { kind: 'import'; parent: number[]; xml: string; seed: string };
+
+export interface BsbPresetNode {
+  name: string;
+  presetId: string | null;
+  children: BsbPresetNode[];
+}
+
 export type BsbDesignEdit =
+  | { type: 'presets'; edit: BsbPresetEdit }
   | { type: 'makeGroup'; widgets: string[]; group: string }
   | { type: 'breakGroup'; group: string }
   | {
@@ -97,6 +114,7 @@ export interface BsbInterface {
   widgets: BsbWidget[];
   channels: string[];
   presets: BsbPreset[];
+  presetTree: BsbPresetNode | null;
   selectedPresetId: string | null;
   presetModified: boolean;
 }

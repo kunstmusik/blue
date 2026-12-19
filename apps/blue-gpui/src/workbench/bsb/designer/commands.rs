@@ -32,7 +32,7 @@ struct Target {
     selection: Vec<String>,
 }
 
-use super::super::{Clipboard, CutWidgets};
+use super::super::{Clipboard, CutContent, CutSelection};
 
 #[derive(Clone)]
 enum Command {
@@ -310,7 +310,10 @@ impl BsbSurface {
                                 target: binding.target,
                                 edit: BsbEdit::RemoveWidgets { widgets },
                             });
-                            cx.emit(CutWidgets(ProjectOperation::Arrangement(op), xml));
+                            cx.emit(CutSelection(
+                                ProjectOperation::Arrangement(op),
+                                CutContent::Widgets(xml),
+                            ));
                         } else {
                             cx.set_global(Clipboard(xml));
                         }

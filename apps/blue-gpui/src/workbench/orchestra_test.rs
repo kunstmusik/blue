@@ -4,6 +4,7 @@ mod controls;
 mod designer;
 mod fields;
 mod performance;
+mod presets;
 mod rows;
 mod tabs;
 

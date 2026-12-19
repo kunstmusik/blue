@@ -95,6 +95,10 @@ export class BlueProject {
     return JSON.parse(this.#current().bsbInterface(target));
   }
 
+  exportBsbPreset(target, path) {
+    return this.#current().exportBsbPreset(target, JSON.stringify(path));
+  }
+
   copyBsbWidgets(target, widgets) {
     return this.#current().copyBsbWidgets(target, JSON.stringify(widgets));
   }
