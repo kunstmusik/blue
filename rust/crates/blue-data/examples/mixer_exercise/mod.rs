@@ -1,6 +1,7 @@
 use blue_data::project::{ChangeKind, EditError, MixerEdit, ProjectDocument, ProjectOperation};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 #[derive(Deserialize)]
 pub(super) struct MixerStep {
@@ -8,6 +9,7 @@ pub(super) struct MixerStep {
     changed: bool,
     #[serde(default)]
     rejected: bool,
+    bind: Option<String>,
 }
 
 fn snapshot(doc: &ProjectDocument) -> Value {
@@ -183,7 +185,6 @@ pub(super) fn exercise_mixer(
         value
     };
     let before = snap(doc);
-    let initial_ids = ids(&before);
     let initial_channel_ids = channel_ids(&before);
     let master = channels(&before)
         .iter()
@@ -200,7 +201,7 @@ pub(super) fn exercise_mixer(
     let track = channels(&before)
         .iter()
         .find(|channel| channel["association"] == "trk-1");
-    let targets = json!({
+    let mut targets = json!({
         "first": master["pre"][0]["id"],
         "second": master["post"][0]["id"],
         "send": source["pre"][1]["id"],
@@ -212,14 +213,26 @@ pub(super) fn exercise_mixer(
     let mut previous = before.clone();
     let mut last_operation = None;
     let mut steps = Vec::new();
+    let mut copied = HashMap::new();
     for MixerStep {
         mut op,
         changed,
         rejected,
+        bind,
     } in edits
     {
-        if let Some(alias) = op["target"].as_str() {
-            op["target"] = targets[alias].clone();
+        for field in ["target", "channel", "after"] {
+            if let Some(alias) = op[field].as_str() {
+                assert!(targets[alias].is_string(), "Unknown mixer alias: {alias}");
+                op[field] = targets[alias].clone();
+            }
+        }
+        if let Some(alias) = op["effect"].as_str() {
+            let effect = copied.entry(alias.to_owned()).or_insert_with(|| {
+                let effect = doc.copy_effect(targets[alias].as_str().unwrap()).unwrap();
+                serde_json::to_value(effect).unwrap()
+            });
+            op["effect"] = effect.clone();
         }
         let history = doc.history_state();
         let revision = doc.revision();
@@ -251,6 +264,9 @@ pub(super) fn exercise_mixer(
                     EditError::InvalidMixerPanValue
                 }
                 "setPanValue" => EditError::AutomatedMixerPanControl,
+                "addEffect" => EditError::InvalidEffectPortCount,
+                "duplicateEffect" => EditError::WrongMixerEntryKind,
+                "pasteEffect" => EditError::MixerEntryIndex,
                 _ => panic!("Unexpected rejected mixer operation: {op}"),
             };
             assert_eq!(result.unwrap_err(), error, "{name}: {op}");
@@ -294,6 +310,25 @@ pub(super) fn exercise_mixer(
             assert_eq!(doc.history_state(), history);
             assert_eq!(current, previous);
         }
+        if let Some(alias) = bind {
+            let prior_ids = ids(&previous);
+            let current_ids = ids(&current);
+            assert!(changed);
+            assert_eq!(current_ids.len(), prior_ids.len() + 1, "{op}");
+            assert!(
+                current_ids
+                    .iter()
+                    .all(|id| !initial_channel_ids.contains(&id.as_str()))
+            );
+            assert!(prior_ids.iter().all(|id| current_ids.contains(id)));
+            let fresh = current_ids
+                .into_iter()
+                .filter(|id| !prior_ids.contains(id))
+                .collect::<Vec<_>>();
+            assert_eq!(fresh.len(), 1, "{op}");
+            assert!(targets[&alias].is_null());
+            targets[&alias] = json!(fresh[0]);
+        }
 
         previous = current.clone();
         let mut current = comparable_snapshot(current, gate_aware);
@@ -307,7 +342,8 @@ pub(super) fn exercise_mixer(
         EditError::WrongDocument,
     );
     let reopened = snap(doc);
-    assert!(ids(&reopened).iter().all(|id| !initial_ids.contains(id)));
+    let previous_ids = ids(&previous);
+    assert!(ids(&reopened).iter().all(|id| !previous_ids.contains(id)));
     assert!(
         channel_ids(&reopened)
             .iter()

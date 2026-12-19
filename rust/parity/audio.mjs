@@ -8,6 +8,9 @@ import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { referenceRequire } from './reference-build.mjs';
 import { projectCases } from './project-reference.mjs';
+import { projectSuite } from './project-suite.mjs';
+import { effectCopyCaseName, mixerReference, verifyMixer } from './mixer52.mjs';
+import { exerciseProjects } from './exercise.mjs';
 import { executable, expected, scripted, scriptFile } from './host-reference.mjs';
 import { BlueProject } from '../js/index.mjs';
 import { quickJSHost } from './quickjs-host.mjs';
@@ -35,13 +38,22 @@ const cases = [
   assert.ok(fixture?.compile, name);
   return { ...fixture, playback: false, runtime: false };
 });
+const copies = projectSuite((_family, name) => name === effectCopyCaseName);
+const copyIndex = copies.cases.findIndex(({ name }) => name === effectCopyCaseName);
+assert.ok(copyIndex >= 0);
+const copyCase = copies.cases[copyIndex];
+const copyReference = mixerReference(copyCase.name, copyCase.xml, copyCase.mixerSteps, (xml) => {
+  const input = readProjectXml(xml);
+  assert.ok(input.ok, JSON.stringify(input.diagnostics));
+  return input.value;
+});
 const suffix = process.platform === 'win32' ? '.exe' : '';
 const host = fileURLToPath(
   new URL('../target/debug/examples/project_xml' + suffix, import.meta.url),
 );
 const native = JSON.parse(
   execFileSync(host, [], {
-    input: JSON.stringify(cases),
+    input: JSON.stringify([...cases, copyCase]),
     maxBuffer: 32 * 1024 * 1024,
     encoding: 'utf8',
   }),
@@ -83,6 +95,39 @@ function render(file, csd) {
     timeout: 30_000,
   });
   return pcm(readFileSync(output));
+}
+
+function verifyEffectCopyAudio() {
+  const fromNative = native[cases.length];
+  const [fromWasm] = exerciseProjects(Project, [copyCase], copies.setup);
+  verifyMixer(fromNative, copyReference, 'Effect copies / Native Rust');
+  verifyMixer(fromWasm, copyReference, 'Effect copies / Node WASM');
+
+  let previous = render('effects-original', copyReference.mixer.before.csd.toDiskCSD);
+  for (const [index, { op, changed }] of copyCase.mixerSteps.entries()) {
+    if (!changed) continue;
+    const csd = copyReference.mixer.steps[index].csd.toDiskCSD;
+    const samples = render('effects-ts-' + index, csd);
+    assert.ok(
+      samples.some((sample) => sample !== 0),
+      'Silent effect copy at ' + index,
+    );
+    for (const [host, result] of [
+      ['native', fromNative],
+      ['wasm', fromWasm],
+    ]) {
+      assert.ok(
+        render('effects-' + host + '-' + index, result.mixer.steps[index].csd.toDiskCSD).equals(
+          samples,
+        ),
+        'Effect copies / ' + host + ' PCM at ' + index,
+      );
+    }
+    if (op.type === 'editEffect')
+      assert.ok(!samples.equals(previous), 'Independent edit must change PCM: ' + op.target);
+    previous = samples;
+  }
+  console.log('Independent effect copies match offline PCM across TypeScript, Rust and WASM');
 }
 
 try {
@@ -162,6 +207,7 @@ try {
   assert.ok(bus > 0 && synth > 0 && ramp > 0 && nested > 0 && tracker > 0 && machine > 0);
   assert.ok(Math.abs(bus * 0.25 - chain) <= 1);
   assert.equal(muted, 0);
+  verifyEffectCopyAudio();
 
   const disk = await expected(scripted, true);
   assert.match(disk, /^i1\t0\.0\t2\t440\t0\.2$/m);

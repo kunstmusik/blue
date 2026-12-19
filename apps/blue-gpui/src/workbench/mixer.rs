@@ -1,5 +1,7 @@
 //! The Mixer owns the insert selection and view state. The project owns
 //! committed mixer data, and Workbench publishes edits through history.
+mod clipboard;
+pub(super) use clipboard::NewEffect;
 mod drafts;
 mod inserts;
 mod level;

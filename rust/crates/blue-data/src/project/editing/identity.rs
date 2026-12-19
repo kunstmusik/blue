@@ -199,6 +199,15 @@ pub(in crate::project) struct IdentityIndex {
 }
 
 impl IdentityIndex {
+    /// A preview in a separate document namespace can allocate independently.
+    pub(in crate::project) fn detach_allocator(&mut self) {
+        self.next = Arc::new(AtomicU64::new(self.next.load(Ordering::Relaxed)));
+    }
+
+    pub(in crate::project) fn allocate_mixer_entry(&self) -> Result<NodeId, EditError> {
+        self.allocate(allocate_id)
+    }
+
     pub(in crate::project) fn build(project: &BlueData) -> Result<Self, EditError> {
         let mut index = Self::default();
         for node in project.score.group_nodes() {

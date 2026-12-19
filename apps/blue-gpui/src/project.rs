@@ -64,6 +64,7 @@ pub struct ProjectEditor {
     session: ProjectSession,
     media: media::MediaLayout,
     clipboard: Option<blue_data::project::ScoreClipboard>,
+    effect_clipboard: Option<blue_data::project::EffectTransfer>,
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
@@ -83,6 +84,7 @@ impl ProjectEditor {
             draft: None,
             instrument_tabs: InstrumentTabs::default(),
             clipboard: None,
+            effect_clipboard: None,
             piano_note_clipboard: None,
             inspection: None,
             message: String::new(),
@@ -188,6 +190,15 @@ impl ProjectEditor {
 
     pub(crate) fn score_selection(&self) -> &[String] {
         &self.session.selected
+    }
+
+    pub(crate) fn effect_clipboard(&self) -> Option<&blue_data::project::EffectTransfer> {
+        self.effect_clipboard.as_ref()
+    }
+
+    pub(crate) fn set_effect_clipboard(&mut self, effect: blue_data::project::EffectTransfer) {
+        // Menus read the buffer when opened. Copy has no project observers.
+        self.effect_clipboard = Some(effect);
     }
 
     pub(crate) fn score_clipboard(&self) -> Option<&blue_data::project::ScoreClipboard> {

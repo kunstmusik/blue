@@ -113,6 +113,13 @@ impl Project {
         Ok(self.0.copy_effect_widgets(target, &widgets)?)
     }
 
+    /// Return a detached effect snapshot for paste in the same document.
+    #[wasm_bindgen(js_name=copyEffect)]
+    pub fn copy_effect(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.copy_effect(target)?)?)
+    }
+
     #[wasm_bindgen(js_name=mixerSnapshot)]
     pub fn mixer_snapshot(&self) -> Result<String, JsError> {
         self.current()?;

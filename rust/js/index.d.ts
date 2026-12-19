@@ -18,6 +18,7 @@ export interface ProjectBindings {
     applyTransport(input: string): string;
     effectSnapshot(target: string): string;
     copyEffectWidgets(target: string, widgets: string): string;
+    copyEffect(target: string): string;
     mixerSnapshot(): string;
     applyMixer(input: string): boolean;
     markerState(): string;
@@ -178,12 +179,28 @@ export interface EffectSnapshot extends EffectDefinition {
   udoCode: string;
 }
 
+export interface EffectTransfer {
+  readonly version: 1;
+  readonly document: string;
+  readonly effectXml: string;
+  readonly channelTargets: readonly { readonly name: string; readonly target: string }[];
+}
+
 export type EffectEdit =
   | ({ type: 'definition' } & EffectDefinition)
   | { type: 'widget'; edit: Exclude<BsbEdit, { type: 'presets' | 'recall' }> };
 
 export type MixerEdit =
   | { type: 'editEffect'; target: string; edits: readonly EffectEdit[] }
+  | { type: 'addEffect'; channel: string; tap: MixerTap; edits: readonly EffectEdit[] }
+  | { type: 'duplicateEffect'; target: string }
+  | {
+      type: 'pasteEffect';
+      channel: string;
+      tap: MixerTap;
+      after?: string | null;
+      effect: EffectTransfer;
+    }
   | { type: 'setEnabled'; enabled: boolean }
   | { type: 'setExtraRenderTime'; beats: number }
   | { type: 'renameGroup'; association: string; name: string }
@@ -729,6 +746,8 @@ export class BlueProject {
   applyTransport(patch: TransportPatch): TransportPatch;
   effectSnapshot(target: string): EffectSnapshot;
   copyEffectWidgets(target: string, widgets: readonly string[]): string;
+  /** Copy one project effect for repeated pastes within the same open document. */
+  copyEffect(target: string): EffectTransfer;
   mixerSnapshot(): MixerSnapshot;
   applyMixer(patch: MixerPatch): boolean;
   markerState(): MarkerState;

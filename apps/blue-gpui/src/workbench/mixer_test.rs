@@ -1,5 +1,6 @@
 //! Exercise mixer commands through the workbench, including history and publication.
 mod audio;
+mod clipboard;
 mod definition;
 mod history;
 mod level;

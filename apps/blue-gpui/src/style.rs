@@ -75,6 +75,7 @@ pub(crate) mod palette {
 
     // RGBA, with the alpha byte last.
     pub(crate) const ACCENT: u32 = 0x5677b675;
+    pub(crate) const MENU_DISABLED: u32 = 0x9aa7c18a;
     pub(crate) const MENU_BORDER: u32 = 0x546c9b47;
     pub(crate) const MENU_SEPARATOR: u32 = 0x5e77a83d;
     pub(crate) const MENU_SHADOW: u32 = 0x0307124d;

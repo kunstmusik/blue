@@ -3,8 +3,8 @@ use super::{Effect, MixerChannelSlot};
 use crate::project::{
     BlueData, BsbEdit, BsbInterface, EditError,
     bsb::editing::{
-        removes_assigned_binding, reserve_new_bindings, subchannels, validate_design_depth,
-        verify_design_links, verify_removed_replacements,
+        removes_assigned_binding, replacement_keys, reserve_new_bindings, subchannels,
+        validate_design_depth, verify_design_links, verify_removed_replacements,
     },
     operation::named,
     xml::{Writer, valid_text},
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 // CSD generation supports at most 256 mixer channels. The reader keeps
 // legacy port counts so editing a comment can preserve authored projects.
-const MAX_PORTS: i64 = 256;
+pub(super) const MAX_PORTS: i64 = 256;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(
@@ -94,7 +94,7 @@ impl Effect {
         edits: &[EffectEdit],
     ) -> Result<Option<Box<Self>>, EditError> {
         let mut prepared = None;
-        let mut changed_replacements = false;
+        let mut previous_replacements = std::collections::HashSet::new();
         let channels = subchannels(project);
         for edit in edits {
             let before = prepared.as_deref().unwrap_or(self);
@@ -175,12 +175,17 @@ impl Effect {
                     {
                         return Err(EditError::MixerAutomationReference);
                     }
-                    changed_replacements |= matches!(
+                    if matches!(
                         edit,
                         BsbEdit::RemoveWidgets { .. }
                             | BsbEdit::RenameWidget { .. }
                             | BsbEdit::SetProperty { .. }
-                    );
+                    ) {
+                        // A key may be created and removed within one draft.
+                        // The original interface alone cannot identify it.
+                        previous_replacements
+                            .extend(replacement_keys(&before.interface, &before.parameters));
+                    }
                     true
                 }
             };
@@ -188,13 +193,15 @@ impl Effect {
                 prepared = Some(Box::new(next));
             }
         }
-        if changed_replacements && let Some(next) = &prepared {
+        if !previous_replacements.is_empty()
+            && let Some(next) = &prepared
+        {
             // Later steps can restore code or introduce widget text after a
             // deletion. Validate against what CSD generation gets on commit.
             verify_removed_replacements(
-                &self.interface,
+                &previous_replacements,
                 &next.interface,
-                [&self.parameters, &next.parameters],
+                &next.parameters,
                 [next.code.as_str()],
             )?;
         }
@@ -210,14 +217,14 @@ impl Effect {
         Ok(prepared)
     }
 
-    fn canonical_xml(&self) -> String {
+    pub(super) fn canonical_xml(&self) -> String {
         let mut writer = Writer::default();
         self.write(&mut writer);
         writer.finish()
     }
 }
 
-fn effect_xml_path(project: &BlueData, channel: MixerChannelSlot) -> Vec<&'static str> {
+pub(super) fn effect_xml_path(project: &BlueData, channel: MixerChannelSlot) -> Vec<&'static str> {
     let mut path = vec!["blueData", "mixer"];
     if matches!(channel, MixerChannelSlot::Source(index)
         if project.mixer.groups.last().is_some_and(|group| index < group.end))

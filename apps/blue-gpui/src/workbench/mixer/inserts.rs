@@ -1,7 +1,7 @@
 //! Callbacks carry the document, revision and presentation that supplied the
 //! target. A native prompt can outlive its frame, so release the project's
 //! prompt lock before looking up the originating window again.
-use super::{Chain, MixerPanel};
+use super::{Chain, MixerPanel, clipboard::Action};
 use blue_data::project::{MixerEdit, MixerEntry, MixerEntryKind, MixerPatch, ProjectOperation};
 use gpui_kit::{
     component::menu::{ContextMenuExt, PopupMenuItem},
@@ -30,6 +30,12 @@ impl Scope {
         })
     }
 
+    pub(super) fn live(&self, panel: &MixerPanel, host: AnyWindowHandle, cx: &App) -> bool {
+        panel.presentation == self.presentation
+            && host == self.window
+            && panel.stamp(cx).as_ref() == Some(&self.stamp)
+    }
+
     pub(super) fn current(&self, panel: &MixerPanel, window: &Window, cx: &App) -> bool {
         self.matches_host(panel, window, cx) && panel.owns_panel(window, cx)
     }
@@ -48,6 +54,13 @@ impl Scope {
             op,
         })
     }
+}
+
+enum MenuCommand {
+    Add,
+    Open(super::EffectView),
+    Edit(MixerEdit),
+    Transfer(Action),
 }
 
 #[derive(Clone, Copy)]
@@ -147,102 +160,173 @@ impl MixerPanel {
     pub(super) fn entry_menu(
         row: Stateful<Div>,
         chain: Chain,
-        id: String,
+        id: Option<String>,
         scope: Scope,
         view: WeakEntity<Self>,
     ) -> impl IntoElement + use<> {
         row.context_menu(move |menu, window, cx| {
-            let Ok(items) = view.update(cx, |panel, cx| {
+            let Some(entity) = view.upgrade() else {
+                return menu;
+            };
+            entity.update(cx, |panel, cx| {
                 if !scope.current(panel, window, cx) || panel.project.read(cx).prompt_active() {
-                    return None;
+                    return menu;
                 }
-                panel.select(chain, Some(&id), window, cx);
-                let snapshot = &panel.state.as_ref()?.mixer;
-                let entries = chain.entries(snapshot);
-                let index = entries.iter().position(|entry| entry.id == id)?;
-                let entry = &entries[index];
-                let kind = match entry.kind {
-                    MixerEntryKind::Effect => "Effect",
-                    MixerEntryKind::Send => "Send",
+                // Right-clicking list space retains the anchor in that list.
+                // A left click still clears selection, as in ChannelStrip.
+                let id = id
+                    .clone()
+                    .or_else(|| panel.selected_in(chain).map(|entry| entry.id.clone()));
+                panel.select(chain, id.as_deref(), window, cx);
+                let Some(state) = &panel.state else {
+                    return menu;
                 };
-                let enabled = if entry.enabled { "Disable" } else { "Enable" };
-                let other_len = chain.other().entries(snapshot).len();
-                Some((
-                    entry.kind == MixerEntryKind::Effect,
-                    [
-                        ("mixer-push-up", "Push Up".into(), Choice::Up),
-                        ("mixer-push-down", "Push Down".into(), Choice::Down),
-                        (
-                            "mixer-toggle-entry",
-                            format!("{enabled} {kind}"),
-                            Choice::Toggle,
-                        ),
-                        (
-                            "mixer-move-to-other-tap",
-                            format!("Move to {}", chain.other().label()),
-                            Choice::OtherTap,
-                        ),
-                        ("mixer-remove", "Remove".into(), Choice::Remove),
-                    ]
-                    .map(|(selector, label, choice)| {
-                        (
-                            selector,
-                            label,
-                            choice.edit(&id, chain, entries, index, other_len),
-                        )
-                    }),
-                ))
-            }) else {
-                return menu;
-            };
-            let Some((effect, items)) = items else {
-                return menu;
-            };
-            items.into_iter().fold(
-                menu.min_w(window.rem_size() * 11.),
-                |menu, (selector, label, op)| {
-                    let menu = if effect && selector == "mixer-toggle-entry" {
-                        let mut actions = menu.separator();
-                        for (selector, label, action) in [
-                            (
-                                "mixer-open-effect",
-                                "Open Editor for Effect",
-                                super::EffectView::Interface,
-                            ),
-                            (
-                                "mixer-edit-effect",
-                                "Edit Effect Definition",
-                                super::EffectView::Definition,
-                            ),
-                        ] {
-                            let target = id.clone();
-                            let panel = view.clone();
-                            let origin = scope.clone();
-                            actions = actions.item(
-                                PopupMenuItem::element(move |_, _| {
-                                    div().debug_selector(move || selector.into()).child(label)
-                                })
-                                .accessibility_label(label)
-                                .on_click(move |_, window, cx| {
-                                    _ = panel.update(cx, |p, cx| {
-                                        p.request(&target, &origin, action, window, cx)
-                                    });
-                                }),
-                            );
+                let entries = chain.entries(&state.mixer);
+                let selected = id
+                    .as_ref()
+                    .and_then(|id| entries.iter().position(|e| e.id == *id));
+                let entry = selected.map(|index| &entries[index]);
+                let effect = entry.is_some_and(|e| e.kind == MixerEntryKind::Effect);
+                let other_len = chain.other().entries(&state.mixer).len();
+                let edit = |choice: Choice| {
+                    choice
+                        .edit(id.as_deref()?, chain, entries, selected?, other_len)
+                        .map(MenuCommand::Edit)
+                };
+                let item = |selector: &'static str, label: &str, command: Option<MenuCommand>| {
+                    let panel = view.clone();
+                    let scope = scope.clone();
+                    let id = id.clone();
+                    let text = label.to_owned();
+                    let disabled = command.is_none();
+                    PopupMenuItem::element(move |_, _| {
+                        let row = div().debug_selector(move || selector.into());
+                        if disabled {
+                            row.text_color(rgba(crate::style::palette::MENU_DISABLED))
+                        } else {
+                            row
                         }
-                        actions
-                    } else {
-                        menu
-                    };
-                    let menu = if selector == "mixer-remove" {
-                        menu.separator()
-                    } else {
-                        menu
-                    };
-                    menu.item(item(selector, label, op, chain, &scope, &view))
-                },
-            )
+                        .child(text.clone())
+                    })
+                    .accessibility_label(label.to_owned())
+                    .disabled(disabled)
+                    .on_click(move |_, window, cx| {
+                        let Some(command) = &command else { return };
+                        _ = panel.update(cx, |p, cx| {
+                            if !scope.current(p, window, cx)
+                                || p.selected_in(chain).map(|e| &e.id) != id.as_ref()
+                            {
+                                return;
+                            }
+                            match command {
+                                MenuCommand::Add => p.new_effect(chain, &scope, window, cx),
+                                MenuCommand::Open(action) => {
+                                    if let Some(target) = &id {
+                                        p.request(target, &scope, *action, window, cx);
+                                    }
+                                }
+                                MenuCommand::Edit(op) => {
+                                    p.choose(&scope, chain, op.clone(), window, cx)
+                                }
+                                MenuCommand::Transfer(action) => {
+                                    p.transfer(chain, &scope, *action, window, cx)
+                                }
+                            }
+                        });
+                    })
+                };
+                let kind = if effect { "Effect" } else { "Send" };
+                let enabled = if entry.is_some_and(|e| e.enabled) {
+                    "Disable"
+                } else {
+                    "Enable"
+                };
+                let mut menu = menu
+                    .min_w(window.rem_size() * 11.)
+                    .item(item(
+                        "mixer-add-effect",
+                        "Add New Effect",
+                        Some(MenuCommand::Add),
+                    ))
+                    .separator()
+                    .item(item("mixer-push-up", "Push Up", edit(Choice::Up)))
+                    .item(item("mixer-push-down", "Push Down", edit(Choice::Down)))
+                    .separator()
+                    .item(item(
+                        "mixer-open-effect",
+                        if effect {
+                            "Open Editor for Effect"
+                        } else {
+                            "Open Editor"
+                        },
+                        effect.then_some(MenuCommand::Open(super::EffectView::Interface)),
+                    ))
+                    .item(item(
+                        "mixer-edit-effect",
+                        "Edit Effect Definition",
+                        effect.then_some(MenuCommand::Open(super::EffectView::Definition)),
+                    ))
+                    .item(item(
+                        "mixer-toggle-entry",
+                        &format!("{enabled} {kind}"),
+                        edit(Choice::Toggle),
+                    ));
+                if entry.is_some() {
+                    menu = menu.item(item(
+                        "mixer-move-to-other-tap",
+                        &format!("Move to {}", chain.other().label()),
+                        edit(Choice::OtherTap),
+                    ));
+                }
+                let transfer = |action| effect.then_some(MenuCommand::Transfer(action));
+                menu.separator()
+                    .item(item(
+                        "mixer-duplicate",
+                        "Duplicate",
+                        transfer(Action::Duplicate),
+                    ))
+                    .separator()
+                    .item(item("mixer-cut", "Cut", transfer(Action::Cut)))
+                    .item(item("mixer-copy", "Copy", transfer(Action::Copy)))
+                    .item(item(
+                        "mixer-paste",
+                        "Paste",
+                        panel
+                            .project
+                            .read(cx)
+                            .effect_clipboard()
+                            .map(|_| MenuCommand::Transfer(Action::Paste)),
+                    ))
+                    .separator()
+                    .item(item("mixer-remove", "Remove", edit(Choice::Remove)))
+            })
         })
+    }
+
+    pub(super) fn chain_commands(
+        &self,
+        list: Stateful<Div>,
+        chain: Chain,
+        scope: &Scope,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        use gpui_kit::component::input;
+        let action = |action| {
+            let scope = scope.clone();
+            move |panel: &mut Self, window: &mut Window, cx: &mut Context<Self>| {
+                if panel.chain_state(chain).focus.is_focused(window) {
+                    panel.transfer(chain, &scope, action, window, cx);
+                } else {
+                    cx.propagate();
+                }
+            }
+        };
+        let copy = action(Action::Copy);
+        let cut = action(Action::Cut);
+        let paste = action(Action::Paste);
+        list.on_action(cx.listener(move |p, _: &input::Copy, w, cx| copy(p, w, cx)))
+            .on_action(cx.listener(move |p, _: &input::Cut, w, cx| cut(p, w, cx)))
+            .on_action(cx.listener(move |p, _: &input::Paste, w, cx| paste(p, w, cx)))
     }
 
     pub(super) fn chain_key(
@@ -257,6 +341,18 @@ impl MixerPanel {
             return;
         }
         let modifiers = event.keystroke.modifiers;
+        if (modifiers.platform || modifiers.control) && !modifiers.shift && !modifiers.alt {
+            let action = match event.keystroke.key.as_str() {
+                "c" => Action::Copy,
+                "x" => Action::Cut,
+                "v" => Action::Paste,
+                "d" => Action::Duplicate,
+                _ => return,
+            };
+            self.transfer(chain, scope, action, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if modifiers.platform
             || modifiers.control
             || modifiers.shift
@@ -386,31 +482,4 @@ impl MixerPanel {
         })
         .detach();
     }
-}
-
-fn item(
-    selector: &'static str,
-    label: String,
-    op: Option<MixerEdit>,
-    chain: Chain,
-    scope: &Scope,
-    view: &WeakEntity<MixerPanel>,
-) -> PopupMenuItem {
-    let view = view.clone();
-    let scope = scope.clone();
-    let text = label.clone();
-    PopupMenuItem::element(move |_, _| {
-        div()
-            .debug_selector(move || selector.into())
-            .child(text.clone())
-    })
-    .accessibility_label(label)
-    .disabled(op.is_none())
-    .on_click(move |_, window, cx| {
-        if let Some(op) = &op {
-            let _ = view.update(cx, |panel, cx| {
-                panel.choose(&scope, chain, op.clone(), window, cx)
-            });
-        }
-    })
 }

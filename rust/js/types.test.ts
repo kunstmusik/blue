@@ -2,6 +2,7 @@ import {
   BlueProject,
   type BsbEdit,
   type BsbInterface,
+  type EffectTransfer,
   type HostSession,
   type MixerEdit,
   type PianoFieldDefinition,
@@ -21,6 +22,7 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const mixer = project.mixerSnapshot();
     const channel = mixer.channels[0];
     const entry = channel.pre[0];
+    const effect: EffectTransfer = project.copyEffect(entry.id);
     const edits: MixerEdit[] = [
       { type: 'setEnabled', enabled: !mixer.enabled },
       { type: 'setExtraRenderTime', beats: mixer.extraRenderTime + 0.5 },
@@ -53,6 +55,10 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
           },
         ],
       },
+      { type: 'addEffect', channel: channel.id, tap: 'pre', edits: [] },
+      { type: 'duplicateEffect', target: entry.id },
+      { type: 'pasteEffect', channel: channel.id, tap: 'post', effect },
+      { type: 'pasteEffect', channel: channel.id, tap: 'pre', after: entry.id, effect },
     ];
     const mixerPatch = project.patch(null, {});
     for (const op of edits) {
@@ -96,6 +102,30 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     edits.push({ type: 'removeEntry', index: 0 });
     // @ts-expect-error internal effect restores cannot be replayed by the public API
     edits.push({ type: 'editEffect', target: entry.id, edits: [{ type: 'restore' }] });
+    // @ts-expect-error add requires an explicit edit list
+    edits.push({ type: 'addEffect', channel: channel.id, tap: 'pre' });
+    // @ts-expect-error duplicate requires an entry key
+    edits.push({ type: 'duplicateEffect', channel: channel.id });
+    // @ts-expect-error the paste anchor is a stable entry key
+    edits.push({ type: 'pasteEffect', channel: channel.id, tap: 'pre', after: 0, effect });
+    // @ts-expect-error the transfer uses named fields and a checked version
+    edits.push({ type: 'pasteEffect', channel: channel.id, tap: 'pre', effect: [1, '<effect/>'] });
+    edits.push({
+      type: 'pasteEffect',
+      channel: channel.id,
+      tap: 'pre',
+      // @ts-expect-error unknown transfer version
+      effect: { ...effect, version: 2 },
+    });
+    edits.push({
+      type: 'pasteEffect',
+      channel: channel.id,
+      tap: 'pre',
+      // @ts-expect-error a subchannel key must accompany each target name
+      effect: { ...effect, channelTargets: [{ name: 'Bus' }] },
+    });
+    // @ts-expect-error the insertion inverse is private
+    edits.push({ type: 'detach', key: entry.id });
 
     for (const { target } of project.scoreTimeline()[0].layers[0].objects) {
       if (target !== null) project.patch(target, { scoreText: '' });

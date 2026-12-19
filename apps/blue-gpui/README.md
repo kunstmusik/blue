@@ -570,6 +570,18 @@ left and right positions to cross. Use arrows for 0.01 steps, Home and End
 for the limits or double-click to reset a control. Automation locks its
 own parameter. Turning panning off preserves the settings.
 
+Right-click a **Pre** or **Post** chain and choose **Add New Effect**.
+The draft starts in Edit Mode with two inputs, two outputs and Modern style.
+**OK** appends and selects the new effect. **Cancel** leaves the chain alone.
+
+With the list focused, use **Cmd/Ctrl+D** to duplicate a selected effect
+or **Cmd/Ctrl+C**, **Cmd/Ctrl+X** and **Cmd/Ctrl+V** to copy, cut and paste.
+Paste inserts after the selection in that chain or appends when there is
+no selection. Each copy has independent controls. The project clipboard
+follows a detached Mixer and survives undo. It expires on project close or
+replacement. A rejected cut keeps the previous copy. Text fields keep their
+own shortcuts.
+
 Double-click an effect or press Enter on its row to open the interface.
 A second request focuses the same window. Each insert has its own controls
 even when two effects have the same name. Changes share the project's

@@ -5,6 +5,7 @@ import { playbackReference } from './playback4.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
 const {
+  BSBGroup,
   BSBKnob,
   BSBTextField,
   Channel,
@@ -16,6 +17,8 @@ const {
   readProjectXml,
   sortSubChannelsForRendering,
 } = referenceRequire('index.js');
+
+export const effectCopyCaseName = 'project effect creation and independent copies';
 
 export function mixerCases({ add }) {
   const study = readFileSync(
@@ -45,6 +48,7 @@ export function mixerCases({ add }) {
   const bypass = (target, enabled) => ({ type: 'setEntryEnabled', target, enabled });
   const remove = (target) => ({ type: 'removeEntry', target });
   const canonical = input.value.saveToString();
+  addEffectCopyCase(add, canonical);
   add('mixer entry edits across both taps', canonical, {
     mixerSteps: [
       { op: { type: 'setEnabled', enabled: false }, changed: true },
@@ -295,6 +299,73 @@ function setChannelParameterIds(channel, prefix) {
   );
 }
 
+function addEffectCopyCase(add, canonical) {
+  const input = readProjectXml(canonical, { kind: 'project', label: effectCopyCaseName });
+  assert.ok(input.ok, JSON.stringify(input.diagnostics));
+  const master = input.value.getMixer().getMaster();
+  const original = master.getPreEffects()[0];
+  const sibling = master.getPostEffects()[0];
+  const root = original.getGraphicInterface().getRootGroup();
+  root.id = 'pre-root';
+  const nested = new BSBGroup();
+  nested.id = 'pre-inner';
+  for (const child of root.getChildren()) nested.addChild(child);
+  root.clearChildren();
+  root.addChild(nested);
+  const processing = 'kGain PreScale 1, <gain>\naout1 = ain1 * kGain\naout2 = ain2 * kGain';
+  original.setCode(processing);
+  sibling.setCode('; Independent opcode definition\n' + processing);
+  const competing = sibling.getOpcodeList().getOpcode(0);
+  competing.setName('PreScale');
+  competing.setCode('kValue, kGain xin\nxout kValue * kGain * 0.5');
+
+  const definition = (code, name = 'Gain') => ({
+    type: 'definition',
+    name,
+    inputs: 2,
+    outputs: 2,
+    modern: false,
+    code,
+    comments: 'Transfer study\n  Preserve significant whitespace. ',
+  });
+  const addEmpty = {
+    type: 'addEffect',
+    channel: 'channel:bus',
+    tap: 'pre',
+    edits: [{ ...definition('aout1 = ain1\naout2 = ain2', 'New Effect'), modern: true }],
+  };
+  const paste = {
+    type: 'pasteEffect',
+    channel: 'channel:source',
+    tap: 'post',
+    effect: 'first',
+  };
+  const alter = (target, scale) => ({
+    type: 'editEffect',
+    target,
+    edits: [definition(processing.replaceAll('* kGain', '* kGain * ' + scale))],
+  });
+  add(effectCopyCaseName, input.value.saveToString(), {
+    mixerSteps: [
+      {
+        op: { ...addEmpty, edits: [{ ...addEmpty.edits[0], outputs: 257 }] },
+        changed: false,
+        rejected: true,
+      },
+      { op: addEmpty, changed: true, bind: 'created' },
+      { op: { type: 'duplicateEffect', target: 'send' }, changed: false, rejected: true },
+      { op: { type: 'duplicateEffect', target: 'first' }, changed: true, bind: 'duplicate' },
+      { op: paste, changed: true, bind: 'pasted' },
+      { op: alter('first', 0.75), changed: true },
+      { op: { ...paste, after: 'second' }, changed: false, rejected: true },
+      { op: { ...paste, after: 'pasted' }, changed: true, bind: 'pasted-again' },
+      { op: alter('duplicate', 0.5), changed: true },
+      { op: alter('pasted', 0.25), changed: true },
+      { op: alter('pasted-again', 0.75), changed: true },
+    ],
+  });
+}
+
 function channelsOf(mixer) {
   return [
     ...mixer.getAllSourceChannels().map((channel) => ({ kind: 'source', channel })),
@@ -498,7 +569,8 @@ export function mixerReference(name, xml, edits, load) {
 
   const before = snapshot(project);
   let previous = before;
-  const steps = edits.map(({ op, changed, rejected = false }) => {
+  const copied = new Map();
+  const steps = edits.map(({ op, changed, rejected = false, bind }) => {
     if (op.type === 'setChannelLevel') {
       const channel = channelAliases[op.target];
       assert.ok(channel);
@@ -572,6 +644,27 @@ export function mixerReference(name, xml, edits, load) {
         assert.ok(channel);
         if (op.muted !== undefined) channel.setMuted(op.muted);
         if (op.solo !== undefined) channel.setSolo(op.solo);
+      } else if (op.type === 'addEffect' || op.type === 'pasteEffect') {
+        const channel = channelAliases[op.channel];
+        assert.ok(channel);
+        const chain = op.tap === 'pre' ? channel.getPreEffects() : channel.getPostEffects();
+        let entry;
+        let slot = chain.length;
+        if (op.type === 'addEffect') {
+          entry = new Effect();
+          editEffect(entry, op.edits);
+        } else {
+          const { entry: original } = aliases[op.effect];
+          if (!copied.has(op.effect)) copied.set(op.effect, original.saveAsXML());
+          entry = Effect.loadFromXML(copied.get(op.effect)).deepCopy();
+          if (op.after) {
+            const anchor = chain.indexOf(aliases[op.after].entry);
+            assert.ok(anchor >= 0);
+            slot = anchor + 1;
+          }
+        }
+        chain.splice(slot, 0, entry);
+        aliases[bind] = { entry, channel };
       } else {
         const { entry, channel } = aliases[op.target];
         const pre = channel.getPreEffects();
@@ -594,6 +687,13 @@ export function mixerReference(name, xml, edits, load) {
           case 'removeEntry':
             chain.splice(index, 1);
             break;
+          case 'duplicateEffect': {
+            assert.ok(entry instanceof Effect);
+            const copy = entry.deepCopy();
+            chain.splice(index + 1, 0, copy);
+            aliases[bind] = { entry: copy, channel };
+            break;
+          }
           case 'editEffect':
             editEffect(entry, op.edits);
             break;
@@ -619,7 +719,30 @@ export function mixerReference(name, xml, edits, load) {
   assert.deepEqual(reopened, previous);
   return {
     report: { ok: input.ok, diagnostics: input.diagnostics },
+    copiesEffects: edits.some(({ op }) => op.type === 'pasteEffect'),
     mixer: { before, steps, reopened, diagnostics: [] },
+  };
+}
+
+function compareEffectCopies(initialXml) {
+  // Numbers are scoped to this producer across the entire edit sequence.
+  // Reassigning even a single ID after an unrelated edit must fail parity.
+  const identity = /\buniqueId="([^"]+)"/g;
+  const original = new Set([...initialXml.matchAll(identity)].map((match) => match[1]));
+  const aliases = new Map();
+  return (snapshot) => {
+    const seen = new Set();
+    const xml = snapshot.xml.replace(/<effect>[\s\S]*?<\/effect>/g, (effect) =>
+      effect.replace(identity, (attribute, id) => {
+        if (original.has(id)) return attribute;
+        assert.ok(!seen.has(id), 'Duplicate transferred effect identity ' + id);
+        seen.add(id);
+        if (!aliases.has(id)) aliases.set(id, aliases.size);
+        // Compare-only token outside the set of well-formed XML attributes.
+        return 'uniqueId=<' + aliases.get(id) + '>';
+      }),
+    );
+    return { ...snapshot, xml };
   };
 }
 
@@ -630,8 +753,20 @@ export function verifyMixer(result, reference, label) {
   assert.deepEqual(actual.diagnostics, expected.diagnostics, label + ' reload diagnostics');
   assert.deepEqual(actual.before, expected.before, label + ' before edits');
   assert.equal(actual.steps.length, expected.steps.length, label);
+  const comparator = () =>
+    reference.copiesEffects ? compareEffectCopies(expected.before.xml) : (snapshot) => snapshot;
+  const fromRust = comparator();
+  const fromReference = comparator();
   for (const [index, snapshot] of actual.steps.entries()) {
-    assert.deepEqual(snapshot, expected.steps[index], label + ' edit ' + (index + 1));
+    assert.deepEqual(
+      fromRust(snapshot),
+      fromReference(expected.steps[index]),
+      label + ' edit ' + (index + 1),
+    );
   }
-  assert.deepEqual(actual.reopened, expected.reopened, label + ' after reload');
+  assert.deepEqual(
+    fromRust(actual.reopened),
+    fromReference(expected.reopened),
+    label + ' after reload',
+  );
 }

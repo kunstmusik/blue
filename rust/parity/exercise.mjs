@@ -846,6 +846,35 @@ function exerciseMixer(handle, edits) {
   const pan = { type: 'setPanValue', target: source.id, control: 'width', value: 0.7 };
   const before = snapshot();
   const original = handle.mixerSnapshot();
+  const badTransfers = [];
+  if (edits.some(({ op }) => op.type === 'pasteEffect')) {
+    const effect = JSON.parse(handle.copyEffect(targets.first));
+    const pasting = { type: 'pasteEffect', channel: bus.id, tap: 'pre', effect };
+    const invalidEffects = [
+      Object.values(effect),
+      { ...effect, version: 2 },
+      { ...effect, effectXml: '<effect/>' },
+      { ...effect, channelTargets: [{ name: 'Bus', target: source.id }] },
+      { ...effect, channelTargets: [['Bus', bus.id]] },
+      { ...effect, document: 'other' },
+      { ...effect, history: true },
+    ];
+    badTransfers.push(
+      ...invalidEffects.map((effect) => ({ ...patch, op: { ...pasting, effect } })),
+      { ...patch, op: { ...pasting, after: targets.second } },
+      {
+        ...patch,
+        op: {
+          type: 'addEffect',
+          channel: bus.id,
+          tap: 'post',
+          edits: [['definition', 'positional', 2, 2, true, '', '']],
+        },
+      },
+      { ...patch, op: ['duplicateEffect', targets.first] },
+      { ...patch, op: { type: 'detach', key: targets.first } },
+    );
+  }
   for (const invalid of [
     [document, revision, op],
     { ...patch, op: ['moveEntry', targets.first, 'post', 0] },
@@ -872,6 +901,7 @@ function exerciseMixer(handle, edits) {
     { ...patch, op: { ...pan, type: 'restorePanValue' } },
     { ...patch, op: { type: 'restore' } },
     { ...patch, extra: true },
+    ...badTransfers,
   ])
     expectError(() => apply(invalid));
   if (
@@ -884,9 +914,21 @@ function exerciseMixer(handle, edits) {
   let previous = before;
   let lastPatch;
   let remaining = initialIds;
-  const steps = edits.map(({ op, changed, rejected }) => {
+  const copied = new Map();
+  const steps = edits.map(({ op, changed, rejected, bind }) => {
     const rev = handle.revision();
-    const wire = op.target === undefined ? op : { ...op, target: targets[op.target] };
+    const wire = { ...op };
+    for (const field of ['target', 'channel', 'after']) {
+      if (typeof wire[field] === 'string') {
+        if (!targets[wire[field]]) throw new Error('Unknown mixer alias ' + wire[field]);
+        wire[field] = targets[wire[field]];
+      }
+    }
+    if (typeof op.effect === 'string') {
+      if (!copied.has(op.effect))
+        copied.set(op.effect, JSON.parse(handle.copyEffect(targets[op.effect])));
+      wire.effect = copied.get(op.effect);
+    }
     const patch = { document, revision: rev, op: wire };
     if (rejected) {
       const error = expectError(() => apply(patch));
@@ -914,6 +956,18 @@ function exerciseMixer(handle, edits) {
     }
     const current = snapshot();
     const liveIds = ids();
+    if (bind) {
+      const fresh = liveIds.filter((id) => !remaining.includes(id));
+      if (
+        !changed ||
+        Object.hasOwn(targets, bind) ||
+        fresh.length !== 1 ||
+        initialChannelIds.includes(fresh[0])
+      )
+        throw new Error('Invalid mixer insertion key after ' + op.type);
+      targets[bind] = fresh[0];
+      remaining = [...remaining, fresh[0]];
+    }
     if (
       handle.revision() !== rev + Number(changed) ||
       (current.xml !== previous.xml) !== changed ||
@@ -930,7 +984,7 @@ function exerciseMixer(handle, edits) {
   const report = JSON.parse(handle.loadXml(previous.xml, 'saved.blue', 'mixer-reload'));
   if (
     !report.ok ||
-    ids().some((id) => initialIds.includes(id)) ||
+    ids().some((id) => remaining.includes(id)) ||
     channelIds().some((id) => initialChannelIds.includes(id))
   )
     throw new Error('Mixer reload failed or reused a channel or entry key');

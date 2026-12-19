@@ -75,6 +75,7 @@ async function withSession(handle, disk, openSession, signal, pythonProcessor, a
 function validateOptionalEditString(key, value) {
   if (
     (key === 'insertAfter' ||
+      key === 'after' ||
       key === 'comment' ||
       key === 'globalOrc' ||
       key === 'globalSco' ||
@@ -176,8 +177,13 @@ export class BlueProject {
     return this.#current().copyEffectWidgets(target, JSON.stringify(widgets));
   }
 
+  copyEffect(target) {
+    return JSON.parse(this.#current().copyEffect(target));
+  }
+
   applyMixer(patch) {
-    const input = JSON.stringify(patch, (_key, value) => {
+    const input = JSON.stringify(patch, (key, value) => {
+      validateOptionalEditString(key, value);
       if (typeof value === 'number' && !Number.isFinite(value)) {
         throw new TypeError('Mixer edits require finite numbers');
       }

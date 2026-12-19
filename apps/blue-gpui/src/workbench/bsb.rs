@@ -168,11 +168,12 @@ impl BsbSurface {
         target: String,
         host: AnyWindowHandle,
         draft: Entity<Draft>,
+        edit_mode: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         // Draft can own the view and its subscriptions.
         cx.observe(&draft, |this, _, cx| this.refresh(cx)).detach();
-        Self::with_source(
+        let mut surface = Self::with_source(
             project,
             owner,
             Source::Definition {
@@ -181,7 +182,12 @@ impl BsbSurface {
                 draft: draft.downgrade(),
             },
             cx,
-        )
+        );
+        if edit_mode && let Some(interface) = &surface.interface {
+            surface.designer.active = true;
+            surface.designer.refresh(interface, cx);
+        }
+        surface
     }
 
     fn with_source(

@@ -80,6 +80,21 @@ pub(in crate::project) struct Effect {
     pub interface: Interface,
 }
 impl Effect {
+    pub(super) fn new_project_effect() -> Self {
+        Self {
+            parameters: vec![],
+            name: "New Effect".into(),
+            enabled: true,
+            code: String::new(),
+            modern: true,
+            inputs: 2,
+            outputs: 2,
+            opcodes: OpcodeList::default(),
+            comments: String::new(),
+            interface: Interface::read(None, &mut vec![]).expect("the default interface is valid"),
+        }
+    }
+
     pub(in crate::project) fn read(
         node: &Element,
         warnings: &mut Vec<Issue>,

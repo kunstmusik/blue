@@ -1,11 +1,12 @@
 //! Read projections and reversible edits for the authored mixer.
 use super::{
-    DEFAULT_PAN_LAW_DB, Effect, EffectEdit, EffectSnapshot, Entry, LISTS, MASTER, MixerChannelSlot,
-    PAN_LAWS_DB, UNLINKED_ASSOCIATION, automation::PARAMETERS, gates, valid_text,
+    DEFAULT_PAN_LAW_DB, Effect, EffectEdit, EffectSnapshot, EffectTransfer, Entry, LISTS, MASTER,
+    MixerChannelSlot, PAN_LAWS_DB, UNLINKED_ASSOCIATION, automation::PARAMETERS, gates, valid_text,
 };
 use crate::project::{
-    ChangeKind, EditError, ProjectDocument,
+    ChangeKind, EditError, ProjectDocument, ProjectOperation,
     editing::{
+        document_id,
         identity::{MixerEntryLocation, NodeId},
         target_key,
     },
@@ -261,6 +262,21 @@ pub enum MixerEdit {
         target: String,
         edits: Vec<EffectEdit>,
     },
+    AddEffect {
+        channel: String,
+        tap: MixerTap,
+        edits: Vec<EffectEdit>,
+    },
+    DuplicateEffect {
+        target: String,
+    },
+    PasteEffect {
+        channel: String,
+        tap: MixerTap,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        effect: EffectTransfer,
+    },
 }
 
 // An omitted field leaves the gate unchanged. A supplied field must be a boolean.
@@ -314,6 +330,9 @@ impl MixerEdit {
             Self::MoveEntry { .. } => "Move Mixer Chain Entry",
             Self::RemoveEntry { .. } => "Remove Mixer Chain Entry",
             Self::EditEffect { .. } => "Edit Project Effect",
+            Self::AddEffect { .. } => "Add Project Effect",
+            Self::DuplicateEffect { .. } => "Duplicate Project Effect",
+            Self::PasteEffect { .. } => "Paste Project Effect",
         }
     }
 }
@@ -379,6 +398,9 @@ pub(in crate::project) enum MixerAction {
         key: NodeId,
         location: MixerEntryLocation,
         entry: Box<Entry>,
+    },
+    Detach {
+        key: NodeId,
     },
 }
 
@@ -542,6 +564,44 @@ impl ProjectDocument {
         effect_at(&project.mixer, location)?.snapshot(project)
     }
 
+    /// Copy one effect without changing the current revision or history.
+    pub fn copy_effect(&self, target: &str) -> Result<EffectTransfer, EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (_, location) = self.resolve_mixer_entry(target)?;
+        EffectTransfer::capture(self, project, effect_at(&project.mixer, location)?)
+    }
+
+    /// Open the new effect editor in a separate namespace with its own allocation frontier.
+    /// The caller submits the completed edits to the originating project only on acceptance.
+    pub fn new_effect_draft(
+        &self,
+        channel: &str,
+        tap: MixerTap,
+    ) -> Result<(Self, String), EditError> {
+        self.project().ok_or(EditError::NoProject)?;
+        let (key, slot) = self.resolve_mixer_channel(channel)?;
+        let mut draft = self.clone();
+        draft.document = document_id("effect-draft")?;
+        draft.identities.detach_allocator();
+        draft.history_state = Default::default();
+        draft.next_redo = None;
+        draft.revision = 0;
+        draft.submit(ProjectOperation::Mixer(draft.mixer_patch(
+            MixerEdit::AddEffect {
+                channel: draft.mixer_channel_id(key),
+                tap,
+                edits: vec![],
+            },
+        )))?;
+        let entry = draft
+            .identities
+            .mixer_entry_keys(slot, tap)
+            .last()
+            .expect("adding an effect always appends a new keyed entry");
+        let target = draft.mixer_entry_id(*entry);
+        Ok((draft, target))
+    }
+
     pub fn copy_effect_widgets(
         &self,
         target: &str,
@@ -563,7 +623,7 @@ impl ProjectDocument {
         }
     }
 
-    fn mixer_channel_id(&self, key: NodeId) -> String {
+    pub(super) fn mixer_channel_id(&self, key: NodeId) -> String {
         format!("{CHANNEL_PREFIX}{}", key.score_target_id(&self.document))
     }
 
@@ -922,6 +982,67 @@ impl ProjectDocument {
                 mem::swap(current, effect);
                 return Ok(Some(ChangeKind::Mixer));
             }
+            MixerAction::Edit(MixerEdit::AddEffect {
+                channel,
+                tap,
+                edits,
+            }) => {
+                let (_, channel) = self.resolve_mixer_channel(channel)?;
+                let effect = Effect::new_project_effect();
+                let effect = effect
+                    .prepare_edit(project, channel, edits)?
+                    .unwrap_or_else(|| Box::new(effect));
+                effect.validate_destination(project, channel)?;
+                effect.verify_channel_targets(self, project)?;
+                let location = MixerEntryLocation {
+                    channel,
+                    tap: *tap,
+                    index: project.mixer.channel(channel).chains[tap.slot()].len(),
+                };
+                self.insert_effect(location, effect)?
+            }
+            MixerAction::Edit(MixerEdit::DuplicateEffect { target }) => {
+                let (_, location) = self.resolve_mixer_entry(target)?;
+                let source = effect_at(&project.mixer, location)?;
+                let effect = EffectTransfer::capture(self, project, source)?.prepare_copy(
+                    self,
+                    project,
+                    location.channel,
+                )?;
+                self.insert_effect(
+                    MixerEntryLocation {
+                        index: location.index + 1,
+                        ..location
+                    },
+                    effect,
+                )?
+            }
+            MixerAction::Edit(MixerEdit::PasteEffect {
+                channel,
+                tap,
+                after,
+                effect,
+            }) => {
+                let (_, channel) = self.resolve_mixer_channel(channel)?;
+                let index = if let Some(anchor) = after {
+                    let (_, location) = self.resolve_mixer_entry(anchor)?;
+                    if location.channel != channel || location.tap != *tap {
+                        return Err(EditError::MixerEntryIndex);
+                    }
+                    location.index + 1
+                } else {
+                    project.mixer.channel(channel).chains[tap.slot()].len()
+                };
+                let effect = effect.prepare_copy(self, project, channel)?;
+                self.insert_effect(
+                    MixerEntryLocation {
+                        channel,
+                        tap: *tap,
+                        index,
+                    },
+                    effect,
+                )?
+            }
             MixerAction::Edit(MixerEdit::MoveEntry { target, tap, index }) => {
                 let (key, from) = self.resolve_mixer_entry(target)?;
                 let destination_len = project.mixer.channel(from.channel).chains[tap.slot()].len();
@@ -955,14 +1076,14 @@ impl ProjectDocument {
                 if has_automation || (!ids.is_empty() && project.references_automation(&ids)) {
                     return Err(EditError::MixerAutomationReference);
                 }
-                let entry = self.mixer_chain_mut(location).remove(location.index);
-                let removed = self.identities.remove_mixer_entry(location);
-                debug_assert_eq!(removed, key);
-                MixerAction::Restore {
-                    key,
-                    location,
-                    entry: Box::new(entry),
-                }
+                self.detach_mixer_entry(key, location)
+            }
+            MixerAction::Detach { key } => {
+                let location = self
+                    .identities
+                    .mixer_entry_location(*key)
+                    .ok_or(EditError::HistoryStateMismatch)?;
+                self.detach_mixer_entry(*key, location)
             }
             MixerAction::Move { key, tap, index } => {
                 let from = self
@@ -990,9 +1111,7 @@ impl ProjectDocument {
                 self.mixer_chain_mut(*location)
                     .insert(location.index, (**entry).clone());
                 self.identities.insert_mixer_entry(*location, *key);
-                MixerAction::Edit(MixerEdit::RemoveEntry {
-                    target: self.mixer_entry_id(*key),
-                })
+                MixerAction::Detach { key: *key }
             }
         };
         self.identities.debug_validate(self.project().unwrap());
@@ -1034,6 +1153,29 @@ impl ProjectDocument {
             .mixer
             .channel_mut(at.channel)
             .chains[at.tap.slot()]
+    }
+
+    fn insert_effect(
+        &mut self,
+        at: MixerEntryLocation,
+        effect: Box<Effect>,
+    ) -> Result<MixerAction, EditError> {
+        let key = self.identities.allocate_mixer_entry()?;
+        self.mixer_chain_mut(at)
+            .insert(at.index, Entry::Effect(effect));
+        self.identities.insert_mixer_entry(at, key);
+        Ok(MixerAction::Detach { key })
+    }
+
+    fn detach_mixer_entry(&mut self, key: NodeId, at: MixerEntryLocation) -> MixerAction {
+        let entry = self.mixer_chain_mut(at).remove(at.index);
+        let removed = self.identities.remove_mixer_entry(at);
+        debug_assert_eq!(removed, key);
+        MixerAction::Restore {
+            key,
+            location: at,
+            entry: Box::new(entry),
+        }
     }
 
     fn move_mixer_entry(

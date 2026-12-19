@@ -323,6 +323,56 @@ fn an_effect_cannot_drop_a_fallback_parameter_used_in_its_code() {
 }
 
 #[test]
+fn new_effect_cannot_reference_a_key_created_then_removed_within_the_draft() {
+    let mut doc = load(STUDY);
+    let master = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+    let (target, _) = gains(&doc);
+    let change = submit(&mut doc, batch(&target, vec![knob(0.5)]))
+        .unwrap()
+        .unwrap();
+    let redo = doc.replay(&change.inverse).unwrap();
+    for edit in [
+        BsbEdit::RenameWidget {
+            widget: "dial".into(),
+            name: "gain".into(),
+        },
+        BsbEdit::RemoveWidgets {
+            widgets: vec!["dial".into()],
+        },
+    ] {
+        reject(
+            &mut doc,
+            MixerEdit::AddEffect {
+                channel: master.clone(),
+                tap: MixerTap::Pre,
+                edits: vec![
+                    EffectEdit::Widget {
+                        edit: BsbEdit::AddWidget {
+                            parent: None,
+                            widget: "dial".into(),
+                            kind: blue_data::project::BsbWidgetType::Knob,
+                            x: 10,
+                            y: 10,
+                        },
+                    },
+                    EffectEdit::Widget { edit },
+                    EffectEdit::Definition {
+                        name: "Gain".into(),
+                        inputs: 2,
+                        outputs: 2,
+                        modern: true,
+                        code: "aout1 = ain1 * <bsbObj1>".into(),
+                        comments: String::new(),
+                    },
+                ],
+            },
+            EditError::BsbDesignConflict,
+        );
+    }
+    doc.replay(&redo.inverse).unwrap();
+}
+
+#[test]
 fn a_batch_cannot_restore_a_reference_to_a_widget_it_removed() {
     let mut doc = load(STUDY);
     let (target, _) = gains(&doc);

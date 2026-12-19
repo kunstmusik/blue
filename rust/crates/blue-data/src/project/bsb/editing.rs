@@ -2,22 +2,36 @@
 use super::{Interface, Preset};
 use crate::project::{
     BlueData, BsbEdit, EditError,
-    mixer::Parameter,
+    mixer::{MixerChannelSlot, Parameter},
     xml::{Element, Writer},
 };
 use std::collections::{HashMap, HashSet};
 
 pub(in crate::project) fn subchannels(project: &BlueData) -> Vec<String> {
+    unique_subchannels(project)
+        .into_iter()
+        .map(|(_, name)| name.to_owned())
+        .collect()
+}
+
+pub(in crate::project) fn unique_subchannels(project: &BlueData) -> Vec<(MixerChannelSlot, &str)> {
     // Routing stores only a name. Neither the picker nor a direct write
     // can distinguish two destinations with the same name.
-    let channels = std::iter::once(&project.mixer.master).chain(&project.mixer.subs);
+    let channels = std::iter::once((MixerChannelSlot::Master, &project.mixer.master)).chain(
+        project
+            .mixer
+            .subs
+            .iter()
+            .enumerate()
+            .map(|(i, channel)| (MixerChannelSlot::Submix(i), channel)),
+    );
     let mut counts = HashMap::new();
-    for channel in channels.clone() {
+    for (_, channel) in channels.clone() {
         *counts.entry(channel.name.as_str()).or_insert(0usize) += 1;
     }
     channels
-        .filter(|c| !c.name.is_empty() && counts[c.name.as_str()] == 1)
-        .map(|c| c.name.clone())
+        .filter(|(_, c)| !c.name.is_empty() && counts[c.name.as_str()] == 1)
+        .map(|(slot, c)| (slot, c.name.as_str()))
         .collect()
 }
 
@@ -30,7 +44,25 @@ pub(in crate::project) fn reserve_new_bindings(
     if next.iter().all(|p| old.contains(p.id.as_str())) {
         return;
     }
-    let mut used: HashSet<_> = existing.iter().map(|p| p.id.clone()).collect();
+    let mut used = project_binding_ids(project);
+    used.extend(existing.iter().map(|p| p.id.clone()));
+    let mut suffix = 0;
+    for p in next {
+        if old.contains(p.id.as_str()) {
+            continue;
+        }
+        loop {
+            if !p.id.is_empty() && used.insert(p.id.clone()) {
+                break;
+            }
+            suffix += 1;
+            p.id = format!("bsb-design-{suffix}");
+        }
+    }
+}
+
+pub(in crate::project) fn project_binding_ids(project: &BlueData) -> HashSet<String> {
+    let mut used = HashSet::new();
     for owner in project.assignment.iter() {
         let instrument = &owner.instrument;
         used.extend(instrument.parameters().iter().map(|p| p.id.clone()));
@@ -52,19 +84,7 @@ pub(in crate::project) fn reserve_new_bindings(
     // Legacy files can retain lanes whose original owner is missing. New
     // controls must not silently take ownership of those lanes.
     used.extend(project.automation_ids().into_iter().map(str::to_owned));
-    let mut suffix = 0;
-    for p in next {
-        if old.contains(p.id.as_str()) {
-            continue;
-        }
-        loop {
-            if !p.id.is_empty() && used.insert(p.id.clone()) {
-                break;
-            }
-            suffix += 1;
-            p.id = format!("bsb-design-{suffix}");
-        }
-    }
+    used
 }
 
 pub(in crate::project) fn validate_design_depth(
@@ -107,7 +127,12 @@ pub(in crate::project) fn verify_design_links<const N: usize>(
             return Err(EditError::BsbDesignConflict);
         }
         BsbEdit::RemoveWidgets { .. } | BsbEdit::RenameWidget { .. } => {
-            verify_removed_replacements(before, next, [&[]; 2], buffers)?;
+            verify_removed_replacements(
+                &before.root.design_replacement_keys(),
+                next,
+                &[],
+                buffers,
+            )?;
         }
         _ => {}
     }
@@ -115,23 +140,26 @@ pub(in crate::project) fn verify_design_links<const N: usize>(
 }
 
 /// Some owners also substitute named parameters with no matching widget.
+pub(in crate::project) fn replacement_keys(
+    interface: &Interface,
+    parameters: &[Parameter],
+) -> HashSet<String> {
+    let mut keys = interface.root.design_replacement_keys();
+    keys.extend(
+        parameters
+            .iter()
+            .filter(|p| !p.name.is_empty())
+            .map(|p| p.name.clone()),
+    );
+    keys
+}
+
 pub(in crate::project) fn verify_removed_replacements<const N: usize>(
-    before: &Interface,
+    before: &HashSet<String>,
     next: &Interface,
-    [before_parameters, next_parameters]: [&[Parameter]; 2],
+    next_parameters: &[Parameter],
     buffers: [&str; N],
 ) -> Result<(), EditError> {
-    let replacement_keys = |interface: &Interface, parameters: &[Parameter]| {
-        let mut keys = interface.root.design_replacement_keys();
-        keys.extend(
-            parameters
-                .iter()
-                .filter(|p| !p.name.is_empty())
-                .map(|p| p.name.clone()),
-        );
-        keys
-    };
-    let before = replacement_keys(before, before_parameters);
     let after = replacement_keys(next, next_parameters);
     let mut removed = before.difference(&after).peekable();
     if removed.peek().is_none() {

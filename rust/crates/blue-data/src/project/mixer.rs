@@ -1,6 +1,7 @@
 mod automation;
 mod editing;
 mod effect_editing;
+mod effect_transfer;
 pub(super) mod gates;
 pub(super) use editing::MixerAction;
 pub use editing::{
@@ -8,6 +9,7 @@ pub use editing::{
     MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
 };
 pub use effect_editing::{EffectEdit, EffectSnapshot};
+pub use effect_transfer::EffectTransfer;
 mod resolution;
 pub(super) use automation::{Automation, Parameter};
 use automation::{PARAMETERS, ParameterDefault};

@@ -39,6 +39,18 @@ pub(super) struct Opcode {
 }
 
 impl OpcodeList {
+    pub(super) fn has_valid_effect_names(&self) -> bool {
+        let mut names = std::collections::HashSet::new();
+        self.0.iter().all(|op| {
+            let mut chars = op.name.bytes();
+            chars
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && chars.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && names.insert(op.name.as_str())
+        })
+    }
+
     pub(super) fn read(node: Option<&Element>, warnings: &mut Vec<Issue>) -> Result<Self> {
         let Some(node) = node else {
             return Ok(Self::default());

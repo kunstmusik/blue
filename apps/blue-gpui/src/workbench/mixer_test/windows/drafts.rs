@@ -273,3 +273,39 @@ fn pending_effect_blocks_level_validation_and_tab_replacement(cx: &mut TestAppCo
     key(&mut child, "enter");
     assert_eq!(effect_text(&snapshot(cx, &project, pre)), PRE_TEXT);
 }
+#[gpui::test]
+fn cut_preserves_two_dirty_effects_and_the_existing_project_clipboard(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut main) = field_study(cx);
+    let initial = mixer(cx, &project);
+    let pre = &initial.channels[2].pre[0].id;
+    let post = &initial.channels[2].post[0].id;
+    click(&mut main, POST_GAIN);
+    project_key(&mut main, "c");
+    let clipboard = |cx: &TestAppContext| {
+        cx.read(|cx| serde_json::to_value(project.read(cx).effect_clipboard()).unwrap())
+    };
+    let saved = clipboard(cx);
+    assert!(saved["effectXml"].as_str().unwrap().contains("Master Post"));
+    double_click(&mut main, PRE_GAIN);
+    let mut first = effect_window(cx, handle(cx, &shell, pre));
+    main.update(|window, _| window.activate_window());
+    double_click(&mut main, POST_GAIN);
+    let mut second = effect_window(cx, handle(cx, &shell, post));
+    edit_effect_field(&mut first, PRE_TEXT);
+    edit_effect_field(&mut second, POST_TEXT);
+    main.update(|window, _| window.activate_window());
+    menu(&mut main, PRE_GAIN);
+    click(&mut main, "mixer-cut");
+    dismiss_alert(cx);
+    assert!(first.debug_bounds(FIELD).is_some());
+    assert!(second.debug_bounds(FIELD).is_some());
+    assert_eq!(clipboard(cx), saved);
+    assert_eq!(mixer(cx, &project), initial);
+    assert_history(cx, &project, false, None);
+    second.update(|window, _| window.activate_window());
+    key(&mut second, "escape");
+    first.dispatch_action(crate::SaveProject);
+    first.run_until_parked();
+    assert_eq!(effect_text(&snapshot(cx, &project, pre)), PRE_TEXT);
+    assert_eq!(effect_text(&snapshot(cx, &project, post)), ORIGINAL);
+}

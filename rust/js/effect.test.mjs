@@ -135,3 +135,187 @@ test(
     assert.equal(await doc.compile({ disk: true }), disk);
   },
 );
+
+test(
+  'project effect transfers create independent instances and reject malformed payloads atomically',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(fixture, 'utf8').replace(
+      '<bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="pre-knob"',
+      `<bsbObject type="blue.orchestra.blueSynthBuilder.BSBSubChannelDropdown" uniqueId="route">
+        <objectName>route</objectName><channelOutput>Bus</channelOutput>
+      </bsbObject>
+      <bsbObject type="blue.orchestra.blueSynthBuilder.BSBKnob" uniqueId="pre-knob"`,
+    );
+    assert.ok(doc.load(xml, 'mixer.blue', 'effect-transfer').ok);
+    const channel = (kind) => doc.mixerSnapshot().channels.find((item) => item.kind === kind);
+    const { id: master } = channel('master');
+    const { id: bus } = channel('submix');
+    const [{ id: first }] = channel('master').pre;
+    const patch = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op };
+    };
+    const apply = (op) => doc.applyMixer(patch(op));
+    const before = doc.saveXml();
+    const revision = doc.revision();
+    const effect = doc.copyEffect(first);
+    assert.deepEqual(effect, {
+      version: 1,
+      document: patch({}).document,
+      effectXml: effect.effectXml,
+      channelTargets: [{ name: 'Bus', target: bus }],
+    });
+    assert.match(effect.effectXml.trimEnd(), /^<effect>[\s\S]*<\/effect>$/);
+    assert.match(effect.effectXml, /<opcodeName>PreScale<\/opcodeName>/);
+    const tinyFont = effect.effectXml.replace('<size>12.0</size>', '<size>0.25</size>');
+    assert.notEqual(tinyFont, effect.effectXml);
+    const altered = doc.copyEffect(first);
+    altered.channelTargets.pop();
+    assert.deepEqual(doc.copyEffect(first), effect);
+    assert.throws(() => doc.copyEffect(master), /mixer entry target/i);
+    const paste = { type: 'pasteEffect', channel: bus, tap: 'pre', effect };
+    const add = { type: 'addEffect', channel: bus, tap: 'pre', edits: [] };
+    const definition = {
+      type: 'definition',
+      name: 'Invalid ports',
+      modern: true,
+      inputs: 257,
+      outputs: 2,
+      code: '',
+      comments: '',
+    };
+    const pending = doc.compile();
+    assert.throws(() => apply({ ...add, edits: [definition] }), /counts.*256/i);
+    assert.throws(() => apply({ ...paste, after: first }), /valid position/i);
+    assert.throws(
+      () => apply({ ...paste, effect: { ...effect, document: 'other' } }),
+      /wrong document/i,
+    );
+    for (const invalid of [
+      { ...add, edits: [['definition']] },
+      { ...add, tap: 'tail' },
+      { ...paste, after: Symbol('anchor') },
+      { ...paste, after: () => first },
+      { ...add, target: first },
+      { ...add, edits: [{ type: 'restore' }] },
+      { type: 'duplicateEffect', target: first, after: first },
+      ['duplicateEffect', first],
+      { type: 'detach', key: first },
+      ...[
+        Object.values(effect),
+        { ...effect, version: 2 },
+        { ...effect, effectXml: '<effect/>' },
+        // A fractional font that rounds to zero cannot survive the project writer.
+        { ...effect, effectXml: tinyFont },
+        { ...effect, effectXml: effect.effectXml.replace('<enabled>true</enabled>', '<unknown/>') },
+        { ...effect, channelTargets: [] },
+        { ...effect, channelTargets: [['Bus', bus]] },
+        { ...effect, channelTargets: [{ name: 'Bus', target: bus, extra: 1 }] },
+        { ...effect, channelTargets: [{ name: 'Bus', target: master }] },
+        {
+          ...effect,
+          channelTargets: [
+            { name: 'Bus', target: bus },
+            { name: 'Bus', target: bus },
+          ],
+        },
+        { ...effect, history: true },
+      ].map((invalidEffect) => ({ ...paste, effect: invalidEffect })),
+    ])
+      assert.throws(() => apply(invalid));
+    assert.equal(doc.revision(), revision);
+    assert.equal(doc.saveXml(), before);
+    const unchangedCsd = await pending;
+    assert.equal(await doc.compile(), unchangedCsd);
+
+    const obsolete = patch(paste);
+    const superseded = doc.compile();
+    assert.ok(apply(add));
+    await assert.rejects(superseded, { name: 'AbortError' });
+    assert.throws(() => doc.applyMixer(obsolete), /stale/i);
+    const [{ id: created, enabled }] = channel('submix').pre;
+    assert.ok(enabled);
+    const blank = doc.effectSnapshot(created);
+    assert.deepEqual(
+      [
+        blank.name,
+        blank.inputs,
+        blank.outputs,
+        blank.modern,
+        blank.code,
+        blank.comments,
+        blank.udoCode,
+      ],
+      ['New Effect', 2, 2, true, '', '', ''],
+    );
+    assert.deepEqual(blank.interface.grid, { style: 'DOT', width: 10, height: 10, snap: true });
+    assert.deepEqual(blank.interface.widgets, []);
+    // Keep the blank instance for persistence and make it inert during compilation.
+    assert.ok(apply({ type: 'setEntryEnabled', target: created, enabled: false }));
+
+    assert.ok(apply({ type: 'duplicateEffect', target: first }));
+    const [sourceEntry, duplicate] = channel('master').pre;
+    assert.equal(sourceEntry.id, first);
+    assert.ok(apply({ ...paste, after: created }));
+    const [, pasted] = channel('submix').pre;
+    const findKnob = (id) =>
+      doc.effectSnapshot(id).interface.widgets.find((widget) => widget.kind.type === 'knob');
+    const changeGain = (target, value) =>
+      apply({
+        type: 'editEffect',
+        target,
+        edits: [{ type: 'widget', edit: { type: 'setValue', widget: findKnob(target).id, value } }],
+      });
+    assert.ok(changeGain(first, 0.375));
+    assert.ok(changeGain(duplicate.id, 0.625));
+    assert.ok(changeGain(pasted.id, 0.875));
+    assert.ok(apply({ ...paste, after: null }));
+    const [, , pastedAgain] = channel('submix').pre;
+    assert.ok(apply({ ...paste, after: pasted.id }));
+    const [, preceding, middle, trailing] = channel('submix').pre;
+    assert.equal(preceding.id, pasted.id);
+    assert.equal(trailing.id, pastedAgain.id);
+    assert.ok(![pasted.id, pastedAgain.id].includes(middle.id));
+    const all = [first, duplicate.id, pasted.id, pastedAgain.id];
+    const knobs = all.map(findKnob);
+    assert.equal(new Set(all).size, all.length);
+    assert.equal(new Set(knobs.map(({ id }) => id)).size, all.length);
+    assert.equal(new Set(knobs.map(({ kind }) => kind.binding.parameterId)).size, all.length);
+    assert.deepEqual(
+      knobs.map(({ kind }) => kind.value),
+      [0.375, 0.625, 0.875, 0.25],
+    );
+
+    const saved = doc.saveXml();
+    const csd = await doc.compile();
+    const disk = await doc.compile({ disk: true });
+    assert.notEqual(csd, unchangedCsd);
+    assert.ok(doc.load(saved, 'saved.blue', 'effect-transfer-reopened').ok);
+    assert.throws(() => apply({ ...paste, channel: channel('submix').id }), /wrong document/i);
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(await doc.compile(), csd);
+    assert.equal(await doc.compile({ disk: true }), disk);
+
+    // A numeric replacement without a parameter can use its literal value.
+    const unbound = xml.replace(/<parameter name="gain" uniqueId="master-pre-gain"[^>]*\/>/, '');
+    assert.notEqual(unbound, xml);
+    assert.ok(doc.load(unbound, 'literal.blue', 'literal-knob').ok);
+    const from = channel('master').pre[0].id;
+    assert.ok(apply({ ...paste, channel: channel('master').id, effect: doc.copyEffect(from) }));
+    const literal = channel('master').pre[1].id;
+    assert.equal(findKnob(literal).kind.binding.parameterId ?? null, null);
+    const previous = await doc.compile({ disk: true });
+    assert.ok(changeGain(literal, 0.625));
+    assert.notEqual(await doc.compile({ disk: true }), previous);
+    assert.equal(findKnob(from).kind.value, 0.25);
+  },
+);

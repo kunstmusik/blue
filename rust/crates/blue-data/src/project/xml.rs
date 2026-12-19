@@ -369,8 +369,16 @@ pub(super) fn valid_text(value: &str) -> bool {
 pub(super) struct Writer {
     out: String,
     depth: usize,
+    pub(super) preserve_font_size: bool,
 }
 impl Writer {
+    pub(super) fn for_effect_transfer() -> Self {
+        Self {
+            preserve_font_size: true,
+            ..Self::default()
+        }
+    }
+
     pub fn finish(self) -> String {
         debug_assert_eq!(self.depth, 0);
         self.out

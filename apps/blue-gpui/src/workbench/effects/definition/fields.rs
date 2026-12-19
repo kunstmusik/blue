@@ -36,6 +36,7 @@ pub(super) enum Action {
 
 pub(super) struct Fields {
     tab: Tab,
+    title: &'static str,
     surface: Entity<BsbSurface>,
     name: Entity<TextareaState>,
     inputs: Entity<TextareaState>,
@@ -61,6 +62,7 @@ impl Fields {
     pub(super) fn new(
         initial: EffectSnapshot,
         surface: Entity<BsbSurface>,
+        title: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -155,6 +157,7 @@ impl Fields {
         });
         Self {
             tab: Tab::Interface,
+            title,
             surface,
             name,
             inputs,
@@ -538,7 +541,7 @@ impl Render for Fields {
                     .border_color(rgb(palette::SURFACE_EDGE))
                     .bg(rgb(palette::SIDEBAR))
                     .font_weight(FontWeight::BOLD)
-                    .child("Edit Effect Definition"),
+                    .child(self.title),
             )
             .child(self.header(window, cx))
             .child(self.tabs(cx))

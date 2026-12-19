@@ -463,3 +463,184 @@ fn definition_rejects_ok_after_save_as_retargets_the_same_revision(cx: &mut Test
     click(&mut view, CANCEL);
     assert!(view.debug_bounds(FIELDS).is_none());
 }
+
+fn open_new_effect(view: &mut VisualTestContext, chain: &'static str) {
+    menu(view, chain);
+    click(view, "mixer-add-effect");
+    assert!(view.debug_bounds(FIELDS).is_some());
+    assert!(view.debug_bounds("bsb-design-canvas").is_some());
+}
+
+fn add_draft_knob(view: &mut VisualTestContext) {
+    let canvas = view.debug_bounds("bsb-design-canvas").unwrap();
+    let at = canvas.origin + point(px(30.), px(30.));
+    let mods = Modifiers::default();
+    view.simulate_mouse_move(at, None, mods);
+    view.simulate_mouse_down(at, MouseButton::Right, mods);
+    view.simulate_mouse_up(at, MouseButton::Right, mods);
+    view.run_until_parked();
+    click(view, "bsb-widget-Add Knob");
+}
+
+#[gpui::test]
+fn new_effect_is_detached_until_valid_ok_and_replays_at_the_same_entry(cx: &mut TestAppContext) {
+    const BUS_PRE: &str = "mixer-chain-1-pre";
+    const ADD: &str = "Add Project Effect";
+    let (dir, shell, project, mut view) = setup(cx);
+    let before = mixer(cx, &project);
+    assert!(before.channels[1].pre.is_empty());
+    let run = cx.update(|cx| {
+        let player = shell.read(cx).player.clone();
+        player.update(cx, |player, _| player.prepare())
+    });
+
+    open_new_effect(&mut view, BUS_PRE);
+    add_draft_knob(&mut view);
+    replace(&mut view, NAME, "Discard this draft");
+    click(&mut view, CANCEL);
+    assert!(view.debug_bounds(FIELDS).is_none());
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+    assert!(!run.load(Ordering::Acquire));
+
+    open_new_effect(&mut view, BUS_PRE);
+    add_draft_knob(&mut view);
+    replace(&mut view, NAME, "Bus Gain");
+    click(&mut view, "effect-definition-tab-code");
+    let code = "aout1 = ain1\naout2 = ain2";
+    replace(&mut view, "effect-definition-code", code);
+    replace(&mut view, INPUTS, "257");
+    click(&mut view, OK);
+    assert!(view.debug_bounds(ERROR).is_some());
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+    assert!(!run.load(Ordering::Acquire));
+
+    replace(&mut view, INPUTS, "2");
+    click(&mut view, OK);
+    assert!(view.debug_bounds(FIELDS).is_none());
+    assert!(view.debug_bounds("mixer-entry-selected-1-pre-0").is_some());
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    assert!(run.load(Ordering::Acquire));
+    let after = mixer(cx, &project);
+    let [entry] = after.channels[1].pre.as_slice() else {
+        panic!("expected one inserted effect");
+    };
+    assert!(entry.enabled);
+    let mut expected = before.clone();
+    expected.channels[1].pre.push(entry.clone());
+    assert_eq!(after, expected);
+    let added = effect(cx, &project, &entry.id);
+    assert_eq!(added.name, "Bus Gain");
+    assert_eq!((added.inputs, added.outputs), (2, 2));
+    assert!(added.modern);
+    assert_eq!(added.code, code);
+    assert!(added.comments.is_empty());
+    assert!(added.udo_code.is_empty());
+    let [widget] = added.interface.widgets.as_slice() else {
+        panic!("expected the staged knob");
+    };
+    assert!(matches!(widget.kind, BsbKind::Knob { .. }));
+    assert_history(cx, &project, true, Some(ADD));
+
+    project_key(&mut view, "s");
+    assert_history(cx, &project, false, Some(ADD));
+    let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let doc = saved.history().unwrap().document();
+    let mix = doc.mixer_snapshot();
+    assert_eq!(
+        doc.effect_snapshot(&mix.channels[1].pre[0].id).unwrap(),
+        added
+    );
+
+    project_key(&mut view, "alt-z");
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, true, None);
+    project_key(&mut view, "alt-shift-z");
+    assert_eq!(mixer(cx, &project), after);
+    assert_eq!(effect(cx, &project, &entry.id), added);
+    assert_history(cx, &project, false, Some(ADD));
+}
+
+#[gpui::test]
+fn new_effect_in_floating_mixer_rejects_a_stale_destination_and_can_reopen(
+    cx: &mut TestAppContext,
+) {
+    use crate::workbench::PanelKey;
+    use blue_data::project::{MixerEdit, ProjectOperation};
+    use gpui_kit::size;
+
+    const BUS_POST: &str = "mixer-chain-1-post";
+    let (_dir, shell, project, mut main) = setup(cx);
+    let before = mixer(cx, &project);
+    let pane = cx.read(|cx| {
+        shell
+            .read(cx)
+            .pane_for(PanelKey::Mixer, cx)
+            .unwrap()
+            .entity_id()
+            .into()
+    });
+    main.update(|w, cx| shell.update(cx, |wb, cx| wb.float_panels(pane, false, w, cx)));
+    main.run_until_parked();
+    let handle = cx.read(|cx| shell.read(cx).frames.host(pane).unwrap().0);
+    let mut child = VisualTestContext::from_window(handle, cx);
+    child.simulate_resize(size(px(900.), px(650.)));
+    child.update(|w, _| w.activate_window());
+    child.run_until_parked();
+
+    open_new_effect(&mut child, BUS_POST);
+    let dialog = child.debug_bounds("dialog-0").unwrap();
+    for control in [CANCEL, OK] {
+        assert!(
+            child.debug_bounds(control).unwrap().bottom() < dialog.bottom(),
+            "{control} must fit inside the effect dialog"
+        );
+    }
+    replace(&mut child, NAME, "Do not append this");
+    assert!(main.debug_bounds(FIELDS).is_none());
+    main.update(|window, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let patch = doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target: before.channels[0].id.clone(),
+            level: -3.,
+        });
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(ProjectOperation::Mixer(patch).into(), window, cx));
+        });
+    });
+    child.run_until_parked();
+    let changed = mixer(cx, &project);
+    let revision = definition_project_revision(cx, &project);
+
+    click(&mut child, OK);
+    assert!(child.debug_bounds(FIELDS).is_some());
+    assert!(child.debug_bounds(ERROR).is_some());
+    assert_eq!(definition_project_revision(cx, &project), revision);
+    assert_eq!(mixer(cx, &project), changed);
+    assert!(changed.channels[1].post.is_empty());
+    assert_history(cx, &project, true, Some("Set Channel Level"));
+    click(&mut child, CANCEL);
+    assert!(child.debug_bounds(FIELDS).is_none());
+
+    open_new_effect(&mut child, BUS_POST);
+    click(&mut child, OK);
+    assert!(child.debug_bounds(FIELDS).is_none());
+    assert!(
+        child
+            .debug_bounds("mixer-entry-selected-1-post-0")
+            .is_some()
+    );
+    assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    let current = mixer(cx, &project);
+    let [entry] = current.channels[1].post.as_slice() else {
+        panic!("expected one effect in Bus Post");
+    };
+    let added = effect(cx, &project, &entry.id);
+    assert_eq!(added.name, "New Effect");
+    assert_eq!((added.inputs, added.outputs), (2, 2));
+    assert!(added.modern);
+    assert!(added.code.is_empty());
+    assert!(added.interface.widgets.is_empty());
+    assert_history(cx, &project, true, Some("Add Project Effect"));
+}

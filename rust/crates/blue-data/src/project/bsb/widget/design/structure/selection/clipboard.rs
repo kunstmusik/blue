@@ -13,6 +13,41 @@ use std::collections::{HashMap, HashSet};
 
 const ROOT: &str = "bsbClipboard";
 
+impl Widget {
+    pub(in crate::project) fn reserve_widget_ids(&self, ids: &mut HashSet<String>) {
+        collect_widget_ids(self, ids);
+        collect_dropdown_ids(self, ids);
+    }
+
+    pub(in crate::project) fn rekey_effect_copy(
+        &mut self,
+        seed: &str,
+        ids: &mut HashSet<String>,
+    ) -> Result<(), EditError> {
+        self.reserve_widget_ids(ids);
+        let mut count = 0;
+        walk(self, &mut |widget| {
+            count += 1 + match &widget.settings {
+                Settings::SliderBank(bank) => bank.sliders.len(),
+                Settings::Dropdown(menu) => menu.items.len(),
+                _ => 0,
+            };
+        });
+        if count.saturating_mul(seed.len()) > MAX_EXPANDED_KEY_BYTES {
+            return Err(EditError::InvalidBsbDesign);
+        }
+        let mut next = 0;
+        if self.meta.id.is_some() {
+            rekey(self, seed, &mut next, ids);
+        } else if let Settings::Group { children, .. } = &mut self.settings {
+            for child in children {
+                rekey(child, seed, &mut next, ids);
+            }
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn copy(widgets: &[&Widget]) -> Result<String, EditError> {
     let xml = write(widgets.iter().copied());
     read(&xml)?;

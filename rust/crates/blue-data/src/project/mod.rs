@@ -22,8 +22,8 @@ mod midi;
 mod migration;
 mod mixer;
 pub use mixer::{
-    EffectEdit, EffectSnapshot, MixerChannel, MixerChannelKind, MixerEdit, MixerEntry,
-    MixerEntryKind, MixerPanControl, MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
+    EffectEdit, EffectSnapshot, EffectTransfer, MixerChannel, MixerChannelKind, MixerEdit,
+    MixerEntry, MixerEntryKind, MixerPanControl, MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
 };
 mod opcode;
 mod properties;

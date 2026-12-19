@@ -39,6 +39,34 @@ pub(super) fn apply(
 }
 
 impl Widget {
+    pub(in crate::project) fn subchannel_targets(&self) -> std::collections::BTreeSet<&str> {
+        let mut targets = std::collections::BTreeSet::new();
+        walk(self, &mut |widget| {
+            if let Settings::Channel(name) = &widget.settings {
+                targets.insert(name.as_str());
+            }
+        });
+        targets
+    }
+
+    pub(in crate::project) fn validate_transfer_bindings(
+        &self,
+        parameters: &[Parameter],
+    ) -> Result<(), EditError> {
+        let bindings = Bindings::new(self, parameters);
+        let mut result = Ok(());
+        walk(self, &mut |widget| {
+            if result.is_ok() {
+                result = slots(widget).into_iter().try_for_each(|(suffix, numeric)| {
+                    bindings
+                        .resolve(&widget.meta.name, &suffix, numeric)
+                        .map(|_| ())
+                });
+            }
+        });
+        result
+    }
+
     /// A literal replacement may itself insert another widget placeholder.
     pub(in crate::project) fn design_replacement_values(&self) -> Vec<String> {
         let mut replacements = super::super::Replacements::default();

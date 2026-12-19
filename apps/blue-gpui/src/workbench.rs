@@ -629,6 +629,7 @@ impl Workbench {
                     }
                 },
             ));
+            subscriptions.extend(Self::bind_mixer_transfers(id, view, window, cx));
             bottom.push(tab);
         }
         let groups = [

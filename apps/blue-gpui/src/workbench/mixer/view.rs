@@ -454,109 +454,133 @@ impl MixerPanel {
             .flex_col()
             .flex_none()
             .child(section_label(chain.label().to_ascii_uppercase()))
-            .child(
-                div()
-                    .id(SharedString::from(format!("mixer-chain-{id}")))
-                    .debug_selector(move || format!("mixer-chain-{id}"))
-                    .track_focus(&list.focus)
-                    .role(Role::ListBox)
-                    .aria_label(format!(
-                        "{} chain for {}",
-                        chain.label(),
-                        display_name(channel, chain.channel)
-                    ))
-                    .flex()
-                    .flex_col()
-                    .flex_none()
-                    .h(unit(CHAIN_HEIGHT))
-                    .track_scroll(&list.scroll)
-                    .overflow_y_scroll()
-                    .bg(rgb(palette::CANVAS))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .focus(|style| {
-                        style
-                            .border_color(rgb(palette::FOCUS))
-                            .bg(rgb(palette::FOCUS).opacity(0.06))
-                    })
-                    .on_click(cx.listener(move |panel, _, window, cx| {
-                        if click.current(panel, window, cx) {
-                            panel.select(chain, None, window, cx);
-                        }
-                    }))
-                    .on_key_down(cx.listener(move |panel, event, window, cx| {
-                        panel.chain_key(chain, &keys, event, window, cx);
-                    }))
-                    .children(items.iter().enumerate().map(|(index, entry)| {
-                        let id = format!("{}-{index}", chain.ui_id());
-                        let target = entry.id.clone();
-                        let selected = self.selected.as_deref() == Some(target.as_str());
-                        let click = scope.clone();
-                        let row_target = target.clone();
-                        let row_selector = format!("mixer-entry-{id}");
-                        let entry_selector = format!("mixer-entry-selected-{id}");
-                        let send = entry.kind == MixerEntryKind::Send;
-                        let accessibility = format!(
-                            "{}{} {}",
-                            if !entry.enabled { "Bypassed " } else { "" },
-                            if send { "send to" } else { "effect" },
-                            entry.name
-                        );
-                        let row = div()
-                            .id(SharedString::from(entry.id.clone()))
-                            .debug_selector(move || row_selector.clone())
-                            .role(Role::ListBoxOption)
-                            .aria_selected(selected)
-                            .aria_label(accessibility)
-                            .flex()
-                            .flex_none()
-                            .items_center()
-                            .gap(unit(3.))
-                            .h(unit(24.))
-                            .px(unit(4.))
-                            .border_b_1()
-                            .border_color(rgba(palette::FAINT_DIVIDER))
-                            .text_size(unit(11.))
-                            .cursor_pointer()
-                            .when_else(
-                                selected,
-                                |row| row.bg(rgba(palette::SELECTION)),
-                                |row| {
-                                    row.hover(|style| style.bg(rgb(palette::FOCUS).opacity(0.10)))
-                                },
-                            )
-                            .when(!entry.enabled, |row| {
-                                row.italic().text_color(rgb(LABEL_COLOR))
-                            })
-                            .when(send, |row| {
-                                row.child(
-                                    div()
-                                        .flex_none()
-                                        .text_color(rgb(palette::WARNING))
-                                        .child("↗"),
+            .child(Self::entry_menu(
+                self.chain_commands(
+                    div()
+                        .id(SharedString::from(format!("mixer-chain-{id}")))
+                        .debug_selector(move || format!("mixer-chain-{id}"))
+                        .track_focus(&list.focus)
+                        .role(Role::ListBox)
+                        .aria_label(format!(
+                            "{} chain for {}",
+                            chain.label(),
+                            display_name(channel, chain.channel)
+                        ))
+                        .flex()
+                        .flex_col()
+                        .flex_none()
+                        .h(unit(CHAIN_HEIGHT))
+                        .track_scroll(&list.scroll)
+                        .overflow_y_scroll()
+                        .bg(rgb(palette::CANVAS))
+                        .border_1()
+                        .border_color(transparent_black())
+                        .focus(|style| {
+                            style
+                                .border_color(rgb(palette::FOCUS))
+                                .bg(rgb(palette::FOCUS).opacity(0.06))
+                        })
+                        .on_click(cx.listener(move |panel, _, window, cx| {
+                            if click.current(panel, window, cx) {
+                                panel.select(chain, None, window, cx);
+                            }
+                        }))
+                        .on_key_down(cx.listener(move |panel, event, window, cx| {
+                            panel.chain_key(chain, &keys, event, window, cx);
+                        }))
+                        .children(items.iter().enumerate().map(|(index, entry)| {
+                            let id = format!("{}-{index}", chain.ui_id());
+                            let target = entry.id.clone();
+                            let selected = self.selected.as_deref() == Some(target.as_str());
+                            let click = scope.clone();
+                            let row_target = target.clone();
+                            let row_selector = format!("mixer-entry-{id}");
+                            let entry_selector = format!("mixer-entry-selected-{id}");
+                            let send = entry.kind == MixerEntryKind::Send;
+                            let accessibility = format!(
+                                "{}{} {}",
+                                if !entry.enabled { "Bypassed " } else { "" },
+                                if send { "send to" } else { "effect" },
+                                entry.name
+                            );
+                            let row = div()
+                                .id(SharedString::from(entry.id.clone()))
+                                .debug_selector(move || row_selector.clone())
+                                .role(Role::ListBoxOption)
+                                .aria_selected(selected)
+                                .aria_label(accessibility)
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .gap(unit(3.))
+                                .h(unit(24.))
+                                .px(unit(4.))
+                                .border_b_1()
+                                .border_color(rgba(palette::FAINT_DIVIDER))
+                                .text_size(unit(11.))
+                                .cursor_pointer()
+                                .when_else(
+                                    selected,
+                                    |row| row.bg(rgba(palette::SELECTION)),
+                                    |row| {
+                                        row.hover(|style| {
+                                            style.bg(rgb(palette::FOCUS).opacity(0.10))
+                                        })
+                                    },
                                 )
-                            })
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .truncate()
-                                    .when(selected, |name| {
-                                        name.debug_selector(move || entry_selector.clone())
-                                    })
-                                    .child(entry.name.clone()),
+                                .when(!entry.enabled, |row| {
+                                    row.italic().text_color(rgb(LABEL_COLOR))
+                                })
+                                .when(send, |row| {
+                                    row.child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(rgb(palette::WARNING))
+                                            .child("↗"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .truncate()
+                                        .when(selected, |name| {
+                                            name.debug_selector(move || entry_selector.clone())
+                                        })
+                                        .child(entry.name.clone()),
+                                )
+                                .on_click(cx.listener(
+                                    move |panel, event: &ClickEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        if click.current(panel, window, cx) {
+                                            panel.select(chain, Some(&row_target), window, cx);
+                                            if !send && event.click_count() == 2 {
+                                                panel.request_interface(
+                                                    &row_target,
+                                                    &click,
+                                                    window,
+                                                    cx,
+                                                );
+                                            }
+                                        }
+                                    },
+                                ));
+                            Self::entry_menu(
+                                row,
+                                chain,
+                                Some(target),
+                                scope.clone(),
+                                cx.weak_entity(),
                             )
-                            .on_click(cx.listener(move |panel, event: &ClickEvent, window, cx| {
-                                cx.stop_propagation();
-                                if click.current(panel, window, cx) {
-                                    panel.select(chain, Some(&row_target), window, cx);
-                                    if !send && event.click_count() == 2 {
-                                        panel.request_interface(&row_target, &click, window, cx);
-                                    }
-                                }
-                            }));
-                        Self::entry_menu(row, chain, target, scope.clone(), cx.weak_entity())
-                    })),
-            )
+                        })),
+                    chain,
+                    scope,
+                    cx,
+                ),
+                chain,
+                None,
+                scope.clone(),
+                cx.weak_entity(),
+            ))
     }
     fn group_rename_dialog(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let Some(MixerDraft {

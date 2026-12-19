@@ -1,0 +1,273 @@
+//! A whole project effect is detached from its entry key and automation assignments.
+use super::{
+    Effect, Entry, MixerChannelSlot,
+    effect_editing::{MAX_PORTS, effect_xml_path},
+};
+use crate::project::{
+    BlueData, EditError, ProjectDocument,
+    bsb::editing::{project_binding_ids, unique_subchannels, validate_design_depth},
+    operation::named,
+    xml::{Element, Writer},
+};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
+use std::collections::{HashMap, HashSet};
+
+const VERSION: u8 = 1;
+
+/// Data and routing provenance for a copy within the originating project.
+#[derive(Clone, Debug)]
+pub struct EffectTransfer {
+    document: String,
+    effect: Box<Effect>,
+    channel_targets: Vec<ChannelTarget>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self", deny_unknown_fields)]
+struct ChannelTarget {
+    name: String,
+    target: String,
+}
+
+impl Serialize for ChannelTarget {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        ChannelTarget::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ChannelTarget {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct Fields(#[serde(with = "ChannelTarget")] ChannelTarget);
+        named(deserializer).map(|Fields(value)| value)
+    }
+}
+
+impl Serialize for EffectTransfer {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Fields<'a> {
+            version: u8,
+            document: &'a str,
+            effect_xml: String,
+            channel_targets: &'a [ChannelTarget],
+        }
+        Fields {
+            version: VERSION,
+            document: &self.document,
+            effect_xml: self.effect.transfer_xml(),
+            channel_targets: &self.channel_targets,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for EffectTransfer {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        struct Fields {
+            version: u8,
+            document: String,
+            effect_xml: String,
+            channel_targets: Vec<ChannelTarget>,
+        }
+        let Fields {
+            version,
+            document,
+            effect_xml,
+            mut channel_targets,
+        } = named(deserializer)?;
+        if version != VERSION {
+            return Err(de::Error::custom(EditError::InvalidEffectTransfer));
+        }
+        let effect = Effect::read_transfer(&effect_xml).map_err(de::Error::custom)?;
+        channel_targets.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        if !effect
+            .interface
+            .root
+            .subchannel_targets()
+            .into_iter()
+            .eq(channel_targets.iter().map(|item| item.name.as_str()))
+        {
+            return Err(de::Error::custom(EditError::InvalidBsbChannel));
+        }
+        Ok(Self {
+            document,
+            effect: Box::new(effect),
+            channel_targets,
+        })
+    }
+}
+
+impl EffectTransfer {
+    pub(super) fn capture(
+        document: &ProjectDocument,
+        project: &BlueData,
+        effect: &Effect,
+    ) -> Result<Self, EditError> {
+        // The portable reader must also accept the exact detached resource
+        // the clipboard will expose to other consumers.
+        Effect::read_transfer(&effect.transfer_xml())?;
+        Ok(Self {
+            document: document.document.clone(),
+            effect: Box::new(effect.clone()),
+            channel_targets: effect.channel_targets(document, project)?,
+        })
+    }
+
+    pub(super) fn prepare_copy(
+        &self,
+        document: &ProjectDocument,
+        project: &BlueData,
+        channel: MixerChannelSlot,
+    ) -> Result<Box<Effect>, EditError> {
+        if self.document != document.document {
+            return Err(EditError::WrongDocument);
+        }
+        if self.channel_targets != self.effect.channel_targets(document, project)? {
+            return Err(EditError::InvalidBsbChannel);
+        }
+        let mut effect = self.effect.clone();
+        let seed = format!("mixer-effect-{}", document.revision());
+        // A reload resets the revision while authored widget IDs survive.
+        let mut widget_ids = HashSet::new();
+        for (_, channel) in project.mixer.channels() {
+            for entry in channel.chains.iter().flatten() {
+                if let Entry::Effect(owner) = entry {
+                    owner.interface.root.reserve_widget_ids(&mut widget_ids);
+                }
+            }
+        }
+        effect
+            .interface
+            .root
+            .rekey_effect_copy(&seed, &mut widget_ids)?;
+        effect.rekey_parameters(project, &seed);
+        effect.validate_destination(project, channel)?;
+        Ok(effect)
+    }
+}
+
+impl Effect {
+    fn transfer_xml(&self) -> String {
+        let mut writer = Writer::for_effect_transfer();
+        self.write(&mut writer);
+        writer.finish()
+    }
+
+    fn read_transfer(xml: &str) -> Result<Self, EditError> {
+        let effect = Self::read_checked_effect(xml)?;
+        if effect.transfer_xml() != xml {
+            return Err(EditError::InvalidEffectTransfer);
+        }
+        effect.validate_transfer()?;
+        effect.validate_saved_effect()?;
+        Ok(effect)
+    }
+
+    fn read_checked_effect(xml: &str) -> Result<Self, EditError> {
+        let invalid = EditError::InvalidEffectTransfer;
+        let node = Element::parse(xml).map_err(|_| invalid)?;
+        if node.name != "effect" {
+            return Err(invalid);
+        }
+        let mut warnings = vec![];
+        let effect = Self::read(&node, &mut warnings, "").map_err(|_| invalid)?;
+        if !warnings.is_empty() {
+            return Err(invalid);
+        }
+        Ok(effect)
+    }
+
+    fn validate_saved_effect(&self) -> Result<(), EditError> {
+        // Validate the normal project encoding as well as the higher-precision
+        // clipboard encoding. A legacy fractional font can round to zero on save.
+        let xml = self.canonical_xml();
+        let reopened = Self::read_checked_effect(&xml)?;
+        if reopened.canonical_xml() != xml {
+            return Err(EditError::InvalidEffectTransfer);
+        }
+        Ok(())
+    }
+
+    fn validate_transfer(&self) -> Result<(), EditError> {
+        if !(0..=MAX_PORTS).contains(&self.inputs) || !(0..=MAX_PORTS).contains(&self.outputs) {
+            return Err(EditError::InvalidEffectPortCount);
+        }
+        let mut ids = HashSet::new();
+        let mut names = HashSet::new();
+        if !self.opcodes.has_valid_effect_names()
+            || self.parameters.iter().any(|parameter| {
+                parameter.id.trim().is_empty()
+                    || !ids.insert(parameter.id.as_str())
+                    || (!parameter.name.is_empty() && !names.insert(parameter.name.as_str()))
+            })
+        {
+            return Err(EditError::InvalidEffectTransfer);
+        }
+        self.interface
+            .root
+            .validate_transfer_bindings(&self.parameters)
+    }
+
+    pub(super) fn validate_destination(
+        &self,
+        project: &BlueData,
+        channel: MixerChannelSlot,
+    ) -> Result<(), EditError> {
+        self.validate_transfer()?;
+        self.validate_saved_effect()?;
+        validate_design_depth(&self.interface, None, &effect_xml_path(project, channel))
+    }
+
+    pub(super) fn verify_channel_targets(
+        &self,
+        document: &ProjectDocument,
+        project: &BlueData,
+    ) -> Result<(), EditError> {
+        self.channel_targets(document, project).map(|_| ())
+    }
+
+    fn channel_targets(
+        &self,
+        document: &ProjectDocument,
+        project: &BlueData,
+    ) -> Result<Vec<ChannelTarget>, EditError> {
+        let names = self.interface.root.subchannel_targets();
+        if names.is_empty() {
+            return Ok(vec![]);
+        }
+        let live: HashMap<_, _> = unique_subchannels(project)
+            .into_iter()
+            .map(|(channel, name)| (name, channel))
+            .collect();
+        names
+            .into_iter()
+            .map(|name| {
+                let channel = live.get(name).ok_or(EditError::InvalidBsbChannel)?;
+                let key = document.identities.mixer_channel_key(*channel);
+                Ok(ChannelTarget {
+                    name: name.into(),
+                    target: document.mixer_channel_id(key),
+                })
+            })
+            .collect()
+    }
+
+    fn rekey_parameters(&mut self, project: &BlueData, seed: &str) {
+        if self.parameters.is_empty() {
+            return;
+        }
+        let mut used = project_binding_ids(project);
+        used.extend(self.parameters.iter().map(|p| p.id.clone()));
+        let mut fresh_ids = (0..).map(|i| format!("{seed}-parameter-{i}"));
+        for parameter in &mut self.parameters {
+            parameter.id = fresh_ids
+                .find(|id| used.insert(id.clone()))
+                .expect("finite set of identities");
+        }
+    }
+}

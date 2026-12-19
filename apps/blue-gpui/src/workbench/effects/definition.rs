@@ -5,7 +5,7 @@ use super::super::{
     Playback, ProjectEditor, Workbench,
     bsb::{BsbSurface, CutSelection},
     files,
-    mixer::OpenEffect,
+    mixer::{NewEffect, OpenEffect},
     orchestra::FinishField,
     registry::PanelKey,
 };
@@ -30,7 +30,8 @@ const PENDING: &str = "Finish or cancel the other pending edit before applying t
 pub(in crate::workbench) struct Draft {
     owner: WeakEntity<Workbench>,
     project: Entity<ProjectEditor>,
-    origin: OpenEffect,
+    origin: Origin,
+    target: String,
     root: EntityId,
     project_path: Option<PathBuf>,
     host: AnyWindowHandle,
@@ -39,6 +40,11 @@ pub(in crate::workbench) struct Draft {
     candidate: ProjectDocument,
     edits: Vec<EffectEdit>,
     content: Option<Content>,
+}
+
+enum Origin {
+    Existing(OpenEffect),
+    New(NewEffect),
 }
 
 struct Content {
@@ -54,6 +60,26 @@ pub(in crate::workbench) fn open(
     window: &mut Window,
     cx: &mut App,
 ) {
+    open_draft(owner, project, Origin::Existing(origin), window, cx);
+}
+
+pub(in crate::workbench) fn open_new(
+    owner: WeakEntity<Workbench>,
+    project: Entity<ProjectEditor>,
+    origin: NewEffect,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    open_draft(owner, project, Origin::New(origin), window, cx);
+}
+
+fn open_draft(
+    owner: WeakEntity<Workbench>,
+    project: Entity<ProjectEditor>,
+    origin: Origin,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(root) = crate::window_content_id(window, cx) else {
         return;
     };
@@ -63,8 +89,18 @@ pub(in crate::workbench) fn open(
     let Some(history) = project.read(cx).history() else {
         return;
     };
-    let target = origin.target.clone();
-    let initial = match history.document().effect_snapshot(&target) {
+    let document = history.document();
+    let (candidate, target) = match &origin {
+        Origin::Existing(request) => (document.clone(), request.target.clone()),
+        Origin::New(request) => match document.new_effect_draft(&request.channel, request.tap) {
+            Ok(draft) => draft,
+            Err(error) => {
+                files::alert(&error.to_string(), window, cx);
+                return;
+            }
+        },
+    };
+    let initial = match candidate.effect_snapshot(&target) {
         Ok(effect) => effect,
         Err(error) => {
             files::alert(&error.to_string(), window, cx);
@@ -74,12 +110,18 @@ pub(in crate::workbench) fn open(
     let host = window.window_handle();
     let main = owner.entity_id() == root;
     let project_path = project.read(cx).path().map(Path::to_path_buf);
-    let candidate = history.document().clone();
+    let creating = matches!(&origin, Origin::New(_));
+    let title = if creating {
+        "New Effect"
+    } else {
+        "Edit Effect Definition"
+    };
     let active = Rc::new(Cell::new(true));
     let draft = cx.new(|_| Draft {
         owner: owner.clone(),
         project: project.clone(),
         origin,
+        target: target.clone(),
         root,
         project_path,
         host,
@@ -89,9 +131,10 @@ pub(in crate::workbench) fn open(
         edits: Vec::new(),
         content: None,
     });
-    let surface =
-        cx.new(|cx| BsbSurface::definition(project, owner, target, host, draft.clone(), cx));
-    let fields = cx.new(|cx| Fields::new(initial, surface.clone(), window, cx));
+    let surface = cx.new(|cx| {
+        BsbSurface::definition(project, owner, target, host, draft.clone(), creating, cx)
+    });
+    let fields = cx.new(|cx| Fields::new(initial, surface.clone(), title, window, cx));
     draft.update(cx, |this, cx| {
         this.bind(surface, fields.clone(), window, cx)
     });
@@ -133,7 +176,12 @@ pub(in crate::workbench) fn open(
                     .is_some_and(|c| c.fields.read(cx).is_composing(cx))
             })
             .on_close(move |_, _, _| closed.set(false))
-            .child(fields.clone())
+            // The editor already manages its own scrollable canvas and code.
+            // Keep the footer inside the dialog when the design canvas is tall.
+            .content({
+                let fields = fields.clone();
+                move |content, _, _| content.min_h_0().child(fields.clone())
+            })
     });
     draft.update(cx, |this, _| this.dialog = Some(id));
 }
@@ -162,8 +210,12 @@ impl Draft {
         let id = pane.entity_id().into();
         owner.active_panel(id, cx)
             && owner.mixer.as_ref().is_some_and(|view| {
-                self.origin
-                    .current(view.read(cx), owner.panel_window(id, cx), cx)
+                let panel = view.read(cx);
+                let host = owner.panel_window(id, cx);
+                match &self.origin {
+                    Origin::Existing(request) => request.current(panel, host, cx),
+                    Origin::New(request) => request.current(panel, host, cx),
+                }
             })
     }
 
@@ -290,7 +342,7 @@ impl Draft {
         let MixerEdit::EditEffect { target, edits } = &patch.op else {
             return false;
         };
-        if target != &self.origin.target || !self.current(window, cx) {
+        if target != &self.target || !self.current(window, cx) {
             self.error(STALE, cx);
             return false;
         }
@@ -353,10 +405,18 @@ impl Draft {
         };
         let mut edits = self.edits.clone();
         edits.push(definition);
-        let op = ProjectOperation::Mixer(history.document().mixer_patch(MixerEdit::EditEffect {
-            target: self.origin.target.clone(),
-            edits,
-        }));
+        let edit = match &self.origin {
+            Origin::Existing(_) => MixerEdit::EditEffect {
+                target: self.target.clone(),
+                edits,
+            },
+            Origin::New(request) => MixerEdit::AddEffect {
+                channel: request.channel.clone(),
+                tap: request.tap,
+                edits,
+            },
+        };
+        let op = ProjectOperation::Mixer(history.document().mixer_patch(edit));
         let result = owner.update(cx, |wb, cx| {
             let Playback::Project(project) = &wb.playback else {
                 return Err(STALE);
@@ -367,6 +427,7 @@ impl Draft {
             let p = project.read(cx);
             if !p.can_set_range(cx)
                 || wb.arrangement_dirty(cx)
+                || wb.mixer_editing(cx)
                 || wb.effect_dirty(cx)
                 || wb.property_draft(cx)
                 || wb.score_editor_draft(cx)
@@ -377,7 +438,16 @@ impl Draft {
             Ok(wb.apply_project_command(op.into(), window, cx))
         });
         match result {
-            Ok(true) => self.close(window, cx),
+            Ok(true) => {
+                self.close(window, cx);
+                if let Origin::New(request) = &self.origin
+                    && let Some(mixer) = owner.read(cx).mixer.clone()
+                {
+                    mixer.update(cx, |panel, cx| {
+                        panel.follow_effect_creation(&request.channel, request.tap, window, cx);
+                    });
+                }
+            }
             Ok(false) => self.error(
                 "Could not apply this effect. Check the definition and try again.",
                 cx,

@@ -244,3 +244,58 @@ fn effect_frame_follows_moved_entry_and_retires_on_removal_and_parent_close(
     cx.run_until_parked();
     assert!(cx.read(|cx| cx.windows().is_empty()));
 }
+#[gpui::test]
+#[ignore = "requires the current Blue Engine with Csound 7, temporary WAV files only"]
+fn offline_mixer_effect_copy_retains_independent_gain_after_save_and_replay(
+    cx: &mut TestAppContext,
+) {
+    let (dir, shell, project, mut main) = setup(cx);
+    let csd = |cx: &TestAppContext| {
+        cx.read(|cx| {
+            project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .to_disk_csd()
+                .unwrap()
+        })
+    };
+    let render = |score: &str| audio::render_pcm::<2>(score, 1.);
+    let peak = |pcm: &[[i16; 2]]| {
+        pcm.iter()
+            .flatten()
+            .map(|x| x.unsigned_abs())
+            .max()
+            .unwrap()
+    };
+    let before = render(&csd(cx));
+    let source = &mixer(cx, &project).channels[2].pre[0].id;
+    click(&mut main, PRE_GAIN);
+    project_key(&mut main, "c");
+    click(&mut main, "mixer-chain-0-post");
+    project_key(&mut main, "v");
+    let clone = &mixer(cx, &project).channels[0].post[0].id;
+    let copied = render(&csd(cx));
+    assert!((4 * i32::from(peak(&copied)) - i32::from(peak(&before))).abs() <= 4);
+    double_click(&mut main, "mixer-entry-0-post-0");
+    let mut child = effect_window(cx, handle(cx, &shell, clone));
+    let at = dial_top(&mut child);
+    child.simulate_click(at, Modifiers::default());
+    child.run_until_parked();
+    assert_gain(&snapshot(cx, &project, source), "master-pre-gain", 0.25);
+    let changed = render(&csd(cx));
+    assert!(peak(&changed) > 0);
+    assert!((2 * i32::from(peak(&changed)) - i32::from(peak(&before))).abs() <= 2);
+    child.dispatch_action(crate::SaveProject);
+    child.run_until_parked();
+    let saved = ProjectEditor::open(dir.path().join("score.blue"), true);
+    let file_csd = saved.history().unwrap().document().to_disk_csd().unwrap();
+    assert_eq!(render(&file_csd), changed);
+    child.dispatch_action(crate::UndoProject);
+    child.run_until_parked();
+    assert_eq!(render(&csd(cx)), copied);
+    child.dispatch_action(crate::RedoProject);
+    child.run_until_parked();
+    assert_eq!(render(&csd(cx)), changed);
+}
