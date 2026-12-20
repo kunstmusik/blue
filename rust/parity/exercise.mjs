@@ -716,12 +716,60 @@ function exerciseMixer(handle, edits) {
     ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
   );
   const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
-  const routingAware = edits.some(({ op }) => op.type === 'setOutput');
+  const sendAware = edits.some(({ op }) =>
+    [
+      'addSend',
+      'moveSend',
+      'setSendDestination',
+      'setSendAmount',
+      'duplicateSend',
+      'pasteSend',
+    ].includes(op.type),
+  );
+  const routingAware =
+    sendAware ||
+    edits.some(({ op }) =>
+      ['setOutput', 'addSubchannel', 'renameSubchannel', 'removeSubchannel'].includes(op.type),
+    );
+  const sendKeys = new Map();
   const snapshot = () => {
     const { enabled, extraRenderTime, channels, panningEnabled, panLawDb, panOffCenterBoost } =
       read();
+    if (sendAware) {
+      const destinations = new Map(
+        channels.filter(({ kind }) => kind !== 'source').map(({ name, id }) => [name, id]),
+      );
+      const parameters = new Set();
+      for (const { pre, post } of channels) {
+        for (const { id, kind, name, send } of [...pre, ...post]) {
+          if (kind !== 'send') continue;
+          const destination = destinations.get(name || 'Master');
+          if (!destination || send?.destination !== destination || send.issue !== null)
+            throw new Error('Wrong destination key for mixer send to ' + name);
+          const { parameterId } = send;
+          if (!parameterId || parameters.has(parameterId))
+            throw new Error('Missing or duplicate send amount parameter ' + parameterId);
+          if (sendKeys.has(parameterId) && sendKeys.get(parameterId) !== id)
+            throw new Error('Mixer send changed its entry key for ' + parameterId);
+          parameters.add(parameterId);
+          sendKeys.set(parameterId, id);
+        }
+      }
+    }
     const describe = (entries) =>
-      entries.map(({ kind, name, enabled }) => ({ kind, name, enabled }));
+      entries.map(({ kind, name, enabled, send }) => ({
+        kind,
+        name,
+        enabled,
+        ...(sendAware &&
+          send && {
+            send: {
+              amount: send.amount,
+              amountAutomated: send.amountAutomated,
+              parameterId: send.parameterId,
+            },
+          }),
+      }));
     const groups = [];
     let lastStart;
     for (const channel of channels) {
@@ -887,6 +935,28 @@ function exerciseMixer(handle, edits) {
       { ...patch, op: { type: 'detach', key: targets.first } },
     );
   }
+  if (sendAware) {
+    const target = targets.send;
+    const send = JSON.parse(handle.copySend(target));
+    const pasting = { type: 'pasteSend', channel: source.id, tap: 'pre', send };
+    const amount = { type: 'setSendAmount', target, amount: 0.5 };
+    badTransfers.push(
+      ...[
+        Object.values(send),
+        { ...send, version: 2 },
+        { ...send, destination: master.pre[0].id },
+        { ...send, sendXml: '<effect/>' },
+        { ...send, document: 'other' },
+        { ...send, history: true },
+      ].map((send) => ({ ...patch, op: { ...pasting, send } })),
+      { ...patch, op: { ...pasting, after: targets.second } },
+      { ...patch, op: [amount.type, target, amount.amount] },
+      { ...patch, op: { ...amount, amount: null } },
+      { ...patch, op: { ...amount, amount: '0.5' } },
+      { ...patch, op: { ...amount, extra: true } },
+      { ...patch, op: { ...amount, type: 'restoreSendAmount' } },
+    );
+  }
   for (const invalid of [
     [document, revision, op],
     { ...patch, op: ['moveEntry', targets.first, 'post', 0] },
@@ -927,6 +997,7 @@ function exerciseMixer(handle, edits) {
   let lastPatch;
   let remaining = initialIds;
   const copied = new Map();
+  const copiedSends = new Map();
   const steps = edits.map(({ op, changed, rejected, bind }) => {
     const rev = handle.revision();
     const beforeChannels = read().channels;
@@ -942,11 +1013,24 @@ function exerciseMixer(handle, edits) {
         copied.set(op.effect, JSON.parse(handle.copyEffect(targets[op.effect])));
       wire.effect = copied.get(op.effect);
     }
+    if (typeof op.send === 'string') {
+      if (!copiedSends.has(op.send))
+        copiedSends.set(op.send, JSON.parse(handle.copySend(targets[op.send])));
+      wire.send = copiedSends.get(op.send);
+    }
     const patch = { document, revision: rev, op: wire };
     if (rejected) {
       const error = expectError(() => apply(patch));
-      if (op.type === 'setOutput') {
+      if (['setOutput', 'moveSend', 'setSendDestination'].includes(op.type)) {
         if (!/feedback|cycle/i.test(error.message)) throw error;
+      } else if (op.type === 'addSend') {
+        if (error.message !== 'Master cannot route to another mixer strip') throw error;
+      } else if (op.type === 'setSendAmount') {
+        const diagnostic =
+          op.amount < 0 || op.amount > 1
+            ? 'Mixer send amount must be a finite number from 0 to 1'
+            : 'Mixer send amount is under automation';
+        if (error.message !== diagnostic) throw error;
       } else if (op.type === 'setChannelLevel') {
         const diagnostic =
           op.level < -96 || op.level > 12
@@ -1011,6 +1095,7 @@ function exerciseMixer(handle, edits) {
     throw new Error('Mixer reload failed or reused a channel or entry key');
   const stale = expectError(() => apply(lastPatch));
   if (!/wrong document/i.test(stale.message)) throw stale;
+  sendKeys.clear();
   const reopened = snapshot();
   if (JSON.stringify(reopened) !== JSON.stringify(previous))
     throw new Error('Mixer reload changed the snapshot');

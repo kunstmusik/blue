@@ -1,5 +1,7 @@
 //! Resolves authored outputs and sends for proposed topology changes.
-use super::{Entry, Mixer, MixerChannelSlot, MixerTap, bus_alias, gates::target_name};
+use super::{
+    Entry, Mixer, MixerChannelSlot, MixerSendMoveChoice, MixerTap, bus_alias, gates::target_name,
+};
 use crate::project::editing::identity::{IdentityIndex, NodeId};
 use serde::Serialize;
 use std::{
@@ -13,6 +15,7 @@ use std::{
 pub enum MixerRoutingIssue {
     MissingDestination,
     InvalidDestination,
+    InvalidSendAmount,
     AmbiguousDestination,
     SourceDestination,
     Feedback,
@@ -23,6 +26,7 @@ pub enum MixerRoutingIssue {
 impl fmt::Display for MixerRoutingIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::InvalidSendAmount => "Set the send amount between 0 and 1 before moving it",
             Self::InvalidDestination => "Rename the subchannel before using it as a destination",
             Self::MissingDestination => "The mixer destination no longer exists",
             Self::AmbiguousDestination => {
@@ -88,7 +92,7 @@ pub(super) struct ResolvedGraph<'a> {
     aliases: HashMap<String, Option<NodeId>>,
     sources: HashSet<&'a str>,
     routes: HashMap<RouteKey, Resolution>,
-    incoming: HashMap<NodeId, Vec<NodeId>>,
+    incoming: HashMap<NodeId, Vec<(NodeId, RouteKey)>>,
     ineligible: HashMap<NodeId, MixerRoutingIssue>,
 }
 
@@ -206,8 +210,16 @@ impl RoutingGraph {
                         return Err(EditError::MixerRouting(*issue));
                     }
                 } else if old != current {
-                    if old.is_some_and(|route| route.is_ok())
-                        || current.is_some_and(|route| route.is_ok())
+                    // Renaming the other spelling can repair an alias clash
+                    // without changing this edge's unique authored target.
+                    // A new match for an orphan or alias-only edge is unsafe.
+                    let same_name = matches!((old, current),
+                        (Some(Err(MixerRoutingIssue::AmbiguousDestination)), Some(Ok(target)))
+                            if !target.alias_only && previous.exact.get(target_name(&edge.name)) == Some(&Some(target.key))
+                    );
+                    if !same_name
+                        && (old.is_some_and(|route| route.is_ok())
+                            || current.is_some_and(|route| route.is_ok()))
                     {
                         return Err(EditError::MixerRouteRetargeting);
                     }
@@ -285,12 +297,22 @@ impl<'a> ResolvedGraph<'a> {
                 } else {
                     graph.destination(&edge.name, matches!(edge.key, RouteKey::Output(_)))
                 };
-                if let Ok(destination) = resolved {
+                // A damaged project can contain two spellings of one compiled
+                // bus. Neither is a legal target, but a unique authored name
+                // still carries a dependency, even for a bypassed send.
+                let dependency = match resolved {
+                    Ok(destination) => Some(destination.key),
+                    Err(MixerRoutingIssue::AmbiguousDestination) => {
+                        graph.exact.get(target_name(&edge.name)).copied().flatten()
+                    }
+                    _ => None,
+                };
+                if let Some(target) = dependency {
                     graph
                         .incoming
-                        .entry(destination.key)
+                        .entry(target)
                         .or_default()
-                        .push(strip.key);
+                        .push((strip.key, edge.key));
                 }
                 graph.routes.insert(edge.key, resolved);
             }
@@ -336,12 +358,16 @@ impl<'a> ResolvedGraph<'a> {
 
     /// Reverse reachability for a source's proposal is unaffected by replacing
     /// its current output: every path into the source ends at its first visit.
-    fn upstream_of(&self, source: NodeId) -> HashSet<NodeId> {
+    pub fn upstream_of(&self, source: NodeId) -> HashSet<NodeId> {
+        self.upstream_excluding(source, None)
+    }
+
+    fn upstream_excluding(&self, source: NodeId, omit: Option<RouteKey>) -> HashSet<NodeId> {
         let mut seen = HashSet::from([source]);
         let mut pending = vec![source];
         while let Some(current) = pending.pop() {
-            for &neighbor in self.incoming.get(&current).into_iter().flatten() {
-                if seen.insert(neighbor) {
+            for &(neighbor, route) in self.incoming.get(&current).into_iter().flatten() {
+                if Some(route) != omit && seen.insert(neighbor) {
                     pending.push(neighbor);
                 }
             }
@@ -384,17 +410,72 @@ impl<'a> ResolvedGraph<'a> {
         )
     }
 
-    pub fn output_projection(
+    pub fn send_destination(&self, send: NodeId) -> Result<NodeId, MixerRoutingIssue> {
+        self.routes[&RouteKey::Send(send)].map(|resolved| resolved.key)
+    }
+
+    pub fn send_target_name(
         &self,
         source: NodeId,
+        target: NodeId,
+        moved: Option<NodeId>,
+    ) -> Result<String, MixerRoutingIssue> {
+        if let Some(issue) = self.send_route_issue(source, target, moved) {
+            return Err(issue);
+        }
+        Ok(self.by_key[&target].name.clone())
+    }
+
+    fn send_route_issue(
+        &self,
+        source: NodeId,
+        target: NodeId,
+        moved: Option<NodeId>,
+    ) -> Option<MixerRoutingIssue> {
+        if self.by_key[&source].slot == MixerChannelSlot::Master {
+            return Some(MixerRoutingIssue::MasterCannotRoute);
+        }
+        self.choice_issue(
+            target,
+            &self.upstream_excluding(source, moved.map(RouteKey::Send)),
+        )
+    }
+
+    pub fn validate_send_move(
+        &self,
+        send: NodeId,
+        source: NodeId,
+    ) -> Result<(), MixerRoutingIssue> {
+        if self.by_key[&source].slot == MixerChannelSlot::Master {
+            return Err(MixerRoutingIssue::MasterCannotRoute);
+        }
+        let target = self.send_destination(send)?;
+        self.send_route_issue(source, target, Some(send))
+            .map_or(Ok(()), Err)
+    }
+
+    pub fn send_move_choices(
+        &self,
+        send: NodeId,
         id: impl Fn(NodeId) -> String,
-    ) -> (
-        Option<String>,
-        Option<MixerRoutingIssue>,
-        Vec<MixerOutputChoice>,
-    ) {
-        let upstream = self.upstream_of(source);
-        let (target, issue) = match self.routes.get(&RouteKey::Output(source)) {
+    ) -> Vec<MixerSendMoveChoice> {
+        self.strips
+            .iter()
+            .map(|strip| MixerSendMoveChoice {
+                id: id(strip.key),
+                name: strip.name.clone(),
+                issue: self.validate_send_move(send, strip.key).err(),
+            })
+            .collect()
+    }
+
+    pub fn project_route(
+        &self,
+        route: RouteKey,
+        upstream: &HashSet<NodeId>,
+        id: impl Fn(NodeId) -> String,
+    ) -> (Option<String>, Option<MixerRoutingIssue>) {
+        match self.routes.get(&route) {
             Some(Ok(target)) => (
                 Some(id(target.key)),
                 if upstream.contains(&target.key) {
@@ -405,20 +486,26 @@ impl<'a> ResolvedGraph<'a> {
             ),
             Some(Err(issue)) => (None, Some(*issue)),
             None => (None, None),
-        };
-        let choices = if self.by_key[&source].slot == MixerChannelSlot::Master {
-            Vec::new()
-        } else {
-            self.strips
-                .iter()
-                .filter(|strip| !matches!(strip.slot, MixerChannelSlot::Source(_)))
-                .map(|strip| MixerOutputChoice {
-                    id: id(strip.key),
-                    name: strip.name.clone(),
-                    issue: self.choice_issue(strip.key, &upstream),
-                })
-                .collect()
-        };
-        (target, issue, choices)
+        }
+    }
+
+    pub fn destination_choices(
+        &self,
+        source: NodeId,
+        upstream: &HashSet<NodeId>,
+        id: impl Fn(NodeId) -> String,
+    ) -> Vec<MixerOutputChoice> {
+        if self.by_key[&source].slot == MixerChannelSlot::Master {
+            return Vec::new();
+        }
+        self.strips
+            .iter()
+            .filter(|strip| !matches!(strip.slot, MixerChannelSlot::Source(_)))
+            .map(|strip| MixerOutputChoice {
+                id: id(strip.key),
+                name: strip.name.clone(),
+                issue: self.choice_issue(strip.key, upstream),
+            })
+            .collect()
     }
 }

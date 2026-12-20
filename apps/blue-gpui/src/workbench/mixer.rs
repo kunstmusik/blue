@@ -10,14 +10,13 @@ mod pan;
 mod pointer;
 mod routing;
 pub(super) use routing::RoutingRequest;
+mod send;
 mod settings;
 mod view;
 
 use super::{PanelKey, Workbench};
 use crate::project::ProjectEditor;
-use blue_data::project::{
-    MixerEdit, MixerEntry, MixerPatch, MixerSnapshot, MixerTap, ProjectOperation,
-};
+use blue_data::project::{MixerEdit, MixerEntry, MixerSnapshot, MixerTap, ProjectOperation};
 pub(super) use drafts::FinishDraft;
 use drafts::MixerDraft;
 use gpui_kit::*;
@@ -46,7 +45,9 @@ pub(super) struct MixerPanel {
     pan_drag: Option<PanDrag>,
     media_revision: u64,
     settings_dialog: Option<SettingsDialog>,
+    send_dialog: Option<send::SendDialog>,
     scroll: ScrollHandle,
+    channel_scroll: ScrollHandle,
     host: Option<AnyWindowHandle>,
     presentation: u64,
 }
@@ -196,7 +197,9 @@ impl MixerPanel {
             pan_drag: None,
             media_revision: 0,
             settings_dialog: None,
+            send_dialog: None,
             scroll: ScrollHandle::default(),
+            channel_scroll: ScrollHandle::default(),
             host: None,
             presentation: 0,
         };
@@ -219,6 +222,7 @@ impl MixerPanel {
         self.level_drag = None;
         self.pan_drag = None;
         self.dismiss_settings(cx);
+        self.dismiss_send(cx);
         cx.notify();
     }
 
@@ -241,6 +245,7 @@ impl MixerPanel {
         let stamp = self.stamp(cx);
         let previous = self.state.as_ref().map(|state| &state.stamp);
         if stamp.as_ref() == previous {
+            self.refresh_send(cx);
             if media_changed {
                 self.refresh_panners(cx);
                 cx.notify();
@@ -259,6 +264,7 @@ impl MixerPanel {
             self.faders.clear();
             self.panners.clear();
             self.dismiss_settings(cx);
+            self.dismiss_send(cx);
         } else if let Some(next_stamp) = stamp.as_ref()
             && self
                 .draft
@@ -306,6 +312,7 @@ impl MixerPanel {
             })
             .collect();
         self.refresh_panners(cx);
+        self.refresh_send(cx);
         cx.notify();
     }
 
@@ -332,14 +339,19 @@ impl MixerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let ProjectOperation::Mixer(MixerPatch {
-            op: MixerEdit::MoveEntry { target, .. },
-            ..
-        }) = op
-        else {
+        let ProjectOperation::Mixer(patch) = op else {
             return;
         };
-        self.reveal_entry(target, window, cx);
+        match &patch.op {
+            MixerEdit::MoveEntry { target, .. } | MixerEdit::MoveSend { target, .. } => {
+                self.refresh(cx);
+                self.reveal_entry(target, window, cx);
+            }
+            MixerEdit::AddSend { channel, tap, .. } => {
+                self.follow_insert_creation(channel, *tap, window, cx)
+            }
+            _ => {}
+        }
     }
 
     fn reveal_entry(&mut self, target: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -356,6 +368,24 @@ impl MixerPanel {
                     let list = self.chain_state(chain);
                     list.scroll.scroll_to_item(row);
                     let bounds = list.scroll.bounds();
+                    // Master stays fixed. Only the source/return viewport
+                    // can be scrolled when a move crosses strip groups.
+                    if state.mixer.channels[channel].kind
+                        != blue_data::project::MixerChannelKind::Master
+                    {
+                        let viewport = self.channel_scroll.bounds();
+                        let delta = if bounds.left() < viewport.left() {
+                            viewport.left() - bounds.left()
+                        } else if bounds.right() > viewport.right() {
+                            viewport.right() - bounds.right()
+                        } else {
+                            px(0.)
+                        };
+                        if delta != px(0.) {
+                            self.channel_scroll
+                                .set_offset(self.channel_scroll.offset() + point(delta, px(0.)));
+                        }
+                    }
                     let viewport = self.scroll.bounds();
                     if bounds.top() < viewport.top() {
                         self.scroll.set_offset(point(px(0.), px(0.)));

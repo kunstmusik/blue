@@ -55,15 +55,19 @@ impl Entry {
     pub(super) fn write(&self, w: &mut Writer) {
         match self {
             Self::Effect(effect) => effect.write(w),
-            Self::Send(send) => {
-                w.open("send", &[]);
-                w.leaf("sendChannel", &send.target);
-                w.leaf("level", number(send.level));
-                w.leaf("enabled", send.enabled);
-                SEND.write(w, &send.id, send.level, &send.automation);
-                w.close("send");
-            }
+            Self::Send(send) => send.write(w),
         }
+    }
+}
+
+impl Send {
+    pub(super) fn write(&self, w: &mut Writer) {
+        w.open("send", &[]);
+        w.leaf("sendChannel", &self.target);
+        w.leaf("level", number(self.level));
+        w.leaf("enabled", self.enabled);
+        SEND.write(w, &self.id, self.level, &self.automation);
+        w.close("send");
     }
 }
 #[derive(Clone, Debug)]

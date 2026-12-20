@@ -48,7 +48,51 @@ fn ids(snapshot: &Value) -> Vec<String> {
         .collect()
 }
 
-fn comparable_snapshot(mut snapshot: Value, gate_aware: bool, routing_aware: bool) -> Value {
+fn check_send_bindings(snapshot: &Value, send_keys: &mut HashMap<String, String>) {
+    let channels = channels(snapshot);
+    let destinations: HashMap<_, _> = channels
+        .iter()
+        .filter(|channel| channel["kind"] != "source")
+        .map(|channel| (channel["name"].as_str().unwrap(), &channel["id"]))
+        .collect();
+    let mut parameters = HashSet::new();
+    for channel in channels {
+        for entry in ["pre", "post"]
+            .into_iter()
+            .flat_map(|tap| channel[tap].as_array().unwrap())
+            .filter(|entry| entry["kind"] == "send")
+        {
+            let name = entry["name"]
+                .as_str()
+                .filter(|name| !name.is_empty())
+                .unwrap_or("Master");
+            let send = &entry["send"];
+            assert_eq!(&send["destination"], destinations[name], "Send to {name}");
+            assert!(
+                send["issue"].is_null(),
+                "Unexpected issue for send to {name}"
+            );
+            let parameter = send["parameterId"].as_str().unwrap();
+            assert!(!parameter.is_empty() && parameters.insert(parameter));
+            let entry_id = entry["id"].as_str().unwrap();
+            let previous = send_keys
+                .entry(parameter.to_owned())
+                .or_insert_with(|| entry_id.to_owned());
+            assert_eq!(
+                previous.as_str(),
+                entry_id,
+                "Changed mixer entry key for {parameter}"
+            );
+        }
+    }
+}
+
+fn comparable_snapshot(
+    mut snapshot: Value,
+    gate_aware: bool,
+    routing_aware: bool,
+    send_aware: bool,
+) -> Value {
     let state = snapshot["state"].as_object_mut().unwrap();
     if gate_aware {
         let mut groups = Vec::<Value>::new();
@@ -126,10 +170,16 @@ fn comparable_snapshot(mut snapshot: Value, gate_aware: bool, routing_aware: boo
         });
         for tap in ["pre", "post"] {
             for entry in channel[tap].as_array_mut().unwrap() {
-                entry
-                    .as_object_mut()
-                    .unwrap()
-                    .retain(|field, _| matches!(field.as_str(), "kind" | "name" | "enabled"));
+                let fields = entry.as_object_mut().unwrap();
+                fields.retain(|field, _| {
+                    matches!(field.as_str(), "kind" | "name" | "enabled")
+                        || (send_aware && field == "send")
+                });
+                if let Some(send) = fields.get_mut("send") {
+                    send.as_object_mut().unwrap().retain(|field, _| {
+                        matches!(field.as_str(), "amount" | "amountAutomated" | "parameterId")
+                    });
+                }
             }
         }
     }
@@ -150,7 +200,26 @@ pub(super) fn exercise_mixer(
     let level_aware = edits
         .iter()
         .any(|step| step.op["type"] == "setChannelLevel");
-    let routing_aware = edits.iter().any(|step| step.op["type"] == "setOutput");
+    let send_aware = edits.iter().any(|step| {
+        matches!(
+            step.op["type"].as_str(),
+            Some(
+                "addSend"
+                    | "moveSend"
+                    | "setSendDestination"
+                    | "setSendAmount"
+                    | "duplicateSend"
+                    | "pasteSend"
+            )
+        )
+    });
+    let routing_aware = send_aware
+        || edits.iter().any(|step| {
+            matches!(
+                step.op["type"].as_str(),
+                Some("setOutput" | "addSubchannel" | "renameSubchannel" | "removeSubchannel")
+            )
+        });
     let snap = |doc: &ProjectDocument| {
         let mut value = snapshot(doc);
         let playback = (gate_aware || level_aware || routing_aware)
@@ -202,6 +271,10 @@ pub(super) fn exercise_mixer(
         value
     };
     let before = snap(doc);
+    let mut send_keys = HashMap::new();
+    if send_aware {
+        check_send_bindings(&before, &mut send_keys);
+    }
     let mut expected_channels: Vec<String> = channel_ids(&before)
         .into_iter()
         .map(str::to_owned)
@@ -243,6 +316,7 @@ pub(super) fn exercise_mixer(
     let mut last_operation = None;
     let mut steps = Vec::new();
     let mut copied = HashMap::new();
+    let mut copied_sends = HashMap::new();
     for MixerStep {
         mut op,
         changed,
@@ -263,6 +337,13 @@ pub(super) fn exercise_mixer(
             });
             op["effect"] = effect.clone();
         }
+        if let Some(alias) = op["send"].as_str() {
+            let send = copied_sends.entry(alias.to_owned()).or_insert_with(|| {
+                let send = doc.copy_send(targets[alias].as_str().unwrap()).unwrap();
+                serde_json::to_value(send).unwrap()
+            });
+            op["send"] = send.clone();
+        }
         let history = doc.history_state();
         let revision = doc.revision();
         let edit: MixerEdit = serde_json::from_value(op.clone()).unwrap();
@@ -272,6 +353,12 @@ pub(super) fn exercise_mixer(
             Some("addSubchannel") => Some("Add Subchannel"),
             Some("renameSubchannel") => Some("Rename Subchannel"),
             Some("removeSubchannel") => Some("Remove Subchannel"),
+            Some("addSend") => Some("Add Send"),
+            Some("moveSend") => Some("Move Send"),
+            Some("setSendDestination") => Some("Set Send Destination"),
+            Some("setSendAmount") => Some("Set Send Amount"),
+            Some("duplicateSend") => Some("Duplicate Send"),
+            Some("pasteSend") => Some("Paste Send"),
             _ => None,
         };
         if let Some(label) = label {
@@ -280,6 +367,9 @@ pub(super) fn exercise_mixer(
         let operation = ProjectOperation::Mixer(doc.mixer_patch(edit));
         let result = doc.submit(operation.clone());
         let current = snap(doc);
+        if send_aware {
+            check_send_bindings(&current, &mut send_keys);
+        }
         if changed && op["type"] == "addSubchannel" {
             let slot = expected_channels.len() - 1;
             let fresh = channels(&current)[slot]["id"].as_str().unwrap();
@@ -293,15 +383,23 @@ pub(super) fn exercise_mixer(
             expected_channels.retain(|id| id.as_str() != op["target"].as_str().unwrap());
         }
         assert_eq!(channel_ids(&current), expected_channels, "{op}");
-        if routing_aware {
-            let expected_entries = channels(&previous)
+        if routing_aware
+            && !(send_aware && changed && bind.is_some() && op["type"] != "addSubchannel")
+        {
+            let mut expected_entries = channels(&previous)
                 .iter()
                 .filter(|channel| {
                     !(changed && op["type"] == "removeSubchannel" && channel["id"] == op["target"])
                 })
                 .flat_map(entry_ids)
+                .filter(|id| !(changed && op["type"] == "removeEntry" && op["target"] == *id))
                 .collect::<Vec<_>>();
-            assert_eq!(ids(&current), expected_entries, "{op}");
+            let mut live_entries = ids(&current);
+            if send_aware {
+                expected_entries.sort_unstable();
+                live_entries.sort_unstable();
+            }
+            assert_eq!(live_entries, expected_entries, "{op}");
         }
         assert_eq!(doc.revision(), revision + u32::from(changed), "{op}");
         assert_eq!(current["xml"] != previous["xml"], changed, "{op}");
@@ -327,6 +425,14 @@ pub(super) fn exercise_mixer(
                 "addEffect" => EditError::InvalidEffectPortCount,
                 "duplicateEffect" => EditError::WrongMixerEntryKind,
                 "pasteEffect" => EditError::MixerEntryIndex,
+                "addSend" => EditError::MixerRouting(MixerRoutingIssue::MasterCannotRoute),
+                "moveSend" | "setSendDestination" => {
+                    EditError::MixerRouting(MixerRoutingIssue::Feedback)
+                }
+                "setSendAmount" if !(0.0..=1.0).contains(&op["amount"].as_f64().unwrap()) => {
+                    EditError::InvalidMixerSendAmount
+                }
+                "setSendAmount" => EditError::AutomatedMixerSendAmount,
                 _ => panic!("Unexpected rejected mixer operation: {op}"),
             };
             assert_eq!(result.unwrap_err(), error, "{name}: {op}");
@@ -358,6 +464,7 @@ pub(super) fn exercise_mixer(
             );
             let redo = doc.replay(&change.inverse).unwrap();
             assert_eq!(doc.history_state(), history);
+            // Compare the full snapshots so replay must restore both runtime send keys and routes.
             assert_eq!(snap(doc), previous);
             doc.replay(&redo.inverse).unwrap();
             assert_eq!(doc.history_state(), committed);
@@ -387,7 +494,7 @@ pub(super) fn exercise_mixer(
         }
 
         previous = current.clone();
-        let mut current = comparable_snapshot(current, gate_aware, routing_aware);
+        let mut current = comparable_snapshot(current, gate_aware, routing_aware, send_aware);
         current["changed"] = json!(changed);
         steps.push(current);
     }
@@ -398,19 +505,23 @@ pub(super) fn exercise_mixer(
         EditError::WrongDocument,
     );
     let reopened = snap(doc);
+    if send_aware {
+        send_keys.clear();
+        check_send_bindings(&reopened, &mut send_keys);
+    }
     assert!(ids(&reopened).iter().all(|id| !seen_ids.contains(id)));
     assert!(
         channel_ids(&reopened)
             .into_iter()
             .all(|id| !seen_ids.contains(id))
     );
-    let reopened = comparable_snapshot(reopened, gate_aware, routing_aware);
+    let reopened = comparable_snapshot(reopened, gate_aware, routing_aware, send_aware);
     assert_eq!(
         reopened,
-        comparable_snapshot(previous, gate_aware, routing_aware)
+        comparable_snapshot(previous, gate_aware, routing_aware, send_aware)
     );
     json!({
-        "before": comparable_snapshot(before, gate_aware, routing_aware),
+        "before": comparable_snapshot(before, gate_aware, routing_aware, send_aware),
         "steps": steps,
         "reopened": reopened,
         "diagnostics": diagnostics,

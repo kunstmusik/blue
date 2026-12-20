@@ -377,6 +377,11 @@ impl Workbench {
                 request.scope.matches_host(view.read(cx), window, cx)
             }) != Some(true)
             || !self.ready_for_arrangement(window, cx)
+            || !self.prepare_mixer_control(window, cx)
+            || !self.active_panel(id, cx)
+            || !request
+                .scope
+                .live(view.read(cx), self.panel_window(id, cx), cx)
         {
             return;
         }
@@ -388,7 +393,7 @@ impl Workbench {
         };
         if self.run_prepared_project_command(
             request.scope.operation(request.edit.clone()).into(),
-            Some(PreparedField::MixerRouting),
+            Some(PreparedField::MixerControl),
             window,
             cx,
         ) && let Some(neighbor) = removal_focus

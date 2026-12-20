@@ -581,13 +581,17 @@ test(
       assert.equal(strip(id).output, 'Room A');
       assert.equal(strip(id).outputTarget, bus.id);
     }
-    assert.deepEqual(strip(monitor.id).post, [{ ...monitor.post[0], name: 'Room A' }]);
+    assert.equal(strip(monitor.id).post[0].id, monitor.post[0].id);
+    assert.equal(strip(monitor.id).post[0].name, 'Room A');
+    assert.equal(strip(monitor.id).post[0].send.destination, bus.id);
     assert.equal(apply(remove(bus.id)), true);
     for (const id of [source.id, added.id]) {
       assert.equal(strip(id).output, 'Master');
       assert.equal(strip(id).outputTarget, master.id);
     }
-    assert.deepEqual(strip(monitor.id).post, [{ ...monitor.post[0], name: 'Master' }]);
+    assert.equal(strip(monitor.id).post[0].id, monitor.post[0].id);
+    assert.equal(strip(monitor.id).post[0].name, 'Master');
+    assert.equal(strip(monitor.id).post[0].send.destination, master.id);
     assert.equal(apply({ type: 'addSubchannel' }), true);
     const replacement = doc.mixerSnapshot().channels.at(-2);
     assert.equal(apply(rename(replacement.id, 'Room A')), true);
@@ -627,5 +631,182 @@ test(
     );
     assert.equal(strip(legacySource.id).output, 'Room A');
     assert.equal(strip(legacySource.id).outputIssue, null);
+  },
+);
+
+test(
+  'mixer wrapper authoring and transfer preserve send amount, automation and entry identity',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(fixture, 'utf8').replace(
+      '<effectsChain bin="pre"/>',
+      `<effectsChain bin="pre"><send>
+        <sendChannel>Bus</sendChannel><level>0.27</level>
+        <parameter name="Send Amount" uniqueId="original-send" min="0" max="1"
+                   value="0.51" bdresolution="-1" automationEnabled="true">
+          <line name="" version="2" min="0" max="1" bdresolution="-1"
+                color="0" rightBound="false" endPointsLinked="false">
+            <linePoint x="0" y="0.83"/><linePoint x="0.5" y="0.43"/>
+          </line>
+        </parameter>
+      </send></effectsChain>`,
+    );
+    const load = (text, prefix) => {
+      const report = doc.load(text, 'sends.blue', prefix);
+      assert.ok(report.ok, JSON.stringify(report.diagnostics));
+    };
+    load(xml, 'sends');
+    const [source, bus, master] = doc.mixerSnapshot().channels;
+    const original = source.pre[0];
+    const strip = (id) => doc.mixerSnapshot().channels.find((channel) => channel.id === id);
+    const { document } = doc.patch(null, {});
+    const patch = (op) => ({ document, revision: doc.revision(), op });
+    const apply = (op) => doc.applyMixer(patch(op));
+    const add = (channel, destination) => ({ type: 'addSend', channel, destination, tap: 'post' });
+    const move = (target, channel) => ({ type: 'moveSend', target, channel, tap: 'pre' });
+    const amount = (target, amount) => ({ type: 'setSendAmount', target, amount });
+    const retarget = (target, destination) => ({ type: 'setSendDestination', target, destination });
+    const rename = (target, name) => ({ type: 'renameSubchannel', target, name });
+    const paste = (send) => ({ type: 'pasteSend', channel: source.id, tap: 'post', send });
+    assert.equal(original.send.destination, bus.id);
+    assert.equal(original.send.amount, 0.27);
+    assert.equal(original.send.amountAutomated, true);
+    assert.equal(original.send.parameterId, 'original-send');
+    assert.equal(original.send.issue, null);
+    assert.equal(source.outputChoices.find(({ id }) => id === bus.id).issue, null);
+    assert.ok(!('choices' in original.send));
+    assert.deepEqual(doc.mixerSendMoveChoices(original.id), [
+      { id: source.id, name: '1', issue: null },
+      { id: bus.id, name: 'Bus', issue: 'feedback' },
+      { id: master.id, name: 'Master', issue: 'masterCannotRoute' },
+    ]);
+    const copy = doc.copySend(original.id);
+    assert.equal(copy.document, document);
+    assert.equal(copy.destination, bus.id);
+    assert.match(copy.sendXml, /value="0\.51"/);
+    assert.throws(() => doc.copySend(master.pre[0].id), /not a send/i);
+    assert.throws(() => doc.mixerSendMoveChoices(master.pre[0].id), /not a send/i);
+
+    const saved = doc.saveXml();
+    const revision = doc.revision();
+    const pending = doc.compile({ disk: true });
+    assert.throws(() => apply(amount(original.id, 0.3)), /under automation/i);
+    assert.throws(() => apply(add(master.id, bus.id)), /Master cannot route/i);
+    assert.throws(() => apply(add(source.id, source.id)), /choose a subchannel or master/i);
+    assert.throws(() => apply(move(original.id, bus.id)), /feedback/i);
+    assert.throws(() => apply(move(original.id, master.id)), /Master cannot route/i);
+    for (const bad of [Infinity, NaN, -0.01, 1.01, null, '0.2'])
+      assert.throws(() => apply(amount(original.id, bad)));
+    for (const invalid of [
+      patch(['moveSend', original.id, source.id, 'post']),
+      patch({ ...add(source.id, bus.id), amount: 1 }),
+      patch({ ...amount(original.id, 0.4), type: 'restoreSendAmount' }),
+      patch({ ...retarget(original.id, bus.id), destination: null }),
+      patch(paste({ ...copy, version: 2 })),
+      patch(paste({ ...copy, history: true })),
+      patch(paste(Object.values(copy))),
+      patch({ ...paste(copy), after: original.id }),
+    ])
+      assert.throws(() => doc.applyMixer(invalid));
+    assert.equal(await pending, await doc.compile({ disk: true }));
+    assert.equal(doc.saveXml(), saved);
+    assert.equal(doc.revision(), revision);
+
+    assert.equal(apply(add(source.id, bus.id)), true);
+    const manual = strip(source.id).post[0];
+    assert.equal(manual.enabled, true);
+    assert.equal(manual.send.amount, 1);
+    assert.equal(manual.send.amountAutomated, false);
+    assert.notEqual(manual.send.parameterId, original.send.parameterId);
+    assert.equal(apply(amount(manual.id, 0.123456789)), true);
+    assert.equal(strip(source.id).post[0].send.amount, 0.123456789);
+    assert.equal(apply(amount(manual.id, 0.123456789)), false);
+    assert.equal(apply(amount(manual.id, 0)), true);
+    assert.equal(apply(amount(manual.id, 1)), true);
+    assert.equal(apply(retarget(manual.id, master.id)), true);
+    assert.equal(apply(move(manual.id, bus.id)), true);
+    assert.equal(apply(move(manual.id, bus.id)), false);
+    assert.equal(strip(bus.id).pre[0].id, manual.id);
+    assert.equal(strip(bus.id).pre[0].send.parameterId, manual.send.parameterId);
+
+    assert.equal(apply({ type: 'duplicateSend', target: original.id }), true);
+    const duplicate = strip(source.id).pre[1];
+    assert.equal(apply(rename(bus.id, 'Wet Return')), true);
+    assert.equal(apply(paste(copy)), true);
+    const pasted = strip(source.id).post[0];
+    const transfers = [duplicate, pasted];
+    assert.equal(
+      new Set([original.send.parameterId, ...transfers.map((entry) => entry.send.parameterId)])
+        .size,
+      3,
+    );
+    assert.equal(new Set([original.id, ...transfers.map((entry) => entry.id)]).size, 3);
+    for (const { id, send } of transfers) {
+      assert.equal(send.destination, bus.id);
+      assert.equal(send.amount, 0.27);
+      assert.equal(send.amountAutomated, false);
+      const copied = doc.copySend(id);
+      assert.match(copied.sendXml, /value="0\.27"/);
+      assert.match(copied.sendXml, /x="0\.0" y="0\.83"/);
+    }
+    assert.equal(
+      apply({ type: 'moveSend', target: manual.id, channel: source.id, tap: 'post' }),
+      true,
+    );
+    const moved = strip(source.id).post.at(-1);
+    assert.equal(moved.id, manual.id);
+    assert.equal(moved.send.parameterId, manual.send.parameterId);
+    assert.equal(moved.send.destination, master.id);
+
+    const edited = doc.saveXml();
+    const disk = await doc.compile({ disk: true });
+    assert.equal(apply({ type: 'removeSubchannel', target: bus.id }), true);
+    assert.equal(apply({ type: 'addSubchannel' }), true);
+    const replacement = doc.mixerSnapshot().channels.find(({ kind }) => kind === 'submix');
+    assert.equal(apply(rename(replacement.id, 'Wet Return')), true);
+    const topology = doc.saveXml();
+    assert.throws(() => apply(paste(copy)), /mixer channel no longer exists/i);
+    assert.equal(doc.saveXml(), topology);
+
+    load(edited, 'sends-reload');
+    assert.equal(doc.saveXml(), edited);
+    assert.equal(await doc.compile({ disk: true }), disk);
+    const reopened = doc.mixerSnapshot().channels[0];
+    assert.notEqual(reopened.pre[0].id, original.id);
+    assert.equal(reopened.pre[0].send.parameterId, original.send.parameterId);
+    assert.equal(reopened.pre[0].send.amountAutomated, true);
+    assert.match(doc.copySend(reopened.pre[0].id).sendXml, /value="0\.51"/);
+    const reopenedPatch = doc.patch(null, {});
+    assert.throws(
+      () =>
+        doc.applyMixer({
+          document: reopenedPatch.document,
+          revision: reopenedPatch.revision,
+          op: { ...paste(copy), channel: reopened.id },
+        }),
+      /wrong document/i,
+    );
+
+    load(
+      xml.replace('<sendChannel>Bus</sendChannel>', '<sendChannel>Missing</sendChannel>'),
+      'orphan',
+    );
+    const orphan = doc.mixerSnapshot().channels[0].pre[0];
+    assert.equal(orphan.send.destination, null);
+    assert.equal(orphan.send.issue, 'missingDestination');
+    assert.throws(() => doc.copySend(orphan.id), /destination no longer exists/i);
+
+    load(xml.replace('<level>0.27</level>', '<level>1.01</level>'), 'out-of-range');
+    const invalid = doc.mixerSnapshot().channels[0].pre[0];
+    assert.throws(() => doc.copySend(invalid.id), /send amount/i);
+    assert.equal(doc.mixerSendMoveChoices(invalid.id)[0].issue, 'invalidSendAmount');
   },
 );

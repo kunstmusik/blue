@@ -2,7 +2,9 @@
 //! target. A native prompt can outlive its frame, so release the project's
 //! prompt lock before looking up the originating window again.
 use super::{Chain, MixerPanel, clipboard::Action};
-use blue_data::project::{MixerEdit, MixerEntry, MixerEntryKind, MixerPatch, ProjectOperation};
+use blue_data::project::{
+    MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPatch, ProjectOperation,
+};
 use gpui_kit::{
     component::menu::{ContextMenuExt, PopupMenuItem},
     *,
@@ -58,6 +60,9 @@ impl Scope {
 
 enum MenuCommand {
     Add,
+    AddSend,
+    MoveSend,
+    EditSend,
     Open(super::EffectView),
     Edit(MixerEdit),
     Transfer(Action),
@@ -187,6 +192,9 @@ impl MixerPanel {
                     .and_then(|id| entries.iter().position(|e| e.id == *id));
                 let entry = selected.map(|index| &entries[index]);
                 let effect = entry.is_some_and(|e| e.kind == MixerEntryKind::Effect);
+                let send = entry.is_some_and(|e| e.kind == MixerEntryKind::Send);
+                let channel = &state.mixer.channels[chain.channel];
+                let can_send = channel.kind != MixerChannelKind::Master;
                 let other_len = chain.other().entries(&state.mixer).len();
                 let edit = |choice: Choice| {
                     choice
@@ -220,6 +228,17 @@ impl MixerPanel {
                             }
                             match command {
                                 MenuCommand::Add => p.new_effect(chain, &scope, window, cx),
+                                MenuCommand::AddSend => p.open_add_send(&scope, chain, window, cx),
+                                MenuCommand::MoveSend => {
+                                    if let Some(target) = &id {
+                                        p.open_move_send(&scope, chain, target, window, cx);
+                                    }
+                                }
+                                MenuCommand::EditSend => {
+                                    if let Some(target) = &id {
+                                        p.open_send_editor(&scope, chain, target, window, cx);
+                                    }
+                                }
                                 MenuCommand::Open(action) => {
                                     if let Some(target) = &id {
                                         p.request(target, &scope, *action, window, cx);
@@ -248,18 +267,41 @@ impl MixerPanel {
                         "Add New Effect",
                         Some(MenuCommand::Add),
                     ))
+                    .item(item(
+                        "mixer-add-send",
+                        "Add Send",
+                        can_send.then_some(MenuCommand::AddSend),
+                    ))
                     .separator()
                     .item(item("mixer-push-up", "Push Up", edit(Choice::Up)))
-                    .item(item("mixer-push-down", "Push Down", edit(Choice::Down)))
+                    .item(item("mixer-push-down", "Push Down", edit(Choice::Down)));
+                if send {
+                    menu = menu.item(item(
+                        "mixer-move-send",
+                        "Move Send…",
+                        Some(MenuCommand::MoveSend),
+                    ));
+                }
+                menu = menu
                     .separator()
                     .item(item(
-                        "mixer-open-effect",
+                        if send {
+                            "mixer-open-send"
+                        } else {
+                            "mixer-open-effect"
+                        },
                         if effect {
                             "Open Editor for Effect"
+                        } else if send {
+                            "Open Editor for Send"
                         } else {
                             "Open Editor"
                         },
-                        effect.then_some(MenuCommand::Open(super::EffectView::Interface)),
+                        if send {
+                            Some(MenuCommand::EditSend)
+                        } else {
+                            effect.then_some(MenuCommand::Open(super::EffectView::Interface))
+                        },
                     ))
                     .item(item(
                         "mixer-edit-effect",
@@ -271,14 +313,18 @@ impl MixerPanel {
                         &format!("{enabled} {kind}"),
                         edit(Choice::Toggle),
                     ));
-                if entry.is_some() {
+                if effect {
                     menu = menu.item(item(
                         "mixer-move-to-other-tap",
                         &format!("Move to {}", chain.other().label()),
                         edit(Choice::OtherTap),
                     ));
                 }
-                let transfer = |action| effect.then_some(MenuCommand::Transfer(action));
+                let transfer = |action| {
+                    (effect
+                        || (send && action != Action::Cut && (can_send || action == Action::Copy)))
+                        .then_some(MenuCommand::Transfer(action))
+                };
                 menu.separator()
                     .item(item(
                         "mixer-duplicate",
@@ -292,10 +338,8 @@ impl MixerPanel {
                         "mixer-paste",
                         "Paste",
                         panel
-                            .project
-                            .read(cx)
-                            .effect_clipboard()
-                            .map(|_| MenuCommand::Transfer(Action::Paste)),
+                            .can_paste(channel, cx)
+                            .then_some(MenuCommand::Transfer(Action::Paste)),
                     ))
                     .separator()
                     .item(item("mixer-remove", "Remove", edit(Choice::Remove)))
@@ -368,6 +412,13 @@ impl MixerPanel {
             .iter()
             .position(|entry| Some(entry.id.as_str()) == self.selected.as_deref());
         let key = event.keystroke.key.as_str();
+        if ((key == "insert" && !modifiers.alt) || (key == "enter" && modifiers.alt))
+            && snapshot.channels[chain.channel].kind != MixerChannelKind::Master
+        {
+            self.open_add_send(scope, chain, window, cx);
+            cx.stop_propagation();
+            return;
+        }
         let direction = match key {
             "up" => Some(Choice::Up),
             "down" => Some(Choice::Down),
@@ -396,12 +447,18 @@ impl MixerPanel {
             cx.stop_propagation();
             return;
         }
-        if key == "enter"
-            && !modifiers.alt
-            && let Some(i) = index
-            && entries[i].kind == MixerEntryKind::Effect
+        if let Some(i) = index
+            && ((key == "enter" && !modifiers.alt)
+                || (key == "m" && modifiers.alt && entries[i].kind == MixerEntryKind::Send))
         {
-            self.request_interface(&entries[i].id, scope, window, cx);
+            let target = entries[i].id.clone();
+            if entries[i].kind == MixerEntryKind::Effect {
+                self.request_interface(&target, scope, window, cx);
+            } else if modifiers.alt {
+                self.open_move_send(scope, chain, &target, window, cx);
+            } else {
+                self.open_send_editor(scope, chain, &target, window, cx);
+            }
             cx.stop_propagation();
             return;
         }

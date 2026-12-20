@@ -9,6 +9,8 @@ mod pan;
 mod pan_audio;
 mod routing;
 mod routing_lifecycle;
+mod send;
+mod send_transfer;
 mod windows;
 use super::{Playback, ProjectEditor, Workbench};
 use crate::test_support::open_score;
@@ -148,13 +150,16 @@ fn send_shortcuts_and_short_dock_follow_the_real_destination(cx: &mut TestAppCon
     let send = "mixer-entry-0-pre-0";
     click(&mut view, send);
     key(&mut view, "alt-m");
+    assert!(view.debug_bounds("mixer-send-chooser").is_some());
+    key(&mut view, "escape");
     assert_eq!(mixer(cx, &project), before);
     key(&mut view, "space");
     assert!(!mixer(cx, &project).channels[0].pre[0].enabled);
     project_key(&mut view, "alt-z");
     assert_eq!(mixer(cx, &project), before);
     menu(&mut view, send);
-    click(&mut view, "mixer-move-to-other-tap");
+    click(&mut view, "mixer-move-send");
+    click(&mut view, "mixer-send-choice-0");
     let destination = view.debug_bounds("mixer-entry-0-post-0").unwrap();
     let viewport = view.debug_bounds("mixer-main").unwrap();
     assert!(

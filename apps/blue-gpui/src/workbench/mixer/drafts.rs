@@ -381,6 +381,9 @@ impl Workbench {
         let Some(view) = self.mixer.clone() else {
             return true;
         };
+        if view.read(cx).send_dialog.is_some() {
+            view.update(cx, |panel, cx| panel.cancel_send_amount(cx));
+        }
         let Some(draft) = &view.read(cx).draft else {
             return true;
         };

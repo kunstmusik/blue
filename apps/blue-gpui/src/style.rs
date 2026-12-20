@@ -106,6 +106,8 @@ pub(crate) fn apply_theme(cx: &mut App) {
             .cursor_blink
             .with_idle_timeout(std::time::Duration::from_secs(5));
         t.background = rgb(palette::BACKGROUND).into();
+        // Electron uses bg-black/50 behind mixer, score and insert dialogs.
+        t.overlay = rgb(0x000000).opacity(0.5).into();
         t.foreground = rgb(palette::FOREGROUND).into();
         t.muted_foreground = rgb(palette::MUTED).into();
         t.border = rgb(palette::BORDER).into();

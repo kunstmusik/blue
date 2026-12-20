@@ -444,7 +444,7 @@ impl Draft {
                     && let Some(mixer) = owner.read(cx).mixer.clone()
                 {
                     mixer.update(cx, |panel, cx| {
-                        panel.follow_effect_creation(&request.channel, request.tap, window, cx);
+                        panel.follow_insert_creation(&request.channel, request.tap, window, cx);
                     });
                 }
             }

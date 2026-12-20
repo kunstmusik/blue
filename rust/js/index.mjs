@@ -181,6 +181,14 @@ export class BlueProject {
     return JSON.parse(this.#current().copyEffect(target));
   }
 
+  copySend(target) {
+    return JSON.parse(this.#current().copySend(target));
+  }
+
+  mixerSendMoveChoices(target) {
+    return JSON.parse(this.#current().mixerSendMoveChoices(target));
+  }
+
   applyMixer(patch) {
     const input = JSON.stringify(patch, (key, value) => {
       validateOptionalEditString(key, value);

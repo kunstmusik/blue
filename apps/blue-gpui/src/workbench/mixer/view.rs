@@ -199,6 +199,7 @@ impl Render for MixerPanel {
                             .child(
                                 div()
                                     .id("mixer-channels-scroll")
+                                    .track_scroll(&self.channel_scroll)
                                     .debug_selector(|| "mixer-channels-scroll".into())
                                     .flex()
                                     .flex_1()
@@ -530,7 +531,8 @@ impl MixerPanel {
                                         div()
                                             .flex_none()
                                             .text_color(rgb(palette::WARNING))
-                                            .child("↗"),
+                                            .font_weight(FontWeight::BOLD)
+                                            .child("S"),
                                     )
                                 })
                                 .child(
@@ -547,7 +549,15 @@ impl MixerPanel {
                                         cx.stop_propagation();
                                         if click.current(panel, window, cx) {
                                             panel.select(chain, Some(&row_target), window, cx);
-                                            if !send && event.click_count() == 2 {
+                                            if send && event.click_count() == 2 {
+                                                panel.open_send_editor(
+                                                    &click,
+                                                    chain,
+                                                    &row_target,
+                                                    window,
+                                                    cx,
+                                                );
+                                            } else if event.click_count() == 2 {
                                                 panel.request_interface(
                                                     &row_target,
                                                     &click,

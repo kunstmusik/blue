@@ -19,6 +19,8 @@ export interface ProjectBindings {
     effectSnapshot(target: string): string;
     copyEffectWidgets(target: string, widgets: string): string;
     copyEffect(target: string): string;
+    copySend(target: string): string;
+    mixerSendMoveChoices(target: string): string;
     mixerSnapshot(): string;
     applyMixer(input: string): boolean;
     markerState(): string;
@@ -115,6 +117,17 @@ export interface MixerEntry {
   name: string;
   kind: 'effect' | 'send';
   enabled: boolean;
+  /** Present for sends. */
+  send?: MixerSend;
+}
+
+export interface MixerSend {
+  /** Opaque strip key when the authored destination resolves uniquely. */
+  destination: string | null;
+  issue: MixerRoutingIssue | null;
+  amount: number;
+  amountAutomated: boolean;
+  parameterId: string;
 }
 
 export type MixerTap = 'pre' | 'post';
@@ -126,6 +139,7 @@ export type MixerPanLaw = 0 | -3 | -4.5 | -6;
 export type MixerRoutingIssue =
   | 'missingDestination'
   | 'invalidDestination'
+  | 'invalidSendAmount'
   | 'ambiguousDestination'
   | 'sourceDestination'
   | 'feedback'
@@ -137,6 +151,13 @@ export interface MixerOutputChoice {
   id: string;
   name: string;
   /** Reason the proposal is unavailable, or null for a valid choice. */
+  issue: MixerRoutingIssue | null;
+}
+
+export interface MixerSendMoveChoice {
+  /** Opaque identity of the proposed owner strip. */
+  id: string;
+  name: string;
   issue: MixerRoutingIssue | null;
 }
 
@@ -209,6 +230,13 @@ export interface EffectTransfer {
   readonly channelTargets: readonly { readonly name: string; readonly target: string }[];
 }
 
+export interface SendTransfer {
+  readonly version: 1;
+  readonly document: string;
+  readonly destination: string;
+  readonly sendXml: string;
+}
+
 export type EffectEdit =
   | ({ type: 'definition' } & EffectDefinition)
   | { type: 'widget'; edit: Exclude<BsbEdit, { type: 'presets' | 'recall' }> };
@@ -229,6 +257,12 @@ export type MixerEdit =
   | { type: 'renameGroup'; association: string; name: string }
   | { type: 'setChannelGates'; target: string; muted?: boolean; solo?: boolean }
   | { type: 'setChannelLevel'; target: string; level: number }
+  | { type: 'addSend'; channel: string; tap: MixerTap; destination: string }
+  | { type: 'moveSend'; target: string; channel: string; tap: MixerTap }
+  | { type: 'setSendDestination'; target: string; destination: string }
+  | { type: 'setSendAmount'; target: string; amount: number }
+  | { type: 'duplicateSend'; target: string }
+  | { type: 'pasteSend'; channel: string; tap: MixerTap; after?: string | null; send: SendTransfer }
   | { type: 'addSubchannel' }
   | { type: 'renameSubchannel'; target: string; name: string }
   | { type: 'removeSubchannel'; target: string }
@@ -776,6 +810,9 @@ export class BlueProject {
   copyEffectWidgets(target: string, widgets: readonly string[]): string;
   /** Copy one project effect for repeated pastes within the same open document. */
   copyEffect(target: string): EffectTransfer;
+  /** Detach a send and its return key for paste in this project. */
+  copySend(target: string): SendTransfer;
+  mixerSendMoveChoices(target: string): MixerSendMoveChoice[];
   mixerSnapshot(): MixerSnapshot;
   applyMixer(patch: MixerPatch): boolean;
   markerState(): MarkerState;

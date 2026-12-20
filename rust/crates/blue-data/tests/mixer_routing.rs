@@ -522,3 +522,37 @@ fn retained_alias_only_output_keeps_its_compiled_order_during_another_edit() {
     assert_eq!(csd, reopened.to_csd().unwrap());
     assert_eq!(doc.to_disk_csd().unwrap(), reopened.to_disk_csd().unwrap());
 }
+#[test]
+fn distinct_legacy_names_that_share_a_bus_cannot_mask_dormant_send_feedback() {
+    let mut doc = load(&returns(
+        STUDY,
+        &[
+            strip("Bus A", "Master", "", ""),
+            strip("Bus_A", "Master", "", ""),
+            strip("Bus", "Master", &send("Bus A", false, 0.), ""),
+        ],
+    ));
+    let owner = channel(&doc, "Bus A");
+    let destination = channel(&doc, "Bus").id;
+    assert_eq!(
+        owner
+            .output_choices
+            .iter()
+            .find(|c| c.id == destination)
+            .unwrap()
+            .issue,
+        Some(MixerRoutingIssue::Feedback)
+    );
+    reject(
+        &mut doc,
+        MixerEdit::AddSend {
+            channel: owner.id,
+            tap: MixerTap::Post,
+            destination,
+        },
+        EditError::MixerRouting(MixerRoutingIssue::Feedback),
+    );
+    let repair = rename(&doc, "Bus_A", "Return");
+    apply(&mut doc, repair);
+    assert_eq!(channel(&doc, "Bus").pre[0].name, "Bus A");
+}

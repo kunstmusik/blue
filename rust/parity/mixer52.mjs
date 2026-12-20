@@ -24,6 +24,17 @@ export const routingCaseName = 'mixer output and subchannel topology edits';
 
 export const effectCopyCaseName = 'project effect creation and independent copies';
 
+export const sendCaseName = 'mixer send amount, transfer and cross-strip placement';
+
+const sendEditTypes = new Set([
+  'addSend',
+  'setSendDestination',
+  'setSendAmount',
+  'moveSend',
+  'duplicateSend',
+  'pasteSend',
+]);
+
 export function mixerCases({ add }) {
   const study = readFileSync(
     new URL('../crates/blue-data/tests/mixer-insert-study.blue', import.meta.url),
@@ -54,6 +65,7 @@ export function mixerCases({ add }) {
   const canonical = input.value.saveToString();
   addEffectCopyCase(add, canonical);
   addRoutingCase(add, canonical);
+  addSendCase(add, canonical);
   add('mixer entry edits across both taps', canonical, {
     mixerSteps: [
       { op: { type: 'setEnabled', enabled: false }, changed: true },
@@ -424,6 +436,188 @@ function addRoutingCase(add, canonical) {
   });
 }
 
+function addSendCase(add, canonical) {
+  const input = readProjectXml(canonical, { kind: 'project', label: sendCaseName });
+  assert.ok(input.ok, JSON.stringify(input.diagnostics));
+  const mixer = input.value.getMixer();
+  const source = mixer.getChannels()[0];
+  const bus = mixer.getSubChannels()[0];
+  const pass = source.getPreEffects()[0];
+  const original = source.getPreEffects()[1];
+  assert.ok(original instanceof Send);
+  const parameter = original.getLevelParameter();
+  original.setLevel(0.27);
+  original.setEnabled(false);
+  parameter.setFixedValue(0.51);
+  parameter.setAutomationEnabled(true);
+  parameter.addPoint(0, 0.83);
+  parameter.addPoint(0.5, 0.43);
+  source.setLevel(-24);
+  source.getPostEffects().push(pass.deepCopy());
+  bus.setSolo(true);
+  const monitor = new Channel();
+  monitor.setName('Monitor');
+  monitor.getPostEffects().push(pass.deepCopy());
+  setChannelParameterIds(monitor, 'send-monitor');
+  mixer.getSubChannels().push(monitor);
+
+  const insert = {
+    type: 'addSend',
+    channel: 'channel:source',
+    tap: 'pre',
+    destination: 'channel:bus',
+  };
+  const amount = (value, changed = true, rejected = false, target = 'manual') => ({
+    op: { type: 'setSendAmount', target, amount: value },
+    changed,
+    rejected,
+  });
+  const move = (target, channel, tap, changed = true, rejected = false) => ({
+    op: { type: 'moveSend', target, channel, tap },
+    changed,
+    rejected,
+  });
+  const destination = (target, destination) => ({
+    op: { type: 'setSendDestination', target, destination },
+    changed: true,
+  });
+  const paste = { type: 'pasteSend', channel: 'channel:source', tap: 'post', send: 'send' };
+  add(sendCaseName, input.value.saveToString(), {
+    mixerSteps: [
+      { op: { ...insert, channel: 'channel:master' }, changed: false, rejected: true },
+      { op: insert, changed: true, bind: 'manual' },
+      amount(0.625),
+      amount(0.625, false),
+      amount(1.01, false, true),
+      amount(0.625, false, true, 'send'),
+      move('manual', 'channel:source', 'pre', false),
+      move('manual', 'channel:source', 'post'),
+      amount(0),
+      amount(0.625),
+      move('manual', 'channel:source', 'pre'),
+      destination('manual', 'channel:monitor'),
+      destination('manual', 'channel:bus'),
+      { op: { type: 'duplicateSend', target: 'send' }, changed: true, bind: 'duplicate' },
+      { op: paste, changed: true, bind: 'copied' },
+      {
+        op: { type: 'renameSubchannel', target: 'channel:bus', name: 'Wet Return' },
+        changed: true,
+      },
+      { op: { ...paste, after: 'copied' }, changed: true, bind: 'copied-after-rename' },
+      { op: { type: 'setEntryEnabled', target: 'send', enabled: true }, changed: true },
+      move('send', 'channel:monitor', 'post'),
+      move('send', 'channel:bus', 'post', false, true),
+    ],
+  });
+}
+
+function editSend(mixer, op, channels, aliases, copied, bind, rejected) {
+  const { entry, channel } = aliases[op.target] ?? {};
+  const owner = channels[op.channel] ?? channel;
+  const pre = channel?.getPreEffects();
+  const oldChain = pre?.includes(entry) ? pre : channel?.getPostEffects();
+  const chain = op.tap === 'pre' ? owner?.getPreEffects() : owner?.getPostEffects();
+  const destination = channels[op.destination];
+
+  // Validate a candidate against the same in-tree TypeScript graph policy used by Electron.
+  function route(send, strip, target, replacing = false) {
+    const proposal = projectLiveRoutingMixer(mixer).map((row) => {
+      const id = send.getRuntimeIdentity();
+      const sends = replacing ? row.sends.filter((value) => value.id !== id) : row.sends;
+      return {
+        ...row,
+        sends:
+          row.id === strip.getRuntimeIdentity()
+            ? [
+                ...sends,
+                { id, destination: target, amount: send.getLevel(), enabled: send.isEnabled() },
+              ]
+            : sends,
+      };
+    });
+    const issues = validateLiveRouting(proposal);
+    if (rejected) assert.ok(issues.length, 'Expected invalid send proposal: ' + op.type);
+    else assert.deepEqual(issues, []);
+  }
+
+  switch (op.type) {
+    case 'addSend': {
+      const send = new Send();
+      send.setSendChannel(destination.getName());
+      route(send, owner, send.getSendChannel());
+      if (!rejected) {
+        chain.push(send);
+        aliases[bind] = { entry: send, channel: owner };
+      }
+      break;
+    }
+    case 'setSendAmount': {
+      const parameter = entry.getLevelParameter();
+      assert.equal(
+        rejected,
+        !Number.isFinite(op.amount) ||
+          op.amount < 0 ||
+          op.amount > 1 ||
+          parameter.isAutomationEnabled(),
+      );
+      if (!rejected) {
+        entry.setLevel(op.amount);
+        assert.equal(parameter.getFixedValue(), op.amount);
+      }
+      break;
+    }
+    case 'setSendDestination':
+      route(entry, owner, destination.getName(), true);
+      if (!rejected) entry.setSendChannel(destination.getName());
+      break;
+    case 'moveSend':
+      route(entry, owner, entry.getSendChannel(), true);
+      if (!rejected && chain !== oldChain) {
+        oldChain.splice(oldChain.indexOf(entry), 1);
+        chain.push(entry);
+        aliases[op.target].channel = owner;
+      }
+      break;
+    case 'duplicateSend':
+    case 'pasteSend': {
+      const paste = op.type === 'pasteSend';
+      let original = entry;
+      let targetName = entry?.getSendChannel();
+      if (paste) {
+        const source = aliases[op.send].entry;
+        if (!copied.has(op.send)) {
+          const targets = [...mixer.getSubChannels(), mixer.getMaster()];
+          const name = source.getSendChannel() || Channel.MASTER;
+          const target = targets.find((channel) => channel.getName() === name);
+          assert.ok(target);
+          copied.set(op.send, { xml: source.saveAsXML(), target });
+        }
+        const clipboard = copied.get(op.send);
+        assert.ok(
+          clipboard.target === mixer.getMaster() ||
+            mixer.getSubChannels().includes(clipboard.target),
+        );
+        original = Send.loadFromXML(clipboard.xml);
+        targetName = clipboard.target.getName();
+      }
+      const send = original.deepCopy();
+      send.getLevelParameter().setAutomationEnabled(false);
+      send.setLevel(original.getLevel());
+      send.setSendChannel(targetName);
+      route(send, owner, targetName);
+      const list = paste ? chain : oldChain;
+      const anchor = paste ? aliases[op.after]?.entry : entry;
+      const slot = anchor ? list.indexOf(anchor) + 1 : list.length;
+      assert.ok(!anchor || slot > 0);
+      list.splice(slot, 0, send);
+      aliases[bind] = { entry: send, channel: owner };
+      break;
+    }
+    default:
+      assert.fail('Unknown send operation ' + op.type);
+  }
+}
+
 function editRouting(mixer, op, aliases, bind, rejected) {
   const target = aliases[op.target];
   switch (op.type) {
@@ -490,13 +684,21 @@ function channelsOf(mixer) {
   ];
 }
 
-function describe(entries) {
+function describe(entries, sendAware) {
   return Array.from(entries, (entry) => {
     assert.ok(entry instanceof Effect || entry instanceof Send);
     return {
       kind: entry instanceof Effect ? 'effect' : 'send',
       name: entry instanceof Effect ? entry.getName() : entry.getSendChannel(),
       enabled: entry.isEnabled(),
+      ...(sendAware &&
+        entry instanceof Send && {
+          send: {
+            amount: entry.getLevel(),
+            amountAutomated: entry.getLevelParameter().isAutomationEnabled(),
+            parameterId: entry.getLevelParameter().getUniqueId(),
+          },
+        }),
     };
   });
 }
@@ -618,7 +820,8 @@ export function mixerReference(name, xml, edits, load) {
     ['setChannelGates', 'renameGroup', 'setExtraRenderTime'].includes(op.type),
   );
   const levelAware = edits.some(({ op }) => op.type === 'setChannelLevel');
-  const routingAware = edits.some(({ op }) => isRoutingEdit(op));
+  const sendAware = edits.some(({ op }) => sendEditTypes.has(op.type));
+  const routingAware = sendAware || edits.some(({ op }) => isRoutingEdit(op));
   assert.equal(aliases.first.entry.getName(), aliases.second.entry.getName());
   assert.notEqual(aliases.first.entry.getCode(), aliases.second.entry.getCode());
   assert.ok(aliases.send.entry instanceof Send);
@@ -677,8 +880,8 @@ export function mixerReference(name, xml, edits, load) {
             solo: channel.isSolo(),
             ...routeIndicators(indicators.get(channel), kind),
           }),
-          pre: describe(channel.getPreEffects()),
-          post: describe(channel.getPostEffects()),
+          pre: describe(channel.getPreEffects(), sendAware),
+          post: describe(channel.getPostEffects(), sendAware),
         })),
       },
       xml: project.saveToString(),
@@ -696,9 +899,12 @@ export function mixerReference(name, xml, edits, load) {
   const before = snapshot(project);
   let previous = before;
   const copied = new Map();
+  const copiedSends = new Map();
   const steps = edits.map(({ op, changed, rejected = false, bind }) => {
     if (isRoutingEdit(op)) {
       editRouting(mixer, op, channelAliases, bind, rejected);
+    } else if (sendEditTypes.has(op.type)) {
+      editSend(mixer, op, channelAliases, aliases, copiedSends, bind, rejected);
     } else if (op.type === 'setChannelLevel') {
       const channel = channelAliases[op.target];
       assert.ok(channel);
@@ -848,7 +1054,15 @@ export function mixerReference(name, xml, edits, load) {
   return {
     report: { ok: input.ok, diagnostics: input.diagnostics },
     copiesEffects: edits.some(({ op }) => op.type === 'pasteEffect'),
-    routingAdditions: routingAware && edits.map(({ op }) => op.type === 'addSubchannel'),
+    routingAdditions:
+      routingAware &&
+      edits.map(({ op, changed }) => {
+        if (op.type === 'addSubchannel') return 5;
+        if (['addSend', 'duplicateSend', 'pasteSend'].includes(op.type)) {
+          return Number(changed);
+        }
+        return 0;
+      }),
     mixer: { before, steps, reopened, diagnostics: [] },
   };
 }
@@ -879,7 +1093,7 @@ function routingComparison(initialXml) {
   const identity = /\buniqueId="([^"]+)"/g;
   const known = new Map([...initialXml.matchAll(identity)].map((match) => [match[1], match[1]]));
   let allocated = 0;
-  return (snapshot, added = false) => {
+  return (snapshot, added = 0) => {
     let fresh = 0;
     const seen = new Set();
     const xml = snapshot.xml.replace(identity, (_attribute, id) => {
@@ -891,10 +1105,10 @@ function routingComparison(initialXml) {
       }
       return `uniqueId="${known.get(id)}"`;
     });
-    assert.equal(fresh, added ? 5 : 0, 'Unexpected fresh mixer parameter identities');
+    assert.equal(fresh, added, 'Unexpected fresh mixer parameter identities');
     const key = (id) => known.get(id) ?? id;
     const normalizeIdentity = (name) => {
-      for (const prefix of ['channel:sub:', 'output:']) {
+      for (const prefix of ['channel:sub:', 'output:', 'send:']) {
         if (name.startsWith(prefix)) return prefix + key(name.slice(prefix.length));
       }
       return name;
@@ -918,6 +1132,18 @@ function routingComparison(initialXml) {
     return {
       ...snapshot,
       xml,
+      state: {
+        ...snapshot.state,
+        channels: snapshot.state.channels.map((channel) => {
+          const normalize = (entries) =>
+            entries.map((entry) =>
+              entry.send
+                ? { ...entry, send: { ...entry.send, parameterId: key(entry.send.parameterId) } }
+                : entry,
+            );
+          return { ...channel, pre: normalize(channel.pre), post: normalize(channel.post) };
+        }),
+      },
       routingPlayback: {
         parameters: parameters.map((parameter) => ({
           ...parameter,

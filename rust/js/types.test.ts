@@ -7,11 +7,14 @@ import {
   type MixerEdit,
   type MixerOutputChoice,
   type MixerRoutingIssue,
+  type MixerSend,
+  type MixerSendMoveChoice,
   type PianoFieldDefinition,
   type PianoFieldValue,
   type PianoNoteDetails,
   type PianoNotePaste,
   type ProjectBindings,
+  type SendTransfer,
 } from '@blue/project-wasm';
 
 export async function check(bindings: ProjectBindings, host: HostSession, xml: string) {
@@ -30,6 +33,7 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const destination: string | null = channel.outputTarget;
     const subchannel = mixer.channels.find(({ kind }) => kind === 'submix');
     const effect: EffectTransfer = project.copyEffect(entry.id);
+    const sendEntry = channel.pre.find((candidate) => candidate.send);
     const edits: MixerEdit[] = [
       { type: 'addSubchannel' },
       ...(subchannel
@@ -77,6 +81,23 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       { type: 'pasteEffect', channel: channel.id, tap: 'post', effect },
       { type: 'pasteEffect', channel: channel.id, tap: 'pre', after: entry.id, effect },
     ];
+    if (subchannel && sendEntry?.send) {
+      const send: MixerSend = sendEntry.send;
+      const transfer: SendTransfer = project.copySend(sendEntry.id);
+      const moveChoices: MixerSendMoveChoice[] = project.mixerSendMoveChoices(sendEntry.id);
+      const move = moveChoices.find(({ issue }) => issue === null);
+      edits.push(
+        { type: 'addSend', channel: channel.id, tap: 'pre', destination: subchannel.id },
+        { type: 'setSendDestination', target: sendEntry.id, destination: subchannel.id },
+        { type: 'setSendAmount', target: sendEntry.id, amount: send.amount },
+        { type: 'duplicateSend', target: sendEntry.id },
+        { type: 'pasteSend', channel: channel.id, tap: 'pre', after: sendEntry.id, send: transfer },
+      );
+      if (move)
+        edits.push({ type: 'moveSend', target: sendEntry.id, channel: move.id, tap: 'post' });
+      // @ts-expect-error a transfer is detached and read-only
+      transfer.destination = subchannel.id;
+    }
     const mixerPatch = project.patch(null, {});
     for (const op of edits) {
       const accepted: boolean = project.applyMixer({
@@ -97,6 +118,18 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     edits.push({ type: 'setOutput', target: channel.id, output: 'Master' });
     // @ts-expect-error private routing inverse
     edits.push({ type: 'restoreSubchannel', target: channel.id });
+    // @ts-expect-error add requires a destination key
+    edits.push({ type: 'addSend', channel: channel.id, tap: 'pre' });
+    // @ts-expect-error move requires an eligible owner key and tap
+    edits.push({ type: 'moveSend', target: entry.id, channel: channel.id });
+    // @ts-expect-error destination changes use a key
+    edits.push({ type: 'setSendDestination', target: entry.id, name: 'Room' });
+    // @ts-expect-error manual amounts must be numeric
+    edits.push({ type: 'setSendAmount', target: entry.id, amount: '0.27' });
+    // @ts-expect-error paste requires a send transfer
+    edits.push({ type: 'pasteSend', channel: channel.id, tap: 'pre', send: effect });
+    // @ts-expect-error private send inverse
+    edits.push({ type: 'restoreSendAmount', target: entry.id, amount: 0.27 });
     // @ts-expect-error a strip level must be numeric
     edits.push({ type: 'setChannelLevel', target: channel.id, level: '-12' });
     // @ts-expect-error panning enablement takes a boolean

@@ -2,8 +2,9 @@
 //! destination and selection, and Workbench publishes a cut only after the
 //! guarded history operation has removed the exact entry.
 use super::{Chain, MixerPanel, Workbench, inserts::Scope};
+use crate::project::MixerClipboard;
 use crate::workbench::{PanelId, Playback, effects, files};
-use blue_data::project::{MixerEdit, MixerEntryKind, MixerTap};
+use blue_data::project::{MixerChannel, MixerChannelKind, MixerEdit, MixerEntryKind, MixerTap};
 use gpui_kit::*;
 
 #[derive(Clone)]
@@ -78,6 +79,20 @@ impl MixerPanel {
             .find(|e| e.id == *id)
     }
 
+    pub(super) fn can_paste(&self, channel: &MixerChannel, cx: &App) -> bool {
+        match self.project.read(cx).mixer_clipboard() {
+            Some(MixerClipboard::Effect(_)) => true,
+            Some(MixerClipboard::Send(send)) => {
+                channel.kind != MixerChannelKind::Master
+                    && channel
+                        .output_choices
+                        .iter()
+                        .any(|target| target.id == send.destination() && target.issue.is_none())
+            }
+            None => false,
+        }
+    }
+
     pub(super) fn transfer(
         &self,
         chain: Chain,
@@ -91,10 +106,10 @@ impl MixerPanel {
         }
         let selected = self.selected_in(chain);
         if action == Action::Paste {
-            if self.project.read(cx).effect_clipboard().is_none() {
+            if self.project.read(cx).mixer_clipboard().is_none() {
                 return;
             }
-        } else if !selected.is_some_and(|e| e.kind == MixerEntryKind::Effect) {
+        } else if selected.is_none_or(|e| e.kind == MixerEntryKind::Send && action == Action::Cut) {
             return;
         }
         cx.emit(Transfer {
@@ -105,7 +120,7 @@ impl MixerPanel {
         });
     }
 
-    pub(in crate::workbench) fn follow_effect_creation(
+    pub(in crate::workbench) fn follow_insert_creation(
         &mut self,
         channel: &str,
         tap: MixerTap,
@@ -198,7 +213,7 @@ impl Workbench {
         }
         if self.property_draft(cx) || self.score_editor_draft(cx) || self.timeline_renaming(cx) {
             files::alert(
-                "Finish the pending score edit before transferring an effect.",
+                "Finish the pending score edit before transferring a mixer insert.",
                 window,
                 cx,
             );
@@ -221,6 +236,11 @@ impl Workbench {
             .as_ref()
             .and_then(|target| entries.iter().position(|e| e.id == *target))
             .map_or(entries.len(), |i| i + 1);
+        let is_send = request.anchor.as_ref().is_some_and(|id| {
+            entries
+                .iter()
+                .any(|entry| entry.id == *id && entry.kind == MixerEntryKind::Send)
+        });
         let op = match request.action {
             Action::Cut | Action::Copy => {
                 let Some(target) = &request.anchor else {
@@ -229,6 +249,17 @@ impl Workbench {
                 let Some(history) = project.read(cx).history() else {
                     return;
                 };
+                if is_send {
+                    if request.action == Action::Cut {
+                        return;
+                    }
+                    let send = match history.document().copy_send(target) {
+                        Ok(send) => send,
+                        Err(error) => return files::alert(&error.to_string(), window, cx),
+                    };
+                    project.update(cx, |p, _| p.set_mixer_clipboard(MixerClipboard::Send(send)));
+                    return;
+                }
                 let effect = match history.document().copy_effect(target) {
                     Ok(effect) => effect,
                     Err(error) => return files::alert(&error.to_string(), window, cx),
@@ -243,28 +274,40 @@ impl Workbench {
                         return;
                     }
                 }
-                project.update(cx, |p, _| p.set_effect_clipboard(effect));
+                project.update(cx, |p, _| {
+                    p.set_mixer_clipboard(MixerClipboard::Effect(effect))
+                });
                 return;
             }
             Action::Duplicate => {
                 let Some(target) = &request.anchor else {
                     return;
                 };
-                MixerEdit::DuplicateEffect {
-                    target: target.clone(),
+                if is_send {
+                    MixerEdit::DuplicateSend {
+                        target: target.clone(),
+                    }
+                } else {
+                    MixerEdit::DuplicateEffect {
+                        target: target.clone(),
+                    }
                 }
             }
-            Action::Paste => {
-                let Some(effect) = project.read(cx).effect_clipboard() else {
-                    return;
-                };
-                MixerEdit::PasteEffect {
+            Action::Paste => match project.read(cx).mixer_clipboard() {
+                Some(MixerClipboard::Effect(effect)) => MixerEdit::PasteEffect {
                     channel: channel.id.clone(),
                     tap: chain.tap,
                     after: request.anchor.clone(),
                     effect: effect.clone(),
-                }
-            }
+                },
+                Some(MixerClipboard::Send(send)) => MixerEdit::PasteSend {
+                    channel: channel.id.clone(),
+                    tap: chain.tap,
+                    after: request.anchor.clone(),
+                    send: send.clone(),
+                },
+                None => return,
+            },
         };
         if self.apply_project_command(request.scope.operation(op).into(), window, cx) {
             self.in_panel_window(panel, window, cx, |window, cx| {

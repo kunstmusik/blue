@@ -199,7 +199,7 @@ struct ProjectPanels {
 #[derive(Clone, Copy)]
 enum PreparedField<'a> {
     Mixer,
-    MixerRouting,
+    MixerControl,
     Effect(&'a str),
 }
 
@@ -228,6 +228,13 @@ pub struct Workbench {
 }
 
 impl Workbench {
+    fn prepare_mixer_control(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // Reject competing text before settling any editor.
+        // A pristine editor still needs to release its old revision.
+        self.allow_publication(Some(PreparedField::MixerControl), false, window, cx)
+            && self.settle_timeline_edits(window, cx)
+    }
+
     fn preview_range(&self, cx: &App) -> Option<blue_data::project::RenderRange> {
         self.timeline.as_ref()?.read(cx).preview_range(cx)
     }
@@ -577,14 +584,24 @@ impl Workbench {
                             window,
                             cx,
                         )
-                        && this.settle_timeline_edits(window, cx)
+                        && this.prepare_mixer_control(window, cx)
                         && this.active_panel(id, cx)
                         && request.current(view.read(cx), this.panel_window(id, cx), cx)
-                        && this.apply_project_command(request.op.clone().into(), window, cx)
+                        && this.run_prepared_project_command(
+                            request.op.clone().into(),
+                            Some(PreparedField::MixerControl),
+                            window,
+                            cx,
+                        )
                     {
                         this.in_panel_window(id, window, cx, |window, cx| {
-                            view.update(cx, |v, cx| v.follow_move(&request.op, window, cx));
+                            view.update(cx, |v, cx| {
+                                v.follow_move(&request.op, window, cx);
+                                v.follow_send(&request.op, window, cx);
+                            });
                         });
+                    } else {
+                        view.update(cx, |v, cx| v.reject_send(&request.op, cx));
                     }
                 },
             ));

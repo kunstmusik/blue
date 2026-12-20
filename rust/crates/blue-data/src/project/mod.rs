@@ -24,7 +24,7 @@ mod mixer;
 pub use mixer::{
     EffectEdit, EffectSnapshot, EffectTransfer, MixerChannel, MixerChannelKind, MixerEdit,
     MixerEntry, MixerEntryKind, MixerOutputChoice, MixerPanControl, MixerPanMode, MixerPatch,
-    MixerRoutingIssue, MixerSnapshot, MixerTap,
+    MixerRoutingIssue, MixerSend, MixerSendMoveChoice, MixerSnapshot, MixerTap, SendTransfer,
 };
 mod opcode;
 mod properties;

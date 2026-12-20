@@ -60,11 +60,18 @@ pub(crate) struct ScoreRevealed;
 
 impl EventEmitter<ScoreRevealed> for ProjectEditor {}
 
+/// Insert transfers belong to one open project. A successful copy replaces
+/// the previous payload even when the two entries have different kinds.
+pub(crate) enum MixerClipboard {
+    Effect(blue_data::project::EffectTransfer),
+    Send(blue_data::project::SendTransfer),
+}
+
 pub struct ProjectEditor {
     session: ProjectSession,
     media: media::MediaLayout,
     clipboard: Option<blue_data::project::ScoreClipboard>,
-    effect_clipboard: Option<blue_data::project::EffectTransfer>,
+    mixer_clipboard: Option<MixerClipboard>,
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
@@ -84,7 +91,7 @@ impl ProjectEditor {
             draft: None,
             instrument_tabs: InstrumentTabs::default(),
             clipboard: None,
-            effect_clipboard: None,
+            mixer_clipboard: None,
             piano_note_clipboard: None,
             inspection: None,
             message: String::new(),
@@ -192,13 +199,21 @@ impl ProjectEditor {
         &self.session.selected
     }
 
-    pub(crate) fn effect_clipboard(&self) -> Option<&blue_data::project::EffectTransfer> {
-        self.effect_clipboard.as_ref()
+    pub(crate) fn mixer_clipboard(&self) -> Option<&MixerClipboard> {
+        self.mixer_clipboard.as_ref()
     }
 
-    pub(crate) fn set_effect_clipboard(&mut self, effect: blue_data::project::EffectTransfer) {
+    #[cfg(test)]
+    pub(crate) fn effect_clipboard(&self) -> Option<&blue_data::project::EffectTransfer> {
+        match self.mixer_clipboard()? {
+            MixerClipboard::Effect(effect) => Some(effect),
+            MixerClipboard::Send(_) => None,
+        }
+    }
+
+    pub(crate) fn set_mixer_clipboard(&mut self, transfer: MixerClipboard) {
         // Menus read the buffer when opened. Copy has no project observers.
-        self.effect_clipboard = Some(effect);
+        self.mixer_clipboard = Some(transfer);
     }
 
     pub(crate) fn score_clipboard(&self) -> Option<&blue_data::project::ScoreClipboard> {

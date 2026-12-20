@@ -120,6 +120,21 @@ impl Project {
         Ok(serde_json::to_string(&self.0.copy_effect(target)?)?)
     }
 
+    /// Return a detached send snapshot for paste in the same document.
+    #[wasm_bindgen(js_name=copySend)]
+    pub fn copy_send(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.copy_send(target)?)?)
+    }
+
+    #[wasm_bindgen(js_name=mixerSendMoveChoices)]
+    pub fn mixer_send_move_choices(&self, target: &str) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(
+            &self.0.mixer_send_move_choices(target)?,
+        )?)
+    }
+
     #[wasm_bindgen(js_name=mixerSnapshot)]
     pub fn mixer_snapshot(&self) -> Result<String, JsError> {
         self.current()?;

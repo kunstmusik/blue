@@ -552,7 +552,19 @@ flags.
 
 Select an insert and use **Alt+Up** or **Alt+Down** to reorder it. Right-click
 to move it between Pre and Post, enable or bypass it, or confirm removal.
-Space toggles a selected send. Click the output under a strip to choose a
+Choose **Add Send** or focus a Pre or Post chain and press Insert or
+**Alt+Enter**. Pick a return or Master to create the send. Master cannot
+originate one. Double-click a send or press Enter to change the destination
+or adjust the linear amount. Space toggles bypass. Escape cancels the current
+gesture. Closing keeps accepted changes. Automation locks manual adjustment.
+
+**Move Send** (**Alt+M**) preserves the parameter and automation across strips
+and taps. Duplicate or Copy and Paste within the project keeps the authored
+amount and curve on a new manual parameter. Cut is unavailable. A copied send
+follows a renamed return. Copy again if that return was removed and replaced.
+Replay to hear the new routing.
+
+Click the output under a strip to choose a
 subchannel or Master. A warning marks an unresolved or ambiguous destination.
 Select the intended return by its current name to repair a legacy spelling.
 Feedback checks include disabled sends and sends set to zero.

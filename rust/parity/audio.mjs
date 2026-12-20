@@ -9,7 +9,13 @@ import { fileURLToPath } from 'node:url';
 import { referenceRequire } from './reference-build.mjs';
 import { projectCases } from './project-reference.mjs';
 import { projectSuite } from './project-suite.mjs';
-import { effectCopyCaseName, mixerReference, routingCaseName, verifyMixer } from './mixer52.mjs';
+import {
+  effectCopyCaseName,
+  mixerReference,
+  routingCaseName,
+  sendCaseName,
+  verifyMixer,
+} from './mixer52.mjs';
 import { exerciseProjects } from './exercise.mjs';
 import { executable, expected, scripted, scriptFile } from './host-reference.mjs';
 import { BlueProject } from '../js/index.mjs';
@@ -39,11 +45,23 @@ const cases = [
   return { ...fixture, playback: false, runtime: false };
 });
 const mixerSuite = projectSuite((_family, name) =>
-  [effectCopyCaseName, routingCaseName].includes(name),
+  [effectCopyCaseName, routingCaseName, sendCaseName].includes(name),
 );
 const copyCase = mixerSuite.cases.find(({ name }) => name === effectCopyCaseName);
 const routingCase = mixerSuite.cases.find(({ name }) => name === routingCaseName);
-assert.ok(copyCase && routingCase);
+const sendCase = mixerSuite.cases.find(({ name }) => name === sendCaseName);
+assert.ok(copyCase && routingCase && sendCase);
+const postStep = sendCase.mixerSteps.findIndex(
+  ({ op, changed }) =>
+    changed && op.type === 'moveSend' && op.target === 'manual' && op.tap === 'post',
+);
+assert.ok(postStep >= 0);
+const postSendCase = {
+  ...sendCase,
+  name: sendCase.name + ' post-fader reload',
+  prefix: sendCase.prefix + '-post',
+  mixerSteps: sendCase.mixerSteps.slice(0, postStep + 1),
+};
 const referenceFor = (item) =>
   mixerReference(item.name, item.xml, item.mixerSteps, (xml) => {
     const input = readProjectXml(xml);
@@ -52,13 +70,15 @@ const referenceFor = (item) =>
   });
 const copyReference = referenceFor(copyCase);
 const routingReference = referenceFor(routingCase);
+const sendReference = referenceFor(sendCase);
+const postSendReference = referenceFor(postSendCase);
 const suffix = process.platform === 'win32' ? '.exe' : '';
 const host = fileURLToPath(
   new URL('../target/debug/examples/project_xml' + suffix, import.meta.url),
 );
 const native = JSON.parse(
   execFileSync(host, [], {
-    input: JSON.stringify([...cases, copyCase, routingCase]),
+    input: JSON.stringify([...cases, copyCase, routingCase, sendCase, postSendCase]),
     maxBuffer: 32 * 1024 * 1024,
     encoding: 'utf8',
   }),
@@ -181,6 +201,83 @@ function verifyRoutingAudio() {
   console.log('Mixer topology edits and reload match offline PCM across TypeScript, Rust and WASM');
 }
 
+function verifySendAudio() {
+  const [fromNative, postFromNative] = native.slice(cases.length + 2);
+  const [fromWasm, postFromWasm] = exerciseProjects(
+    Project,
+    [sendCase, postSendCase],
+    mixerSuite.setup,
+  );
+  verifyMixer(fromNative, sendReference, 'Mixer sends / Native Rust');
+  verifyMixer(fromWasm, sendReference, 'Mixer sends / Node WASM');
+  verifyMixer(postFromNative, postSendReference, 'Post send reload / Native Rust');
+  verifyMixer(postFromWasm, postSendReference, 'Post send reload / Node WASM');
+
+  const snapshots = (item, postItem) => {
+    const { before, steps, reopened } = item.mixer;
+    const after = (predicate) => {
+      const index = sendCase.mixerSteps.findIndex(({ op, changed }) => changed && predicate(op));
+      assert.ok(index >= 0);
+      return steps[index];
+    };
+    return {
+      before,
+      pre: after((op) => op.type === 'setSendAmount' && op.amount === 0.625),
+      post: steps[postStep],
+      postReopened: postItem.mixer.reopened,
+      zero: after((op) => op.type === 'setSendAmount' && op.amount === 0),
+      diverted: after(
+        (op) => op.type === 'setSendDestination' && op.destination === 'channel:monitor',
+      ),
+      restored: after((op) => op.type === 'setSendDestination' && op.destination === 'channel:bus'),
+      reopened,
+    };
+  };
+  const renderSnapshots = (host, item, postItem) =>
+    Object.fromEntries(
+      Object.entries(snapshots(item, postItem)).map(([name, { csd }]) => [
+        name,
+        render('send-' + host + '-' + name, csd.toDiskCSD),
+      ]),
+    );
+  const expected = renderSnapshots('ts', sendReference, postSendReference);
+  for (const [host, item, postItem] of [
+    ['native', fromNative, postFromNative],
+    ['wasm', fromWasm, postFromWasm],
+  ]) {
+    assert.deepEqual(
+      renderSnapshots(host, item, postItem),
+      expected,
+      'Mixer send / ' + host + ' PCM',
+    );
+  }
+  const peak = (samples) => {
+    let maximum = 0;
+    for (let i = 0; i < samples.length; i += 2)
+      maximum = Math.max(maximum, Math.abs(samples.readInt16LE(i)));
+    return maximum;
+  };
+  // The soloed return is the only audible path. The post tap wears the -24 dB source fader.
+  const predicted = 32768 * 0.16 * 0.625 * 0.25 * 0.75;
+  assert.ok(Math.abs(peak(expected.pre) - predicted) <= 1, 'Pre send gain');
+  assert.ok(Math.abs(peak(expected.post) - predicted * 10 ** (-24 / 20)) <= 1, 'Post send gain');
+  assert.ok(expected.before.equals(expected.zero), 'Zero send must suppress the wet signal');
+  assert.ok(
+    expected.before.equals(expected.diverted),
+    'Retargeting to a nonsoloed return must be silent',
+  );
+  assert.equal(peak(expected.before), 0, 'Soloed return must suppress the dry signal');
+  assert.ok(expected.restored.equals(expected.pre), 'Retargeting back must restore the wet signal');
+  assert.ok(expected.reopened.equals(expected.pre), 'Saved pre send must restore the same audio');
+  assert.ok(
+    expected.postReopened.equals(expected.post),
+    'Saved post send must restore the same audio',
+  );
+  console.log(
+    'Pre and post send gain, silent dry path and reload match across TypeScript, Rust and WASM',
+  );
+}
+
 try {
   const peaks = cases.map(({ xml, prefix, name, nested, edit, instrumentText }, i) => {
     const model = readProjectXml(xml).value;
@@ -260,6 +357,7 @@ try {
   assert.equal(muted, 0);
   verifyEffectCopyAudio();
   verifyRoutingAudio();
+  verifySendAudio();
 
   const disk = await expected(scripted, true);
   assert.match(disk, /^i1\t0\.0\t2\t440\t0\.2$/m);

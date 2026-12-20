@@ -14,14 +14,16 @@ mod resolution;
 mod routing;
 mod routing_editing;
 mod routing_references;
+mod send_editing;
 pub(super) use automation::{Automation, Parameter};
 use automation::{PARAMETERS, ParameterDefault};
 pub(super) use resolution::Resolution;
 pub use routing::{MixerOutputChoice, MixerRoutingIssue};
+pub use send_editing::{MixerSend, MixerSendMoveChoice, SendTransfer};
 mod effects;
 use super::xml::Issue;
 use super::xml::{Element, Result, Writer, double, valid_text};
-pub(super) use effects::{Effect, Entry};
+pub(super) use effects::{Effect, Entry, Send};
 
 pub(super) const UNLINKED_ASSOCIATION: &str = "null";
 const MASTER: &str = "Master";
