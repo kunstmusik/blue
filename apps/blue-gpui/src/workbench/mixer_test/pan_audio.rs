@@ -192,10 +192,83 @@ fn input(root: &Path, name: &str) -> crate::Input {
 }
 
 #[gpui::test]
+fn metered_play_hands_the_exact_host_result_to_one_current_pass(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let dir = media_study();
+    let root = dir.path();
+    let xml = TRACKS
+        .replace(
+            "<enabled>true</enabled>",
+            "<enabled>true</enabled><enableMeters>true</enableMeters>",
+        )
+        .replace(
+            "</blueData>",
+            "<loopRendering>true</loopRendering></blueData>",
+        );
+    fs::write(root.join("meters.blue"), xml).unwrap();
+    let (shell, mut view) = test_support::open(cx, input(root, "meters.blue"));
+    let mut starts = 0;
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!()
+            };
+            let snapshot = project.read(cx).playback_snapshot().unwrap();
+            let doc = project.read(cx).history().unwrap().document();
+            let ids = doc
+                .mixer_snapshot()
+                .channels
+                .into_iter()
+                .map(|c| c.id)
+                .collect::<Vec<_>>();
+            let request = shell.player.update(cx, |p, _| p.prepare());
+            let result = snapshot.compile(request.clone(), Default::default());
+            let original = result.result.as_ref().unwrap().clone();
+            assert!(original.contains("bm_meter_peak_0_0"));
+            shell.finish_project_playback(
+                &request,
+                result,
+                window,
+                cx,
+                |_, csd, scope, meters, _| {
+                    starts += 1;
+                    assert_eq!(csd, original);
+                    assert!(scope.looping());
+                    assert_eq!(
+                        scope.directory().unwrap().canonicalize().unwrap(),
+                        root.canonicalize().unwrap()
+                    );
+                    let layout = meters.unwrap();
+                    assert_eq!(
+                        layout
+                            .strips()
+                            .iter()
+                            .map(|s| &s.strip_id)
+                            .collect::<Vec<_>>(),
+                        ids.iter().collect::<Vec<_>>()
+                    );
+                    assert_eq!(layout.nchnls(), 2);
+                },
+            );
+            assert_eq!(project.read(cx).csd().unwrap().as_ref(), original.as_str());
+            assert!(project.read(cx).mono_track("mono-track"));
+            assert!(!shell.player.read(cx).active());
+        })
+    });
+    assert_eq!(starts, 1);
+}
+
+#[gpui::test]
 fn audio_only_project_reobserves_sources_and_save_as_revokes_the_grant(cx: &mut TestAppContext) {
     test_support::init(cx);
     let dir = media_study();
     let root = dir.path();
+    let path = root.join("score.blue");
+    let xml = fs::read_to_string(&path).unwrap().replace(
+        "<enabled>true</enabled>",
+        "<enabled>true</enabled><enableMeters>true</enableMeters>",
+    );
+    fs::write(&path, xml).unwrap();
     let (shell, mut view) = test_support::open(cx, input(root, "score.blue"));
     let project = cx.read(|cx| {
         let Playback::Project(p) = &shell.read(cx).playback else {
@@ -212,9 +285,14 @@ fn audio_only_project_reobserves_sources_and_save_as_revokes_the_grant(cx: &mut 
         editor.host_snapshot().unwrap()
     });
     assert!(options.java.is_none() && !options.javascript);
-    let (result, observed) = blue_host::compile_observed(&doc, false, &options);
-    let original = result.unwrap();
-    assert_eq!(observed["mono.wav"], 1);
+    let snapshot = cx.read(|cx| project.read(cx).playback_snapshot().unwrap());
+    let completion = snapshot.compile(Default::default(), Default::default());
+    let original = completion.result.as_ref().unwrap();
+    assert_eq!(completion.host_channels.as_ref().unwrap()["mono.wav"], 1);
+    let layout = completion.meter_layout.as_ref().unwrap();
+    assert_eq!(layout.nchnls(), 2);
+    assert_eq!(layout.revision(), doc.revision());
+    assert!(original.contains("bm_meter_peak_"));
     assert!(original.contains("aUpmix"));
     assert_history(cx, &project, false, None);
 
@@ -260,13 +338,9 @@ fn audio_only_project_reobserves_sources_and_save_as_revokes_the_grant(cx: &mut 
             ));
         });
         shell.update(cx, |s, cx| {
-            s.finish_host(
-                &stale,
-                (Ok(original), [("mono.wav".to_owned(), 1)].into()),
-                window,
-                cx,
-                |_, _, _, _| panic!("stale playback"),
-            );
+            s.finish_project_playback(&stale, completion, window, cx, |_, _, _, _, _| {
+                panic!("stale playback")
+            });
         });
     });
     view.run_until_parked();

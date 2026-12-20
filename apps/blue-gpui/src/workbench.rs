@@ -35,9 +35,12 @@ pub(crate) mod transport;
 use crate::{
     Input, ToggleCsd,
     editor::Source,
-    engine::Player,
+    engine::{MeterLayout, Player},
     panels::{Output, ScoreEditor, Syntax},
-    project::{Command, ProjectDetails, ProjectEditor, Selection, Target, Unavailable},
+    project::{
+        Command, PlaybackCompletion, PlaybackScope, ProjectDetails, ProjectEditor, Selection,
+        Target, Unavailable,
+    },
 };
 use blue_data::project::ProjectOperation;
 use gpui_kit::{
@@ -1249,40 +1252,47 @@ impl Workbench {
         }
     }
 
-    fn finish_host(
+    fn finish_project_playback(
         &self,
         token: &std::sync::Arc<std::sync::atomic::AtomicBool>,
-        (result, channels): (
-            Result<String, String>,
-            std::collections::HashMap<String, u32>,
-        ),
+        completion: PlaybackCompletion,
         window: &mut Window,
         cx: &mut Context<Self>,
-        start: impl FnOnce(&mut Player, &str, Option<&std::path::Path>, &mut Context<Player>),
+        start: impl FnOnce(&mut Player, &str, &PlaybackScope, Option<MeterLayout>, &mut Context<Player>),
     ) {
-        if !Self::owns_window(window, cx) {
-            self.player.update(cx, |player, cx| {
-                if player.cancel_preparation(token) {
-                    cx.notify();
-                }
-            });
-            return;
-        }
-        let Playback::Project(preview) = &self.playback else {
-            return;
+        let preview = match &self.playback {
+            Playback::Project(preview)
+                if Self::owns_window(window, cx)
+                    && preview.read(cx).playback_scope().as_ref() == Some(&completion.scope) =>
+            {
+                preview
+            }
+            _ => {
+                self.player.update(cx, |player, cx| {
+                    if player.cancel_preparation(token) {
+                        cx.notify();
+                    }
+                });
+                return;
+            }
         };
+        let PlaybackCompletion {
+            scope,
+            result,
+            meter_layout,
+            host_channels,
+        } = completion;
         let current = self.player.update(cx, |player, cx| {
             if !player.finish_preparation(token, &result) {
                 return false;
             }
             if let Ok(csd) = &result {
-                let dir = preview.read(cx).directory().map(PathBuf::from);
-                start(player, csd, dir.as_deref(), cx);
+                start(player, csd, &scope, meter_layout, cx);
             }
             cx.notify();
             true
         });
-        if current {
+        if current && let Some(channels) = host_channels {
             preview.update(cx, |p, cx| {
                 p.accept_render_media(channels, cx);
                 p.generated(Some(&result));
@@ -1318,38 +1328,44 @@ impl Workbench {
             return;
         }
         if let Playback::Project(preview) = &self.playback
-            && let Some((mut options, document)) = preview.read(cx).host_snapshot()
+            && let Some(snapshot) = preview.read(cx).playback_snapshot()
         {
-            preview.update(cx, |preview, cx| {
-                preview.generated(None);
-                cx.notify();
-            });
-            self.update_project_pane(window, cx);
+            if snapshot.has_host() {
+                preview.update(cx, |preview, cx| {
+                    // Only a completed, still-current render supersedes a WAV probe.
+                    // Stopping preparation must leave the independent probe alive.
+                    preview.generated(None);
+                    cx.notify();
+                });
+                self.update_project_pane(window, cx);
+            }
             let token = self.player.update(cx, |player, cx| {
                 cx.notify();
                 player.prepare()
             });
-            options.cancelled = token.clone();
+            let cancelled = token.clone();
             let jobs = self.player.read(cx).generation.clone();
-            let worker = cx.background_executor().spawn(async move {
-                let Ok(_guard) = jobs.lock() else {
-                    return (
-                        Err("Playback worker interrupted".to_owned()),
-                        Default::default(),
-                    );
-                };
-                blue_host::compile_observed(&document, false, &options)
-            });
-            let looping = preview
-                .read(cx)
-                .transport()
-                .is_some_and(|t| t.patch.range.looping);
+            let worker = cx
+                .background_executor()
+                .spawn(async move { snapshot.compile(cancelled, jobs) });
             cx.spawn_in(window, async move |shell, cx| {
-                let result = worker.await;
+                let completion = worker.await;
                 _ = shell.update_in(cx, |shell, window, cx| {
-                    shell.finish_host(&token, result, window, cx, |player, csd, dir, cx| {
-                        player.start_project(csd, dir, looping, cx)
-                    });
+                    shell.finish_project_playback(
+                        &token,
+                        completion,
+                        window,
+                        cx,
+                        |player, csd, scope, meters, cx| {
+                            let directory = scope.directory();
+                            let looping = scope.looping();
+                            if let Some(meters) = meters {
+                                player.start_metered_project(csd, directory, looping, meters, cx);
+                            } else {
+                                player.start_project(csd, directory, looping, cx);
+                            }
+                        },
+                    );
                 });
             })
             .detach();

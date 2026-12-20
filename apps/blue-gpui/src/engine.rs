@@ -1,5 +1,15 @@
+mod meter;
 mod output;
+
+#[cfg(test)]
+mod meter_signals;
+
 use gpui_kit::{Context, SharedString, Task};
+use meter::MeterPass;
+pub(crate) use meter::{MeterLayout, MeterStrip, meter_layout_supported};
+// The display consumes these types in Phase 65.
+#[allow(unused_imports)]
+pub(crate) use meter::{MeterFrame, MeterLane, MeterObservation, MeterPassId};
 use output::{Log, capture};
 use std::{
     env,
@@ -104,6 +114,7 @@ impl Performance {
         looping: bool,
         output: &str,
         log: Log,
+        meters: Option<(MeterLayout, u64)>,
     ) -> io::Result<Self> {
         let mut file = Builder::new()
             .prefix("blue-gpui-")
@@ -118,10 +129,13 @@ impl Performance {
         command
             .env("BLUE_ENGINE_REPORT_PROGRESS", "1")
             .args(["--run-csound", "--", "-d", "-+msg_color=0", output])
-            .arg(&snapshot)
-            .stdin(Stdio::null());
+            .arg(&snapshot);
         Ok(Self {
-            process: Process::spawn(&mut command, log)?,
+            process: Process::spawn(
+                &mut command,
+                log,
+                meters.map(|(layout, run)| MeterPass::new(layout, run)),
+            )?,
             command,
             _snapshot: snapshot,
             looping,
@@ -134,17 +148,33 @@ struct Process {
     progress: Progress,
     cancel: Arc<AtomicBool>,
     readers: Vec<thread::JoinHandle<()>>,
+    meters: Option<MeterPass>,
+    meter_reader: Option<thread::JoinHandle<()>>,
     exited: Option<Instant>,
 }
 
 impl Process {
-    fn spawn(command: &mut Command, log: Log) -> io::Result<Self> {
-        let (child, stdout, stderr) = output::spawn(command)?;
+    fn spawn(command: &mut Command, log: Log, meters: Option<MeterPass>) -> io::Result<Self> {
+        command.env_remove(meter::REQUEST_ENV).stdin(Stdio::null());
+        let meter_pipe = meters.as_ref().and_then(|pass| {
+            let (pipe, writer) = output::meter_pipe().ok()?;
+            command
+                .env(meter::REQUEST_ENV, pass.manifest())
+                .stdin(writer);
+            Some(pipe)
+        });
+        let spawned = output::spawn(command);
+        // Release the parent's copy of the writer, even on a failed spawn.
+        // A loop prepares a fresh endpoint for its own sequence numbers.
+        command.env_remove(meter::REQUEST_ENV).stdin(Stdio::null());
+        let (child, stdout, stderr) = spawned?;
         let mut run = Self {
             child,
             cancel: Arc::default(),
             progress: Progress::default(),
             readers: vec![],
+            meters,
+            meter_reader: None,
             exited: None,
         };
         let pipe = output::Output::new(stderr, &run.cancel);
@@ -160,6 +190,13 @@ impl Process {
                 .name("csound-position".into())
                 .spawn(move || progress.read(pipe))?,
         );
+        if let (Some(pipe), Some(meters)) = (meter_pipe, run.meters.clone()) {
+            let pipe = output::Output::new(pipe, &run.cancel);
+            run.meter_reader = thread::Builder::new()
+                .name("csound-meters".into())
+                .spawn(move || meters.read(pipe))
+                .ok();
+        }
         Ok(run)
     }
 }
@@ -167,7 +204,7 @@ impl Process {
 impl Drop for Process {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Release);
-        for reader in self.readers.drain(..) {
+        for reader in self.readers.drain(..).chain(self.meter_reader.take()) {
             reader.thread().unpark();
             let _ = reader.join();
         }
@@ -301,14 +338,77 @@ impl Player {
         looping: bool,
         cx: &mut Context<Self>,
     ) {
+        self.launch_project(source, cwd, looping, None, cx);
+    }
+
+    pub(crate) fn start_metered_project(
+        &mut self,
+        source: &str,
+        cwd: Option<&Path>,
+        looping: bool,
+        layout: MeterLayout,
+        cx: &mut Context<Self>,
+    ) {
+        self.launch_project(source, cwd, looping, Some(layout), cx);
+    }
+
+    // The Mixer display consumes these observations from its Player in Phase 65.
+    #[allow(dead_code)]
+    pub(crate) fn consume_meters(&self) -> MeterObservation {
+        match &self.run {
+            None => MeterObservation::Idle,
+            Some(run) => run
+                .process
+                .meters
+                .as_ref()
+                .map_or(MeterObservation::Unmetered, MeterPass::consume),
+        }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn clear_meter_peaks(&self, pass: MeterPassId, strip_id: &str) -> Option<u64> {
+        self.meter_pass()?.clear_peaks(pass, strip_id)
+    }
+
+    fn meter_pass(&self) -> Option<&MeterPass> {
+        self.run.as_ref()?.process.meters.as_ref()
+    }
+
+    fn launch_project(
+        &mut self,
+        source: &str,
+        cwd: Option<&Path>,
+        looping: bool,
+        layout: Option<MeterLayout>,
+        cx: &mut Context<Self>,
+    ) {
         cx.notify();
         if self.active() {
             return;
         }
         self.failed = false;
         self.reset_messages();
+        let meters = layout.and_then(|layout| {
+            static NEXT_RUN: AtomicU64 = AtomicU64::new(1);
+            // Some supported rustup toolchains predate AtomicU64::try_update.
+            #[allow(deprecated)]
+            let run = NEXT_RUN
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |next| {
+                    next.checked_add(1)
+                })
+                .ok()?;
+            Some((layout, run))
+        });
         let launch = executable().and_then(|path| {
-            Performance::launch(&path, source, cwd, looping, "-odac", self.log.clone())
+            Performance::launch(
+                &path,
+                source,
+                cwd,
+                looping,
+                "-odac",
+                self.log.clone(),
+                meters,
+            )
         });
         match launch {
             Err(error) => self.fail(error.to_string()),
@@ -377,7 +477,10 @@ impl Player {
                 {
                     self.fail("Loop stopped. No complete playback clock. Check the render range and update Blue Engine.".into());
                 } else {
-                    match Process::spawn(&mut run.command, self.log.clone()) {
+                    let meters = pass.meters.as_ref().and_then(MeterPass::next);
+                    // The optional reader never participates in the progress
+                    // drain gate. Replacing this pass cancels its reader.
+                    match Process::spawn(&mut run.command, self.log.clone(), meters) {
                         Ok(next) => {
                             self.position = None;
                             run.process = next;
@@ -446,6 +549,7 @@ mod tests {
                 // Csound defaults to AIFF on macOS even with a .wav extension.
                 "-Wsorender.wav",
                 player.log.clone(),
+                None,
             )
             .unwrap();
             let progress = run.process.progress.clone();
@@ -488,6 +592,7 @@ mod tests {
             true,
             "-n",
             player.log.clone(),
+            None,
         )
         .unwrap();
         let snapshot = run._snapshot.to_path_buf();
@@ -520,11 +625,16 @@ mod tests {
 
     #[cfg(unix)]
     fn fake_loop(script: &str) -> Player {
+        fake_loop_with_meters(script, None)
+    }
+
+    #[cfg(unix)]
+    fn fake_loop_with_meters(script: &str, meters: Option<MeterPass>) -> Player {
         let mut player = Player::default();
         let mut command = Command::new("/bin/sh");
         command.args(["-c", script]);
         player.run = Some(Performance {
-            process: Process::spawn(&mut command, player.log.clone()).unwrap(),
+            process: Process::spawn(&mut command, player.log.clone(), meters).unwrap(),
             command,
             _snapshot: Builder::new().tempfile().unwrap().into_temp_path(),
             looping: true,
@@ -578,9 +688,138 @@ mod tests {
     }
 
     #[cfg(unix)]
+    fn test_meter_pass() -> MeterPass {
+        MeterPass::new(
+            MeterLayout::new(
+                "project".into(),
+                2,
+                1,
+                vec![MeterStrip {
+                    csd_key: "sub_Master".into(),
+                    strip_id: "master".into(),
+                }],
+            )
+            .unwrap(),
+            3,
+        )
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn requested_stream_closes_and_transfers_a_complete_frame() {
+        let script = concat!(
+            "test \"$BLUE_ENGINE_METER_REQUEST\" = '1:1:sub_Master' || exit 9; ",
+            "printf '1:1:sub_Master\\n\\001\\000\\000\\000\\000\\000\\000\\000",
+            "\\000\\000\\200\\076\\000\\000\\200\\077",
+            "\\376\\377\\377\\377\\377\\377\\377\\377' >&0",
+        );
+        let mut player = fake_loop_with_meters(script, Some(test_meter_pass()));
+        let process = &mut player.run.as_mut().unwrap().process;
+        assert!(process.child.wait().unwrap().success());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !process.meter_reader.as_ref().unwrap().is_finished() {
+            assert!(
+                Instant::now() < deadline,
+                "parent still holds the meter writer"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+        let MeterObservation::Data(frame) = player.consume_meters() else {
+            panic!("expected a complete frame");
+        };
+        assert_eq!(frame.sequence, 1);
+        assert_eq!(
+            frame.lanes[0],
+            MeterLane {
+                rms: 0.25,
+                peak: 1.,
+                max_peak: 1.
+            }
+        );
+        assert_eq!(player.clear_meter_peaks(frame.pass, "master"), Some(1));
+        player.stop();
+        assert!(matches!(player.consume_meters(), MeterObservation::Idle));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn inherited_meter_writer_does_not_hold_the_loop_open() {
+        // The background process keeps only the private writer. The shell's
+        // progress and diagnostic pipes close as usual at the end of each pass.
+        let mut player = fake_loop_with_meters(
+            "exec 3>&0; sleep 5 >/dev/null 2>&1 & echo BLUE_PROGRESS 1000000",
+            Some(test_meter_pass()),
+        );
+        let first = player.meter_pass().unwrap().clone();
+        let pass_id = match first.consume() {
+            MeterObservation::Unavailable { pass, .. } => pass,
+            other => panic!("{other:?}"),
+        };
+        let current = &mut player.run.as_mut().unwrap().process;
+        assert!(current.child.wait().unwrap().success());
+        for reader in current.readers.drain(..) {
+            reader.join().unwrap();
+        }
+        assert!(!current.meter_reader.as_ref().unwrap().is_finished());
+        player.poll();
+        assert!(player.active());
+        assert!(!player.failed, "{}", player.messages());
+        assert!(matches!(
+            player.consume_meters(),
+            MeterObservation::Unavailable { pass, .. }
+                if pass.run == pass_id.run && pass.pass == pass_id.pass + 1
+        ));
+        assert_eq!(player.clear_meter_peaks(pass_id, "master"), None);
+        player.stop();
+        assert!(matches!(player.consume_meters(), MeterObservation::Idle));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn ignored_meter_request_preserves_success_and_failure_results() {
+        for (success, script) in [
+            (true, "echo BLUE_PROGRESS 300000; echo message >&2"),
+            (false, "echo BLUE_PROGRESS 300000; echo message >&2; exit 7"),
+        ] {
+            let mut player = fake_loop_with_meters(script, Some(test_meter_pass()));
+            let run = player.run.as_mut().unwrap();
+            run.looping = false;
+            assert_eq!(run.process.child.wait().unwrap().success(), success);
+            for reader in run.process.readers.drain(..) {
+                reader.join().unwrap();
+            }
+            assert!(matches!(
+                player.consume_meters(),
+                MeterObservation::Unavailable { .. }
+            ));
+            player.poll();
+            assert!(!player.active());
+            assert_eq!(player.failed, !success);
+            assert!(player.messages().contains("message"));
+            assert!(matches!(player.consume_meters(), MeterObservation::Idle));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unmetered_process_removes_an_injected_request() {
+        let log = Log::default();
+        let mut command = Command::new("/bin/sh");
+        command
+            .env(meter::REQUEST_ENV, "not an app-owned request")
+            .args(["-c", r#"test -z "${BLUE_ENGINE_METER_REQUEST+x}""#]);
+        let mut process = Process::spawn(&mut command, log, None).unwrap();
+        assert!(process.child.wait().unwrap().success());
+    }
+
+    #[cfg(unix)]
     #[test]
     fn playback_position_changes_only_on_poll() {
         let mut player = fake_loop("exec sleep 10");
+        assert!(matches!(
+            player.consume_meters(),
+            MeterObservation::Unmetered
+        ));
         let progress = player.run.as_ref().unwrap().process.progress.clone();
         progress.read(&b"BLUE_PROGRESS 0\n"[..]);
         assert_eq!(player.elapsed(), None);

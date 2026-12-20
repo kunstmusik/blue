@@ -2,7 +2,7 @@
 //! Mirrors the budgets and global variables of @blue/data/javascript-runtime.ts (MIT).
 mod java;
 mod media;
-use blue_data::project::{HostReply, HostRequest, ProjectDocument};
+use blue_data::project::{CsdOptions, HostReply, HostRequest, ProjectDocument, RenderCsdResult};
 pub use java::JavaConfig;
 pub use media::observe_audio;
 #[cfg(feature = "javascript")]
@@ -10,6 +10,7 @@ use rquickjs::{CatchResultExt, Coerced, Context, Runtime, context::EvalOptions};
 #[cfg(feature = "javascript")]
 use std::time::Instant;
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -72,17 +73,27 @@ pub fn compile_observed(
     doc: &ProjectDocument,
     disk: bool,
     options: &Options,
-) -> (
-    Result<String, String>,
-    std::collections::HashMap<String, u32>,
-) {
+) -> (Result<String, String>, HashMap<String, u32>) {
+    let (render, channels) =
+        compile_observed_with_options(doc, disk, options, CsdOptions::default());
+    (render.map(|render| render.csd_text), channels)
+}
+
+/// Return generated bindings and observed audio counts from the same host run.
+/// Cancellation or supersession invalidates both.
+pub fn compile_observed_with_options(
+    doc: &ProjectDocument,
+    disk: bool,
+    options: &Options,
+    csd_options: CsdOptions,
+) -> (Result<RenderCsdResult, String>, HashMap<String, u32>) {
     let paths = if options.audio_root.is_some() && options.check().is_ok() {
         doc.track_audio_paths()
     } else {
         Vec::new()
     };
     let mut media = media::Media::inspect(paths, options);
-    let result = generate(doc, disk, options, &mut media);
+    let result = generate(doc, disk, options, csd_options, &mut media);
     let validated = media.validate(options);
     (
         result.and_then(|csd| validated.map(|()| csd)),
@@ -94,16 +105,18 @@ fn generate(
     doc: &ProjectDocument,
     disk: bool,
     options: &Options,
+    csd_options: CsdOptions,
     media: &mut media::Media,
-) -> Result<String, String> {
+) -> Result<RenderCsdResult, String> {
     options.check()?;
     #[cfg(feature = "javascript")]
     let mut js = None;
     let mut java = java::Session::default();
-    let result = doc.compile_with_host_audio_layout(
+    let result = doc.compile_with_host_audio_layout_and_options(
         disk,
         options.java.is_some(),
         &media.channels.clone(),
+        csd_options,
         &mut |request| {
             options.check()?;
             match request {

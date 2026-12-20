@@ -701,6 +701,14 @@ monitor and snapshot. Stopping cancels monitoring before terminating and
 reaping the child. Completion, failure and teardown release the snapshot.
 Each run has its own log.
 
+A project with the Mixer and meters explicitly enabled can request
+[one-shot meter readings](../../native/blue-engine/README.md#one-shot-mixer-meters).
+Each pass measures the same CSD that drives the playhead. When host resources
+are enabled, Generated CSD shows the actual instrumented pass without running
+the helpers again. The ordinary host-free preview stays unmetered.
+An older engine or unsupported layout leaves playback available without
+meter readings. Rebuild the engine to enable the new stream.
+
 To test a real loop and render a new instrument to a temporary WAV without
 opening an audio device, set `BLUE_ENGINE_PATH` to the newly built executable
 and run these tests from `apps/blue-gpui`.

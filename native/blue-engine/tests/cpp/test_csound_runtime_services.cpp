@@ -1,5 +1,13 @@
 #include "csound/CsoundLoader.h"
 #include "csound/CsoundRuntimeServices.h"
+#include "csound/OneShotMeters.h"
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#include <chrono>
+#include <thread>
+#endif
 
 #include <cassert>
 #include <cstring>
@@ -165,9 +173,119 @@ void installFakeSymbols() {
   blue::CsoundLoader::csoundPerformKsmps = perform;
 }
 
+
+
+int requestFailures = 0;
+void check(bool condition, const char *message) {
+  if (!condition) {
+    std::cerr << message << '\n';
+    ++requestFailures;
+  }
+}
+
+std::string keys(size_t count, const std::string &prefix = {}) {
+  std::string result;
+  for (size_t i = 0; i < count; ++i) {
+    if (i) result += ',';
+    result += prefix + std::to_string(100 + i);
+  }
+  return result;
+}
+
+#ifndef _WIN32
+// Hold the sender at the header, merge a one-window burst, then make all
+// later observations invalid. The peak must reach the reader before teardown.
+bool pendingPeakSurvivesInvalidInput(blue::csound::CSOUND *csound) {
+  using Loader = blue::CsoundLoader;
+  using Instance = blue::csound::CSOUND;
+  static double amplitude = 0;
+  Loader::csoundGetChannels = [](Instance *, int32_t) -> uint32_t { return 1; };
+  Loader::csoundGet0dBFS = [](Instance *) { return 8.; };
+  Loader::csoundGetChannelPtr = [](Instance *, void **ptr, const char *, int32_t type) -> int32_t {
+    *ptr = &amplitude;
+    return type ? 0 : blue::csound::CSOUND_CONTROL_CHANNEL | blue::csound::CSOUND_OUTPUT_CHANNEL;
+  };
+  const int saved = dup(STDIN_FILENO);
+  int ends[2];
+  if (saved < 0 || pipe(ends) || dup2(ends[1], STDIN_FILENO) < 0) return false;
+  close(ends[1]);
+  if (fcntl(ends[0], F_SETFL, O_NONBLOCK) < 0) return false;
+  auto meters = blue::OneShotMeters::prepare("1:1:x");
+  if (!meters) return false;
+  char bytes[4096]{};
+  size_t padding = 0;
+  for (;;) {
+    const auto written = write(STDIN_FILENO, bytes, sizeof(bytes));
+    if (written <= 0) break;
+    padding += static_cast<size_t>(written);
+  }
+  if (!padding) return false;
+  // The installed fake 48 kHz / 480 samples uses four blocks per window.
+  meters->start(csound);
+  meters->onCompletedBlock(4);
+  amplitude = 8.;
+  meters->onCompletedBlock(8);
+  amplitude = 0.;
+  meters->onCompletedBlock(12);
+  amplitude = -1.;
+  std::string received;
+  const std::string header = "1:1:x\n";
+  const auto expected = padding + header.size() + 2 * 24;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  for (uint64_t block = 16; received.size() < expected &&
+       std::chrono::steady_clock::now() < deadline; block += 4) {
+    meters->onCompletedBlock(block);
+    const auto n = read(ends[0], bytes, sizeof(bytes));
+    if (n > 0) received.append(bytes, static_cast<size_t>(n));
+    else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  meters.reset();
+  close(ends[0]);
+  const int restored = dup2(saved, STDIN_FILENO);
+  close(saved);
+  // The second record is sequence 3, zero RMS, unit peak, in little-endian.
+  const std::string second("\x03\0\0\0\0\0\0\0\0\0\0\0\0\0\x80\x3f", 16);
+  return restored >= 0 && received.size() == expected &&
+         received.compare(padding, header.size(), header) == 0 &&
+         received.compare(padding + header.size() + 24, second.size(), second) == 0;
+}
+#endif
+
+bool checkMeterRequests() {
+  const auto parsed = blue::parseOneShotMeterRequest("1:2:sub_Master,0");
+  check(parsed && parsed->outputs == 2 &&
+            parsed->keys == std::vector<std::string>{"sub_Master", "0"},
+        "request must preserve strip order and output count");
+
+  for (const auto malformed : {"", "1", "1:", "1:2", "1:2:", "1:2:x,",
+                                "2:2:key", "1:2:x,x", "1:2:,x", "1:2:x,,y",
+                                "1:0:x", "1:02:x", "1:257:x", "1:+2:x",
+                                "1:-2:x", "1:2.0:x", "1:2:x,y z", "1:2:x\ny",
+                                "1:2:x-1", "1:2:über", "1:2:x:y",
+                                "1:9000000000000000000000000000:x"}) {
+    check(!blue::parseOneShotMeterRequest(malformed), malformed);
+  }
+
+  check(blue::parseOneShotMeterRequest("1:16:" + keys(256, std::string(39, 'a'))).has_value(),
+        "maximum strip count, key length and total output pairs must be supported");
+  check(blue::parseOneShotMeterRequest("1:256:" + keys(16)).has_value(),
+        "maximum output count must be supported");
+  check(!blue::parseOneShotMeterRequest("1:16:" + keys(257)),
+        "strip limit must be enforced before appending");
+  check(!blue::parseOneShotMeterRequest("1:256:" + keys(17)),
+        "strip/output product limit must be enforced before appending");
+  check(!blue::parseOneShotMeterRequest("1:1:" + keys(1, std::string(40, 'a'))),
+        "reject overlong key");
+  check(!blue::parseOneShotMeterRequest("1:1:" +
+                                       std::string(blue::kMaxOneShotMeterRequestBytes, 'a')),
+        "reject overlong request");
+  return requestFailures == 0;
+}
+
 } // namespace
 
 int main() {
+  if (!checkMeterRequests()) return 1;
   installFakeSymbols();
   auto *csound = reinterpret_cast<blue::csound::CSOUND *>(0x1);
 
@@ -289,6 +407,12 @@ int main() {
   blue::CsoundRuntimeServices::drainMessages(csound, {});
   assert(messageQueue.empty());
 
+#ifndef _WIN32
+  if (!pendingPeakSurvivesInvalidInput(csound)) {
+    std::cerr << "meter peak not delivered after receiver recovered\n";
+    return 1;
+  }
+#endif
   std::cout << "Csound runtime service tests passed\n";
   return 0;
 }

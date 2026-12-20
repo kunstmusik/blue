@@ -1,6 +1,7 @@
 #include "csound/ConfinedRender.h"
 #include "csound/CsoundLoader.h"
 #include "csound/CsoundRuntimeServices.h"
+#include "csound/OneShotMeters.h"
 #include "engine/CsoundEngine.h"
 #include "ipc/SharedMemory.h"
 #include "ipc/ZmqHandler.h"
@@ -139,6 +140,9 @@ int runOneShot(OneShotMode mode, const std::string &csoundLibraryPath,
                const std::string &audioModule,
                const std::string &midiModule,
                const std::vector<std::string> &arguments) {
+  auto meters = mode == OneShotMode::RUN_CSOUND
+                    ? blue::OneShotMeters::prepare(std::getenv("BLUE_ENGINE_METER_REQUEST"))
+                    : nullptr;
   blue::CsoundLoader::unload();
   const bool loaded = blue::CsoundLoader::load(csoundLibraryPath);
 
@@ -208,7 +212,8 @@ int runOneShot(OneShotMode mode, const std::string &csoundLibraryPath,
                    ? blue::CsoundRuntimeServices::runUtility(
                          csound, utilityName, arguments, onMessage)
                    : blue::CsoundRuntimeServices::runPerformance(
-                         csound, arguments, onMessage, progressOutput());
+                         csound, arguments, onMessage, progressOutput(), meters.get());
+  meters.reset();
   blue::CsoundLoader::csoundReset(csound);
   blue::CsoundLoader::csoundDestroyMessageBuffer(csound);
   blue::CsoundLoader::csoundDestroy(csound);

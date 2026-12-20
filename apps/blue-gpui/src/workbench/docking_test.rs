@@ -1,5 +1,5 @@
 use super::Workbench;
-use crate::{csound, editor::Source};
+use crate::{csound, editor::Source, project::PlaybackCompletion};
 use gpui_kit::{
     self as gpui, AppContext as _, Entity, Focusable, Modifiers, MouseButton, TestAppContext,
     VisualTestContext,
@@ -842,6 +842,10 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("trusted.blue");
     let xml = SINE.replace("</soundLayer>",r#"<soundObject type="blue.soundObject.PythonObject"><pythonCode>score = 'i1 0 2 440 0.2'</pythonCode></soundObject></soundLayer>"#);
+    let xml = xml.replace(
+        "</blueData>",
+        "<mixer><enabled>true</enabled><enableMeters>true</enableMeters></mixer></blueData>",
+    );
     std::fs::write(&path, &xml).unwrap();
     let input = crate::parse_input(
         [
@@ -870,6 +874,7 @@ fn java_play_requires_opt_in_and_discards_stopped_or_edited_snapshots(cx: &mut T
         let score = preview.read(cx).draft.as_ref().unwrap().score.clone();
         score.update(cx, |s, cx| s.set_value("i1 0 2 880 0.2", window, cx));
         let (_, doc) = preview.read(cx).host_snapshot().unwrap();
+        assert_eq!(doc.realtime_meter_dimensions(), Some((1, 2)));
         assert_eq!(doc.project().unwrap().view().score_text, "i1 0 2 440 0.2");
         shell.update(cx, |s, cx| {
             s.toggle_csd(window, cx);
@@ -943,36 +948,44 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             assert!(preview.read(cx).history().is_none());
             let (_, doc) = preview.read(cx).host_snapshot().unwrap();
             let csd = doc.to_csd().unwrap();
+            let scope = preview.read(cx).playback_scope().unwrap();
+            let completion = |result| PlaybackCompletion {
+                scope: scope.clone(),
+                result,
+                meter_layout: None,
+                host_channels: Some(Default::default()),
+            };
             let prepare = |cx: &mut gpui::App| shell.player.update(cx, |p, _| p.prepare());
             let failed = prepare(cx);
-            shell.finish_host(
+            shell.finish_project_playback(
                 &failed,
-                (Err("Failed to start".into()), Default::default()),
+                completion(Err("Failed to start".into())),
                 window,
                 cx,
-                |_, _, _, _| panic!("started on error"),
+                |_, _, _, _, _| panic!("started on error"),
             );
             assert!(shell.player.read(cx).failed);
             let stale = prepare(cx);
             shell.player.update(cx, |p, _| p.stop());
             let retry = prepare(cx);
-            shell.finish_host(
+            shell.finish_project_playback(
                 &stale,
-                (Ok("stale".into()), Default::default()),
+                completion(Ok("stale".into())),
                 window,
                 cx,
-                |_, _, _, _| panic!("started stale audio"),
+                |_, _, _, _, _| panic!("started stale audio"),
             );
             assert!(preview.read(cx).csd().is_none());
             let mut starts = 0;
-            shell.finish_host(
+            shell.finish_project_playback(
                 &retry,
-                (Ok(csd.clone()), Default::default()),
+                completion(Ok(csd.clone())),
                 window,
                 cx,
-                |_, text, cwd, _| {
+                |_, text, scope, meters, _| {
                     assert_eq!(text, csd);
-                    assert_eq!(cwd, path.parent());
+                    assert_eq!(scope.directory(), path.parent());
+                    assert!(meters.is_none());
                     starts += 1;
                 },
             );
@@ -980,6 +993,50 @@ fn readonly_java_retry_publishes_only_the_current_success(cx: &mut TestAppContex
             assert_eq!(preview.read(cx).csd().as_deref(), Some(csd.as_str()));
             assert!(preview.read(cx).diagnostics().is_empty());
         })
+    });
+}
+
+#[gpui::test]
+fn revised_project_rejects_even_the_current_playback_token(cx: &mut TestAppContext) {
+    use crate::project::Command;
+    let (shell, cx) = open_input(cx, crate::project::ProjectEditor::untitled().into());
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let super::Playback::Project(project) = &shell.playback else {
+                panic!("expected a project");
+            };
+            let scope = project.read(cx).playback_scope().unwrap();
+            let token = shell.player.update(cx, |p, _| p.prepare());
+            let mut patch = project.read(cx).transport().unwrap().patch.clone();
+            patch.range.looping = !patch.range.looping;
+            project.update(cx, |p, cx| {
+                // Leave the token current to exercise the completion's separate
+                // scope guard. Normal Workbench edits also stop the Player.
+                assert!(p.command(
+                    Command::from(blue_data::project::ProjectOperation::Transport(patch)),
+                    |_| {},
+                    window,
+                    cx,
+                ));
+            });
+            assert!(shell.player.read(cx).active());
+            let preview = project.read(cx).csd();
+            shell.finish_project_playback(
+                &token,
+                PlaybackCompletion {
+                    scope,
+                    result: Ok("old revision".into()),
+                    meter_layout: None,
+                    host_channels: Some(Default::default()),
+                },
+                window,
+                cx,
+                |_, _, _, _, _| panic!("started a superseded compile"),
+            );
+            assert!(!shell.player.read(cx).active());
+            assert_eq!(project.read(cx).csd(), preview);
+        });
     });
 }
 
@@ -1042,7 +1099,7 @@ fn playback_menu_observes_state_and_respects_the_active_root(cx: &mut TestAppCon
 fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) {
     let (shell, cx) = open_input(cx, crate::project::ProjectEditor::untitled().into());
     cx.run_until_parked();
-    let token = cx.update(|window, cx| {
+    let (token, scope) = cx.update(|window, cx| {
         let shell = shell.read(cx);
         let super::Playback::Project(project) = &shell.playback else {
             panic!("expected project");
@@ -1055,7 +1112,8 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
         });
         assert!(project.read(cx).pending(cx));
         assert!(!project.update(cx, |p, cx| p.should_close(window, cx, |_| true)));
-        player.update(cx, |player, _| player.prepare())
+        let scope = project.read(cx).playback_scope().unwrap();
+        (player.update(cx, |player, _| player.prepare()), scope)
     });
     cx.update(|window, cx| {
         window.replace_root(cx, |window, cx| {
@@ -1068,12 +1126,17 @@ fn detached_workbench_cannot_start_audio_or_veto_close(cx: &mut TestAppContext) 
     cx.run_until_parked();
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.finish_host(
+            shell.finish_project_playback(
                 &token,
-                (Ok("detached".into()), Default::default()),
+                PlaybackCompletion {
+                    scope,
+                    result: Ok("detached".into()),
+                    meter_layout: None,
+                    host_channels: Some(Default::default()),
+                },
                 window,
                 cx,
-                |_, _, _, _| {
+                |_, _, _, _, _| {
                     panic!("detached shell started audio");
                 },
             );

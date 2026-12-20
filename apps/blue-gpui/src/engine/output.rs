@@ -143,3 +143,18 @@ impl<T: Read + PipeHandle> Read for Output<T> {
         Ok(0)
     }
 }
+
+#[cfg(unix)]
+pub(super) fn meter_pipe() -> io::Result<(Stream, Stdio)> {
+    use std::{net::Shutdown, os::fd::OwnedFd};
+    let (reader, writer) = Stream::pair()?;
+    reader.set_nonblocking(true)?;
+    writer.shutdown(Shutdown::Read)?;
+    Ok((reader, OwnedFd::from(writer).into()))
+}
+
+#[cfg(windows)]
+pub(super) fn meter_pipe() -> io::Result<(io::PipeReader, Stdio)> {
+    let (reader, writer) = io::pipe()?;
+    Ok((reader, writer.into()))
+}

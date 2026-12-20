@@ -16,6 +16,7 @@
 namespace blue {
 
 decltype(CsoundLoader::csoundErrCnt) CsoundLoader::csoundErrCnt = nullptr;
+decltype(CsoundLoader::csoundGet0dBFS) CsoundLoader::csoundGet0dBFS = nullptr;
 decltype(CsoundLoader::csoundGetChannels) CsoundLoader::csoundGetChannels = nullptr;
 decltype(CsoundLoader::csoundGetParams) CsoundLoader::csoundGetParams = nullptr;
 decltype(CsoundLoader::csoundEvent) CsoundLoader::csoundEvent = nullptr;
@@ -155,7 +156,7 @@ RuntimeScoreHostStatus loadScoreHost(void *handle,
   // One-shot playback also uses this counter without the optional score host.
   const bool hasErrorCount = bind("csoundErrCnt", CsoundLoader::csoundErrCnt);
   const bool available = bind("csoundGetSizeOfCsFloat", sampleBytes) && bind("csoundGetSizeOfCsDouble", calculationBytes) &&
-      bind("csoundGetChannels", CsoundLoader::csoundGetChannels) &&
+      CsoundLoader::csoundGetChannels &&
       hasErrorCount &&
       bind("csoundEvent", CsoundLoader::csoundEvent) &&
       bind("csoundGetParams", CsoundLoader::csoundGetParams) &&
@@ -173,6 +174,7 @@ RuntimeScoreHostStatus loadScoreHost(void *handle,
 
 void clearSymbols() {
   CsoundLoader::csoundErrCnt = nullptr;
+  CsoundLoader::csoundGet0dBFS = nullptr;
   CsoundLoader::csoundGetChannels = nullptr;
   CsoundLoader::csoundGetParams = nullptr;
   CsoundLoader::csoundEvent = nullptr;
@@ -289,6 +291,18 @@ bool loadAllSymbols(void *handle, std::vector<std::string> &missingSymbols) {
                      CsoundLoader::csoundPerformKsmps, missingSymbols);
   CsoundLoader::csoundGetSizeOfMYFLT = reinterpret_cast<csound::csoundGetSizeOfMYFLT_t>(
       getSymbol(handle, "csoundGetSizeOfMYFLT"));
+  CsoundLoader::csoundGetChannels =
+      reinterpret_cast<decltype(CsoundLoader::csoundGetChannels)>(
+          getSymbol(handle, "csoundGetChannels"));
+  const auto sampleBytes = reinterpret_cast<csound::csoundGetSizeOfMYFLT_t>(
+      getSymbol(handle, "csoundGetSizeOfCsFloat"));
+  if (sampleBytes && sampleBytes() == sizeof(double)) {
+    // Meter taps and the full-scale return use cs_float. Only use the known
+    // double ABI, and leave an absent symbol optional for other operations.
+    CsoundLoader::csoundGet0dBFS =
+        reinterpret_cast<decltype(CsoundLoader::csoundGet0dBFS)>(
+            getSymbol(handle, "csoundGet0dBFS"));
+  }
   CsoundLoader::csoundGetSpout = reinterpret_cast<csound::csoundGetSpout_t>(
       getSymbol(handle, "csoundGetSpout"));
   loadRequiredSymbol(handle, "csoundEventString",

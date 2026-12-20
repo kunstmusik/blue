@@ -1,6 +1,7 @@
 #include "CsoundRuntimeServices.h"
 
 #include "CsoundLoader.h"
+#include "OneShotMeters.h"
 
 #include <algorithm>
 #include <cmath>
@@ -288,7 +289,7 @@ int CsoundRuntimeServices::runUtility(
 int CsoundRuntimeServices::runPerformance(
     csound::CSOUND *csound, const std::vector<std::string> &arguments,
     const CsoundMessageCallback &onMessage,
-    CsoundProgressCallback progress) {
+    CsoundProgressCallback progress, OneShotMeters *meters) {
   if (!csound || !CsoundLoader::csoundCompile || !CsoundLoader::csoundStart ||
       !CsoundLoader::csoundPerformKsmps) {
     return csound::CSOUND_ERROR;
@@ -306,12 +307,12 @@ int CsoundRuntimeServices::runPerformance(
 
   int result = CsoundLoader::csoundCompile(
       csound, static_cast<int32_t>(argv.size()), argv.data());
-  return performCompiled(csound, result, onMessage, progress);
+  return performCompiled(csound, result, onMessage, progress, meters);
 }
 
 int CsoundRuntimeServices::performCompiled(
     csound::CSOUND *csound, int result, const CsoundMessageCallback &onMessage,
-    CsoundProgressCallback progress) {
+    CsoundProgressCallback progress, OneShotMeters *meters) {
   while (CsoundLoader::csoundGetMessageCnt &&
          CsoundLoader::csoundGetMessageCnt(csound) > 0) {
     drainMessages(csound, onMessage);
@@ -340,9 +341,11 @@ int CsoundRuntimeServices::performCompiled(
     progress(static_cast<uint64_t>(std::llround(kcycle * 1e6 * block / rate)));
     lastReport = kcycle;
   };
+  if (meters) meters->start(csound);
   if (progress) report();
   while ((result = CsoundLoader::csoundPerformKsmps(csound)) == 0) {
     ++kcycle;
+    if (meters) meters->onCompletedBlock(kcycle);
     if (progress && kcycle - lastReport >= interval) report();
     if ((kcycle & 127) == 0 && CsoundLoader::csoundGetMessageCnt &&
         CsoundLoader::csoundGetMessageCnt(csound) > 0) {

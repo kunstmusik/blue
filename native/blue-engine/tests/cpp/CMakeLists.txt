@@ -176,16 +176,25 @@ add_test(NAME RealtimeChannelMailboxTests COMMAND test_realtime_channel_mailbox)
 
 add_executable(test_csound_runtime_services
     test_csound_runtime_services.cpp
-    ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
+    ${BLUE_CSOUND_RUNTIME_SERVICE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     $<TARGET_OBJECTS:blue-score-host>
 )
 target_include_directories(test_csound_runtime_services PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_link_libraries(test_csound_runtime_services PRIVATE Threads::Threads)
 set_target_properties(test_csound_runtime_services PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_runtime_services PRIVATE dl)
 endif()
 add_test(NAME CsoundRuntimeServicesTests COMMAND test_csound_runtime_services)
+
+if(UNIX)
+    add_executable(test_one_shot_meter_process test_one_shot_meter_process.cpp)
+    add_dependencies(test_one_shot_meter_process blue-engine)
+    add_test(NAME OneShotMeterProcessTests COMMAND test_one_shot_meter_process $<TARGET_FILE:blue-engine>)
+    set_tests_properties(OneShotMeterProcessTests PROPERTIES
+        LABELS "integration;requires-csound" SKIP_RETURN_CODE 77 TIMEOUT 30)
+endif()
 
 add_executable(test_engine_capabilities
     test_engine_capabilities.cpp
@@ -249,14 +258,14 @@ add_executable(test_csound_integration
     ${CMAKE_SOURCE_DIR}/src/ipc/SharedMemory.cpp
     ${CMAKE_SOURCE_DIR}/src/csound/CsoundLoader.cpp
     $<TARGET_OBJECTS:blue-score-host>
-    ${CMAKE_SOURCE_DIR}/src/csound/CsoundRuntimeServices.cpp
+    ${BLUE_CSOUND_RUNTIME_SERVICE_SOURCES}
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationStore.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/JavaBigDecimal.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/ExactDecimalQuantizer.cpp
     ${CMAKE_SOURCE_DIR}/src/automation/AutomationManager.cpp
 )
 target_include_directories(test_csound_integration PRIVATE ${CMAKE_SOURCE_DIR}/src)
-target_link_libraries(test_csound_integration PRIVATE blue-audio-scheduling Boost::boost)
+target_link_libraries(test_csound_integration PRIVATE blue-audio-scheduling Boost::boost Threads::Threads)
 set_target_properties(test_csound_integration PROPERTIES CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
 if(UNIX AND NOT APPLE)
     target_link_libraries(test_csound_integration PRIVATE dl)

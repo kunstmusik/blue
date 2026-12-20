@@ -1,4 +1,7 @@
-use super::file::ProjectFile;
+use super::{
+    file::ProjectFile,
+    playback::{PlaybackScope, PlaybackSnapshot},
+};
 use crate::history::{CommandError, ProjectHistory};
 use blue_data::project::{
     ChangeKind, InstrumentEdit, InstrumentTarget, MarkerState, ProjectDocument, ProjectOperation,
@@ -197,16 +200,39 @@ impl ProjectSession {
         self.java_enabled() || self.audio_root.is_some()
     }
 
-    pub(super) fn host_snapshot(&self) -> Option<(blue_host::Options, ProjectDocument)> {
-        if !self.host_enabled() {
-            return None;
-        }
-        let options = blue_host::Options {
+    fn host_options(&self) -> Option<blue_host::Options> {
+        self.host_enabled().then(|| blue_host::Options {
             java: self.java.clone(),
             audio_root: self.audio_root.clone(),
             ..Default::default()
-        };
-        Some((options, self.document()?.clone()))
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn host_snapshot(&self) -> Option<(blue_host::Options, ProjectDocument)> {
+        Some((self.host_options()?, self.document()?.clone()))
+    }
+
+    pub(super) fn playback_scope(&self) -> Option<PlaybackScope> {
+        Some(PlaybackScope {
+            transport: self.transport.as_ref()?.patch.clone(),
+            path: self.path().map(Path::to_path_buf),
+        })
+    }
+
+    pub(super) fn playback_snapshot(&self) -> Option<PlaybackSnapshot> {
+        let document = self.document()?;
+        let host = self.host_options();
+        let emit_metering = PlaybackSnapshot::metering_requested(document);
+        if host.is_none() && (!emit_metering || self.csd.is_none()) {
+            return None;
+        }
+        Some(PlaybackSnapshot {
+            scope: self.playback_scope()?,
+            document: document.clone(),
+            host,
+            emit_metering,
+        })
     }
 
     // The Player matches the run's cancellation token before delivering host output.
@@ -734,6 +760,81 @@ mod tests {
             assert_eq!(restored.target, first.target);
             assert_eq!(restored.edit.title, first.edit.title);
         }
+    }
+
+    const MIXER: &str =
+        include_str!("../../../../rust/crates/blue-data/tests/mixer-insert-study.blue");
+
+    #[test]
+    fn explicit_play_requests_meters_only_for_enabled_supported_projects() {
+        let open = |xml: String| {
+            ProjectSession::from_xml(ProjectFile::default(), Ok(xml), true, None, None)
+        };
+        let enabled = MIXER.replace("<mixer>", "<mixer><enableMeters>true</enableMeters>");
+        for xml in [
+            SINE.to_owned(),
+            MIXER.to_owned(),
+            MIXER.replace("<mixer>", "<mixer><enableMeters>false</enableMeters>"),
+            enabled.replacen("<enabled>true", "<enabled>false", 1),
+        ] {
+            let session = open(xml);
+            assert!(session.csd.is_some(), "{:?}", session.diagnostics);
+            assert!(session.playback_snapshot().is_none());
+        }
+
+        let sources: String = (1..=16)
+            .map(|i| format!("<channel><name>{i}</name></channel>"))
+            .collect();
+        let oversized = SINE.replace("<channels>2", "<channels>256").replace(
+            "</blueData>",
+            &format!(
+                r#"<mixer><enableMeters>true</enableMeters>
+                   <channelList list="channels">{sources}</channelList>
+                   </mixer></blueData>"#
+            ),
+        );
+        let session = open(oversized);
+        assert_eq!(
+            session.document().unwrap().realtime_meter_dimensions(),
+            Some((17, 256))
+        );
+        assert!(session.csd.is_some(), "{:?}", session.diagnostics);
+        assert!(session.playback_snapshot().is_none());
+
+        let longest = "Shared meter prefix".repeat(4);
+        let upstream = format!("{longest} Upstream");
+        let downstream = format!("{longest} Downstream");
+        let xml = enabled
+            .replace("<name>Bus</name><outChannel>Master</outChannel>",
+                     &format!("<name>{downstream}</name><outChannel>Master</outChannel>"))
+            .replace(
+                "</channelList>
+    <channel>",
+                &format!("<channel><name>{upstream}</name><outChannel>{downstream}</outChannel></channel></channelList>
+    <channel>"),
+            )
+            .replace("</blueData>", "<loopRendering>true</loopRendering></blueData>");
+        let session = open(xml);
+        let preview = session.csd.clone().unwrap();
+        assert!(!preview.contains("bm_meter_"));
+        let snapshot = session.playback_snapshot().unwrap();
+        assert!(!snapshot.has_host());
+        let expected = session.document().unwrap().mixer_snapshot().channels;
+        let completion = snapshot.compile(Arc::default(), Arc::default());
+        let layout = completion.meter_layout.unwrap();
+        assert_eq!(layout.nchnls(), 2);
+        assert_eq!(layout.document(), completion.scope.transport.document);
+        assert_eq!(layout.revision(), completion.scope.transport.revision);
+        assert!(completion.scope.looping());
+        let csd = completion.result.unwrap();
+        for (strip, expected) in layout.strips().iter().zip(&expected) {
+            assert_eq!(strip.strip_id, expected.id);
+            assert!(csd.contains(&format!("bm_meter_rms_{}_1", strip.csd_key)));
+        }
+        assert_eq!(layout.strips().len(), 4);
+        assert_ne!(layout.strips()[1].csd_key, layout.strips()[2].csd_key);
+        assert!(completion.host_channels.is_none());
+        assert_eq!(session.csd.as_deref(), Some(preview.as_ref()));
     }
 
     #[test]

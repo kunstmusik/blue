@@ -179,6 +179,50 @@ separately for diagnostics and use the process exit status to detect completion.
 With progress enabled, a nonzero Csound error count or an unavailable
 `csoundErrCnt` also yields a failing exit status, even at end of score.
 
+#### One-shot mixer meters
+
+A host can opt in per `--run-csound` process by passing
+`BLUE_ENGINE_METER_REQUEST=1:<nchnls>:<key>,<key>,...` and assigning the
+writable end of a dedicated pipe to the child's stdin slot. A connected
+private Unix stream socket pair also works. The host closes its copy of the
+child endpoint after launch and owns the read end. The engine verifies the
+endpoint type, marks it non-inheritable and uses nonblocking writes. On Windows
+the supplied pipe must support `PIPE_NOWAIT`. An
+unsupported handle or platform leaves the ordinary performance enabled. The
+handle stays open through process exit. This stream uses neither stdout nor
+stderr. The server-mode `engine.meters` stream keeps its existing protocol.
+
+Version 1 uses ASCII with no spaces. The decimal output count has no leading
+zeros. The request contains 1–256 unique strip keys and 1–256 outputs with at
+most 4,096 strip/output pairs. Keys contain 1–42 characters from
+`[A-Za-z0-9_]`. The strip order comes from the matching CSD compilation map.
+The request is at most 11,013 bytes, excluding the environment terminator.
+Upon binding the requested outputs the engine echoes the exact request
+followed by a single LF byte. The host must match that header before accepting
+frames. Older engines, malformed requests and unavailable bindings produce no
+version confirmation. Missing controls, an output-count mismatch, or missing
+or invalid effective Csound full scale disables the entire version 1 stream.
+
+After the header, each fixed-size frame contains a little-endian unsigned
+64-bit sequence followed by a little-endian IEEE 754 binary32 RMS and peak
+pair for each strip/output combination. Values are interleaved RMS then peak,
+strip-major, in ascending zero-based output order within a strip. There are
+exactly `16 + 8 * strip_count * nchnls` bytes per frame, including an eight-byte
+trailer containing the bitwise complement of the sequence in little-endian
+order. A mismatched trailer invalidates the stream. Window numbering begins
+at 1 in each process. Frame sequences increase strictly and may skip.
+
+The engine samples completed Csound meter windows, every
+`ceil(sr / (30 * ksmps))` completed blocks. The engine divides each
+measurement by effective positive Csound `0dBFS` once. Unity represents
+full scale and values above 1 represent overload. A window with a nonfinite,
+negative or unrepresentable value is skipped. During congestion, the latest
+RMS and highest peak in each lane are retained in bounded storage until they
+can be handed to the sender. No Csound callback writes to the stream. Delivery
+is best effort. A stalled reader cannot delay playback or teardown, and a
+trailing partial header or frame is discarded. Use ordinary diagnostics,
+progress and exit status even when metering is unavailable.
+
 ## Testing
 
 ```bash

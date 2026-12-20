@@ -511,6 +511,40 @@ impl super::Mixer {
 }
 
 impl ProjectDocument {
+    /// Stored realtime meter request dimensions. Absent legacy preferences
+    /// are off. Generation options remain independent of this preference.
+    pub fn realtime_meter_dimensions(&self) -> Option<(usize, u32)> {
+        let project = self.project().filter(|_| !self.load_failed)?;
+        let mixer = &project.mixer;
+        if !mixer.enabled || !mixer.meters {
+            return None;
+        }
+        Some((
+            mixer.sources.len() + mixer.subs.len() + 1,
+            project.properties.channels.trim().parse().ok()?,
+        ))
+    }
+
+    /// Resolve an original authored channel position to its document-local ID.
+    pub fn mixer_channel_id_at(
+        &self,
+        kind: MixerChannelKind,
+        index: Option<usize>,
+    ) -> Option<String> {
+        let mixer = &self.project().filter(|_| !self.load_failed)?.mixer;
+        let slot = match (kind, index) {
+            (MixerChannelKind::Source, Some(index)) if index < mixer.sources.len() => {
+                MixerChannelSlot::Source(index)
+            }
+            (MixerChannelKind::Submix, Some(index)) if index < mixer.subs.len() => {
+                MixerChannelSlot::Submix(index)
+            }
+            (MixerChannelKind::Master, None) => MixerChannelSlot::Master,
+            _ => return None,
+        };
+        Some(self.mixer_channel_id(self.identities.mixer_channel_key(slot)))
+    }
+
     pub fn mixer_snapshot(&self) -> MixerSnapshot {
         let Some(project) = self.project() else {
             return MixerSnapshot {

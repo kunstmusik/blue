@@ -4,12 +4,14 @@ mod file;
 mod inspection;
 pub(crate) use inspection::{PatternBinding, PianoRollBinding};
 mod media;
+mod playback;
 mod session;
+pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot};
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    ChangeKind, InstrumentTarget, MarkerState, PianoNoteClipboard, ProjectDocument,
-    ProjectOperation, ScoreTarget, Transport,
+    ChangeKind, InstrumentTarget, MarkerState, PianoNoteClipboard, ProjectOperation, ScoreTarget,
+    Transport,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::{Draft, InstrumentTabs};
@@ -177,8 +179,19 @@ impl ProjectEditor {
         self.session.host_enabled()
     }
 
-    pub fn host_snapshot(&self) -> Option<(blue_host::Options, ProjectDocument)> {
+    #[cfg(test)]
+    pub fn host_snapshot(
+        &self,
+    ) -> Option<(blue_host::Options, blue_data::project::ProjectDocument)> {
         self.session.host_snapshot()
+    }
+
+    pub(crate) fn playback_snapshot(&self) -> Option<PlaybackSnapshot> {
+        self.session.playback_snapshot()
+    }
+
+    pub(crate) fn playback_scope(&self) -> Option<PlaybackScope> {
+        self.session.playback_scope()
     }
 
     pub fn generated(&mut self, result: Option<&Result<String, String>>) {
