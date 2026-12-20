@@ -76,7 +76,12 @@ impl UndoOperation {
                 {
                     Some(LiveEdit::MixerEffects)
                 }
-                MixerEdit::DuplicateEffect { target }
+                MixerEdit::MoveEntry {
+                    target,
+                    tap: MixerTap::Post,
+                    ..
+                }
+                | MixerEdit::DuplicateEffect { target }
                 | MixerEdit::SetEntryEnabled { target, .. }
                 | MixerEdit::RemoveEntry { target }
                     if master_post_effect(document, target) =>

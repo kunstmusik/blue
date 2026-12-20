@@ -33,8 +33,9 @@ pub use code::{ProjectCodeField, ProjectCodePatch};
 mod coordinate;
 mod csd;
 pub use csd::{
-    LiveMixerCandidate, LiveMixerGain, LiveMixerRouteStrip, LiveMixerRoutingBinding,
-    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
+    LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor, LiveMixerRouteStrip,
+    LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
+    LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
 };
 mod engine_plan;
 pub use engine_plan::{

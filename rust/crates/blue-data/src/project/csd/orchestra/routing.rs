@@ -5,7 +5,10 @@ use super::super::live_mixer::RoutingPositions;
 use super::super::meters::{MeterBindingMap, WINDOW, emit_taps};
 use super::processing::Processing;
 use super::{CompileError, Mixer, Orchestra, OutputLayout, instrument};
-use crate::project::mixer::gates::{resolve_routes, target_name};
+use crate::project::{
+    MixerTap,
+    mixer::gates::{resolve_routes, target_name},
+};
 use std::fmt::Write;
 
 pub(super) fn error(message: &str) -> CompileError {
@@ -201,10 +204,12 @@ pub(super) fn generate(
     let last = channels.len() - 1;
     let live_site_count =
         super::super::live_mixer::startup_site_count(m, count).filter(|_| !disk && !o.shared);
-    let mut master_post = 0;
-    let mut routing_layout =
-        (live_site_count.is_some() && m.sources.len() == 1 && m.subs.len() == 1)
-            .then(RoutingPositions::default);
+    let mut master_post = [0; 2];
+    let mut routing_layout = (live_site_count.is_some()
+        && m.sources.len() == 1
+        && m.subs.len() == 1
+        && m.master.chains[MixerTap::Post.slot()].is_empty())
+    .then(RoutingPositions::default);
     let mut routes = Vec::new();
     let mut buses = Vec::new();
     let mut names = std::collections::BTreeMap::new();
@@ -291,9 +296,9 @@ pub(super) fn generate(
         if let Some(positions) = &mut routing_layout {
             positions.strips[i] = body.len();
         }
-        processing.apply_channel(o, c, &buses[i], &mut body)?;
+        let post_start = processing.apply_channel(o, c, &buses[i], &mut body)?;
         if i == last {
-            master_post = body.len();
+            master_post = [post_start, body.len()];
         }
         if m.panning && count == 2 {
             let mono = i < m.sources.len() && mono_tracks.contains(&c.association);
@@ -348,9 +353,7 @@ pub(super) fn generate(
             }
         }
     }
-    if let Some(positions) = &mut routing_layout {
-        positions.output = body.len();
-    }
+    let output_start = body.len();
     writeln!(body, "outc {}", buses[last].join(", ")).unwrap();
     if !disk {
         body.push_str("gk_blue_mixgate_applied = kMixGateCommit\n");
@@ -379,7 +382,8 @@ pub(super) fn generate(
         o.live_mixer = Some(super::super::live_mixer::Layout::new(
             site_count,
             header,
-            header + master_post,
+            master_post.map(|position| header + position),
+            header + output_start,
             header + body.len(),
             routing_layout.map(|positions| positions.offset(header)),
         ));

@@ -69,7 +69,7 @@ impl Live {
             (LiveEdit::MixerRouting | LiveEdit::MixerEffects, Some(startup)) => {
                 startup.live_state(&self.plan, doc)
             }
-            (LiveEdit::MixerEffects, None) => self.plan.live_state(doc),
+            (LiveEdit::MixerEffects, None) => self.plan.live_master_controls(doc),
             _ => return Err("This change requires a different mixer layout.".into()),
         };
         let snapshot = Box::new(doc.clone());
@@ -94,6 +94,11 @@ impl Live {
 }
 
 impl Queue {
+    pub(super) fn fixed_mixer_active(&self) -> bool {
+        let state = self.lock();
+        state.routing.is_none() && matches!(state.mixer, Mailbox::Active(_))
+    }
+
     pub(super) fn routing(&self) -> Option<Arc<LiveMixerRoutingStartup>> {
         self.lock().routing.clone()
     }
@@ -184,9 +189,7 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use blue_data::project::{
-        EffectEdit, LiveEdit, LiveMixerCandidate, MixerEdit, MixerTap, ProjectOperation,
-    };
+    use blue_data::project::{EffectEdit, LiveEdit, MixerEdit, MixerTap, ProjectOperation};
 
     #[test]
     fn only_a_capability_refusal_can_fall_back_to_fixed_effects() {
@@ -230,38 +233,47 @@ mod tests {
             )
             .ok
         );
+        let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+        let insert = |doc: &mut ProjectDocument, code: &str| {
+            let patch = doc.mixer_patch(MixerEdit::AddEffect {
+                channel: channel.clone(),
+                tap: MixerTap::Post,
+                edits: vec![EffectEdit::Definition {
+                    name: "Stereo processor".into(),
+                    inputs: 2,
+                    outputs: 2,
+                    modern: false,
+                    code: code.into(),
+                    comments: String::new(),
+                }],
+            });
+            doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap()
+        };
+        insert(&mut doc, "aout1 = ain1 * 0.25\naout2 = ain2 * 0.5");
         let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
-        let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+        let admitted = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Effects(startup) = &admitted else {
+            panic!("Master Post uses fixed effects playback");
+        };
+        assert_eq!(startup.initial().processors.len(), 1);
         let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
         let queue = live.queue();
         let log = Log::default();
-        let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
-        let patch = doc.mixer_patch(MixerEdit::AddEffect {
-            channel,
-            tap: MixerTap::Post,
-            edits: vec![EffectEdit::Definition {
-                name: "Gain".into(),
-                inputs: 2,
-                outputs: 2,
-                modern: false,
-                code: "aout1 = ain1 * 0.25\naout2 = ain2 * 0.25".into(),
-                comments: String::new(),
-            }],
-        });
-        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        let change = insert(&mut doc, "aout1 = ain2\naout2 = ain1");
         let kind = change.inverse.live_edit().unwrap();
         assert_eq!(kind, LiveEdit::MixerEffects);
         assert!(live.commit(&doc, kind).is_err());
-        queue.activate_mixer(&MixerStartup::Effects(startup.clone()));
+        queue.activate_mixer(&admitted);
         live.commit(&doc, kind).unwrap();
         assert!(live.commit(&doc, kind).is_err());
         queue
             .deliver_mixer(
-                |doc| doc.live_mixer_candidate(&startup),
+                |doc| doc.live_mixer_candidate(startup),
                 &log,
                 |revision, candidate| {
                     assert_eq!(revision, doc.revision());
-                    assert!(matches!(candidate, LiveMixerCandidate::Effect(_)));
+                    assert_eq!(candidate.processors.len(), 2);
+                    assert_eq!(candidate.processors[0], startup.initial().processors[0]);
                     Err(DeliveryError::Rejected("test refusal".into()))
                 },
             )
@@ -272,15 +284,48 @@ mod tests {
             .unwrap();
         queue
             .deliver_mixer(
-                |doc| doc.live_mixer_candidate(&startup),
+                |doc| doc.live_mixer_candidate(startup),
                 &log,
                 |_, candidate| {
-                    assert_eq!(candidate, LiveMixerCandidate::Empty);
+                    assert_eq!(&candidate, startup.initial());
                     Ok(None)
                 },
             )
             .unwrap();
         let undo = doc.replay(&redo.inverse).unwrap();
+        live.commit(&doc, undo.inverse.live_edit().unwrap())
+            .unwrap();
+        let target = doc.mixer_snapshot().channels.last().unwrap().post[1]
+            .id
+            .clone();
+        let op = MixerEdit::MoveEntry {
+            target: target.clone(),
+            tap: MixerTap::Post,
+            index: 0,
+        };
+        let mut movement = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(op)))
+            .unwrap()
+            .unwrap();
+        for i in 0..3 {
+            if i > 0 {
+                movement = doc.replay(&movement.inverse).unwrap();
+            }
+            let kind = movement.inverse.live_edit().unwrap();
+            assert_eq!(kind, LiveEdit::MixerEffects);
+            live.commit(&doc, kind).unwrap();
+            queue
+                .deliver_mixer(
+                    |doc| doc.live_mixer_candidate(startup),
+                    &log,
+                    |_, candidate| {
+                        assert_eq!(candidate.processors[usize::from(i == 1)].key, target);
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+        }
+        let undo = doc.replay(&movement.inverse).unwrap();
         live.commit(&doc, undo.inverse.live_edit().unwrap())
             .unwrap();
         assert!(queue.finish_pass().is_err());
@@ -289,5 +334,67 @@ mod tests {
             live.commit(&doc, redo.inverse.live_edit().unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn rejected_parameterized_paste_preserves_the_installed_fader() {
+        let mut source = ProjectDocument::default();
+        assert!(
+            source
+                .load_xml(
+                    include_str!("../../../../../rust/fixtures/mixer-insert-study.blue"),
+                    "source.blue",
+                    "source"
+                )
+                .ok
+        );
+        let key = source.mixer_snapshot().channels.last().unwrap().pre[0]
+            .id
+            .clone();
+        let effect = source.copy_effect(&key).unwrap();
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../rust/fixtures/automation-gain.blue"),
+                "gain.blue",
+                "test"
+            )
+            .ok
+        );
+        let channel = doc.mixer_snapshot().channels.last().unwrap().id.clone();
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let admitted = MixerStartup::prepare(&doc, &plan).unwrap();
+        let MixerStartup::Effects(startup) = &admitted else {
+            panic!()
+        };
+        let mut live = Live::new(plan.clone(), plan.live_state(&doc).unwrap());
+        let queue = live.queue();
+        queue.activate_mixer(&admitted);
+        let paste = MixerEdit::PasteEffect {
+            channel: channel.clone(),
+            tap: MixerTap::Post,
+            after: None,
+            effect: doc.detached_effect_transfer(&effect.xml()).unwrap(),
+        };
+        let change = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(paste)))
+            .unwrap()
+            .unwrap();
+        assert!(plan.live_state(&doc).is_err());
+        assert!(doc.live_mixer_candidate(startup).is_err());
+        live.commit(&doc, change.inverse.live_edit().unwrap())
+            .unwrap();
+        assert!(live.bindings_current);
+        let level = MixerEdit::SetChannelLevel {
+            target: channel,
+            level: -12.,
+        };
+        let change = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(level)))
+            .unwrap()
+            .unwrap();
+        live.commit(&doc, change.inverse.live_edit().unwrap())
+            .unwrap();
+        assert!(live.bindings_current);
     }
 }

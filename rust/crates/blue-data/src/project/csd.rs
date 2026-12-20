@@ -3,8 +3,9 @@
 mod live_mixer;
 mod meters;
 pub use live_mixer::{
-    LiveMixerCandidate, LiveMixerGain, LiveMixerRouteStrip, LiveMixerRoutingBinding,
-    LiveMixerRoutingCandidate, LiveMixerRoutingGraph, LiveMixerRoutingStartup, LiveMixerStartup,
+    LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor, LiveMixerRouteStrip,
+    LiveMixerRoutingBinding, LiveMixerRoutingCandidate, LiveMixerRoutingGraph,
+    LiveMixerRoutingStartup, LiveMixerStartup, MAX_LIVE_MIXER_PROCESSORS,
 };
 mod orchestra;
 mod playback;

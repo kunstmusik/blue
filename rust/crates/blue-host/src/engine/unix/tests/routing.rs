@@ -1,8 +1,6 @@
 use super::*;
 use crate::engine::{MixerApplied, RoutedMixerEdit};
-use blue_data::project::{
-    LiveMixerCandidate, LiveMixerGain, LiveMixerRouteStrip, LiveMixerRoutingGraph,
-};
+use blue_data::project::{LiveMixerCandidate, LiveMixerRouteStrip, LiveMixerRoutingGraph};
 use std::sync::atomic::AtomicU32;
 
 const GENERATION: u64 = 42;
@@ -246,13 +244,9 @@ fn publish(
     desired: Arc<AtomicU32>,
 ) -> Result<Option<MixerApplied>, DeliveryError> {
     let effect = if effect {
-        LiveMixerCandidate::Effect(LiveMixerGain {
-            key: "stereo-gain".into(),
-            enabled: true,
-            gains: [0.25, 0.5],
-        })
+        super::mixer::gain()
     } else {
-        LiveMixerCandidate::Empty
+        LiveMixerCandidate::default()
     };
     run.deliver_routing(
         revision,

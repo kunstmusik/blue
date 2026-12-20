@@ -58,27 +58,29 @@ pub(super) struct Cold<'a> {
     pub slot: u16,
 }
 
-pub(super) fn candidate(
+pub(super) fn candidate<'a>(
     fence: &[u8],
     site_count: usize,
     post_site: usize,
-    token: Option<u16>,
-    cold: Option<Cold<'_>>,
+    tokens: &[u16],
+    cold: impl ExactSizeIterator<Item = Cold<'a>>,
 ) -> Result<Vec<u8>, EngineError> {
     let mut bytes = fence.to_vec();
     bytes.extend_from_slice(&(site_count as u16).to_le_bytes());
     for site in 0..site_count {
-        if let Some(token) = token.filter(|_| site == post_site) {
-            bytes.extend_from_slice(&1_u16.to_le_bytes());
+        let chain = if site == post_site { tokens } else { &[] };
+        bytes.extend_from_slice(&(chain.len() as u16).to_le_bytes());
+        for token in chain {
             bytes.extend_from_slice(&token.to_le_bytes());
-        } else {
-            bytes.extend_from_slice(&0_u16.to_le_bytes());
         }
     }
-    if let Some(cold) = cold {
+    if cold.len() != 0 {
+        bytes.push(cold.len() as u8);
+    }
+    for cold in cold {
         let opcode = cold.opcode.as_bytes();
         if cold.slot >= MAX_SLOTS
-            || token != Some(cold.slot)
+            || !tokens.contains(&cold.slot)
             || opcode.len() > MAX_NAME
             || !opcode.first().is_some_and(u8::is_ascii_alphabetic)
             || !opcode
@@ -89,10 +91,9 @@ pub(super) fn candidate(
             || cold.source.contains('\0')
         {
             return Err(EngineError::InvalidInput(
-                "Invalid live mixer gain definition".into(),
+                "Invalid live mixer processor definition".into(),
             ));
         }
-        bytes.push(1); // One cold owner.
         bytes.extend_from_slice(&cold.slot.to_le_bytes());
         bytes.push(1); // Stereo.
         name(&mut bytes, cold.opcode);

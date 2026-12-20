@@ -5,7 +5,7 @@ mod wire;
 
 use super::{EngineError, Peer, Request, TICK};
 use crate::engine::{DeliveryError, EngineState, MixerApplied};
-use blue_data::project::{LiveMixerCandidate, LiveMixerGain};
+use blue_data::project::{LiveMixerCandidate, LiveMixerProcessor, MAX_LIVE_MIXER_PROCESSORS};
 use std::{
     sync::atomic::{AtomicU32, Ordering},
     thread,
@@ -18,6 +18,7 @@ pub(in crate::engine) struct Startup {
     revision: u32,
     site_count: usize,
     post_site: usize,
+    initial: LiveMixerCandidate,
 }
 
 impl Startup {
@@ -26,6 +27,7 @@ impl Startup {
         revision: u32,
         site_count: usize,
         post_site: usize,
+        initial: LiveMixerCandidate,
     ) -> Result<Self, EngineError> {
         if !wire::document_id(document) || site_count > wire::MAX_SITES || post_site >= site_count {
             return Err(EngineError::InvalidInput(
@@ -37,6 +39,7 @@ impl Startup {
             revision,
             site_count,
             post_site,
+            initial,
         })
     }
 }
@@ -47,101 +50,148 @@ pub(super) struct Session {
     audible: u64,
     request: u64,
     quantum: u32,
-    last_frame: u64,
-    effect: EffectSlot,
+    last_frame: Option<u64>,
+    effect: EffectChain,
 }
 
 #[derive(Clone)]
 struct Owner {
-    key: String,
-    gains: [f64; 2],
+    processor: LiveMixerProcessor,
     slot: u16,
-    enabled: bool,
 }
 
 impl Owner {
     fn token(&self) -> u16 {
-        self.slot | if self.enabled { 0 } else { wire::BYPASS }
+        self.slot
+            | if self.processor.enabled {
+                0
+            } else {
+                wire::BYPASS
+            }
     }
 
-    fn matches(&self, gain: &LiveMixerGain) -> bool {
-        self.key == gain.key && self.gains == gain.gains
+    fn matches(&self, desired: &LiveMixerProcessor) -> bool {
+        self.processor.key == desired.key && self.processor.lanes == desired.lanes
     }
 }
 
 #[derive(Default)]
-struct EffectSlot {
-    active: Option<Owner>,
+struct EffectChain {
+    owners: Vec<Owner>,
     next_slot: u16,
 }
 
 struct EffectProposal {
-    next: Option<Owner>,
-    definition: Option<(String, String)>,
+    next: Vec<Owner>,
+    tokens: Vec<u16>,
+    definitions: Vec<(u16, String, String)>,
 }
 
 impl EffectProposal {
-    fn token(&self) -> Option<u16> {
-        self.next.as_ref().map(Owner::token)
-    }
-
-    fn cold(&self) -> Option<wire::Cold<'_>> {
-        let (opcode, source) = self.definition.as_ref()?;
-        Some(wire::Cold {
-            opcode,
-            source,
-            slot: self.next.as_ref()?.slot,
-        })
+    fn cold(&self) -> impl ExactSizeIterator<Item = wire::Cold<'_>> {
+        self.definitions
+            .iter()
+            .map(|(slot, opcode, source)| wire::Cold {
+                opcode,
+                source,
+                slot: *slot,
+            })
     }
 }
 
-impl EffectSlot {
-    fn token(&self) -> Option<u16> {
-        self.active.as_ref().map(Owner::token)
+impl EffectChain {
+    fn startup(initial: &LiveMixerCandidate) -> Self {
+        // Warm tokens follow authored ordinals. Initially bypassed entries
+        // leave gaps in the engine's startup chain and need no processor.
+        let owners = initial
+            .processors
+            .iter()
+            .enumerate()
+            .filter(|(_, processor)| processor.enabled)
+            .map(|(slot, processor)| Owner {
+                processor: processor.clone(),
+                slot: slot as u16,
+            })
+            .collect();
+        Self {
+            owners,
+            next_slot: initial.processors.len() as u16,
+        }
+    }
+
+    fn unchanged(&self, proposal: &EffectProposal) -> bool {
+        self.owners
+            .iter()
+            .map(Owner::token)
+            .eq(proposal.tokens.iter().copied())
     }
 
     fn propose(&self, candidate: LiveMixerCandidate) -> Result<EffectProposal, DeliveryError> {
-        let mut definition = None;
-        let next = match candidate {
-            LiveMixerCandidate::Empty => None,
-            LiveMixerCandidate::Effect(gain) => match &self.active {
-                Some(current) if current.matches(&gain) => Some(Owner {
-                    enabled: gain.enabled,
-                    ..current.clone()
-                }),
-                _ if !gain.enabled => None,
-                _ => {
-                    if gain.key.is_empty() || gain.gains.iter().any(|value| !value.is_finite()) {
-                        return Err(DeliveryError::InvalidInput(
-                            "Invalid live mixer gain".into(),
-                        ));
-                    }
-                    if self.next_slot >= wire::MAX_SLOTS {
+        let processors = candidate.processors;
+        if processors.len() > MAX_LIVE_MIXER_PROCESSORS
+            || processors.iter().enumerate().any(|(i, processor)| {
+                processor.key.is_empty()
+                    || processor.lanes.iter().any(|lane| !lane.gain.is_finite())
+                    || processors[..i]
+                        .iter()
+                        .any(|prior| prior.key == processor.key)
+            })
+        {
+            return Err(DeliveryError::InvalidInput(
+                "Invalid live mixer chain".into(),
+            ));
+        }
+        let mut next = Vec::new();
+        let mut definitions = Vec::new();
+        for processor in processors {
+            let slot =
+                if let Some(current) = self.owners.iter().find(|owner| owner.matches(&processor)) {
+                    current.slot
+                } else if !processor.enabled {
+                    continue;
+                } else {
+                    let slot = self.next_slot + definitions.len() as u16;
+                    if slot >= wire::MAX_SLOTS {
                         return Err(DeliveryError::Rejected(
-                            "This performance exhausted its live effect owners. Replay to continue.".into(),
-                        ));
+                        "This performance exhausted its live effect owners. Replay to continue."
+                            .into(),
+                    ));
                     }
-                    definition = Some(gain.cold_definition());
-                    Some(Owner {
-                        key: gain.key,
-                        gains: gain.gains,
-                        slot: self.next_slot,
-                        enabled: true,
-                    })
-                }
-            },
-        };
-        Ok(EffectProposal { next, definition })
+                    let (opcode, source) = processor.cold_definition();
+                    definitions.push((slot, opcode, source));
+                    slot
+                };
+            next.push(Owner { processor, slot });
+        }
+        let tokens = next.iter().map(Owner::token).collect();
+        Ok(EffectProposal {
+            next,
+            tokens,
+            definitions,
+        })
     }
 
     fn reserve(&mut self, proposal: &EffectProposal) {
-        // Native reuses retired physical racks. A new logical owner stays
+        // Native reuses retired physical racks. New logical owners stay
         // unique even if this request fails or is cancelled during preparation.
-        self.next_slot += u16::from(proposal.definition.is_some());
+        self.next_slot += proposal.definitions.len() as u16;
     }
 
     fn adopt(&mut self, proposal: EffectProposal) {
-        self.active = proposal.next;
+        self.owners = proposal.next;
+    }
+
+    fn matches_snapshot(&self, chains: &[Vec<u16>], site: usize) -> bool {
+        chains.iter().enumerate().all(|(index, chain)| {
+            if index == site {
+                self.owners
+                    .iter()
+                    .map(Owner::token)
+                    .eq(chain.iter().copied())
+            } else {
+                chain.is_empty()
+            }
+        })
     }
 }
 
@@ -171,6 +221,7 @@ impl Peer<'_> {
         mut state: EngineState,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
+        let effect = EffectChain::startup(&startup.initial);
         loop {
             let status = wire::status(self.send(Request::MixerStatus, &[], deadline)?)?;
             if status.generation == 0 || status.audible != 0 {
@@ -180,7 +231,7 @@ impl Peer<'_> {
                 if !status.cold
                     || !snapshot.document.is_empty()
                     || snapshot.chains.len() != startup.site_count
-                    || snapshot.chains.iter().any(|chain| !chain.is_empty())
+                    || !effect.matches_snapshot(&snapshot.chains, startup.post_site)
                     || f64::from(snapshot.rate) != state.sample_rate
                     || state.ksmps == 0
                 {
@@ -192,8 +243,8 @@ impl Peer<'_> {
                     audible: 0,
                     request: 0,
                     quantum: state.ksmps,
-                    last_frame: 0,
-                    effect: EffectSlot::default(),
+                    last_frame: None,
+                    effect,
                 });
                 return Ok(state);
             }
@@ -313,7 +364,10 @@ impl Session {
             ));
         }
         let proposal = self.effect.propose(candidate)?;
-        if proposal.token() == self.effect.token() {
+        if self.effect.unchanged(&proposal) {
+            if desired.load(Ordering::Acquire) != revision {
+                return Err(DeliveryError::Fenced);
+            }
             self.startup.revision = revision;
             return Ok(None);
         }
@@ -332,7 +386,7 @@ impl Session {
             &fence.encode(),
             self.startup.site_count,
             self.startup.post_site,
-            proposal.token(),
+            &proposal.tokens,
             proposal.cold(),
         )
         .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
@@ -347,12 +401,15 @@ impl Session {
             Outcome::Applied => {
                 let frame = reply.applied.frame;
                 let order = reply.applied.order;
-                if frame < self.last_frame || frame % u64::from(self.quantum) != 0 {
+                if self.last_frame.is_some_and(|previous| frame <= previous)
+                    || order != 0
+                    || frame % u64::from(self.quantum) != 0
+                {
                     return Err(DeliveryError::Unresolved(inconsistent()));
                 }
                 self.effect.adopt(proposal);
                 self.audible = reply.audible;
-                self.last_frame = frame;
+                self.last_frame = Some(frame);
                 Ok(Some(MixerApplied {
                     revision,
                     audible_revision: reply.audible,
@@ -372,5 +429,65 @@ impl Session {
             }
             _ => Err(DeliveryError::Unresolved(inconsistent())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blue_data::project::{LiveMixerInput, LiveMixerLane};
+
+    fn entry(key: &str, enabled: bool) -> LiveMixerProcessor {
+        LiveMixerProcessor {
+            key: key.into(),
+            enabled,
+            lanes: [
+                LiveMixerLane {
+                    input: LiveMixerInput::Left,
+                    gain: 0.5,
+                },
+                LiveMixerLane {
+                    input: LiveMixerInput::Right,
+                    gain: 0.25,
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn reorder_reuses_survivors_and_rejected_chain_does_not_claim_cold_slots() {
+        let a = entry("a", true);
+        let b = entry("b", false);
+        let c = entry("c", true);
+        let initial = LiveMixerCandidate {
+            processors: vec![a.clone(), b, c.clone()],
+        };
+        let mut chain = EffectChain::startup(&initial);
+        assert!(chain.matches_snapshot(&[vec![], vec![0, 2]], 1));
+
+        let desired = LiveMixerCandidate {
+            processors: vec![c, entry("b", true), entry("a", false), entry("d", true)],
+        };
+        let rejected = chain.propose(desired.clone()).unwrap();
+        assert_eq!(rejected.tokens, [2, 3, wire::BYPASS, 4]);
+        assert_eq!(
+            rejected.cold().map(|cold| cold.slot).collect::<Vec<_>>(),
+            [3, 4]
+        );
+        chain.reserve(&rejected);
+        assert!(chain.matches_snapshot(&[vec![], vec![0, 2]], 1));
+
+        let retry = chain.propose(desired).unwrap();
+        assert_eq!(retry.tokens, [2, 5, wire::BYPASS, 6]);
+        let duplicate = LiveMixerCandidate {
+            processors: vec![a.clone(), a],
+        };
+        assert!(matches!(
+            chain.propose(duplicate),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        chain.reserve(&retry);
+        chain.adopt(retry);
+        assert!(chain.matches_snapshot(&[vec![], vec![2, 5, wire::BYPASS, 6]], 1));
     }
 }

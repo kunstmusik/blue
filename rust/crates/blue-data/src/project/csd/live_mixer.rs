@@ -17,6 +17,9 @@ use std::{fmt::Write, sync::Arc};
 const PATH: &str = "/blueData/mixer";
 const COLD_SLOTS: usize = 16;
 const MAX_SITES: usize = 512;
+/// Keep enough of the 16 private racks for simultaneous replacement and fades.
+pub const MAX_LIVE_MIXER_PROCESSORS: usize = 4;
+const MASTER_BUS: &str = "ga_bluesub_Master";
 const COLD_INSTRUMENT_OFFSET: isize = -(COLD_SLOTS as isize + 2);
 
 const BIND: &str = "iMixAttached blueMixerBind\nkMixColdOk = 1\n";
@@ -28,6 +31,7 @@ const COMPLETE: &str = "if kMixColdOk == 1 then\nkMixComplete blueMixerEnd\nendi
 pub(super) struct Layout {
     site_count: usize,
     insertions: [usize; 4],
+    master_post: [usize; 2],
     routing: Option<RoutingPositions>,
 }
 
@@ -35,13 +39,15 @@ impl Layout {
     pub(super) fn new(
         site_count: usize,
         bind: usize,
-        post: usize,
+        master_post: [usize; 2],
+        output: usize,
         complete: usize,
         routing: Option<RoutingPositions>,
     ) -> Self {
         Self {
             site_count,
-            insertions: [0, bind, post, complete],
+            insertions: [0, bind, output, complete],
+            master_post,
             routing,
         }
     }
@@ -49,6 +55,7 @@ impl Layout {
     pub(super) fn offset(self, bytes: usize) -> Self {
         Self {
             insertions: self.insertions.map(|position| position + bytes),
+            master_post: self.master_post.map(|position| position + bytes),
             routing: self.routing.map(|positions| positions.offset(bytes)),
             ..self
         }
@@ -60,7 +67,6 @@ impl Layout {
 pub(super) struct RoutingPositions {
     pub(super) strips: [usize; 3],
     pub(super) routes: [[usize; 2]; 2],
-    pub(super) output: usize,
 }
 
 impl RoutingPositions {
@@ -70,7 +76,6 @@ impl RoutingPositions {
             routes: self
                 .routes
                 .map(|range| range.map(|position| position + bytes)),
-            output: self.output + bytes,
         }
     }
 }
@@ -82,47 +87,69 @@ pub struct LiveMixerStartup {
     pub csd_text: String,
     pub site_count: usize,
     pub post_site: usize,
+    initial: LiveMixerCandidate,
     document: String,
     dependency: Arc<str>,
     binding_generation: Arc<()>,
 }
 
 impl LiveMixerStartup {
+    pub fn initial(&self) -> &LiveMixerCandidate {
+        &self.initial
+    }
+
     /// This companion belongs to the exact compilation used for the pass.
     pub fn matches_plan(&self, plan: &EnginePlan) -> bool {
         Arc::ptr_eq(&self.binding_generation, &plan.binding_generation)
     }
 }
 
-/// Desired contents of the qualified Master post site.
-#[derive(Clone, Debug, PartialEq)]
-pub enum LiveMixerCandidate {
-    Empty,
-    Effect(LiveMixerGain),
+/// Desired ordered contents of the qualified Master Post site.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LiveMixerCandidate {
+    pub processors: Vec<LiveMixerProcessor>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct LiveMixerGain {
+pub struct LiveMixerProcessor {
     pub key: String,
     pub enabled: bool,
-    pub gains: [f64; 2],
+    pub lanes: [LiveMixerLane; 2],
 }
 
-impl LiveMixerGain {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiveMixerLane {
+    pub input: LiveMixerInput,
+    pub gain: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveMixerInput {
+    Left,
+    Right,
+}
+
+impl LiveMixerProcessor {
     /// Opcode field and body for the native cold descriptor. The engine owns
     /// the private rack slot and rewrites the two input/output bus aliases.
     pub fn cold_definition(&self) -> (String, String) {
         let mut source = String::from(";@blue-live-mixer-instr-v1\n;@blue-live-mixer-body\n");
-        for (index, gain) in self.gains.into_iter().enumerate() {
-            let lane = index + 1;
-            let gain = number(gain);
-            writeln!(
-                source,
-                "gaBlueMixerColdOut{lane} = gaBlueMixerColdIn{lane} * {gain}"
-            )
-            .unwrap();
+        self.emit(
+            &mut source,
+            ["gaBlueMixerColdIn1", "gaBlueMixerColdIn2"],
+            ["gaBlueMixerColdOut1", "gaBlueMixerColdOut2"],
+        );
+        ("blueRustMixerLane".into(), source)
+    }
+
+    fn emit(&self, out: &mut String, inputs: [&str; 2], outputs: [&str; 2]) {
+        for (lane, output) in self.lanes.iter().zip(outputs) {
+            let input = match lane.input {
+                LiveMixerInput::Left => inputs[0],
+                LiveMixerInput::Right => inputs[1],
+            };
+            writeln!(out, "{output} = {input} * {}", number(lane.gain)).unwrap();
         }
-        ("blueRustMixerGain".into(), source)
     }
 }
 
@@ -158,24 +185,26 @@ impl ProjectDocument {
         validate_sample_rate(project)?;
         let playback = &plan.playback;
         let layout = playback.live_mixer.ok_or_else(|| {
-            error("Live inserts need an enabled stereo Mixer with panning off and empty chains at Play.")
+            error("Live inserts need an enabled stereo Mixer with panning off and empty chains outside Master Post.")
         })?;
         if uses_reserved_names(&playback.csd_text) {
             return Err(error("Playback already uses reserved Blue Mixer names."));
         }
+        let initial = self.master_post_chain(&project.mixer)?;
         let post_site = layout.site_count - 1;
         Ok(LiveMixerStartup {
-            csd_text: build_startup(&playback.csd_text, layout, post_site)
+            csd_text: build_startup(&playback.csd_text, layout, post_site, &initial)
                 .ok_or_else(|| error("Playback Mixer layout no longer matches its CSD."))?,
             site_count: layout.site_count,
             post_site,
+            initial,
             document: self.document.clone(),
             dependency: dependencies(project).into(),
             binding_generation: plan.binding_generation.clone(),
         })
     }
 
-    /// Admit only a single leaf gain on the reserved site. Independently
+    /// Qualify the complete ordered Master Post chain. Independently
     /// reconciled levels and gates do not change the insert site.
     pub fn live_mixer_candidate(
         &self,
@@ -188,43 +217,40 @@ impl ProjectDocument {
                 "Project dependencies changed since live Mixer startup. Replay to apply this edit.",
             ));
         }
-        self.master_post_gain(&project.mixer)
+        self.master_post_chain(&project.mixer)
     }
 
-    fn master_post_gain(&self, mixer: &Mixer) -> Result<LiveMixerCandidate, CompileError> {
+    fn master_post_chain(&self, mixer: &Mixer) -> Result<LiveMixerCandidate, CompileError> {
         let tap = MixerTap::Post;
         let chain = &mixer.master.chains[tap.slot()];
-        let [entry] = chain.as_slice() else {
-            return if chain.is_empty() {
-                Ok(LiveMixerCandidate::Empty)
-            } else {
-                Err(error(
-                    "Live insertion supports one Master Post gain effect.",
-                ))
-            };
-        };
-        let Entry::Effect(fx) = entry else {
-            return Err(error(
-                "Live insertion supports a gain effect in Master Post.",
-            ));
-        };
-        let gains = gains(fx).ok_or_else(|| {
-            error(format!(
-                "{} is outside the supported live stereo gain format. Replay to hear this effect.",
-                fx.name
-            ))
-        })?;
-        let [key] = self
+        if chain.len() > MAX_LIVE_MIXER_PROCESSORS {
+            return Err(error(format!(
+                "Live Master Post supports up to {MAX_LIVE_MIXER_PROCESSORS} stereo processors. Replay to hear this chain."
+            )));
+        }
+        let keys = self
             .identities
-            .mixer_entry_keys(MixerChannelSlot::Master, tap)
-        else {
-            return Err(error("Live Mixer gain identity is unavailable."));
-        };
-        Ok(LiveMixerCandidate::Effect(LiveMixerGain {
-            key: self.mixer_entry_id(*key),
-            enabled: fx.enabled,
-            gains,
-        }))
+            .mixer_entry_keys(MixerChannelSlot::Master, tap);
+        if chain.len() != keys.len() {
+            return Err(error("Live Mixer chain identities are unavailable."));
+        }
+        let processors = chain.iter().zip(keys).map(|(entry, key)| {
+            let Entry::Effect(fx) = entry else {
+                return Err(error("Live Master Post supports effects only."));
+            };
+            let lanes = stereo_lanes(fx).ok_or_else(|| {
+                error(format!(
+                    "{} is outside the supported live stereo lane format. Replay to hear this effect.",
+                    fx.name
+                ))
+            })?;
+            Ok(LiveMixerProcessor {
+                key: self.mixer_entry_id(*key),
+                enabled: fx.enabled,
+                lanes,
+            })
+        }).collect::<Result<_, _>>()?;
+        Ok(LiveMixerCandidate { processors })
     }
 }
 
@@ -235,9 +261,12 @@ pub(super) fn startup_site_count(mixer: &Mixer, count: u32) -> Option<usize> {
         && mixer.enabled
         && !mixer.panning
         && sites <= MAX_SITES
+        && mixer.master.chains[MixerTap::Pre.slot()].is_empty()
         && mixer
-            .channels()
-            .all(|(_, channel)| channel.chains.iter().all(Vec::is_empty)))
+            .sources
+            .iter()
+            .chain(&mixer.subs)
+            .all(|channel| channel.chains.iter().all(Vec::is_empty)))
     .then_some(sites)
 }
 
@@ -261,7 +290,7 @@ fn error(message: impl Into<String>) -> CompileError {
     CompileError::new(PATH, message)
 }
 
-fn gains(fx: &Effect) -> Option<[f64; 2]> {
+fn stereo_lanes(fx: &Effect) -> Option<[LiveMixerLane; 2]> {
     if fx.inputs != 2
         || fx.outputs != 2
         || !fx.parameters.is_empty()
@@ -270,69 +299,107 @@ fn gains(fx: &Effect) -> Option<[f64; 2]> {
     {
         return None;
     }
-    let mut gains = [None; 2];
+    let mut lanes = [None; 2];
     for line in fx.code.lines() {
         let line = line.split(';').next()?.trim();
         if line.is_empty() {
             continue;
         }
         let (output, expression) = line.split_once('=')?;
-        let (lane, input) = match output.trim() {
-            "aout1" => (0, "ain1"),
-            "aout2" => (1, "ain2"),
+        let output = match output.trim() {
+            "aout1" => 0,
+            "aout2" => 1,
             _ => return None,
         };
         let expression = expression.trim();
-        let gain = if expression == input {
-            1.0
+        let (input, gain) = if let Some(input) = stereo_input(expression) {
+            (input, 1.0)
         } else {
             let (left, right) = expression.split_once('*')?;
-            let literal = match (left.trim(), right.trim()) {
-                (left, right) if left == input => right,
-                (left, right) if right == input => left,
-                _ => return None,
+            let (left, right) = (left.trim(), right.trim());
+            let (input, literal) = if let Some(input) = stereo_input(left) {
+                (input, right)
+            } else {
+                (stereo_input(right)?, left)
             };
-            literal
+            let gain = literal
                 .parse::<f64>()
                 .ok()
-                .filter(|number| number.is_finite())?
+                .filter(|gain| gain.is_finite())?;
+            (input, gain)
         };
-        if gains[lane].replace(gain).is_some() {
+        if lanes[output]
+            .replace(LiveMixerLane { input, gain })
+            .is_some()
+        {
             return None;
         }
     }
-    Some([gains[0]?, gains[1]?])
+    Some([lanes[0]?, lanes[1]?])
+}
+
+fn stereo_input(value: &str) -> Option<LiveMixerInput> {
+    match value {
+        "ain1" => Some(LiveMixerInput::Left),
+        "ain2" => Some(LiveMixerInput::Right),
+        _ => None,
+    }
 }
 
 fn uses_reserved_names(csd: &str) -> bool {
     csd.contains(";@blue-live-mixer-") || csd.contains("blueMixerCold")
 }
 
-fn build_startup(stock: &str, layout: Layout, post_site: usize) -> Option<String> {
-    let [bank, bind, post, complete] = layout.insertions;
+fn build_startup(
+    stock: &str,
+    layout: Layout,
+    post_site: usize,
+    initial: &LiveMixerCandidate,
+) -> Option<String> {
+    let [bank, bind, output_bus, complete] = layout.insertions;
+    let [post_start, post_end] = layout.master_post;
     let header = stock.get(bank..bind)?;
     if !header.starts_with("\tinstr BlueMixer\t") || !header.ends_with('\n') {
         return None;
     }
     let mut output = String::with_capacity(stock.len() + 20_000);
     output.push_str(stock.get(..bank)?);
-    emit_bank(&mut output, layout.site_count);
+    emit_bank(&mut output, layout.site_count, post_site, initial);
     output.push_str(header);
     output.push_str(BIND);
-    output.push_str(stock.get(bind..post)?);
-    emit_post(&mut output, post_site);
-    output.push_str(stock.get(post..complete)?);
+    output.push_str("kBlueSmoothTopology blueMixerTopologyChanged\n");
+    output.push_str(stock.get(bind..post_start)?);
+    emit_post(&mut output, post_site, initial);
+    output.push_str(stock.get(post_end..output_bus)?);
+    smooth_master(&mut output, MASTER_BUS);
+    output.push_str(stock.get(output_bus..complete)?);
     output.push_str(COMPLETE);
     output.push_str(stock.get(complete..)?);
     Some(output)
 }
 
-fn emit_bank(out: &mut String, sites: usize) {
+fn initial_owners(
+    initial: &LiveMixerCandidate,
+) -> impl Iterator<Item = (usize, &LiveMixerProcessor)> {
+    initial
+        .processors
+        .iter()
+        .enumerate()
+        .filter(|(_, processor)| processor.enabled)
+}
+
+fn emit_bank(out: &mut String, sites: usize, post_site: usize, initial: &LiveMixerCandidate) {
     out.push_str(
         ";@blue-live-mixer-v1\n;@blue-live-mixer-cold-bank-v1\n;@blue-live-mixer-instr-v1\n",
     );
-    for _ in 0..sites {
-        out.push_str(";@blue-live-mixer-site\n");
+    for site in 0..sites {
+        out.push_str(";@blue-live-mixer-site");
+        if site == post_site {
+            for (slot, _) in initial_owners(initial) {
+                write!(out, " {slot}").unwrap();
+            }
+        }
+        out.push('\n');
     }
     for slot in 0..COLD_SLOTS {
         writeln!(
@@ -356,15 +423,30 @@ fn emit_bank(out: &mut String, sites: usize) {
     }
 }
 
-fn emit_post(out: &mut String, site: usize) {
+fn emit_post(out: &mut String, site: usize, initial: &LiveMixerCandidate) {
     let last = COLD_INSTRUMENT_OFFSET - COLD_SLOTS as isize + 1;
     writeln!(
         out,
         "kMixCount blueMixerCount {site}\n\
         kMixOrdinal = 0\n\
         while kMixOrdinal < kMixCount do\n\
-        kMixEntry, kMixMode, kMixElapsed, kMixHeldGain blueMixerEntry {site}, kMixOrdinal\n\
-        if kMixEntry <= {COLD_INSTRUMENT_OFFSET} && kMixEntry >= {last} then\n\
+        kMixEntry, kMixMode, kMixElapsed, kMixHeldGain blueMixerEntry {site}, kMixOrdinal"
+    )
+    .unwrap();
+    out.push_str("kMixColdStatus = 0\n");
+    let mut branch = "if";
+    for (slot, processor) in initial_owners(initial) {
+        writeln!(out, "{branch} kMixEntry == {slot} then").unwrap();
+        processor.emit(
+            out,
+            ["ga_bluesub_Master_0", "ga_bluesub_Master_1"],
+            ["aMixWet1", "aMixWet2"],
+        );
+        branch = "elseif";
+    }
+    writeln!(
+        out,
+        "{branch} kMixEntry <= {COLD_INSTRUMENT_OFFSET} && kMixEntry >= {last} then\n\
         kMixColdSlot = {COLD_INSTRUMENT_OFFSET} - kMixEntry"
     )
     .unwrap();
@@ -381,11 +463,16 @@ fn emit_post(out: &mut String, site: usize) {
         )
         .unwrap();
     }
+    // The engine returns -1 for a drained entry still in the current render row.
     out.push_str(
         "endif\n\
+        elseif kMixEntry != -1 then\n\
+        kMixColdStatus = -1\n\
+        endif\n\
         if kMixColdStatus != 0 then\n\
         kMixColdOk = 0\n\
-        elseif kMixMode == 0 then\n\
+        elseif kMixEntry != -1 then\n\
+        if kMixMode == 0 then\n\
         ga_bluesub_Master_0 = aMixWet1\n\
         ga_bluesub_Master_1 = aMixWet2\n\
         else\n\
@@ -397,4 +484,46 @@ fn emit_post(out: &mut String, site: usize) {
         kMixOrdinal += 1\n\
         od\n",
     );
+}
+
+fn smooth_master(out: &mut String, bus: &str) {
+    // The engine marks an adopted topology change once. Cross the output to
+    // the newly processed signal over ten milliseconds using the last sample.
+    out.push_str(
+        "iBlueRouteRampLast = max(1, round(sr * 0.010) - 1)\n\
+        kBlueRouteRampAge init iBlueRouteRampLast\n\
+        aBlueRouteRampPhase phasor sr / ksmps\n",
+    );
+    for lane in 0..2 {
+        writeln!(
+            out,
+            "kBlueRouteLast{lane} init 0\nkBlueRouteOffset{lane} init 0"
+        )
+        .unwrap();
+    }
+    out.push_str("if kBlueSmoothTopology == 1 then\nkBlueRouteRampAge = 0\n");
+    for lane in 0..2 {
+        writeln!(
+            out,
+            "kBlueRouteOffset{lane} = kBlueRouteLast{lane} - {bus}_{lane}[0]"
+        )
+        .unwrap();
+    }
+    out.push_str(
+        "endif\n\
+        if kBlueRouteRampAge < iBlueRouteRampLast then\n\
+        aBlueRouteRampIndex = int(aBlueRouteRampPhase * ksmps + 0.5) % ksmps\n\
+        aBlueRouteRamp = limit((iBlueRouteRampLast - kBlueRouteRampAge - aBlueRouteRampIndex) / iBlueRouteRampLast, 0, 1)\n",
+    );
+    for lane in 0..2 {
+        writeln!(
+            out,
+            "{bus}_{lane} += kBlueRouteOffset{lane} * aBlueRouteRamp"
+        )
+        .unwrap();
+    }
+    out.push_str("kBlueRouteRampAge += ksmps\nendif\n");
+    for lane in 0..2 {
+        writeln!(out, "kBlueRouteLast{lane} = {bus}_{lane}[ksmps - 1]").unwrap();
+    }
 }

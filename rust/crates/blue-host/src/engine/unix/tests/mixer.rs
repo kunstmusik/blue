@@ -1,5 +1,5 @@
 use super::*;
-use blue_data::project::{LiveMixerCandidate, LiveMixerGain};
+use blue_data::project::{LiveMixerCandidate, LiveMixerInput, LiveMixerLane, LiveMixerProcessor};
 
 pub(super) fn capabilities(qualified_start: bool) -> Vec<u8> {
     let mut data: serde_json::Value = serde_json::from_str(protocol::CAPABILITIES).unwrap();
@@ -83,7 +83,14 @@ impl Script {
             }
             _ => panic!("Unexpected mixer command {kind:#x} in {mode}"),
         };
-        receipt(outcome, GENERATION, self.audible, request, revision)
+        let mut reply = receipt(outcome, GENERATION, self.audible, request, revision);
+        if outcome == 3 && mode == "mixer-order" {
+            reply[41] = 1;
+        }
+        if outcome == 3 && mode == "mixer-duplicate-frame" {
+            reply[33..41].copy_from_slice(&64u64.to_le_bytes());
+        }
+        reply
     }
 }
 
@@ -97,12 +104,23 @@ fn receipt(outcome: u8, generation: u64, audible: u64, request: u64, revision: u
     bytes
 }
 
-fn gain() -> LiveMixerCandidate {
-    LiveMixerCandidate::Effect(LiveMixerGain {
-        key: "gain-test".into(),
-        enabled: true,
-        gains: [0.5, 0.25],
-    })
+pub(super) fn gain() -> LiveMixerCandidate {
+    LiveMixerCandidate {
+        processors: vec![LiveMixerProcessor {
+            key: "gain-test".into(),
+            enabled: true,
+            lanes: [
+                LiveMixerLane {
+                    input: LiveMixerInput::Left,
+                    gain: 0.5,
+                },
+                LiveMixerLane {
+                    input: LiveMixerInput::Right,
+                    gain: 0.25,
+                },
+            ],
+        }],
+    }
 }
 
 fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
@@ -112,7 +130,7 @@ fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
         program(),
         None,
         Some(Preparation::LiveMixer(
-            LiveMixerPreparation::new("host-test", 1, 1, 0).unwrap(),
+            LiveMixerPreparation::new("host-test", 1, 1, 0, LiveMixerCandidate::default()).unwrap(),
         )),
     )
 }
@@ -121,6 +139,19 @@ fn start(config: EngineConfig) -> Result<EngineSession, EngineError> {
 #[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
 fn live_mixer_recovery_uses_one_mutation_and_only_exact_proofs() {
     let private = Private::new().unwrap();
+    for mode in ["mixer-order", "mixer-duplicate-frame"] {
+        let (config, _) = scripted(&private, mode);
+        let mut run = start(config).unwrap();
+        let mut next = gain();
+        if mode == "mixer-duplicate-frame" {
+            run.publish_mixer(2, gain()).unwrap().unwrap();
+            next.processors[0].enabled = false;
+        }
+        assert!(matches!(
+            run.publish_mixer(3, next),
+            Err(DeliveryError::Unresolved(_))
+        ));
+    }
     let (config, trace) = scripted(&private, "mixer-old");
     assert!(matches!(
         start(config),
@@ -208,12 +239,10 @@ fn live_mixer_recovery_uses_one_mutation_and_only_exact_proofs() {
             .audible_revision,
         1
     );
-    let LiveMixerCandidate::Effect(mut copy) = gain() else {
-        unreachable!()
-    };
-    copy.key = "copy".into();
+    let mut copy = gain();
+    copy.processors[0].key = "copy".into();
     assert_eq!(
-        run.publish_mixer(4, LiveMixerCandidate::Effect(copy))
+        run.publish_mixer(4, copy)
             .unwrap()
             .unwrap()
             .audible_revision,

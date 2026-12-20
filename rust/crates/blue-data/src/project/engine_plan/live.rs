@@ -99,6 +99,25 @@ impl EnginePlan {
         document: &ProjectDocument,
         gate_mixer: Option<&Mixer>,
     ) -> Result<EngineLiveState, LiveControlError> {
+        self.project_controls(document, gate_mixer, false)
+    }
+
+    /// A qualified fixed Master Post chain has no parameter bindings. An
+    /// incompatible paste may add new ones that cannot sound on this pass.
+    /// Never expose those to the writer, or relax any existing binding.
+    pub fn live_master_controls(
+        &self,
+        document: &ProjectDocument,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        self.project_controls(document, None, true)
+    }
+
+    fn project_controls(
+        &self,
+        document: &ProjectDocument,
+        gate_mixer: Option<&Mixer>,
+        defer_post: bool,
+    ) -> Result<EngineLiveState, LiveControlError> {
         let project = document
             .project()
             .filter(|_| !document.load_failed)
@@ -122,7 +141,17 @@ impl EnginePlan {
             }
             _ => return Err(LiveControlError::BindingChanged),
         };
-        let parameters = document.automation_parameters();
+        let mut parameters = document.automation_parameters();
+        if defer_post {
+            use crate::project::{MixerTap, mixer::MixerChannelSlot};
+            let post: HashSet<_> = document
+                .identities
+                .mixer_entry_keys(MixerChannelSlot::Master, MixerTap::Post)
+                .iter()
+                .map(|key| document.mixer_entry_id(*key))
+                .collect();
+            parameters.retain(|p| !post.contains(&p.owner));
+        }
         let mut by_id: HashMap<_, _> = parameters
             .iter()
             .filter(|p| p.eligible)

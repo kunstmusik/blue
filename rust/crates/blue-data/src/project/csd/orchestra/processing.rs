@@ -84,7 +84,7 @@ impl Processing {
         c: &Channel,
         bus: &[String],
         body: &mut String,
-    ) -> Result<(), CompileError> {
+    ) -> Result<usize, CompileError> {
         let mut post = String::new();
         for (index, chain) in c.chains.iter().enumerate() {
             let dst = if index == 0 { &mut *body } else { &mut post };
@@ -143,8 +143,9 @@ impl Processing {
         for v in bus {
             writeln!(body, "{v} *= ktempdb").unwrap();
         }
+        let post_start = body.len();
         body.push_str(&post);
-        Ok(())
+        Ok(post_start)
     }
 }
 fn effect_udo(

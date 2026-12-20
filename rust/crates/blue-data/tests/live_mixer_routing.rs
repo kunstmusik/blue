@@ -350,7 +350,7 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     let removal = submit(&mut doc, MixerEdit::RemoveEntry { target: installed });
     startup.live_state(&plan, &doc).unwrap();
     let removed = doc.live_mixer_routing_update(&startup).unwrap();
-    assert_eq!(removed.effect(), &LiveMixerCandidate::Empty);
+    assert_eq!(removed.effect(), &LiveMixerCandidate::default());
     assert_eq!(removed.graph(), &startup.graph);
     doc.replay(&removal.inverse).unwrap();
     doc.replay(&mute.inverse).unwrap();
@@ -377,11 +377,11 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     assert_eq!(update.revision(), doc.revision());
     assert_eq!(update.graph().strips[0].output, 1);
     assert_eq!(update.graph().strips[0].level_db, -4.0);
-    let LiveMixerCandidate::Effect(installed) = update.effect() else {
+    let [installed] = update.effect().processors.as_slice() else {
         panic!("the joint update must contain its gain");
     };
     assert!(installed.enabled);
-    assert_eq!(installed.gains, [0.25, 0.5]);
+    assert_eq!(installed.lanes.map(|lane| lane.gain), [0.25, 0.5]);
     let manual = before
         .update_to(&startup.live_state(&plan, &doc).unwrap())
         .unwrap();
@@ -395,7 +395,9 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     assert_eq!(update.graph(), &startup.graph);
     assert_eq!(
         update.effect(),
-        &LiveMixerCandidate::Effect(installed.clone())
+        &LiveMixerCandidate {
+            processors: vec![installed.clone()]
+        }
     );
     let bypass = submit(
         &mut doc,
@@ -404,9 +406,8 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
             enabled: false,
         },
     );
-    let LiveMixerCandidate::Effect(bypassed) =
-        doc.live_mixer_routing_effect_candidate(&startup).unwrap()
-    else {
+    let candidate = doc.live_mixer_routing_effect_candidate(&startup).unwrap();
+    let [bypassed] = candidate.processors.as_slice() else {
         panic!("bypass must keep the gain owner");
     };
     assert_eq!(bypassed.key, installed.key);
@@ -415,7 +416,14 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     doc.replay(&bypass.inverse).unwrap();
 
     let second = submit(&mut doc, gain("aout1 = ain1\naout2 = ain2"));
-    assert!(doc.live_mixer_routing_update(&startup).is_err());
+    assert_eq!(
+        doc.live_mixer_routing_update(&startup)
+            .unwrap()
+            .effect()
+            .processors
+            .len(),
+        2
+    );
     doc.replay(&second.inverse).unwrap();
     submit(
         &mut doc,
@@ -425,7 +433,7 @@ fn one_startup_qualifies_routing_gain_and_faders_together() {
     );
     assert_eq!(
         doc.live_mixer_routing_update(&startup).unwrap().effect(),
-        &LiveMixerCandidate::Empty
+        &LiveMixerCandidate::default()
     );
 
     submit(&mut doc, gain("aout1 = ain1 * gkUnqualified\naout2 = ain2"));

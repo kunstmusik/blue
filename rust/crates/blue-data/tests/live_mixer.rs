@@ -1,5 +1,5 @@
 use blue_data::project::{
-    CsdOptions, EffectEdit, LiveEdit, LiveMixerCandidate, LiveMixerGain, MixerChannelKind,
+    CsdOptions, EffectEdit, LiveEdit, LiveMixerCandidate, LiveMixerProcessor, MixerChannelKind,
     MixerEdit, MixerTap, ProjectChange, ProjectDocument, ProjectOperation,
 };
 use std::collections::HashMap;
@@ -42,11 +42,9 @@ fn add(document: &mut ProjectDocument, tap: MixerTap, code: &str) -> ProjectChan
     )
 }
 
-fn gain(projected: LiveMixerCandidate) -> LiveMixerGain {
-    match projected {
-        LiveMixerCandidate::Empty => panic!("expected the authored gain"),
-        LiveMixerCandidate::Effect(gain) => gain,
-    }
+fn gain(projected: LiveMixerCandidate) -> LiveMixerProcessor {
+    assert_eq!(projected.processors.len(), 1);
+    projected.processors.into_iter().next().unwrap()
 }
 
 #[test]
@@ -97,7 +95,7 @@ fn startup_preserves_stock_score_and_controls_and_dispatches_at_master_post() {
     assert!(index("outc ga_bluesub_Master_0") < index("blueMixerEnd"));
     assert_eq!(
         document.live_mixer_candidate(&startup).unwrap(),
-        LiveMixerCandidate::Empty
+        LiveMixerCandidate::default()
     );
 }
 
@@ -109,7 +107,10 @@ fn insert_bypass_remove_and_history_preserve_the_gain_owner() {
     let added = add(&mut document, MixerTap::Post, GAIN);
     assert_eq!(added.inverse.live_edit(), Some(LiveEdit::MixerEffects));
     let original = gain(document.live_mixer_candidate(&startup).unwrap());
-    assert_eq!(original.gains, [0.123456789012345, 0.5]);
+    assert_eq!(
+        original.lanes.map(|lane| lane.gain),
+        [0.123456789012345, 0.5]
+    );
     assert!(original.enabled);
     let (_, source) = original.cold_definition();
     assert!(source.contains("gaBlueMixerColdOut1 = gaBlueMixerColdIn1 * 0.123456789012345"));
@@ -132,7 +133,7 @@ fn insert_bypass_remove_and_history_preserve_the_gain_owner() {
     assert_eq!(bypassed.inverse.live_edit(), Some(LiveEdit::MixerEffects));
     let bypass = gain(document.live_mixer_candidate(&startup).unwrap());
     assert!(!bypass.enabled);
-    assert_eq!((&bypass.key, bypass.gains), (&original.key, original.gains));
+    assert_eq!((&bypass.key, bypass.lanes), (&original.key, original.lanes));
 
     let removed = edit(
         &mut document,
@@ -143,7 +144,7 @@ fn insert_bypass_remove_and_history_preserve_the_gain_owner() {
     assert_eq!(removed.inverse.live_edit(), Some(LiveEdit::MixerEffects));
     assert_eq!(
         document.live_mixer_candidate(&startup).unwrap(),
-        LiveMixerCandidate::Empty
+        LiveMixerCandidate::default()
     );
     let removal_redo = document.replay(&removed.inverse).unwrap();
     assert_eq!(
@@ -222,7 +223,7 @@ fn unsupported_shapes_and_unrelated_dependencies_remain_deferred() {
                 .live_mixer_candidate(&startup)
                 .unwrap_err()
                 .message
-                .contains("gain format")
+                .contains("lane format")
         );
     }
 
@@ -283,6 +284,72 @@ fn controls_do_not_block_removal_and_unqualified_rates_stay_ordinary() {
     edit(&mut doc, MixerEdit::RemoveEntry { target: key });
     assert_eq!(
         doc.live_mixer_candidate(&startup).unwrap(),
-        LiveMixerCandidate::Empty
+        LiveMixerCandidate::default()
     );
+}
+
+#[test]
+fn qualified_initial_chain_is_emitted_in_authored_order_with_only_enabled_owners() {
+    let mut doc = load(PROJECT, "existing-post");
+    add(&mut doc, MixerTap::Post, GAIN);
+    add(&mut doc, MixerTap::Post, "aout1 = ain2\naout2 = ain1");
+    let master = doc
+        .mixer_channel_id_at(MixerChannelKind::Master, None)
+        .unwrap();
+    let snapshot = doc.mixer_snapshot();
+    let post = &snapshot
+        .channels
+        .iter()
+        .find(|strip| strip.id == master)
+        .unwrap()
+        .post;
+    let [gain, swap] = post.as_slice() else {
+        panic!("expected two inserts")
+    };
+    let change = edit(
+        &mut doc,
+        MixerEdit::SetEntryEnabled {
+            target: gain.id.clone(),
+            enabled: false,
+        },
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let startup = doc.prepare_live_mixer_startup(&plan).unwrap();
+    assert_eq!(
+        startup.initial(),
+        &doc.live_mixer_candidate(&startup).unwrap()
+    );
+    let [gain, processor] = startup.initial().processors.as_slice() else {
+        panic!("expected both entries")
+    };
+    assert!(!gain.enabled);
+    assert_eq!(processor.key, swap.id);
+    assert!(startup.csd_text.contains(";@blue-live-mixer-site 1\n"));
+    let stock = plan
+        .playback
+        .csd_text
+        .split_once("instr BlueMixer")
+        .unwrap()
+        .1;
+    let live = startup.csd_text.split_once("instr BlueMixer").unwrap().1;
+    assert!(stock.contains("blueEffect0("));
+    assert!(!live.contains("blueEffect0("));
+    assert!(live.contains("aMixWet1 = ga_bluesub_Master_1 * 1"));
+    assert!(live.contains("aMixWet2 = ga_bluesub_Master_0 * 1"));
+    doc.replay(&change.inverse).unwrap();
+    assert!(doc.live_mixer_candidate(&startup).unwrap().processors[0].enabled);
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+
+    for _ in 0..3 {
+        add(&mut doc, MixerTap::Post, GAIN);
+    }
+    assert!(
+        doc.live_mixer_candidate(&startup)
+            .unwrap_err()
+            .message
+            .contains("up to 4")
+    );
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert!(doc.prepare_live_mixer_startup(&plan).is_err());
+    assert!(plan.playback.csd_text.contains("blueEffect4("));
 }

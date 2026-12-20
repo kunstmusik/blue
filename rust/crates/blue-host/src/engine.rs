@@ -523,7 +523,7 @@ impl EngineSession {
         }
     }
 
-    /// Start an ordinary performance with one qualified empty live effect site.
+    /// Start an ordinary performance with a qualified live Master Post site.
     /// A capability refusal precedes compilation. Any failure after this
     /// point retires the launch without selecting ordinary playback again.
     pub fn start_live_mixer(
@@ -552,6 +552,7 @@ impl EngineSession {
                 plan.revision,
                 startup.site_count,
                 startup.post_site,
+                startup.initial().clone(),
             )?;
             let gates = plan
                 .playback
@@ -1054,7 +1055,7 @@ impl EngineSession {
         result
     }
 
-    /// Reconcile both the authored route graph and Master Post effect in one
+    /// Reconcile both the authored route graph and Master Post chain in one
     /// native revision. Only a candidate from this pass's startup can publish.
     pub fn publish_current_routing_and_effect(
         &mut self,

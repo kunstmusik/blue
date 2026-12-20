@@ -2,7 +2,7 @@
 //! See the live routing contract and @blue/data's csd-live-routing.ts (MIT).
 use super::{
     BIND, COMPLETE, CompileError, Layout, LiveMixerCandidate, MAX_SITES, ProjectDocument,
-    emit_bank, emit_post, error, uses_reserved_names, validate_sample_rate,
+    emit_bank, emit_post, error, smooth_master, uses_reserved_names, validate_sample_rate,
 };
 use crate::project::{
     BlueData, EngineLiveState, EnginePlan, LiveControlError, MixerTap,
@@ -62,7 +62,7 @@ impl LiveMixerRoutingStartup {
         // the full non-routing dependency comparison for graph changes.
         authored_strips(&project.mixer, Some(&self.startup_output))
             .map_err(|_| LiveControlError::BindingChanged)?;
-        doc.master_post_gain(&project.mixer)
+        doc.master_post_chain(&project.mixer)
             .map_err(|_| LiveControlError::BindingChanged)?;
         if project.mixer.sources[0].output == self.startup_output {
             return plan.live_state(doc);
@@ -78,7 +78,7 @@ impl LiveMixerRoutingStartup {
     ) -> Result<([LiveMixerRouteStrip; 3], LiveMixerCandidate), CompileError> {
         let project = doc.compilable()?;
         let strips = authored_strips(&project.mixer, Some(&self.startup_output))?;
-        let effect = doc.master_post_gain(&project.mixer)?;
+        let effect = doc.master_post_chain(&project.mixer)?;
         if doc.document != self.document || routing_dependency(project) != self.dependency.as_ref()
         {
             return Err(error(
@@ -128,7 +128,7 @@ impl LiveMixerRoutingCandidate {
 }
 
 /// Fixed routing graph with empty chain rows ready for the host to populate
-/// from the performance's confirmed effect owner and pending reservation.
+/// from the performance's confirmed effect owners and pending reservation.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveMixerRoutingGraph {
     pub ingress_epoch: u64,
@@ -209,7 +209,7 @@ impl ProjectDocument {
         Ok(LiveMixerRoutingGraph::from_strips(strips))
     }
 
-    /// Qualify the authored route and gain together for one native revision.
+    /// Qualify the authored route and effects together for one native revision.
     pub fn live_mixer_routing_update(
         &self,
         startup: &LiveMixerRoutingStartup,
@@ -224,7 +224,7 @@ impl ProjectDocument {
         })
     }
 
-    /// The single effect site still uses the fixed playback gain contract.
+    /// Master Post uses the ordinary playback processor contract.
     pub fn live_mixer_routing_effect_candidate(
         &self,
         startup: &LiveMixerRoutingStartup,
@@ -298,7 +298,7 @@ fn authored_strips(
 }
 
 fn routing_dependency(project: &BlueData) -> String {
-    // The caller qualifies the detached gain before masking this one site.
+    // The caller qualifies the detached chain before masking this one site.
     // Typed strip validation guards independent gates before comparison.
     let mut mixer = project.mixer.clone();
     mixer.master.chains[MixerTap::Post.slot()].clear();
@@ -324,14 +324,16 @@ fn startup_csd(
     post_site: usize,
 ) -> Option<String> {
     let positions = layout.routing?;
-    let [insert, bind, post, complete] = layout.insertions;
+    let [insert, bind, output_bus, complete] = layout.insertions;
+    let [post, post_end] = layout.master_post;
+    let initial = LiveMixerCandidate::default();
     let header = stock.get(insert..bind)?;
     if !header.starts_with("\tinstr BlueMixer\t") || !header.ends_with('\n') {
         return None;
     }
     let mut output = String::with_capacity(stock.len() + 20_000);
     output.push_str(stock.get(..insert)?);
-    emit_bank(&mut output, layout.site_count);
+    emit_bank(&mut output, layout.site_count, post_site, &initial);
     writeln!(output, ";@blue-live-mixer-routing-v1 {STEREO}").unwrap();
     for strip in graph.strips {
         let level = if strip.level_db == f64::NEG_INFINITY {
@@ -387,55 +389,13 @@ fn startup_csd(
             output.push_str(stock.get(after..positions.strips[slot + 1])?);
         } else {
             output.push_str(stock.get(positions.strips[slot]..post)?);
-            emit_post(&mut output, post_site);
-            output.push_str(stock.get(post..positions.output)?);
+            emit_post(&mut output, post_site, &initial);
+            output.push_str(stock.get(post_end..output_bus)?);
             smooth_master(&mut output, bus);
         }
     }
-    output.push_str(stock.get(positions.output..complete)?);
+    output.push_str(stock.get(output_bus..complete)?);
     output.push_str(COMPLETE);
     output.push_str(stock.get(complete..)?);
     Some(output)
-}
-
-fn smooth_master(out: &mut String, bus: &str) {
-    // The engine marks an adopted topology change once. Cross the output to
-    // the newly processed signal over ten milliseconds using the last sample.
-    out.push_str(
-        "iBlueRouteRampLast = max(1, round(sr * 0.010) - 1)\n\
-        kBlueRouteRampAge init iBlueRouteRampLast\n\
-        aBlueRouteRampPhase phasor sr / ksmps\n",
-    );
-    for lane in 0..STEREO {
-        writeln!(
-            out,
-            "kBlueRouteLast{lane} init 0\nkBlueRouteOffset{lane} init 0"
-        )
-        .unwrap();
-    }
-    out.push_str("if kBlueSmoothTopology == 1 then\nkBlueRouteRampAge = 0\n");
-    for lane in 0..STEREO {
-        writeln!(
-            out,
-            "kBlueRouteOffset{lane} = kBlueRouteLast{lane} - {bus}_{lane}[0]"
-        )
-        .unwrap();
-    }
-    out.push_str(
-        "endif\n\
-        if kBlueRouteRampAge < iBlueRouteRampLast then\n\
-        aBlueRouteRampIndex = int(aBlueRouteRampPhase * ksmps + 0.5) % ksmps\n\
-        aBlueRouteRamp = limit((iBlueRouteRampLast - kBlueRouteRampAge - aBlueRouteRampIndex) / iBlueRouteRampLast, 0, 1)\n",
-    );
-    for lane in 0..STEREO {
-        writeln!(
-            out,
-            "{bus}_{lane} += kBlueRouteOffset{lane} * aBlueRouteRamp"
-        )
-        .unwrap();
-    }
-    out.push_str("kBlueRouteRampAge += ksmps\nendif\n");
-    for lane in 0..STEREO {
-        writeln!(out, "kBlueRouteLast{lane} = {bus}_{lane}[ksmps - 1]").unwrap();
-    }
 }

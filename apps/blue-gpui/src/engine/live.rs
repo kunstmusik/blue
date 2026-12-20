@@ -111,6 +111,11 @@ impl Live {
                 {
                     return layout.live_state(&self.plan, doc);
                 }
+                if matches!(kind, LiveEdit::Manual | LiveEdit::Gates)
+                    && self.queue.fixed_mixer_active()
+                {
+                    return self.plan.live_master_controls(doc);
+                }
                 Err(error)
             })
             .map_err(|e| e.to_string())?;

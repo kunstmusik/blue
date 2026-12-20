@@ -1,6 +1,6 @@
 //! Qualified routing for the ordinary host's fixed source, return and Master.
 //! The route image follows blue-engine's MIT MixerRoutingProtocol contract.
-use super::{EffectProposal, EffectSlot, RevisionRequests, wire};
+use super::{EffectChain, EffectProposal, RevisionRequests, wire};
 use crate::engine::{
     DeliveryError, EngineError, EngineState, MixerApplied, RoutedMixerEdit,
     unix::{Peer, Request, TICK},
@@ -65,7 +65,7 @@ pub(in crate::engine::unix) struct Session {
     rate: u32,
     last_frame: Option<u64>,
     strips: [LiveMixerRouteStrip; 3],
-    effect: EffectSlot,
+    effect: EffectChain,
 }
 
 impl Peer<'_> {
@@ -102,7 +102,7 @@ impl Peer<'_> {
                     quantum: state.ksmps,
                     rate: snapshot.rate,
                     last_frame: None,
-                    effect: EffectSlot::default(),
+                    effect: EffectChain::default(),
                 });
                 return Ok(state);
             }
@@ -152,8 +152,7 @@ impl Session {
             return Err(DeliveryError::Fenced);
         }
         let effect = self.effect.propose(edit.effect)?;
-        if graph.strips[0].output == self.strips[0].output && effect.token() == self.effect.token()
-        {
+        if graph.strips[0].output == self.strips[0].output && self.effect.unchanged(&effect) {
             self.startup.revision = revision;
             return Ok(None);
         }
@@ -186,7 +185,7 @@ impl Session {
                     .send(Request::RouteStatus, &[], deadline)
                     .and_then(status)
                     .map_err(DeliveryError::Unresolved)?;
-                exact_snapshot(observed, &fence, &graph, self.rate, site, effect.token())
+                exact_snapshot(observed, &fence, &graph, self.rate, site, &effect.tokens)
                     .ok_or(DeliveryError::Unresolved(malformed()))?
             }
             _ if receipt.audible != self.base => {
@@ -268,7 +267,7 @@ fn encode(
         &fence.encode(),
         graph.chains.len(),
         post_site,
-        effect.token(),
+        &effect.tokens,
         effect.cold(),
     )?;
     let mut bytes = vec![VERSION];
@@ -337,7 +336,7 @@ fn exact_snapshot(
     desired: &LiveMixerRoutingGraph,
     rate: u32,
     post_site: usize,
-    token: Option<u16>,
+    tokens: &[u16],
 ) -> Option<wire::Applied> {
     let snapshot = status.mixer.snapshot?;
     (status.mixer.ready
@@ -349,14 +348,11 @@ fn exact_snapshot(
         && snapshot.document == fence.document
         && snapshot.rate == rate
         && snapshot.chains.len() == desired.chains.len()
-        && snapshot.chains.iter().enumerate().all(|(site, chain)| {
-            chain.as_slice()
-                == if site == post_site {
-                    token.as_slice()
-                } else {
-                    &[]
-                }
-        })
+        && snapshot
+            .chains
+            .iter()
+            .enumerate()
+            .all(|(site, chain)| chain.as_slice() == if site == post_site { tokens } else { &[] })
         && snapshot.applied.request == fence.request
         && snapshot.applied.desired == u64::from(fence.desired))
     .then_some(snapshot.applied)
