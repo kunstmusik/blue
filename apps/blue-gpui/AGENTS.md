@@ -1,5 +1,6 @@
 # GPUI desktop app
 
+- Follow the [Node.js dependency policy](../../AGENTS.md#nodejs-dependency-policy). Use typed native host APIs for new services. Do not launch Node, bundle Electron code or make unrelated features depend on the library helper. When changing discovery or packaging, verify the rest of the app still works without Node or the helper.
 - Keep entities focused on interaction, lifecycle and presentation. Editors own composition, field validation, gestures, cancellation and local undo. Coordinate competing drafts and publication in Workbench. Verify frame, input, selection, document and revision before accepting a delayed callback. Test rejected edits and replaced frames with recoverable drafts and redo.
 - Derive projections from committed state. Invalidate by explicit changes and the revisions the view depends on. A Mixer gate can affect a Score header without mutating the score. Use `Arc::ptr_eq` only as an optimization after accounting for every dependency. Exercise changed and unchanged observations with deterministic work counts in ordinary tests.
 - Follow [session ownership](../../docs/modularization.md#rust-and-gpui-ownership) and the [visual checklist](../../DESIGN.md#gpui-ports). Record the pre-implementation baseline and any deliberate omissions in the change design.

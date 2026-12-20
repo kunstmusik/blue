@@ -28,6 +28,12 @@ Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue-gpui/AGENTS.m
 - Use the repository CLI through `pnpm exec openspec`. Use available project skills for the requested stage. A request for a plan ends at the plan. For explicitly authorized implementation, follow the end-to-end workflow in the delivery guide. Keep durable decisions and measurements with their capability.
 - Before coding, read [LICENSING.md](LICENSING.md), [Principle VI](openspec/constitution.md#vi-license-boundaries-and-source-provenance), component licenses, metadata, third-party notices and headers. Check destination and distribution terms for dependencies, assets, examples, tables, snippets, ports and translations. Public source, automated translation and owner approval cannot grant third-party rights. Cite original behavioral references. Record source URL, revision, license, destination, notices and distribution obligations. Preserve notices and update inventories and packaging checks. Block incorporation of unresolved material and continue unaffected work.
 
+## Node.js dependency policy
+
+- Implement new desktop features in Rust. Keep platform services in native hosts. Do not add Node runtime dependencies, Node subprocesses, TypeScript helpers or production imports from Electron or its TypeScript packages.
+- The existing Node helper is a temporary exception for Unified Libraries and Blue Share. Maintain those operations without adding services or expanding the helper's responsibilities.
+- Keep existing pnpm workflows, Electron maintenance, live TypeScript comparisons and WASM tests available. Prefer native build and packaging tools. Before adding any new Node requirement, obtain explicit project-owner approval and record the scope, rationale, approval and removal plan in the [OpenSpec design](openspec/delivery.md#review-dependencies).
+
 ## Shared rules
 
 - For the Rust port, follow the current Electron application when it differs from Java. Start with the relevant source under `packages/` and use live TypeScript in differential tests. For GPUI, inspect rendered Electron screenshots and verify theme, layout and styling against matched GPUI screenshots before delivery. Explain and test intentional differences.

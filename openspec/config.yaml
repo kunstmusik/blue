@@ -12,6 +12,9 @@ context: |
   Historical specs/ is read-only evidence for Java behavior and the Electron app.
   Keep .blue XML canonical. Preserve authored data and diagnose unsupported input.
   Native Rust and WASM share one portable model. Hosts own I/O and execution.
+  Follow the Node.js dependency policy in AGENTS.md. Keep new desktop work in
+  Rust. The current Unified Libraries and Blue Share helper is transitional.
+  Preserve existing pnpm, TypeScript comparison and WASM verification paths.
   GPUI Project Play uses one committed snapshot and a private, qualified Blue Engine
   server. Standalone CSD uses --run-csound. Keep Java and local audio grants
   independent and project-scoped. JavaScript execution is unavailable to GPUI.
@@ -21,6 +24,7 @@ rules:
     - Check ownership and licensing before research. Record any cross-scope material.
   design:
     - Use the Constitution and license review section from openspec/delivery.md. Include sources, applicable terms, affected inventories and distribution checks.
+    - For Rust or GPUI, identify new runtime, build and packaging dependencies or state that there are none. Apply the Node.js dependency review in openspec/delivery.md, including indirect helper use and any approved exception.
     - Use Electron UI reference for visible work. Capture the running Electron baseline before implementation. Otherwise explain the absence of visible changes under UI scope.
     - Identify state owners, invalid input, failure recovery and cancellation as applicable.
     - For GPUI playback changes, apply constitution Principle IV. Verify runtime admission, observation ownership, process retirement and any equivalent standalone fallback. Preserve the portable model and host grant boundaries.
@@ -32,6 +36,7 @@ rules:
     - Separate data retention and safe save from runtime availability.
   tasks:
     - Name owners and files. Include the numbered Delivery checklist from openspec/delivery.md with Checks, Licensing, Review, Evidence and, for visible ports, Visual.
+    - For Rust or GPUI, include a check for new Node requirements and expanded helper responsibilities in the existing Delivery review.
     - For GPUI ports, inspect Electron source and screenshots, then verify theme, layout and styling against GPUI screenshots at matched width, scale, zoom and state before delivery.
     - Include failure paths and applicable parity, history, license and release checks. Use the lowest test seam that can distinguish each changed outcome.
 operations:

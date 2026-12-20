@@ -1,5 +1,11 @@
 # Rust development evidence
 
+## Desktop Node dependency boundary
+
+At `c3574234d`, [helper dispatch](../../../rust/libraries/helper.ts) and the [bundle](../../../rust/libraries/build.mjs) share one process for Unified Libraries and Blue Share. [Desktop setup](../../../apps/blue-gpui/README.md) describes operation when the helper is missing. The [dependency review](../../delivery.md#review-dependencies) checks responsibility changes even when the executable list is unchanged.
+
+Verified the Node policy appears in generated OpenSpec design, task and apply instructions for `prevent-new-node-dependencies`. Strict `pnpm spec:check`, scoped formatting and whitespace checks passed. Self-review covered a new helper service, a build-only Node requirement and unchanged comparison tooling. Independent review found no blocking issues with the guidance. Automated dependency detection is separate work. These documentation changes add no runtime, build or packaging dependencies.
+
 ## Phase 65.5 engineering stabilization
 
 Compared `f4017b047` with the integrated Phase 65.5 sources on an Apple M3 Pro, arm64, Darwin 27.0.0, Node 26.13.1. [Independent build instructions](../../../rust/README.md#standalone-builds) cover pinned installs and cache preparation. The [desktop](../../../apps/blue-gpui/AGENTS.md), [portable](../../../rust/AGENTS.md) and [shared](../../../AGENTS.md) guidance now cover editor ownership, deterministic calculations and measured history decisions. No new crate, XML migration, project execution authority or Electron release default.

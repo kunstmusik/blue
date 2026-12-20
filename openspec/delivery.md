@@ -15,6 +15,12 @@ Before a visible port, inspect the running Electron view and its source. In `des
 
 Add `## Constitution and license review` to the design. Recheck the principles after design. Cite provenance, scope and packaging impact as required by [Principle VI](constitution.md#vi-license-boundaries-and-source-provenance). Original work confined to an existing license scope needs only a short statement.
 
+## Review dependencies
+
+For Rust and GPUI changes, list new runtime, build and packaging dependencies in the design's existing constitution and license review. If none change, say so. Trace indirect dependencies through build scripts, helper operations and bundled assets. Apply the [Node.js dependency policy](../AGENTS.md#nodejs-dependency-policy) before implementation. Record the scope, rationale, explicit project-owner approval and removal plan for any exception.
+
+Use the existing Delivery review to compare the design with the actual imports, subprocesses, helper responsibilities and shipped files. Adding a new service to the Unified Libraries and Blue Share helper counts even when the process list stays the same. Adding fixtures to an existing TypeScript or WASM comparison suite does not introduce a desktop dependency.
+
 ## Implementation and review
 
 Identify file owners and independent checks before parallel work. Integrate before adversarial review. Reviewers should try stale input, failure and cancellation, undo across savepoints, XML retention, platform gaps and any new license obligations. Resolve issues and rerun checks. Record findings and any unavailable checks. A self-review must be labeled and cannot stand in for an independent review before a phase commit.
