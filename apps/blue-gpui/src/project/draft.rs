@@ -581,6 +581,18 @@ impl ProjectEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Track clips have no GenericScore buffer. The timeline restores
+        // the clip handles when it receives the keyed Score projection.
+        if self
+            .session
+            .selected
+            .first()
+            .is_some_and(|id| id.starts_with("clip:"))
+        {
+            self.session.selected.clear();
+            self.reset_draft(window, cx);
+            return;
+        }
         // Non-text placements have their own inspector and no GenericScore
         // buffer. Always rebase the text draft before publishing a selection.
         if let Some(target) = self

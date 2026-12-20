@@ -20,9 +20,11 @@ pub struct AudioClipMediaView {
     pub synchronized: bool,
     pub reverse: bool,
     pub looping: bool,
+    pub fade_in_seconds: f64,
+    pub fade_out_seconds: f64,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct AudioClip {
     name: String,
     file: String,
@@ -211,6 +213,8 @@ impl AudioClip {
             synchronized: self.excerpt.as_ref().is_some_and(Excerpt::synchronized),
             reverse: self.processing.reverse(),
             looping: self.looping,
+            fade_in_seconds: self.fade_in,
+            fade_out_seconds: self.fade_out,
         }
     }
 
@@ -220,6 +224,13 @@ impl AudioClip {
     ) -> std::result::Result<(f64, f64), &'static str> {
         use crate::time::{TimeDuration, TimeInput, TimePosition};
         let start = context.resolve(TimeInput::Position(TimePosition(self.start)), None)?;
+        if let Some(seconds) = self.original_excerpt_seconds() {
+            let end = context.resolve(
+                TimeInput::Position(TimePosition(TimeValue::Seconds(start.seconds + seconds))),
+                None,
+            )?;
+            return Ok((start.beats, end.beats - start.beats));
+        }
         let length = context.resolve(TimeInput::Duration(TimeDuration(self.duration)), None)?;
         Ok((start.beats, length.beats))
     }
@@ -303,6 +314,20 @@ pub(super) struct SimpleTrackAudio<'a> {
     pub looping: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct TrackFades {
+    pub fade_in: f64,
+    pub fade_out: f64,
+    pub in_type: &'static str,
+    pub out_type: &'static str,
+}
+
+pub(super) struct BoundedTrackAudio<'a> {
+    pub source: SimpleTrackAudio<'a>,
+    pub source_end: Option<f64>,
+    pub fades: TrackFades,
+}
+
 impl AudioClip {
     pub(super) fn simple_source(&self) -> Option<SimpleTrackAudio<'_>> {
         (self.excerpt.is_none()
@@ -316,5 +341,28 @@ impl AudioClip {
                 offset: self.file_start,
                 looping: self.looping,
             })
+    }
+
+    pub(super) fn bounded_source(&self) -> Option<BoundedTrackAudio<'_>> {
+        if self.processing != Processing::default()
+            || self.excerpt.as_ref().is_some_and(Excerpt::synchronized)
+        {
+            return None;
+        }
+        Some(BoundedTrackAudio {
+            source: SimpleTrackAudio {
+                name: &self.name,
+                channels: self.channels,
+                offset: self.file_start,
+                looping: self.excerpt.is_none() && self.looping,
+            },
+            source_end: self.excerpt.as_ref().map(Excerpt::source_end_seconds),
+            fades: TrackFades {
+                fade_in: self.fade_in,
+                fade_out: self.fade_out,
+                in_type: self.in_type,
+                out_type: self.out_type,
+            },
+        })
     }
 }

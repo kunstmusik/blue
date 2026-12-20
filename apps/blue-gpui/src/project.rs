@@ -77,7 +77,9 @@ impl EventEmitter<DraftReplaced> for ProjectEditor {}
 pub(crate) struct BuilderAuthored(pub String);
 impl EventEmitter<BuilderAuthored> for ProjectEditor {}
 
-pub(crate) struct ScoreChanged;
+pub(crate) struct ScoreChanged {
+    pub(crate) added_clip: Option<String>,
+}
 impl EventEmitter<ScoreChanged> for ProjectEditor {}
 
 pub(crate) struct AutomationCatalogChanged;
@@ -485,6 +487,21 @@ impl ProjectEditor {
         }
         let sample_rate_changed = matches!(&outcome.change, Some(ChangeKind::ProjectProperties))
             && old_sample_rate != self.transport().map(Transport::score_sample_rate);
+        let added_clip = match &outcome.change {
+            Some(ChangeKind::Selection(blue_data::project::SelectionChange::Added { targets })) => {
+                targets
+                    .first()
+                    .filter(|target| target.starts_with("clip:"))
+                    .cloned()
+            }
+            _ => None,
+        };
+        let added_media = added_clip.as_deref().and_then(|target| {
+            self.history()?
+                .document()
+                .audio_clip_path(target)
+                .map(str::to_owned)
+        });
         if sample_rate_changed
             || matches!(
                 &outcome.change,
@@ -506,7 +523,7 @@ impl ProjectEditor {
                 )
             )
         {
-            cx.emit(ScoreChanged);
+            cx.emit(ScoreChanged { added_clip });
         }
         if matches!(
             &outcome.change,
@@ -545,7 +562,7 @@ impl ProjectEditor {
                 Some([previous.as_str(), current.as_str()])
             }
             None => relink_path.as_deref().map(|path| [path, path]),
-            _ => None,
+            _ => added_media.as_deref().map(|path| [path, path]),
         };
         // An explicit same-path repair may replace bytes outside the document.
         // Revoke any pending render even though the XML revision did not move.

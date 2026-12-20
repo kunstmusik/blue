@@ -90,6 +90,8 @@ mod tests {
             synchronized: false,
             reverse: false,
             looping: true,
+            fade_in_seconds: 0.,
+            fade_out_seconds: 0.,
         }
     }
 

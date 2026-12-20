@@ -407,6 +407,7 @@ struct Generation<'a, 'h> {
     next: Option<u32>,
     window: (f64, f64),
     voice_bytes: usize,
+    qualified_track_audio: bool,
     track: Option<String>,
     track_instrument: Option<String>,
     private: Vec<(String, GenericInstrument, Option<String>)>,
@@ -552,6 +553,7 @@ impl Score {
             private: vec![],
             window: (start, end),
             voice_bytes: 64 * 1024 * 1024,
+            qualified_track_audio: false,
             track: None,
             track_instrument: None,
             lines: render_lines::LineResources::new(tables),
@@ -632,6 +634,7 @@ impl Score {
         self.chain.apply(&mut notes, &mut generation)?;
         let mut output = RenderedNotes {
             generated_tables: generation.lines.tables,
+            qualified_track_audio: generation.qualified_track_audio,
             ..Default::default()
         };
         for note in notes {
@@ -763,12 +766,22 @@ impl Score {
                 .checked_sub(1)
                 .ok_or_else(|| CompileError::new(PATH, "Too many audio placements."))?;
             let location = "/blueData/score/trackLayerGroup/tracks/track/audioClip";
-            let Some(source) = clip.simple_source() else {
+            let Some(bounded) = clip.bounded_source() else {
                 return Err(CompileError::new(
                     location,
-                    "Track audio does not support processing, fades or excerpts.",
+                    "Track audio does not support these processing or synchronization settings.",
                 ));
             };
+            let source = bounded.source;
+            let fades = bounded.fades;
+            let ends_at_source = bounded.source_end.is_some();
+            let needs_clock = ends_at_source || fades.fade_in > 0. || fades.fade_out > 0.;
+            if needs_clock && (!self.chain.0.is_empty() || !layer.chain.0.is_empty()) {
+                return Err(CompileError::new(
+                    location,
+                    "AudioClip excerpts and fades require an unprocessed Score and Track clock.",
+                ));
+            }
             if !matches!(generation.count, 1 | 2) {
                 return Err(CompileError::new(
                     location,
@@ -785,6 +798,15 @@ impl Score {
             }
             if source.channels != 0 && source.channels != i64::from(channels) {
                 return Err(CompileError::new(location, "Track channel count changed."));
+            }
+            if bounded
+                .source_end
+                .is_some_and(|source_end| source_end > media.seconds + 1e-9)
+            {
+                return Err(CompileError::new(
+                    location,
+                    "Recording no longer contains the clip’s source passage.",
+                ));
             }
             if generation
                 .session
@@ -819,22 +841,48 @@ impl Score {
             } else {
                 finite(source.offset + entered)?
             };
+            let mut fields = vec![number(offset)];
+            let envelope = if needs_clock {
+                let full_pass = if let Some(source_end) = bounded.source_end {
+                    source_end - source.offset
+                } else {
+                    self.seek(at, duration)?
+                };
+                if ends_at_source && entered >= full_pass {
+                    continue;
+                }
+                if fades.fade_in + fades.fade_out > full_pass + 1e-9 {
+                    return Err(CompileError::new(
+                        location,
+                        "The fades must fit within the audio clip.",
+                    ));
+                }
+                fields.extend([number(entered), number(full_pass)]);
+                generation.qualified_track_audio = true;
+                Some(render_host::TrackEnvelope {
+                    fades,
+                    ends_at_source,
+                })
+            } else {
+                None
+            };
             local.push(Note {
                 envelope: None,
                 private_instrument_target: false,
-                instrument: generation.voice(
+                instrument: generation.track_voice(
                     source.name,
                     &media.path,
                     channels,
                     &post,
                     source.looping,
+                    envelope,
                 )?,
                 start: from,
                 duration: until - from,
                 p2: None,
                 p3: java_double(until - from),
                 tied: false,
-                fields: vec![number(offset)],
+                fields,
             });
         }
         if layer.id.is_some() {

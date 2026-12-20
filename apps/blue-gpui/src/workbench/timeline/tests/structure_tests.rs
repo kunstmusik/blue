@@ -471,3 +471,90 @@ fn relink_missing_recording_refreshes_peaks_and_preserves_history(cx: &mut TestA
     view.run_until_parked();
     assert!(cx.read(linked));
 }
+
+#[gpui::test]
+fn audio_clip_create_reobserves_missing_source_and_rebases_saved_text(cx: &mut TestAppContext) {
+    use crate::{
+        project::WaveformPreview,
+        test_support::{self, TRACK_MEDIA},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("author.blue");
+    let audio = dir.path().join("source.wav");
+    std::fs::write(
+        &path,
+        TRACK_MEDIA.replace(
+            "<projectProperties>",
+            "<projectProperties><copyToMediaFileOnImport>false</copyToMediaFileOnImport>",
+        ),
+    )
+    .unwrap();
+    let input = crate::parse_input(
+        [
+            "--edit-project".into(),
+            "--audio-root".into(),
+            dir.path().as_os_str().to_owned(),
+            path.clone().into_os_string(),
+        ]
+        .into_iter(),
+    )
+    .unwrap();
+    test_support::init(cx);
+    let (shell, mut view) = test_support::open(cx, input);
+    let (project, timeline) = cx.read(|cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            unreachable!()
+        };
+        (project.clone(), shell.read(cx).timeline.clone().unwrap())
+    });
+    assert!(cx.read(|cx| matches!(
+        project.read(cx).waveform("source.wav"),
+        Some(WaveformPreview::Missing)
+    )));
+    click(&mut view, "timeline-clip-0-0-0");
+    let from = view.debug_bounds("timeline-clip-0-0-0").unwrap().center();
+    test_support::write_track_wave(&audio, 3000, -2000);
+    right_click(&mut view, from + point(px(200.), px(0.)));
+    click(&mut view, "score-add-audio-clip");
+    cx.simulate_path_prompt_response(|_| Some(vec![audio.clone()]));
+    view.run_until_parked();
+    let clips = |cx: &App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()[0]
+            .layers[0]
+            .clips
+            .clone()
+    };
+    let created = cx.read(clips);
+    assert_eq!(created.len(), 2);
+    assert!(cx.read(|cx| matches!(
+        project.read(cx).waveform("source.wav"),
+        Some(WaveformPreview::Ready(_))
+    )));
+    let target = created[1].key.to_opaque_id();
+    assert!(cx.read(|cx| timeline.read(cx).is_track_copy_target(&target, cx)));
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(clips).len(), 1);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(cx.read(clips), created);
+    assert!(cx.read(|cx| timeline.read(cx).is_track_copy_target(&target, cx)));
+    view.update(|window, cx| {
+        let title = project.read(cx).draft.as_ref().unwrap().title.clone();
+        title.update(cx, |s, cx| s.set_value("Audio edits", window, cx));
+    });
+    view.run_until_parked();
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(
+        std::fs::read_to_string(path)
+            .unwrap()
+            .contains("<title>Audio edits</title>")
+    );
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}

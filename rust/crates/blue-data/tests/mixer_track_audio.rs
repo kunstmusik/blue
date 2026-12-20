@@ -258,7 +258,6 @@ fn unrendered_observations_seed_layout_without_granting_media_access() {
 fn unsupported_audio_and_output_preserve_diagnostics() {
     let looped = XML.replace("<looping>false", "<looping>true");
     for unsupported in [
-        looped.replacen("</audioClip>", "<fadeIn>0.1</fadeIn></audioClip>", 1),
         looped.replacen(
             "</audioClip>",
             "<audioProcessing version=\"1\" gainDb=\"3\"/></audioClip>",
@@ -266,7 +265,7 @@ fn unsupported_audio_and_output_preserve_diagnostics() {
         ),
         looped.replacen(
             "<duration>1</duration>",
-            "<subjectiveDuration type=\"SECONDS\"><totalSeconds>1</totalSeconds></subjectiveDuration><audioTiming version=\"1\" mode=\"original\" endSeconds=\"1\"/>",
+            "<subjectiveDuration>1</subjectiveDuration><audioTiming version=\"1\" mode=\"sync\" endSeconds=\"1\" sourceBpm=\"60\"/>",
             1,
         ),
     ] {
@@ -274,7 +273,7 @@ fn unsupported_audio_and_output_preserve_diagnostics() {
             .compile_with_host(false, &mut |_| panic!("unsupported clip dispatched"))
             .unwrap_err();
         assert!(
-            error.message.contains("does not support processing, fades or excerpts"),
+            error.message.contains("does not support these processing or synchronization settings"),
             "{error}"
         );
     }

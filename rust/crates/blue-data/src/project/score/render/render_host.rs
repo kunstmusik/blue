@@ -1,6 +1,6 @@
 //! On-load follows the score, then Blue Live (MIT blue-data/runtime-policy.ts).
 use super::*;
-use crate::project::host::Session;
+use crate::project::{audio_clip::TrackFades, host::Session};
 use crate::time::{TimeInput, TimePosition, TimeValue};
 
 pub(super) fn language(field: &str) -> &'static str {
@@ -107,6 +107,11 @@ impl Score {
     }
 }
 
+pub(super) struct TrackEnvelope {
+    pub(super) fades: TrackFades,
+    pub(super) ends_at_source: bool,
+}
+
 impl Generation<'_, '_> {
     pub(super) fn voice(
         &mut self,
@@ -115,6 +120,18 @@ impl Generation<'_, '_> {
         channels: u32,
         post: &str,
         looping: bool,
+    ) -> Result<String, CompileError> {
+        self.track_voice(name, path, channels, post, looping, None)
+    }
+
+    pub(super) fn track_voice(
+        &mut self,
+        name: &str,
+        path: &str,
+        channels: u32,
+        post: &str,
+        looping: bool,
+        envelope: Option<TrackEnvelope>,
     ) -> Result<String, CompileError> {
         let required = post
             .split("aChannel")
@@ -138,10 +155,54 @@ impl Generation<'_, '_> {
             .collect::<Vec<_>>()
             .join(", ");
         let wrap = if looping { ", 1" } else { "" };
-        self.reserve(&GenericInstrument::audio(
-            name,
-            format!("{vars}\tdiskin2\t\"{path}\", 1, p4{wrap}\n{post}\n"),
-        ))
+        let mut body = format!("{vars}\tdiskin2\t\"{path}\", 1, p4{wrap}\n");
+        if let Some(TrackEnvelope {
+            fades,
+            ends_at_source,
+        }) = envelope
+        {
+            body.push_str("aClipTime line p5, p3, p5 + p3\n");
+            if ends_at_source {
+                // Use the elapsed source clock and authored pass length even
+                // if Csound rounds or extends the scheduled p3.
+                body.push_str("aClipGate cmp aClipTime, \"<\", p6\n");
+                for channel in 1..=required {
+                    body.push_str(&format!("aChannel{channel} *= aClipGate\n"));
+                }
+            }
+            for (name, seconds, distance, shape) in [
+                ("In", fades.fade_in, "aClipTime", fades.in_type),
+                ("Out", fades.fade_out, "(p6 - aClipTime)", fades.out_type),
+            ] {
+                if seconds > 0. {
+                    let progress = format!("aFade{name}");
+                    let gain = fade_gain(&progress, shape);
+                    body.push_str(&format!(
+                        "{progress} limit {distance} / {}, 0, 1\n{progress} = {gain}\n",
+                        number(seconds)
+                    ));
+                    for channel in 1..=required {
+                        body.push_str(&format!("aChannel{channel} *= {progress}\n"));
+                    }
+                }
+            }
+        }
+        body.push_str(post);
+        body.push('\n');
+        self.reserve(&GenericInstrument::audio(name, body))
+    }
+}
+
+// Match the envelope shapes in blue-data's MIT score/audio/blue-fade-udo.ts.
+fn fade_gain(progress: &str, shape: &str) -> String {
+    match shape {
+        "Constant Power" => format!("sin({progress} * 1.5707963267948966)"),
+        "S-Curve" => format!("(1 - cos({progress} * 3.141592653589793)) * 0.5"),
+        "Fast" => format!("exp(({progress} - 1) * 6.907755278982137)"),
+        "Slow" => format!(
+            "exp((1 - {progress}) * ({progress} + 80 * (1 - {progress})) * -0.11512925464970229)"
+        ),
+        _ => progress.to_owned(),
     }
 }
 

@@ -1321,6 +1321,32 @@ export function checkClipRelink(project: BlueProject) {
   return changed;
 }
 
+export function checkClipEditing(project: BlueProject) {
+  const layer = project.keyedScoreTimeline()[0].layers[0];
+  const { document, revision } = project.patch(null, {});
+  const clip = { document, revision, target: layer.clips[0].key };
+  project.applyAudioClip({
+    document,
+    revision,
+    target: layer.key,
+    op: {
+      type: 'create',
+      name: 'Take',
+      path: 'take.wav',
+      channels: 2,
+      durationSeconds: 3,
+      startBeat: 0,
+    },
+  });
+  project.applyAudioClip({ ...clip, op: { type: 'move', startBeat: 2 } });
+  project.applyAudioClip({ ...clip, op: { type: 'trimLeft', startBeat: 1 } });
+  project.applyAudioClip({ ...clip, op: { type: 'trimRight', endBeat: 2 } });
+  project.applyAudioClip({ ...clip, op: { type: 'fadeIn', seconds: 0.1 } });
+  project.applyAudioClip({ ...clip, op: { type: 'fadeOut', seconds: 0.3 } });
+  // @ts-expect-error Fade duration is in seconds.
+  project.applyAudioClip({ ...clip, op: { type: 'fadeOut', endBeat: 3 } });
+}
+
 export function checkScheduledScore(project: BlueProject) {
   const prepared: ScheduledScore = project.prepareScheduledScore();
   const first = prepared.events[0];

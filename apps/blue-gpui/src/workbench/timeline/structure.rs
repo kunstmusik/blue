@@ -17,7 +17,7 @@ pub(super) struct StructureScope {
     document: String,
     revision: u32,
     path: Vec<PlacementKey>,
-    axis: Axis,
+    pub(super) axis: Axis,
     selection: Rc<[String]>,
 }
 
@@ -34,6 +34,7 @@ pub(super) enum StructureMenu {
         pattern: bool,
         piano: bool,
         poly: bool,
+        track: bool,
     },
     Placement {
         target: String,
@@ -53,6 +54,7 @@ enum Choices {
     Create(
         Vec<(&'static str, StructureEdit)>,
         Option<ScoreClipboardRequest>,
+        Option<(String, f64)>,
     ),
     Placement {
         target: String,
@@ -87,6 +89,13 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         self.audio_picker.host_changed(host);
+        if self
+            .audio_gesture
+            .as_ref()
+            .is_some_and(|gesture| Some(gesture.host()) != host)
+        {
+            self.cancel_audio_gesture(cx);
+        }
         if self
             .structure_popup
             .as_ref()
@@ -470,6 +479,7 @@ impl Timeline {
                         pattern,
                         piano,
                         poly,
+                        track,
                     } => {
                         let axis = scope.axis;
                         let Some(t) = s.project.read(cx).transport() else {
@@ -516,7 +526,7 @@ impl Timeline {
                                 },
                             ));
                         }
-                        Choices::Create(options, request)
+                        Choices::Create(options, request, track.then(|| (layer.clone(), start)))
                     }
                     StructureMenu::TrackClip { target } => {
                         if s.clips_copy_source(target).is_none() {
@@ -706,7 +716,7 @@ impl Timeline {
                         &[target],
                     ))
                 }
-                Choices::Create(options, paste) => {
+                Choices::Create(options, paste, audio_target) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
                         let timeline = timeline.clone();
                         let scope = menu_scope.clone();
@@ -722,6 +732,17 @@ impl Timeline {
                             })
                         }
                     });
+                    let menu = match audio_target {
+                        Some((target, start)) => audio::add_audio_item(
+                            menu,
+                            timeline.clone(),
+                            menu_scope.clone(),
+                            generation,
+                            target,
+                            start,
+                        ),
+                        None => menu,
+                    };
                     match paste {
                         Some(request) => menu.separator().item(clipboard("Paste", request, &[])),
                         None => menu,

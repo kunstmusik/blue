@@ -521,7 +521,7 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
-    /// Relink one placed AudioClip from host-verified source metadata.
+    /// Create a Track AudioClip from host-verified metadata or edit a placed clip.
     #[wasm_bindgen(js_name=applyAudioClip)]
     pub fn apply_audio_clip(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::AudioClip(serde_json::from_str(patch)?);

@@ -969,7 +969,19 @@ export interface AudioClipPatch {
   document: string;
   revision: number;
   target: string;
-  op: { type: 'relink'; path: string; channels: 1 | 2; durationSeconds: number };
+  op:
+    | {
+        type: 'create';
+        name: string;
+        path: string;
+        channels: 1 | 2;
+        durationSeconds: number;
+        startBeat: number;
+      }
+    | { type: 'relink'; path: string; channels: 1 | 2; durationSeconds: number }
+    | { type: 'move' | 'trimLeft'; startBeat: number }
+    | { type: 'trimRight'; endBeat: number }
+    | { type: 'fadeIn' | 'fadeOut'; seconds: number };
 }
 
 export interface PatternGridTarget {

@@ -455,6 +455,30 @@ impl BlueData {
         profile: Profile,
         mut notes: super::score::RenderedNotes,
     ) -> Result<String, CompileError> {
+        if notes.qualified_track_audio {
+            for (path, score) in [
+                ("/blueData/tables", self.tables.as_str()),
+                ("/blueData/globalOrcSco/globalSco", self.global_sco.as_str()),
+                ("/blueData/arrangement", instruments.global_sco.as_str()),
+            ] {
+                if !uses_project_track_clock(score) {
+                    return Err(CompileError::new(
+                        path,
+                        "AudioClip playback requires the project tempo map and a single Score section.",
+                    ));
+                }
+            }
+            let points = self.score.timing.active_tempos();
+            if matches!(points, [first, next, ..]
+                if start < first.beat && first.curve == crate::time::Curve::Linear
+                    && first.bpm != next.bpm)
+            {
+                return Err(CompileError::new(
+                    "/blueData/score/timeContext/tempoMap",
+                    "AudioClip playback cannot start before the first point of a tempo ramp.",
+                ));
+            }
+        }
         if end > start {
             let id = instruments.append_end_marker();
             notes
@@ -486,6 +510,21 @@ impl BlueData {
         score.push('e');
         Ok(score)
     }
+}
+
+fn uses_project_track_clock(score: &str) -> bool {
+    // Authored events and tables do not change the project clock. Qualify
+    // only single-line score text with no preprocessing or section control.
+    score.split(['\r', '\n']).all(|line| {
+        let line = line.trim_start_matches([' ', '\t']);
+        line.is_empty()
+            || line.starts_with([';', 'c'])
+            || line.starts_with("//")
+            || (line.starts_with(['i', 'f'])
+                && !line.contains(['#', '$', '\\', '{', '}', '<', '\0'])
+                && !line.contains("/*")
+                && line.bytes().filter(|&byte| byte == b'"').count() % 2 == 0)
+    })
 }
 
 fn opcode_section(project: &str, effects: &str) -> String {

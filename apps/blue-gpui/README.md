@@ -175,6 +175,8 @@ turn off **Copy Imported Media** first. This workflow references the file
 in place. Choose **Refresh Waveform** to read its peaks again. A tooltip
 identifies missing recordings and sampled previews of large files.
 
+Right-click an empty part of a Track and choose **Add AudioClip…** to link a WAV under the same media rules. Drag a clip within its Track, drag its ends to trim or use the two upper handles to set fade lengths. Hold Shift to bypass snap. Escape cancels a drag. Trimmed excerpts and fades require the project clock without competing Score sections or note processors.
+
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play** uses the CSD buffer.
 The source status strip hides in very short windows to preserve editing space.

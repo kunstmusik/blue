@@ -1,5 +1,8 @@
-//! The Score owns the relink request. Its host, placement, selection, project
+//! The Score owns media selection and waveform presentation. Its host, placement, selection, project
 //! revision and grant must still match after both the picker and the worker.
+mod gesture;
+pub(super) use gesture::{ClipGeometry, ClipGesture};
+
 use super::{structure::StructureScope, *};
 use crate::project::WaveformPreview;
 use blue_data::project::{AudioClipEdit, AudioClipMediaView};
@@ -46,7 +49,14 @@ impl Drop for RelinkPicker {
     }
 }
 
-struct Relink {
+#[derive(Clone, Copy)]
+enum MediaChoice {
+    Create { start_beat: f64 },
+    Relink,
+}
+
+struct MediaRequest {
+    choice: MediaChoice,
     scope: StructureScope,
     target: String,
     copy_target: Option<(String, u32)>,
@@ -54,6 +64,39 @@ struct Relink {
     root: PathBuf,
     project_file: Option<PathBuf>,
     token: Arc<AtomicBool>,
+}
+
+pub(super) fn add_audio_item(
+    menu: PopupMenu,
+    timeline: WeakEntity<Timeline>,
+    scope: StructureScope,
+    generation: u64,
+    target: String,
+    start_beat: f64,
+) -> PopupMenu {
+    menu.item(
+        PopupMenuItem::element(|_, _| {
+            div()
+                .debug_selector(|| "score-add-audio-clip".into())
+                .child("Add AudioClip…")
+        })
+        .accessibility_label("Add AudioClip…")
+        .on_click(move |_, window, cx| {
+            let _ = timeline.update(cx, |view, cx| {
+                if view.structure_generation == generation
+                    && view.structure_current(&scope, window, cx)
+                {
+                    view.pick_audio(
+                        scope.clone(),
+                        target.clone(),
+                        MediaChoice::Create { start_beat },
+                        window,
+                        cx,
+                    );
+                }
+            });
+        }),
+    )
 }
 
 pub(super) fn clip_media_items(
@@ -78,7 +121,13 @@ pub(super) fn clip_media_items(
                 if view.structure_generation == generation
                     && view.structure_current(&scope, window, cx)
                 {
-                    view.relink_audio(scope.clone(), target.clone(), window, cx);
+                    view.pick_audio(
+                        scope.clone(),
+                        target.clone(),
+                        MediaChoice::Relink,
+                        window,
+                        cx,
+                    );
                 }
             });
         }),
@@ -102,7 +151,7 @@ pub(super) fn clip_media_items(
 }
 
 impl Timeline {
-    fn track_clip(&self, target: &str) -> Option<&TimelineClip> {
+    pub(super) fn track_clip(&self, target: &str) -> Option<&TimelineClip> {
         self.groups
             .iter()
             .filter(|group| group.kind == "tracks")
@@ -111,17 +160,18 @@ impl Timeline {
             .find(|clip| clip.key.to_opaque_id() == target)
     }
 
-    fn relink_audio(
+    fn pick_audio(
         &mut self,
         scope: StructureScope,
         target: String,
+        choice: MediaChoice,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let project = self.project.read(cx);
         let Some(root) = project.track_audio_root().map(PathBuf::from) else {
             crate::workbench::files::alert(
-                "Open the project with access to its audio folder before relinking a recording.",
+                "Open the project with access to its audio folder before choosing a recording.",
                 window,
                 cx,
             );
@@ -143,14 +193,15 @@ impl Timeline {
         let Some(owner) = self.owner.upgrade() else {
             return;
         };
-        if self.track_clip(&target).is_none()
+        if !self.media_target_exists(&target, choice)
             || owner.read(cx).picking
             || owner.read(cx).competing_project_draft(cx)
             || self.inline_draft_blocked(cx)
         {
             return;
         }
-        let request = Relink {
+        let request = MediaRequest {
+            choice,
             scope,
             target,
             copy_target: self.track_copy_target.clone(),
@@ -165,7 +216,13 @@ impl Timeline {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Relink Audio File".into()),
+            prompt: Some(
+                match choice {
+                    MediaChoice::Create { .. } => "Add Audio Clip",
+                    MediaChoice::Relink => "Relink Audio File",
+                }
+                .into(),
+            ),
         });
         let host = window.window_handle();
         let executor = cx.background_executor().clone();
@@ -178,7 +235,7 @@ impl Timeline {
             let current = host.update(cx, |_, window, cx| {
                 timeline
                     .upgrade()
-                    .is_some_and(|view| view.read(cx).relink_current(&request, window, cx))
+                    .is_some_and(|view| view.read(cx).media_request_current(&request, window, cx))
             });
             if !matches!(current, Ok(true)) {
                 return;
@@ -208,14 +265,29 @@ impl Timeline {
             };
             let _ = host.update(cx, |_, window, cx| {
                 let _ = timeline.update(cx, |view, cx| {
-                    view.finish_relink(request, result, window, cx)
+                    view.finish_media_request(request, result, window, cx)
                 });
             });
         })
         .detach();
     }
 
-    fn relink_current(&self, request: &Relink, window: &Window, cx: &App) -> bool {
+    fn media_target_exists(&self, target: &str, choice: MediaChoice) -> bool {
+        match choice {
+            MediaChoice::Create { .. } => {
+                self.path.is_empty()
+                    && self
+                        .groups
+                        .iter()
+                        .filter(|group| group.kind == "tracks")
+                        .flat_map(|group| &group.layers)
+                        .any(|layer| layer.key.to_opaque_id() == target)
+            }
+            MediaChoice::Relink => self.track_clip(target).is_some(),
+        }
+    }
+
+    fn media_request_current(&self, request: &MediaRequest, window: &Window, cx: &App) -> bool {
         let project = self.project.read(cx);
         !request.token.load(Ordering::Acquire)
             && self.track_copy_target == request.copy_target
@@ -223,21 +295,21 @@ impl Timeline {
             && project.track_audio_root() == Some(request.root.as_path())
             && project.path() == request.project_file.as_deref()
             && self.structure_current(&request.scope, window, cx)
-            && self.track_clip(&request.target).is_some()
+            && self.media_target_exists(&request.target, request.choice)
             && self
                 .owner
                 .upgrade()
                 .is_some_and(|owner| !owner.read(cx).competing_project_draft(cx))
     }
 
-    fn finish_relink(
+    fn finish_media_request(
         &mut self,
-        request: Relink,
+        request: MediaRequest,
         result: Result<blue_host::TrackAudioFile, String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.relink_current(&request, window, cx) {
+        if !self.media_request_current(&request, window, cx) {
             return;
         }
         self.audio_picker.cancel();
@@ -246,18 +318,30 @@ impl Timeline {
                 let Some(history) = self.project.read(cx).history() else {
                     return;
                 };
-                let patch = history.document().audio_clip_patch(
-                    request.target,
-                    AudioClipEdit::Relink {
+                let edit = match request.choice {
+                    MediaChoice::Create { start_beat } => AudioClipEdit::Create {
+                        name: std::path::Path::new(&media.path)
+                            .file_stem()
+                            .and_then(std::ffi::OsStr::to_str)
+                            .filter(|name| !name.trim().is_empty())
+                            .unwrap_or("Audio Clip")
+                            .to_owned(),
+                        path: media.path,
+                        channels: media.channels,
+                        duration_seconds: media.duration_seconds,
+                        start_beat,
+                    },
+                    MediaChoice::Relink => AudioClipEdit::Relink {
                         path: media.path,
                         channels: media.channels,
                         duration_seconds: media.duration_seconds,
                     },
-                );
+                };
+                let patch = history.document().audio_clip_patch(request.target, edit);
                 cx.emit(ProjectOperation::AudioClip(patch));
             }
             Err(error) => crate::workbench::files::alert(
-                &format!("Cannot relink audio file. {error}"),
+                &format!("Cannot use audio file. {error}"),
                 window,
                 cx,
             ),
@@ -280,11 +364,12 @@ impl Timeline {
         &self,
         clip: &TimelineClip,
         bounds: (f64, f64),
+        media: &AudioClipMediaView,
         selected: bool,
         cx: &App,
     ) -> impl IntoElement + use<> {
         let project = self.project.read(cx);
-        let preview = project.waveform(&clip.media.path);
+        let preview = project.waveform(&media.path);
         let label = match preview {
             Some(WaveformPreview::Missing) => format!("{} (missing audio)", clip.name),
             Some(WaveformPreview::Ready(data)) if data.sampled => {
@@ -296,7 +381,7 @@ impl Timeline {
             (Some(WaveformPreview::Ready(data)), Some(clock)) => Some(
                 waveform(
                     data.clone(),
-                    clip.media.clone(),
+                    media.clone(),
                     bounds,
                     clock.project_time_context(),
                     bar::wave_color(clip.color, selected),

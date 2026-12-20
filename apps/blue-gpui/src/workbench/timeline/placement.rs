@@ -472,6 +472,7 @@ impl Timeline {
     }
 
     pub(super) fn cancel_placement(&mut self, cx: &mut Context<Self>) {
+        self.cancel_audio_gesture(cx);
         if self.placement.take().is_some() {
             cx.notify();
         }

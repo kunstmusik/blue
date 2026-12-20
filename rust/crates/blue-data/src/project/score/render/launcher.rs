@@ -63,6 +63,7 @@ fn generation<'a, 'h>(session: &'a mut Session<'h>) -> Generation<'a, 'h> {
         next: None,
         window: (0., -1.),
         voice_bytes: 0,
+        qualified_track_audio: false,
         track: None,
         track_instrument: None,
         private: vec![],

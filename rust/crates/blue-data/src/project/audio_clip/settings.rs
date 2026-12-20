@@ -1,7 +1,7 @@
 use super::{Element, Result, TimeValue, Writer};
 use crate::project::xml::number;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Excerpt {
     mode: String,
     end: f64,
@@ -9,6 +9,32 @@ pub(super) struct Excerpt {
 }
 
 impl Excerpt {
+    pub(super) fn original(end: f64) -> Self {
+        Self {
+            mode: "original".into(),
+            end,
+            bpm: None,
+        }
+    }
+
+    pub(super) fn source_delta(&self, beats: f64, seconds: f64) -> f64 {
+        if self.synchronized() {
+            beats * (60. / self.bpm.expect("validated source tempo"))
+        } else {
+            seconds
+        }
+    }
+
+    pub(super) fn set_source_end(&mut self, start: f64, end: f64) -> TimeValue {
+        self.end = end;
+        let length = end - start;
+        if self.synchronized() {
+            TimeValue::Beats(length * (self.bpm.expect("validated source tempo") / 60.))
+        } else {
+            TimeValue::Seconds(length)
+        }
+    }
+
     pub(super) fn read(
         node: &Element,
         start: f64,

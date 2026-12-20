@@ -1,25 +1,132 @@
 //! Track layout uses authored references and host-provided counts.
-use super::{Group, Score, SoundLayer};
-use crate::project::{
-    BlueData, ChangeKind, EditError, ProjectDocument, audio_clip::AudioClipAction, mixer::Entry,
+use super::{
+    Group, Score, SoundLayer,
+    nodes::{ScoreNode, ScoreNodeKind},
 };
-use std::collections::{HashMap, HashSet};
+use crate::project::{
+    BlueData, ChangeKind, EditError, ProjectDocument, SelectionChange,
+    audio_clip::{AudioClip, AudioClipAction, AudioClipEdit, AudioClipMediaView},
+    clips::Item,
+    editing::{identity::Kind, target_key},
+    mixer::Entry,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 impl ProjectDocument {
+    /// Resolve one current Track placement, including a newly restored clip.
+    pub fn audio_clip_path(&self, target: &str) -> Option<&str> {
+        let (_, path) = self.placed_clip_address(target).ok()?;
+        Some(self.project()?.score.placed_clip(&path)?.file())
+    }
+
+    pub fn preview_audio_clip(
+        &self,
+        target: &str,
+        edit: &AudioClipEdit,
+    ) -> Result<((f64, f64), AudioClipMediaView), EditError> {
+        if matches!(edit, AudioClipEdit::Create { .. }) {
+            return Err(EditError::InvalidClipTarget);
+        }
+        let (_, path) = self.placed_clip_address(target)?;
+        let score = &self.project().ok_or(EditError::NoProject)?.score;
+        let context = score.time_context();
+        let clip = score
+            .placed_clip(&path)
+            .ok_or(EditError::MissingClipTarget)?;
+        let replacement = clip.edited(edit, context)?;
+        Ok((replacement.edit_bounds(context)?, replacement.media_view()))
+    }
+
     pub(in crate::project) fn swap_audio_clip(
         &mut self,
         target: &str,
         action: &mut AudioClipAction,
     ) -> Result<Option<ChangeKind>, EditError> {
-        let (_, path) = self.placed_clip_address(target)?;
-        let clip = self
-            .current
-            .as_mut()
-            .ok_or(EditError::NoProject)?
-            .score
-            .placed_clip_mut(&path)
-            .ok_or(EditError::MissingClipTarget)?;
-        action.swap(clip)
+        let document = Arc::from(self.document.as_str());
+        let fresh = matches!(action, AudioClipAction::Edit(AudioClipEdit::Create { .. }));
+        let (track, keys, clip) = match action {
+            AudioClipAction::Edit(edit @ AudioClipEdit::Create { .. }) => {
+                let score = &self.project().ok_or(EditError::NoProject)?.score;
+                let track = target
+                    .strip_prefix("layer:")
+                    .and_then(|id| target_key(&self.document, id))
+                    .ok_or(EditError::InvalidLayerTarget)?;
+                let path = self
+                    .identities
+                    .score_path(track, Kind::Layer)
+                    .ok_or(EditError::MissingLayerTarget)?;
+                if !matches!(path.as_slice(), [group, _] if matches!(score.groups.get(*group), Some(Group::Tracks { .. })))
+                {
+                    return Err(EditError::InvalidLayerTarget);
+                }
+                let clip = AudioClip::from_audio_edit(edit)?;
+                clip.edit_bounds(score.time_context())?;
+                let keys =
+                    self.identities
+                        .allocate_score_branch(ScoreNode(ScoreNodeKind::Clip {
+                            clip: &clip,
+                            slot: 0,
+                        }))?;
+                (track, keys, Box::new(clip))
+            }
+            AudioClipAction::Reinsert { track, keys, clip } => (*track, keys.clone(), clip.clone()),
+            AudioClipAction::Remove { track, key } => {
+                let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+                let (keys, clip, target) = project.score.detach_clip_copy(
+                    &mut self.identities,
+                    &document,
+                    *track,
+                    *key,
+                    true,
+                );
+                let Item::Audio(clip) = clip else {
+                    unreachable!("history owns an AudioClip")
+                };
+                *action = AudioClipAction::Reinsert {
+                    track: *track,
+                    keys,
+                    clip,
+                };
+                self.identities.debug_validate(project);
+                return Ok(Some(ChangeKind::Selection(SelectionChange::Removed {
+                    targets: vec![target],
+                })));
+            }
+            _ => {
+                let (_, path) = self.placed_clip_address(target)?;
+                let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+                let clock = project.score.context.clone();
+                let clip = project
+                    .score
+                    .placed_clip_mut(&path)
+                    .ok_or(EditError::MissingClipTarget)?;
+                return action.swap(clip, &clock);
+            }
+        };
+        let key = keys.id();
+        let project = self.current.as_mut().ok_or(EditError::NoProject)?;
+        let target = project.score.append_clip_copy(
+            &mut self.identities,
+            &document,
+            track,
+            keys,
+            Item::Audio(clip),
+        );
+        if fresh && project.checked_save_xml().is_err() {
+            project
+                .score
+                .detach_clip_copy(&mut self.identities, &document, track, key, true);
+            self.identities.debug_validate(project);
+            return Err(EditError::InvalidAudioClipGeometry);
+        }
+        self.identities.debug_validate(project);
+        *action = AudioClipAction::Remove { track, key };
+        Ok(Some(ChangeKind::Selection(SelectionChange::Added {
+            targets: vec![target],
+        })))
     }
 
     /// Distinct authored Track audio paths in score order.

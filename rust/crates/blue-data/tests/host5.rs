@@ -117,7 +117,7 @@ fn seek_and_validation() {
 }
 
 #[test]
-fn tracks_require_unprocessed_audio() {
+fn tracks_allow_fades_but_reject_unsupported_processing_before_dispatch() {
     let tracks = r#"<trackLayerGroup uniqueId="group"><tracks><track uniqueId="track">
         <audioClip><audioFile>media/room.wav</audioFile><duration>1</duration><looping>false</looping></audioClip>
     </track></tracks></trackLayerGroup></score>"#;
@@ -130,8 +130,17 @@ fn tracks_require_unprocessed_audio() {
     );
     assert!(
         load(&xml.replace("<looping>false</looping>", "<fadeOut>0.1</fadeOut>"))
-            .compile_with_host(false, &mut |_| panic!())
-            .is_err()
+            .compile_with_host(false, &mut |_| Ok(audio_reply()))
+            .unwrap()
+            .contains("aFadeOut")
+    );
+    assert!(
+        load(&xml.replace(
+            "<looping>false</looping>",
+            r#"<audioProcessing version="1" gainDb="3"/>"#
+        ))
+        .compile_with_host(false, &mut |_| panic!())
+        .is_err()
     );
 }
 

@@ -329,6 +329,7 @@ pub(super) struct Timeline {
         std::rc::Weak<std::cell::Cell<Option<gpui_kit::component::dialog::DialogId>>>,
     structure_generation: u64,
     audio_picker: audio::RelinkPicker,
+    audio_gesture: Option<audio::ClipGesture>,
     structure_popup: Option<structure::OpenMenu>,
     manager: Option<manager::OpenManager>,
     layer_activity: Option<LayerActivity>,
@@ -372,7 +373,7 @@ impl Timeline {
     ) -> Self {
         cx.subscribe(
             &project,
-            |this, project, _: &crate::project::ScoreChanged, cx| {
+            |this, project, change: &crate::project::ScoreChanged, cx| {
                 let Some(history) = project.read(cx).history() else {
                     return;
                 };
@@ -385,8 +386,17 @@ impl Timeline {
                     .replace(history.document().score_timing().ok());
                 let depth = this.resolve_path().1;
                 this.path.truncate(depth);
+                let revision = history.document().revision();
                 this.cancel_placement(cx);
-                this.track_copy_target = None;
+                this.track_copy_target = change
+                    .added_clip
+                    .clone()
+                    .or_else(|| this.track_copy_target.take().map(|(target, _)| target))
+                    .and_then(|target| {
+                        this.track_clip(&target)
+                            .is_some()
+                            .then_some((target, revision))
+                    });
                 this.cancel_layer_activity(cx);
                 #[cfg(test)]
                 {
@@ -453,6 +463,7 @@ impl Timeline {
             paste_dialog: Default::default(),
             structure_generation: 0,
             audio_picker: Default::default(),
+            audio_gesture: None,
             structure_popup: None,
             manager: None,
             layer_activity: None,
@@ -785,7 +796,9 @@ impl Timeline {
             }
         };
         let clip_bounds = |clip: &TimelineClip, bounds| {
-            if self.multi.active() {
+            if let Some((bounds, _)) = self.audio_preview(&clip.key.to_opaque_id()) {
+                bounds
+            } else if self.multi.active() {
                 self.multi.bounds(&clip.key.to_opaque_id(), bounds)
             } else {
                 bounds
@@ -800,18 +813,19 @@ impl Timeline {
         );
         // Previews may change overlap. Keep the committed row heights so
         // captured vertical geometry and the viewport do not move with them.
-        let height_lanes = if self.placement.is_some() || self.multi.active() {
-            axis.lanes(
-                layer
-                    .objects
-                    .iter()
-                    .map(|item| (item.start_beat, item.duration_beats))
-                    .chain(clips.iter().map(|(_, bounds)| *bounds)),
-            )
-            .1
-        } else {
-            count
-        };
+        let height_lanes =
+            if self.placement.is_some() || self.audio_gesture.is_some() || self.multi.active() {
+                axis.lanes(
+                    layer
+                        .objects
+                        .iter()
+                        .map(|item| (item.start_beat, item.duration_beats))
+                        .chain(clips.iter().map(|(_, bounds)| *bounds)),
+                )
+                .1
+            } else {
+                count
+            };
         let minimum = height_lanes as u64 * 18;
         let row_height = self
             .layer_height(layer)
@@ -852,6 +866,7 @@ impl Timeline {
                     pattern: layer.accepts_new_pattern_object,
                     piano: layer.accepts_new_piano_roll,
                     poly: layer.accepts_new_poly_object,
+                    track: section.kind == "tracks",
                 },
                 cx,
             )
@@ -965,7 +980,9 @@ impl Timeline {
                     .children(clips.iter().enumerate().map(|(i, (clip, authored))| {
                         let id = clip.key.to_opaque_id();
                         let copy_focused = self.is_track_copy_target(&id, cx);
-                        let bounds = bounds(clip_bounds(clip, *authored), lanes[objects.len() + i]);
+                        let preview = self.audio_preview(&id);
+                        let clip_time = clip_bounds(clip, *authored);
+                        let bounds = bounds(clip_time, lanes[objects.len() + i]);
                         let element = div()
                             .id(SharedString::from(id.clone()))
                             .when(copy_focused, |el| el.track_focus(&self.track_copy_focus))
@@ -981,21 +998,22 @@ impl Timeline {
                             })
                             .child(self.audio_clip_bar(
                                 clip,
-                                clip_bounds(clip, *authored),
+                                clip_time,
+                                preview.map_or(&clip.media, |(_, media)| media),
                                 self.multi.selected(&id) || copy_focused,
                                 cx,
                             ));
                         if let Some(scope) = &scope {
-                            let target = id.clone();
-                            let element = element.on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
-                                    if !this.settle_timeline_draft_on_press(window, cx) {
-                                        window.prevent_default();
-                                        cx.stop_propagation();
-                                        this.focus_track_copy(target.clone(), window, cx);
-                                    }
-                                }),
+                            let element = self.audio_clip_input(
+                                element,
+                                scope,
+                                clip,
+                                audio::ClipGeometry {
+                                    bounds: clip_time,
+                                    width: bounds.size.width,
+                                    rem: paint.rem,
+                                },
+                                cx,
                             );
                             self.structure_menu(
                                 element,
@@ -1132,6 +1150,7 @@ impl Render for Timeline {
             self.work.renders += 1;
         }
         self.invalidate_placement(window, cx);
+        self.invalidate_audio_gesture(window, cx);
         self.invalidate_layer_activity(window, cx);
         self.invalidate_automation(window, cx);
         self.invalidate_curve_gesture(window, cx);
@@ -1166,6 +1185,7 @@ impl Render for Timeline {
         let cue = self.reveal_zero.then_some(0.);
         let viewport_ready = viewport_rem > 0.;
         let can_reveal = self.gesture.is_none()
+            && self.audio_gesture.is_none()
             && self.marker_activity.is_none()
             && self.timing_rows.drag_axis().is_none()
             && self.placement.is_none()
@@ -1196,6 +1216,7 @@ impl Render for Timeline {
                 .marker_activity
                 .as_ref()
                 .and_then(MarkerActivity::drag_axis))
+            .or_else(|| self.audio_gesture.as_ref().map(audio::ClipGesture::axis))
             .or_else(|| self.placement_axis())
             .or_else(|| self.multi.axis())
             .or(menu_axis)
@@ -1422,6 +1443,7 @@ impl Render for Timeline {
                     .track_scroll(&self.scroll)
                     .child(body)
                     .child(self.placement_pointer_events(cx))
+                    .child(self.audio_pointer_events(cx))
                     .child(self.layer_resize_events(cx))
                     .child(
                         canvas(

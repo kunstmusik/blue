@@ -89,6 +89,33 @@ test(
     assert.notEqual(track().clips[0].key, clips[0].key);
     assert.equal(doc.saveXml(), saved);
 
+    const create = {
+      ...live({
+        type: 'create',
+        name: 'Take',
+        path: 'take.wav',
+        channels: 1,
+        durationSeconds: 1,
+        startBeat: 3,
+      }),
+      target: track().key,
+    };
+    assert.equal(doc.applyAudioClip(create), true);
+    const createdClip = track().clips.at(-1);
+    assert.equal(createdClip.startBeat, 3);
+    assert.equal(createdClip.durationBeats, 2);
+    assert.equal(
+      doc.applyAudioClip({ ...live({ type: 'trimRight', endBeat: 4 }), target: createdClip.key }),
+      true,
+    );
+    assert.equal(
+      doc.applyAudioClip({ ...live({ type: 'fadeOut', seconds: 0.1 }), target: createdClip.key }),
+      true,
+    );
+    const trimmedClip = track().clips.at(-1);
+    assert.equal(trimmedClip.key, createdClip.key);
+    assert.equal(trimmedClip.durationBeats, 1);
+
     const [clip] = track().clips;
     const relink = () => ({
       ...live({ type: 'relink', path: 'media/take.wav', channels: 2, durationSeconds: 4 }),
