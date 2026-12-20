@@ -1218,6 +1218,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         patternGridSteps,
         pianoRollSteps,
         arrangementSteps,
+        automation,
         mixerSteps,
         meters,
       }) => {
@@ -1244,6 +1245,35 @@ export function exerciseProjects(Project, cases, { canonical, voice }) {
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
+        if (automation) {
+          const state = () => ({
+            xml: handle.saveXml(),
+            ...compilePair(handle, () => handle.saveXml()),
+          });
+          const before = state();
+          const { document, revision, layers, parameters } = JSON.parse(
+            handle.automationSnapshot(),
+          );
+          const { owner, id } = parameters.find((p) => p.id === 'study-gain');
+          if (
+            !handle.applyAutomation(
+              JSON.stringify({
+                document,
+                revision,
+                layer: layers[0].id,
+                op: { type: 'assign', owner, id, enable: true },
+              }),
+            )
+          )
+            throw new Error('No assignment');
+          const after = state();
+          if (
+            !JSON.parse(handle.loadXml(after.xml, name, prefix)).ok ||
+            JSON.stringify(state()) !== JSON.stringify(after)
+          )
+            throw new Error('Automation reload');
+          return { report, automation: [before, after] };
+        }
         if (mixerSteps) return { report, mixer: exerciseMixer(handle, mixerSteps) };
         if (meters) return { report, meters: exerciseMeters(handle, name, report.diagnostics) };
         let reopen;

@@ -427,6 +427,56 @@ mod tests {
     }
 
     #[test]
+    fn automation_change_survives_save_conflict_and_undo_redo() {
+        use blue_data::project::AutomationEdit;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("gain.blue");
+        fs::write(
+            &file,
+            include_str!("../../../../rust/fixtures/automation-gain.blue"),
+        )
+        .unwrap();
+        let mut session = ProjectSession::open(file.clone(), true, None, None);
+        let original = xml(&session);
+        let doc = session.document().unwrap();
+        let state = doc.automation_snapshot();
+        let gain = state
+            .parameters
+            .iter()
+            .find(|p| p.id == "study-gain")
+            .unwrap();
+        let op = AutomationEdit::Assign {
+            owner: gain.owner.clone(),
+            id: gain.id.clone(),
+            enable: true,
+        };
+        let label = op.label();
+        let patch = doc.automation_patch(state.layers[0].id.clone(), op);
+        let edit = Edit::Operation(ProjectOperation::Automation(patch), label, None);
+        fs::write(&file, "other").unwrap();
+        let stops = std::cell::Cell::new(0);
+        let stop = || stops.set(stops.get() + 1);
+        let result = session.execute(edit, Some(Save::Existing), stop).unwrap();
+        assert!(result.publication.is_err());
+        assert_eq!(fs::read_to_string(&file).unwrap(), "other");
+        assert_eq!(stops.get(), 1);
+        assert_eq!(session.history().unwrap().undo_label(), Some(label));
+        let assigned = xml(&session);
+        assert_ne!(assigned, original);
+        session.execute(Edit::Undo, None, stop).unwrap();
+        assert_eq!(xml(&session), original);
+        assert!(!session.history().unwrap().dirty());
+        let copy = dir.path().join("copy.blue");
+        let result = session
+            .execute(Edit::Redo, Some(Save::New(&copy)), stop)
+            .unwrap();
+        assert_eq!(result.publication.unwrap(), Publication::Retargeted);
+        assert_eq!(stops.get(), 3);
+        assert_eq!(xml(&ProjectSession::open(copy, true, None, None)), assigned);
+        assert!(!session.history().unwrap().dirty());
+    }
+
+    #[test]
     fn bypass_uses_one_history_step_and_only_stops_a_changed_project() {
         use blue_data::project::{EditError, MixerEdit};
         let dir = tempfile::tempdir().unwrap();

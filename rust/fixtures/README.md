@@ -1,5 +1,9 @@
 # Rust project fixtures
 
+`automation-gain.blue` is an original GPL-3.0-or-later test derived here from
+the insert study. The six-beat sine has half amplitude on the right. Its Master
+gain retains a disabled −6 to −18 dB ramp. Assign `study-gain` to enable it.
+
 The portable tests, desktop tests and live differential checks use these shared
 projects. They contain Blue-authored test data under
 [GPL-3.0-or-later](../../LICENSE). This directory records the paths relative to the

@@ -1,6 +1,10 @@
 //! In-memory .blue models. File access, application state and playback belong to the host.
 mod audio_clip;
+mod automation;
 mod auxiliary;
+pub use automation::{
+    AutomationEdit, AutomationLayer, AutomationParameter, AutomationPatch, AutomationSnapshot,
+};
 mod blue_x7;
 mod bsb;
 pub use bsb::{
@@ -293,9 +297,8 @@ impl BlueData {
             ));
         }
         let score = Score::read(
-            root.required("score")?,
-            root.one("soundObjectLibrary"),
-            root.one("noteProcessorChainMap"),
+            &root,
+            id_prefix,
             properties
                 .sample_rate
                 .trim()

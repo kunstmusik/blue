@@ -1,5 +1,15 @@
 # Project editing evidence
 
+## Phase 66 Score automation assignments
+
+At base `acb2d8747`, the MIT Blue data parameter catalog, mixer collection, line palette and Electron Score automation commands supplied the reference. [The owner inventory](../../../rust/crates/blue-data/src/project/automation/owners.rs) uses existing document keys for instruments, Track rows, channels, effects and sends. Row order follows the keyed Score walk, including nested PolyObjects. Track controls need their own row. Linked mixer controls are also available there. Disabled owners remain identifiable. Pan follows panning eligibility and stays outside the chooser.
+
+[Assignment tests](../../../rust/crates/blue-data/tests/score_automation.rs) and [owner cases](../../../rust/crates/blue-data/tests/score_automation_owners.rs) cover source and destination membership, color, manual/fixed values, linked sends, ambiguous owners, same-name inserts, cleanup, identity reservation, collation, stale input and inverse replay. The desktop session test commits before a conflicting save, stops obsolete playback, reverses to the savepoint, redoes, saves to a new path and reopens. Existing draft and history tests cover cancellation and branch retention. [JS usage](../../../rust/js/README.md) documents the revision-bound command. Local selection and gesture state stay outside the operation.
+
+Independent review reproduced positional payload acceptance, same-row enablement being skipped, ambiguous menu entries and Track IDs capturing dangling references. Regression cases now cover all four. Two additional reload hazards warranted conservative handling. An off-grid BSB seed snaps immediately as it would on XML read (0.41 at 0.10 becomes 0.4). Electron initially clamps the value. A disabled widget with a leftover parameter cannot silently acquire automation permission through assignment. This differs from the reference's implicit enablement on reload.
+
+The staged `rust/dev.mjs verify` and `ui-verify` suites passed, including 55 JS tests, strict consumer types, 673 desktop tests and both desktop feature builds. The standalone export built and staged the new fixture without Electron packages. The license inventories matched 34 portable and 871 desktop declarations. The original gain study and Rust edits stay in GPL-3.0-or-later scope with the existing MIT Blue data attribution. No dependency or bundle changes.
+
 ## Ownership and identity
 
 [ProjectDocument](../../../rust/crates/blue-data/src/project/editing.rs) owns the current project, a load identity and a revision. A successful load allocates a new identity even for identical XML or a reused prefix within one runtime. Hosts supply a fresh prefix across runtimes. History copies retain the same logical identity. Nothing about selection, drafts or history is serialized.

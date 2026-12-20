@@ -217,16 +217,10 @@ pub(super) fn prepare_removal(
     }) {
         return Err(EditError::ArrangementMixerReference);
     }
-    let parameters = assignment.instrument.parameters();
-    let x7_parameters = assignment
-        .instrument
-        .blue_x7
-        .as_ref()
-        .map(|voice| voice.parameters(0.));
+    let parameters = assignment.instrument.automation_parameters();
     let ids: HashSet<_> = parameters
         .iter()
         .map(|parameter| parameter.id.as_str())
-        .chain(x7_parameters.iter().flatten().map(|(id, _, _)| id.as_str()))
         .collect();
     if parameters
         .iter()

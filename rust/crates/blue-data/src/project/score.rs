@@ -1,6 +1,7 @@
 //! Score XML follows the MIT TypeScript contract in `score/score.ts` and
 //! `sound-objects/` at `d88265794`.
 
+pub(super) mod automation;
 mod generators;
 mod group;
 mod jmask;
@@ -25,6 +26,7 @@ use generators::PatternGrid;
 use processors::Chain;
 use std::collections::{HashMap, HashSet};
 
+use super::instrument::GenericInstrument;
 use super::timing::{MAX_SAFE_INTEGER, ScoreTiming, TimeState};
 use super::xml::{Element, Result, Writer};
 use crate::time::TimeContext;
@@ -48,6 +50,36 @@ const BASIC_FIELDS: &[&str] = &[
     "repeatPoint",
     PROCESSORS,
 ];
+
+fn track_instrument_prefix(root: &Element, id_prefix: &str) -> String {
+    fn reserve(node: &Element, namespace: &str, occupied: &mut HashSet<usize>) {
+        let id = match node.name.as_str() {
+            "parameter" => node.attr("uniqueId"),
+            "parameterId" => node.text().ok(),
+            _ => None,
+        };
+        if let Some((ordinal, _)) = id
+            .and_then(|id| id.strip_prefix(namespace))
+            .and_then(|suffix| suffix.split_once('-'))
+            && let Ok(ordinal) = ordinal.parse()
+        {
+            occupied.insert(ordinal);
+        }
+        for child in &node.children {
+            reserve(child, namespace, occupied);
+        }
+    }
+
+    // A synthesized ID must never give an existing reference a new target.
+    // Leave room for both BSB and BlueX7 loaders to append their own suffixes.
+    let namespace = format!("{id_prefix}-track-");
+    let mut occupied = HashSet::new();
+    reserve(root, &namespace, &mut occupied);
+    let ordinal = (0..occupied.len())
+        .find(|ordinal| !occupied.contains(ordinal))
+        .unwrap_or(occupied.len());
+    format!("{namespace}{ordinal}")
+}
 
 #[derive(Clone, Debug)]
 pub(super) struct Score {
@@ -198,12 +230,12 @@ impl Score {
     }
 
     pub(super) fn read(
-        node: &Element,
-        library: Option<&Element>,
-        presets: Option<&Element>,
+        root: &Element,
+        id_prefix: &str,
         sample_rate: u32,
         warnings: &mut Vec<Issue>,
     ) -> Result<Self> {
+        let node = root.required("score")?;
         node.shape(
             &["trackLayerMuteSoloMode"],
             &[
@@ -247,13 +279,18 @@ impl Score {
         })?);
         let mut groups = Vec::new();
         let mut ids = HashSet::new();
+        let mut track_prefix = None;
         for group in &node.children {
             match group.name.as_str() {
                 "soundObject" | "polyObject" => groups.push(Group::Poly(Box::new(Object::read(
                     group, true, false, &context, warnings,
                 )?))),
                 "trackLayerGroup" => {
-                    groups.push(Group::read_tracks(group, &mut ids, &context, warnings)?)
+                    let prefix = track_prefix
+                        .get_or_insert_with(|| track_instrument_prefix(root, id_prefix));
+                    groups.push(Group::read_tracks(
+                        group, &mut ids, &context, prefix, warnings,
+                    )?)
                 }
                 "patternsLayerGroup" => {
                     groups.push(Group::Patterns(patterns::Patterns::read(
@@ -267,7 +304,12 @@ impl Score {
             return Err(node.unsupported("score without layer groups"));
         }
         let mut historical_ids = HashMap::new();
-        let mut library = read_library(library, &context, &mut historical_ids, warnings)?;
+        let mut library = read_library(
+            root.one("soundObjectLibrary"),
+            &context,
+            &mut historical_ids,
+            warnings,
+        )?;
         // Resolve by original ordinal only for entries lacking objRefId.
         // Persist the stable ID, so reordering a saved library is safe.
         if !historical_ids.is_empty() {
@@ -300,7 +342,7 @@ impl Score {
             library,
             historical_ids,
             chain: Chain::read(node)?,
-            presets: Chain::read_map(presets)?,
+            presets: Chain::read_map(root.one("noteProcessorChainMap"))?,
         })
     }
 
@@ -317,6 +359,36 @@ impl Score {
                     .filter_map(move |l| l.id.as_deref().map(|id| (group, id)))
             })
     }
+    pub(super) fn instrument_track_layers(
+        &self,
+    ) -> impl Iterator<Item = (usize, usize, &str, &str, &SoundLayer)> {
+        self.groups.iter().enumerate().flat_map(|(group, entry)| {
+            let (group_id, layers) = match entry {
+                Group::Tracks { id, layers, .. } => (id.as_str(), layers.as_slice()),
+                _ => ("", &[][..]),
+            };
+            layers.iter().enumerate().filter_map(move |(row, layer)| {
+                Some((group, row, group_id, layer.id.as_deref()?, layer))
+            })
+        })
+    }
+
+    pub(super) fn track_instruments(&self) -> impl Iterator<Item = (&str, &GenericInstrument)> {
+        self.instrument_track_layers()
+            .filter_map(|(_, _, _, id, layer)| Some((id, layer.instrument.as_deref()?)))
+    }
+
+    pub(super) fn track_instrument_mut(
+        &mut self,
+        group: usize,
+        row: usize,
+    ) -> Option<&mut GenericInstrument> {
+        let Group::Tracks { layers, .. } = self.groups.get_mut(group)? else {
+            return None;
+        };
+        layers.get_mut(row)?.instrument.as_deref_mut()
+    }
+
     pub(super) fn track_routing_keys(&self) -> impl Iterator<Item = &str> {
         self.groups
             .iter()
@@ -1036,9 +1108,9 @@ impl PolyObject {
 }
 
 #[derive(Clone, Debug)]
-struct SoundLayer {
+pub(super) struct SoundLayer {
     id: Option<String>,
-    name: String,
+    pub(super) name: String,
     muted: bool,
     solo: bool,
     height_index: i64,
@@ -1048,6 +1120,7 @@ struct SoundLayer {
     objects: Vec<Object>,
     automation_ids: Vec<String>,
     automation_selection: i64,
+    pub(super) instrument: Option<Box<GenericInstrument>>,
     // Track-only entries, each positioned by the number of preceding SoundObjects.
     audio: Vec<(usize, super::audio_clip::AudioClip)>,
 }
@@ -1070,7 +1143,7 @@ impl SoundLayer {
         };
         let mut fields = vec!["backgroundColor", PROCESSORS, "soundObject", "parameterId"];
         if id.is_some() {
-            fields.push("audioClip");
+            fields.extend(["instrument", "audioClip"]);
         }
         node.shape(
             &attrs,
@@ -1107,7 +1180,7 @@ impl SoundLayer {
         }
         // Layer automation stores display references. The actual curves live on
         // their instrument or mixer parameters. Selection addresses the sorted list.
-        automation_ids.sort_by_cached_key(|id| id.to_lowercase());
+        automation::sort_ids(&mut automation_ids);
         let automation_selection = node
             .attr("automationSelectedIndex")
             .map(|_| node.attr_int("automationSelectedIndex", -1, MAX_SAFE_INTEGER))
@@ -1146,6 +1219,7 @@ impl SoundLayer {
                 .unwrap_or(-12566464),
             chain: Chain::read(node)?,
             objects,
+            instrument: None,
             audio,
         })
     }
@@ -1173,6 +1247,9 @@ impl SoundLayer {
         writer.open(tag, &attrs);
         writer.leaf("backgroundColor", self.background_color);
         self.chain.write(writer);
+        if let Some(instrument) = &self.instrument {
+            instrument.write(writer);
+        }
         let mut audio = self.audio.iter().peekable();
         for (i, o) in self.objects.iter().enumerate() {
             while let Some((_, clip)) = audio.next_if(|(before, _)| *before == i) {

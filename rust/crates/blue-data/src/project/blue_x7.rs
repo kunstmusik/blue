@@ -1,8 +1,13 @@
-//! BlueX7 voice and fixed controls. Based on MIT instruments/blue-x7.ts and
+//! BlueX7 voice, descriptor reconciliation, and automation. Based on MIT instruments/blue-x7.ts and
 //! parameter-catalog.ts at d88265794. Java's six operators each carry sync
 //! and pitch sensitivity, but the renderer shares operator 1's controls.
 mod target;
-use super::xml::{Element, Issue, Result, Writer};
+#[cfg(test)]
+mod tests;
+use super::{
+    mixer::{Parameter, Resolution},
+    xml::{Element, Issue, Result, Writer},
+};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Debug)]
@@ -11,14 +16,14 @@ pub(super) struct BlueX7 {
     pub enabled: bool,
     comment: String,
     post: String,
-    params: Vec<Control>,
+    params: Vec<Parameter>,
+    slots: [Option<usize>; 155],
     sync: [i64; 6],
     pitch: [i64; 6],
 }
 
 #[derive(Clone, Debug)]
 struct Control {
-    id: String,
     key: String,
     label: String,
     min: i64,
@@ -27,6 +32,7 @@ struct Control {
     slot: Option<usize>,
 }
 
+const CONTROL_COUNT: usize = 151;
 const COMMON: &[&str] = &["algorithm", "feedback", "keyTranspose", "operator"];
 const LFO: &[&str] = &["speed", "delay", "PMD", "AMD", "wave", "sync"];
 // Ordered XML tag, index relative to the first parameter for each operator.
@@ -59,7 +65,6 @@ impl Control {
         slot: Option<usize>,
     ) -> Self {
         Self {
-            id: String::new(),
             key: key.into(),
             label: label.into(),
             min,
@@ -68,94 +73,38 @@ impl Control {
             slot,
         }
     }
-    fn read_id(&mut self, p: &Element) -> Result<()> {
-        p.shape(
-            &[
-                "uniqueId",
-                "name",
-                "label",
-                "min",
-                "max",
-                "bdresolution",
-                "curve",
-                "automationEnabled",
-                "value",
-            ],
-            &["line"],
-            &[],
-        )?;
-        let id = p.require_attr("uniqueId")?;
-        let line = p.required("line")?;
-        line.shape(
-            &[
-                "name",
-                "version",
-                "max",
-                "min",
-                "bdresolution",
-                "color",
-                "rightBound",
-                "endPointsLinked",
-            ],
-            &[],
-            &[],
-        )?;
-        for node in [p, line] {
-            if node.attr_number("min")? != self.min as f64
-                || node.attr_number("max")? != self.max as f64
-                || node.require_attr("bdresolution")? != "1"
-            {
-                return Err(node.unsupported("mismatched BlueX7 control domain"));
+    fn read(&self, param: &Element, fallback_id: &str) -> Result<Parameter> {
+        for (key, default, expected) in [("min", 0.0, self.min), ("max", 1.0, self.max)] {
+            let actual = match param.attr(key) {
+                None => default,
+                Some(_) => param.attr_number(key)?,
+            };
+            if actual != expected as f64 {
+                return Err(param.unsupported("mismatched BlueX7 control domain"));
             }
         }
-        if id.trim().is_empty()
-            || p.require_attr("label")? != self.label
-            || p.require_attr("curve")? != "LINEAR"
-            || p.attr_bool("automationEnabled")?
-            || p.attr_number("value")? != self.value as f64
-            || !line.require_attr("name")?.is_empty()
-            || line.require_attr("version")? != "2"
-            || line.require_attr("color")? != "-8355712"
-            || line.attr_bool("rightBound")?
-            || line.attr_bool("endPointsLinked")?
-        {
-            return Err(p.unsupported("custom or automated BlueX7 parameters"));
+        if Resolution::read(param)?.text != "1" {
+            return Err(param.unsupported("mismatched BlueX7 control resolution"));
         }
-        self.id = id.into();
-        Ok(())
+        if let Some(line) = param.one("line")
+            && Resolution::read(line)?.text != "1"
+        {
+            return Err(line.unsupported("mismatched BlueX7 control resolution"));
+        }
+        Parameter::read(param, fallback_id)
     }
 
-    fn write(&self, w: &mut Writer) {
-        let min = format!("{}.0", self.min);
-        let max = format!("{}.0", self.max);
-        w.open(
-            "parameter",
-            &[
-                ("uniqueId", &self.id),
-                ("name", &self.key),
-                ("label", &self.label),
-                ("min", &min),
-                ("max", &max),
-                ("bdresolution", "1"),
-                ("curve", "LINEAR"),
-                ("automationEnabled", "false"),
-                ("value", &format!("{}.0", self.value)),
-            ],
-        );
-        w.empty(
-            "line",
-            &[
-                ("name", ""),
-                ("version", "2"),
-                ("max", &max),
-                ("min", &min),
-                ("bdresolution", "1"),
-                ("color", "-8355712"),
-                ("rightBound", "false"),
-                ("endPointsLinked", "false"),
-            ],
-        );
-        w.close("parameter");
+    fn reconcile(&self, persisted: Option<Parameter>, id: String) -> Parameter {
+        let min = self.min as f64;
+        let max = self.max as f64;
+        let fixed = self.value as f64;
+        let mut parameter = persisted.unwrap_or_else(|| {
+            Parameter::from_control(id, self.key.clone(), min, max, fixed, Resolution::unit())
+        });
+        // The XML voice is canonical. A stale fixed cache cannot change it.
+        parameter.automation.fixed = fixed;
+        parameter.set_label(self.label.clone());
+        parameter
     }
 }
 
@@ -222,7 +171,7 @@ impl BlueX7 {
             sync[i] = o.required("sync")?.integer(0, 1)?;
             pitch[i] = o.required("modulationPitch")?.integer(0, 7)?;
         }
-        let mut params = Vec::with_capacity(151);
+        let mut params = Vec::with_capacity(CONTROL_COUNT);
         for (i, (key, label, low, high, slot)) in [
             ("common.algorithm", "Algorithm", 1, 32, 134),
             ("common.feedback", "Feedback", 0, 7, 135),
@@ -317,40 +266,52 @@ impl BlueX7 {
                 None,
             ));
         }
+        let mut persisted = HashMap::new();
+        let mut ids = HashSet::new();
         if let Some(list) = node.one("parameterList") {
             list.shape(&[], &["parameter"], &["parameter"])?;
-            let mut by_key = HashMap::new();
-            let mut ids = HashSet::new();
-            for p in &list.children {
-                if by_key.insert(p.require_attr("name")?, p).is_some()
-                    || !ids.insert(p.require_attr("uniqueId")?)
+            // Reserve saved IDs before filling any gaps in the list.
+            for p in list.many("parameter") {
+                if let Some(id) = p.attr("uniqueId")
+                    && !ids.insert(id.to_owned())
                 {
-                    return Err(p.unsupported("duplicate BlueX7 parameter"));
+                    return Err(p.unsupported("duplicate BlueX7 parameter identity"));
+                }
+                if persisted.insert(p.require_attr("name")?, p).is_some() {
+                    return Err(p.unsupported("duplicate BlueX7 parameter descriptor"));
                 }
             }
-            for param in &mut params {
-                let Some(p) = by_key.remove(param.key.as_str()) else {
-                    return Err(list.unsupported("incomplete BlueX7 parameter list"));
-                };
-                param.read_id(p)?;
+        }
+        let mut slots = [None; 155];
+        let mut parameters = Vec::with_capacity(params.len());
+        for (i, control) in params.into_iter().enumerate() {
+            let saved = persisted.remove(control.key.as_str());
+            let mut id = String::new();
+            if saved.is_none_or(|p| p.attr("uniqueId").is_none()) {
+                if prefix.trim().is_empty() || !super::xml::valid_text(prefix) {
+                    return Err(node.unsupported("missing BlueX7 parameter ID prefix"));
+                }
+                id = format!("{prefix}-x7-{i}");
+                while !ids.insert(id.clone()) {
+                    id.push('_');
+                }
             }
-            if !by_key.is_empty() {
-                return Err(list.unsupported("unknown BlueX7 parameter"));
+            let persisted_parameter = saved.map(|p| control.read(p, &id)).transpose()?;
+            if let Some(slot) = control.slot {
+                slots[slot] = Some(i);
             }
-        } else {
-            if prefix.trim().is_empty() || !super::xml::valid_text(prefix) {
-                return Err(node.unsupported("missing BlueX7 parameter ID prefix"));
-            }
-            for (i, p) in params.iter_mut().enumerate() {
-                p.id = format!("{prefix}-x7-{i}");
-            }
+            parameters.push(control.reconcile(persisted_parameter, id));
+        }
+        if let Some(p) = persisted.into_values().min_by_key(|p| p.attr("name")) {
+            return Err(p.unsupported("unknown BlueX7 parameter descriptor"));
         }
         Ok(Self {
             name: node.string_or("name", "BlueX7")?,
             comment: node.string_or("comment", "")?,
             enabled: node.attr("enabled").is_none() || node.attr_bool("enabled")?,
             post: node.required("csoundPostCode")?.text()?.into(),
-            params,
+            params: parameters,
+            slots,
             sync,
             pitch,
         })
@@ -366,7 +327,7 @@ impl BlueX7 {
         );
         w.leaf("name", &self.name);
         w.leaf("comment", &self.comment);
-        let v = |i: usize| self.params[i].value;
+        let v = |i: usize| self.params[i].automation.fixed as i64;
         let points = |w: &mut Writer, base| {
             for i in 0..4 {
                 w.empty(
@@ -398,6 +359,8 @@ impl BlueX7 {
                 w.leaf(
                     tag,
                     match j {
+                        22 if i == 0 => v(3),
+                        23 if i == 0 => v(10),
                         22 => self.sync[i],
                         23 => self.pitch[i],
                         _ => v(base + j),
@@ -416,16 +379,19 @@ impl BlueX7 {
         w.close("parameterList");
         w.close("instrument");
     }
-    pub(super) fn control_count(&self) -> usize {
-        self.params.len()
+    pub(super) fn parameters(&self) -> &[Parameter] {
+        &self.params
     }
 
-    pub fn parameters(&self, _start: f64) -> Vec<(String, String, f64)> {
-        self.params
-            .iter()
-            .map(|p| (p.id.clone(), p.key.clone(), p.value as f64))
-            .collect()
+    pub(super) fn parameters_mut(&mut self) -> &mut [Parameter] {
+        &mut self.params
     }
+
+    pub(super) fn active_note(index: usize) -> bool {
+        matches!(index, 1 | 6 | 7)
+            || ((19..CONTROL_COUNT).contains(&index) && matches!((index - 19) % 22, 16 | 21))
+    }
+
     pub fn epoch(base: usize) -> String {
         format!("gk_blue_x7_epoch_{base}")
     }

@@ -25,6 +25,7 @@ struct AudioEnvelope {
 #[derive(Clone)]
 struct Note {
     envelope: Option<AudioEnvelope>,
+    private_instrument_target: bool,
     instrument: String,
     // Java Note retains timing p-fields independently of cached timing.
     // setStartTime replaces p2, but setSubjectiveDuration leaves p3 alone.
@@ -45,6 +46,28 @@ impl Note {
         }
         self.start = start;
         self.p2 = None;
+    }
+}
+
+fn retarget_track_events(notes: &mut [Note], runtime_id: Option<&str>) {
+    let Some(runtime_id) = runtime_id else { return };
+    for note in notes
+        .iter_mut()
+        .filter(|note| !note.private_instrument_target)
+    {
+        let p1 = &note.instrument;
+        let digits = p1.strip_prefix('-').unwrap_or(p1);
+        let integer_len = digits.bytes().take_while(u8::is_ascii_digit).count();
+        let tail = &digits[integer_len..];
+        let fractional = tail
+            .strip_prefix('.')
+            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+        if integer_len > 0 && (tail.is_empty() || fractional) {
+            let sign = if p1.starts_with('-') { "-" } else { "" };
+            note.instrument = format!("{sign}{runtime_id}{tail}");
+        } else if p1.starts_with('"') || events::symbolic_instrument(p1) {
+            note.instrument = runtime_id.to_owned();
+        }
     }
 }
 
@@ -295,9 +318,19 @@ struct Generation<'a, 'h> {
     window: (f64, f64),
     voice_bytes: usize,
     track: Option<String>,
+    track_instrument: Option<String>,
     private: Vec<(String, GenericInstrument, Option<String>)>,
 }
 impl Generation<'_, '_> {
+    fn parse_score(&mut self, text: &str) -> Result<Vec<Note>, CompileError> {
+        let syntax = if self.track_instrument.is_some() {
+            InstrumentSyntax::Track
+        } else {
+            InstrumentSyntax::Numeric
+        };
+        self.fields.parse_score(text, syntax)
+    }
+
     // Serialize one template at a time to account for all variable-size
     // widget, preset and local opcode text before making a private copy.
     fn copy_voice(
@@ -401,6 +434,12 @@ impl Score {
                 .unwrap_or(0)
                 .checked_add(1)
         });
+        let track_instruments = arrangement
+            .iter()
+            .flat_map(|arr| arr.iter())
+            .filter(|a| !a.private)
+            .filter_map(|a| Some((a.track.as_deref()?, a.id.as_str())))
+            .collect::<std::collections::HashMap<_, _>>();
         let mut generation = Generation {
             beat_origin: 0.,
             envelope_allowed: self.chain.0.is_empty(),
@@ -414,6 +453,7 @@ impl Score {
             window: (start, end),
             voice_bytes: 64 * 1024 * 1024,
             track: None,
+            track_instrument: None,
             lines: render_lines::LineResources::new(tables),
             fields: FieldBudget::new(),
         };
@@ -474,12 +514,18 @@ impl Score {
                 Group::Tracks { layers, .. } => {
                     for track in layers {
                         if audio || (!track.muted && (!solo || track.solo)) {
+                            generation.track_instrument = track
+                                .id
+                                .as_deref()
+                                .and_then(|id| track_instruments.get(id))
+                                .map(|id| (*id).to_owned());
                             append(
                                 &mut notes,
                                 self.layer_notes(track, start, end, &mut generation)?,
                             )?;
                         }
                     }
+                    generation.track_instrument = None;
                 }
             }
         }
@@ -560,10 +606,9 @@ impl Score {
                 continue;
             }
             if let Some(lines) = self.line_source(child)? {
-                append(
-                    &mut local,
-                    generation.render_lines(lines, pos, duration, start, end)?,
-                )?;
+                let mut events = generation.render_lines(lines, pos, duration, start, end)?;
+                retarget_track_events(&mut events, generation.track_instrument.as_deref());
+                append(&mut local, events)?;
                 continue;
             }
             let child_start = finite(start - pos)?.max(0.);
@@ -573,6 +618,7 @@ impl Score {
                 -1.
             };
             let mut events = self.generate(child, child_start, child_end, None, generation)?;
+            retarget_track_events(&mut events, generation.track_instrument.as_deref());
             if pos < start && matches!(&child.content, Content::Machine(m) if m.output == "AUDIO") {
                 for note in &mut events {
                     if note.envelope.is_none() {
@@ -655,6 +701,7 @@ impl Score {
             };
             local.push(Note {
                 envelope: None,
+                private_instrument_target: false,
                 instrument: generation.voice(name, &path, channels, &post)?,
                 start: from,
                 duration: until - from,
@@ -723,7 +770,7 @@ impl Score {
         }
         let mut machine_id = None;
         let mut notes = match &object.content {
-            Content::Generic(t) => generation.fields.parse(t)?,
+            Content::Generic(t) => generation.parse_score(t)?,
             Content::Script { .. } | Content::External { .. }
                 if generation.session.callback.is_none() =>
             {
@@ -733,24 +780,26 @@ impl Score {
                 ));
             }
             Content::Script { field, code, .. } => {
-                generation.fields.parse(&generation.session.script(
+                let text = generation.session.script(
                     PATH,
                     render_host::language(field),
                     "score",
                     code,
                     timing.duration.beats,
                     None,
-                )?)?
+                )?;
+                generation.parse_score(&text)?
             }
             Content::External { text, command, .. } => {
-                generation.fields.parse(&generation.session.script(
+                let text = generation.session.script(
                     PATH,
                     "external",
                     "score",
                     text,
                     timing.duration.beats,
                     Some(command),
-                )?)?
+                )?;
+                generation.parse_score(&text)?
             }
             Content::JMask(m) => generation
                 .fields
@@ -823,6 +872,7 @@ impl Score {
                         onset,
                         finish,
                     }),
+                    private_instrument_target: true,
                     instrument: generation.reserve_audio(&m.template)?,
                     start: placed,
                     duration,
@@ -844,6 +894,7 @@ impl Score {
                 let mut notes = generation.fields.parse_score(&source, syntax)?;
                 for note in &mut notes {
                     if note.instrument.contains("<MACHINE_ID>") {
+                        note.private_instrument_target = true;
                         if machine_id.is_none() {
                             machine_id = Some(generation.reserve(&m.template)?);
                         }
@@ -885,6 +936,7 @@ impl Score {
                     .audio("/blueData/score/soundObject/soundFileName", file)?;
                 return Ok(vec![Note {
                     envelope: None,
+                    private_instrument_target: true,
                     instrument: generation.voice(&timing.name, &path, channels, post)?,
                     start: finite(timing.start.beats + from)?,
                     duration: until - from,

@@ -34,9 +34,20 @@ impl BlueData {
                 "Scheduler mixer automation is not supported.",
             ));
         }
+        if self
+            .score
+            .track_instruments()
+            .any(|(_, voice)| voice.enabled())
+        {
+            return Err(CompileError::new(
+                "/blueData/score/trackLayerGroup",
+                "Scheduler Track instruments are not supported.",
+            ));
+        }
         let (header, count) = audio_header(&self.properties, Profile::Realtime)?;
         let (arrangement, opcodes) =
             self.compile_opcodes(std::borrow::Cow::Borrowed(&self.assignment));
+        self.validate_automation_bindings(&arrangement)?;
         let mut instruments = orchestra::render(
             &arrangement,
             &self.mixer,

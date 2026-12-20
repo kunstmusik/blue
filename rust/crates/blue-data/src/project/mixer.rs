@@ -3,7 +3,7 @@ mod editing;
 mod effect_editing;
 mod effect_transfer;
 pub(super) mod gates;
-pub(super) use editing::MixerAction;
+pub(super) use editing::{CHANNEL_PREFIX, ENTRY_PREFIX, MixerAction};
 pub use editing::{
     MixerChannel, MixerChannelKind, MixerEdit, MixerEntry, MixerEntryKind, MixerPanControl,
     MixerPanMode, MixerPatch, MixerSnapshot, MixerTap,
@@ -15,7 +15,7 @@ mod routing;
 mod routing_editing;
 mod routing_references;
 mod send_editing;
-pub(super) use automation::{Automation, Parameter};
+pub(super) use automation::{Automation, Control, Parameter};
 use automation::{PARAMETERS, ParameterDefault};
 pub(super) use resolution::Resolution;
 pub use routing::{MixerOutputChoice, MixerRoutingIssue};
@@ -58,30 +58,108 @@ impl Channel {
         if name == "master" { MASTER } else { name }
     }
 
-    // One order for CSD, playback and the first private parameter index.
+    // Compilation and the editing catalog walk the same stored controls.
+    pub(super) fn controls(
+        &self,
+        pan: bool,
+    ) -> impl Iterator<Item = (ChannelControlSlot, Control<'_>)> {
+        let chains = MixerTap::ALL
+            .into_iter()
+            .zip(&self.chains)
+            .flat_map(|(tap, chain)| {
+                chain.iter().enumerate().flat_map(move |(entry, item)| {
+                    let (effect, send) = match item {
+                        Entry::Effect(effect) => (effect.parameters.as_slice(), None),
+                        Entry::Send(send) => (&[][..], Some(send)),
+                    };
+                    effect
+                        .iter()
+                        .enumerate()
+                        .map(move |(parameter, value)| {
+                            (
+                                ChannelControlSlot::Effect {
+                                    tap,
+                                    entry,
+                                    parameter,
+                                },
+                                value.control(),
+                            )
+                        })
+                        .chain(send.map(move |send| {
+                            (ChannelControlSlot::Send { tap, entry }, send.control())
+                        }))
+                })
+            });
+        let faders = PARAMETERS
+            .iter()
+            .enumerate()
+            .take(if pan { PARAMETERS.len() } else { 1 })
+            .map(|(i, parameter)| {
+                (
+                    ChannelControlSlot::Fader(i),
+                    parameter.control(&self.ids[i], &self.automation[i], Some(self.values[i])),
+                )
+            });
+        chains.chain(faders)
+    }
+
     pub(super) fn visit_controls<'a>(
         &'a self,
         pan: bool,
         mut visit: impl FnMut(&'a str, &str, f64, &Automation),
     ) {
-        for entry in self.chains.iter().flatten() {
-            match entry {
-                Entry::Effect(fx) => {
-                    for p in &fx.parameters {
-                        visit(&p.id, &p.name, p.automation.fixed, &p.automation);
-                    }
-                }
-                Entry::Send(send) => visit(&send.id, "Send Amount", send.level, &send.automation),
-            }
-        }
-        for (i, label) in ["Volume", "Pan", "Width", "Dual Left", "Dual Right"]
-            .into_iter()
-            .enumerate()
-            .take(if pan { 5 } else { 1 })
-        {
-            visit(&self.ids[i], label, self.values[i], &self.automation[i]);
+        for (_, control) in self.controls(pan) {
+            visit(
+                control.id,
+                control.name,
+                control.manual.unwrap_or(control.automation.fixed),
+                control.automation,
+            );
         }
     }
+
+    pub(super) fn control_mut(&mut self, slot: ChannelControlSlot) -> &mut Automation {
+        match slot {
+            ChannelControlSlot::Fader(i) => &mut self.automation[i],
+            ChannelControlSlot::Effect {
+                tap,
+                entry,
+                parameter,
+            } => {
+                let Entry::Effect(effect) = &mut self.chains[tap.slot()][entry] else {
+                    unreachable!("control slot came from the current channel");
+                };
+                &mut effect.parameters[parameter].automation
+            }
+            ChannelControlSlot::Send { tap, entry } => {
+                let Entry::Send(send) = &mut self.chains[tap.slot()][entry] else {
+                    unreachable!("control slot came from the current channel");
+                };
+                &mut send.automation
+            }
+        }
+    }
+
+    fn replace_manual(&mut self, slot: usize, value: f64, fixed: f64) -> (f64, f64) {
+        (
+            std::mem::replace(&mut self.values[slot], value),
+            std::mem::replace(&mut self.automation[slot].fixed, fixed),
+        )
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ChannelControlSlot {
+    Effect {
+        tap: MixerTap,
+        entry: usize,
+        parameter: usize,
+    },
+    Send {
+        tap: MixerTap,
+        entry: usize,
+    },
+    Fader(usize),
 }
 
 impl Default for Channel {
@@ -92,7 +170,11 @@ impl Default for Channel {
             association: String::new(),
             values: std::array::from_fn(|i| PARAMETERS[i].value),
             ids: Default::default(),
-            automation: Default::default(),
+            automation: std::array::from_fn(|i| {
+                let mut automation = Automation::default();
+                automation.fixed = PARAMETERS[i].value;
+                automation
+            }),
             muted: false,
             solo: false,
             chains: Default::default(),
@@ -479,7 +561,7 @@ impl Channel {
             }
         }
         for (i, parameter) in PARAMETERS.iter().enumerate() {
-            parameter.write(w, &self.ids[i], self.values[i], &self.automation[i]);
+            parameter.write(w, &self.ids[i], &self.automation[i]);
         }
         w.close("channel");
     }
@@ -700,6 +782,11 @@ fn read_channel(master: &Element, role: ChannelRole, warnings: &mut Vec<Issue>) 
                 ));
             }
             ids[index] = Some(id);
+        }
+    }
+    for (automation, value) in channel.automation.iter_mut().zip(channel.values) {
+        if !automation.enabled {
+            automation.fixed = value;
         }
     }
     channel.ids = ids.map(|id| id.unwrap_or("").to_owned());

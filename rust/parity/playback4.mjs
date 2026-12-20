@@ -3,6 +3,7 @@
 import { portableMap } from './meters63.mjs';
 import { referenceRequire } from './reference-build.mjs';
 const { sortSubChannelsForRendering } = referenceRequire('mixer/mute-solo-policy.js');
+const { getTrackOwnerParameters } = referenceRequire('automation/project-parameter-catalog.js');
 const { buildRuntimeScoreCSD } = referenceRequire('blue-data/csd-policy.js');
 
 export function playback(result, project) {
@@ -20,6 +21,7 @@ export function playback(result, project) {
     .getArrangement()
     .getArrangement()
     .flatMap(({ enabled, instr }) => (enabled && instr ? (instr.getParameters?.() ?? []) : []));
+  owners.push(...getTrackOwnerParameters(project.getScore()).map(({ parameter }) => parameter));
   if (mixer.isEnabled())
     for (const c of stored) {
       owners.push(
@@ -61,6 +63,8 @@ export function playback(result, project) {
   }));
   const { meterBindingMap, ...render } = result;
   const copy = JSON.parse(JSON.stringify({ ...render, parameters, blueX7Bindings }));
+  for (const target of copy.midiInstrumentTargets ?? [])
+    target.runtimeInstrumentId = String(target.runtimeInstrumentId);
   if (meterBindingMap) copy.meterBindingMap = portableMap(meterBindingMap);
   for (const binding of copy.pannerBindings?.channels ?? []) {
     binding.channelIdentity = channels[binding.channelOrdinal].getLevelParameter().getUniqueId();

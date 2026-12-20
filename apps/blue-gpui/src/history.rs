@@ -203,6 +203,7 @@ impl ProjectHistory {
             | ChangeKind::Layer
             | ChangeKind::Marker
             | ChangeKind::Mixer
+            | ChangeKind::Automation
             | ChangeKind::MixerAndScore
             | ChangeKind::Placement
             | ChangeKind::Selection(_)

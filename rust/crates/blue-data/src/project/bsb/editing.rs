@@ -63,12 +63,21 @@ pub(in crate::project) fn reserve_new_bindings(
 
 pub(in crate::project) fn project_binding_ids(project: &BlueData) -> HashSet<String> {
     let mut used = HashSet::new();
-    for owner in project.assignment.iter() {
-        let instrument = &owner.instrument;
-        used.extend(instrument.parameters().iter().map(|p| p.id.clone()));
-        if let Some(voice) = &instrument.blue_x7 {
-            used.extend(voice.parameters(0.).into_iter().map(|(id, _, _)| id));
-        }
+    let arrangement = project.assignment.iter().map(|owner| &owner.instrument);
+    let tracks = project
+        .score
+        .track_instruments()
+        .map(|(_, instrument)| instrument);
+    for instrument in arrangement
+        .chain(tracks)
+        .chain(project.machine_instruments())
+    {
+        used.extend(
+            instrument
+                .automation_parameters()
+                .iter()
+                .map(|p| p.id.clone()),
+        );
     }
     let mixer = &project.mixer;
     for channel in mixer

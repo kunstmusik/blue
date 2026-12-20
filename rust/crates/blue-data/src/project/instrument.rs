@@ -43,6 +43,16 @@ impl Arrangement {
             instrument,
         });
     }
+    pub(super) fn append_track(&mut self, id: u32, track: &str, instrument: &GenericInstrument) {
+        self.0.push(Assignment {
+            id: id.to_string(),
+            enabled: true,
+            private: false,
+            track: Some(track.into()),
+            instrument: instrument.clone(),
+        });
+    }
+
     pub fn iter(&self) -> std::slice::Iter<'_, Assignment> {
         self.0.iter()
     }
@@ -187,6 +197,10 @@ pub(super) struct GenericInstrument {
 }
 
 impl GenericInstrument {
+    pub(super) fn enabled(&self) -> bool {
+        self.enabled
+    }
+
     pub(super) fn requires_string_channels(&self) -> bool {
         self.builder
             .as_ref()
@@ -205,12 +219,28 @@ impl GenericInstrument {
             .as_ref()
             .map_or_else(|| text.to_owned(), |b| b.interface.expand(text))
     }
+    pub(super) fn automation_parameters(&self) -> &[Parameter] {
+        self.blue_x7
+            .as_ref()
+            .map_or_else(|| self.parameters(), |voice| voice.parameters())
+    }
+
+    pub(super) fn automation_parameters_mut(&mut self) -> &mut [Parameter] {
+        if let Some(voice) = &mut self.blue_x7 {
+            voice.parameters_mut()
+        } else {
+            self.builder.as_mut().map_or(&mut [], |builder| {
+                Arc::make_mut(builder).parameters.as_mut_slice()
+            })
+        }
+    }
+
+    pub(super) fn automation_interface(&self) -> Option<&Interface> {
+        self.builder.as_ref().map(|builder| &builder.interface)
+    }
+
     pub(super) fn control_count(&self) -> usize {
-        self.parameters().len()
-            + self
-                .blue_x7
-                .as_ref()
-                .map_or(0, |voice| voice.control_count())
+        self.automation_parameters().len()
     }
 
     pub(super) fn expand_controls(&self, text: &str, base: usize) -> String {

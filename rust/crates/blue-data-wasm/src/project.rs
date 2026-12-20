@@ -138,6 +138,18 @@ impl Project {
         )?)
     }
 
+    #[wasm_bindgen(js_name=automationSnapshot)]
+    pub fn automation_snapshot(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.automation_snapshot())?)
+    }
+
+    #[wasm_bindgen(js_name=applyAutomation)]
+    pub fn apply_automation(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::Automation(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Return authored mixer settings and strips as detached JSON.
     #[wasm_bindgen(js_name=mixerSnapshot)]
     pub fn mixer_snapshot(&self) -> Result<String, JsError> {

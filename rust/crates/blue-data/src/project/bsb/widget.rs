@@ -569,6 +569,26 @@ impl Widget {
             _ => false,
         }
     }
+    /// Enabling a retained parameter must not implicitly change the interface on reload.
+    pub(in crate::project) fn blocks_automation(&self, name: &str) -> bool {
+        if let Settings::Group { children, .. } = &self.settings {
+            return children.iter().any(|child| child.blocks_automation(name));
+        }
+        let key = binding_name(&self.meta.name);
+        if key.is_empty() || self.meta.automate {
+            return false;
+        }
+        match &self.settings {
+            Settings::SliderBank(bank) => bank.controls(key).any(|c| c.name == name),
+            Settings::XyController(xy) => xy.controls(key).iter().any(|c| c.name == name),
+            Settings::Number { .. }
+            | Settings::Dial { .. }
+            | Settings::Check { .. }
+            | Settings::Dropdown(_) => key == name,
+            _ => false,
+        }
+    }
+
     pub(super) fn sync(&mut self, parameters: &mut Vec<Parameter>, prefix: &str) {
         // Electron indexes the last parameter by name when syncing.
         let mut existing: HashMap<_, _> = parameters

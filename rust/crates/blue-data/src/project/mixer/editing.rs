@@ -22,8 +22,8 @@ use crate::project::{
 use serde::{Deserialize, Deserializer, Serialize};
 use std::{collections::HashSet, mem};
 
-const CHANNEL_PREFIX: &str = "mixer-channel:";
-const ENTRY_PREFIX: &str = "mixer-entry:";
+pub(in crate::project) const CHANNEL_PREFIX: &str = "mixer-channel:";
+pub(in crate::project) const ENTRY_PREFIX: &str = "mixer-entry:";
 const LEVEL_INDEX: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -451,6 +451,7 @@ pub(in crate::project) enum MixerAction {
     RestoreChannelLevel {
         key: NodeId,
         level: f64,
+        fixed: f64,
     },
     RestorePanningEnabled(bool),
     RestorePanLaw(f64),
@@ -463,6 +464,7 @@ pub(in crate::project) enum MixerAction {
         key: NodeId,
         control: MixerPanControl,
         value: f64,
+        fixed: f64,
     },
     SwapEffect {
         key: NodeId,
@@ -1028,21 +1030,21 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
-                MixerAction::RestoreChannelLevel {
-                    key,
-                    level: mem::replace(&mut channel.values[LEVEL_INDEX], *level),
-                }
+                let (level, fixed) = channel.replace_manual(LEVEL_INDEX, *level, *level);
+                MixerAction::RestoreChannelLevel { key, level, fixed }
             }
-            MixerAction::RestoreChannelLevel { key, level } => {
+            MixerAction::RestoreChannelLevel { key, level, fixed } => {
                 let slot = self
                     .identities
                     .mixer_channel_slot(*key)
                     .ok_or(EditError::HistoryStateMismatch)?;
                 let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
                 // The saved level can predate the authoring range.
+                let (level, fixed) = channel.replace_manual(LEVEL_INDEX, *level, *fixed);
                 MixerAction::RestoreChannelLevel {
                     key: *key,
-                    level: mem::replace(&mut channel.values[LEVEL_INDEX], *level),
+                    level,
+                    fixed,
                 }
             }
             MixerAction::Edit(MixerEdit::SetPanningEnabled { enabled })
@@ -1115,26 +1117,32 @@ impl ProjectDocument {
                     return Ok(None);
                 }
                 let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                let (value, fixed) = channel.replace_manual(index, *value, *value);
                 MixerAction::RestorePanValue {
                     key,
                     control: *control,
-                    value: mem::replace(&mut channel.values[index], *value),
+                    value,
+                    fixed,
                 }
             }
             MixerAction::RestorePanValue {
                 key,
                 control,
                 value,
+                fixed,
             } => {
                 let slot = self
                     .identities
                     .mixer_channel_slot(*key)
                     .ok_or(EditError::HistoryStateMismatch)?;
                 let channel = self.current.as_mut().unwrap().mixer.channel_mut(slot);
+                let (value, fixed) =
+                    channel.replace_manual(control.parameter_index(), *value, *fixed);
                 MixerAction::RestorePanValue {
                     key: *key,
                     control: *control,
-                    value: mem::replace(&mut channel.values[control.parameter_index()], *value),
+                    value,
+                    fixed,
                 }
             }
             MixerAction::Edit(MixerEdit::SetEntryEnabled { target, enabled })

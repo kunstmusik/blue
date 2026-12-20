@@ -38,6 +38,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Text(_) => "Edit project",
             ProjectOperation::Arrangement(p) => p.op.label(),
             ProjectOperation::Marker(p) => p.op.label(),
+            ProjectOperation::Automation(p) => p.op.label(),
             ProjectOperation::Mixer(p) => p.op.label(),
             ProjectOperation::Layer(p) => p.op.label(),
             ProjectOperation::Placement(p) => p.op.label(),
@@ -344,6 +345,7 @@ impl ProjectEditor {
             &outcome.change,
             Some(
                 ChangeKind::Layer
+                    | ChangeKind::Automation
                     | ChangeKind::MixerAndScore
                     | ChangeKind::ObjectProperties
                     | ChangeKind::Placement

@@ -196,6 +196,13 @@ pub(super) fn valid_field(text: &str) -> bool {
         })
 }
 
+pub(super) fn symbolic_instrument(token: &str) -> bool {
+    token.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.$:-".contains(&b))
+}
+
 fn same_instrument(a: &str, b: &str) -> bool {
     // Self targets are literal until the Machine has parsed all notes.
     a == b
@@ -203,6 +210,8 @@ fn same_instrument(a: &str, b: &str) -> bool {
             && !b.contains("<MACHINE_ID>")
             && !a.starts_with('"')
             && !b.starts_with('"')
+            && !symbolic_instrument(a)
+            && !symbolic_instrument(b)
             && a.starts_with('-') == b.starts_with('-')
             && instrument_id(a) == instrument_id(b))
 }
@@ -225,6 +234,7 @@ pub(super) enum InstrumentSyntax {
     Numeric,
     Machine,
     PianoRoll,
+    Track,
 }
 
 impl FieldBudget {
@@ -237,7 +247,10 @@ impl FieldBudget {
         text: &str,
         syntax: InstrumentSyntax,
     ) -> Result<Vec<Note>, CompileError> {
-        let named = syntax == InstrumentSyntax::PianoRoll;
+        let named = matches!(
+            syntax,
+            InstrumentSyntax::PianoRoll | InstrumentSyntax::Track
+        );
         let mut notes: Vec<Note> = Vec::new();
         let mut relative = false;
         for (index, line) in text.lines().enumerate() {
@@ -310,6 +323,7 @@ impl FieldBudget {
             }
             if !(valid_instrument(&instrument)
                 || syntax == InstrumentSyntax::Machine && self_target(&instrument)
+                || syntax == InstrumentSyntax::Track && symbolic_instrument(&instrument)
                 || named && quoted_instrument(&instrument).is_some_and(|(_, tail)| tail.is_empty()))
                 || !fields.iter().all(|s| valid_field(s))
             {
@@ -327,6 +341,7 @@ impl FieldBudget {
             let duration = numeric(&p3).ok_or_else(invalid)?;
             notes.push(Note {
                 envelope: None,
+                private_instrument_target: false,
                 instrument,
                 p2: Some(p2),
                 p3,

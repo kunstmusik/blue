@@ -2,15 +2,17 @@
 // No ROM patches, serialized CSD, or legacy Java source are embedded.
 import { referenceRequire } from './reference-build.mjs';
 const { BlueX7 } = referenceRequire('instruments/blue-x7.js');
+const { AutomationCurve } = referenceRequire('automation/parameter.js');
 
 export function blueX7Cases({ add, canonical, rejectSubset }) {
-  const voice = (id, algorithm) => {
+  const voice = (id, algorithm, edit = () => {}) => {
     const v = new BlueX7();
     v.getParameters().forEach((p, i) => p.setUniqueId('voice-' + id + '-' + i));
     v.applyFixedValue('common.algorithm', algorithm);
     v.applyFixedValue('operator.2.detune', -7);
     v.setOperatorEnabled(2, false);
     v.setPitchEnvelopePoint(1, { rate: 17, level: 25 });
+    edit(v);
     return `<instrumentAssignment arrangementId="${id}" isEnabled="true">${v.saveAsXML().toXml()}</instrumentAssignment>`;
   };
   const voices = (items) =>
@@ -24,6 +26,52 @@ export function blueX7Cases({ add, canonical, rejectSubset }) {
     'BlueX7 legacy complete voice without controls',
     voices(first.replace(/<parameterList>[\s\S]*?<\/parameterList>/, '')),
     { legacyX7: 1 },
+  );
+  const automated = (id, feedback) =>
+    voice(id, id - 1, (v) => {
+      const controls = new Map(v.getParameters().map((p) => [p.getName(), p]));
+      const active = controls.get('common.feedback');
+      active.setFixedValue(7); // The authoritative voice value is still zero.
+      active.setAutomationEnabled(true);
+      active.setLineColor(-10200);
+      active.setPoints([
+        { time: 0, value: feedback + 0.25 },
+        { time: 1, value: feedback + 2.25 },
+      ]);
+      const next = controls.get('operator.2.detune');
+      next.setAutomationEnabled(true);
+      next.setCurve(AutomationCurve.STEP);
+      next.setPoints([
+        { time: 0, value: -6.5 },
+        { time: 1, value: -3.5 },
+      ]);
+    });
+  const clip = (xml) =>
+    voices(xml)
+      .replace(
+        /<renderStartTime>[^<]*<\/renderStartTime>/,
+        '<renderStartTime>0.5</renderStartTime>',
+      )
+      .replace('i2 0 2 440 90', 'i2 0 2 440 90\ni3 1 1 660 88');
+  const two = automated(2, 2) + automated(3, 3);
+  add('BlueX7 independent active and next-note automation', clip(two));
+  add(
+    'BlueX7 partial controls keep the retained automation identity',
+    voices(
+      automated(2, 2).replace(/<parameter [^>]*>[\s\S]*?<\/parameter>/g, (entry) =>
+        entry.includes('name="common.feedback"') ? entry : '',
+      ),
+    ),
+    { legacyX7: 1, retainedX7Ids: [1] },
+  );
+  rejectSubset(
+    'BlueX7 invalid integer resolution',
+    voices(first.replace('bdresolution="1"', 'bdresolution="1.0"')),
+  );
+  rejectSubset('BlueX7 invalid control domain', voices(first.replace('max="32.0"', 'max="31.0"')));
+  rejectSubset(
+    'BlueX7 unordered automation',
+    voices(automated(2, 2).replace('x="1.0"', 'x="-1.0"')),
   );
   rejectSubset(
     'BlueX7 invalid parameter identity',

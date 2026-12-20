@@ -23,10 +23,11 @@ pub(super) fn rewrite(
 pub(super) fn rewrite_helper(
     input: &str,
     id: &str,
+    track: Option<&str>,
     m: &Mixer,
     count: u32,
 ) -> Result<String, CompileError> {
-    rewrite_bus(input, id, None, m, count, true)
+    rewrite_bus(input, id, track, m, count, true)
 }
 fn rewrite_bus(
     input: &str,
@@ -51,7 +52,7 @@ fn rewrite_bus(
         && m.enabled
         && m.sources
             .iter()
-            .any(|c| c.name == id || c.association == id);
+            .any(|c| c.name == id || c.association == track.unwrap_or(id));
     let mut mask = calls::State::default();
     for line in input.split('\n') {
         let line = line.strip_suffix('\r').unwrap_or(line);

@@ -61,6 +61,8 @@ struct Case {
     mixer_steps: Option<Vec<MixerStep>>,
     #[serde(default)]
     meters: bool,
+    #[serde(default)]
+    automation: bool,
 }
 
 #[derive(Deserialize)]
@@ -1044,6 +1046,44 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             "report": report,
             "arrangement": exercise_arrangement(doc, edits, &case.name),
         });
+    }
+    if case.automation {
+        let state = |doc: &ProjectDocument| {
+            json!({
+                "xml":doc.project().unwrap().save_xml(),
+                "toCSD":doc.to_csd().unwrap(),"toDiskCSD":doc.to_disk_csd().unwrap()
+            })
+        };
+        let before = state(doc);
+        let snap = doc.automation_snapshot();
+        let gain = snap
+            .parameters
+            .iter()
+            .find(|p| p.id == "study-gain")
+            .unwrap();
+        let patch = doc.automation_patch(
+            snap.layers[0].id.clone(),
+            blue_data::project::AutomationEdit::Assign {
+                owner: gain.owner.clone(),
+                id: gain.id.clone(),
+                enable: true,
+            },
+        );
+        let change = doc
+            .submit(ProjectOperation::Automation(patch))
+            .unwrap()
+            .unwrap();
+        let after = state(doc);
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(state(doc), before);
+        doc.replay(&redo.inverse).unwrap();
+        assert_eq!(state(doc), after);
+        assert!(
+            doc.load_xml(after["xml"].as_str().unwrap(), &case.name, &case.prefix)
+                .ok
+        );
+        assert_eq!(state(doc), after);
+        return json!({"report":report,"automation":[before,after]});
     }
     if let Some(edits) = case.mixer_steps {
         return json!({

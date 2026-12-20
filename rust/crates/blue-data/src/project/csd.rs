@@ -239,6 +239,7 @@ impl BlueData {
             ));
         }
         let mut arrangement = std::borrow::Cow::Borrowed(&self.assignment);
+        self.prepare_track_instruments(&mut arrangement)?;
         let timeline = if profile == Profile::Live {
             None
         } else {
@@ -276,6 +277,7 @@ impl BlueData {
         } else {
             Default::default()
         };
+        self.validate_automation_bindings(&arrangement)?;
         let mut instruments = orchestra::render(
             &arrangement,
             &self.mixer,
@@ -309,7 +311,7 @@ impl BlueData {
             )
         } else {
             (
-                self.live_score(&mut instruments)?,
+                self.live_score(&mut instruments, &arrangement)?,
                 &instruments.live_prelude,
             )
         };
@@ -355,6 +357,39 @@ impl BlueData {
         }
         result.meter_binding_map = instruments.meter_binding_map;
         Ok(result)
+    }
+
+    fn prepare_track_instruments(
+        &self,
+        arrangement: &mut std::borrow::Cow<'_, super::instrument::Arrangement>,
+    ) -> Result<(), CompileError> {
+        let mut instruments = self
+            .score
+            .track_instruments()
+            .filter(|(_, voice)| voice.enabled());
+        let Some(first) = instruments.next() else {
+            return Ok(());
+        };
+        // Disabled authored assignments still reserve their numeric IDs.
+        let mut last = arrangement
+            .iter()
+            .filter_map(|a| a.number())
+            .max()
+            .unwrap_or(0);
+        let arrangement = arrangement.to_mut();
+        for (track, voice) in std::iter::once(first).chain(instruments) {
+            last = last
+                .checked_add(1)
+                .filter(|&id| id < u32::MAX)
+                .ok_or_else(|| {
+                    CompileError::new(
+                        "/blueData/score/trackLayerGroup",
+                        "Track instrument ID overflow.",
+                    )
+                })?;
+            arrangement.append_track(last, track, voice);
+        }
+        Ok(())
     }
 
     fn timeline_score(

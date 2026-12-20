@@ -1,5 +1,7 @@
 //! Effects and sends share a single ordered chain for each fader tap.
-use super::{Automation, Element, Issue, MASTER, Parameter, ParameterDefault, Result, Writer};
+use super::{
+    Automation, Control, Element, Issue, MASTER, Parameter, ParameterDefault, Result, Writer,
+};
 use crate::project::{bsb::Interface, opcode::OpcodeList, xml::number};
 
 const SEND: ParameterDefault = ParameterDefault::pan("Send Amount", "level", 1.0);
@@ -40,13 +42,17 @@ impl Entry {
                 id = value.into();
             }
         }
+        let level = node
+            .one("level")
+            .map(Element::number)
+            .transpose()?
+            .unwrap_or(1.0);
+        if !automation.enabled {
+            automation.fixed = level;
+        }
         Ok(Self::Send(Send {
             target,
-            level: node
-                .one("level")
-                .map(Element::number)
-                .transpose()?
-                .unwrap_or(1.0),
+            level,
             enabled: node.bool_or("enabled", true)?,
             id,
             automation,
@@ -61,12 +67,16 @@ impl Entry {
 }
 
 impl Send {
+    pub(super) fn control(&self) -> Control<'_> {
+        SEND.control(&self.id, &self.automation, Some(self.level))
+    }
+
     pub(super) fn write(&self, w: &mut Writer) {
         w.open("send", &[]);
         w.leaf("sendChannel", &self.target);
         w.leaf("level", number(self.level));
         w.leaf("enabled", self.enabled);
-        SEND.write(w, &self.id, self.level, &self.automation);
+        SEND.write(w, &self.id, &self.automation);
         w.close("send");
     }
 }

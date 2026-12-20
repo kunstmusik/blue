@@ -9,13 +9,14 @@ impl Orchestra {
         &mut self,
         source: &str,
         text: &str,
+        track: Option<&str>,
         mixer: &Mixer,
         count: u32,
     ) -> Result<(), CompileError> {
         if text.trim().is_empty() {
             return Ok(());
         }
-        let rewritten = routing::rewrite_helper(text, source, mixer, count)?;
+        let rewritten = routing::rewrite_helper(text, source, track, mixer, count)?;
         self.always.push((source.to_owned(), rewritten));
         Ok(())
     }

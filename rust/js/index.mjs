@@ -236,6 +236,16 @@ export class BlueProject {
     return JSON.parse(this.#current().mixerSendMoveChoices(target));
   }
 
+  automationSnapshot() {
+    return JSON.parse(this.#current().automationSnapshot());
+  }
+
+  applyAutomation(patch) {
+    const changed = this.#current().applyAutomation(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   applyMixer(patch) {
     const input = JSON.stringify(patch, (key, value) => {
       validateOptionalEditString(key, value);

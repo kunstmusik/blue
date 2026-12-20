@@ -22,6 +22,8 @@ export interface ProjectBindings {
     copySend(target: string): string;
     mixerSendMoveChoices(target: string): string;
     mixerSnapshot(): string;
+    automationSnapshot(): string;
+    applyAutomation(input: string): boolean;
     applyMixer(input: string): boolean;
     markerState(): string;
     applyMarker(input: string): boolean;
@@ -113,6 +115,47 @@ export interface MarkerPatch {
   document: string;
   revision: number;
   op: MarkerEdit;
+}
+
+export interface AutomationParameter {
+  owner: string;
+  ownerLabel: string;
+  path: string[];
+  name: string;
+  label: string;
+  min: number;
+  max: number;
+  id: string;
+  enabled: boolean;
+  points: [number, number][];
+  color: number | null;
+  resolution: string;
+  curve: string;
+  fixed: number;
+  manual: number | null;
+  eligible: boolean;
+  menu: boolean;
+  track: string | null;
+  kind: string;
+  policy: string;
+}
+export interface AutomationSnapshot {
+  document: string;
+  revision: number;
+  layers: { id: string; track: boolean; ids: string[]; selected: number }[];
+  parameters: AutomationParameter[];
+}
+export type AutomationEdit =
+  | { type: 'assign'; owner: string; id: string; enable: boolean }
+  | { type: 'move'; owner: string; id: string; from: string }
+  | { type: 'remove' | 'select'; owner: string; id: string }
+  | { type: 'color'; owner: string; id: string; color: number }
+  | { type: 'clear' | 'cleanup' };
+export interface AutomationPatch {
+  document: string;
+  revision: number;
+  layer: string;
+  op: AutomationEdit;
 }
 
 export interface MixerEntry {
@@ -852,6 +895,8 @@ export class BlueProject {
   copySend(target: string): SendTransfer;
   mixerSendMoveChoices(target: string): MixerSendMoveChoice[];
   mixerSnapshot(): MixerSnapshot;
+  automationSnapshot(): AutomationSnapshot;
+  applyAutomation(patch: AutomationPatch): boolean;
   applyMixer(patch: MixerPatch): boolean;
   markerState(): MarkerState;
   applyMarker(patch: MarkerPatch): boolean;

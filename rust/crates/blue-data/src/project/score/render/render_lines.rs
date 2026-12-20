@@ -205,6 +205,7 @@ impl Generation<'_, '_> {
             };
             notes.push(Note {
                 envelope: None,
+                private_instrument_target: false,
                 instrument,
                 start: onset,
                 duration,

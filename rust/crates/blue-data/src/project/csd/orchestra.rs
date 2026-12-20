@@ -181,21 +181,27 @@ pub(super) fn render(
         if !source.global_orc.is_empty() {
             globals.push(assignment.expand_target(&source.global_orc));
         }
-        orc.add_always(id, &source.always_on, mixer, count)?;
+        orc.add_always(
+            id,
+            &source.always_on,
+            assignment.track.as_deref(),
+            mixer,
+            count,
+        )?;
         let generated;
         let body = if let Some(voice) = &source.blue_x7 {
             use crate::project::blue_x7::BlueX7;
             let base = orc.parameter_base;
             globals.push(BlueX7::global(base, first_blue_x7));
             first_blue_x7 = false;
-            for (_, _, value) in voice.parameters(start) {
-                let symbol = format!("gk_blue_auto{}", orc.parameter_base);
-                let text = value.to_string();
-                routing::control(&mut orc.parameter_init, &symbol, &text, !disk);
-                routing::control(&mut orc.live_parameter_init, &symbol, &text, true);
-                orc.parameter_base += 1;
-            }
-            orc.add_always(id, &BlueX7::coordinator(base), mixer, count)?;
+            orc.register_parameters(voice.parameters(), disk, false);
+            orc.add_always(
+                id,
+                &BlueX7::coordinator(base),
+                assignment.track.as_deref(),
+                mixer,
+                count,
+            )?;
             generated = voice.instrument(base);
             &generated
         } else {

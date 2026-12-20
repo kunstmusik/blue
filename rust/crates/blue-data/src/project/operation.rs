@@ -84,6 +84,7 @@ pub enum ProjectOperation {
     Structure(super::StructurePatch),
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
+    Automation(super::AutomationPatch),
     Mixer(super::MixerPatch),
     Layer(super::LayerPatch),
     Selection(super::SelectionPatch),
@@ -102,6 +103,7 @@ pub enum ChangeKind {
     },
     Transport,
     Marker,
+    Automation,
     Mixer,
     /// A mixer edit that also changes the visible Score headers.
     MixerAndScore,
@@ -162,6 +164,7 @@ enum UndoOperation {
         action: PlacementAction,
     },
     Marker(MarkerAction),
+    Automation(super::automation::Action),
     Mixer(MixerAction),
     Layer {
         target: String,
@@ -201,6 +204,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::Transport(patch.range),
+            ),
+            Self::Automation(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Automation(super::automation::Action::Edit(patch.layer, patch.op)),
             ),
             Self::Mixer(patch) => (
                 patch.document,
@@ -325,6 +333,7 @@ impl ProjectDocument {
             UndoOperation::Arrangement(action) => self.swap_arrangement(action)?,
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,
+            UndoOperation::Automation(action) => self.swap_automation(action)?,
             UndoOperation::Mixer(action) => self.swap_mixer(action)?,
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
             UndoOperation::Structure(action) => self.swap_structure(action)?,

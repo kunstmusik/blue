@@ -1,7 +1,7 @@
 //! Host projection adapted from MIT instruments/blue-x7/csound-target-generator.ts
 //! at d88265794. The shared Csound module includes Google msfa lookup tables,
 //! Copyright 2012 Google Inc., Apache-2.0. See resources/blue-x7-modern/ATTRIBUTION.md.
-use super::BlueX7;
+use super::{BlueX7, CONTROL_COUNT};
 use std::fmt::Write;
 const MODULE: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -93,9 +93,8 @@ impl BlueX7 {
     }
 
     pub fn coordinator(base: usize) -> String {
-        let symbols = [1, 6, 7]
-            .into_iter()
-            .chain((0..6).flat_map(|i| [35 + 22 * i, 40 + 22 * i]))
+        let symbols = (0..CONTROL_COUNT)
+            .filter(|&index| Self::active_note(index))
             .map(|i| format!("gk_blue_auto{}", base + i))
             .collect::<Vec<_>>()
             .join(", ");
@@ -119,14 +118,8 @@ iBlueX7GateSeconds = abs(p3)
 iBlueX7Voice[] init 155
 ",
         );
-        let mut slots = [None; 155];
-        for (index, p) in self.params.iter().enumerate() {
-            if let Some(slot) = p.slot {
-                slots[slot] = Some(base + index);
-            }
-        }
-        for (i, slot) in slots.into_iter().enumerate() {
-            let value = slot.map_or("0".into(), |n| format!("i(gk_blue_auto{n})"));
+        for (i, slot) in self.slots.into_iter().enumerate() {
+            let value = slot.map_or("0".into(), |n| format!("i(gk_blue_auto{})", base + n));
             let adjust = match i {
                 134 => " - 1",
                 i if i < 126 && i % 21 == 20 => " + 7",
@@ -180,7 +173,7 @@ kBlueX7EpochSeen = {epoch}"
             .split_once("  ; live active-note adaptation (kLiveDirty == 1)")
             .unwrap();
         let (_, tail) = adapt.split_once("  kRel = release:k()").unwrap();
-        let algorithm = self.params[0].value;
+        let algorithm = self.params[0].automation.fixed as i64;
         let index = algorithm - 1;
         let dispatch = "aOut = dx7_render_algorithm(iAlgo, kGain, kDph, iPh0A, kFbAmt)";
         let inline = format!("{head}{}  kRel = release:k(){tail}", adaptation(base))

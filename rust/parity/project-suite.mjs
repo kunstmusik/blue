@@ -29,6 +29,7 @@ import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs'
 import { scoreCases } from './score4.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
+import { trackInstrumentCases } from './track-instruments.mjs';
 import { mixerCases, mixerReference, verifyMixer } from './mixer52.mjs';
 import { compilePair } from './exercise.mjs';
 import assert from 'node:assert/strict';
@@ -247,6 +248,35 @@ export function projectSuite(matches, prefixes = new Map()) {
         report: { ok: true, diagnostics: [] },
         meters: meterReference(p, options.meters, playback),
       });
+    } else if (options?.automation) {
+      cases.push({
+        name,
+        xml,
+        edit: {},
+        prefix: prefixes.get(name) ?? randomUUID(),
+        automation: true,
+      });
+      const p = load(xml);
+      const parameter = p.getMixer().getMaster().getLevelParameter();
+      const state = () => {
+        const saved = p.saveToString();
+        const pair = compilePair(p, () => p.saveToString());
+        const again = load(saved);
+        assert.deepEqual(
+          compilePair(again, () => again.saveToString()),
+          pair,
+        );
+        return { xml: saved, ...pair };
+      };
+      const before = state();
+      parameter.setAutomationEnabled(true);
+      parameter.setLineColor(0x20dd00);
+      const list = p.getScore()[0][0].getAutomationParameters();
+      list.addParameterId(parameter.getUniqueId());
+      list.setSelectedParameter(parameter.getUniqueId());
+      const after = state();
+      assert.notEqual(before.toDiskCSD, after.toDiskCSD);
+      expected.push({ report: { ok: true, diagnostics: [] }, automation: [before, after] });
     } else if (options?.mixerSteps) {
       const { mixerSteps } = options;
       cases.push({
@@ -280,6 +310,7 @@ export function projectSuite(matches, prefixes = new Map()) {
       missingId,
       missingLiveId = false,
       legacyX7,
+      retainedX7Ids = [],
       requiresHost = false,
       compile = reject || requiresHost ? undefined : 'both',
       markerEdits,
@@ -338,11 +369,10 @@ export function projectSuite(matches, prefixes = new Map()) {
       if (missingId !== undefined) parameters(p)[missingId].setUniqueId(prefix + '-' + missingId);
       if (legacyX7 !== undefined) {
         const voice = p.getArrangement().getInstrument(legacyX7);
-        voice
-          .getParameters()
-          .forEach((param, i) =>
-            param.setUniqueId(prefix + '-instrument-' + legacyX7 + '-x7-' + i),
-          );
+        voice.getParameters().forEach((param, i) => {
+          if (!retainedX7Ids.includes(i))
+            param.setUniqueId(prefix + '-instrument-' + legacyX7 + '-x7-' + i);
+        });
       }
       const tables = new Tables(p.getTableSet());
       appendFtgenTableNumbers(p.getGlobalOrcSco().getGlobalOrc(), tables);
@@ -792,7 +822,7 @@ for (const [category, suites] of Object.entries({
     lineCases,
     machineCases,
   ],
-  orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases],
+  orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases, trackInstrumentCases],
   playback: [playbackCases, meterCases],
   'blue-x7': [blueX7Cases],
 })) {
@@ -900,7 +930,7 @@ function verifyProjects(host, results, cases, expected) {
       verifyPianoRoll(result, reference, label);
       continue;
     }
-    if (reference?.arrangement) {
+    if (reference?.arrangement || reference?.automation) {
       assert.deepEqual(result, reference, label);
       continue;
     }
@@ -984,6 +1014,7 @@ function verifyProjects(host, results, cases, expected) {
       test.patternGridSteps ||
       test.pianoRollSteps ||
       test.arrangementSteps ||
+      test.automation ||
       test.mixerSteps ||
       test.meters,
   ).length;

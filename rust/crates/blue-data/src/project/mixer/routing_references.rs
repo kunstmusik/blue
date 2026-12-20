@@ -26,6 +26,12 @@ pub(super) fn project_writers(project: &BlueData, removing: Option<usize>) -> Wr
             base += assignment.instrument.control_count();
         }
     }
+    for (_, instrument) in project.score.track_instruments() {
+        writers.instrument(instrument, None, base);
+        if instrument.enabled() {
+            base += instrument.control_count();
+        }
+    }
     // The compiler allocates private instruments after mixer parameters.
     // Actual Machine activation depends on generated notes. Treat references
     // to generated control symbols as unresolved even for dormant templates.

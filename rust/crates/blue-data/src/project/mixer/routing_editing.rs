@@ -82,9 +82,6 @@ impl ProjectDocument {
                         .find(|id| reserved.insert(id.clone()))
                         .expect("finite binding set")
                 });
-                for (automation, value) in channel.automation.iter_mut().zip(channel.values) {
-                    automation.fixed = value;
-                }
                 RoutingAction::Restore {
                     index: project.mixer.subs.len(),
                     keys: self.identities.allocate_mixer_channel()?,
@@ -259,6 +256,12 @@ fn stored_bsb_targets(project: &BlueData, removed: Option<usize>) -> HashSet<&st
         .assignment
         .iter()
         .map(|assignment| &assignment.instrument)
+        .chain(
+            project
+                .score
+                .track_instruments()
+                .map(|(_, instrument)| instrument),
+        )
         .chain(project.machine_instruments())
         .flat_map(|instrument| instrument.bsb_subchannel_targets())
         .chain(

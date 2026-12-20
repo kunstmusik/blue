@@ -1,5 +1,5 @@
 //! The timeline preserves group order. Track rows use explicit host identities.
-use super::{Element, Object, Result, SoundLayer, Writer};
+use super::{Element, GenericInstrument, Object, Result, SoundLayer, Writer};
 use std::collections::HashSet;
 
 #[derive(Clone, Debug)]
@@ -19,6 +19,7 @@ impl Group {
         node: &Element,
         ids: &mut HashSet<String>,
         context: &super::TimeContext,
+        instrument_prefix: &str,
         warnings: &mut Vec<super::Issue>,
     ) -> Result<Self> {
         node.shape(
@@ -34,10 +35,16 @@ impl Group {
         if let Some(tracks) = node.one("tracks") {
             tracks.shape(&[], &["track"], &["track"])?;
             for track in &tracks.children {
-                let layer = SoundLayer::read(track, context, warnings)?;
+                let mut layer = SoundLayer::read(track, context, warnings)?;
                 let key = layer.id.as_ref().unwrap();
                 if key.trim().is_empty() || !ids.insert(key.clone()) {
                     return Err(track.unsupported("missing or duplicate track ID"));
+                }
+                if let Some(instrument) = track.one("instrument") {
+                    let prefix = format!("{instrument_prefix}-{key}-instrument");
+                    layer.instrument = Some(Box::new(GenericInstrument::read(
+                        instrument, warnings, &prefix,
+                    )?));
                 }
                 layers.push(layer);
             }

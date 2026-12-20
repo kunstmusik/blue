@@ -92,7 +92,10 @@ impl PlaybackParameter {
 #[serde(rename_all = "camelCase")]
 pub struct MidiInstrumentTarget {
     pub kind: &'static str,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub assignment_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub track_id: Option<String>,
     pub runtime_instrument_id: String,
 }
 
@@ -180,14 +183,11 @@ impl BlueData {
         self.compile(Profile::Live, options)
     }
 
-    fn live_ids(&self) -> impl Iterator<Item = &str> {
-        self.assignment
-            .iter()
-            .filter(|a| a.enabled && !a.id.is_empty())
-            .map(|a| a.id.as_str())
-    }
-
-    pub(super) fn live_score(&self, instruments: &mut Orchestra) -> Result<String, CompileError> {
+    pub(super) fn live_score(
+        &self,
+        instruments: &mut Orchestra,
+        arrangement: &super::super::instrument::Arrangement,
+    ) -> Result<String, CompileError> {
         let mut score = format!("{}\n", self.global_sco);
         instruments.finish_live_mixer(&mut score)?;
         score.push_str("e 36000");
@@ -195,7 +195,12 @@ impl BlueData {
         body.push_str("\n\n\tinstr ");
         body.push_str(crate::project::instrument::ALL_NOTES_OFF_ID);
         body.push_str("\nkoff init 0\nif (koff == 0) then\n");
-        for (i, id) in self.live_ids().enumerate() {
+        for (i, assignment) in arrangement
+            .iter()
+            .filter(|a| a.enabled && !a.id.is_empty())
+            .enumerate()
+        {
+            let id = &assignment.id;
             for (j, label) in id
                 .split(',')
                 .map(str::trim)
@@ -217,6 +222,51 @@ impl BlueData {
         Ok(score)
     }
 
+    pub(in crate::project::csd) fn validate_automation_bindings(
+        &self,
+        arrangement: &crate::project::instrument::Arrangement,
+    ) -> Result<(), CompileError> {
+        use std::collections::HashMap;
+
+        let mut bindings = HashMap::<&str, (usize, bool)>::new();
+        let mut record = |id, enabled| {
+            let entry = bindings.entry(id).or_default();
+            entry.0 += 1;
+            entry.1 |= enabled;
+        };
+        for assignment in arrangement.iter().filter(|a| a.enabled && !a.private) {
+            for param in assignment.instrument.automation_parameters() {
+                record(param.id.as_str(), param.automation.enabled);
+            }
+        }
+        if self.mixer.enabled {
+            for channel in self
+                .mixer
+                .sources
+                .iter()
+                .chain(&self.mixer.subs)
+                .chain([&self.mixer.master])
+            {
+                channel.visit_controls(self.mixer.panning, |id, _, _, automation| {
+                    record(id, automation.enabled);
+                });
+            }
+        }
+        let assigned = self.automation_ids();
+        if let Some(id) = bindings
+            .into_iter()
+            .filter(|(id, (count, enabled))| *count > 1 && (*enabled || assigned.contains(id)))
+            .map(|(id, _)| id)
+            .min()
+        {
+            return Err(CompileError::new(
+                "/blueData",
+                format!("Unqualified automation parameter binding: {id}."),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn bind_playback(
         &self,
         result: &mut RenderCsdResult,
@@ -225,52 +275,68 @@ impl BlueData {
         profile: Profile,
     ) -> Result<(), CompileError> {
         if profile == Profile::Live {
-            result.midi_instrument_targets = self
-                .live_ids()
-                .map(|id| MidiInstrumentTarget {
-                    kind: "orchestra",
-                    assignment_id: id.into(),
-                    runtime_instrument_id: id.into(),
+            result.midi_instrument_targets = arrangement
+                .iter()
+                .filter(|a| a.enabled && !a.private && !a.id.is_empty())
+                .map(|a| MidiInstrumentTarget {
+                    kind: if a.track.is_some() {
+                        "track"
+                    } else {
+                        "orchestra"
+                    },
+                    assignment_id: if a.track.is_some() {
+                        String::new()
+                    } else {
+                        a.id.clone()
+                    },
+                    track_id: a.track.clone(),
+                    runtime_instrument_id: a.id.clone(),
                 })
                 .collect();
         }
+        let groups: std::collections::HashMap<_, _> = self
+            .score
+            .track_addresses()
+            .map(|(group, track)| (track, group))
+            .collect();
         for a in arrangement.iter().filter(|a| a.enabled && !a.private) {
-            for p in a.instrument.parameters() {
-                result.parameters.push(PlaybackParameter::control(
+            let base = result.parameters.len();
+            let mut channels = std::collections::BTreeMap::new();
+            for p in a.instrument.automation_parameters() {
+                let parameter = PlaybackParameter::control(
                     result.parameters.len(),
                     &p.id,
                     &p.name,
                     p.automation.fixed,
                     &p.automation,
                     self.render_start,
-                ));
+                );
+                if a.instrument.blue_x7.is_some() {
+                    channels.insert(p.name.clone(), parameter.compilation_var_name.clone());
+                }
+                result.parameters.push(parameter);
             }
-            let Some(voice) = &a.instrument.blue_x7 else {
-                continue;
-            };
-            let base = result.parameters.len();
-            let mut channels = std::collections::BTreeMap::new();
-            for (unique_id, name, value) in voice.parameters(self.render_start) {
-                let compilation_var_name = format!("gk_blue_auto{}", result.parameters.len());
-                channels.insert(name.clone(), compilation_var_name.clone());
-                result.parameters.push(PlaybackParameter {
-                    unique_id,
-                    name,
-                    compilation_var_name,
-                    value,
-                    automation_enabled: false,
-                    curve: "LINEAR",
-                    resolution: 1.,
-                    points: vec![],
+            if a.instrument.blue_x7.is_some() {
+                let owner_identity = match &a.track {
+                    None => format!("arrangement:{}", a.id),
+                    Some(track) => {
+                        let group = groups.get(track.as_str()).copied().ok_or_else(|| {
+                            CompileError::new(
+                                "/blueData/score",
+                                "Unqualified BlueX7 Track binding.",
+                            )
+                        })?;
+                        format!("track:{group}:{track}")
+                    }
+                };
+                result.blue_x7_bindings.push(BlueX7Binding {
+                    owner_identity,
+                    runtime_instrument_id: a.id.clone(),
+                    parameter_channels: channels.clone(),
+                    direct_global_channels: channels,
+                    domain_epoch: crate::project::blue_x7::BlueX7::epoch(base),
                 });
             }
-            result.blue_x7_bindings.push(BlueX7Binding {
-                owner_identity: format!("arrangement:{}", a.id),
-                runtime_instrument_id: a.id.clone(),
-                parameter_channels: channels.clone(),
-                direct_global_channels: channels,
-                domain_epoch: crate::project::blue_x7::BlueX7::epoch(base),
-            });
         }
         if self.mixer.enabled
             && self.mixer.panning

@@ -212,6 +212,7 @@ pub(super) fn process_notes(
         }
         notes.push(Note {
             envelope: None,
+            private_instrument_target: false,
             instrument,
             p2: Some(p2),
             p3,

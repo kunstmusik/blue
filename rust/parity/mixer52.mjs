@@ -38,6 +38,15 @@ const sendEditTypes = new Set([
 ]);
 
 export function mixerCases({ add }) {
+  const gain = readProjectXml(
+    readFileSync(new URL('../fixtures/automation-gain.blue', import.meta.url), 'utf8'),
+    { kind: 'project', label: 'automation' },
+  );
+  assert.ok(gain.ok, JSON.stringify(gain.diagnostics));
+  for (const [index, { channel }] of channelsOf(gain.value.getMixer()).entries())
+    setChannelParameterIds(channel, 'study-' + index);
+  gain.value.getMixer().getMaster().getLevelParameter().setUniqueId('study-gain');
+  add('score automation gain history', gain.value.saveToString(), { automation: true });
   const study = readFileSync(
     new URL('../fixtures/mixer-insert-study.blue', import.meta.url),
     'utf8',

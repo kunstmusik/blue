@@ -73,6 +73,18 @@ impl Automation {
     pub fn resolution(&self) -> f64 {
         self.resolution.value
     }
+    pub(in crate::project) fn resolution_text(&self) -> &str {
+        &self.resolution.text
+    }
+
+    pub(in crate::project) fn color(&self) -> i64 {
+        self.color.unwrap_or(LINE_COLOR)
+    }
+
+    pub(in crate::project) fn set_color(&mut self, color: Option<i64>) {
+        self.color = color.filter(|&value| value != LINE_COLOR);
+    }
+
     pub fn value_at(&self, time: f64) -> f64 {
         let time = self
             .evaluation_bounds
@@ -105,7 +117,32 @@ impl Automation {
     }
 }
 
+pub(in crate::project) struct Control<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+    pub label: &'a str,
+    pub bounds: (f64, f64),
+    pub automation: &'a Automation,
+    pub manual: Option<f64>,
+}
+
 impl ParameterDefault<'_> {
+    pub(super) fn control<'a>(
+        &'a self,
+        id: &'a str,
+        automation: &'a Automation,
+        manual: Option<f64>,
+    ) -> Control<'a> {
+        Control {
+            id,
+            name: self.name,
+            label: self.label,
+            bounds: (self.min, self.max),
+            automation,
+            manual,
+        }
+    }
+
     pub(super) const fn pan(name: &'static str, field: &'static str, value: f64) -> Self {
         Self {
             name,
@@ -276,8 +313,7 @@ impl ParameterDefault<'_> {
         Ok(automation)
     }
 
-    pub(super) fn write(&self, w: &mut Writer, id: &str, value: f64, a: &Automation) {
-        let value = if a.enabled { a.fixed } else { value };
+    pub(super) fn write(&self, w: &mut Writer, id: &str, a: &Automation) {
         let min = double(self.min);
         let max = double(self.max);
         w.open(
@@ -291,10 +327,10 @@ impl ParameterDefault<'_> {
                 ("bdresolution", &a.resolution.text),
                 ("curve", a.curve_name()),
                 ("automationEnabled", &a.enabled.to_string()),
-                ("value", &double(value)),
+                ("value", &double(a.fixed)),
             ],
         );
-        let color = a.color.unwrap_or(LINE_COLOR).to_string();
+        let color = a.color().to_string();
         let attrs: &[(&str, &str)] = &[
             ("name", ""),
             ("version", "2"),
@@ -366,6 +402,10 @@ impl Parameter {
             },
         }
     }
+    pub(in crate::project) fn set_label(&mut self, label: String) {
+        self.label = label;
+    }
+
     pub(in crate::project) fn set_control_bounds(&mut self, min: f64, max: f64, fixed: f64) {
         self.min = min;
         self.max = max;
@@ -383,6 +423,17 @@ impl Parameter {
         }
     }
 
+    pub(in crate::project) fn control(&self) -> Control<'_> {
+        Control {
+            id: &self.id,
+            name: &self.name,
+            label: &self.label,
+            bounds: (self.min, self.max),
+            automation: &self.automation,
+            manual: None,
+        }
+    }
+
     fn descriptor(&self) -> ParameterDefault<'_> {
         ParameterDefault {
             name: &self.name,
@@ -394,8 +445,7 @@ impl Parameter {
         }
     }
     pub(in crate::project) fn write(&self, w: &mut Writer) {
-        self.descriptor()
-            .write(w, &self.id, self.automation.fixed, &self.automation);
+        self.descriptor().write(w, &self.id, &self.automation);
     }
     pub(in crate::project) fn read(node: &Element, fallback_id: &str) -> Result<Self> {
         let bound = |name, default| {

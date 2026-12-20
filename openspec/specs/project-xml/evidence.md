@@ -1,5 +1,11 @@
 # Project XML evidence
 
+## Phase 66 Track instruments and BlueX7
+
+[Track tests](../../../rust/crates/blue-data/tests/track_instruments.rs) compare owned instruments, local IDs, enablement, mixed order, strict rejection and canonical reload. The project reader reserves existing parameter IDs and retained layer references before choosing a load-scoped namespace for missing Track BSB and BlueX7 IDs. Track instrument ownership follows Blue 3. Java Blue `3ca3f405` has AudioLayer and no equivalent Track-owned instrument. Its BlueX7 voice lacks the new list. The shared Rust instrument reader accepts the historical voice and reconciles supported partial and current lists against the descriptor table. [Voice and list cases](../../../rust/crates/blue-data/src/project/blue_x7/tests.rs) include retained IDs, quantization and malformed input. Duplicate descriptor names and inconsistent nested unit resolutions are rejected where TypeScript can pick the first name or rewrite the resolution.
+
+Compared with live `@blue/data` at `acb2d8747`, printable ASCII IDs use stable, case-insensitive reference punctuation order. A multi-ID list with uncertain collation stays in source order and cannot be edited. Explicit duplicate owners cannot be assigned. Across native Rust, Node WASM and Chromium WASM, 425 XML cases and 126 standalone resources passed. All 134 example paths (77 distinct originals) loaded before and after canonical reload.
+
 ## Ownership and boundaries
 
 The [reader](../../../rust/crates/blue-data/src/project/xml.rs) builds a short-lived tree with a 350,000-node parser limit. Depth above 64, an indexed path over 4,096 bytes or total indexed paths above 24 MiB fail validation. Only [typed fields](../../../rust/crates/blue-data/src/project/mod.rs) survive a successful read. The TypeScript reader uses its own Element utilities.

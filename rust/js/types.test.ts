@@ -27,6 +27,25 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     const title: string = project.inspect().title;
     const undo = project.edit({ title });
     project.edit(undo);
+    const {
+      document: automationDocument,
+      revision: automationRevision,
+      layers,
+      parameters,
+    } = project.automationSnapshot();
+    const { owner, id } = parameters[0];
+    const row = { document: automationDocument, revision: automationRevision, layer: layers[0].id };
+    project.applyAutomation({ ...row, op: { type: 'assign', id, owner, enable: true } });
+    project.applyAutomation({ ...row, op: { type: 'move', id, owner, from: layers[1].id } });
+    project.applyAutomation({ ...row, op: { type: 'remove', id, owner } });
+    project.applyAutomation({ ...row, op: { type: 'select', id, owner } });
+    project.applyAutomation({ ...row, op: { type: 'color', id, owner, color: 123 } });
+    project.applyAutomation({ ...row, op: { type: 'clear' } });
+    project.applyAutomation({ ...row, op: { type: 'cleanup' } });
+    // @ts-expect-error Missing owner
+    project.applyAutomation({ ...row, op: { type: 'assign', id, enable: true } });
+    // @ts-expect-error Trusted inverses are private
+    project.applyAutomation({ ...row, op: { type: 'restore' } });
     const mixer = project.mixerSnapshot();
     const profile: MixerMeterProfile = mixer.meterProfile;
     const lanes: number | null = mixer.outputChannels;

@@ -1,5 +1,11 @@
 # CSD generation evidence
 
+## Phase 66 Automation generation
+
+[The gain study](../../../rust/fixtures/automation-gain.blue) separates a fixed Master at −6 dB from an assigned line reaching −18 dB at beat four. Live TypeScript at `acb2d8747`, native Rust and Node and Chromium WASM compare canonical XML, realtime and disk output before and after assignment and reload. Native inverse replay restores the original pair. The differential suite passed 287 generated cases, 216 playback and Blue Live pairs, 30 runtime pairs, five optional meter cases and 32 host comparisons per target. The reviewed generation manifest remains unchanged at 27/77 distinct originals and 46/134 paths without additional hosts. The Python example retains its execution requirement.
+
+[Track comparisons](../../../rust/parity/track-instruments.mjs) exercise enabled, disabled and absent instruments, note substitution, routing and independent arrangement IDs. Ordinary playback creates temporary assignments. Shared scheduling still declines enabled Track instruments without qualified provenance. BlueX7 exposes 151 descriptors, with feedback, LFO PMD and AMD, six output levels and six operator enables affecting active notes. The other 136 apply to subsequent notes. Private BlueX7 Machine templates remain unsupported. Bindings keep the existing numeric playback shape and reject conflicting automated owners. Generated CSD alone does not establish audible realtime control.
+
 ## Ownership and transitions
 
 [BlueData](../../../rust/crates/blue-data/src/project/csd.rs) generates owned strings from immutable data. Render-only notes, the optional end instrument and ID substitution belong to one call. No intermediate state or generated code is written to XML. The synchronous [WASM adapter](../../../rust/crates/blue-data-wasm/src/project.rs) returns strings or throws the core diagnostic.
