@@ -1,24 +1,108 @@
 //! Project settings retain editable numeric strings in exactly the same way
 //! as ProjectProperties. Keep field name, type, default and write order together.
-use super::xml::{Element, Issue, Result, Writer};
+mod editing;
+
+pub(super) use editing::ProjectPropertiesChange;
+pub use editing::{ProjectPropertiesPatch, ProjectPropertyField};
+
+use super::{
+    metadata::ClojureDependency,
+    operation::named,
+    xml::{Element, Issue, Result, Writer, valid_text},
+};
+use serde::{Deserialize, Deserializer, Serialize};
 
 pub(super) fn channel_count(value: &str) -> Option<u32> {
     value.trim().parse().ok().filter(|n| (1..=256).contains(n))
 }
 
+pub(super) fn valid_positive_number(value: &str) -> bool {
+    !value.contains(['\n', '\r'])
+        && value
+            .trim()
+            .parse::<f64>()
+            .is_ok_and(|v| v.is_finite() && v > 0.0)
+}
+
+pub(super) fn valid_block_size(value: &str, channels: u32) -> bool {
+    !value.contains(['\n', '\r'])
+        && value
+            .trim()
+            .parse::<u32>()
+            .is_ok_and(|v| v > 0 && v <= i32::MAX as u32 / channels)
+}
+
+fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> std::result::Result<Option<T>, D::Error> {
+    T::deserialize(d).map(Some)
+}
+
 macro_rules! properties {
-    ($($name:literal => $field:ident : $ty:ty = $default:expr),+ $(,)?) => {
+    ($($name:literal => $field:ident : $ty:ty = $default:expr),+;
+     $($legacy:literal => $retained:ident : $legacy_ty:ty = $legacy_default:expr),+ $(,)?) => {
         #[derive(Clone, Debug)]
-        pub(super) struct Properties { $(pub $field: $ty),+ }
+        pub(super) struct Properties {
+            $(pub $field: $ty,)+
+            $($retained: $legacy_ty,)+
+        }
+
+        /// Authored project settings. Numeric text is retained as written.
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        pub struct ProjectProperties {
+            $(pub $field: $ty,)+
+            pub clojure_dependencies: Option<Vec<ClojureDependency>>,
+        }
+
+        /// Optional members edit only their own property. A dependency list
+        /// replaces the current list, including an explicitly empty list.
+        #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+        #[serde(rename_all = "camelCase")]
+        pub struct ProjectPropertiesEdit {
+            $(#[serde(skip_serializing_if = "Option::is_none")] pub $field: Option<$ty>,)+
+            #[serde(skip_serializing_if = "Option::is_none")]
+            pub clojure_dependencies: Option<Vec<ClojureDependency>>,
+        }
+
+        impl<'de> Deserialize<'de> for ProjectPropertiesEdit {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+                #[derive(Deserialize)]
+                #[serde(rename_all = "camelCase", deny_unknown_fields)]
+                struct Fields {
+                    $(#[serde(default, deserialize_with = "present")] $field: Option<$ty>,)+
+                    #[serde(default, deserialize_with = "present")]
+                    clojure_dependencies: Option<Vec<ClojureDependency>>,
+                }
+                let Fields { $($field,)+ clojure_dependencies } = named(d)?;
+                Ok(Self { $($field,)+ clojure_dependencies })
+            }
+        }
+
+        impl ProjectPropertiesEdit {
+            fn valid_xml(&self) -> bool {
+                true $(&& self.$field.as_ref().is_none_or(Setting::valid_edit))+
+            }
+
+            fn swap(&mut self, properties: &mut Properties) -> bool {
+                let mut changed = false;
+                $(changed |= swap_changed(&mut properties.$field, &mut self.$field);)+
+                changed
+            }
+        }
 
         impl Properties {
             pub fn read(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
-                node.shape(&[], &[$($name,)+ "copyToMediaFolderOnImport", "csladspaSettings"], &[])?;
+                node.shape(&[], &[$($name,)+ $($legacy,)+ "copyToMediaFolderOnImport", "csladspaSettings"], &[])?;
                 let mut props = Self {
                     $($field: node.one($name)
                         .map(<$ty as Setting>::read)
                         .transpose()?
-                        .unwrap_or_else(|| $default)),+
+                        .unwrap_or_else(|| $default),)+
+                    $($retained: node.one($legacy)
+                        .map(<$legacy_ty as Setting>::read)
+                        .transpose()?
+                        .unwrap_or_else(|| $legacy_default),)+
                 };
                 // Java's historical reader used Folder where the writer used File.
                 if let Some(old) = node.one("copyToMediaFolderOnImport") {
@@ -41,10 +125,26 @@ macro_rules! properties {
             pub fn write(&self, w: &mut Writer) {
                 w.open("projectProperties", &[]);
                 $(self.$field.write(w, $name);)+
+                $(self.$retained.write(w, $legacy);)+
                 w.close("projectProperties");
+            }
+
+            fn snapshot(&self, clojure_dependencies: Option<Vec<ClojureDependency>>) -> ProjectProperties {
+                ProjectProperties {
+                    $($field: self.$field.to_owned(),)+
+                    clojure_dependencies,
+                }
             }
         }
     };
+}
+
+fn swap_changed<T: PartialEq>(current: &mut T, edit: &mut Option<T>) -> bool {
+    let Some(next) = edit.take().filter(|next| next != current) else {
+        return false;
+    };
+    *edit = Some(std::mem::replace(current, next));
+    true
 }
 
 // Java removed this writer in 8d2b7c5. Only its complete inactive default
@@ -94,6 +194,7 @@ fn retired_ladspa(node: &Element) -> Result<Issue> {
 trait Setting: Sized {
     fn read(node: &Element) -> Result<Self>;
     fn write(&self, w: &mut Writer, name: &str);
+    fn valid_edit(&self) -> bool;
 }
 
 impl Setting for bool {
@@ -102,6 +203,9 @@ impl Setting for bool {
     }
     fn write(&self, w: &mut Writer, name: &str) {
         w.leaf(name, self)
+    }
+    fn valid_edit(&self) -> bool {
+        true
     }
 }
 
@@ -135,6 +239,9 @@ impl Setting for String {
         {
             w.leaf(name, self);
         }
+    }
+    fn valid_edit(&self) -> bool {
+        valid_text(self)
     }
 }
 
@@ -172,7 +279,7 @@ properties! {
     "diskCompleteOverride" => disk_complete_override: bool = false,
     "diskAlwaysRenderEntireProject" => disk_entire: bool = false,
     "mediaFolder" => media_folder: String = String::new(),
-    "copyToMediaFileOnImport" => copy_to_media: bool = true,
+    "copyToMediaFileOnImport" => copy_to_media: bool = true;
     "commandLine" => command: String = String::new(),
     "diskCommandLine" => disk_command: String = String::new(),
     "oFormat" => output_format: String = String::new(),

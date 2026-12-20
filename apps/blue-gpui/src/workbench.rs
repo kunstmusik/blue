@@ -17,6 +17,7 @@ mod presentation;
 mod project_code;
 #[cfg(test)]
 mod project_code_test;
+mod project_properties;
 mod project_sounds;
 mod rail;
 pub(crate) mod registry;
@@ -219,6 +220,7 @@ struct ProjectPanels {
 #[derive(Clone, Copy)]
 enum EditOwner<'a> {
     Project,
+    ProjectProperties,
     Orchestra,
     Opcode,
     MixerField,
@@ -243,6 +245,7 @@ pub struct Workbench {
     mixer: Option<Entity<mixer::MixerPanel>>,
     effects: effects::Interfaces,
     project_panels: Option<ProjectPanels>,
+    project_properties: Option<Entity<project_properties::ProjectProperties>>,
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
@@ -330,6 +333,7 @@ impl Workbench {
         let mut opcodes = None;
         let mut mixer = None;
         let mut project_panels = None;
+        let mut project_properties = None;
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window);
@@ -417,6 +421,24 @@ impl Workbench {
                             cx.new(|cx| project_code::ProjectCodePane::new(&preview, field, cx));
                         center.push(pane(key, view, PaneFocus::TrackContainer, cx));
                     }
+                    let owner = cx.weak_entity();
+                    let properties = cx.new(|cx| {
+                        project_properties::ProjectProperties::new(preview.clone(), owner, cx)
+                    });
+                    let properties_pane = pane(
+                        PanelKey::ProjectProperties,
+                        properties.clone(),
+                        PaneFocus::TrackContainer,
+                        cx,
+                    );
+                    subscriptions.extend(Self::bind_project_properties(
+                        &properties,
+                        &properties_pane,
+                        window,
+                        cx,
+                    ));
+                    center.push(properties_pane);
+                    project_properties = Some(properties);
                     score_editor = Some(ScorePanel::install(
                         &preview,
                         &area,
@@ -587,6 +609,7 @@ impl Workbench {
             mixer,
             effects: Default::default(),
             project_panels,
+            project_properties,
             playback,
             player,
             output,
@@ -1118,7 +1141,9 @@ impl Render for Workbench {
             _ => None,
         };
         let history = p.and_then(ProjectEditor::history);
-        let pending = p.is_some_and(|p| p.pending(cx)) || self.opcode_draft(cx);
+        let pending = p.is_some_and(|p| p.pending(cx))
+            || self.opcode_draft(cx)
+            || self.project_properties_dirty(cx);
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
         let (can_undo, can_redo) = self.history_actions(p, cx);

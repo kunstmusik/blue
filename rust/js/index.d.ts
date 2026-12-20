@@ -15,6 +15,8 @@ export interface ProjectBindings {
     copyBsbWidgets(target: string, widgets: string): string;
     copyInstrument(target: string): string;
     applyArrangement(input: string): string;
+    projectProperties(): string;
+    applyProjectProperties(patch: string): boolean;
     projectCode(field: ProjectCodeField): string;
     applyProjectCode(patch: string): boolean;
     projectOpcodeState(): string;
@@ -143,6 +145,52 @@ export interface ProjectOpcodeState {
   opcodes: ProjectOpcodeSnapshot[];
 }
 
+export type ClojureDependency = { coordinates: string; version: string };
+export type ProjectProperties = {
+  title: string;
+  author: string;
+  notes: string;
+  sampleRate: string;
+  ksmps: string;
+  channels: string;
+  useZeroDb: boolean;
+  zeroDb: string;
+  diskSampleRate: string;
+  diskKsmps: string;
+  diskChannels: string;
+  diskUseZeroDb: boolean;
+  diskZeroDb: string;
+  audioOut: boolean;
+  audioIn: boolean;
+  midiIn: boolean;
+  midiOut: boolean;
+  amps: boolean;
+  range: boolean;
+  warnings: boolean;
+  benchmark: boolean;
+  advanced: string;
+  completeOverride: boolean;
+  filename: string;
+  askOnRender: boolean;
+  diskAmps: boolean;
+  diskRange: boolean;
+  diskWarnings: boolean;
+  diskBenchmark: boolean;
+  diskAdvanced: string;
+  diskCompleteOverride: boolean;
+  diskEntire: boolean;
+  mediaFolder: string;
+  copyToMedia: boolean;
+  clojureDependencies: ClojureDependency[] | null;
+};
+export type ProjectPropertiesEdit = Partial<Omit<ProjectProperties, 'clojureDependencies'>> & {
+  clojureDependencies?: readonly ClojureDependency[];
+};
+export type ProjectPropertiesPatch = {
+  document: string;
+  revision: number;
+  edit: ProjectPropertiesEdit;
+};
 export type ProjectCodeField = 'tables' | 'globalOrchestra' | 'globalScore';
 export type ProjectCodePatch = {
   document: string;
@@ -1193,6 +1241,8 @@ export class BlueProject {
   applyArrangement(patch: ArrangementPatch): ArrangementChange | null;
   projectCode(field: ProjectCodeField): string;
   applyProjectCode(patch: ProjectCodePatch): boolean;
+  projectProperties(): ProjectProperties;
+  applyProjectProperties(patch: ProjectPropertiesPatch): boolean;
   /** Read project opcodes in authored order with distinct document-local IDs. */
   projectOpcodeState(): ProjectOpcodeState;
   /** Replace one definition's code, comments or both. Return whether it changed. */

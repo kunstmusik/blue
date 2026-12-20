@@ -55,6 +55,7 @@ gpui::actions!(
         ShowGenerated,
         ShowSource,
         ShowDetails,
+        ShowProjectProperties,
         ShowProperties,
         ShowScoreEditor,
         ShowOutput,

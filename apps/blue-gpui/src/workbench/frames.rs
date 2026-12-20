@@ -281,8 +281,13 @@ impl Workbench {
         let Some(draft) = p.draft.as_ref() else {
             return Vec::new();
         };
+        let title_panel = if p.title_in_project_properties() {
+            PanelKey::ProjectProperties
+        } else {
+            PanelKey::Details
+        };
         [
-            (PanelKey::Details, Some(draft.title.clone())),
+            (title_panel, Some(draft.title.clone())),
             (PanelKey::ScoreEditor, Some(draft.score.clone())),
             (PanelKey::Orchestra, self.orchestra_editor(p, cx)),
             (
@@ -675,6 +680,10 @@ impl Workbench {
             || self.property_draft(cx)
             || self.score_editor_draft(cx)
             || self.opcode_draft(cx)
+            || self
+                .project_properties
+                .as_ref()
+                .is_some_and(|form| form.read(cx).draft_id().is_some())
             || !self
                 .prepare_float(request.panel, request.group, cx)
                 .is_some_and(|current| request.same_source(&current))

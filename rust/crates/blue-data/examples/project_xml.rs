@@ -70,6 +70,8 @@ struct Case {
     arrangement_steps: Option<Vec<ArrangementStep>>,
     #[serde(rename = "mixerSteps")]
     mixer_steps: Option<Vec<MixerStep>>,
+    #[serde(rename = "projectProperties")]
+    project_properties: Option<blue_data::project::ProjectPropertiesEdit>,
     #[serde(rename = "projectCode")]
     project_code: Option<Vec<(blue_data::project::ProjectCodeField, String)>>,
     #[serde(rename = "projectOpcodeSteps")]
@@ -1192,8 +1194,16 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             "arrangement": exercise_arrangement(doc, edits, &case.name),
         });
     }
-    if let Some(edits) = case.project_code {
-        for (field, text) in edits {
+    if case.project_code.is_some() || case.project_properties.is_some() {
+        if let Some(edit) = case.project_properties {
+            let patch = doc.project_properties_patch(edit);
+            assert!(
+                doc.submit(ProjectOperation::ProjectProperties(patch))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        for (field, text) in case.project_code.unwrap_or_default() {
             let patch = doc.project_code_patch(field, text.clone());
             assert!(
                 doc.submit(ProjectOperation::ProjectCode(patch))

@@ -90,6 +90,17 @@ impl Project {
         Ok(serde_json::to_string(&change)?)
     }
 
+    #[wasm_bindgen(js_name=projectProperties)]
+    pub fn project_properties(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.project_properties()?)?)
+    }
+
+    #[wasm_bindgen(js_name=applyProjectProperties)]
+    pub fn apply_project_properties(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ProjectProperties(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Read a single project source editor without compiling its contents.
     #[wasm_bindgen(js_name=projectCode)]
     pub fn project_code(&self, field: &str) -> Result<String, JsError> {

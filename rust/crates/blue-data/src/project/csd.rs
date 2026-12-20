@@ -15,7 +15,7 @@ pub(super) use playback::{authored_gates, authored_tempo};
 
 use super::{
     BlueData, ProjectDocument, VERSION, java_double,
-    properties::{Properties, channel_count},
+    properties::{Properties, channel_count, valid_block_size, valid_positive_number},
 };
 use std::{
     collections::HashMap,
@@ -499,28 +499,16 @@ fn audio_header(p: &Properties, profile: Profile) -> Result<(String, u32), Compi
             format!("Invalid {kind} {name} value {value:?}."),
         )
     };
-    let positive = |value: &str| {
-        !value.contains(['\n', '\r'])
-            && value
-                .trim()
-                .parse::<f64>()
-                .is_ok_and(|v| v.is_finite() && v > 0.0)
-    };
-    if !positive(rate) {
+    if !valid_positive_number(rate) {
         return Err(invalid("sample rate", rate));
     }
     let count = channel_count(channels).ok_or_else(|| invalid("channel count", channels))?;
-    if block.contains(['\n', '\r'])
-        || !block
-            .trim()
-            .parse::<u32>()
-            .is_ok_and(|v| v > 0 && v <= i32::MAX as u32 / count)
-    {
+    if !valid_block_size(block, count) {
         return Err(invalid("ksmps", block));
     }
     let mut header = format!("sr={rate}\nksmps={block}\nnchnls={count}");
     if let Some(value) = scale {
-        if !positive(value) {
+        if !valid_positive_number(value) {
             return Err(invalid("0dbfs", value));
         }
         write!(header, "\n0dbfs={value}").unwrap();

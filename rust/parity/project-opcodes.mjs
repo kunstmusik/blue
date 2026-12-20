@@ -12,6 +12,17 @@ export function projectOpcodeCases({ add }) {
       ['globalScore', '; independent score\nf 3 0 1024 10 1\n'],
     ],
   });
+  add('project properties choose distinct realtime and disk settings', xml, {
+    projectProperties: {
+      author: 'A & B',
+      notes: 'first\nsecond\t<λ>',
+      sampleRate: '48000',
+      ksmps: '16',
+      diskSampleRate: '96000',
+      diskKsmps: '32',
+      mediaFolder: 'Media & Audio',
+    },
+  });
   const modernCode = '\tkAdjusted = kLevel - kOffset\r\n\r\n  xout kAdjusted\n\n';
   const withVoid = xml.replace(
     '</opcodeList>',

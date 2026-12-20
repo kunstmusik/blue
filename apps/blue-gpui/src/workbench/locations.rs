@@ -165,7 +165,11 @@ mod tests {
                 PanelId::from(pane(PanelKey::Output).entity_id()),
             );
             let details_id = PanelId::from(details.entity_id());
+            let properties = pane(PanelKey::ProjectProperties);
             let slot = area.update(cx, |area, cx| {
+                // The test locates the middle-click target by Kit's per-group
+                // tab index. Leave just Score in the center group.
+                area.remove_panel(properties, window, cx);
                 let layout = DockLayout::v_split()
                     .child(
                         DockLayout::tabs().panel_view(panel_handle(orchestra), cx),

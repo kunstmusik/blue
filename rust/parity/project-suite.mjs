@@ -319,12 +319,13 @@ export function projectSuite(matches, prefixes = new Map()) {
         arrangementSteps,
       });
       expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
-    } else if (options?.projectCode) {
-      const { projectCode } = options;
+    } else if (options?.projectCode || options?.projectProperties) {
+      const { projectCode = [], projectProperties } = options;
       const prefix = prefixes.get(name) ?? randomUUID();
       const project = load(xml);
       assignIds(project, prefix);
-      cases.push({ name, xml, edit: {}, prefix, projectCode });
+      cases.push({ name, xml, edit: {}, prefix, projectCode, projectProperties });
+      if (projectProperties) Object.assign(project.getProjectProperties(), projectProperties);
       for (const [field, text] of projectCode) {
         if (field === 'tables') project.getTableSet().setTables(text);
         else if (field === 'globalOrchestra') project.getGlobalOrcSco().setGlobalOrc(text);

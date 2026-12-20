@@ -18,6 +18,7 @@ pub(crate) enum PanelKey {
     Tables,
     GlobalOrchestra,
     GlobalScore,
+    ProjectProperties,
     Generated,
     Source,
     Details,
@@ -32,13 +33,14 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 18] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
         Self::Tables,
         Self::GlobalOrchestra,
         Self::GlobalScore,
+        Self::ProjectProperties,
         Self::Generated,
         Self::Source,
         Self::Details,
@@ -72,6 +74,7 @@ impl PanelKey {
             Self::Tables => "TablesTopComponent",
             Self::GlobalOrchestra => "GlobalOrchestraTopComponent",
             Self::GlobalScore => "GlobalScoreTopComponent",
+            Self::ProjectProperties => "ProjectPropertiesTopComponent",
             Self::Generated => "GeneratedCsd",
             Self::Source => "Source",
             Self::Details => "ProjectDetails",
@@ -94,6 +97,7 @@ impl PanelKey {
             Self::Tables => "Tables",
             Self::GlobalOrchestra => "Global Orchestra",
             Self::GlobalScore => "Global Score",
+            Self::ProjectProperties => "Project Properties",
             Self::Generated => "Generated CSD",
             Self::Source => "Source",
             Self::Details => "Project details",
@@ -116,6 +120,7 @@ impl PanelKey {
             | Self::Tables
             | Self::GlobalOrchestra
             | Self::GlobalScore
+            | Self::ProjectProperties
             | Self::LibraryItem
             | Self::Generated
             | Self::Source => DockPlacement::Center,
@@ -201,7 +206,7 @@ impl PanelKey {
                     "ctrl-6"
                 }
             }
-            Self::Details => {
+            Self::ProjectProperties => {
                 if mac {
                     "cmd-7"
                 } else {
@@ -225,7 +230,12 @@ impl PanelKey {
                     "ctrl-shift-o"
                 }
             }
-            Self::Generated | Self::Source | Self::Syntax | Self::Libraries | Self::LibraryItem => {
+            Self::Generated
+            | Self::Source
+            | Self::Details
+            | Self::Syntax
+            | Self::Libraries
+            | Self::LibraryItem => {
                 return None;
             }
         })
@@ -242,6 +252,7 @@ impl PanelKey {
             Self::Generated => Box::new(crate::ShowGenerated),
             Self::Source => Box::new(crate::ShowSource),
             Self::Details => Box::new(crate::ShowDetails),
+            Self::ProjectProperties => Box::new(crate::ShowProjectProperties),
             Self::Properties => Box::new(crate::ShowProperties),
             Self::ScoreEditor => Box::new(crate::ShowScoreEditor),
             Self::Output => Box::new(crate::ShowOutput),
@@ -562,7 +573,7 @@ mod tests {
             PanelKey::Orchestra,
             PanelKey::Opcodes,
             PanelKey::Opcodes,
-            PanelKey::Details,
+            PanelKey::ProjectProperties,
             PanelKey::Properties,
             PanelKey::Score,
             PanelKey::ScoreEditor,

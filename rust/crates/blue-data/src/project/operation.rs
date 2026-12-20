@@ -9,6 +9,7 @@ use super::{
     markers::MarkerAction,
     mixer::MixerAction,
     opcode::{ProjectOpcodeAction, ProjectOpcodeText},
+    properties::ProjectPropertiesChange,
     score::{
         automation_range::AutomationRangeAction, layers::LayerAction,
         object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
@@ -85,6 +86,7 @@ impl Eq for HistoryState {}
 pub enum ProjectOperation {
     Text(ProjectPatch),
     ProjectCode(ProjectCodePatch),
+    ProjectProperties(super::ProjectPropertiesPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
     ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
     Arrangement(super::ArrangementPatch),
@@ -111,6 +113,7 @@ pub enum ChangeKind {
         instrument: bool,
     },
     ProjectCode(ProjectCodeField),
+    ProjectProperties,
     ProjectOpcode,
     Transport,
     Marker,
@@ -176,6 +179,7 @@ enum UndoOperation {
         field: ProjectCodeField,
         text: String,
     },
+    ProjectProperties(ProjectPropertiesChange),
     ProjectOpcode {
         id: String,
         text: ProjectOpcodeText,
@@ -228,6 +232,11 @@ impl ProjectOperation {
                     field: patch.field,
                     text: patch.text,
                 },
+            ),
+            Self::ProjectProperties(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ProjectProperties(ProjectPropertiesChange::new(patch.edit)),
             ),
             Self::ProjectOpcode(patch) => (
                 patch.document,
@@ -389,6 +398,9 @@ impl ProjectDocument {
                 },
             )?,
             UndoOperation::ProjectCode { field, text } => self.swap_project_code(*field, text)?,
+            UndoOperation::ProjectProperties(change) => {
+                self.swap_project_properties(change, travel.is_some())?
+            }
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
             UndoOperation::ProjectOpcodeDefinition(action) => {
                 self.swap_project_opcode_definition(action)?

@@ -30,6 +30,8 @@ import {
   type PianoNotePaste,
   type ProjectBindings,
   type ProjectCodePatch,
+  type ProjectProperties,
+  type ProjectPropertiesPatch,
   type ProjectOpcodeDefinitionPatch,
   type ProjectOpcodePatch,
   type ProjectOpcodeSource,
@@ -62,6 +64,22 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error Clearing a source editor requires an empty string.
         project.applyProjectCode({ ...code, text: null });
       }
+      const settings: ProjectProperties = project.projectProperties();
+      const properties: ProjectPropertiesPatch = {
+        document,
+        revision,
+        edit: {
+          sampleRate: settings.sampleRate,
+          diskUseZeroDb: true,
+          clojureDependencies: [{ coordinates: 'demo/math', version: '1.0' }],
+        },
+      };
+      const changedSettings: boolean = project.applyProjectProperties(properties);
+      void changedSettings;
+      // @ts-expect-error Preserve numeric text, including legacy strings.
+      project.applyProjectProperties({ document, revision, edit: { sampleRate: 44100 } });
+      // @ts-expect-error Machine preferences do not belong to the project.
+      project.applyProjectProperties({ document, revision, edit: { audioDevice: 'default' } });
       const opcode = opcodeState.opcodes[0];
       const destination = { document, revision, id: opcode.id };
       const style: 'CLASSIC' | 'MODERN' = opcode.style;

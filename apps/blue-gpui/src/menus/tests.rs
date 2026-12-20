@@ -155,6 +155,7 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::Tables,
                 PanelKey::GlobalOrchestra,
                 PanelKey::GlobalScore,
+                PanelKey::ProjectProperties,
                 PanelKey::Generated,
                 PanelKey::Source,
             ][..],

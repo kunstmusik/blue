@@ -558,6 +558,7 @@ impl Workbench {
     }
 
     pub(super) fn score_panel_layout_changed(&self, cx: &mut App) {
+        self.sync_project_properties_host(cx);
         self.orchestra_layout_changed(cx);
         self.mixer_layout_changed(cx);
         if let Some(timeline) = &self.timeline {
@@ -608,6 +609,7 @@ impl Workbench {
                 || self.mixer_editing(cx)
                 || self.score_editor_draft(cx)
                 || self.property_draft(cx)
+                || self.project_properties_dirty(cx)
                 || editor.pending(cx)
                 || editor.history().is_some_and(|h| h.dirty());
             if window.window_handle() == self.main_window {

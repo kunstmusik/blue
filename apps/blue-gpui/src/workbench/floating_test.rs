@@ -323,9 +323,13 @@ fn reading_the_workbench_in_a_child_cannot_redirect_score_selection(cx: &mut Tes
     child.simulate_click(block.center(), gpui::Modifiers::default());
     child.run_until_parked();
     assert!(main.debug_bounds("score-properties-name").is_some());
-    child.simulate_keystrokes(PanelKey::Details.shortcut().unwrap());
+    child.dispatch_action(crate::ShowDetails);
     child.run_until_parked();
-    assert!(main.debug_bounds("project-title").is_some());
+    assert!(main.debug_bounds("project-details").is_some());
+    // Floating Score exposes Project Properties in the center. It owns
+    // the shared title input while Details displays its read-only mirror.
+    assert!(main.debug_bounds("project-properties-title").is_some());
+    assert!(main.debug_bounds("project-title").is_none());
 }
 
 #[gpui::test]

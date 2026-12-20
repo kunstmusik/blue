@@ -291,11 +291,6 @@ fn stop_cancels_preparation_even_with_an_invalid_duration(cx: &mut TestAppContex
 fn invalid_property_survives_tab_switch_and_close_until_cancelled(cx: &mut TestAppContext) {
     let (_dir, shell, editor, mut view) = setup(cx, TARGETS);
     click(&mut view, SECOND);
-    let details = if cfg!(target_os = "macos") {
-        "cmd-7"
-    } else {
-        "ctrl-7"
-    };
     let (area, pane) = view.update(|_, cx| {
         let shell = shell.read(cx);
         let pane = shell
@@ -320,7 +315,7 @@ fn invalid_property_survives_tab_switch_and_close_until_cancelled(cx: &mut TestA
                 area.update(cx, |area, cx| area.remove_panel(pane.clone(), window, cx));
             });
         } else {
-            view.simulate_keystrokes(details);
+            view.dispatch_action(crate::ShowDetails);
         }
         view.run_until_parked();
         assert!(!cx.has_pending_prompt());
@@ -340,7 +335,7 @@ fn invalid_property_survives_tab_switch_and_close_until_cancelled(cx: &mut TestA
         assert!(!cx.read(|cx| shell.read(cx).property_draft(cx)));
         assert!(!cx.read(|cx| editor.read(cx).history().unwrap().dirty()));
 
-        view.simulate_keystrokes(details);
+        view.dispatch_action(crate::ShowDetails);
         view.run_until_parked();
         assert!(view.debug_bounds(DURATION).is_none());
         view.simulate_keystrokes("f3");

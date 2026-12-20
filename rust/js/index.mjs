@@ -55,10 +55,10 @@ function bindingOptions(input) {
 
 // A command must stay a data record when crossing the JSON boundary. Never
 // re-evaluate a property getter while copying a target or an edit.
-function opcodeDataField(record, key) {
+function commandDataField(record, key) {
   const field = Object.getOwnPropertyDescriptor(record, key);
   if (!field || !('value' in field)) {
-    throw new TypeError('Opcode command changed during serialization');
+    throw new TypeError('Project command changed during serialization');
   }
   return field.value;
 }
@@ -69,7 +69,7 @@ function opcodeDefinitionFields(record, numberField, nestedField, copyNested) {
   }
   const fields = Object.create(null);
   for (const key of Reflect.ownKeys(record)) {
-    const value = opcodeDataField(record, key);
+    const value = commandDataField(record, key);
     if (key === nestedField) {
       fields[key] = copyNested(value);
     } else if (
@@ -92,7 +92,7 @@ function copyOpcodeDefinitions(definitions) {
     throw new TypeError('Expected an ordered list of UDO definitions');
   }
   return Array.from({ length: definitions.length }, (_, index) =>
-    opcodeDefinitionFields(opcodeDataField(definitions, index)),
+    opcodeDefinitionFields(commandDataField(definitions, index)),
   );
 }
 
@@ -139,7 +139,7 @@ function copyEffectOpcodePatch(patch, positions) {
       if (!Array.isArray(edits)) throw new TypeError('Expected an effect edit list');
       const opcodeIndexes = new Set(positions);
       return Array.from({ length: edits.length }, (_, index) => {
-        const edit = opcodeDataField(edits, index);
+        const edit = commandDataField(edits, index);
         return opcodeIndexes.has(index) ? copyScopedOpcodeEdit(edit) : edit;
       });
     }),
@@ -229,6 +229,28 @@ function validateOptionalEditString(key, value) {
   return value;
 }
 
+// Copy plain command data before JSON serialization. A getter or toJSON hook
+// must never turn a rejected change into a partial project settings update.
+function projectEditData(input, depth = 0) {
+  if (depth > 5) throw new TypeError('Invalid project edit nesting');
+  if (typeof input === 'string' || typeof input === 'boolean' || Number.isFinite(input))
+    return input;
+  if (!input || typeof input !== 'object') throw new TypeError('Expected project edit data');
+  if (Array.isArray(input)) {
+    if (Reflect.ownKeys(input).length !== input.length + 1)
+      throw new TypeError('Expected a dense edit list');
+    return Array.from({ length: input.length }, (_, i) =>
+      projectEditData(commandDataField(input, i), depth + 1),
+    );
+  }
+  const record = Object.create(null);
+  for (const key of Reflect.ownKeys(input)) {
+    if (typeof key !== 'string') throw new TypeError('Expected named edit fields');
+    record[key] = projectEditData(commandDataField(input, key), depth + 1);
+  }
+  return record;
+}
+
 export class BlueProject {
   #handle;
   #active;
@@ -298,6 +320,16 @@ export class BlueProject {
     const change = JSON.parse(this.#current().applyArrangement(input));
     if (change !== null) this.#active?.abort();
     return change;
+  }
+
+  projectProperties() {
+    return JSON.parse(this.#current().projectProperties());
+  }
+
+  applyProjectProperties(patch) {
+    const changed = this.#current().applyProjectProperties(JSON.stringify(projectEditData(patch)));
+    if (changed) this.#active?.abort();
+    return changed;
   }
 
   projectCode(field) {

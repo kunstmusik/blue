@@ -1528,6 +1528,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         pianoRollSteps,
         arrangementSteps,
         projectCode,
+        projectProperties,
         projectOpcodeSteps,
         automation,
         automationPointSteps,
@@ -1574,6 +1575,18 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
         if (projectCode) {
+          if (projectProperties) {
+            const { document, revision } = JSON.parse(handle.patch(null, '{}'));
+            if (
+              !handle.applyProjectProperties(
+                JSON.stringify({ document, revision, edit: projectProperties }),
+              )
+            )
+              throw new Error('Rejected project properties');
+            const settings = JSON.parse(handle.projectProperties());
+            for (const [key, value] of Object.entries(projectProperties))
+              if (settings[key] !== value) throw new Error('Unexpected project property ' + key);
+          }
           for (const [field, text] of projectCode) {
             const { document, revision } = JSON.parse(handle.patch(null, '{}'));
             if (

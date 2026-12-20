@@ -36,6 +36,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Transport(p) if p.range.end < 0. => "Set render start",
             ProjectOperation::Transport(_) => "Set render range",
             ProjectOperation::Text(_) => "Edit project",
+            ProjectOperation::ProjectProperties(_) => "Edit Project Properties",
             ProjectOperation::ProjectCode(p) => p.field.label(),
             ProjectOperation::Arrangement(p) => p.op.label(),
             ProjectOperation::Marker(p) => p.op.label(),
@@ -89,6 +90,7 @@ pub struct ProjectEditor {
     piano_note_clipboard: Option<PianoNoteClipboard>,
     inspection: Option<inspection::Inspection>,
     pub(crate) draft: Option<Box<Draft>>,
+    title_in_project_properties: bool,
     instrument_tabs: InstrumentTabs,
     pub(crate) message: String,
     prompt: Option<u64>,
@@ -105,6 +107,7 @@ impl ProjectEditor {
             session,
             media: Default::default(),
             draft: None,
+            title_in_project_properties: false,
             instrument_tabs: InstrumentTabs::default(),
             clipboard: None,
             mixer_clipboard: None,
@@ -166,6 +169,21 @@ impl ProjectEditor {
 
     pub(crate) fn marker_state(&self) -> Option<&MarkerState> {
         self.session.markers.as_ref()
+    }
+
+    pub(crate) fn project_properties(&self) -> Option<blue_data::project::ProjectProperties> {
+        self.session.document()?.project_properties().ok()
+    }
+
+    pub(crate) fn title_in_project_properties(&self) -> bool {
+        self.title_in_project_properties
+    }
+
+    pub(crate) fn set_title_in_project_properties(&mut self, next: bool, cx: &mut Context<Self>) {
+        if next != self.title_in_project_properties {
+            self.title_in_project_properties = next;
+            cx.notify();
+        }
     }
 
     pub(crate) fn instruments(&self) -> &[InstrumentTarget] {

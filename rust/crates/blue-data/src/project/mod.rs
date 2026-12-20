@@ -38,6 +38,7 @@ pub use instrument::editing::{
 mod markers;
 pub use markers::{MARKER_SNAP_VALUES, MarkerEdit, MarkerPatch, MarkerSnapshot, MarkerState};
 mod metadata;
+pub use metadata::ClojureDependency;
 mod midi;
 mod migration;
 mod mixer;
@@ -52,6 +53,9 @@ pub use opcode::{
     ProjectOpcodeSnapshot, ProjectOpcodeState, ProjectOpcodeStyle,
 };
 mod properties;
+pub use properties::{
+    ProjectProperties, ProjectPropertiesEdit, ProjectPropertiesPatch, ProjectPropertyField,
+};
 mod resource;
 pub use resource::{
     Resource, ResourceField, ResourceFieldKey, ResourceKind, ResourceLoad, ResourceOrigin,

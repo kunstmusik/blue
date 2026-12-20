@@ -1,0 +1,506 @@
+use super::{
+    ProjectProperties, Scope, Section, Snapshot,
+    fields::{self, DependencyAction, Row, Text},
+};
+use crate::style::{palette, unit};
+use gpui_kit::{
+    base::Disableable,
+    component::{
+        button::{Button, ButtonVariants},
+        checkbox::Checkbox,
+        input::{Editor, Textarea},
+    },
+    prelude::FluentBuilder,
+    *,
+};
+
+impl Render for ProjectProperties {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let panel = div()
+            .debug_selector(|| "project-properties".into())
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .flex()
+            .overflow_hidden()
+            .bg(rgb(palette::BACKGROUND))
+            .text_color(rgb(palette::FOREGROUND))
+            .text_size(unit(13.));
+        let Some(values) = &self.values else {
+            return panel
+                .items_center()
+                .justify_center()
+                .text_color(rgb(palette::MUTED))
+                .child("Open a project to view its properties.");
+        };
+        let wide = window.viewport_size().width >= unit(768.).to_pixels(window.rem_size());
+        let scope = self.scope(window, cx);
+        let content = match self.section {
+            Section::Information => self.information(values, scope.as_ref(), wide, cx),
+            Section::Realtime => self.rows(
+                fields::REALTIME, values, scope.as_ref(), wide, cx,
+            ).child(compatibility("Audio and MIDI options, diagnostics and command flags are saved for compatibility.")),
+            Section::Disk => self.rows(
+                fields::DISK, values, scope.as_ref(), wide, cx,
+            ).child(compatibility("File defaults, diagnostics and command flags are saved for compatibility.")),
+            Section::Media => self.rows(
+                fields::MEDIA, values, scope.as_ref(), wide, cx,
+            ).child(compatibility("Media folder and import preferences are saved with the project.")),
+            Section::Clojure => self.dependencies(values, scope.as_ref(), wide, cx),
+        };
+        panel
+            .when_else(wide, |panel| panel.flex_row(), |panel| panel.flex_col())
+            .child(self.navigation(wide, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .flex_none()
+                            .px(unit(20.))
+                            .py(unit(16.))
+                            .border_b_1()
+                            .border_color(rgb(palette::SURFACE_EDGE))
+                            .bg(rgb(palette::PANEL_HEADER))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_size(unit(18.))
+                                    .text_color(rgb(palette::EMPHASIS))
+                                    .child(self.section.heading()),
+                            )
+                            .child(
+                                div()
+                                    .pt(unit(4.))
+                                    .text_color(rgb(palette::MUTED))
+                                    .child(self.section.description()),
+                            ),
+                    )
+                    .when_some(self.error.clone(), |form, error| {
+                        form.child(
+                            div()
+                                .id("project-properties-error")
+                                .debug_selector(|| "project-properties-error".into())
+                                .flex_none()
+                                .max_h(unit(88.))
+                                .overflow_y_scroll()
+                                .text_color(rgb(palette::DANGER))
+                                .bg(rgba((palette::DANGER << 8) | 0x19))
+                                .px(unit(20.))
+                                .py(unit(8.))
+                                .child(error),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("project-properties-fields")
+                            .debug_selector(|| "project-properties-fields".into())
+                            .track_scroll(&self.scroll)
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .overflow_y_scroll()
+                            .px(unit(20.))
+                            .py(unit(20.))
+                            .child(content),
+                    ),
+            )
+    }
+}
+
+impl ProjectProperties {
+    fn navigation(&self, wide: bool, cx: &Context<Self>) -> impl IntoElement {
+        div()
+            .id("project-properties-sections")
+            .debug_selector(|| "project-properties-sections".into())
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(rgb(palette::SURFACE))
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .when_else(
+                wide,
+                |nav| nav.w(unit(192.)).py(unit(12.)).border_r_1(),
+                |nav| {
+                    nav.w_full()
+                        .max_h(relative(0.52))
+                        .overflow_y_scroll()
+                        .border_b_1()
+                },
+            )
+            .children(Section::ALL.map(|section| {
+                let label = section.label();
+                let selected = self.section == section;
+                Button::new(("project-property-section", section as usize))
+                    .debug_selector(move || format!("project-property-section-{label}"))
+                    .ghost()
+                    .w_full()
+                    .h(unit(32.))
+                    .px(unit(16.))
+                    .justify_start()
+                    .rounded_none()
+                    .border_l_2()
+                    .border_color(rgb(if selected {
+                        palette::PRIMARY
+                    } else {
+                        palette::SURFACE
+                    }))
+                    .text_color(rgb(if selected {
+                        palette::EMPHASIS
+                    } else {
+                        palette::MUTED
+                    }))
+                    .when(selected, |button| button.bg(rgba(0x6b9ee81a)))
+                    .accessibility_label(label)
+                    .child(div().w_full().child(label))
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.activate(section, window, cx);
+                    }))
+            }))
+    }
+
+    fn information(
+        &self,
+        values: &Snapshot,
+        scope: Option<&Scope>,
+        wide: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let project = self.project.read(cx);
+        let title = project
+            .draft
+            .as_ref()
+            .filter(|_| project.title_in_project_properties())
+            .map(|draft| &draft.title);
+        let title = match title {
+            Some(input) => Editor::new(input)
+                .aria_label("Project title")
+                .readonly(self.dirty(cx))
+                .appearance(false)
+                .bordered(false)
+                .w_full()
+                .h(unit(if input.read(cx).value().contains(['\n', '\r']) {
+                    84.
+                } else {
+                    28.
+                }))
+                .text_size(unit(13.))
+                .into_any_element(),
+            None => div()
+                .w_full()
+                .min_h(unit(28.))
+                .child(values.title.clone())
+                .into_any_element(),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .min_h_full()
+            .gap(unit(16.))
+            .child(field_row(
+                wide,
+                "Title",
+                control()
+                    .debug_selector(|| "project-properties-title".into())
+                    .child(title),
+            ))
+            .child(field_row(
+                wide,
+                "Author",
+                self.text_control(Text::Author, values, scope, cx),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(unit(8.))
+                    .child(label("Notes"))
+                    .child(self.text_control(Text::Notes, values, scope, cx).flex_1()),
+            )
+    }
+
+    fn rows(
+        &self,
+        rows: &[Row],
+        values: &Snapshot,
+        scope: Option<&Scope>,
+        wide: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(unit(16.))
+            .children(rows.iter().map(|row| match *row {
+                Row::Divider => div().h(px(1.)).bg(rgb(palette::SURFACE_EDGE)),
+                Row::Text(field) => field_row(
+                    wide,
+                    field.label(),
+                    self.text_control(field, values, scope, cx),
+                ),
+                Row::Check(field) => {
+                    let scope = scope.cloned();
+                    let checkbox = Checkbox::new(field.id())
+                        .debug_selector(move || field.id().into())
+                        .accessibility_label(field.label())
+                        .checked(field.checked(values))
+                        .disabled(scope.is_none())
+                        .on_click(cx.listener(move |this, checked, window, cx| {
+                            if let Some(scope) = &scope {
+                                this.submit(field.edit(*checked), scope, window, cx);
+                            }
+                        }));
+                    field_row(wide, field.label(), checkbox)
+                }
+            }))
+    }
+
+    fn text_control(
+        &self,
+        field: Text,
+        values: &Snapshot,
+        scope: Option<&Scope>,
+        cx: &Context<Self>,
+    ) -> Div {
+        let id = field.id();
+        let height = unit(24. + 16. * (field.rows().saturating_sub(1) as f32));
+        let value = field.value(values).unwrap_or_default();
+        let box_view = control()
+            .flex()
+            .flex_col()
+            .min_h(height)
+            .w_full()
+            .debug_selector({
+                let selector = id.clone();
+                move || selector.clone()
+            });
+        if let Some(draft) = self.draft.as_ref().filter(|draft| draft.field == field) {
+            return box_view.child(
+                Textarea::new(&draft.input)
+                    .aria_label(field.label())
+                    .appearance(false)
+                    .w_full()
+                    .h(height)
+                    .when(field == Text::Notes, |input| input.flex_grow(1.))
+                    .text_size(unit(13.)),
+            );
+        }
+        let scope = scope.cloned();
+        let empty = value.is_empty();
+        let text = if empty { field.placeholder() } else { value };
+        box_view.child(
+            Button::new(SharedString::from(id))
+                .ghost()
+                .justify_start()
+                .w_full()
+                .min_h(height)
+                .when(field.rows() > 1, |button| {
+                    button.flex_grow(1.).items_start()
+                })
+                .px(unit(8.))
+                .py(unit(4.))
+                .accessibility_label(field.label())
+                .text_color(rgb(if empty {
+                    palette::MUTED
+                } else {
+                    palette::FOREGROUND
+                }))
+                .disabled(scope.is_none())
+                .child(
+                    div()
+                        .min_w_0()
+                        .w_full()
+                        .text_size(unit(13.))
+                        .when(field.rows() == 1, |field| field.truncate())
+                        .child(text.to_owned()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some(scope) = &scope {
+                        this.start_field(field, scope, window, cx);
+                    }
+                })),
+        )
+    }
+
+    fn dependencies(
+        &self,
+        values: &Snapshot,
+        scope: Option<&Scope>,
+        wide: bool,
+        cx: &Context<Self>,
+    ) -> Div {
+        let entries = values.clojure_dependencies.as_deref().unwrap_or_default();
+        div()
+            .flex()
+            .flex_col()
+            .gap(unit(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap(unit(10.))
+                    .rounded(unit(8.))
+                    .p(unit(16.))
+                    .border_1()
+                    .border_color(rgb(palette::BORDER))
+                    .bg(rgb(palette::SURFACE))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(unit(4.))
+                            .child("Project Libraries")
+                            .child(compatibility(
+                                "Library resolution requires a separate host.",
+                            )),
+                    )
+                    .child(self.dependency_button(
+                        "project-properties-library-add",
+                        "Add Library",
+                        Some(DependencyAction::Add),
+                        scope,
+                        cx,
+                    )),
+            )
+            .child(
+                div()
+                    .rounded(unit(8.))
+                    .border_1()
+                    .border_color(rgb(palette::BORDER))
+                    .when(entries.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .p(unit(16.))
+                                .text_color(rgb(palette::MUTED))
+                                .child("No Clojure libraries configured for this project."),
+                        )
+                    })
+                    .children(entries.iter().enumerate().map(|(index, _)| {
+                        let up = index
+                            .checked_sub(1)
+                            .map(|to| DependencyAction::Move { from: index, to });
+                        let down = (index + 1 < entries.len()).then_some(DependencyAction::Move {
+                            from: index,
+                            to: index + 1,
+                        });
+                        div()
+                            .debug_selector(move || format!("project-properties-library-{index}"))
+                            .flex()
+                            .flex_col()
+                            .p(unit(12.))
+                            .gap(unit(8.))
+                            .when(index > 0, |row| {
+                                row.border_t_1().border_color(rgb(palette::BORDER))
+                            })
+                            .child(field_row(
+                                wide,
+                                Text::Coordinates(index).label(),
+                                self.text_control(Text::Coordinates(index), values, scope, cx),
+                            ))
+                            .child(field_row(
+                                wide,
+                                Text::Version(index).label(),
+                                self.text_control(Text::Version(index), values, scope, cx),
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(unit(8.))
+                                    .child(self.dependency_button(
+                                        &format!("project-properties-library-up-{index}"),
+                                        "Move Up",
+                                        up,
+                                        scope,
+                                        cx,
+                                    ))
+                                    .child(self.dependency_button(
+                                        &format!("project-properties-library-down-{index}"),
+                                        "Move Down",
+                                        down,
+                                        scope,
+                                        cx,
+                                    ))
+                                    .child(self.dependency_button(
+                                        &format!("project-properties-library-remove-{index}"),
+                                        "Remove",
+                                        Some(DependencyAction::Remove(index)),
+                                        scope,
+                                        cx,
+                                    )),
+                            )
+                    })),
+            )
+    }
+
+    fn dependency_button(
+        &self,
+        id: &str,
+        label: &'static str,
+        action: Option<DependencyAction>,
+        scope: Option<&Scope>,
+        cx: &Context<Self>,
+    ) -> Button {
+        let scope = scope.cloned();
+        let selector = id.to_owned();
+        Button::new(SharedString::from(id.to_owned()))
+            .debug_selector(move || selector.clone())
+            .outline()
+            .h(unit(26.))
+            .label(label)
+            .disabled(action.is_none() || scope.is_none())
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if let Some((scope, edit)) = scope.as_ref().zip(
+                    action
+                        .zip(this.values.as_ref())
+                        .and_then(|(action, values)| action.edit(values)),
+                ) {
+                    this.submit(edit, scope, window, cx);
+                }
+            }))
+    }
+}
+
+fn control() -> Div {
+    div()
+        .min_w_0()
+        .rounded(unit(8.))
+        .border_1()
+        .border_color(rgb(palette::SURFACE_EDGE))
+        .bg(rgb(0x0a0f1a))
+}
+
+fn label(text: &'static str) -> Div {
+    div()
+        .flex_none()
+        .text_color(rgb(palette::FOREGROUND))
+        .child(text)
+}
+
+fn field_row(wide: bool, title: &'static str, input: impl IntoElement) -> Div {
+    div()
+        .flex()
+        .gap(unit(8.))
+        .when_else(
+            wide,
+            |row| row.flex_row().gap(unit(20.)),
+            |row| row.flex_col(),
+        )
+        .child(label(title).when(wide, |label| label.w(unit(200.)).pt(unit(4.))))
+        .child(div().flex_1().min_w_0().child(input))
+}
+
+fn compatibility(text: &'static str) -> Div {
+    div()
+        .text_color(rgb(palette::MUTED))
+        .text_size(unit(12.))
+        .child(text)
+}

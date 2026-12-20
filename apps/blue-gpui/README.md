@@ -227,10 +227,17 @@ Use **Window → Editors**, **Properties** and **Output** to bring a tab forward
 | Tables                  | Cmd/Ctrl+4       |
 | Global Orchestra        | Cmd/Ctrl+5       |
 | Global Score            | Cmd/Ctrl+6       |
-| Project details         | Cmd/Ctrl+7       |
+| Project Properties      | Cmd/Ctrl+7       |
 | Score Object Properties | F3               |
 | Score Object Editor     | Cmd/Ctrl+Shift+E |
 | Output                  | Cmd/Ctrl+Shift+O |
+
+Use **Project Properties** (Cmd/Ctrl+7) for Project Information, Realtime,
+Disk Render, Media and Clojure. F3 still opens Score Object Properties.
+Apply or save to commit a field. Escape cancels an edit. Render rates,
+channel counts and enabled 0dBFS settings affect generated CSD. Stored
+command flags, media preferences and Clojure dependencies do not grant
+access, start a runtime or change machine-wide preferences.
 
 Use **Tables**, **Global Orchestra** and **Global Score** to edit project-wide
 Csound text. Save commits each changed section as a separate undo step. Global

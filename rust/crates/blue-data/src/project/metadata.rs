@@ -62,16 +62,37 @@ impl Markers {
 
 const CLOJURE: &str = "blue.clojure.project.ClojureProjectData";
 
-#[derive(Clone, Debug)]
-struct Dependency {
-    coordinates: String,
-    version: String,
+/// One persisted Clojure library entry. Authoring stores this as data.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ClojureDependency {
+    pub coordinates: String,
+    pub version: String,
+}
+
+impl<'de> serde::Deserialize<'de> for ClojureDependency {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            coordinates: String,
+            version: String,
+        }
+
+        let Fields {
+            coordinates,
+            version,
+        } = super::operation::named(d)?;
+        Ok(Self {
+            coordinates,
+            version,
+        })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct PluginData {
     // An explicitly present empty plugin is distinct from no plugin.
-    clojure: Option<Vec<Dependency>>,
+    pub(super) clojure: Option<Vec<ClojureDependency>>,
 }
 impl PluginData {
     pub(super) fn read(node: Option<&Element>) -> Result<Self> {
@@ -99,7 +120,7 @@ impl PluginData {
         let mut entries = vec![];
         for e in &plugin.children {
             e.shape(&[], &["coordinates", "version"], &[])?;
-            entries.push(Dependency {
+            entries.push(ClojureDependency {
                 coordinates: e.string_or("coordinates", "org/library-name")?,
                 version: e.string_or("version", "1.0.0")?,
             });

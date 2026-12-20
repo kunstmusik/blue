@@ -155,12 +155,18 @@ impl Render for ProjectDetails {
             .children(project.draft.as_ref().map(|draft| {
                 div()
                     .child("TITLE")
-                    .child(
-                        div().debug_selector(|| "project-title".into()).child(
-                            Editor::new(&draft.title)
-                                .aria_label("Project title")
-                                .h(rems(3.5)),
-                        ),
+                    .when_else(
+                        project.title_in_project_properties(),
+                        |panel| panel.child(div().child(draft.title.read(cx).value())),
+                        |panel| {
+                            panel.child(
+                                div().debug_selector(|| "project-title".into()).child(
+                                    Editor::new(&draft.title)
+                                        .aria_label("Project title")
+                                        .h(rems(3.5)),
+                                ),
+                            )
+                        },
                     )
                     .child("GENERIC SCORES")
                     .child(

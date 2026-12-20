@@ -112,6 +112,7 @@ impl Workbench {
                         owner.upgrade().is_some_and(|w| {
                             !w.read(cx).library_pending(cx)
                                 && !w.read(cx).opcode_draft(cx)
+                                && !w.read(cx).project_properties_dirty(cx)
                                 && !w.read(cx).score_editor_draft(cx)
                                 && !w.read(cx).arrangement_editing(cx)
                                 && !w.read(cx).effect_editing(cx)
@@ -198,6 +199,7 @@ impl Workbench {
                     Ok(Some(path))
                         if current
                             && !shell.opcode_draft(cx)
+                            && !shell.project_properties_dirty(cx)
                             && !shell.score_editor_draft(cx)
                             && !shell.arrangement_editing(cx) =>
                     {
