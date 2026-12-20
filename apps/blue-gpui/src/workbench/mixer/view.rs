@@ -596,6 +596,38 @@ impl MixerPanel {
                                         }
                                     },
                                 ));
+                            #[cfg(test)]
+                            let row = {
+                                use crate::workbench::mixer_test::paint_measurement;
+
+                                if let Some(state) = &self.state
+                                    && paint_measurement::tracks_row(&target)
+                                {
+                                    let key = target.clone();
+                                    let name = entry.name.clone();
+                                    let revision = state.stamp.revision;
+                                    // Paint beside the real label with the same prepared data.
+                                    row.relative().child(
+                                        canvas(
+                                            |_, _, _| {},
+                                            move |_, (), window, _| {
+                                                paint_measurement::row_painted(
+                                                    window.window_handle(),
+                                                    &key,
+                                                    revision,
+                                                    &name,
+                                                );
+                                            },
+                                        )
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full(),
+                                    )
+                                } else {
+                                    row
+                                }
+                            };
                             Self::entry_menu(
                                 row,
                                 chain,

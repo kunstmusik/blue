@@ -1,6 +1,8 @@
 //! The dialog owns an isolated candidate. Only OK publishes its validated
 //! sequence against the original document and revision.
 mod fields;
+#[cfg(test)]
+use super::super::mixer_test::paint_measurement;
 use super::super::{
     Playback, ProjectEditor, Workbench,
     bsb::{BsbSurface, CutSelection},
@@ -90,6 +92,8 @@ fn open_draft(
         return;
     };
     let document = history.document();
+    #[cfg(test)]
+    let started = paint_measurement::start_draft();
     let (candidate, target) = match &origin {
         Origin::Existing(request) => (document.clone(), request.target.clone()),
         Origin::New(request) => match document.new_effect_draft(&request.channel, request.tap) {
@@ -184,6 +188,8 @@ fn open_draft(
             })
     });
     draft.update(cx, |this, _| this.dialog = Some(id));
+    #[cfg(test)]
+    paint_measurement::finish_draft(started);
 }
 
 impl Draft {

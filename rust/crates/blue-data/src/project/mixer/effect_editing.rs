@@ -92,14 +92,14 @@ impl Effect {
         project: &BlueData,
         channel: MixerChannelSlot,
         edits: &[EffectEdit],
-    ) -> Result<Option<Box<Self>>, EditError> {
-        let mut prepared = None;
+    ) -> Result<Option<Self>, EditError> {
+        let mut prepared = None::<Self>;
+        let mut changed_any = false;
         let mut previous_replacements = std::collections::HashSet::new();
         let channels = subchannels(project);
         for edit in edits {
-            let before = prepared.as_deref().unwrap_or(self);
-            let mut next = before.clone();
-            let changed = match edit {
+            let before = prepared.as_ref().unwrap_or(self);
+            match edit {
                 EffectEdit::Definition {
                     name,
                     inputs,
@@ -127,21 +127,46 @@ impl Effect {
                         && *outputs == before.outputs
                         && *modern == before.modern
                     {
-                        false
-                    } else {
-                        next.name.clone_from(name);
-                        next.code.clone_from(code);
-                        next.comments.clone_from(comments);
-                        next.inputs = *inputs;
-                        next.outputs = *outputs;
-                        next.modern = *modern;
-                        true
+                        continue;
                     }
+                    let next = prepared.get_or_insert_with(|| self.clone());
+                    next.name.clone_from(name);
+                    next.code.clone_from(code);
+                    next.comments.clone_from(comments);
+                    next.inputs = *inputs;
+                    next.outputs = *outputs;
+                    next.modern = *modern;
                 }
                 EffectEdit::Widget { edit } => {
                     if matches!(edit, BsbEdit::Presets { .. } | BsbEdit::Recall { .. }) {
                         return Err(EditError::EffectPresetsUnsupported);
                     }
+                    // Value edits cannot alter widget identities, replacement
+                    // keys or parameter membership. Reuse the detached effect
+                    // even if a later validation error discards the batch.
+                    if matches!(
+                        edit,
+                        BsbEdit::SetValue { .. }
+                            | BsbEdit::SetChecked { .. }
+                            | BsbEdit::SelectItem { .. }
+                            | BsbEdit::SetText { .. }
+                            | BsbEdit::SetChannel { .. }
+                            | BsbEdit::SetSlider { .. }
+                            | BsbEdit::SetXy { .. }
+                            | BsbEdit::SetLine { .. }
+                    ) {
+                        let next = prepared.get_or_insert_with(|| self.clone());
+                        changed_any |= next.interface.edit(
+                            &mut next.parameters,
+                            &mut None,
+                            &channels,
+                            edit,
+                        )?;
+                        continue;
+                    }
+                    // Design validation can compare the prior topology and
+                    // parameter assignments, so keep this step detached too.
+                    let mut next = before.clone();
                     if !next
                         .interface
                         .edit(&mut next.parameters, &mut None, &channels, edit)?
@@ -186,12 +211,13 @@ impl Effect {
                         previous_replacements
                             .extend(replacement_keys(&before.interface, &before.parameters));
                     }
-                    true
+                    prepared = Some(next);
                 }
-            };
-            if changed {
-                prepared = Some(Box::new(next));
             }
+            changed_any = true;
+        }
+        if !changed_any {
+            return Ok(None);
         }
         if !previous_replacements.is_empty()
             && let Some(next) = &prepared

@@ -6,6 +6,7 @@ mod history;
 mod level;
 mod meters;
 mod number;
+pub(super) mod paint_measurement;
 mod pan;
 mod pan_audio;
 mod routing;

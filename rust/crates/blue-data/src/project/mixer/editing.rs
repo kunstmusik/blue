@@ -1148,14 +1148,18 @@ impl ProjectDocument {
                         .map_err(|_| EditError::InvalidMixerSend)?;
                     project.mixer.validate_sends(Some(entry))?;
                 }
+                let current = match entry {
+                    Entry::Effect(effect) => effect.enabled,
+                    Entry::Send(send) => send.enabled,
+                };
+                if *enabled == current {
+                    return Ok(None);
+                }
                 let chain = self.mixer_chain_mut(location);
                 let current = match &mut chain[location.index] {
                     Entry::Effect(effect) => &mut effect.enabled,
                     Entry::Send(send) => &mut send.enabled,
                 };
-                if *enabled == *current {
-                    return Ok(None);
-                }
                 MixerAction::RestoreEntryEnabled {
                     target: target.clone(),
                     enabled: mem::replace(current, *enabled),
@@ -1173,7 +1177,7 @@ impl ProjectDocument {
                 };
                 MixerAction::SwapEffect {
                     key,
-                    effect: mem::replace(current, effect),
+                    effect: mem::replace(current, Box::new(effect)),
                 }
             }
             MixerAction::SwapEffect { key, effect } => {
@@ -1197,7 +1201,7 @@ impl ProjectDocument {
                 let effect = Effect::new_project_effect();
                 let effect = effect
                     .prepare_edit(project, channel, edits)?
-                    .unwrap_or_else(|| Box::new(effect));
+                    .unwrap_or(effect);
                 effect.validate_destination(project, channel)?;
                 effect.verify_channel_targets(self, project)?;
                 let location = MixerEntryLocation {
@@ -1205,7 +1209,7 @@ impl ProjectDocument {
                     tap: *tap,
                     index: project.mixer.channel(channel).chains[tap.slot()].len(),
                 };
-                self.insert_mixer_entry(location, Entry::Effect(effect))?
+                self.insert_mixer_entry(location, Entry::Effect(Box::new(effect)))?
             }
             MixerAction::Edit(MixerEdit::DuplicateEffect { target }) => {
                 let (_, location) = self.resolve_mixer_entry(target)?;
