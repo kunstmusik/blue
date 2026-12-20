@@ -1,0 +1,190 @@
+//! CoreMIDI retains each midir client until process exit. A connection owns
+//! one short-lived instance of this executable. The parent keeps the original
+//! scan and loss observer, and only the worker opens a port. A private socket
+//! preserves message boundaries. No MIDI identifiers go on the command line.
+use super::{Device, SOURCE_CHANGED, inbox, new_input, ports};
+use midir::Ignore;
+use std::{
+    io::{self, ErrorKind},
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::net::UnixDatagram,
+    },
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+const FLAG: &str = "--blue-midi-input-worker";
+const STOPPED: &str = "MIDI input stopped or lost messages. Scan again to reconnect.";
+const HEARTBEAT: [u8; 3] = [0; 3];
+const TIMEOUT: Duration = Duration::from_secs(1);
+
+/// Before launching GPUI, handle only the private input-worker invocation.
+pub fn run_input_worker() -> io::Result<bool> {
+    if !std::env::args_os()
+        .skip(1)
+        .eq([std::ffi::OsString::from(FLAG)])
+    {
+        return Ok(false);
+    }
+    serve()?;
+    Ok(true)
+}
+
+fn serve() -> io::Result<()> {
+    let socket = UnixDatagram::from(io::stdin().as_fd().try_clone_to_owned()?);
+    socket.set_read_timeout(Some(TIMEOUT))?;
+    socket.set_write_timeout(Some(TIMEOUT))?;
+    let mut bytes = [0; 5];
+    if socket.recv(&mut bytes)? != 4 {
+        return Err(io::Error::other(SOURCE_CHANGED));
+    }
+    let id = u32::from_be_bytes(bytes[..4].try_into().unwrap()).to_string();
+    let mut input = new_input("Blue MIDI Input").map_err(io::Error::other)?;
+    input.ignore(Ignore::All);
+    let mut matches = ports(&input)
+        .map_err(io::Error::other)?
+        .into_iter()
+        .filter(|p| p.id() == id);
+    let port = matches
+        .next()
+        .filter(|_| matches.next().is_none())
+        .ok_or_else(|| io::Error::other(SOURCE_CHANGED))?;
+    let (inbox, producer) = inbox::channel();
+    let _port = input
+        .connect(
+            &port,
+            "Blue Physical Input",
+            |_, bytes, producer| producer.receive(bytes),
+            producer,
+        )
+        .map_err(|_| io::Error::other(STOPPED))?;
+    socket.send(&HEARTBEAT)?;
+    loop {
+        match inbox.next(Duration::from_millis(100)) {
+            Ok(message) => {
+                socket.send(&message.unwrap_or(HEARTBEAT))?;
+            }
+            Err(_) => {
+                // Announce loss before closing the native port, which can block.
+                let _ = socket.send(&[0]);
+                return Err(io::Error::other(STOPPED));
+            }
+        }
+    }
+}
+
+pub(super) struct Worker {
+    child: Child,
+    input: UnixDatagram,
+    last: Instant,
+}
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        // On the session worker only, after the UI can release all guards.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Worker {
+    #[cfg(all(test, target_arch = "aarch64"))]
+    pub(super) fn stop_for_test(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+    }
+    pub(super) fn start(device: &Device) -> Result<Self, String> {
+        let id = device.id.parse::<u32>().map_err(|_| SOURCE_CHANGED)?;
+        Self::spawn(id).map_err(|_| STOPPED.into())
+    }
+
+    fn spawn(id: u32) -> io::Result<Self> {
+        let (input, endpoint) = UnixDatagram::pair()?;
+        input.set_read_timeout(Some(Duration::from_secs(3)))?;
+        let mut command = Command::new(std::env::current_exe()?);
+        #[cfg(not(test))]
+        command.arg(FLAG);
+        #[cfg(test)]
+        command
+            .args([
+                "--ignored",
+                "--exact",
+                "midi::macos::worker::tests::worker_entry",
+            ])
+            .env("BLUE_TEST_MIDI_CHILD", "1");
+        let child = command
+            .stdin(Stdio::from(OwnedFd::from(endpoint)))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        drop(command);
+        let mut worker = Self {
+            child,
+            input,
+            last: Instant::now(),
+        };
+        worker.input.send(&id.to_be_bytes())?;
+        let mut message = [0; 4];
+        if worker.input.recv(&mut message)? != 3 || message[..3] != HEARTBEAT {
+            return Err(io::Error::other(STOPPED));
+        }
+        worker.input.set_nonblocking(true)?;
+        worker.last = Instant::now();
+        Ok(worker)
+    }
+
+    pub(super) fn drain(&mut self, out: &mut Vec<[u8; 3]>) -> Result<(), String> {
+        out.clear();
+        if self.last.elapsed() > TIMEOUT || !matches!(self.child.try_wait(), Ok(None)) {
+            return Err(STOPPED.into());
+        }
+        let result = read_pending(&self.input, &mut self.last, out);
+        if result.is_err() || !matches!(self.child.try_wait(), Ok(None)) {
+            out.clear();
+            return Err(STOPPED.into());
+        }
+        Ok(())
+    }
+}
+
+fn read_pending(
+    input: &UnixDatagram,
+    last: &mut Instant,
+    out: &mut Vec<[u8; 3]>,
+) -> Result<(), String> {
+    let mut message = [0; 4];
+    for _ in 0..=inbox::MAX_PENDING {
+        match input.recv(&mut message) {
+            Ok(3) => {
+                *last = Instant::now();
+                if message[..3] != HEARTBEAT {
+                    out.push([message[0], message[1], message[2]]);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+            _ => return Err(STOPPED.into()),
+        }
+    }
+    Err(STOPPED.into())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn terminal_frame_invalidates_queued_notes_before_worker_exit() {
+        let (reader, writer) = super::UnixDatagram::pair().unwrap();
+        reader.set_nonblocking(true).unwrap();
+        writer.send(&[0x90, 60, 80]).unwrap();
+        writer.send(&[0]).unwrap();
+        let mut batch = Vec::new();
+        assert!(super::read_pending(&reader, &mut super::Instant::now(), &mut batch).is_err());
+    }
+    #[test]
+    #[ignore = "private entry point for the virtual loopback test"]
+    fn worker_entry() {
+        if std::env::var_os("BLUE_TEST_MIDI_CHILD").is_some() {
+            super::serve().unwrap();
+        }
+    }
+}

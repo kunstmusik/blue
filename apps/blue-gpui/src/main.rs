@@ -367,6 +367,14 @@ fn open_workbench(input: Input, cx: &mut App) {
 }
 
 fn main() -> std::io::Result<()> {
+    #[cfg(all(
+        target_os = "macos",
+        feature = "physical-midi",
+        target_arch = "aarch64"
+    ))]
+    if blue_host::midi::run_input_worker()? {
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     macos::install()?;
     #[cfg(feature = "zoom-probe")]

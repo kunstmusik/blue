@@ -57,6 +57,30 @@ jobs:
       - name: Verify Electron and Rust using one disposable library store
         run: pnpm rust:libraries:test
 
+  physical-midi:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: rust
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the host without MIDI development packages
+        run: |
+          cargo check --locked -p blue-host --lib --no-default-features
+          cargo tree --locked -p blue-host --no-default-features --prefix none > "$RUNNER_TEMP/host-deps.txt"
+          if grep -E '^(midir|alsa|alsa-sys) v' "$RUNNER_TEMP/host-deps.txt"; then exit 1; fi
+      - name: Install ALSA for the optional adapter
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev pkg-config
+      - name: Test the physical MIDI service without opening hardware
+        run: 'cargo test --locked -p blue-host --lib --no-default-features --features physical-midi midi::'
+
   gpui:
     runs-on: macos-15
     timeout-minutes: 45
@@ -84,5 +108,7 @@ jobs:
           test -s assets/blue.icns
           test -s ../../LICENSES/Apache-2.0.txt
           test -s assets/fonts/NOTICE.txt
+      - name: Test the candidate MIDI path without opening hardware
+        run: 'node ../../rust/toolchain.mjs gpui test --locked --features physical-midi,gpui-kit/test-support -- workbench::midi::'
       - name: Check the desktop app without an audio device
         run: node ../../rust/dev.mjs ui-verify

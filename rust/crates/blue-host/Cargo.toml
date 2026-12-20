@@ -8,9 +8,17 @@ publish.workspace = true
 [features]
 default = ["javascript"]
 javascript = ["dep:rquickjs"]
+physical-midi = ["dep:midir", "dep:coremidi", "dep:core-foundation"]
 
 [dependencies]
 blue-data = { path = "../blue-data" }
 rquickjs = { version = "=0.15.0", optional = true }
 serde.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dependencies]
+midir = { version = "=0.11.2", default-features = false, optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+coremidi = { version = "=0.9.2", optional = true }
+core-foundation = { version = "=0.10.1", optional = true }

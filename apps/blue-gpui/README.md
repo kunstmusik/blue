@@ -989,6 +989,8 @@ Open **Window → MIDI Input** to set key and velocity mappings or load a Scala 
 
 On macOS, choose **Scan MIDI Inputs** in the MIDI Input panel and explicitly connect a MIDI 1.0 source. Input follows that instrument’s channel. Hiding the panel, leaving its window, changing the project, losing the source or using All Notes Off requires reconnecting. Physical device behavior still needs hardware verification.
 
+To test the midir candidate on Apple Silicon, run `node rust/toolchain.mjs gpui run --locked --features physical-midi` from the repository root. One short-lived instance of the app receives MIDI for each connection. A device setup change can require a fresh scan. Ordinary and Intel Mac builds use the original CoreMIDI adapter. Linux and Windows device connections remain disabled pending driver loss checks. The optional Linux host build requires pkg-config and ALSA headers (`libasound2-dev` on Debian).
+
 ## Play audio
 
 You can edit without audio. For project playback on macOS or Linux, install

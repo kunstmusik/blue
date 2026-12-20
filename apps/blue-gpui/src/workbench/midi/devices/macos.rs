@@ -2,8 +2,8 @@
 //! installed SDK declares these structures with four-byte packing, and
 //! MIDIPacketNext aligns the next packet to four bytes only on ARM.
 use super::{
-    Adapter, Device, MAX_PENDING,
-    message::{self, Note},
+    Adapter, MAX_PENDING,
+    message::{self, Message},
 };
 use std::{
     ffi::{CStr, c_char, c_void},
@@ -124,13 +124,20 @@ pub(super) fn discover() -> Result<Vec<Device>, String> {
         if let Some(id) = connected_id(endpoint)? {
             devices.push(Device {
                 id,
-                name: display_name(endpoint).unwrap_or_else(|| format!("MIDI input {id}")),
+                name: display_name(endpoint).unwrap_or_else(|| "MIDI input".into()),
                 endpoint,
             });
         }
     }
     devices.sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
     Ok(devices)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::workbench) struct Device {
+    id: i32,
+    pub name: String,
+    endpoint: u32,
 }
 
 fn sources() -> Result<impl Iterator<Item = u32>, String> {
@@ -253,12 +260,12 @@ impl Connection {
 }
 
 impl Adapter for Connection {
-    fn drain(&mut self, notes: &mut Vec<Note>) -> Result<(), String> {
+    fn drain(&mut self, messages: &mut Vec<Message>) -> Result<(), String> {
         if self.checked_at.elapsed() >= SOURCE_CHECK {
             verify(&self.device)?;
             self.checked_at = Instant::now();
         }
-        self.inbox.drain(notes)
+        self.inbox.drain(messages)
     }
 }
 
@@ -306,7 +313,7 @@ static SLOTS: [Slot; SLOT_COUNT] = [const { Slot::new() }; SLOT_COUNT];
 struct Slot {
     active: AtomicUsize,
     missed: AtomicUsize,
-    notes: Mutex<Vec<Note>>,
+    notes: Mutex<Vec<Message>>,
 }
 
 impl Slot {
@@ -349,7 +356,7 @@ impl Registration {
         Err("Another MIDI input connection is still closing. Try again.".into())
     }
 
-    fn drain(&self, output: &mut Vec<Note>) -> Result<(), String> {
+    fn drain(&self, output: &mut Vec<Message>) -> Result<(), String> {
         let slot = &SLOTS[self.generation % SLOT_COUNT];
         {
             let mut notes = slot
@@ -426,7 +433,7 @@ unsafe extern "C" fn receive(packets: *const u8, context: *mut c_void, _: *mut c
     }
 }
 
-unsafe fn read_packets(list: *const u8, mut emit: impl FnMut(Note) -> bool) -> bool {
+unsafe fn read_packets(list: *const u8, mut emit: impl FnMut(Message) -> bool) -> bool {
     if list.is_null() {
         return false;
     }
@@ -466,8 +473,7 @@ unsafe fn read_packets(list: *const u8, mut emit: impl FnMut(Note) -> bool) -> b
 
 #[cfg(test)]
 mod tests {
-    use super::{MAX_PENDING, Registration, receive};
-    use crate::workbench::midi::devices::message::{Kind, Note};
+    use super::{MAX_PENDING, Message, Registration, receive};
     use std::ptr;
 
     #[test]
@@ -508,15 +514,14 @@ mod tests {
         assert_eq!(
             notes,
             [
-                Note {
+                Message::NoteOn {
                     channel: 2,
                     key: 60,
-                    kind: Kind::On(64)
+                    velocity: 64,
                 },
-                Note {
+                Message::NoteOff {
                     channel: 2,
                     key: 60,
-                    kind: Kind::Off
                 },
             ]
         );

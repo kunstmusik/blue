@@ -1,20 +1,53 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct Note {
-    pub channel: u8,
-    pub key: u8,
-    pub kind: Kind,
+pub(super) enum Message {
+    NoteOn { channel: u8, key: u8, velocity: u8 },
+    NoteOff { channel: u8, key: u8 },
+    AllNotesOff { channel: u8 },
+    Reset,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Kind {
-    On(u8),
-    Off,
+impl Message {
+    pub(super) fn applies_to(self, target: u8) -> bool {
+        match self {
+            Self::NoteOn { channel, .. }
+            | Self::NoteOff { channel, .. }
+            | Self::AllNotesOff { channel } => channel == target,
+            Self::Reset => true,
+        }
+    }
+
+    pub(super) fn decode(status: u8, data: &[u8]) -> Option<Self> {
+        if status == 0xff {
+            return Some(Self::Reset);
+        }
+        let &[key @ 0..=127, value @ 0..=127] = data else {
+            return None;
+        };
+        let channel = (status & 0x0f) + 1;
+        match status & 0xf0 {
+            0x80 => Some(Self::NoteOff { channel, key }),
+            0x90 if value == 0 => Some(Self::NoteOff { channel, key }),
+            0x90 => Some(Self::NoteOn {
+                channel,
+                key,
+                velocity: value,
+            }),
+            0xb0 if matches!(key, 120 | 123) => Some(Self::AllNotesOff { channel }),
+            _ => None,
+        }
+    }
 }
 
 /// One CoreMIDI packet contains complete MIDI 1 messages or a fragment of a
 /// system-exclusive message. Running status is forbidden by the packet ABI.
-#[cfg(any(target_os = "macos", test))]
-pub(super) fn parse(mut bytes: &[u8], mut emit: impl FnMut(Note) -> bool) -> bool {
+#[cfg(any(
+    all(
+        target_os = "macos",
+        not(all(target_arch = "aarch64", feature = "physical-midi"))
+    ),
+    test
+))]
+pub(super) fn parse(mut bytes: &[u8], mut emit: impl FnMut(Message) -> bool) -> bool {
     if bytes
         .first()
         .is_some_and(|status| *status < 0x80 || *status == 0xf0)
@@ -35,17 +68,8 @@ pub(super) fn parse(mut bytes: &[u8], mut emit: impl FnMut(Note) -> bool) -> boo
         if data.iter().any(|byte| *byte >= 0x80) {
             return false;
         }
-        if let [key, velocity] = data
-            && matches!(status & 0xf0, 0x80 | 0x90)
-            && !emit(Note {
-                channel: (status & 0x0f) + 1,
-                key: *key,
-                kind: if status & 0xf0 == 0x80 || *velocity == 0 {
-                    Kind::Off
-                } else {
-                    Kind::On(*velocity)
-                },
-            })
+        if let Some(message) = Message::decode(status, data)
+            && !emit(message)
         {
             return false;
         }

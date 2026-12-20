@@ -1,4 +1,4 @@
-use super::{Device, Session, State, discover, supported};
+use super::{Device, Session, State, UNSUPPORTED, discover, supported};
 use crate::{
     style::{palette, unit},
     workbench::{
@@ -15,16 +15,49 @@ use gpui_kit::{
     prelude::FluentBuilder,
     *,
 };
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Default)]
 pub(in crate::workbench::midi) struct Panel {
-    scan: Option<Scope>,
+    scan: Option<Scan>,
     scan_id: u64,
-    sources: Vec<Device>,
+    sources: Option<(Scope, Vec<Device>)>,
     notice: Option<String>,
     binding: Option<Binding>,
     epoch: u64,
+}
+
+struct Scan {
+    scope: Scope,
+    _activation: Subscription,
+}
+
+impl Panel {
+    fn scan_scope(&self) -> Option<&Scope> {
+        self.scan.as_ref().map(|scan| &scan.scope)
+    }
+
+    fn retire_scan(&mut self, id: u64, scope: &Scope) -> bool {
+        self.scan_id == id && self.scan_scope() == Some(scope) && self.scan.take().is_some()
+    }
+
+    fn sources(&self, scope: &Scope) -> &[Device] {
+        self.sources
+            .as_ref()
+            .filter(|(origin, _)| origin == scope)
+            .map_or(&[], |(_, devices)| devices)
+    }
+
+    fn current_menu(&self, scan_id: u64) -> bool {
+        self.scan.is_none() && self.binding.is_none() && self.scan_id == scan_id
+    }
+
+    fn can_connect(&self, scan_id: u64, scope: &Scope, device: &Device) -> bool {
+        self.current_menu(scan_id) && self.sources(scope).contains(device)
+    }
 }
 
 struct Binding {
@@ -55,11 +88,18 @@ impl Midi {
     ) {
         if self
             .devices
-            .scan
-            .as_ref()
+            .scan_scope()
             .is_some_and(|scope| Some(&scope.stamp) != stamp)
         {
             self.devices.scan = None;
+        }
+        if self
+            .devices
+            .sources
+            .as_ref()
+            .is_some_and(|(scope, _)| Some(&scope.stamp) != stamp)
+        {
+            self.devices.sources = None;
         }
         if self
             .devices
@@ -78,11 +118,19 @@ impl Midi {
     ) {
         if self
             .devices
-            .scan
-            .as_ref()
+            .scan_scope()
             .is_some_and(|s| Some(s.host) != host)
         {
             self.devices.scan = None;
+            cx.notify();
+        }
+        if self
+            .devices
+            .sources
+            .as_ref()
+            .is_some_and(|(scope, _)| Some(scope.host) != host)
+        {
+            self.devices.sources = None;
             cx.notify();
         }
         if self
@@ -99,33 +147,41 @@ impl Midi {
         if !supported()
             || !self.current(scope, window, cx)
             || !window.is_window_active()
-            || self.devices.scan.as_ref() == Some(scope)
+            || self.devices.scan_scope() == Some(scope)
         {
             return;
         }
         self.devices.scan_id = self.devices.scan_id.wrapping_add(1);
         let id = self.devices.scan_id;
-        self.devices.scan = Some(scope.clone());
+        let origin = scope.clone();
+        let activation = cx.observe_window_activation(window, move |view, window, cx| {
+            if !window.is_window_active() && view.devices.retire_scan(id, &origin) {
+                cx.notify();
+            }
+        });
+        self.devices.scan = Some(Scan {
+            scope: scope.clone(),
+            _activation: activation,
+        });
+        self.devices.sources = None;
         self.devices.notice = None;
         let scope = scope.clone();
         let task = discover(cx.background_executor());
         cx.spawn_in(window, async move |view, cx| {
             let result = task.await;
             _ = view.update_in(cx, |view, window, cx| {
-                if view.devices.scan_id != id || view.devices.scan.as_ref() != Some(&scope) {
+                if !view.devices.retire_scan(id, &scope) {
                     return;
                 }
-                view.devices.scan = None;
                 if view.current(&scope, window, cx) && window.is_window_active() {
                     match result {
                         Ok(devices) => {
-                            view.devices.sources = devices;
-                            if view.devices.sources.is_empty() {
+                            if devices.is_empty() {
                                 view.devices.notice = Some("No MIDI input devices found.".into());
                             }
+                            view.devices.sources = Some((scope, devices));
                         }
                         Err(error) => {
-                            view.devices.sources.clear();
                             view.devices.notice = Some(error);
                         }
                     }
@@ -140,13 +196,15 @@ impl Midi {
     fn connect_midi(
         &mut self,
         scope: &Scope,
-        device: Device,
+        scan_id: u64,
+        source: (Device, String),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let (device, label) = source;
         if !self.current(scope, window, cx)
             || !window.is_window_active()
-            || !self.devices.sources.contains(&device)
+            || !self.devices.can_connect(scan_id, scope, &device)
         {
             return;
         }
@@ -174,7 +232,6 @@ impl Midi {
             cx.notify();
             return;
         };
-        self.devices.binding = None;
         self.devices.notice = None;
         let channel = match super::exact_channel(document) {
             Ok(target) => target,
@@ -184,7 +241,7 @@ impl Midi {
                 return;
             }
         };
-        let device_name = format!("{} ({}) · Channel {channel}", device.name, device.id);
+        let device_name = format!("{label} · Channel {channel}");
         let session = match Session::start(device, document.clone(), port) {
             Ok(session) => session,
             Err(error) => {
@@ -306,6 +363,10 @@ impl Midi {
         }
         let state = binding.session.state();
         if let State::Ended(message) = &state {
+            // A scan predating a connection failure may name a removed
+            // incarnation. Require a new scan before offering reconnect.
+            self.devices.scan = None;
+            self.devices.sources = None;
             self.stop_physical_input(message, cx);
             return false;
         }
@@ -337,12 +398,10 @@ impl Midi {
                     .child("Physical MIDI Input"),
             );
         if !supported() {
-            return panel.child(status(
-                "Physical MIDI input is currently supported only on macOS.",
-            ));
+            return panel.child(status(UNSUPPORTED));
         }
         let scan = scope.clone();
-        let scanning = self.devices.scan.as_ref() == Some(scope);
+        let scanning = self.devices.scan_scope() == Some(scope);
         let panel = panel.child(
             Button::new("midi-input-scan")
                 .with_size(Size::Small)
@@ -373,11 +432,14 @@ impl Midi {
                         })),
                 );
         }
+        let sources = self.devices.sources(scope);
         panel
-            .when(!self.devices.sources.is_empty(), |panel| {
+            .when(!sources.is_empty(), |panel| {
                 let view = cx.weak_entity();
                 let scope = scope.clone();
-                let devices = self.devices.sources.clone();
+                let scan_id = self.devices.scan_id;
+                let labels = device_labels(sources.iter().map(|device| device.name.as_str()));
+                let devices: Vec<_> = sources.iter().cloned().zip(labels).collect();
                 panel.child(
                     Button::new("midi-input-connect")
                         .with_size(Size::Small)
@@ -385,23 +447,23 @@ impl Midi {
                         .label("Connect MIDI Input")
                         .disabled(!enabled)
                         .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                            devices.iter().fold(menu, |menu, device| {
+                            devices.iter().fold(menu, |menu, source| {
                                 let view = view.clone();
                                 let scope = scope.clone();
-                                let device = device.clone();
-                                menu.item(
-                                    PopupMenuItem::new(format!("{} ({})", device.name, device.id))
-                                        .on_click(move |_, window, cx| {
-                                            _ = view.update(cx, |view, cx| {
-                                                view.connect_midi(
-                                                    &scope,
-                                                    device.clone(),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                )
+                                let source = source.clone();
+                                menu.item(PopupMenuItem::new(source.1.clone()).on_click(
+                                    move |_, window, cx| {
+                                        _ = view.update(cx, |view, cx| {
+                                            view.connect_midi(
+                                                &scope,
+                                                scan_id,
+                                                source.clone(),
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ))
                             })
                         }),
                 )
@@ -410,6 +472,31 @@ impl Midi {
                 panel.child(status(notice.clone()))
             })
     }
+}
+
+/// Ordinals describe entries in this scan only. Each menu action captures
+/// the actual backend device and scan generation separately.
+fn device_labels<'a>(names: impl Iterator<Item = &'a str> + Clone) -> Vec<String> {
+    let mut counts = HashMap::new();
+    for name in names.clone() {
+        *counts.entry(name).or_insert(0) += 1;
+    }
+    let mut ordinals = HashMap::new();
+    names
+        .map(|name| {
+            if counts[name] == 1 {
+                return name.to_owned();
+            }
+            let ordinal = ordinals.entry(name).or_insert(0);
+            loop {
+                *ordinal += 1;
+                let label = format!("{name} ({ordinal})");
+                if !counts.contains_key(label.as_str()) {
+                    break label;
+                }
+            }
+        })
+        .collect()
 }
 
 fn status(message: impl Into<SharedString>) -> Div {

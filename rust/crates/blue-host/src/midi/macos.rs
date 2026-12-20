@@ -1,0 +1,428 @@
+//! midir owns the input port. Its CoreMIDI backend exposes messages but no
+//! topology or driver errors, so an independent notification client fences
+//! every scan and connection and invalidates it even when input is idle.
+use super::{AMBIGUOUS, Device, INCOMPLETE, MAX_PORTS, display_name, inbox, ports};
+use core_foundation::runloop::{CFRunLoop, CFRunLoopRunResult, kCFRunLoopDefaultMode};
+use coremidi::{Client, Notification, NotifyCallback, Properties, Source, Sources};
+use midir::MidiInput;
+mod worker;
+use std::{
+    collections::HashMap,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+pub use worker::run_input_worker;
+
+const NOT_PERMITTED: i32 = -10844;
+const UNKNOWN_PROPERTY: i32 = -10835;
+const CHECK_INTERVAL: Duration = Duration::from_millis(100);
+const SOURCE_CHANGED: &str = "MIDI input or its driver changed. Scan again to reconnect.";
+const OBSERVER_STOPPED: &str = "CoreMIDI input notifications are unavailable. Scan again.";
+
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct Selection {
+    source: Source,
+    stamp: Stamp,
+}
+
+#[derive(Clone)]
+struct Stamp {
+    epoch: Arc<AtomicU64>,
+    scanned_at: u64,
+}
+
+impl PartialEq for Stamp {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.epoch, &other.epoch) && self.scanned_at == other.scanned_at
+    }
+}
+impl Eq for Stamp {}
+
+impl Stamp {
+    fn new(epoch: &Arc<AtomicU64>) -> Result<Self, String> {
+        let stamp = Self {
+            scanned_at: epoch.load(Ordering::Acquire),
+            epoch: epoch.clone(),
+        };
+        stamp.check()?;
+        Ok(stamp)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        let now = self.epoch.load(Ordering::Acquire);
+        if now == 0 {
+            Err(OBSERVER_STOPPED.into())
+        } else if now != self.scanned_at {
+            Err(SOURCE_CHANGED.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+struct Monitor {
+    epoch: Arc<AtomicU64>,
+    scanner: Mutex<Option<MidiInput>>,
+}
+
+static MONITOR: Mutex<Option<Arc<Monitor>>> = Mutex::new(None);
+
+fn advance(epoch: &AtomicU64) {
+    let mut current = epoch.load(Ordering::Acquire);
+    while current != 0 {
+        match epoch.compare_exchange_weak(
+            current,
+            current.wrapping_add(1),
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => break,
+            Err(actual) => current = actual,
+        }
+    }
+}
+
+fn affects_input(notification: &Notification) -> bool {
+    match notification {
+        Notification::SetupChanged
+        | Notification::ObjectAdded(_)
+        | Notification::ObjectRemoved(_)
+        | Notification::SerialPortOwnerChanged
+        | Notification::IoError(_) => true,
+        Notification::PropertyChanged(info) => {
+            matches!(info.property_name.as_str(), "offline" | "uniqueID")
+        }
+        Notification::ThruConnectionsChanged => false,
+    }
+}
+
+fn monitor() -> Result<Arc<Monitor>, String> {
+    let mut slot = MONITOR
+        .lock()
+        .map_err(|_| "CoreMIDI input monitor is unavailable.")?;
+    if let Some(monitor) = slot.as_ref()
+        && monitor.epoch.load(Ordering::Acquire) != 0
+    {
+        return Ok(monitor.clone());
+    }
+
+    let epoch = Arc::new(AtomicU64::new(1));
+    let thread_epoch = epoch.clone();
+    let (running, ready) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("blue-midi-notifications".into())
+        .spawn(move || {
+            let callback_epoch = thread_epoch.clone();
+            let client = Client::new_with_notifications(
+                "Blue MIDI Notifications",
+                NotifyCallback::by_reference(move |notification| {
+                    if affects_input(notification) {
+                        advance(&callback_epoch);
+                    }
+                }),
+            );
+            let _client = match client {
+                Ok(client) => client,
+                Err(code) => {
+                    let _ = running.send(Err(status("start input notifications", code)));
+                    return;
+                }
+            };
+            // SAFETY: This immutable CoreFoundation mode is valid for the
+            // lifetime of the process. Run it on the thread that owns the
+            // notification client, as required by MIDIClientCreateWithBlock.
+            let mode = unsafe { kCFRunLoopDefaultMode };
+            let running_mode = CFRunLoop::run_in_mode(mode, Duration::from_millis(1), false);
+            if matches!(
+                running_mode,
+                CFRunLoopRunResult::Finished | CFRunLoopRunResult::Stopped
+            ) {
+                thread_epoch.store(0, Ordering::Release);
+                let _ = running.send(Err(OBSERVER_STOPPED.into()));
+                return;
+            }
+            if running.send(Ok(())).is_ok() {
+                CFRunLoop::run_current();
+            }
+            thread_epoch.store(0, Ordering::Release);
+        })
+        .map_err(|error| format!("Cannot start the MIDI notification worker: {error}"))?;
+    ready
+        .recv_timeout(Duration::from_secs(3))
+        .map_err(|_| OBSERVER_STOPPED.to_owned())??;
+    let monitor = Arc::new(Monitor {
+        epoch,
+        scanner: Mutex::new(None),
+    });
+    *slot = Some(monitor.clone());
+    Ok(monitor)
+}
+
+impl Monitor {
+    fn scan_with<T>(
+        &self,
+        read: impl FnOnce(&MidiInput) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut scanner = self
+            .scanner
+            .lock()
+            .map_err(|_| "CoreMIDI input scanner is unavailable.")?;
+        // coremidi keeps clients alive for the process lifetime. Reuse the
+        // enumeration client across scans and never create clients in drain.
+        let input = match scanner.as_mut() {
+            Some(input) => input,
+            None => scanner.insert(new_input("Blue MIDI Discovery")?),
+        };
+        read(input)
+    }
+}
+
+pub(super) fn discover() -> Result<Vec<Device>, String> {
+    let monitor = monitor()?;
+    let stamp = Stamp::new(&monitor.epoch)?;
+    let devices = monitor.scan_with(|input| {
+        let ports = ports(input)?;
+        let mut native = native_sources()?;
+        if native.len() != ports.len() {
+            return Err(INCOMPLETE.into());
+        }
+
+        let mut devices = Vec::new();
+        for port in ports {
+            let id = port.id();
+            let source = native.remove(&id).ok_or(AMBIGUOUS.to_owned())?;
+            if offline(&source)? {
+                continue;
+            }
+            let name = input.port_name(&port).map_err(|_| INCOMPLETE.to_owned())?;
+            devices.push(Device {
+                id,
+                name: display_name(name),
+                selection: Selection {
+                    source,
+                    stamp: stamp.clone(),
+                },
+            });
+        }
+        Ok(devices)
+    })?;
+    stamp.check()?;
+    Ok(devices)
+}
+
+fn native_sources() -> Result<HashMap<String, Source>, String> {
+    let count = Sources::count();
+    if count > MAX_PORTS {
+        return Err("Too many MIDI inputs to enumerate.".into());
+    }
+    let mut sources = HashMap::with_capacity(count);
+    for index in 0..count {
+        let source = Source::from_index(index).ok_or(INCOMPLETE.to_owned())?;
+        let id: i32 = source
+            .get_property(&Properties::unique_id())
+            .map_err(|code| status("read input identity", code))?;
+        if id == 0 || sources.insert((id as u32).to_string(), source).is_some() {
+            return Err(AMBIGUOUS.into());
+        }
+    }
+    if Sources::count() != count {
+        return Err(INCOMPLETE.into());
+    }
+    Ok(sources)
+}
+
+fn offline(source: &Source) -> Result<bool, String> {
+    match source.get_property(&Properties::offline()) {
+        Ok(offline) => Ok(offline),
+        Err(UNKNOWN_PROPERTY) => Ok(false),
+        Err(code) => Err(status("read input availability", code)),
+    }
+}
+
+fn new_input(name: &str) -> Result<MidiInput, String> {
+    // midir collapses OSStatus into InitError. Querying the notification
+    // client and source properties separately preserves their diagnostics.
+    MidiInput::new(name).map_err(|_| "Could not initialize CoreMIDI input.".into())
+}
+
+fn status(action: &str, code: i32) -> String {
+    if code == NOT_PERMITTED {
+        "CoreMIDI access denied. Allow MIDI input before scanning again.".into()
+    } else {
+        format!("CoreMIDI could not {action} (OSStatus {code}).")
+    }
+}
+
+impl Device {
+    fn verify(&self) -> Result<(), String> {
+        self.selection.stamp.check()?;
+        let sources = native_sources()?;
+        match sources.get(&self.id) {
+            Some(source) if source == &self.selection.source && !offline(source)? => {
+                self.selection.stamp.check()
+            }
+            _ => Err(SOURCE_CHANGED.into()),
+        }
+    }
+}
+
+/// One opt-in connection owns its queue and retires it before port teardown.
+pub struct Connection {
+    worker: worker::Worker,
+    failed: bool,
+    device: Device,
+    checked_at: Instant,
+}
+
+impl Connection {
+    /// The embedding executable must call `run_input_worker` before normal
+    /// startup. One private child owns each input port until this object drops.
+    pub fn open(device: &Device) -> Result<Self, String> {
+        device.verify()?;
+        if !cfg!(target_arch = "aarch64") {
+            return Err("This MIDI input backend requires Apple Silicon.".into());
+        }
+        let connection = Self {
+            worker: worker::Worker::start(device)?,
+            failed: false,
+            device: device.clone(),
+            checked_at: Instant::now(),
+        };
+        device.verify()?;
+        Ok(connection)
+    }
+
+    /// Replace `out` with the pending channel messages and padded system
+    /// resets. A failed read discards the batch and permanently retires input.
+    pub fn drain(&mut self, out: &mut Vec<[u8; 3]>) -> Result<(), String> {
+        let result = (|| {
+            if self.failed {
+                return Err(SOURCE_CHANGED.into());
+            }
+            self.device.selection.stamp.check()?;
+            // Notification delivery and source property checks are independent.
+            // Poll only as a fallback for a source with an unavailable endpoint
+            // or Offline property, never to infer that an old source came back.
+            if self.checked_at.elapsed() >= CHECK_INTERVAL {
+                self.device.verify()?;
+                self.checked_at = Instant::now();
+            }
+            self.worker.drain(out)?;
+            self.device.selection.stamp.check()
+        })();
+        if result.is_err() {
+            // The session releases its voice guards before dropping the worker.
+            self.failed = true;
+            out.clear();
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[cfg(target_arch = "aarch64")]
+    use coremidi::PacketBuffer;
+
+    #[test]
+    fn permission_denial_is_distinct_from_an_incomplete_scan() {
+        assert!(status("read input identity", NOT_PERMITTED).contains("access denied"));
+        assert!(!status("read input identity", UNKNOWN_PROPERTY).contains("access denied"));
+    }
+
+    #[test]
+    fn topology_change_fences_all_handles_from_an_earlier_scan() {
+        let epoch = Arc::new(AtomicU64::new(1));
+        let old = Stamp::new(&epoch).unwrap();
+        advance(&epoch);
+        advance(&epoch);
+        let replacement = Stamp::new(&epoch).unwrap();
+        assert!(old.check().is_err());
+        assert!(replacement.check().is_ok());
+        epoch.store(0, Ordering::Release);
+        advance(&epoch);
+        assert!(replacement.check().is_err());
+        assert!(Stamp::new(&epoch).is_err());
+    }
+
+    #[test]
+    #[cfg(target_arch = "aarch64")]
+    #[ignore = "requires the macOS MIDI service and creates a temporary virtual source"]
+    fn virtual_source_messages_and_same_id_replug() {
+        fn wait_until(mut condition: impl FnMut() -> bool) {
+            let end = Instant::now() + Duration::from_secs(3);
+            while !condition() {
+                assert!(Instant::now() < end, "timed out awaiting virtual MIDI");
+                thread::sleep(Duration::from_millis(5));
+            }
+        }
+
+        let monitor = monitor().unwrap();
+        let epoch = Stamp::new(&monitor.epoch).unwrap();
+        let client = Client::new("Blue MIDI Virtual Test").unwrap();
+        let name = format!("Blue Test MIDI {}", std::process::id());
+        let source = client.virtual_source(&name).unwrap();
+        let id = source.unique_id().unwrap();
+        wait_until(|| epoch.check().is_err());
+
+        let mut opened = None;
+        wait_until(|| {
+            opened = discover()
+                .ok()
+                .and_then(|devices| {
+                    devices
+                        .into_iter()
+                        .find(|device| device.id == id.to_string())
+                })
+                .and_then(|device| {
+                    Connection::open(&device)
+                        .ok()
+                        .map(|connection| (device, connection))
+                });
+            opened.is_some()
+        });
+        let (old, mut connection) = opened.unwrap();
+
+        // CoreMIDI may group several complete messages in one packet.
+        let messages = [0x92, 60, 100, 0x82, 60, 1, 0xb2, 123, 0, 0xff];
+        let packet = PacketBuffer::new(0, &messages);
+        source.received(&*packet).unwrap();
+        let mut received = Vec::new();
+        let mut output = Vec::new();
+        wait_until(|| {
+            connection.drain(&mut output).unwrap();
+            received.extend_from_slice(&output);
+            received.len() >= 4
+        });
+        assert_eq!(
+            received,
+            [[0x92, 60, 100], [0x82, 60, 1], [0xb2, 123, 0], [0xff, 0, 0]]
+        );
+
+        drop(source);
+        let replacement = client.virtual_source(&name).unwrap();
+        replacement
+            .set_property(&Properties::unique_id(), id as i32)
+            .unwrap();
+        wait_until(|| connection.drain(&mut output).is_err());
+        assert!(output.is_empty());
+        assert!(Connection::open(&old).is_err());
+        let replacement = discover()
+            .unwrap()
+            .into_iter()
+            .find(|device| device.id == old.id);
+        assert!(connection.failed);
+        assert!(connection.drain(&mut output).is_err());
+        drop(connection);
+        let mut next = Connection::open(&replacement.unwrap()).unwrap();
+        next.worker.stop_for_test();
+        assert!(next.drain(&mut output).is_err());
+        assert!(output.is_empty());
+    }
+}

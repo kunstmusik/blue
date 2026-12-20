@@ -5,7 +5,16 @@
 mod message;
 mod panel;
 pub(super) use panel::Panel;
-#[cfg(target_os = "macos")]
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "physical-midi"
+))]
+mod host;
+#[cfg(all(
+    target_os = "macos",
+    not(all(target_arch = "aarch64", feature = "physical-midi"))
+))]
 mod macos;
 #[cfg(test)]
 mod tests;
@@ -13,8 +22,19 @@ mod tests;
 use crate::engine::input::{Port, Press};
 use blue_data::project::ProjectDocument;
 use gpui_kit::{BackgroundExecutor, Task};
+#[cfg(all(
+    target_os = "macos",
+    target_arch = "aarch64",
+    feature = "physical-midi"
+))]
+use host as backend;
+#[cfg(all(
+    target_os = "macos",
+    not(all(target_arch = "aarch64", feature = "physical-midi"))
+))]
+use macos as backend;
 #[cfg(any(target_os = "macos", test))]
-use message::{Kind, Note};
+use message::Message;
 use std::{
     sync::{
         Arc, Mutex,
@@ -29,15 +49,15 @@ const TICK: std::time::Duration = std::time::Duration::from_millis(4);
 const MAX_PENDING: usize = 512;
 #[cfg(any(target_os = "macos", test))]
 const MAX_HELD: usize = 128;
-#[cfg(not(target_os = "macos"))]
-const UNSUPPORTED: &str = "Physical MIDI input is currently supported only on macOS.";
+pub(in crate::workbench) const UNSUPPORTED: &str =
+    "Physical MIDI input is currently supported only on macOS.";
 
+#[cfg(target_os = "macos")]
+pub(in crate::workbench) use backend::Device;
+#[cfg(not(target_os = "macos"))]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(in crate::workbench) struct Device {
-    pub id: i32,
     pub name: String,
-    #[cfg(target_os = "macos")]
-    endpoint: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,7 +81,7 @@ pub(in crate::workbench) fn discover(
         }
         #[cfg(target_os = "macos")]
         {
-            macos::discover()
+            backend::discover()
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -113,28 +133,27 @@ impl Session {
             let worker = thread::Builder::new()
                 .name("blue-midi-input".into())
                 .spawn(move || {
-                    let result = (|| {
+                    let mut reader = None;
+                    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         let target = exact_channel(&document)?;
                         if stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
-                        let mut reader = macos::Connection::open(&device)?;
+                        let source = reader.insert(backend::Connection::open(&device)?);
                         if stop.load(Ordering::Acquire) {
                             return Ok(());
                         }
                         if let Ok(mut state) = report.lock() {
                             *state = State::Listening;
                         }
-                        run(
-                            &mut reader,
-                            &output,
-                            &document,
-                            target,
-                            &stop,
-                            &held,
-                            || thread::park_timeout(TICK),
-                        )
-                    })();
+                        run(source, &output, &document, target, &stop, &held, || {
+                            thread::park_timeout(TICK)
+                        })
+                    }))
+                    .unwrap_or_else(|_| Err("The MIDI input worker stopped unexpectedly.".into()));
+                    // Publish the terminal state before closing the native port.
+                    // The port can block during teardown. The voice guards have
+                    // already been cleared by `run`.
                     if let Ok(mut state) = report.lock() {
                         *state = State::Ended(
                             result.err().unwrap_or_else(|| "MIDI input stopped.".into()),
@@ -172,13 +191,20 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::Release);
-        self.voices
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
-            .clear();
+        revoke(&self.cancelled, &self.voices);
         self.worker.unpark();
     }
+}
+
+fn revoke<Held>(cancelled: &AtomicBool, held: &Mutex<Voices<Held>>) {
+    cancelled.store(true, Ordering::Release);
+    release(held);
+}
+
+fn release<Held>(held: &Mutex<Voices<Held>>) {
+    held.lock()
+        .unwrap_or_else(|poison| poison.into_inner())
+        .clear();
 }
 
 fn exact_channel(document: &ProjectDocument) -> Result<u8, String> {
@@ -194,7 +220,7 @@ fn exact_channel(document: &ProjectDocument) -> Result<u8, String> {
 #[cfg(any(target_os = "macos", test))]
 trait Adapter {
     /// A failed read ends this source generation and releases all its notes.
-    fn drain(&mut self, notes: &mut Vec<Note>) -> Result<(), String>;
+    fn drain(&mut self, messages: &mut Vec<Message>) -> Result<(), String>;
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -255,10 +281,7 @@ fn run<S: Sink>(
     struct Release<'a, Held>(&'a Mutex<Voices<Held>>);
     impl<Held> Drop for Release<'_, Held> {
         fn drop(&mut self) {
-            self.0
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner())
-                .clear();
+            release(self.0);
         }
     }
 
@@ -269,8 +292,8 @@ fn run<S: Sink>(
             return Err("Project Audio is no longer ready for physical MIDI input.".into());
         }
         adapter.drain(&mut events)?;
-        for note in events.drain(..) {
-            if note.channel != target {
+        for message in events.drain(..) {
+            if !message.applies_to(target) {
                 continue;
             }
             let mut bank = held
@@ -279,27 +302,28 @@ fn run<S: Sink>(
             if cancelled.load(Ordering::Acquire) {
                 return Ok(());
             }
-            let Voices { notes, count } = &mut *bank;
-            let Some(voices) = notes.get_mut(usize::from(note.key)) else {
-                continue;
-            };
-            match note.kind {
-                Kind::Off => {
-                    if voices.pop_front().is_some() {
-                        *count -= 1;
+            match message {
+                Message::AllNotesOff { .. } | Message::Reset => bank.clear(),
+                Message::NoteOff { key, .. } => {
+                    if bank.notes[usize::from(key)].pop_front().is_some() {
+                        bank.count -= 1;
                     }
                 }
-                Kind::On(velocity) => {
-                    if *count >= MAX_HELD {
+                Message::NoteOn { key, velocity, .. } => {
+                    if bank.count >= MAX_HELD {
                         return Err(
                             "Too many active physical MIDI notes. Input was stopped.".into()
                         );
                     }
                     let (pitch, velocity) = document
-                        .map_midi_input(note.key, velocity)
+                        .map_midi_input(key, velocity)
                         .map_err(|error| error.to_string())?;
-                    voices.push_back(sink.press(u32::from(target), pitch, velocity)?);
-                    *count += 1;
+                    bank.notes[usize::from(key)].push_back(sink.press(
+                        u32::from(target),
+                        pitch,
+                        velocity,
+                    )?);
+                    bank.count += 1;
                 }
             }
         }
