@@ -181,6 +181,17 @@ struct Builder {
     parameters: Vec<Parameter>,
 }
 
+impl Default for Builder {
+    fn default() -> Self {
+        Self {
+            editable: true,
+            interface: Interface::default(),
+            presets: None,
+            parameters: Vec::new(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct GenericInstrument {
     pub(super) kind: &'static str,
@@ -432,6 +443,14 @@ impl GenericInstrument {
             opcodes: Default::default(),
         }
     }
+    fn blue_synth_builder() -> Self {
+        Self {
+            kind: BSB,
+            builder: Some(Arc::new(Builder::default())),
+            ..Self::audio("untitled", String::new())
+        }
+    }
+
     pub(super) fn evaluate(
         &mut self,
         session: &mut super::host::Session<'_>,

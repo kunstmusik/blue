@@ -10,8 +10,8 @@ pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot};
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
-    ChangeKind, InstrumentTarget, MarkerState, PianoNoteClipboard, ProjectOperation, ScoreTarget,
-    Transport,
+    ArrangementEdit, ArrangementPatch, ChangeKind, InstrumentTarget, MarkerState,
+    PianoNoteClipboard, ProjectOperation, ScoreTarget, Transport,
 };
 pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::{Draft, InstrumentTabs};
@@ -58,6 +58,10 @@ impl From<ProjectOperation> for Command<'_> {
 /// Changes the buffer entities or their selection, not the text inside an editor.
 pub(crate) struct DraftReplaced;
 impl EventEmitter<DraftReplaced> for ProjectEditor {}
+
+/// A builder was just created or converted through a committed operation.
+pub(crate) struct BuilderAuthored(pub String);
+impl EventEmitter<BuilderAuthored> for ProjectEditor {}
 
 pub(crate) struct ScoreChanged;
 impl EventEmitter<ScoreChanged> for ProjectEditor {}
@@ -343,6 +347,16 @@ impl ProjectEditor {
             Command::SaveAs(path) => Some(Save::New(path)),
             _ => None,
         };
+        let author_builder = matches!(
+            &cmd,
+            Command::Operation(operation, _) if matches!(
+                operation.as_ref(),
+                ProjectOperation::Arrangement(ArrangementPatch {
+                    op: ArrangementEdit::AddBsb {} | ArrangementEdit::ConvertGenericToBsb { .. },
+                    ..
+                })
+            )
+        );
         let edit = match cmd {
             Command::Operation(operation, label) => {
                 Edit::Operation(*operation, label, draft.base.target.as_deref())
@@ -378,6 +392,10 @@ impl ProjectEditor {
                 self.message = "File already exists. Choose an unused name with Save As.".into();
             }
             Err(error) => self.message = format!("Save failed: {error}"),
+        }
+        if author_builder && let Some(ChangeKind::Arrangement(change)) = &outcome.change {
+            // The Orchestra initializes the mode before handling DraftReplaced.
+            cx.emit(BuilderAuthored(change.target.clone()));
         }
         if matches!(
             &outcome.change,

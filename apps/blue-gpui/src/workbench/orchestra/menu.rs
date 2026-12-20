@@ -111,7 +111,7 @@ impl Orchestra {
                         else {
                             return menu;
                         };
-                        add_generic(menu, &view, scope, window)
+                        add_instrument_choices(menu, &view, &scope, window)
                     }),
             )
     }
@@ -145,6 +145,11 @@ impl Orchestra {
                 target: target.clone(),
                 enabled: !enabled,
             };
+            let convert = (row.kind == "blue.orchestra.GenericInstrument").then(|| {
+                Choice::Edit(ArrangementEdit::ConvertGenericToBsb {
+                    target: target.clone(),
+                })
+            });
             let add_view = view.clone();
             let add_scope = scope.clone();
             menu.min_w(window.rem_size() * 11.)
@@ -157,7 +162,7 @@ impl Orchestra {
                 ))
                 .separator()
                 .submenu("Add Instrument", window, cx, move |menu, window, _| {
-                    add_generic(menu, &add_view, add_scope.clone(), window)
+                    add_instrument_choices(menu, &add_view, &add_scope, window)
                 })
                 .item(item(
                     "orchestra-copy",
@@ -167,6 +172,14 @@ impl Orchestra {
                     copy_allowed.then(|| Choice::Copy(target.clone())),
                 ))
                 .item(item("orchestra-paste", "Paste", &view, &scope, paste))
+                .separator()
+                .item(item(
+                    "orchestra-convert-bsb",
+                    "Convert Generic to BSB",
+                    &view,
+                    &scope,
+                    convert,
+                ))
                 .separator()
                 .item(item(
                     "orchestra-remove",
@@ -480,19 +493,27 @@ fn paste_library(value: &Transfer, after: Option<&str>) -> Option<ArrangementEdi
     })
 }
 
-fn add_generic(
+fn add_instrument_choices(
     menu: PopupMenu,
     view: &WeakEntity<Orchestra>,
-    scope: Scope,
+    scope: &Scope,
     window: &Window,
 ) -> PopupMenu {
-    menu.min_w(window.rem_size() * (180. / 16.)).item(item(
-        "orchestra-add-generic",
-        "Generic Instrument",
-        view,
-        &scope,
-        Some(Choice::Edit(ArrangementEdit::Add {})),
-    ))
+    menu.min_w(window.rem_size() * (180. / 16.))
+        .item(item(
+            "orchestra-add-generic",
+            "Generic Instrument",
+            view,
+            scope,
+            Some(Choice::Edit(ArrangementEdit::Add {})),
+        ))
+        .item(item(
+            "orchestra-add-bsb",
+            "BlueSynthBuilder",
+            view,
+            scope,
+            Some(Choice::Edit(ArrangementEdit::AddBsb {})),
+        ))
 }
 
 fn item(

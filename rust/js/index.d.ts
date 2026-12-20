@@ -935,6 +935,8 @@ export type BsbEdit =
 
 export type ArrangementEdit =
   | { type: 'add' }
+  | { type: 'addBsb' }
+  | { type: 'convertGenericToBsb'; target: string }
   | { type: 'setEnabled'; target: string; enabled: boolean }
   | { type: 'renumber'; target: string; id: string }
   | { type: 'rename'; target: string; name: string }
@@ -960,6 +962,7 @@ export interface ArrangementChange {
     | 'renumber'
     | 'rename'
     | 'remove'
+    | 'convert'
     | 'bsb'
     | 'opcode';
 }

@@ -556,3 +556,165 @@ fn repairing_a_blank_legacy_id_preserves_unassociated_channels() {
     doc.replay(&change.inverse).unwrap();
     assert_eq!(save(&doc), original);
 }
+
+#[test]
+fn add_builder_uses_the_arrangement_allocator_and_round_trips_its_defaults() {
+    use blue_data::project::{BsbGrid, BsbGridStyle};
+
+    let xml = XML.replace(
+        "</arrangement>",
+        r#"</arrangement><mixer><channelList list="channels">
+        <channel association="2"><name>Reserved</name></channel>
+        </channelList></mixer>"#,
+    );
+    let mut doc = load(&xml);
+    let before = save(&doc);
+    let state = doc.history_state();
+    let edit = ArrangementEdit::AddBsb {};
+    assert_eq!(edit.label(), "Add BlueSynthBuilder Instrument");
+    let added = submit(&mut doc, edit);
+    let rows = doc.instrument_targets();
+    let row = &rows[1];
+    assert_eq!(row.arrangement_id, "3");
+    assert_eq!(row.kind, "blue.orchestra.BlueSynthBuilder");
+    assert_eq!(row.name, "untitled");
+    assert!(row.enabled);
+    assert_eq!(row.text.as_deref(), Some(""));
+    assert_eq!(row.always_on.as_deref(), Some(""));
+    assert_eq!(added.kind, change(&row.id, ArrangementActionKind::Add));
+    let interface = doc.bsb_interface(&row.id).unwrap();
+    assert_eq!(
+        interface.grid,
+        BsbGrid {
+            style: BsbGridStyle::Dot,
+            width: 10,
+            height: 10,
+            snap: true,
+        }
+    );
+    assert!(interface.widgets.is_empty());
+    assert!(interface.presets.is_empty());
+    assert!(interface.preset_tree.is_none());
+    let saved = save(&doc);
+    let reopened = load(&saved);
+    assert_eq!(save(&reopened), saved);
+    assert_eq!(
+        reopened
+            .bsb_interface(&reopened.instrument_targets()[1].id)
+            .unwrap(),
+        interface
+    );
+
+    let redo = doc.replay(&added.inverse).unwrap();
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.history_state(), state);
+    assert!(doc.assignment_key(&row.id).is_none());
+    assert_eq!(doc.replay(&redo.inverse).unwrap().kind, added.kind);
+    assert_eq!(doc.instrument_targets(), rows);
+    assert_eq!(save(&doc), saved);
+}
+
+#[test]
+fn conversion_preserves_routing_and_local_opcode_history() {
+    let xml = include_str!("../../../fixtures/instrument-udos.blue")
+        .replacen(
+            "<instrumentText>",
+            "<comment>  Preserved &lt;text&gt;&#13; </comment>\n<globalOrc>giTest init 3</globalOrc>\n<globalSco>; local score</globalSco>\n<instrumentText>",
+            1,
+        )
+        .replacen("outs aWet, aWet", "blueMixerOut aWet, aWet", 1)
+        .replace(
+            "</arrangement>",
+            r#"</arrangement><mixer><enabled>true</enabled><channelList list="channels">
+            <channel association="1"><name>1</name><level>-9</level></channel>
+            </channelList></mixer>"#,
+        );
+    let mut doc = load(&xml);
+    let before = save(&doc);
+    let state = doc.history_state();
+    let rows = doc.instrument_targets();
+    let target = &rows[0].id;
+    let local_udos = doc.instrument_opcode_state(target).unwrap().opcodes;
+    assert_eq!(local_udos.len(), 1);
+    let realtime = doc.to_csd().unwrap();
+    let disk = doc.to_disk_csd().unwrap();
+    assert!(disk.contains("ga_bluemix_0_0 +=  aWet"));
+    assert!(disk.contains("aWet uniqueUDO0 aDry"));
+
+    let edit = ArrangementEdit::ConvertGenericToBsb {
+        target: target.clone(),
+    };
+    assert_eq!(edit.label(), "Convert Instrument to Blue Synth Builder");
+    let converted = submit(&mut doc, edit.clone());
+    assert_eq!(
+        converted.kind,
+        change(target, ArrangementActionKind::Convert)
+    );
+    assert_eq!(converted.inverse.live_edit(), None);
+    let converted_state = doc.history_state();
+    assert_ne!(converted_state, state);
+    let mut expected = rows.clone();
+    expected[0].kind = "blue.orchestra.BlueSynthBuilder";
+    expected[0].always_on = Some(String::new());
+    assert_eq!(doc.instrument_targets(), expected);
+    assert_eq!(
+        doc.instrument_opcode_state(target).unwrap().opcodes,
+        local_udos
+    );
+    assert_eq!(doc.to_csd().unwrap(), realtime);
+    assert_eq!(doc.to_disk_csd().unwrap(), disk);
+
+    let saved = save(&doc);
+    let reopened = load(&saved);
+    assert_eq!(save(&reopened), saved);
+    assert_eq!(reopened.to_csd().unwrap(), realtime);
+    assert_eq!(reopened.to_disk_csd().unwrap(), disk);
+    rejects(&mut doc, edit, EditError::UnsupportedInstrumentConversion);
+
+    let redo = doc.replay(&converted.inverse).unwrap();
+    assert_eq!(redo.kind, converted.kind);
+    assert_eq!(save(&doc), before);
+    assert_eq!(doc.history_state(), state);
+    assert_eq!(doc.instrument_targets(), rows);
+    rejects(
+        &mut doc,
+        ArrangementEdit::ConvertGenericToBsb {
+            target: rows[1].id.clone(),
+        },
+        EditError::UnsupportedInstrumentConversion,
+    );
+    assert_eq!(doc.replay(&redo.inverse).unwrap().kind, converted.kind);
+    assert_eq!(doc.history_state(), converted_state);
+    assert_eq!(save(&doc), saved);
+    assert_eq!(
+        doc.instrument_opcode_state(target).unwrap().opcodes,
+        local_udos
+    );
+}
+
+#[test]
+fn conversion_keeps_both_enabled_flags() {
+    for (assignment, instrument) in [(true, false), (false, true), (false, false)] {
+        let xml = XML
+            .replace(
+                r#"isEnabled="true""#,
+                &format!(r#"isEnabled="{assignment}""#),
+            )
+            .replace(
+                r#"type="blue.orchestra.GenericInstrument" enabled="true""#,
+                &format!(r#"type="blue.orchestra.GenericInstrument" enabled="{instrument}""#),
+            );
+        let mut doc = load(&xml);
+        let before = save(&doc);
+        let target = doc.instrument_targets()[0].id.clone();
+        let converted = submit(&mut doc, ArrangementEdit::ConvertGenericToBsb { target });
+        let saved = save(&doc);
+        assert!(saved.contains(&format!(r#"arrangementId="1" isEnabled="{assignment}""#)));
+        assert!(saved.contains(&format!(
+            r#"type="blue.orchestra.BlueSynthBuilder" enabled="{instrument}""#
+        )));
+        assert_eq!(save(&load(&saved)), saved);
+        doc.replay(&converted.inverse).unwrap();
+        assert_eq!(save(&doc), before);
+    }
+}

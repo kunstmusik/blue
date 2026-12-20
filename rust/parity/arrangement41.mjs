@@ -107,6 +107,29 @@ export function arrangementCases({ add, canonical }) {
     '<outTypes>a</outTypes><codeBody>ain xin&#10;xout ain * 0.5</codeBody></udo></opcodeList>',
     '</instrument></instrumentAssignment>',
   ].join('');
+  add(
+    'arrangement create BSB and convert a GenericInstrument with a local UDO',
+    canonical.replace('</arrangement>', voice + '</arrangement>'),
+    {
+      arrangementSteps: [
+        { op: { type: 'addBsb' }, remember: 'builder', outcome: 'add' },
+        { op: { type: 'convertGenericToBsb', target: 'builder' }, reject: true, outcome: null },
+        {
+          edit: {
+            target: '7',
+            text: 'aLead oscili 0.1, p4\naOut ArrangeGain aLead\nouts aOut, aOut',
+            comment: 'Converted & retained\n\tcomment',
+            globalOrc: 'giBuilder init 1',
+            globalSco: '; retained score',
+          },
+        },
+        { op: { type: 'convertGenericToBsb', target: '7' }, outcome: 'convert' },
+        { op: { type: 'convertGenericToBsb', target: '7' }, reject: true, outcome: null },
+        { op: { type: 'rename', target: '7', name: 'Converted' }, outcome: 'rename' },
+        { op: { type: 'rename', target: 'builder', name: 'Independent' }, outcome: 'rename' },
+      ],
+    },
+  );
   const preserved =
     '<instrumentAssignment arrangementId="Py" isEnabled="false"><instrument type="blue.orchestra.PythonInstrument"><name>Keep Me</name><instrumentText># retained source</instrumentText></instrument></instrumentAssignment>';
   const xml = canonical.replace('</arrangement>', voice + preserved + '</arrangement>');
@@ -273,9 +296,30 @@ export function arrangementReference(name, xml, steps, inspect, load) {
           }
           break;
         }
+        case 'convertGenericToBsb': {
+          // Match Electron's snapshot-mixer-orchestra.ts conversion using live data classes.
+          const current = target.instr;
+          if (reject) {
+            assert.ok(current instanceof BlueSynthBuilder);
+            break;
+          }
+          assert.ok(current instanceof GenericInstrument);
+          const next = new BlueSynthBuilder();
+          next.setName(current.getName());
+          next.setComment(current.getComment());
+          next.setGlobalOrc(current.getGlobalOrc());
+          next.setGlobalSco(current.getGlobalSco());
+          next.setInstrumentText(current.getText());
+          next.setOpcodeList(current.getOpcodeList());
+          assert.ok(arrangement.replaceInstrument(target.arrangementId, next));
+          break;
+        }
+        case 'addBsb':
         case 'add': {
           const id = arrangement.getNextInstrumentId();
-          arrangement.addInstrument(new GenericInstrument());
+          arrangement.addInstrument(
+            op.type === 'addBsb' ? new BlueSynthBuilder() : new GenericInstrument(),
+          );
           aliases.set(
             remember,
             arrangement.getArrangement().find((a) => a.arrangementId === id),

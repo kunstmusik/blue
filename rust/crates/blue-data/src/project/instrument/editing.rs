@@ -38,6 +38,10 @@ use std::{cmp::Ordering, mem, sync::Arc};
 )]
 pub enum ArrangementEdit {
     Add {},
+    AddBsb {},
+    ConvertGenericToBsb {
+        target: String,
+    },
     Bsb {
         target: String,
         #[serde(deserialize_with = "named")]
@@ -75,6 +79,8 @@ impl ArrangementEdit {
             Self::Bsb { edit, .. } => edit.label(),
             Self::Opcode { edit, .. } => edit.instrument_label(),
             Self::Add {} => "Add Instrument",
+            Self::AddBsb {} => "Add BlueSynthBuilder Instrument",
+            Self::ConvertGenericToBsb { .. } => "Convert Instrument to Blue Synth Builder",
             Self::Paste { .. } => "Paste Instrument",
             Self::SetEnabled { enabled: true, .. } => "Enable Instrument",
             Self::SetEnabled { enabled: false, .. } => "Disable Instrument",
@@ -126,6 +132,7 @@ pub struct ArrangementChange {
 #[serde(rename_all = "camelCase")]
 pub enum ArrangementActionKind {
     Add,
+    Convert,
     Bsb,
     Opcode,
     Paste,
@@ -151,6 +158,10 @@ pub(in crate::project) struct ArrangementInverse {
 
 #[derive(Clone, Debug)]
 enum Restore {
+    Convert {
+        key: NodeId,
+        builder: Option<Arc<Builder>>,
+    },
     Bsb {
         key: NodeId,
         state: Arc<Builder>,
@@ -303,7 +314,9 @@ impl ProjectDocument {
                 };
                 let sort = matches!(
                     edit,
-                    ArrangementEdit::Add {} | ArrangementEdit::Renumber { .. }
+                    ArrangementEdit::Add {}
+                        | ArrangementEdit::AddBsb {}
+                        | ArrangementEdit::Renumber { .. }
                 );
                 (restore, sort, None)
             }
@@ -493,6 +506,23 @@ fn prepare(
             GenericInstrument::audio("untitled", String::new()),
             ArrangementActionKind::Add,
         )?,
+        ArrangementEdit::AddBsb {} => attach_new(
+            project,
+            index,
+            assignments.len(),
+            GenericInstrument::blue_synth_builder(),
+            ArrangementActionKind::Add,
+        )?,
+        ArrangementEdit::ConvertGenericToBsb { target } => {
+            let (key, slot) = resolve(document, index, target)?;
+            if assignments[slot].instrument.kind != GENERIC {
+                return Err(EditError::UnsupportedInstrumentConversion);
+            }
+            Restore::Convert {
+                key,
+                builder: Some(Arc::new(Builder::default())),
+            }
+        }
         ArrangementEdit::Paste {
             insert_after,
             clipboard,
@@ -602,6 +632,14 @@ impl Restore {
         use ArrangementActionKind as Kind;
         let assignments = &mut project.assignment.0;
         Ok(match self {
+            Self::Convert { key, builder } => {
+                let instrument = &mut assignments[assignment_slot(index, key)?].instrument;
+                // Only the class and its interface change. The assignment and
+                // its keyed local opcode list are shared by both classes.
+                instrument.kind = if builder.is_some() { BSB } else { GENERIC };
+                let builder = mem::replace(&mut instrument.builder, builder);
+                (Self::Convert { key, builder }, key, Kind::Convert)
+            }
             Self::Bsb { key, state } => {
                 let active = assignments[assignment_slot(index, key)?]
                     .instrument

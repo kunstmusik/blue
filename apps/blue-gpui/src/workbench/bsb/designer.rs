@@ -195,6 +195,9 @@ impl BsbSurface {
                 }
                 s.cancel(cx);
                 let active = !s.designer.active;
+                if let Some(mode) = s.authored_instrument_modes.get_mut(&binding.target) {
+                    *mode = active;
+                }
                 s.designer.reset();
                 s.designer.active = active;
                 s.navigate(0, window, cx);

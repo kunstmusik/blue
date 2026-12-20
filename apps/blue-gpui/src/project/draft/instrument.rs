@@ -142,8 +142,18 @@ pub(super) fn buffers(
     window: &mut Window,
     cx: &mut App,
 ) -> [Option<Entity<EditorState>>; InstrumentTab::EDITABLE.len()] {
-    let previous = previous.filter(|d| {
-        d.base.edit.instrument.as_ref().map(|old| &old.target) == edit.map(|next| &next.target)
+    // Conversion preserves the assignment key but changes the editor's
+    // kind. Release the old buffers and their local undo history.
+    let previous = previous.filter(|draft| {
+        draft
+            .base
+            .edit
+            .instrument
+            .as_ref()
+            .zip(edit)
+            .is_some_and(|(old, next)| {
+                old.target == next.target && old.always_on.is_some() == next.always_on.is_some()
+            })
     });
     InstrumentTab::EDITABLE.map(|tab| {
         let edit = edit?;

@@ -13,18 +13,7 @@ pub(super) fn widget(kind: BsbWidgetType, id: &str, x: i64, y: i64) -> Widget {
     use BsbWidgetType::*;
 
     let (tag, settings) = match kind {
-        Group => (
-            "Group",
-            Settings::Group {
-                title: "Group".into(),
-                show: true,
-                width: 20,
-                height: 20,
-                colors: ["0x00000033", "0x000000ff", "0xffffffff"].map(str::to_owned),
-                font: font(),
-                children: Vec::new(),
-            },
-        ),
+        Group => ("Group", group()),
         Label => ("Label", Settings::Label("label".into(), font())),
         Knob => (
             "Knob",
@@ -158,6 +147,28 @@ pub(super) fn widget(kind: BsbWidgetType, id: &str, x: i64, y: i64) -> Widget {
             ..WidgetMetadata::default()
         },
         settings,
+    }
+}
+
+impl Widget {
+    pub(in crate::project::bsb) fn empty_root() -> Self {
+        Self {
+            kind: format!("{PREFIX}Group"),
+            meta: WidgetMetadata::default(),
+            settings: group(),
+        }
+    }
+}
+
+fn group() -> Settings {
+    Settings::Group {
+        title: "Group".into(),
+        show: true,
+        width: 20,
+        height: 20,
+        colors: ["0x00000033", "0x000000ff", "0xffffffff"].map(str::to_owned),
+        font: font(),
+        children: Vec::new(),
     }
 }
 

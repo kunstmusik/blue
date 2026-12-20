@@ -26,6 +26,19 @@ pub(super) struct Interface {
     pub(super) root: Widget,
 }
 
+impl Default for Interface {
+    fn default() -> Self {
+        Self {
+            editable: true,
+            width: 10,
+            height: 10,
+            style: "DOT".into(),
+            snap: true,
+            root: Widget::empty_root(),
+        }
+    }
+}
+
 impl Interface {
     pub(in crate::project) fn grid(&self) -> BsbGrid {
         BsbGrid {

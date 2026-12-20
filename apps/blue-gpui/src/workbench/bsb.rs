@@ -11,7 +11,7 @@ mod paint;
 mod presets;
 
 use super::{PanelKey, Workbench, effects::definition::Draft};
-use crate::project::{DraftReplaced, InstrumentTab, ProjectEditor};
+use crate::project::{BuilderAuthored, DraftReplaced, InstrumentTab, ProjectEditor};
 use crate::style::{palette, scale, unit};
 use blue_data::project::{
     ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, MixerEdit, ProjectDocument,
@@ -20,7 +20,7 @@ use blue_data::project::{
 use gesture::{Drag, Frame};
 use gpui_kit::{component::scroll::ScrollableElement, *};
 use layout::Layout;
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, collections::HashMap, rc::Rc};
 
 const INTERFACE_FILL: u32 = 0x26334c;
 
@@ -95,6 +95,8 @@ pub(super) struct BsbSurface {
     stops: Vec<ControlFocus>,
     drag: Option<Drag>,
     designer: designer::Designer,
+    // Only authoring in this project window opts a builder into a remembered mode.
+    authored_instrument_modes: HashMap<String, bool>,
     lines: Rc<Vec<usize>>,
     field: Option<field::Field>,
     file_pick: Option<Rc<field::FilePick>>,
@@ -202,6 +204,13 @@ impl BsbSurface {
             })
             .detach();
         }
+        if matches!(source, Source::Instrument) {
+            cx.subscribe(&project, |this, _, authored: &BuilderAuthored, _| {
+                this.authored_instrument_modes
+                    .insert(authored.0.clone(), true);
+            })
+            .detach();
+        }
         let mut surface = Self {
             project,
             owner,
@@ -215,6 +224,7 @@ impl BsbSurface {
             stops: Vec::new(),
             drag: None,
             designer: designer::Designer::default(),
+            authored_instrument_modes: HashMap::new(),
             lines: Rc::default(),
             field: None,
             file_pick: None,
@@ -230,8 +240,13 @@ impl BsbSurface {
         if self.binding == binding {
             return;
         }
-        if self.binding.as_ref().map(|b| &b.target) != binding.as_ref().map(|b| &b.target) {
+        let target = binding.as_ref().map(|b| &b.target);
+        if self.binding.as_ref().map(|b| &b.target) != target {
             self.designer.reset();
+            self.designer.active = target
+                .and_then(|key| self.authored_instrument_modes.get(key))
+                .copied()
+                .unwrap_or(false);
             self.stops.clear();
             self.lines = Rc::default();
         }

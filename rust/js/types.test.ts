@@ -130,6 +130,24 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         revision,
         opcodes: [opcode],
       } = state;
+      project.applyArrangement({ document, revision, op: { type: 'addBsb' } });
+      const converted = project.applyArrangement({
+        document,
+        revision,
+        op: { type: 'convertGenericToBsb', target: instrument.id },
+      });
+      if (converted?.action === 'convert') {
+        const owner: string = converted.target;
+        void owner;
+      }
+      // @ts-expect-error Conversion requires an assignment target
+      project.applyArrangement({ document, revision, op: { type: 'convertGenericToBsb' } });
+      project.applyArrangement({
+        document,
+        revision,
+        // @ts-expect-error Creation allocates a new assignment
+        op: { type: 'addBsb', target: instrument.id },
+      });
       const patch: ArrangementPatch = {
         document,
         revision,

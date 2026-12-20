@@ -2473,6 +2473,23 @@ test(
         }),
       /wrong document/i,
     );
-    assert.notEqual(doc.instrumentTargets()[1].id, pasted.target);
+    const reopened = doc.instrumentTargets()[1];
+    assert.notEqual(reopened.id, pasted.target);
+    const created = submit({ type: 'addBsb' });
+    assert.equal(created.action, 'add');
+    const conversion = { type: 'convertGenericToBsb', target: reopened.id };
+    assert.deepEqual(submit(conversion), { action: 'convert', target: reopened.id });
+    for (const target of [created.target, reopened.id]) {
+      const row = doc.instrumentTargets().find(({ id }) => id === target);
+      assert.equal(row.kind, 'blue.orchestra.BlueSynthBuilder');
+      assert.equal(row.alwaysOn, '');
+    }
+    const converted = doc.saveXml();
+    const after = doc.revision();
+    assert.throws(() => submit(conversion));
+    assert.throws(() => submit({ type: 'addBsb', target: reopened.id }));
+    assert.equal(doc.revision(), after);
+    assert.equal(doc.saveXml(), converted);
+    assert.match(await doc.compile({ disk: true }), /giVoice2 init 1/);
   },
 );
