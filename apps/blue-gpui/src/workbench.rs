@@ -1090,13 +1090,16 @@ impl Workbench {
             }
     }
 
-    fn joinable_run(&self, cx: &App) -> Option<u64> {
+    fn joinable_run(&self, cx: &App) -> Option<(u64, u64)> {
         let status = self.player.read(cx).clips_status()?;
         let state = status.state.as_ref()?;
         (status.score_end.is_some()
             && !state.score_participating
-            && state.transport == blue_host::engine::ScheduledTransport::Playing)
-            .then_some(status.run)
+            && (state.transport == blue_host::engine::ScheduledTransport::Playing
+                || (status.powered
+                    && status.input.ready()
+                    && state.transport == blue_host::engine::ScheduledTransport::Parked)))
+            .then_some((status.run, state.run_token))
     }
 
     fn stop_playback(&mut self, cx: &mut Context<Self>) {
@@ -1107,13 +1110,31 @@ impl Workbench {
     }
 
     fn toggle_csd(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Project Play joins a rolling launcher. The explicit Stop control
+        // Project Play joins a rolling launcher or parked Project Audio. The explicit Stop control
         // remains unconditional, including during startup or a local draft.
-        if let Some(run) = self.joinable_run(cx) {
+        if let Some((run, _)) = self.joinable_run(cx) {
             if let Playback::Project(project) = &self.playback {
+                if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
+                    files::alert(
+                        "Apply or discard pending project edits before joining the Score.",
+                        window,
+                        cx,
+                    );
+                    return;
+                }
                 let project = project.clone();
                 let result = self.player.update(cx, |player, cx| {
                     let editor = project.read(cx);
+                    if editor.transport().is_some_and(|t| t.patch.range.looping)
+                        && player.clips_status().is_some_and(|s| {
+                            s.powered
+                                && s.state.as_ref().is_some_and(|state| {
+                                    state.transport == blue_host::engine::ScheduledTransport::Parked
+                                })
+                        })
+                    {
+                        return Err("Stop Project Audio first to play the saved Score loop.".into());
+                    }
                     if !editor.can_set_range(cx) {
                         return Err(
                             "Apply or discard pending edits before joining the Score.".to_owned()

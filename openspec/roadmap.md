@@ -157,7 +157,7 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 
 - [Phase 105](specs/desktop-workbench/evidence.md#phase-105-ordered-live-master-effects) extends live Master effects to additional qualified chains and processors. Prove audible adoption, bypass and recovery without losing existing controls.
 - [Phase 106](specs/desktop-workbench/evidence.md#phase-106-multiple-live-mixer-destinations) extends live routing beyond a single return and tests mixed graphs, channel state, feedback rejection and stale revisions.
-- Phase 107 expands managed playback ownership and input across Score, Clips and Blue Live. Test stop, panic, release, handoff and device loss separately.
+- [Phase 107](specs/desktop-workbench/evidence.md#phase-107-powered-score-participation) expands managed playback ownership and input across Score, Clips and Blue Live. Test stop, panic, release, handoff and device loss separately.
 
 ### File workflows and rendering
 

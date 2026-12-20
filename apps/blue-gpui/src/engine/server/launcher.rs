@@ -398,12 +398,38 @@ impl Startup {
                     .document
                     .prepare_scheduled_score()
                     .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
-                let config =
-                    Endpoint::open()?.configure(token.clone(), self.directory.clone(), None);
-                #[cfg(test)]
-                let config = capture_config(config, self.capture_path.clone());
-                let mut session =
-                    EngineSession::prepare_input(config, &score, run).map_err(|e| e.to_string())?;
+                // A Score-only project can use the same participant queue as
+                // a launcher. Publish its qualified events without inventing a
+                // Track or Clip. A backend without Clip feedback can still
+                // power input through its original scheduled procedure.
+                let endpoint = Endpoint::open()?;
+                let configure = || {
+                    let config = endpoint.configure(token.clone(), self.directory.clone(), None);
+                    #[cfg(test)]
+                    let config = capture_config(config, self.capture_path.clone());
+                    config
+                };
+                if !self.document.has_launch_items() {
+                    let attempt = perform(
+                        score.clone().into(),
+                        configure(),
+                        run,
+                        pending,
+                        &published,
+                        &token,
+                        &self.log,
+                    );
+                    match powered_admission(attempt, &token)? {
+                        None => return Ok(()),
+                        Some(reason) => capture(
+                            format!("Score join unavailable ({reason}). Powering input only.\n")
+                                .as_bytes(),
+                            self.log.clone(),
+                        ),
+                    }
+                }
+                let mut session = EngineSession::prepare_input(configure(), &score, run)
+                    .map_err(|e| e.to_string())?;
                 let port = published
                     .lock()
                     .map_err(|_| "Input observation failed.")?
@@ -502,6 +528,20 @@ fn capture_config(mut config: EngineConfig, path: Option<std::path::PathBuf>) ->
     config.capture_path = path;
     config.paced_capture = config.capture_path.is_some();
     config
+}
+
+// perform only reports Unavailable on capability refusal during preparation.
+// Never restart a failed or ambiguously completed performance.
+fn powered_admission(
+    result: Result<(), LauncherError>,
+    cancelled: &AtomicBool,
+) -> Result<Option<String>, LauncherError> {
+    match result {
+        Err(LauncherError::Unavailable(reason)) if !cancelled.load(Ordering::Acquire) => {
+            Ok(Some(reason))
+        }
+        result => result.map(|_| None),
+    }
 }
 
 fn perform(
@@ -872,18 +912,37 @@ mod tests {
     }
 
     #[test]
+    fn powered_fallback_requires_a_definite_capability_refusal() {
+        let cancelled = AtomicBool::new(false);
+        let refusal = || Err(LauncherError::Unavailable("no Clip feedback".into()));
+        assert!(matches!(
+            powered_admission(refusal(), &cancelled),
+            Ok(Some(_))
+        ));
+        assert!(matches!(powered_admission(Ok(()), &cancelled), Ok(None)));
+        assert!(
+            powered_admission(Err(LauncherError::Failed("timeout".into())), &cancelled).is_err()
+        );
+        cancelled.store(true, Ordering::Release);
+        assert!(powered_admission(refusal(), &cancelled).is_err());
+    }
+
+    #[test]
     fn powered_parked_owner_accepts_a_first_launch_only_after_readiness() {
         let doc = document();
         let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
         pending.try_recv().unwrap();
         observe_run(&mut handle, 0);
         assert!(handle.queue(&doc, launch()).is_err());
+        assert!(handle.queue(&doc, LauncherCommand::PlayScore).is_err());
         let _worker = Performer::new(handle.latest.input.clone());
         assert!(
             handle
                 .queue(&doc, LauncherCommand::StopAll(ClipGrid::Immediate))
                 .is_err()
         );
+        handle.queue(&doc, LauncherCommand::PlayScore).unwrap();
+        assert_eq!(pending.try_recv().unwrap().observed_run, 0);
         handle.queue(&doc, launch()).unwrap();
         assert_eq!(pending.try_recv().unwrap().observed_run, 0);
     }

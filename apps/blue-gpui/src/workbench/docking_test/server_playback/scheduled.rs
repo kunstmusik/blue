@@ -371,7 +371,22 @@ fn project_audio_plays_an_enabled_live_cell_and_panics_repeat(cx: &mut TestAppCo
     wait(cx, 900);
     click_transport(cx, "blue-notes-off");
     wait(cx, 850);
-    cx.update(|_, cx| assert!(player.read(cx).active(), "{}", player.read(cx).messages()));
+    let owner = cx.update(|_, cx| player.read(cx).clips_status().unwrap().run);
+    click_transport(cx, "blue-play");
+    wait(cx, 500);
+    click_transport(cx, "blue-notes-off");
+    wait(cx, 350);
+    cx.update(|_, cx| {
+        let player = player.read(cx);
+        let s = player.clips_status().expect("Power survives Score join");
+        assert_eq!(s.run, owner);
+        assert!(s.input.ready());
+        assert!(
+            s.state.as_ref().unwrap().score_participating,
+            "{}",
+            player.messages()
+        );
+    });
     click_transport(cx, "blue-audio");
     let data = fs::read(pcm).unwrap();
     let samples = data[16..]
@@ -383,5 +398,13 @@ fn project_audio_plays_an_enabled_live_cell_and_panics_repeat(cx: &mut TestAppCo
     assert!(samples.len() > 80000);
     assert!(samples[..4000].iter().all(|v| *v < 1e-6));
     assert!(samples.iter().filter(|v| **v > 0.05).count() > 7500);
-    assert!(samples[samples.len() - 28000..].iter().all(|v| *v < 1e-6));
+    // Repeat releases into silence, then the long Score note survives
+    // the second input panic in the same captured process.
+    let first = samples.iter().position(|v| *v > 0.05).unwrap();
+    assert!(
+        samples[first..]
+            .split(|v| *v >= 1e-6)
+            .any(|gap| gap.len() >= 18000)
+    );
+    assert!(samples[samples.len() - 7000..].iter().any(|v| *v > 0.01));
 }

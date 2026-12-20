@@ -48,6 +48,38 @@ pub struct PreparedClipEvent {
     pub pfields: Vec<f64>,
 }
 
+// A powered Score-only pass has no launch inventory and all events
+// belong to the Score. Preserve its validated timing and source order.
+impl From<super::ScheduledScore> for PreparedClipScore {
+    fn from(score: super::ScheduledScore) -> Self {
+        PreparedClipScore {
+            document: score.document,
+            revision: score.revision,
+            startup: score.startup,
+            tempo: score.tempo,
+            tracks: vec![],
+            clips: vec![],
+            score_track_keys: vec![0; score.events.len()],
+            events: score
+                .events
+                .into_iter()
+                .map(|event| PreparedClipEvent {
+                    key: event.key,
+                    source_order: event.source_order,
+                    start_beat: event.start_beat,
+                    end_beat: event.end_beat,
+                    pfields: event.pfields,
+                })
+                .collect(),
+            start_beat: score.start_beat,
+            end_beat: score.end_beat,
+            bounded: score.bounded,
+            tail_seconds: score.tail_seconds,
+            grid: vec![],
+        }
+    }
+}
+
 fn valid_frame(frame: f64) -> bool {
     (0.0..=MAX_ENGINE_FRAME).contains(&frame)
 }

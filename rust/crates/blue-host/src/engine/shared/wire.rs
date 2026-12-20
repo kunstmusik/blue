@@ -159,10 +159,16 @@ pub(crate) fn publish_clips(
 ) -> Result<Vec<u8>, EngineError> {
     let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
     let tracks: HashSet<_> = score.tracks.iter().copied().collect();
-    if tracks.len() != score.tracks.len()
+    if revision == 0
+        || owner.session == 0
+        || owner.generation == 0
+        || tracks.len() != score.tracks.len()
         || tracks.contains(&0)
-        || tracks.is_empty()
-        || score.clips.is_empty()
+        || tracks.is_empty() != score.clips.is_empty()
+        || (tracks.is_empty()
+            && (score.events.is_empty()
+                || !score.grid.is_empty()
+                || score.end_beat <= score.start_beat))
         || score.score_track_keys.len() != score.events.len()
         || score
             .score_track_keys
@@ -188,7 +194,8 @@ pub(crate) fn publish_clips(
             .map(|clip| clip.events.len())
             .sum::<usize>(),
     );
-    if event_count > limits.events
+    if event_count > MAX_EVENTS
+        || event_count > limits.events
         || tracks.len() > limits.tracks
         || score.clips.len() > limits.clips
         || limits.commands == 0
@@ -230,60 +237,62 @@ pub(crate) fn publish_clips(
     }
     bytes.extend_from_slice(&0_u16.to_le_bytes()); // No automation.
     let has_grid = !score.grid.is_empty();
-    bytes.push(16 | 64 | if has_grid { 32 } else { 0 }); // Positioned Clip inventory and optional grid.
-    bytes.push(0); // Default entry from start.
-    bytes.extend_from_slice(&(score.clips.len() as u16).to_le_bytes());
-    let mut identities = HashSet::new();
-    for clip in &score.clips {
-        if clip.instance_id == 0
-            || !identities.insert(clip.instance_id)
-            || !tracks.contains(&clip.track_key)
-            || !(0. ..=65_536.).contains(&clip.length_beats)
-            || clip.length_beats == 0.
-            || clip.events.is_empty()
-        {
-            return Err(invalid());
-        }
-        bytes.extend_from_slice(&clip.instance_id.to_le_bytes());
-        bytes.extend_from_slice(&clip.length_beats.to_le_bytes());
-        bytes.push(u8::from(clip.looping));
-        bytes.extend_from_slice(&clip.track_key.to_le_bytes());
-        if has_grid {
-            bytes.extend_from_slice(&0_u64.to_le_bytes()); // No deprecated staged stop.
-        }
-        bytes.extend_from_slice(&(clip.events.len() as u32).to_le_bytes());
-        keys.clear();
-        prior = -1.;
-        for event in &clip.events {
-            if !keys.insert(event.key)
-                || event.start_beat < prior
-                || event.end_beat > clip.length_beats
+    if !tracks.is_empty() {
+        bytes.push(16 | 64 | if has_grid { 32 } else { 0 }); // Positioned Clip inventory and optional grid.
+        bytes.push(0); // Default entry from start.
+        bytes.extend_from_slice(&(score.clips.len() as u16).to_le_bytes());
+        let mut identities = HashSet::new();
+        for clip in &score.clips {
+            if clip.instance_id == 0
+                || !identities.insert(clip.instance_id)
+                || !tracks.contains(&clip.track_key)
+                || !(0. ..=65_536.).contains(&clip.length_beats)
+                || clip.length_beats == 0.
+                || clip.events.is_empty()
             {
                 return Err(invalid());
             }
-            append_clip_event(
-                &mut bytes,
-                event.key,
-                event.start_beat,
-                event.end_beat,
-                &event.pfields,
-            )?;
-            prior = event.start_beat;
+            bytes.extend_from_slice(&clip.instance_id.to_le_bytes());
+            bytes.extend_from_slice(&clip.length_beats.to_le_bytes());
+            bytes.push(u8::from(clip.looping));
+            bytes.extend_from_slice(&clip.track_key.to_le_bytes());
+            if has_grid {
+                bytes.extend_from_slice(&0_u64.to_le_bytes()); // No deprecated staged stop.
+            }
+            bytes.extend_from_slice(&(clip.events.len() as u32).to_le_bytes());
+            keys.clear();
+            prior = -1.;
+            for event in &clip.events {
+                if !keys.insert(event.key)
+                    || event.start_beat < prior
+                    || event.end_beat > clip.length_beats
+                {
+                    return Err(invalid());
+                }
+                append_clip_event(
+                    &mut bytes,
+                    event.key,
+                    event.start_beat,
+                    event.end_beat,
+                    &event.pfields,
+                )?;
+                prior = event.start_beat;
+            }
         }
-    }
-    if has_grid {
-        if score.grid.len() > MAX_TEMPO || score.grid[0].0 != 0. {
-            return Err(invalid());
-        }
-        bytes.extend_from_slice(&(score.grid.len() as u16).to_le_bytes());
-        prior = -1.;
-        for &(beat, interval) in &score.grid {
-            if !is_beat(beat) || beat <= prior || !interval.is_finite() || interval <= 0. {
+        if has_grid {
+            if score.grid.len() > MAX_TEMPO || score.grid[0].0 != 0. {
                 return Err(invalid());
             }
-            bytes.extend_from_slice(&beat.to_le_bytes());
-            bytes.extend_from_slice(&interval.to_le_bytes());
-            prior = beat;
+            bytes.extend_from_slice(&(score.grid.len() as u16).to_le_bytes());
+            prior = -1.;
+            for &(beat, interval) in &score.grid {
+                if !is_beat(beat) || beat <= prior || !interval.is_finite() || interval <= 0. {
+                    return Err(invalid());
+                }
+                bytes.extend_from_slice(&beat.to_le_bytes());
+                bytes.extend_from_slice(&interval.to_le_bytes());
+                prior = beat;
+            }
         }
     }
     let len = (bytes.len() - 4) as u32;
@@ -1084,6 +1093,56 @@ mod tests {
             .chunks_exact(2)
             .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
             .collect()
+    }
+
+    #[test]
+    fn parked_participant_preserves_the_scheduled_score_wire_format() {
+        let mut doc = blue_data::project::ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../../fixtures/scheduled-piano-roll.blue"),
+                "score.blue",
+                "wire"
+            )
+            .ok
+        );
+        let scheduled = doc.prepare_scheduled_score().unwrap();
+        let owner = Owner {
+            session: 4,
+            generation: 3,
+        };
+        let limits = Limits {
+            bytes: MAX_BYTES,
+            events: MAX_EVENTS,
+            pending: 4,
+            commands: 8,
+            due: 16,
+            wraps: 8,
+            voices: 128,
+            terminal: 32,
+            generations: 1,
+            tracks: 16,
+            clips: 8,
+            readers: 0,
+            records: MAX_RECORDS,
+        };
+        let expected = publish(owner, 2, 0, &scheduled, limits).unwrap();
+        let mut graph: PreparedClipScore = scheduled.into();
+        let encode = |graph: &PreparedClipScore| publish_clips(owner, 2, graph, limits);
+        assert_eq!(encode(&graph).unwrap(), expected);
+        graph.grid.push((0., 4.));
+        assert!(encode(&graph).is_err());
+        graph.grid.clear();
+        graph.score_track_keys[0] = 1;
+        assert!(encode(&graph).is_err());
+        graph.score_track_keys[0] = 0;
+        let end = graph.end_beat;
+        graph.end_beat = graph.start_beat;
+        assert!(encode(&graph).is_err());
+        graph.end_beat = end;
+        graph.events.clear();
+        graph.score_track_keys.clear();
+        assert!(encode(&graph).is_err());
     }
 
     #[test]

@@ -370,6 +370,7 @@ impl Player {
                         (true, true) => "Score and Clips".into(),
                         (true, false) => "Score".into(),
                         (false, true) => "Clips".into(),
+                        (false, false) if status.powered => "Project Audio ready".into(),
                         (false, false) => "Clips ready".into(),
                     }
                 },
