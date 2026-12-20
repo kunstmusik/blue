@@ -1,7 +1,6 @@
-//! Linear send amount previews are local to the modal. Each pointer capture
-//! or sequence of held adjustment keys settles once against its captured
-//! editor stamp.
-use super::{MixerPanel, SendDialog, palette, unit};
+//! The Send modal owns linear amount previews. Each pointer capture or
+//! sequence of held keys settles once against its captured editor stamp.
+use super::{GesturePreview, MixerPanel, SendDialog, palette, unit};
 use blue_data::project::MixerEdit;
 use gpui_kit::*;
 use std::{cell::Cell, rc::Rc};
@@ -86,9 +85,11 @@ pub(super) enum AmountGesture {
         start_x: Pixels,
         on_thumb: bool,
         preview: f64,
+        live: Option<GesturePreview>,
     },
     Keyboard {
         preview: f64,
+        live: Option<GesturePreview>,
         pressed: Vec<String>,
     },
 }
@@ -156,7 +157,10 @@ impl MixerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((dialog, base)) = self.amount_ready(form, window, cx) else {
+        let Some((dialog, base)) = self
+            .amount_ready(form, window, cx)
+            .filter(|_| window.is_window_active())
+        else {
             return;
         };
         let editor = dialog.editor().unwrap();
@@ -176,6 +180,12 @@ impl MixerPanel {
         } else {
             geometry.amount_at(x)
         };
+        let live = self.begin_amount_preview(dialog, base, cx);
+        if preview != base
+            && let Some(live) = &live
+        {
+            live.update(preview);
+        }
         dialog.focus.amount.focus(window, cx);
         self.send_dialog
             .as_mut()
@@ -188,6 +198,7 @@ impl MixerPanel {
             start_x: x,
             on_thumb,
             preview,
+            live,
         });
         window.prevent_default();
         cx.stop_propagation();
@@ -216,6 +227,7 @@ impl MixerPanel {
             start_x,
             on_thumb,
             preview,
+            live,
         }) = editor.gesture.as_mut()
         else {
             return None;
@@ -236,6 +248,9 @@ impl MixerPanel {
         };
         if *preview != next {
             *preview = next;
+            if let Some(live) = live {
+                live.update(next);
+            }
             cx.notify();
         }
         Some(next)
@@ -248,9 +263,8 @@ impl MixerPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(next) = self.pointer_amount(form, x, window, cx) {
-            self.cancel_send_amount(cx);
-            self.commit_amount(form, next, window, cx);
+        if self.pointer_amount(form, x, window, cx).is_some() {
+            self.finish_amount(form, window, cx);
         }
     }
 
@@ -262,7 +276,7 @@ impl MixerPanel {
         cx: &mut Context<Self>,
     ) {
         let key = &event.keystroke;
-        if key.modifiers != Modifiers::default() {
+        if !window.is_window_active() || key.modifiers != Modifiers::default() {
             return;
         }
         let Some((dialog, base)) = self
@@ -276,6 +290,11 @@ impl MixerPanel {
         let Some(next) = key_amount(&key.key, now) else {
             return;
         };
+        let new_live = if gesture.is_none() && !event.is_held {
+            self.begin_amount_preview(dialog, base, cx)
+        } else {
+            None
+        };
         window.prevent_default();
         cx.stop_propagation();
         let gesture = &mut self
@@ -287,16 +306,31 @@ impl MixerPanel {
             .gesture;
         match gesture {
             Some(AmountGesture::Pointer { .. }) => return,
-            Some(AmountGesture::Keyboard { pressed, preview }) => {
+            Some(AmountGesture::Keyboard {
+                pressed,
+                preview,
+                live,
+            }) => {
                 if !pressed.contains(&key.key) {
                     pressed.push(key.key.clone());
                 }
-                *preview = next;
+                if *preview != next {
+                    *preview = next;
+                    if let Some(live) = live {
+                        live.update(next);
+                    }
+                }
             }
             None if !event.is_held => {
+                if next != base
+                    && let Some(live) = &new_live
+                {
+                    live.update(next);
+                }
                 *gesture = Some(AmountGesture::Keyboard {
                     pressed: vec![key.key.clone()],
                     preview: next,
+                    live: new_live,
                 });
             }
             None => return,
@@ -319,7 +353,7 @@ impl MixerPanel {
             return;
         };
         let gesture = &mut dialog.editor_mut().unwrap().gesture;
-        let Some(AmountGesture::Keyboard { pressed, preview }) = gesture else {
+        let Some(AmountGesture::Keyboard { pressed, .. }) = gesture else {
             return;
         };
         if !pressed.contains(&event.keystroke.key) {
@@ -329,26 +363,44 @@ impl MixerPanel {
         cx.stop_propagation();
         pressed.retain(|key| key != &event.keystroke.key);
         if pressed.is_empty() {
-            let next = *preview;
-            self.cancel_send_amount(cx);
-            self.commit_amount(form, next, window, cx);
+            self.finish_amount(form, window, cx);
         }
     }
 
-    fn commit_amount(
-        &mut self,
-        form: EntityId,
-        amount: f64,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some((dialog, base)) = self.amount_ready(form, window, cx)
+    fn begin_amount_preview(
+        &self,
+        dialog: &SendDialog,
+        value: f64,
+        cx: &App,
+    ) -> Option<GesturePreview> {
+        let entry = &dialog.editor()?.entry;
+        self.begin_preview(&entry.id, &entry.send.as_ref()?.parameter_id, value, cx)
+    }
+
+    fn finish_amount(&mut self, form: EntityId, window: &Window, cx: &mut Context<Self>) {
+        let Some(gesture) = self
+            .send_dialog
+            .as_mut()
+            .filter(|dialog| dialog.form == form)
+            .and_then(SendDialog::editor_mut)
+            .and_then(|editor| editor.gesture.take())
+        else {
+            return;
+        };
+        let (amount, live) = match gesture {
+            AmountGesture::Pointer { preview, live, .. }
+            | AmountGesture::Keyboard { preview, live, .. } => (preview, live),
+        };
+        cx.notify();
+        if window.is_window_active()
+            && let Some((dialog, base)) = self.amount_ready(form, window, cx)
             && amount != base
         {
             let target = dialog.editor().unwrap().entry.id.clone();
             self.edit_send(
                 form,
                 MixerEdit::SetSendAmount { target, amount },
+                live,
                 window,
                 cx,
             );

@@ -18,7 +18,8 @@ mod coordinate;
 mod csd;
 mod engine_plan;
 pub use engine_plan::{
-    EngineAutomation, EngineControl, EngineControlPolicy, EngineCurve, EnginePlan,
+    EngineAutomation, EngineControl, EngineControlPolicy, EngineCurve, EngineLiveState,
+    EngineLiveUpdate, EngineManualValue, EnginePlan, LiveControlError,
 };
 mod format;
 mod host;
@@ -86,7 +87,9 @@ pub use editing::identity::{
     AssignmentKey, ClipKey, GroupKey, LayerKey, PianoNoteKey, PlacementKey,
 };
 pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
-pub use operation::{ChangeKind, HistoryState, ProjectChange, ProjectOperation, UndoRecord};
+pub use operation::{
+    ChangeKind, HistoryState, LiveEdit, ProjectChange, ProjectOperation, UndoRecord,
+};
 mod timing;
 mod transport;
 pub use transport::{RenderRange, Transport, TransportPatch};

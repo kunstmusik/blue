@@ -42,6 +42,8 @@ pub struct AutomationParameter {
     pub track: Option<String>,
     pub kind: String,
     pub policy: String,
+    #[serde(skip)]
+    pub(in crate::project) live: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -96,6 +98,7 @@ struct Owner<'a> {
     label: String,
     path: Vec<String>,
     eligible: bool,
+    live: bool,
     menu: bool,
     track: Option<String>,
     kind: &'static str,
@@ -139,6 +142,7 @@ impl Owner<'_> {
             track: self.track.clone(),
             kind: self.kind.into(),
             policy: policy.into(),
+            live: self.live,
         }
     }
 }
@@ -175,6 +179,7 @@ fn visit(
             label: format!("{}) {}", model.id, model.instrument.name),
             path: vec!["Instruments".into(), model.instrument.name.clone()],
             eligible: model.enabled,
+            live: model.enabled,
             menu: model.enabled,
             track: None,
             kind: "arrangement",
@@ -208,6 +213,7 @@ fn visit(
                 label: format!("{group_name} / {}", layer.name),
                 path: vec![group_name.into(), layer.name.clone()],
                 eligible: instrument.enabled(),
+                live: instrument.enabled(),
                 menu: instrument.enabled(),
                 track: Some(key),
                 kind: "track",
@@ -268,6 +274,7 @@ fn visit(
             label: channel.name.clone(),
             path,
             eligible: mixer.enabled,
+            live: mixer.enabled,
             menu: mixer.enabled,
             track,
             kind: "mixer",
@@ -281,6 +288,7 @@ fn visit(
                     mixer_entry_index: None,
                     blue_x7: false,
                     eligible: mixer.enabled && mixer.panning,
+                    live: mixer.enabled && mixer.panning,
                     menu: false,
                     key: channel_owner.key.clone(),
                     label: channel_owner.label.clone(),
@@ -310,6 +318,11 @@ fn visit(
                         mixer_entry_index: Some(entry),
                         blue_x7: false,
                         eligible: mixer.enabled,
+                        live: mixer.enabled
+                            && match &channel.chains[tap.slot()][entry] {
+                                Entry::Effect(effect) => effect.enabled && !effect.code.is_empty(),
+                                Entry::Send(send) => send.enabled,
+                            },
                         menu: mixer.enabled,
                         track: channel_owner.track.clone(),
                         kind: "mixer",

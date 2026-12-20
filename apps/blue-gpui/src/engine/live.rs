@@ -1,0 +1,575 @@
+//! UI edits change one bounded set of desired controls. Only the owned
+//! worker talks to the engine. Its confirmed state advances after a receipt,
+//! never from equality with an unsolicited or potentially stale reading.
+use super::{MeterLayout, Player};
+use blue_data::project::{
+    EngineLiveState, EngineManualValue, EnginePlan, LiveEdit, ProjectDocument,
+};
+use blue_host::engine::EngineSession;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, PoisonError, Weak},
+};
+
+type Target = (String, String, f64);
+type Values = BTreeMap<String, EngineManualValue>;
+
+struct Overlay {
+    identity: Arc<()>,
+    values: Values,
+}
+
+#[derive(Default)]
+struct Desired {
+    epoch: u64,
+    pending: std::collections::VecDeque<blue_data::project::EngineLiveUpdate>,
+    preview: Option<Overlay>,
+    changed: bool,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct Queue(Arc<Mutex<Desired>>);
+
+impl Queue {
+    // Revoke this pass before teardown can block. An edit that never
+    // reached the performer cannot be silently carried across a loop.
+    pub(super) fn finish_pass(&self) -> Result<(), String> {
+        let mut desired = self.lock();
+        desired.epoch = desired.epoch.checked_add(1).ok_or("Loop epoch exhausted")?;
+        desired.preview = None;
+        desired.changed = true;
+        if !desired.pending.is_empty() {
+            return Err("Playback ended before the live edit was applied. Play again to hear committed values.".into());
+        }
+        Ok(())
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Desired> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+pub(super) struct Live {
+    pub(super) epoch: u64,
+    plan: Arc<EnginePlan>,
+    state: Arc<EngineLiveState>,
+    revision: u32,
+    queue: Queue,
+}
+
+impl Live {
+    pub(super) fn new(plan: Arc<EnginePlan>, state: EngineLiveState) -> Self {
+        Self {
+            epoch: 0,
+            revision: plan.revision,
+            plan,
+            state: Arc::new(state),
+            queue: Queue::default(),
+        }
+    }
+
+    pub(super) fn queue(&self) -> Queue {
+        self.queue.clone()
+    }
+
+    fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
+        let next = self.plan.live_state(doc).map_err(|e| e.to_string())?;
+        let edit = self.state.update_to(&next).map_err(|e| e.to_string())?;
+        if matches!(kind, LiveEdit::Manual) && edit.gates.is_some()
+            || matches!(kind, LiveEdit::Gates) && !edit.values.is_empty()
+        {
+            return Err("The edit changed another control family.".into());
+        }
+        let mut desired = self.queue.lock();
+        if desired.epoch != self.epoch {
+            return Err("The previous loop pass ended.".into());
+        }
+        self.revision = doc.revision();
+        self.state = Arc::new(next);
+        desired.preview = None;
+        if desired.pending.len() >= 128 || edit.values.len() > 256 {
+            return Err("Too many pending live controls.".into());
+        }
+        desired.pending.push_back(edit);
+        desired.changed = true;
+        Ok(())
+    }
+}
+
+/// A gesture can never follow a control into a new project, revision or run.
+/// Dropping a superseded lease cannot restore over a newer committed value.
+pub(crate) struct Preview {
+    identity: Arc<()>,
+    queue: Weak<Mutex<Desired>>,
+    state: Arc<EngineLiveState>,
+}
+
+fn resolve(state: &EngineLiveState, targets: Vec<Target>) -> Option<Values> {
+    if targets.is_empty() || targets.len() > 256 {
+        return None;
+    }
+    let mut values = Values::new();
+    for (owner, id, value) in targets {
+        let value = state.manual_preview(&owner, &id, value).ok()?;
+        if values.insert(value.channel.clone(), value).is_some() {
+            return None;
+        }
+    }
+    Some(values)
+}
+
+impl Preview {
+    pub(crate) fn update(&self, targets: Vec<Target>) -> bool {
+        let Some(queue) = self.queue.upgrade() else {
+            return false;
+        };
+        let Some(values) = resolve(&self.state, targets) else {
+            return false;
+        };
+        let mut desired = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(current) = desired.preview.as_mut() else {
+            return false;
+        };
+        if !Arc::ptr_eq(&current.identity, &self.identity)
+            || !current.values.keys().eq(values.keys())
+        {
+            return false;
+        }
+        current.values = values;
+        desired.changed = true;
+        true
+    }
+}
+
+impl Drop for Preview {
+    fn drop(&mut self) {
+        let Some(queue) = self.queue.upgrade() else {
+            return;
+        };
+        let mut desired = queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if desired
+            .preview
+            .as_ref()
+            .is_some_and(|p| Arc::ptr_eq(&p.identity, &self.identity))
+        {
+            desired.preview = None;
+            desired.changed = true;
+        }
+    }
+}
+
+impl Player {
+    pub(crate) fn preview(
+        &self,
+        document: &str,
+        revision: u32,
+        targets: Vec<Target>,
+    ) -> Option<Preview> {
+        let live = self.live.as_ref()?;
+        if self.position.is_none() || live.plan.document != document || live.revision != revision {
+            return None;
+        }
+        let values = resolve(&live.state, targets)?;
+        let identity = Arc::new(());
+        let mut desired = live.queue.lock();
+        if desired.epoch != live.epoch {
+            return None;
+        }
+        desired.preview = Some(Overlay {
+            identity: identity.clone(),
+            values,
+        });
+        desired.changed = true;
+        Some(Preview {
+            identity,
+            queue: Arc::downgrade(&live.queue.0),
+            state: live.state.clone(),
+        })
+    }
+
+    pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
+        if let Some((document, kind)) = edit
+            && let Some(live) = self.live.as_mut()
+            && self.position.is_some()
+        {
+            match live.commit(document, kind) {
+                Ok(()) => return,
+                Err(reason) => {
+                    self.stop();
+                    self.fail(format!(
+                        "{reason} Play again to hear the committed project."
+                    ));
+                    return;
+                }
+            }
+        }
+        self.stop();
+    }
+
+    pub(crate) fn meter_matches(
+        &self,
+        layout: &MeterLayout,
+        document: &str,
+        revision: u32,
+    ) -> bool {
+        layout.document() == document
+            && (layout.revision() == revision
+                || self.live.as_ref().is_some_and(|live| {
+                    live.plan.document == document
+                        && live.plan.revision == layout.revision()
+                        && live.revision == revision
+                }))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_preview_test(&mut self, doc: &ProjectDocument) {
+        let plan = Arc::new(doc.to_realtime_engine_plan().unwrap());
+        let state = plan.live_state(doc).unwrap();
+        self.live = Some(Live::new(plan, state));
+        self.position = Some(0.5);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview_values(&self) -> Vec<Target> {
+        self.live
+            .as_ref()
+            .map(|live| {
+                live.queue
+                    .lock()
+                    .preview
+                    .as_ref()
+                    .map(|v| {
+                        v.values
+                            .values()
+                            .map(|v| (v.owner.clone(), v.parameter_id.clone(), v.value))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            })
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Delivery {
+    sounding: Values,
+    committed: Values,
+    gates: Option<Vec<u8>>,
+}
+
+enum Write {
+    Controls(Vec<(String, f64)>),
+    Gates(Vec<u8>),
+}
+
+impl Delivery {
+    pub(super) fn flush(
+        &mut self,
+        plan: &EnginePlan,
+        queue: &Queue,
+        session: &mut EngineSession,
+    ) -> Result<(), String> {
+        self.drain(plan, queue, |request| {
+            match request {
+                Write::Controls(values) => session.write_controls(values),
+                Write::Gates(vector) => {
+                    let bindings = plan
+                        .playback
+                        .mixer_gate_bindings
+                        .as_ref()
+                        .ok_or("Missing gate bindings")?;
+                    session.publish_gates(bindings.signature.clone(), vector)
+                }
+            }
+            .map_err(|e| e.to_string())
+        })
+    }
+
+    #[cfg(test)]
+    fn deliver(
+        &mut self,
+        plan: &EnginePlan,
+        queue: &Queue,
+        mut write: impl FnMut(Vec<(String, f64)>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        self.drain(plan, queue, |request| match request {
+            Write::Controls(values) => write(values),
+            Write::Gates(_) => panic!("unexpected gate change"),
+        })
+    }
+
+    fn drain(
+        &mut self,
+        plan: &EnginePlan,
+        queue: &Queue,
+        mut send: impl FnMut(Write) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // A gate opening must never overtake attenuation and a gain increase
+        // must never overtake a mute. Only transient pointer motion coalesces.
+        // Limit each poll to the work already queued at its beginning.
+        let count = queue.lock().pending.len();
+        for _ in 0..count {
+            let Some(edit) = queue.lock().pending.pop_front() else {
+                break;
+            };
+            let mut committed = self.committed.clone();
+            for value in edit.values {
+                committed.insert(value.channel.clone(), value);
+            }
+            self.apply(plan, committed.clone(), |v| send(Write::Controls(v)))?;
+            self.committed = committed;
+            if let Some(vector) = edit.gates {
+                send(Write::Gates(vector.clone()))?;
+                self.gates = Some(vector);
+            }
+        }
+        let preview = {
+            let mut desired = queue.lock();
+            if !desired.pending.is_empty() || !std::mem::take(&mut desired.changed) {
+                return Ok(());
+            }
+            desired.preview.as_ref().map(|p| p.values.clone())
+        };
+        let mut sounding = self.committed.clone();
+        if let Some(preview) = preview {
+            sounding.extend(preview);
+        }
+        self.apply(plan, sounding, |v| send(Write::Controls(v)))
+    }
+
+    fn apply(
+        &mut self,
+        plan: &EnginePlan,
+        mut sounding: Values,
+        write: impl FnOnce(Vec<(String, f64)>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        // A canceled preview may be the only write ever made to a channel.
+        // Restore its exact compiled seed in that case.
+        for (key, old) in &self.sounding {
+            if !sounding.contains_key(key) {
+                let mut restore = old.clone();
+                restore.value = seed(plan, key)?;
+                sounding.insert(key.clone(), restore);
+            }
+        }
+        let mut changed = Vec::new();
+        for (channel, value) in &sounding {
+            let previous = match self.sounding.get(channel) {
+                Some(old) => old.value,
+                None => seed(plan, channel)?,
+            };
+            if previous != value.value {
+                changed.push((channel.clone(), value.value));
+            }
+        }
+        if !changed.is_empty() {
+            write(changed)?;
+        }
+        self.sounding = sounding;
+        Ok(())
+    }
+
+    pub(super) fn repeat(&mut self, plan: &EnginePlan) -> Result<EnginePlan, String> {
+        let values: Vec<_> = self.committed.values().cloned().collect();
+        let result = plan
+            .restage(&values, self.gates.as_deref())
+            .map_err(|e| e.to_string())?;
+        self.sounding = self.committed.clone();
+        Ok(result)
+    }
+}
+
+fn seed(plan: &EnginePlan, key: &str) -> Result<f64, String> {
+    plan.controls
+        .iter()
+        .find(|v| v.channel == key)
+        .map(|v| v.value)
+        .ok_or_else(|| "Unknown live channel".into())
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use blue_data::project::{MixerEdit, ProjectOperation};
+
+    fn project() -> (ProjectDocument, Player) {
+        let mut doc = ProjectDocument::default();
+        assert!(
+            doc.load_xml(
+                include_str!("../../../../rust/fixtures/automation-gain.blue"),
+                "gain.blue",
+                "live"
+            )
+            .ok
+        );
+        let mut player = Player::default();
+        player.enable_preview_test(&doc);
+        (doc, player)
+    }
+
+    fn targets(plan: &EnginePlan, value: f64) -> Vec<Target> {
+        let binding = plan
+            .controls
+            .iter()
+            .find(|p| p.parameter_id == "study-gain")
+            .unwrap();
+        vec![(binding.owner.clone(), binding.parameter_id.clone(), value)]
+    }
+
+    #[test]
+    fn delayed_preview_must_drain_before_restoration_and_obsolete_leases_are_inert() {
+        let (_, mut player) = project();
+        let live = player.live.as_ref().unwrap();
+        let queue = live.queue();
+        let plan = live.plan.clone();
+        let press = |v| {
+            player
+                .preview(&plan.document, plan.revision, targets(&plan, v))
+                .unwrap()
+        };
+        let drag = press(-6.);
+        let mut delivery = Delivery::default();
+        delivery
+            .deliver(&plan, &queue, |_| panic!("unchanged press"))
+            .unwrap();
+        for v in -30..-10 {
+            assert!(drag.update(targets(&plan, v as f64)));
+        }
+        let mut drag = Some(drag);
+        delivery
+            .deliver(&plan, &queue, |changes| {
+                assert_eq!(changes[0].1, -11.);
+                // The old seed could still be visible at this point. Only this
+                // receipt drains B, even if the UI has already canceled it.
+                drop(drag.take());
+                assert!(queue.lock().preview.is_none());
+                Ok(())
+            })
+            .unwrap();
+        assert!(
+            delivery
+                .deliver(&plan, &queue, |changes| {
+                    assert_eq!(changes[0].1, -6.);
+                    Err("unconfirmed restoration".into())
+                })
+                .is_err()
+        );
+        assert_eq!(delivery.sounding.values().next().unwrap().value, -11.);
+        let a = press(-19.);
+        let b = press(-3.);
+        assert!(!a.update(targets(&plan, -1.)));
+        drop(a);
+        assert_eq!(player.preview_values(), targets(&plan, -3.));
+        player.stop();
+        drop(queue);
+        assert!(!b.update(targets(&plan, -9.)));
+    }
+
+    #[test]
+    fn newer_preview_cannot_mask_a_commit_or_enter_the_repeat_seed() {
+        let (mut doc, mut player) = project();
+        let live = player.live.as_ref().unwrap();
+        let queue = live.queue();
+        let plan = live.plan.clone();
+        let old = player
+            .preview(&plan.document, doc.revision(), targets(&plan, -22.))
+            .unwrap();
+        let target = targets(&plan, 0.).remove(0).0;
+        let patch = doc.mixer_patch(MixerEdit::SetChannelLevel {
+            target,
+            level: -12.,
+        });
+        let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+        player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        assert!(!old.update(targets(&plan, -3.)));
+        let current = player
+            .preview(&plan.document, doc.revision(), targets(&plan, -21.))
+            .unwrap();
+        let mut delivery = Delivery::default();
+        let mut writes = vec![];
+        delivery
+            .deliver(&plan, &queue, |values| {
+                writes.push(values[0].1);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writes, [-12., -21.]);
+        queue.finish_pass().unwrap();
+        let next = delivery.repeat(&plan).unwrap();
+        assert!(!current.update(targets(&plan, -24.)));
+        assert!(
+            player
+                .preview(&plan.document, doc.revision(), targets(&plan, -3.))
+                .is_none()
+        );
+        delivery
+            .deliver(&plan, &queue, |_| panic!("old preview escaped into repeat"))
+            .unwrap();
+        assert_eq!(
+            next.controls
+                .iter()
+                .find(|v| v.parameter_id == "study-gain")
+                .unwrap()
+                .value,
+            -12.
+        );
+        assert!(
+            player
+                .preview("other", doc.revision(), targets(&plan, 0.))
+                .is_none()
+        );
+        assert!(
+            player
+                .preview(&plan.document, plan.revision, targets(&plan, 0.))
+                .is_none()
+        );
+    }
+    #[test]
+    fn opening_a_gate_cannot_overtake_a_committed_attenuation() {
+        let (mut doc, mut player) = project();
+        let live = player.live.as_ref().unwrap();
+        let queue = live.queue();
+        let plan = live.plan.clone();
+        let target = targets(&plan, 0.).remove(0).0;
+        let mut commit = |edit| {
+            let patch = doc.mixer_patch(edit);
+            let change = doc.submit(ProjectOperation::Mixer(patch)).unwrap().unwrap();
+            player.reconcile(Some((&doc, change.inverse.live_edit().unwrap())));
+        };
+        let gate = |muted| MixerEdit::SetChannelGates {
+            target: target.clone(),
+            muted: Some(muted),
+            solo: None,
+        };
+        commit(gate(true));
+        commit(MixerEdit::SetChannelLevel {
+            target: target.clone(),
+            level: -40.,
+        });
+        let mut order = Vec::new();
+        let mut delivery = Delivery::default();
+        delivery
+            .drain(&plan, &queue, |request| {
+                match request {
+                    Write::Gates(_) => order.push("mute"),
+                    Write::Controls(values) => {
+                        assert_eq!(values[0].1, -40.);
+                        commit(gate(false));
+                        order.push("level");
+                    }
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(order, ["mute", "level"]);
+        delivery
+            .drain(&plan, &queue, |request| {
+                assert!(matches!(request, Write::Gates(_)));
+                order.push("open");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(order, ["mute", "level", "open"]);
+        commit(gate(true));
+        assert!(queue.finish_pass().unwrap_err().contains("Play again"));
+    }
+}

@@ -193,7 +193,7 @@ impl Score {
         }
     }
 
-    fn node(&self, path: &[usize]) -> Option<ScoreNode<'_>> {
+    pub(super) fn node(&self, path: &[usize]) -> Option<ScoreNode<'_>> {
         let (&slot, rest) = path.split_first()?;
         let mut node = ScoreNode(ScoreNodeKind::Group(self.groups.get(slot)?));
         for &slot in rest {

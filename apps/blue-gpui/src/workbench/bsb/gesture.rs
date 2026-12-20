@@ -1,6 +1,7 @@
-//! A drag owns its listeners and one detached preview. Cancellation drops
-//! both. The release is the only point where the preview can enter history.
+//! A drag owns its listeners, local display and optional sounding preview.
+//! Cancellation drops them. Only the release can submit a history command.
 use super::{Binding, BsbSurface, layout::Placed, line, numeric};
+use crate::engine::Preview;
 use crate::style::scale;
 use blue_data::project::{BsbEdit, BsbKind};
 use gpui_kit::*;
@@ -8,7 +9,7 @@ use std::rc::Rc;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct Frame {
-    host: AnyWindowHandle,
+    pub(super) host: AnyWindowHandle,
     root: Option<EntityId>,
     bounds: Bounds<Pixels>,
     clip: Bounds<Pixels>,
@@ -42,6 +43,7 @@ pub(super) struct Drag {
     pub(super) preview: Rc<Placed>,
     edit: Option<BsbEdit>,
     kind: DragKind,
+    sounding: Sounding,
     focus: FocusHandle,
     _guards: [Subscription; 3],
 }
@@ -50,6 +52,12 @@ enum DragKind {
     Numeric(usize),
     Line(line::LineDrag),
     Toggle(bool),
+}
+
+enum Sounding {
+    Waiting,
+    Active(Preview),
+    Unavailable,
 }
 
 impl Drag {
@@ -80,10 +88,51 @@ impl Drag {
             DragKind::Line(_) => {}
         }
     }
+
+    fn sound(&mut self, surface: &BsbSurface, cx: &App) {
+        if matches!(self.sounding, Sounding::Unavailable) {
+            return;
+        }
+        if surface.source.is_definition() || !surface.project.read(cx).can_set_range(cx) {
+            self.sounding = Sounding::Unavailable;
+            return;
+        }
+        let Some(edit) = self.edit.as_ref() else {
+            // A press in the gap of a dial must not acquire a later run.
+            self.sounding = Sounding::Unavailable;
+            return;
+        };
+        let Some(targets) = surface
+            .interface
+            .as_ref()
+            .and_then(|interface| numeric::preview_targets(interface, &self.binding.target, edit))
+        else {
+            self.sounding = Sounding::Unavailable;
+            return;
+        };
+        if let Sounding::Active(preview) = &self.sounding {
+            if !preview.update(targets) {
+                self.sounding = Sounding::Unavailable;
+            }
+            return;
+        }
+        let preview = surface.owner.upgrade().and_then(|owner| {
+            let transport = &surface.project.read(cx).transport()?.patch;
+            if transport.revision != self.binding.revision {
+                return None;
+            }
+            owner.read(cx).player.read(cx).preview(
+                &transport.document,
+                self.binding.revision,
+                targets,
+            )
+        });
+        self.sounding = preview.map_or(Sounding::Unavailable, Sounding::Active);
+    }
 }
 
 impl BsbSurface {
-    pub(super) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
+    pub(in crate::workbench) fn cancel(&mut self, cx: &mut Context<Self>) -> bool {
         let design = self.designer.cancel_drag();
         if self.drag.take().is_some() || design {
             cx.notify();
@@ -258,12 +307,18 @@ impl BsbSurface {
             frame,
             index,
             kind,
+            sounding: if window.is_window_active() {
+                Sounding::Waiting
+            } else {
+                Sounding::Unavailable
+            },
             preview: Rc::new(item.clone()),
             edit: None,
             _guards: self.guards(frame, &focus, window, cx),
             focus,
         };
         drag.update(event.position, event.modifiers, false);
+        drag.sound(self, cx);
         self.drag = Some(drag);
         cx.notify();
     }
@@ -283,7 +338,8 @@ impl BsbSurface {
         let Some(mut drag) = self.drag.take() else {
             return;
         };
-        if self.frame.get() == Some(drag.frame)
+        if (window.is_window_active() || !matches!(drag.sounding, Sounding::Active(_)))
+            && self.frame.get() == Some(drag.frame)
             && drag.frame.rem == window.rem_size()
             && drag.frame.root == crate::window_content_id(window, cx)
             && drag.focus.is_focused(window)
@@ -291,10 +347,20 @@ impl BsbSurface {
         {
             drag.update(p, modifiers, release);
             if release {
-                if let Some(edit) = drag.edit {
-                    self.submit(&drag.binding, edit, window, cx);
+                if let Some(edit) = drag.edit
+                    && let Some(op) = self.operation(&drag.binding, edit, window, cx)
+                {
+                    cx.emit(op);
+                    if let Sounding::Active(preview) = drag.sounding {
+                        // Workbench can replace this lease with a committed
+                        // value. Orchestra forwards the operation in another
+                        // effect turn. A rejected operation leaves Drop to
+                        // restore the committed value.
+                        cx.defer(move |cx| cx.defer(move |_| drop(preview)));
+                    }
                 }
             } else {
+                drag.sound(self, cx);
                 self.drag = Some(drag);
             }
             cx.stop_propagation();

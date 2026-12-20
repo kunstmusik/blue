@@ -172,6 +172,41 @@ fn repeated_send_keys_publish_once_and_editor_can_apply_again_after_retarget(
 }
 
 #[gpui::test]
+fn live_send_preview_follows_the_held_keys_and_clears_on_escape(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup_with_xml(cx, &xml("Bus", 0.73));
+    let player = start_live_preview_test(cx, &shell, &project);
+    let original = entry(cx, &project);
+    let parameter = original.send.as_ref().unwrap().parameter_id.clone();
+    open(&mut view);
+
+    down(&mut view, "left", false);
+    down(&mut view, "left", true);
+    assert_eq!(
+        cx.read(|cx| player.read(cx).preview_values()),
+        [(original.id.clone(), parameter, 0.71)]
+    );
+    assert_eq!(entry(cx, &project), original);
+    key(&mut view, "escape");
+    assert!(cx.read(|cx| player.read(cx).preview_values().is_empty()));
+    up(&mut view, "left");
+    assert!(view.debug_bounds(EDITOR).is_some());
+    assert_eq!(entry(cx, &project), original);
+    assert_history(cx, &project, false, None);
+
+    let moved = drag(&mut view);
+    assert_eq!(cx.read(|cx| player.read(cx).preview_values().len()), 1);
+    release(&mut view, moved);
+    release(&mut view, moved);
+    assert!(cx.read(|cx| player.read(cx).preview_values().is_empty()));
+    assert_ne!(entry(cx, &project), original);
+    assert_history(cx, &project, true, Some(LABEL));
+    click(&mut view, CLOSE);
+    project_key(&mut view, "alt-z");
+    assert_eq!(entry(cx, &project), original);
+    assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
 fn send_keys_step_the_displayed_integer_percent(cx: &mut TestAppContext) {
     let (_dir, _, project, mut view) = setup_with_xml(cx, &xml("Bus", 0.145));
     open(&mut view);
@@ -339,12 +374,14 @@ fn automated_send_amount_cannot_be_changed_with_pointer_or_keys(cx: &mut TestApp
             <points><point time="0" value="0.83"/></points>
           </parameter>"#,
     );
-    let (_dir, _, project, mut view) = setup_with_xml(cx, &xml);
+    let (_dir, shell, project, mut view) = setup_with_xml(cx, &xml);
+    let player = start_live_preview_test(cx, &shell, &project);
     let original = entry(cx, &project);
     assert!(original.send.as_ref().unwrap().amount_automated);
     open(&mut view);
     assert!(view.debug_bounds("mixer-send-amount-automated").is_some());
     let moved = drag(&mut view);
+    assert!(cx.read(|cx| player.read(cx).preview_values().is_empty()));
     release(&mut view, moved);
     step(&mut view, "left");
     click(&mut view, CLOSE);

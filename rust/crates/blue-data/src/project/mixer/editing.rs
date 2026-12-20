@@ -24,7 +24,7 @@ use std::{collections::HashSet, mem};
 
 pub(in crate::project) const CHANNEL_PREFIX: &str = "mixer-channel:";
 pub(in crate::project) const ENTRY_PREFIX: &str = "mixer-entry:";
-const LEVEL_INDEX: usize = 0;
+pub(super) const LEVEL_INDEX: usize = 0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -120,7 +120,7 @@ pub enum MixerPanControl {
 impl MixerPanControl {
     const ALL: [Self; 4] = [Self::Position, Self::Width, Self::Left, Self::Right];
 
-    fn parameter_index(self) -> usize {
+    pub(super) fn parameter_index(self) -> usize {
         match self {
             Self::Position => 1,
             Self::Width => 2,

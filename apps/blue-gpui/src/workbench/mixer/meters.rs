@@ -42,9 +42,8 @@ impl Meters {
 
     fn update(&mut self, player: &Player, stamp: &Stamp, now: Instant) -> bool {
         let before = (self.state.serial(), self.unavailable);
-        let current = |layout: &MeterLayout| {
-            layout.document() == stamp.document && layout.revision() == stamp.revision
-        };
+        let current =
+            |layout: &MeterLayout| player.meter_matches(layout, &stamp.document, stamp.revision);
         match player.consume_meters() {
             MeterObservation::Data(frame) if current(&frame.layout) => {
                 self.unavailable = false;

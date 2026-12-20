@@ -283,10 +283,27 @@ impl ProjectEditor {
             && !self.pending(cx)
     }
 
+    #[cfg(test)]
     pub fn command(
         &mut self,
         cmd: Command<'_>,
         mut stop: impl FnMut(&mut App),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.command_with_playback(cmd, |cx, _| stop(cx), window, cx)
+    }
+
+    pub fn command_with_playback(
+        &mut self,
+        cmd: Command<'_>,
+        mut reconcile: impl FnMut(
+            &mut App,
+            Option<(
+                &blue_data::project::ProjectDocument,
+                blue_data::project::LiveEdit,
+            )>,
+        ),
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -325,7 +342,10 @@ impl ProjectEditor {
                 instrument: draft.instrument_edit(cx),
             },
         };
-        let outcome = match self.session.execute(edit, save, || stop(cx)) {
+        let outcome = match self
+            .session
+            .execute_with_playback(edit, save, |edit| reconcile(cx, edit))
+        {
             Ok(outcome) => outcome,
             Err(error) => {
                 self.message = error.to_string();

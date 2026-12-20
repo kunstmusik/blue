@@ -9,13 +9,18 @@ use serde::Serialize;
 use std::fmt::Write;
 mod gates;
 mod runtime;
+pub(in crate::project) use gates::authored as authored_gates;
 pub use gates::{GateLocator, MixerGate, MixerGateBindings};
 pub use runtime::RuntimeScoreCsd;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCsdResult {
     pub csd_text: String,
+    /// EnginePlan consumes render-local qualification. The playback wire contract
+    /// stays independent of manual reconciliation support.
+    #[serde(skip)]
+    pub(in crate::project) manual_channels: std::collections::HashSet<String>,
     pub parameters: Vec<PlaybackParameter>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub live_only_always_on_notes: Vec<String>,
@@ -36,6 +41,7 @@ impl RenderCsdResult {
     pub(super) fn new(csd_text: String) -> Self {
         Self {
             csd_text,
+            manual_channels: Default::default(),
             parameters: vec![],
             live_only_always_on_notes: vec![],
             midi_instrument_targets: vec![],
@@ -48,7 +54,7 @@ impl RenderCsdResult {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackParameter {
     pub unique_id: String,
@@ -88,7 +94,7 @@ impl PlaybackParameter {
     }
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MidiInstrumentTarget {
     pub kind: &'static str,
@@ -99,7 +105,7 @@ pub struct MidiInstrumentTarget {
     pub runtime_instrument_id: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BlueX7Binding {
     pub owner_identity: String,
@@ -109,7 +115,7 @@ pub struct BlueX7Binding {
     pub domain_epoch: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PannerBindings {
     pub signature: &'static str,
@@ -118,7 +124,7 @@ pub struct PannerBindings {
     pub channels: Vec<ChannelPannerBinding>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChannelPannerBinding {
     pub channel_identity: String,

@@ -5,11 +5,14 @@
 use super::{CompileError, PlaybackParameter};
 use crate::project::{
     Mixer,
-    mixer::{Automation, Entry},
+    mixer::{
+        Automation, Entry,
+        gates::{compute_for_channels, resolve_routes},
+    },
 };
 use serde::Serialize;
 
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MixerGateBindings {
     pub signature: String,
@@ -17,7 +20,7 @@ pub struct MixerGateBindings {
     pub applied_channel: &'static str,
     pub gates: Vec<MixerGate>,
 }
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MixerGate {
     pub ordinal: usize,
@@ -25,7 +28,7 @@ pub struct MixerGate {
     pub initial: u8,
     pub locator: GateLocator,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GateLocator {
     pub route: &'static str,
@@ -69,19 +72,42 @@ struct Routes<'a> {
     edges: Vec<Edge<'a>>,
 }
 
+pub(in crate::project) fn authored(
+    mixer: &Mixer,
+) -> Result<Option<MixerGateBindings>, CompileError> {
+    if !mixer.enabled {
+        return Ok(None);
+    }
+    let channels = ordered_channels(mixer);
+    let refs: Vec<_> = channels.iter().map(|&(_, channel)| channel).collect();
+    let routes = resolve_routes(&refs);
+    let initial = compute_for_channels(&refs, &routes).gates;
+    bindings(&channels, &initial).map(Some)
+}
+
 pub(super) fn build(
     m: &Mixer,
     initial: &[u8],
     start: f64,
     parameters: &mut Vec<PlaybackParameter>,
 ) -> Result<MixerGateBindings, CompileError> {
-    let channels = m
-        .sources
+    append_parameters(m, start, parameters);
+    bindings(&ordered_channels(m), initial)
+}
+
+fn ordered_channels(m: &Mixer) -> Vec<(&'static str, &crate::project::mixer::Channel)> {
+    m.sources
         .iter()
         .map(|c| ("source", c))
         .chain(m.render_subs().into_iter().map(|c| ("sub", c)))
         .chain([("master", &m.master)])
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn bindings(
+    channels: &[(&'static str, &crate::project::mixer::Channel)],
+    initial: &[u8],
+) -> Result<MixerGateBindings, CompileError> {
     let mut gates = vec![];
     let mut add_gate = |locator: GateLocator| {
         let ordinal = gates.len();
@@ -141,7 +167,6 @@ pub(super) fn build(
         }
         add_gate(output);
     }
-    append_parameters(m, start, parameters);
     if initial.len() != gates.len() {
         return Err(CompileError::new(
             "/blueData/mixer",

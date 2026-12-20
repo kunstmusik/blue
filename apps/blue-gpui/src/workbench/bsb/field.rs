@@ -256,7 +256,12 @@ impl BsbSurface {
             self.file_pick = None;
             cx.notify();
         }
-        if host.is_none() {
+        if host.is_none()
+            || self
+                .drag
+                .as_ref()
+                .is_some_and(|drag| Some(drag.frame.host) != host)
+        {
             self.cancel(cx);
         }
     }

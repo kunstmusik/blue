@@ -207,6 +207,24 @@ impl ProjectDocument {
         targets
     }
 
+    pub(in crate::project) fn layer_uses_audio_gates(&self, target: &str) -> bool {
+        let Some(project) = self.project() else {
+            return false;
+        };
+        let Some(path) = target
+            .strip_prefix("layer:")
+            .and_then(|id| target_key(&self.document, id))
+            .and_then(|key| self.identities.score_path(key, Kind::Layer))
+        else {
+            return false;
+        };
+        project
+            .score
+            .node(&path)
+            .and_then(|node| project.score.layer_controls(node.0, &path, &project.mixer))
+            .is_some_and(|controls| controls.authority == LayerMuteSoloAuthority::Audio)
+    }
+
     pub(in crate::project) fn swap_layer(
         &mut self,
         target: &str,

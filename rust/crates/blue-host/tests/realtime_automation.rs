@@ -1,5 +1,8 @@
 //! Explicit native-only audio checks. Never request a physical audio device.
-use blue_data::project::{AutomationEdit, EnginePlan, ProjectDocument, ProjectOperation};
+use blue_data::project::{
+    ArrangementEdit, AutomationEdit, BsbEdit, EffectEdit, EngineLiveState, EnginePlan, LiveEdit,
+    MixerEdit, ProjectChange, ProjectDocument, ProjectOperation,
+};
 use blue_host::engine::{EngineConfig, EngineError, EngineSession, Pass};
 use std::{
     env, fs,
@@ -396,4 +399,534 @@ fn qualified_meter_pass_preserves_early_master_peak_and_terminal_count() {
     assert!((window.lanes[master + 1][2] - expected * 0.5).abs() < 0.001);
     assert!(session.state().unwrap().meters.is_none());
     session.stop().unwrap();
+}
+
+struct LivePcm<'a> {
+    pass: EngineSession,
+    plan: &'a EnginePlan,
+    authored: EngineLiveState,
+    capture: PathBuf,
+    windows: Vec<(usize, [f64; 2])>,
+}
+
+impl<'a> LivePcm<'a> {
+    fn start(run: &Run, plan: &'a EnginePlan, doc: &ProjectDocument) -> Self {
+        let capture = run.0.join("live-delivery.master");
+        let mut config = run.config();
+        config.capture_path = Some(capture.clone());
+        config.paced_capture = true;
+        let pass = EngineSession::start_plan(config, plan, 1).unwrap();
+        Self {
+            pass,
+            plan,
+            authored: plan.live_state(doc).unwrap(),
+            capture,
+            windows: vec![],
+        }
+    }
+
+    fn preview(&mut self, changes: &[(&str, f64)]) {
+        let entries = changes
+            .iter()
+            .map(|&(id, value)| {
+                let binding = self
+                    .plan
+                    .controls
+                    .iter()
+                    .find(|c| c.parameter_id == id)
+                    .unwrap();
+                let preview = self
+                    .authored
+                    .manual_preview(&binding.owner, id, value)
+                    .unwrap_or_else(|error| panic!("preview for {id}: {error}"));
+                (preview.channel, preview.value)
+            })
+            .collect();
+        self.pass.write_controls(entries).unwrap();
+    }
+
+    fn reconcile(&mut self, doc: &ProjectDocument, change: &ProjectChange, kind: LiveEdit) {
+        assert_eq!(change.inverse.live_edit(), Some(kind));
+        let authored = self.plan.live_state(doc).unwrap();
+        let update = self.authored.update_to(&authored).unwrap();
+        match kind {
+            LiveEdit::Manual => {
+                assert!(update.gates.is_none());
+                assert!(!update.values.is_empty());
+                self.pass
+                    .write_controls(
+                        update
+                            .values
+                            .into_iter()
+                            .map(|value| {
+                                let preview = self
+                                    .authored
+                                    .manual_preview(&value.owner, &value.parameter_id, value.value)
+                                    .unwrap();
+                                assert_eq!(preview.channel, value.channel);
+                                (value.channel, value.value)
+                            })
+                            .collect(),
+                    )
+                    .unwrap();
+            }
+            LiveEdit::Gates => {
+                assert!(update.values.is_empty());
+                let signature = &self
+                    .plan
+                    .playback
+                    .mixer_gate_bindings
+                    .as_ref()
+                    .unwrap()
+                    .signature;
+                self.pass
+                    .publish_gates(signature.clone(), update.gates.unwrap())
+                    .unwrap();
+            }
+        }
+        self.authored = authored;
+    }
+
+    fn mixer(
+        &mut self,
+        doc: &mut ProjectDocument,
+        edit: MixerEdit,
+        kind: LiveEdit,
+    ) -> ProjectChange {
+        let change = doc
+            .submit(ProjectOperation::Mixer(doc.mixer_patch(edit)))
+            .unwrap()
+            .unwrap();
+        self.reconcile(doc, &change, kind);
+        change
+    }
+
+    fn observe(&mut self, expected: [f64; 2]) {
+        self.observe_after(0, expected);
+    }
+
+    fn observe_after(&mut self, first_frame: u64, expected: [f64; 2]) {
+        let state = self.pass.state().unwrap();
+        assert!(state.running);
+        assert_eq!(self.pass.pass(), &pass(self.plan, 1));
+        let target = first_frame.max(state.sample_frames) + RATE as u64 / 8;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let state = self.pass.state().unwrap();
+            assert!(state.running && std::time::Instant::now() < deadline);
+            if state.sample_frames >= target {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        self.windows
+            .push(((target - (RATE as u64 / 20)) as usize, expected));
+    }
+
+    fn check(self) {
+        self.pass.stop().unwrap();
+        let pcm = Run::read_capture(self.capture);
+        for (frame, expected) in self.windows {
+            for (channel, expected) in expected.into_iter().enumerate() {
+                let peak = pcm[frame * 2..(frame + RATE / 100) * 2]
+                    .chunks_exact(2)
+                    .map(|pair| pair[channel].abs())
+                    .fold(0., f64::max);
+                assert!(
+                    (peak - expected).abs() < 0.001,
+                    "frame {frame}, lane {channel}: {peak} vs {expected}"
+                );
+            }
+        }
+    }
+}
+
+fn live_fixture(xml: &str) -> ProjectDocument {
+    let mut doc = ProjectDocument::default();
+    let loaded = doc.load_xml(xml, "live-delivery.blue", "live");
+    assert!(loaded.ok, "{:?}", loaded.diagnostics);
+    doc
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn ordered_fader_and_master_gate_change_pcm_on_one_held_note() {
+    use blue_host::engine::DeliveryError;
+
+    let run = Run::new();
+    let mut doc = live_fixture(STUDY);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    let peak = |db: f64| {
+        let left = 0.16 * 10f64.powf(db / 20.);
+        [left, left * 0.5]
+    };
+    live.observe(peak(-6.));
+    let gain = plan
+        .controls
+        .iter()
+        .find(|control| control.parameter_id == "study-gain")
+        .unwrap();
+    for channel in ["missing", gain.channel.as_str()] {
+        assert!(matches!(
+            live.pass.set_channel(channel, -12.),
+            Err(EngineError::InvalidInput(message)) if message.contains("ordered delivery")
+        ));
+    }
+    assert!(matches!(
+        live.pass
+            .write_controls(vec![(gain.channel.clone(), -12.), ("missing".into(), 1.)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    live.observe(peak(-6.));
+    live.preview(&[("study-gain", -9.)]);
+    live.observe(peak(-9.));
+    live.preview(&[("study-gain", -6.)]);
+    live.observe(peak(-6.));
+
+    let level = |level| MixerEdit::SetChannelLevel {
+        target: gain.owner.clone(),
+        level,
+    };
+    live.mixer(&mut doc, level(-12.), LiveEdit::Manual);
+    live.observe(peak(-12.));
+
+    let muted = live.mixer(
+        &mut doc,
+        MixerEdit::SetChannelGates {
+            target: gain.owner.clone(),
+            muted: Some(true),
+            solo: None,
+        },
+        LiveEdit::Gates,
+    );
+    live.observe([0.; 2]);
+    let redo = doc.replay(&muted.inverse).unwrap();
+    live.reconcile(&doc, &redo, LiveEdit::Gates);
+    live.observe(peak(-12.));
+    let undo = doc.replay(&redo.inverse).unwrap();
+    live.reconcile(&doc, &undo, LiveEdit::Gates);
+    live.observe([0.; 2]);
+    let restored = doc.replay(&undo.inverse).unwrap();
+    live.reconcile(&doc, &restored, LiveEdit::Gates);
+    live.mixer(&mut doc, level(-6.), LiveEdit::Manual);
+    live.observe(peak(-6.));
+    live.check();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn ordered_same_name_effects_and_bsb_instrument_change_independent_lanes() {
+    const INSERTS: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
+    const BSB: &str = include_str!("../../../fixtures/bsb-controls.blue");
+
+    let run = Run::new();
+    let effects = INSERTS
+        .replace(
+            "; Master Pre gain\naout1 = ain1 * &lt;gain&gt;\naout2 = ain2 * &lt;gain&gt;",
+            "; Master Pre gain\naout1 = ain1 * &lt;gain&gt;\naout2 = ain2",
+        )
+        .replace(
+            "; Master Post gain\naout1 = ain1 * &lt;gain&gt;\naout2 = ain2 * &lt;gain&gt;",
+            "; Master Post gain\naout1 = ain1\naout2 = ain2 * &lt;gain&gt;",
+        )
+        .replace(
+            "<csoundBeats>1</csoundBeats>",
+            "<csoundBeats>3</csoundBeats>",
+        )
+        .replace("i1 0 0.5", "i1 0 3");
+    let mut doc = live_fixture(&effects);
+    let mixer = doc.mixer_snapshot();
+    let master = mixer.channels.last().unwrap();
+    assert_eq!(master.pre[0].name, master.post[0].name);
+    let pre = &master.pre[0].id;
+    let post = &master.post[0].id;
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    let effect_gain = |target: &str, widget: &str, value| MixerEdit::EditEffect {
+        target: target.into(),
+        edits: vec![EffectEdit::Widget {
+            edit: BsbEdit::SetValue {
+                widget: widget.into(),
+                value,
+            },
+        }],
+    };
+    live.observe([0.04, 0.12]);
+    live.preview(&[("master-pre-gain", 0.375)]);
+    live.observe([0.06, 0.12]);
+    let left = live.mixer(
+        &mut doc,
+        effect_gain(pre, "pre-knob", 0.5),
+        LiveEdit::Manual,
+    );
+    live.observe([0.08, 0.12]);
+    let right = live.mixer(
+        &mut doc,
+        effect_gain(post, "post-knob", 0.25),
+        LiveEdit::Manual,
+    );
+    live.observe([0.08, 0.04]);
+    let restore_right = doc.replay(&right.inverse).unwrap();
+    live.reconcile(&doc, &restore_right, LiveEdit::Manual);
+    let restore_left = doc.replay(&left.inverse).unwrap();
+    live.reconcile(&doc, &restore_left, LiveEdit::Manual);
+    live.observe([0.04, 0.12]);
+    live.check();
+
+    let run = Run::new();
+    let bsb = BSB
+        .replace(
+            "outs aTone, aTone",
+            "aReference poscil 0.16, 440\nouts aTone, aReference",
+        )
+        .replace(
+            "<csoundBeats>1</csoundBeats>",
+            "<csoundBeats>3</csoundBeats>",
+        )
+        .replace("i1 0 0.5", "i1 0 3");
+    let mut doc = live_fixture(&bsb);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    live.observe([0.04, 0.16]);
+    live.preview(&[("gain-id", 0.5)]);
+    live.observe([0.08, 0.16]);
+    let edit = doc.arrangement_patch(ArrangementEdit::Bsb {
+        target: doc.instrument_targets()[0].id.clone(),
+        edit: BsbEdit::SetValue {
+            widget: "gain-control".into(),
+            value: 0.75,
+        },
+    });
+    let change = doc
+        .submit(ProjectOperation::Arrangement(edit))
+        .unwrap()
+        .unwrap();
+    live.reconcile(&doc, &change, LiveEdit::Manual);
+    live.observe([0.12, 0.16]);
+    live.check();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn ordered_pan_send_and_solo_preserve_exact_audible_routes() {
+    use blue_data::project::MixerPanControl;
+
+    let xml = STUDY
+        .replace("<mixer>", "<mixer panningEnabled=\"true\">")
+        .replacen(r#"<effectsChain bin="pre"/>"#, r#"
+          <parameter name="Pan" uniqueId="source-pan" value="0.5"/>
+          <effectsChain bin="pre">
+            <send><sendChannel>Room</sendChannel><level>0</level><parameter name="Send Amount" uniqueId="room-send"/></send>
+            <send><sendChannel>Delay</sendChannel><level>0</level><parameter name="Send Amount" uniqueId="delay-send"/></send>
+          </effectsChain>"#, 1)
+        .replace("</channelList>", r#"</channelList>
+          <channelList list="subChannels">
+            <channel><name>Room</name><outChannel>Master</outChannel></channel>
+            <channel><name>Delay</name><outChannel>Master</outChannel></channel>
+          </channelList>"#);
+    let run = Run::new();
+    let mut doc = live_fixture(&xml);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    let full = 0.16 * 10f64.powf(-6. / 20.);
+    let stereo = |scale| [full * scale, full * 0.5 * scale];
+    let mixer = doc.mixer_snapshot();
+    let source = mixer
+        .channels
+        .iter()
+        .find(|strip| strip.name == "1")
+        .unwrap();
+    let pan = |value| MixerEdit::SetPanValue {
+        target: source.id.clone(),
+        control: MixerPanControl::Position,
+        value,
+    };
+    let send = |destination, amount| MixerEdit::SetSendAmount {
+        target: source
+            .pre
+            .iter()
+            .find(|send| send.name == destination)
+            .unwrap()
+            .id
+            .clone(),
+        amount,
+    };
+    live.observe(stereo(1.));
+    live.preview(&[("source-pan", 0.)]);
+    live.observe([full, 0.]);
+    live.mixer(&mut doc, pan(0.), LiveEdit::Manual);
+    live.observe([full, 0.]);
+    live.mixer(&mut doc, pan(0.5), LiveEdit::Manual);
+    live.preview(&[("room-send", 0.25)]);
+    live.observe(stereo(1.25));
+    live.mixer(&mut doc, send("Room", 0.5), LiveEdit::Manual);
+    live.observe(stereo(1.5));
+    live.mixer(&mut doc, send("Delay", 0.25), LiveEdit::Manual);
+    live.observe(stereo(1.75));
+
+    let gates = |strip, muted, solo| MixerEdit::SetChannelGates {
+        target: mixer
+            .channels
+            .iter()
+            .find(|c| c.name == strip)
+            .unwrap()
+            .id
+            .clone(),
+        muted,
+        solo,
+    };
+    let solo = live.mixer(&mut doc, gates("Room", None, Some(true)), LiveEdit::Gates);
+    live.observe(stereo(0.5)); // no dry output or Delay send
+    let mute = live.mixer(&mut doc, gates("1", Some(true), None), LiveEdit::Gates);
+    live.observe([0.; 2]);
+    let restored = doc.replay(&mute.inverse).unwrap();
+    live.reconcile(&doc, &restored, LiveEdit::Gates);
+    live.observe(stereo(0.5));
+    let restored = doc.replay(&solo.inverse).unwrap();
+    live.reconcile(&doc, &restored, LiveEdit::Gates);
+    live.observe(stereo(1.75));
+    live.check();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn ordered_linked_audio_gates_follow_header_and_history_keep_event_flags() {
+    use blue_data::project::{CsdOptions, LayerEdit, LayerMuteSoloAuthority};
+
+    const TRACK: &str = include_str!("../../../fixtures/mixer-track-audio.blue");
+    let track = TRACK
+        .replace(
+            r#"name="Mono" uniqueId="mono-track""#,
+            r#"name="Mono" uniqueId="mono-track" muted="true""#,
+        )
+        .replace("<duration>1</duration>", "<duration>3</duration>");
+    let run = Run::new();
+    for (name, lanes) in [("mono.wav", 1_u16), ("stereo.wav", 2)] {
+        let sample_count = RATE * 3 * usize::from(lanes);
+        let length = (sample_count * 2) as u32;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&(36 + length).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt \x10\0\0\0\x01\0");
+        wav.extend_from_slice(&lanes.to_le_bytes());
+        wav.extend_from_slice(&(RATE as u32).to_le_bytes());
+        wav.extend_from_slice(&(RATE as u32 * 2 * u32::from(lanes)).to_le_bytes());
+        wav.extend_from_slice(&(lanes * 2).to_le_bytes());
+        wav.extend_from_slice(b"\x10\0data");
+        wav.extend_from_slice(&length.to_le_bytes());
+        for _ in 0..sample_count {
+            wav.extend_from_slice(&8192_i16.to_le_bytes());
+        }
+        fs::write(run.0.join(name), wav).unwrap();
+    }
+    let mut doc = live_fixture(&track);
+    let beginning = doc.history_state();
+    let plan = blue_host::compile_playback_observed(
+        &doc,
+        &blue_host::Options {
+            audio_root: Some(run.0.canonicalize().unwrap()),
+            ..Default::default()
+        },
+        CsdOptions::default(),
+    )
+    .0
+    .unwrap();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    let peak = [0.25 * std::f64::consts::FRAC_1_SQRT_2; 2];
+    live.observe(peak);
+    let header = doc
+        .score_layer_targets()
+        .into_iter()
+        .find(|layer| layer.name == "Mono")
+        .unwrap();
+    assert_eq!(header.mute_solo_authority, LayerMuteSoloAuthority::Audio);
+    let op = doc.layer_patch(header.id.clone(), LayerEdit::SetMuted { muted: true });
+    let muted = doc.submit(ProjectOperation::Layer(op)).unwrap().unwrap();
+    let assert_link = |doc: &ProjectDocument, muted| {
+        assert_eq!(
+            doc.mixer_snapshot()
+                .channels
+                .iter()
+                .find(|c| c.association == "mono-track")
+                .unwrap()
+                .muted,
+            muted
+        );
+        assert_eq!(
+            doc.score_layer_targets()
+                .iter()
+                .find(|layer| layer.id == header.id)
+                .unwrap()
+                .muted,
+            muted
+        );
+        assert!(doc.score_timeline()[0].layers[0].muted); // authored Event flag
+    };
+    assert_link(&doc, true);
+    live.reconcile(&doc, &muted, LiveEdit::Gates);
+    live.observe([0.; 2]);
+    let redo = doc.replay(&muted.inverse).unwrap();
+    assert_eq!(doc.history_state(), beginning);
+    assert_link(&doc, false);
+    live.reconcile(&doc, &redo, LiveEdit::Gates);
+    live.observe(peak);
+    let reapplied = doc.replay(&redo.inverse).unwrap();
+    assert_link(&doc, true);
+    live.reconcile(&doc, &reapplied, LiveEdit::Gates);
+    live.observe([0.; 2]);
+    live.check();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn ordered_bsb_i_rate_consumption_preserves_old_voice_and_changes_next_voice() {
+    const BSB: &str = include_str!("../../../fixtures/bsb-controls.blue");
+    let bsb = BSB
+        .replace(
+            "aTone poscil 0.16 * &lt;gain&gt;, 440\nouts aTone, aTone",
+            "aTone poscil 0.16 * i(&lt;gain&gt;), 440\nouts aTone * (1 - p4), aTone * p4",
+        )
+        .replace(
+            "<csoundBeats>1</csoundBeats>",
+            "<csoundBeats>3</csoundBeats>",
+        )
+        .replace("i1 0 0.5", "i1 0 3 0\ni1 1 1 1");
+    let run = Run::new();
+    let mut doc = live_fixture(&bsb);
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    let gain = plan
+        .controls
+        .iter()
+        .find(|control| control.parameter_id == "gain-id")
+        .unwrap();
+    assert!(matches!(
+        live.authored
+            .manual_preview(&gain.owner, &gain.parameter_id, 0.75),
+        Err(blue_data::project::LiveControlError::Unsupported)
+    ));
+    let edit = doc.arrangement_patch(ArrangementEdit::Bsb {
+        target: gain.owner.clone(),
+        edit: BsbEdit::SetValue {
+            widget: "gain-control".into(),
+            value: 0.75,
+        },
+    });
+    let change = doc
+        .submit(ProjectOperation::Arrangement(edit))
+        .unwrap()
+        .unwrap();
+    assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Manual));
+    assert!(matches!(
+        live.authored.update_to(&plan.live_state(&doc).unwrap()),
+        Err(blue_data::project::LiveControlError::Unsupported)
+    ));
+    live.observe([0.04, 0.]);
+    // Exercise low-level delivery separately to measure this explicit i-rate fixture.
+    live.pass
+        .write_controls(vec![(gain.channel.clone(), 0.75)])
+        .unwrap();
+    live.observe([0.04, 0.]);
+    live.observe_after(RATE as u64, [0.04, 0.12]);
+    live.check();
 }

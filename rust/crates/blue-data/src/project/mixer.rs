@@ -10,6 +10,7 @@ pub use editing::{
 };
 pub use effect_editing::{EffectEdit, EffectSnapshot};
 pub use effect_transfer::EffectTransfer;
+mod preview;
 mod resolution;
 mod routing;
 mod routing_editing;

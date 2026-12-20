@@ -8,13 +8,19 @@ use super::{
 };
 use crate::time::TempoMap;
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+
+mod live;
+pub use live::{EngineLiveState, EngineLiveUpdate, EngineManualValue, LiveControlError};
 
 const CLOCK_PATH: &str = "/blueData/score";
 const CONTROL_PATH: &str = "/blueData";
 
 /// A single compilation and the host controls qualified against that revision.
-#[derive(Debug, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnginePlan {
     pub playback: RenderCsdResult,
@@ -24,6 +30,10 @@ pub struct EnginePlan {
     pub controls: Vec<EngineControl>,
     #[serde(skip)]
     clock: TempoMap,
+    #[serde(skip)]
+    binding_generation: Arc<()>,
+    #[serde(skip)]
+    manual_channels: Arc<HashSet<String>>,
 }
 
 impl EnginePlan {
@@ -93,7 +103,7 @@ impl ProjectDocument {
 
     pub(super) fn bind_engine_plan(
         &self,
-        playback: RenderCsdResult,
+        mut playback: RenderCsdResult,
     ) -> Result<EnginePlan, CompileError> {
         let data = self
             .project()
@@ -106,9 +116,9 @@ impl ProjectDocument {
             ));
         }
         let clock = PassClock::from_csd(&playback.csd_text, authored_clock || project_clock)?;
-        let inventory = self.automation_snapshot();
+        let inventory = self.automation_parameters();
         let mut owners = HashMap::new();
-        for parameter in inventory.parameters.into_iter().filter(|p| p.eligible) {
+        for parameter in inventory.into_iter().filter(|p| p.eligible) {
             let id = parameter.id.clone();
             if owners.insert(id.clone(), parameter).is_some() {
                 return Err(binding_error(&id, "more than one eligible owner"));
@@ -140,13 +150,24 @@ impl ProjectDocument {
         if let Some(id) = owners.keys().min() {
             return Err(binding_error(id, "eligible owner has no compiled binding"));
         }
+        let mut manual_channels = std::mem::take(&mut playback.manual_channels);
+        let eligible: HashSet<_> = controls
+            .iter()
+            .filter(|control| {
+                !control.manual_locked && control.policy == EngineControlPolicy::Continuous
+            })
+            .map(|control| control.channel.as_str())
+            .collect();
+        manual_channels.retain(|channel| eligible.contains(channel.as_str()));
         Ok(EnginePlan {
             playback,
-            document: inventory.document,
-            revision: inventory.revision,
+            document: self.document.clone(),
+            revision: self.revision,
             render_start: data.render_start,
             controls,
             clock: clock.map,
+            binding_generation: Arc::new(()),
+            manual_channels: Arc::new(manual_channels),
         })
     }
 }

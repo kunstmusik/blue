@@ -1,6 +1,7 @@
 //! Ordered assignments and render-local temporary instruments.
 mod always;
 mod automation;
+mod manual;
 mod processing;
 mod routing;
 use super::{CompileError, MeterBindingMap};
@@ -17,6 +18,7 @@ pub(super) struct Orchestra {
     pub prelude: String,
     pub parameter_base: usize,
     pub parameter_init: String,
+    pub manual_channels: std::collections::HashSet<String>,
     pub live_parameter_init: String,
     pub live_global_orc: String,
 
@@ -172,6 +174,7 @@ pub(super) fn render(
         if mixer.enabled && id == "BlueMixer" {
             return Err(CompileError::new(PATH, "Reserved mixer instrument name."));
         }
+        let parameter_base = orc.parameter_base;
         if !assignment.private {
             orc.register_parameters(source.parameters(), disk, false);
         }
@@ -207,6 +210,27 @@ pub(super) fn render(
         } else {
             &source.text
         };
+        if !disk
+            && !assignment.private
+            && source.has_widgets()
+            && source.always_on.is_empty()
+            && source.global_orc.is_empty()
+            && source.global_sco.is_empty()
+            && let Some(gains) = manual::oscillator_gains(body)
+        {
+            let owner_channels = parameter_base..parameter_base + source.parameters().len();
+            orc.manual_channels.extend(
+                gains
+                    .into_iter()
+                    .filter(|channel| {
+                        channel
+                            .strip_prefix("gk_blue_auto")
+                            .and_then(|index| index.parse::<usize>().ok())
+                            .is_some_and(|index| owner_channels.contains(&index))
+                    })
+                    .map(str::to_owned),
+            );
+        }
         if !body.is_empty() {
             let text = routing::rewrite(
                 &assignment.expand_target(body),

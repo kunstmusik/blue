@@ -283,7 +283,17 @@ pub(super) fn generate(
     for (i, c) in channels.iter().enumerate() {
         processing.apply_channel(o, c, &buses[i], &mut body)?;
         if m.panning && count == 2 {
-            if i < m.sources.len() && mono_tracks.contains(&c.association) {
+            let mono = i < m.sources.len() && mono_tracks.contains(&c.association);
+            if !disk {
+                let active = match (mono, c.mode.as_str()) {
+                    (false, "stereoPan") => 1..3,
+                    (false, "dualPan") => 3..5,
+                    _ => 1..2,
+                };
+                o.manual_channels
+                    .extend(active.map(|slot| processing.names[&c.ids[slot]].clone()));
+            }
+            if mono {
                 pan::mono(&mut body, m, &buses[i], &processing.names[&c.ids[1]], disk);
             } else {
                 let params = std::array::from_fn(|j| processing.names[&c.ids[j + 1]].clone());

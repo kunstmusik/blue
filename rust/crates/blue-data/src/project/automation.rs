@@ -191,11 +191,15 @@ impl ProjectDocument {
             document: self.document.clone(),
             revision: self.revision,
             layers: self.automation_layers(),
-            parameters: self.project().map_or_else(Vec::new, |p| {
-                owners::inventory(p, &self.identities, &Arc::from(self.document.as_str()))
-            }),
+            parameters: self.automation_parameters(),
         }
     }
+    pub(super) fn automation_parameters(&self) -> Vec<AutomationParameter> {
+        self.project().map_or_else(Vec::new, |p| {
+            owners::inventory(p, &self.identities, &Arc::from(self.document.as_str()))
+        })
+    }
+
     pub fn automation_patch(&self, layer: String, op: AutomationEdit) -> AutomationPatch {
         AutomationPatch {
             document: self.document.clone(),

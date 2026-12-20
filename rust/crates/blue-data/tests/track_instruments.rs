@@ -315,3 +315,31 @@ fn machine_self_targets_remain_distinct_from_the_track_voice() {
     assert!(csd.contains("i10.25\t0.0\t1\t0.4"));
     assert!(csd.contains("i9.5\t1.0\t1\t0.5"));
 }
+
+#[test]
+fn unqualified_blue_x7_controls_require_replay() {
+    use blue_data::project::{EngineControlPolicy, LiveControlError};
+
+    let document = load(&fixture(&legacy_x7()));
+    let plan = document.to_realtime_engine_plan().unwrap();
+    for policy in [
+        EngineControlPolicy::ActiveNote,
+        EngineControlPolicy::NextNote,
+    ] {
+        let control = plan
+            .controls
+            .iter()
+            .find(|control| control.policy == policy)
+            .unwrap();
+        assert_eq!(
+            plan.manual_preview(
+                &document,
+                &control.owner,
+                &control.parameter_id,
+                control.value
+            )
+            .unwrap_err(),
+            LiveControlError::Unsupported,
+        );
+    }
+}

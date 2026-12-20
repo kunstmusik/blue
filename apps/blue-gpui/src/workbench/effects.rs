@@ -2,6 +2,8 @@
 //! A window owns a performance surface, never a second document or Player.
 pub(super) mod definition;
 mod frame;
+#[cfg(test)]
+mod tests;
 pub(super) use frame::EffectFrame;
 
 use super::{
@@ -35,12 +37,14 @@ impl Interfaces {
     pub(super) fn reset(&mut self, cx: &mut App) {
         self.pending.clear();
         for (_, slot) in std::mem::take(&mut self.open) {
+            slot.surface.update(cx, |surface, cx| surface.cancel(cx));
             frames::remove_frame(slot.handle, slot.content, cx);
         }
     }
 
     fn retire(&mut self, target: &str, cx: &mut App) {
         if let Some(slot) = self.open.remove(target) {
+            slot.surface.update(cx, |surface, cx| surface.cancel(cx));
             let (handle, id) = (slot.handle, slot.content);
             cx.defer(move |cx| frames::remove_frame(handle, id, cx));
         }

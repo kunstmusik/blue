@@ -409,8 +409,16 @@ impl Workbench {
         let Some(view) = self.mixer.clone() else {
             return true;
         };
-        if confirm.is_none() && view.read(cx).send_dialog.is_some() {
-            view.update(cx, |panel, cx| panel.cancel_send_amount(cx));
+        let panel = view.read(cx);
+        if confirm.is_none()
+            && (panel.send_dialog.is_some()
+                || panel.level_drag.is_some()
+                || panel.pan_drag.is_some())
+        {
+            view.update(cx, |panel, cx| {
+                panel.cancel_slider_drag(cx);
+                panel.cancel_send_amount(cx);
+            });
         }
         let Some(draft) = &view.read(cx).draft else {
             return confirm.is_none();

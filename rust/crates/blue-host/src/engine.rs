@@ -11,6 +11,7 @@ mod unix;
 mod zmq;
 
 use std::{
+    collections::HashSet,
     fmt,
     path::PathBuf,
     sync::{
@@ -291,6 +292,73 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
+/// Failure to deliver an edit to the currently sounding pass. The caller
+/// keeps canonical changes in project history and decides how to report them.
+#[derive(Debug)]
+pub enum DeliveryError {
+    /// No request was sent. The pass remains usable.
+    InvalidInput(String),
+    /// This sidecar or pass has no qualified delivery path for the edit.
+    Unsupported,
+    /// The engine definitively refused the write. The pass remains usable.
+    Rejected(String),
+    /// The engine proved the request cannot apply. The pass remains usable.
+    Fenced,
+    /// The write may have reached the performer. The worker retires and
+    /// reaps this pass before returning. The caller must require replay.
+    Unresolved(EngineError),
+}
+
+impl fmt::Display for DeliveryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::InvalidInput(message) => write!(f, "Invalid live engine edit: {message}"),
+            Self::Unsupported => write!(f, "This playback pass lacks qualified live delivery"),
+            Self::Rejected(message) => write!(f, "Blue Engine rejected the live write: {message}"),
+            Self::Fenced => write!(f, "Blue Engine fenced the live write before it applied"),
+            Self::Unresolved(error) => write!(
+                f,
+                "Live write could not be confirmed. Replay required. {error}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for DeliveryError {}
+
+const MAX_WRITE_CHANNELS: usize = 256;
+
+type DeliveryResult = Result<(), DeliveryError>;
+
+enum Delivery {
+    Controls(Vec<(String, f64)>),
+    Gates(String, Vec<u8>),
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+struct GateCatalog {
+    signature: String,
+    banks: Vec<[String; 2]>,
+    commit: &'static str,
+    applied: &'static str,
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
+    fn from(bindings: &blue_data::project::MixerGateBindings) -> Self {
+        Self {
+            signature: bindings.signature.clone(),
+            banks: bindings
+                .gates
+                .iter()
+                .map(|gate| gate.bank_symbols.clone())
+                .collect(),
+            commit: bindings.commit_channel,
+            applied: bindings.applied_channel,
+        }
+    }
+}
+
 enum Action {
     State,
     Set(String, f64),
@@ -299,7 +367,10 @@ enum Action {
 }
 
 type Answer = Result<EngineState, EngineError>;
-type Command = (Action, SyncSender<Answer>);
+enum Command {
+    State(Action, SyncSender<Answer>),
+    Delivery(Delivery, SyncSender<DeliveryResult>),
+}
 
 /// A session is tied to its launch and pass for its whole lifetime. Only a
 /// caller still holding authority over this pass should publish its results.
@@ -308,7 +379,9 @@ pub struct EngineSession {
     pass: Pass,
     launch: String,
     commands: SyncSender<Command>,
-    fixed_locks: std::collections::HashSet<String>,
+    fixed_locks: HashSet<String>,
+    automation_channels: HashSet<String>,
+    writable_controls: HashSet<String>,
     worker: Option<JoinHandle<Result<(), EngineError>>>,
     dropped: Arc<AtomicBool>,
 }
@@ -321,53 +394,83 @@ impl EngineSession {
         plan: &blue_data::project::EnginePlan,
         id: u64,
     ) -> Result<Self, EngineError> {
-        let pass = Pass {
-            document: plan.document.clone(),
-            revision: plan.revision.into(),
-            id,
-        };
-        Self::start(config, pass, EngineProgram::try_from(plan)?)
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let pass = Pass {
+                document: plan.document.clone(),
+                revision: plan.revision.into(),
+                id,
+            };
+            let gates = plan
+                .playback
+                .mixer_gate_bindings
+                .as_ref()
+                .map(GateCatalog::from);
+            Self::start_with_gates(config, pass, EngineProgram::try_from(plan)?, gates)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, plan, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
     }
 
+    #[cfg(all(test, any(target_os = "macos", target_os = "linux")))]
     fn start(
         config: EngineConfig,
         pass: Pass,
         program: EngineProgram,
     ) -> Result<Self, EngineError> {
-        #[cfg(any(target_os = "macos", target_os = "linux"))]
-        {
-            let (commands, input) = std::sync::mpsc::sync_channel(0);
-            let (report, started) = std::sync::mpsc::sync_channel(1);
-            let dropped = Arc::new(AtomicBool::new(false));
-            let stop = dropped.clone();
-            // Seeded or already-ended curves have no performer slot to reject a
-            // manual write. Keep their authored ownership for the entire pass.
-            let fixed_locks = program
-                .channels
-                .iter()
-                .filter(|c| c.manual_locked && c.automation.is_none())
-                .map(|c| c.name.clone())
-                .collect();
-            let worker = std::thread::Builder::new()
-                .name("blue-engine".into())
-                .spawn(move || unix::run(config, program, input, report, stop))
-                .map_err(|e| EngineError::Io("Start Blue Engine worker", e))?;
-            let mut session = Self {
-                pass,
-                launch: String::new(),
-                commands,
-                worker: Some(worker),
-                fixed_locks,
-                dropped,
-            };
-            session.launch = session.receive(started)?;
-            Ok(session)
-        }
-        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-        {
-            let _ = (config, pass, program);
-            Err(EngineError::UnsupportedPlatform)
-        }
+        Self::start_with_gates(config, pass, program, None)
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn start_with_gates(
+        config: EngineConfig,
+        pass: Pass,
+        program: EngineProgram,
+        gates: Option<GateCatalog>,
+    ) -> Result<Self, EngineError> {
+        let (commands, input) = std::sync::mpsc::sync_channel(0);
+        let (report, started) = std::sync::mpsc::sync_channel(1);
+        let dropped = Arc::new(AtomicBool::new(false));
+        let stop = dropped.clone();
+        // Seeded or already-ended curves have no performer slot to reject a
+        // manual write. Keep their authored ownership for the entire pass.
+        let automation_channels = program
+            .channels
+            .iter()
+            .filter(|c| c.automation.is_some())
+            .map(|c| c.name.clone())
+            .collect();
+        let fixed_locks = program
+            .channels
+            .iter()
+            .filter(|c| c.manual_locked && c.automation.is_none())
+            .map(|c| c.name.clone())
+            .collect();
+        let writable_controls = program
+            .channels
+            .iter()
+            .filter(|c| !c.manual_locked && c.automation.is_none())
+            .map(|c| c.name.clone())
+            .collect();
+        let worker = std::thread::Builder::new()
+            .name("blue-engine".into())
+            .spawn(move || unix::run(config, program, gates, input, report, stop))
+            .map_err(|e| EngineError::Io("Start Blue Engine worker", e))?;
+        let mut session = Self {
+            pass,
+            launch: String::new(),
+            commands,
+            worker: Some(worker),
+            fixed_locks,
+            automation_channels,
+            writable_controls,
+            dropped,
+        };
+        session.launch = session.receive(started)?;
+        Ok(session)
     }
 
     pub fn pass(&self) -> &Pass {
@@ -388,7 +491,63 @@ impl EngineSession {
                 "Control {name} is owned by automation"
             )));
         }
+        // Keep the native automation rejection probe. Never expose the
+        // unqualified path to arbitrary symbols, gate banks or manual values.
+        if !self.automation_channels.contains(name) {
+            return Err(EngineError::InvalidInput(
+                "Use ordered delivery for compiled manual controls.".into(),
+            ));
+        }
         self.call(Action::Set(name.into(), value)).map(|_| ())
+    }
+
+    /// Deliver one atomic batch of compiled manual channels. Success proves
+    /// the complete batch drained in order. The Player owns authored IDs,
+    /// ranges, update policies and authority to publish the result.
+    pub fn write_controls(&mut self, entries: Vec<(String, f64)>) -> Result<(), DeliveryError> {
+        if entries.is_empty() || entries.len() > MAX_WRITE_CHANNELS {
+            return Err(DeliveryError::InvalidInput(
+                "Expected 1–256 manual channels".into(),
+            ));
+        }
+        let mut names = HashSet::new();
+        for (name, value) in &entries {
+            if !self.writable_controls.contains(name) {
+                return Err(DeliveryError::InvalidInput(format!(
+                    "Channel {name} is not a manual binding of this pass"
+                )));
+            }
+            if !value.is_finite() || !names.insert(name) {
+                return Err(DeliveryError::InvalidInput(format!(
+                    "Invalid or duplicate manual value for {name}"
+                )));
+            }
+        }
+        self.deliver(Delivery::Controls(entries))
+    }
+
+    /// Stage a complete compiled mixer gate vector and confirm one bank
+    /// switch with the performer's exact applied-token echo.
+    pub fn publish_gates(
+        &mut self,
+        signature: String,
+        vector: Vec<u8>,
+    ) -> Result<(), DeliveryError> {
+        self.deliver(Delivery::Gates(signature, vector))
+    }
+
+    fn deliver(&mut self, action: Delivery) -> DeliveryResult {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::Delivery(action, send)).is_err() {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        let result = self.receive(receive).map_err(DeliveryError::Unresolved)?;
+        if matches!(result, Err(DeliveryError::Unresolved(_))) {
+            let _ = self.join();
+        }
+        result
     }
 
     pub fn wait_for_completion(&mut self, timeout: Duration) -> Answer {
@@ -402,7 +561,7 @@ impl EngineSession {
 
     fn call(&mut self, action: Action) -> Answer {
         let (send, receive) = std::sync::mpsc::sync_channel(1);
-        if self.commands.send((action, send)).is_err() {
+        if self.commands.send(Command::State(action, send)).is_err() {
             return Err(self.join().err().unwrap_or(EngineError::Worker));
         }
         self.receive(receive)?

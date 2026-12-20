@@ -1,6 +1,6 @@
 //! One render-local allocator for ordered gate, parameter and effect numbers.
 use super::{
-    CompileError, Orchestra,
+    CompileError, Orchestra, manual,
     routing::{control, error},
 };
 use crate::project::{
@@ -12,7 +12,7 @@ use crate::project::{
     opcode::OpcodeCompilation,
 };
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
 };
 
@@ -93,7 +93,14 @@ impl Processing {
                     Entry::Effect(fx) if fx.enabled && !fx.code.is_empty() => {
                         let id = self.effect;
                         self.effect += 1;
-                        let udo = effect_udo(fx, id, bus.len(), &self.names, &mut o.opcodes)?;
+                        let udo = effect_udo(
+                            fx,
+                            id,
+                            bus.len(),
+                            &self.names,
+                            &mut o.opcodes,
+                            (!self.disk).then_some(&mut o.manual_channels),
+                        )?;
                         o.effect_opcodes.push_str(&udo);
                         let args = bus.join(", ");
                         if fx.modern {
@@ -111,6 +118,7 @@ impl Processing {
                         let target = super::routing::alias(target_name(&send.target));
                         let gate = self.output_gate();
                         if !self.disk {
+                            o.manual_channels.insert(amount.clone());
                             writeln!(dst, "kMixSendGain = {amount} * kMixGateState_{gate}")
                                 .unwrap();
                         }
@@ -128,6 +136,9 @@ impl Processing {
             }
         }
         let param = &self.names[&c.ids[0]];
+        if !self.disk {
+            o.manual_channels.insert(param.clone());
+        }
         writeln!(body, "ktempdb = ampdb({param})").unwrap();
         for v in bus {
             writeln!(body, "{v} *= ktempdb").unwrap();
@@ -142,6 +153,7 @@ fn effect_udo(
     width: usize,
     names: &BTreeMap<String, String>,
     opcodes: &mut OpcodeCompilation,
+    manual_channels: Option<&mut HashSet<String>>,
 ) -> Result<String, CompileError> {
     if fx.inputs != width as i64 || fx.outputs != width as i64 {
         return Err(error("Effect widths must match the mixer."));
@@ -170,6 +182,16 @@ fn effect_udo(
     // Effect::compileProcessingCode applies aliases after widget and parameter
     // expansion, which can introduce a reference to a local opcode.
     opcodes.append_effect(&fx.opcodes, &mut code);
+    if let Some(channels) = manual_channels
+        && let Some(gains) = manual::effect_gains(&code, width)
+    {
+        channels.extend(
+            gains
+                .into_iter()
+                .filter(|gain| bindings.values().any(|channel| channel.as_str() == *gain))
+                .map(str::to_owned),
+        );
+    }
     let name = fx.name.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let comment = if name.is_empty() {
         String::new()
@@ -253,6 +275,7 @@ mod tests {
                 2,
                 &parameter_names,
                 &mut OpcodeCompilation::default(),
+                None,
             )
             .unwrap();
             assert!(

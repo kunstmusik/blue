@@ -1,0 +1,358 @@
+//! Resolve committed changes against one performance and reseed its prepared
+//! material for a natural repeat. The host owns admission, ordered receipts
+//! and the distinction between confirmed values and transient previews.
+use super::{EngineControl, EnginePlan};
+use crate::project::{
+    AutomationParameter, ProjectDocument, csd::authored_gates, format::blue_number,
+};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt,
+    sync::Arc,
+};
+
+#[derive(Clone, Debug)]
+pub struct EngineManualValue {
+    pub owner: String,
+    pub parameter_id: String,
+    pub channel: String,
+    pub value: f64,
+    generation: Arc<()>,
+}
+
+#[derive(Debug)]
+pub struct EngineLiveUpdate {
+    pub values: Vec<EngineManualValue>,
+    /// The entire effective vector in the original compile's gate order.
+    pub gates: Option<Vec<u8>>,
+}
+
+/// Small authored projection for a live candidate revision. No document,
+/// score, host request or script is retained or evaluated.
+#[derive(Debug)]
+pub struct EngineLiveState {
+    generation: Arc<()>,
+    revision: u32,
+    parameters: Vec<AutomationParameter>,
+    writable: HashMap<(String, String), EngineControl>,
+    gates: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveControlError {
+    StaleDocument,
+    BindingChanged,
+    Unsupported,
+    Automated,
+    InvalidValue,
+    InvalidPreparedPass,
+}
+
+impl fmt::Display for LiveControlError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::StaleDocument => "The project revision is outside the active performance.",
+            Self::BindingChanged => "The active engine binding has changed.",
+            Self::Unsupported => "This control requires replay.",
+            Self::Automated => "Automation owns this control.",
+            Self::InvalidValue => "The control value is outside its compiled domain.",
+            Self::InvalidPreparedPass => "The prepared pass has ambiguous initializers.",
+        })
+    }
+}
+
+impl std::error::Error for LiveControlError {}
+
+impl EnginePlan {
+    /// Project authored values without compiling or running scripts. Callers
+    /// must also require compatible typed change metadata for each transition.
+    pub fn live_state(
+        &self,
+        document: &ProjectDocument,
+    ) -> Result<EngineLiveState, LiveControlError> {
+        let mixer = &document
+            .project()
+            .filter(|_| !document.load_failed)
+            .filter(|_| document.document == self.document && document.revision >= self.revision)
+            .ok_or(LiveControlError::StaleDocument)?
+            .mixer;
+        let gates = match (
+            self.playback.mixer_gate_bindings.as_ref(),
+            authored_gates(mixer).map_err(|_| LiveControlError::BindingChanged)?,
+        ) {
+            (None, None) => None,
+            (Some(expected), Some(current)) if expected.signature == current.signature => {
+                Some(current.gates.iter().map(|gate| gate.initial).collect())
+            }
+            _ => return Err(LiveControlError::BindingChanged),
+        };
+        let parameters = document.automation_parameters();
+        let mut by_id: HashMap<_, _> = parameters
+            .iter()
+            .filter(|p| p.eligible)
+            .map(|p| (p.id.as_str(), p))
+            .collect();
+        let mut writable = HashMap::new();
+        for (binding, compiled) in self.controls.iter().zip(&self.playback.parameters) {
+            let p = by_id
+                .remove(binding.parameter_id.as_str())
+                .ok_or(LiveControlError::BindingChanged)?;
+            if p.owner != binding.owner
+                || p.name != compiled.name
+                || p.min != binding.min
+                || p.max != binding.max
+                || p.resolution != binding.resolution
+                || p.enabled != binding.manual_locked
+                || p.curve != compiled.curve
+                || p.points != compiled.points
+            {
+                return Err(LiveControlError::BindingChanged);
+            }
+            if p.live && self.manual_channels.contains(&binding.channel) {
+                // Writable targets have no automation definitions to clone.
+                writable.insert((p.owner.clone(), p.id.clone()), binding.clone());
+            }
+        }
+        if !by_id.is_empty() {
+            return Err(LiveControlError::BindingChanged);
+        }
+        Ok(EngineLiveState {
+            generation: self.binding_generation.clone(),
+            revision: document.revision,
+            parameters,
+            writable,
+            gates,
+        })
+    }
+
+    /// Resolve a preview from current authored and sounding authorities. Hosts
+    /// can retain EngineLiveState to resolve subsequent positions in a gesture.
+    pub fn manual_preview(
+        &self,
+        document: &ProjectDocument,
+        owner: &str,
+        parameter_id: &str,
+        value: f64,
+    ) -> Result<EngineManualValue, LiveControlError> {
+        self.live_state(document)?
+            .manual_preview(owner, parameter_id, value)
+    }
+
+    /// Seed a fresh pass from the last ordered, confirmed commits. The host
+    /// supplies neither deferred edits nor transient previews. Selection,
+    /// score, meters and automation remain those of the prepared performance.
+    pub fn restage(
+        &self,
+        confirmed: &[EngineManualValue],
+        gates: Option<&[u8]>,
+    ) -> Result<Self, LiveControlError> {
+        let mut next = self.clone();
+        let by_channel: HashMap<_, _> = confirmed.iter().map(|p| (p.channel.as_str(), p)).collect();
+        if by_channel.len() != confirmed.len() {
+            return Err(LiveControlError::BindingChanged);
+        }
+        let mut replacements = HashMap::new();
+        let mut used = 0;
+        for (binding, compiled) in next.controls.iter_mut().zip(&mut next.playback.parameters) {
+            let Some(value) = by_channel.get(binding.channel.as_str()) else {
+                continue;
+            };
+            used += 1;
+            if !Arc::ptr_eq(&self.binding_generation, &value.generation)
+                || binding.owner != value.owner
+                || binding.parameter_id != value.parameter_id
+                || !self.manual_channels.contains(&binding.channel)
+            {
+                return Err(LiveControlError::BindingChanged);
+            }
+            check_manual_value(binding, value.value)?;
+            add_initializer(
+                &mut replacements,
+                &binding.channel,
+                binding.value,
+                value.value,
+            );
+            binding.value = value.value;
+            compiled.value = value.value;
+        }
+        if used != confirmed.len() {
+            return Err(LiveControlError::BindingChanged);
+        }
+        if let Some(values) = gates {
+            let bindings = next
+                .playback
+                .mixer_gate_bindings
+                .as_mut()
+                .filter(|bindings| bindings.gates.len() == values.len())
+                .ok_or(LiveControlError::BindingChanged)?;
+            for (binding, &value) in bindings.gates.iter_mut().zip(values) {
+                if value > 1 {
+                    return Err(LiveControlError::InvalidValue);
+                }
+                for symbol in &binding.bank_symbols {
+                    add_initializer(
+                        &mut replacements,
+                        symbol,
+                        binding.initial.into(),
+                        value.into(),
+                    );
+                }
+                // Begin with the audible level already adopted. Just seeding the
+                // bank would replay the previous gate's five millisecond ramp.
+                add_initializer(
+                    &mut replacements,
+                    &format!("kMixGateState_{}", binding.ordinal),
+                    binding.initial.into(),
+                    value.into(),
+                );
+                binding.initial = value;
+            }
+        }
+        if !replacements.is_empty() {
+            next.playback.csd_text = replace_initializers(&self.playback.csd_text, replacements)?;
+        }
+        Ok(next)
+    }
+}
+
+impl EngineLiveState {
+    pub fn manual_preview(
+        &self,
+        owner: &str,
+        parameter_id: &str,
+        value: f64,
+    ) -> Result<EngineManualValue, LiveControlError> {
+        let parameter = self
+            .parameters
+            .iter()
+            .find(|p| p.owner == owner && p.id == parameter_id)
+            .ok_or(LiveControlError::Unsupported)?;
+        self.value(parameter, value)
+    }
+
+    fn value(
+        &self,
+        parameter: &AutomationParameter,
+        value: f64,
+    ) -> Result<EngineManualValue, LiveControlError> {
+        if parameter.enabled {
+            return Err(LiveControlError::Automated);
+        }
+        let binding = self
+            .writable
+            .get(&(parameter.owner.clone(), parameter.id.clone()))
+            .ok_or(LiveControlError::Unsupported)?;
+        check_manual_value(binding, value)?;
+        Ok(EngineManualValue {
+            owner: binding.owner.clone(),
+            parameter_id: binding.parameter_id.clone(),
+            channel: binding.channel.clone(),
+            value,
+            generation: self.generation.clone(),
+        })
+    }
+
+    /// Compare adjacent committed revisions, keeping no traffic for a return
+    /// to the same effective gate vector. Read values only from the later state.
+    pub fn update_to(&self, after: &Self) -> Result<EngineLiveUpdate, LiveControlError> {
+        if !Arc::ptr_eq(&self.generation, &after.generation)
+            || self.revision.checked_add(1) != Some(after.revision)
+        {
+            return Err(LiveControlError::StaleDocument);
+        }
+        if self.parameters.len() != after.parameters.len() {
+            return Err(LiveControlError::BindingChanged);
+        }
+        let mut values = vec![];
+        for (before, current) in self.parameters.iter().zip(&after.parameters) {
+            if before == current {
+                continue;
+            }
+            let mut expected = before.clone();
+            expected.fixed = current.fixed;
+            expected.manual = current.manual;
+            if expected != *current {
+                return Err(LiveControlError::BindingChanged);
+            }
+            // Both authorities must permit the write, including restoration
+            // via undo when the destination happens to equal the compile seed.
+            let value = current.manual.unwrap_or(current.fixed);
+            if self
+                .writable
+                .contains_key(&(before.owner.clone(), before.id.clone()))
+            {
+                values.push(after.value(current, value)?);
+            } else {
+                return Err(if before.enabled {
+                    LiveControlError::Automated
+                } else {
+                    LiveControlError::Unsupported
+                });
+            }
+        }
+        Ok(EngineLiveUpdate {
+            values,
+            gates: if self.gates != after.gates {
+                after.gates.clone()
+            } else {
+                None
+            },
+        })
+    }
+}
+
+fn check_manual_value(binding: &EngineControl, value: f64) -> Result<(), LiveControlError> {
+    if binding.manual_locked {
+        return Err(LiveControlError::Automated);
+    }
+    if !value.is_finite() || !(binding.min..=binding.max).contains(&value) {
+        return Err(LiveControlError::InvalidValue);
+    }
+    Ok(())
+}
+
+fn add_initializer(
+    replacements: &mut HashMap<String, String>,
+    symbol: &str,
+    before: f64,
+    after: f64,
+) {
+    if before != after {
+        replacements.insert(
+            format!("{symbol} init {}\n", blue_number(before)),
+            format!("{symbol} init {}\n", blue_number(after)),
+        );
+    }
+}
+
+fn replace_initializers(
+    text: &str,
+    mut replacements: HashMap<String, String>,
+) -> Result<String, LiveControlError> {
+    let (before, body) = text
+        .split_once("<CsInstruments>\n")
+        .ok_or(LiveControlError::InvalidPreparedPass)?;
+    let (body, after) = body
+        .split_once("</CsInstruments>")
+        .ok_or(LiveControlError::InvalidPreparedPass)?;
+    let mut next = String::with_capacity(text.len());
+    next.push_str(before);
+    next.push_str("<CsInstruments>\n");
+    let mut replaced = HashSet::new();
+    for line in body.split_inclusive('\n') {
+        if let Some(replacement) = replacements.remove(line) {
+            replaced.insert(line);
+            next.push_str(&replacement);
+        } else if replaced.contains(line) {
+            return Err(LiveControlError::InvalidPreparedPass);
+        } else {
+            next.push_str(line);
+        }
+    }
+    if !replacements.is_empty() {
+        return Err(LiveControlError::InvalidPreparedPass);
+    }
+    next.push_str("</CsInstruments>");
+    next.push_str(after);
+    Ok(next)
+}

@@ -1,6 +1,6 @@
-//! Pan previews are local to the active slider. A media observation changes
-//! the set of valid controls independently of the document revision.
-use super::{MixerPanel, Request, inserts::Scope};
+//! The active slider owns its pan preview. A media observation can change
+//! valid controls independently of the document revision.
+use super::{GesturePreview, MixerPanel, Request, inserts::Scope};
 use crate::style::{palette, scale, unit};
 use blue_data::project::{
     MixerChannel, MixerChannelKind, MixerEdit, MixerPanControl, MixerPanMode,
@@ -204,16 +204,14 @@ impl PanScope {
         &self,
         panel: &MixerPanel,
         op: MixerEdit,
+        live: Option<GesturePreview>,
         window: &Window,
         cx: &mut Context<MixerPanel>,
     ) {
         if self.current(panel, window, cx) && !panel.project.read(cx).prompt_active() {
-            cx.emit(Request::new(
-                panel,
-                &self.scope,
-                op,
-                Some(self.media_revision),
-            ));
+            cx.emit(
+                Request::new(panel, &self.scope, op, Some(self.media_revision)).with_preview(live),
+            );
         }
     }
 }
@@ -229,6 +227,7 @@ pub(super) struct PanDrag {
     on_thumb: bool,
     original: f64,
     preview: f64,
+    live: Option<GesturePreview>,
     reset: bool,
     _guards: [Subscription; 4],
 }
@@ -418,6 +417,7 @@ impl MixerPanel {
                                                             target: target.clone(),
                                                             mode,
                                                         },
+                                                        None,
                                                         window,
                                                         cx,
                                                     );
@@ -630,7 +630,7 @@ impl MixerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.draft.is_some() {
+        if !window.is_window_active() || self.draft.is_some() {
             return;
         }
         let Some(original) = self.pan_target(target, control, &scope, window, cx) else {
@@ -654,6 +654,17 @@ impl MixerPanel {
         let reset = event.click_count == 2;
         let focus = slider.focus.clone();
         let guards = Self::slider_guards(&focus, window, cx);
+        let preview = if reset || on_thumb {
+            original
+        } else {
+            geometry.position(x)
+        };
+        let live = self.begin_channel_preview(target, Some(control), original, cx);
+        if preview != original
+            && let Some(live) = &live
+        {
+            live.update(preview);
+        }
         self.pan_drag = Some(PanDrag {
             host: window.window_handle(),
             scope,
@@ -663,11 +674,8 @@ impl MixerPanel {
             origin_x: x,
             on_thumb,
             original,
-            preview: if reset || on_thumb {
-                original
-            } else {
-                geometry.position(x)
-            },
+            preview,
+            live,
             reset,
             _guards: guards,
         });
@@ -711,6 +719,9 @@ impl MixerPanel {
             };
             if next != drag.preview {
                 drag.preview = next;
+                if let Some(live) = &drag.live {
+                    live.update(next);
+                }
                 cx.notify();
             }
         }
@@ -732,7 +743,19 @@ impl MixerPanel {
                 } else {
                     drag.preview
                 };
-                self.command_pan(&drag.target, drag.control, &drag.scope, next, window, cx);
+                if next != drag.original {
+                    drag.scope.publish(
+                        self,
+                        MixerEdit::SetPanValue {
+                            target: drag.target,
+                            control: drag.control,
+                            value: next,
+                        },
+                        drag.live,
+                        window,
+                        cx,
+                    );
+                }
             }
             cx.notify();
         }
@@ -759,6 +782,7 @@ impl MixerPanel {
                     control,
                     value: next,
                 },
+                None,
                 window,
                 cx,
             );

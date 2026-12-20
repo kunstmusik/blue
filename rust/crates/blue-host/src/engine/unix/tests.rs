@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::{Control, Curve, CurveKind, EngineSession, Pass};
+use crate::engine::{Control, Curve, CurveKind, DeliveryError, EngineSession, Pass};
 use std::{io::Write, os::unix::fs::PermissionsExt};
 
 fn pass(id: u64) -> Pass {
@@ -75,6 +75,10 @@ fn scripted_peer() {
     let mut trace = File::create(trace_path).unwrap();
     let launch = std::env::var("BLUE_ENGINE_SCRIPTED_NAME").unwrap();
     let mut state_requests = 0;
+    let mut writes = 0;
+    let mut queries = 0;
+    let mut batch_writes = 0;
+    let mut writer = Vec::new();
     let mut bytes = vec![0; 4096];
     loop {
         let Some(n) = control.recv(&mut bytes).unwrap() else {
@@ -103,7 +107,70 @@ fn scripted_peer() {
                     .replace("engine-state-v1", "missing")
                     .into_bytes(),
             ),
+            9 if mode.starts_with("ordered-") || mode == "legacy-gates" => {
+                let mut capabilities: serde_json::Value =
+                    serde_json::from_str(protocol::CAPABILITIES).unwrap();
+                let features = capabilities["features"].as_array_mut().unwrap();
+                features.push("batch-channels-v1".into());
+                if mode.starts_with("ordered-") {
+                    features.push("batch-gate-writes-v1".into());
+                }
+                (0, serde_json::to_vec(&capabilities).unwrap())
+            }
             9 => (0, protocol::CAPABILITIES.as_bytes().to_vec()),
+            0x0a => {
+                writer = bytes[5..21].to_vec();
+                (0, Vec::new())
+            }
+            0x16 => {
+                let payload = &bytes[5..n];
+                assert_eq!(&payload[..16], writer.as_slice());
+                let id = u64::from_le_bytes(payload[16..24].try_into().unwrap());
+                let mut receipt = payload[..24].to_vec();
+                if payload.len() > 24 {
+                    writes += 1;
+                    queries = 0;
+                    assert_eq!(id, writes);
+                    match mode.as_str() {
+                        "ordered-lost" | "ordered-fenced" => {
+                            thread::sleep(Duration::from_millis(300));
+                            receipt.push(4);
+                        }
+                        "ordered-foreign" => {
+                            receipt[0] ^= 1;
+                            receipt.push(0);
+                        }
+                        "ordered-gates" if writes == 2 => {
+                            thread::sleep(Duration::from_millis(300));
+                            receipt.push(4);
+                        }
+                        "ordered-gates" | "ordered-bad-echo" => receipt.push(0),
+                        _ => receipt.push(4),
+                    }
+                } else {
+                    queries += 1;
+                    assert_eq!(id, writes);
+                    receipt.push(match mode.as_str() {
+                        "ordered-fenced" => 2,
+                        "ordered-queued" if queries == 1 => 4,
+                        _ => 0,
+                    });
+                }
+                (0, receipt)
+            }
+            0x14 if mode == "legacy-gates" => {
+                batch_writes += 1;
+                if batch_writes == 2 {
+                    thread::sleep(Duration::from_millis(300));
+                }
+                (0, Vec::new())
+            }
+            0x15 => {
+                let mut echo = vec![1, 0];
+                let token: f64 = if mode == "ordered-bad-echo" { 2. } else { 1. };
+                echo.extend_from_slice(&token.to_le_bytes());
+                (0, echo)
+            }
             0x13 if mode == "foreign" => (0, b"launch-name-v1:other-process".to_vec()),
             0x13 => (0, format!("launch-name-v1:{launch}").into_bytes()),
             2 if mode == "reject" => (1, b"injected compile failure".to_vec()),
@@ -269,7 +336,9 @@ fn replacement_endpoint_receives_no_writes_or_cleanup() {
     let listener = std::os::unix::net::UnixListener::bind(socket).unwrap();
     listener.set_nonblocking(true).unwrap();
 
-    let error = session.set_channel("verified", 1.).unwrap_err();
+    let error = session
+        .call(Action::Set("verified".into(), 1.))
+        .unwrap_err();
     assert!(matches!(error, EngineError::WrongPeer), "{error}");
     let transport = UnixStream::connect(socket).expect("replacement socket still bound");
     drop(transport);
@@ -422,4 +491,113 @@ fn real_exports_capacity_and_performance_failure() {
         StopReason::Completed
     );
     fresh.stop().unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn manual_writes_require_drain_and_resolve_only_the_exact_identity() {
+    let private = Private::new().unwrap();
+    let program = || {
+        let mut program = program();
+        for (name, locked) in [("manual", false), ("fixed-automation", true)] {
+            program.channels.push(Control {
+                name: name.into(),
+                initial: 1.,
+                manual_locked: locked,
+                automation: None,
+            });
+        }
+        program
+    };
+    let manual = |value| vec![("manual".into(), value)];
+    for (mode, wire) in [
+        ("ordered-queued", &[0x16; 6][..]),
+        ("ordered-lost", &[0x16; 4][..]),
+        ("ordered-fenced", &[0x16; 2][..]),
+        ("ordered-foreign", &[0x16][..]),
+        ("fresh", &[][..]),
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        let mut engine = EngineSession::start(config, pass(1), program()).unwrap();
+        for entries in [
+            vec![],
+            vec![("unknown".into(), 2.)],
+            vec![("fixed-automation".into(), 2.)],
+            manual(f64::INFINITY),
+            [manual(1.), manual(2.)].concat(),
+        ] {
+            assert!(matches!(
+                engine.write_controls(entries),
+                Err(DeliveryError::InvalidInput(_))
+            ));
+        }
+        match (mode, engine.write_controls(manual(2.))) {
+            ("ordered-queued" | "ordered-lost", Ok(())) => {
+                // Restore A only after the delayed preview B is drained.
+                engine.write_controls(manual(1.)).unwrap();
+                engine.stop().unwrap();
+            }
+            ("ordered-fenced", Err(DeliveryError::Fenced))
+            | ("fresh", Err(DeliveryError::Unsupported)) => engine.stop().unwrap(),
+            ("ordered-foreign", Err(DeliveryError::Unresolved(_))) => {
+                assert!(engine.state().is_err());
+                assert!(matches!(
+                    engine.write_controls(manual(1.)),
+                    Err(DeliveryError::Unresolved(_))
+                ));
+            }
+            (_, result) => panic!("{mode}: {result:?}"),
+        }
+        let delivered = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .filter(|&command| command == 0x16 || command == 0x11)
+            .collect::<Vec<_>>();
+        assert_eq!(delivered, wire, "{mode}");
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn gate_switch_recovers_a_lost_reply_only_with_the_applied_echo() {
+    let private = Private::new().unwrap();
+    let gates = || GateCatalog {
+        signature: "current".into(),
+        banks: vec![["bank0".into(), "bank1".into()]],
+        commit: "commit",
+        applied: "applied",
+    };
+    for (mode, expected) in [
+        ("ordered-gates", &[0x16, 0x16, 0x16, 0x15][..]),
+        ("legacy-gates", &[0x14, 0x14, 0x15][..]),
+        ("ordered-bad-echo", &[0x16, 0x16, 0x15][..]),
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        let mut engine =
+            EngineSession::start_with_gates(config, pass(1), program(), Some(gates())).unwrap();
+        assert!(matches!(
+            engine.publish_gates("obsolete".into(), vec![1]),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            engine.publish_gates("current".into(), vec![2]),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+        let result = engine.publish_gates("current".into(), vec![0]);
+        if mode == "ordered-bad-echo" {
+            assert!(matches!(result, Err(DeliveryError::Unresolved(_))));
+            assert!(engine.state().is_err());
+        } else {
+            result.unwrap();
+            engine.stop().unwrap();
+        }
+        let delivered = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .filter(|command| (0x14..=0x16).contains(command))
+            .collect::<Vec<_>>();
+        assert_eq!(delivered, expected, "{mode}");
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
 }

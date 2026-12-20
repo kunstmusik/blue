@@ -1,0 +1,82 @@
+//! Only typed mutations known to preserve the sounding graph can reconcile.
+use super::{UndoOperation, UndoRecord};
+use crate::project::{
+    ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, ProjectDocument,
+    instrument::editing::ArrangementAction, mixer::MixerAction, score::layers::LayerAction,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveEdit {
+    Manual,
+    Gates,
+}
+
+impl UndoRecord {
+    /// Classification of a successful change, shared by commit, undo and redo.
+    /// Compiled bindings and the current automation owner still need validation.
+    pub fn live_edit(&self) -> Option<LiveEdit> {
+        self.live_edit
+    }
+}
+
+pub(super) enum Candidate {
+    Incompatible,
+    Classified(LiveEdit),
+    Preset(String, Box<BsbInterface>),
+}
+
+impl Candidate {
+    pub(super) fn resolve(self, document: &ProjectDocument) -> Option<LiveEdit> {
+        match self {
+            Self::Incompatible => None,
+            Self::Classified(kind) => Some(kind),
+            Self::Preset(owner, before) => {
+                let after = document.bsb_interface(&owner).ok()?;
+                before
+                    .matches_except_bound_values(after)
+                    .then_some(LiveEdit::Manual)
+            }
+        }
+    }
+}
+
+impl UndoOperation {
+    pub(super) fn live_edit_candidate(&self, document: &ProjectDocument) -> Candidate {
+        let kind = match self {
+            Self::Mixer(MixerAction::Edit(edit)) => match edit {
+                MixerEdit::SetChannelLevel { .. }
+                | MixerEdit::SetPanValue { .. }
+                | MixerEdit::SetSendAmount { .. } => Some(LiveEdit::Manual),
+                MixerEdit::SetChannelGates { .. } => Some(LiveEdit::Gates),
+                MixerEdit::EditEffect { target, edits } => document
+                    .effect_snapshot(target)
+                    .ok()
+                    .filter(|effect| {
+                        edits.iter().all(|edit| {
+                            matches!(edit, EffectEdit::Widget { edit }
+                            if effect.interface.numeric_parameter_ids(edit).is_some())
+                        })
+                    })
+                    .map(|_| LiveEdit::Manual),
+                _ => None,
+            },
+            Self::Layer {
+                target,
+                action: LayerAction::Edit(LayerEdit::SetMuted { .. } | LayerEdit::SetSolo { .. }),
+            } if document.layer_uses_audio_gates(target) => Some(LiveEdit::Gates),
+            Self::Arrangement(ArrangementAction::Edit(ArrangementEdit::Bsb { target, edit })) => {
+                let Ok(interface) = document.bsb_interface(target) else {
+                    return Candidate::Incompatible;
+                };
+                if matches!(edit, BsbEdit::Recall { .. }) {
+                    return Candidate::Preset(target.clone(), Box::new(interface));
+                }
+                interface
+                    .numeric_parameter_ids(edit)
+                    .map(|_| LiveEdit::Manual)
+            }
+            _ => None,
+        };
+        kind.map_or(Candidate::Incompatible, Candidate::Classified)
+    }
+}

@@ -379,3 +379,97 @@ fn authorized_java_uses_the_same_automated_play_path(cx: &mut TestAppContext) {
     gain(&pcm, 1.6, -18.);
     assert_eq!(fs::read_to_string(path).unwrap(), xml);
 }
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7, paced null audio only"]
+fn live_level_gates_undo_and_repeat_keep_the_same_performance(cx: &mut TestAppContext) {
+    use blue_data::project::{MixerEdit, ProjectOperation};
+    let xml = study(0., 4., true, true)
+        .replace("automationEnabled=\"true\"", "automationEnabled=\"false\"");
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("live.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    let deadline = Instant::now() + Duration::from_secs(16);
+    let await_frame = |cx: &mut VisualTestContext, pass: u64, at: f64| loop {
+        let found = cx.update(|_, cx| {
+            let p = player.read(cx);
+            assert!(p.active(), "{} {}", p.status(), p.messages());
+            if let MeterObservation::Data(frame) = p.consume_meters()
+                && frame.pass.pass == pass
+                && p.elapsed().unwrap_or_default() >= at
+            {
+                return Some(frame);
+            }
+            None
+        });
+        if let Some(frame) = found {
+            break frame;
+        }
+        assert!(Instant::now() < deadline, "waiting for pass {pass} at {at}");
+        drive(cx);
+    };
+    let initial = await_frame(cx, 1, 0.22);
+    let master = initial.layout.strips()[1].strip_id.clone();
+    let edit = |cx: &mut VisualTestContext, operation: Option<MixerEdit>, redo: bool| {
+        cx.update(|w, cx| {
+            shell.update(cx, |owner, cx| {
+                let Playback::Project(project) = &owner.playback else {
+                    panic!()
+                };
+                let doc = project.read(cx).history().unwrap().document();
+                let command = match operation {
+                    Some(edit) => ProjectOperation::Mixer(doc.mixer_patch(edit)).into(),
+                    None if redo => Command::Redo,
+                    None => Command::Undo,
+                };
+                assert!(owner.apply_project_command(command, w, cx));
+            })
+        });
+        cx.run_until_parked();
+    };
+    let check = |cx: &mut VisualTestContext, at: f64, db: Option<f64>| {
+        let frame = await_frame(cx, 1, at);
+        assert_eq!(frame.pass, initial.pass);
+        assert!(frame.lanes[0].rms > 0.1);
+        let level = db.map_or(0., |value| 0.16 * 10f64.powf(value / 20.) / 2f64.sqrt());
+        assert!(
+            (frame.lanes[2].rms as f64 - level).abs() < 0.004,
+            "at {at} expected {level}, got {:?}",
+            frame.lanes
+        );
+    };
+    edit(
+        cx,
+        Some(MixerEdit::SetChannelLevel {
+            target: master.clone(),
+            level: -14.,
+        }),
+        false,
+    );
+    check(cx, 0.72, Some(-14.));
+    edit(cx, None, false);
+    check(cx, 1.17, Some(-6.));
+    edit(cx, None, true);
+    check(cx, 1.62, Some(-14.));
+    edit(
+        cx,
+        Some(MixerEdit::SetChannelGates {
+            target: master,
+            muted: Some(true),
+            solo: None,
+        }),
+        false,
+    );
+    check(cx, 2.07, None);
+    edit(cx, None, false);
+    check(cx, 2.52, Some(-14.));
+    edit(cx, None, true);
+    check(cx, 2.97, None);
+    edit(cx, None, false);
+    check(cx, 3.42, Some(-14.));
+    let second = await_frame(cx, 2, 0.48);
+    assert_eq!(second.pass.run, initial.pass.run);
+    gain(&pcm, 0.25, -14.);
+    click_transport(cx, "blue-stop");
+}

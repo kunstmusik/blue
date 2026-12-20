@@ -15,6 +15,7 @@ pub(super) struct Run {
 
 #[derive(Clone, Default)]
 pub(super) struct Observation {
+    epoch: u64,
     pub(super) elapsed: Option<f64>,
     pub(super) meters: Option<MeterPass>,
 }
@@ -31,6 +32,7 @@ impl Drop for Run {
 }
 
 struct Request {
+    queue: live::Queue,
     plan: Arc<EnginePlan>,
     directory: Option<PathBuf>,
     looping: bool,
@@ -77,6 +79,8 @@ impl Request {
         let engine = executable().map_err(|e| e.to_string())?;
         let zmq = library()?;
         let mut pass = 1u64;
+        let mut delivery = live::Delivery::default();
+        let base = self.plan.clone();
         while !cancelled.load(Ordering::Acquire) {
             let mut config = EngineConfig::new(engine.clone(), zmq.clone());
             config.cancelled = cancelled.clone();
@@ -106,6 +110,9 @@ impl Request {
             };
             while !cancelled.load(Ordering::Acquire) {
                 let state = session.state().map_err(|e| e.to_string())?;
+                if state.lifecycle == Lifecycle::Stopped {
+                    self.queue.finish_pass()?;
+                }
                 if !state.output.is_empty() {
                     capture(state.output.as_slice(), self.log.clone());
                 }
@@ -127,6 +134,7 @@ impl Request {
                 *current
                     .lock()
                     .map_err(|_| "Cannot publish playback position")? = Observation {
+                    epoch: pass - 1,
                     elapsed: Some(elapsed),
                     meters: self.meters.clone(),
                 };
@@ -145,6 +153,9 @@ impl Request {
                     }
                     break;
                 }
+                delivery.flush(&base,&self.queue,&mut session).map_err(|e|{
+                    format!("Live edit could not be confirmed. Play again to hear committed values. {e}")
+                })?;
                 thread::park_timeout(Duration::from_millis(16));
             }
             if cancelled.load(Ordering::Acquire) {
@@ -154,6 +165,7 @@ impl Request {
             if !self.looping {
                 return Ok(());
             }
+            self.plan = Arc::new(delivery.repeat(&base)?);
             pass = pass.checked_add(1).ok_or("Playback pass limit reached")?;
             if let Some(meters) = &self.meters {
                 self.meters = Some(meters.next().ok_or("Meter pass limit reached")?);
@@ -161,6 +173,7 @@ impl Request {
             *current
                 .lock()
                 .map_err(|_| "Cannot reset playback position")? = Observation {
+                epoch: pass - 1,
                 elapsed: None,
                 meters: self.meters.clone(),
             };
@@ -232,6 +245,7 @@ impl Run {
     pub(super) fn measured(plan: EnginePlan, meters: MeterPass, dir: &Path, log: Log) -> Self {
         Self::start(
             Request {
+                queue: Default::default(),
                 plan: Arc::new(plan),
                 directory: Some(dir.to_owned()),
                 looping: false,
@@ -247,6 +261,7 @@ impl Run {
     fn start(request: Request, generation: Arc<Mutex<()>>) -> io::Result<Self> {
         let cancelled = Arc::<AtomicBool>::default();
         let latest = Observation {
+            epoch: 0,
             elapsed: None,
             meters: request.meters.clone(),
         };
@@ -274,6 +289,7 @@ impl Player {
     pub(crate) fn start_plan(
         &mut self,
         plan: Arc<EnginePlan>,
+        state: Option<blue_data::project::EngineLiveState>,
         cwd: Option<&Path>,
         looping: bool,
         meters: Option<MeterLayout>,
@@ -284,7 +300,9 @@ impl Player {
         }
         self.failed = false;
         self.reset_messages();
+        let live = state.map(|state| live::Live::new(plan.clone(), state));
         let request = Request {
+            queue: live.as_ref().map(live::Live::queue).unwrap_or_default(),
             plan,
             directory: cwd.map(Path::to_path_buf),
             looping,
@@ -295,6 +313,7 @@ impl Player {
         };
         match Run::start(request, self.generation.clone()) {
             Ok(run) => {
+                self.live = live;
                 self.server = Some(run);
                 self.monitor_run(cx);
             }
@@ -317,11 +336,15 @@ impl Player {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         self.position = run.latest.elapsed;
+        if let Some(live) = &mut self.live {
+            live.epoch = run.latest.epoch;
+        }
         if !finished {
             return;
         }
         let mut run = self.server.take().expect("observed server run");
         self.position = None;
+        self.live = None;
         match run.worker.take().expect("active server worker").join() {
             Ok(Ok(())) => self.outcome = Some("Finished".into()),
             Ok(Err(e)) => self.fail(e),
@@ -343,6 +366,7 @@ mod tests {
                 .0
                 .unwrap();
         Request {
+            queue: Default::default(),
             plan: Arc::new(plan),
             directory: None,
             looping: false,

@@ -1,11 +1,34 @@
 //! Numeric performance gestures in unzoomed canvas coordinates.
 use super::layout::{Placed, Rect};
-use blue_data::project::{BsbEdit, BsbKind, BsbOrientation, BsbResolution};
+use blue_data::project::{BsbEdit, BsbInterface, BsbKind, BsbOrientation, BsbResolution};
 
 #[cfg(test)]
 mod tests;
 
 pub(super) const SLIDER_THUMB_RADIUS: f32 = 7.;
+
+pub(super) fn preview_targets(
+    interface: &BsbInterface,
+    owner: &str,
+    edit: &BsbEdit,
+) -> Option<Vec<(String, String, f64)>> {
+    let (values, count) = match *edit {
+        BsbEdit::SetValue { value, .. } | BsbEdit::SetSlider { value, .. } => ([value, 0.], 1),
+        BsbEdit::SetXy { x, y, .. } => ([x, y], 2),
+        _ => return None,
+    };
+    let parameters = interface.numeric_parameter_ids(edit)?;
+    if parameters.len() != count {
+        return None;
+    }
+    Some(
+        parameters
+            .into_iter()
+            .zip(values)
+            .map(|(parameter, value)| (owner.to_owned(), parameter.to_owned(), value))
+            .collect(),
+    )
+}
 
 pub(super) fn regions(item: &Placed) -> Vec<(usize, Rect)> {
     let count = match &item.widget.kind {

@@ -18,6 +18,9 @@ use super::{
 use serde::{Deserialize, Deserializer};
 use std::sync::Arc;
 
+mod live;
+pub use live::LiveEdit;
+
 // Reject positional arrays even for fields that Serde would normally
 // deserialize from either a sequence or a map.
 pub(super) fn named<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<T, D::Error> {
@@ -132,6 +135,7 @@ pub struct UndoRecord {
     destination: HistoryState,
     document: String,
     operation: UndoOperation,
+    live_edit: Option<LiveEdit>,
     direction: Direction,
 }
 
@@ -332,6 +336,9 @@ impl ProjectDocument {
         mut operation: UndoOperation,
         travel: Option<&UndoRecord>,
     ) -> Result<Option<ProjectChange>, EditError> {
+        let candidate = travel
+            .is_none()
+            .then(|| operation.live_edit_candidate(self));
         let kind = match &mut operation {
             UndoOperation::Text { target, edit } => self.swap_text(
                 target.as_deref(),
@@ -386,6 +393,10 @@ impl ProjectDocument {
             }
         }
 
+        let live_edit = match travel {
+            Some(record) => record.live_edit,
+            None => candidate.and_then(|candidate| candidate.resolve(self)),
+        };
         let before = self.history_state();
         let direction = self.publish_revision(next, travel);
         Ok(Some(ProjectChange {
@@ -396,6 +407,7 @@ impl ProjectDocument {
                 direction,
                 document,
                 operation,
+                live_edit,
             },
         }))
     }

@@ -403,4 +403,32 @@ fn changed_meter_frame_updates_the_peak_without_editing_or_rebuilding_score(
         });
         assert_history(cx, &project, false, None);
     }
+
+    start_live_preview_test(cx, &shell, &project);
+    click(&mut view, "mixer-mute-0");
+    for sequence in 3..=5 {
+        if sequence == 4 {
+            view.dispatch_action(crate::UndoProject);
+        }
+        if sequence == 5 {
+            view.dispatch_action(crate::RedoProject);
+        }
+        view.run_until_parked();
+        cx.update(|cx| {
+            player.update(cx, |player, cx| {
+                player.set_test_meter_frame(MeterFrame {
+                    pass: MeterPassId { run: 1, pass: 1 },
+                    layout: layout.clone(),
+                    sequence,
+                    lanes: vec![MeterLane::default(); 6],
+                });
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        assert_eq!(peaks(&mut view)[0], "1 1.9 dBFS, clipped");
+        assert_eq!(mixer(cx, &project).channels[0].muted, sequence != 4);
+    }
+    click(&mut view, "mixer-enabled");
+    assert_eq!(peaks(&mut view)[0], "1 -inf dBFS");
 }

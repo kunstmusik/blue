@@ -178,6 +178,73 @@ fn knob_preview_escape_release_save_and_history(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn sounding_knob_moves_independently_of_history_and_cancels_on_escape_or_zoom(
+    cx: &mut TestAppContext,
+) {
+    let (_dir, shell, mut view) = open_score(cx, STUDY, true);
+    show(&mut view, &shell);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let (project, player) = cx.read(|cx| {
+        let workbench = shell.read(cx);
+        let Playback::Project(project) = &workbench.playback else {
+            panic!("expected project");
+        };
+        (project.clone(), workbench.player.clone())
+    });
+    let target = cx.update(|cx| {
+        let project = project.read(cx);
+        let document = project.history().unwrap().document();
+        let target = project.instruments()[0].id.clone();
+        // This initializes the Player's test binding table without starting
+        // an engine. The test uses the same admission and preview path.
+        let document = document.clone();
+        player.update(cx, |player, _| player.enable_preview_test(&document));
+        target
+    });
+    let start = view.debug_bounds("bsb-performance").unwrap().origin;
+    let at = start + point(px(53.), px(66.));
+    let down = start + point(px(34.), px(89.));
+    let modifiers = Modifiers::default();
+    for cancel in [true, false] {
+        view.simulate_mouse_down(down, MouseButton::Left, modifiers);
+        view.simulate_mouse_move(at, Some(MouseButton::Left), modifiers);
+        view.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(
+                player.read(cx).preview_values(),
+                vec![(target.clone(), "gain-id".into(), 0.5)]
+            );
+            assert!(!project.read(cx).history().unwrap().dirty());
+        });
+        if cancel {
+            view.simulate_keystrokes("escape");
+        } else {
+            view.dispatch_action(crate::zoom::ZoomIn);
+        }
+        view.run_until_parked();
+        cx.read(|cx| assert!(player.read(cx).preview_values().is_empty()));
+        view.simulate_mouse_up(at, MouseButton::Left, modifiers);
+        view.run_until_parked();
+        cx.read(|cx| assert!(project.read(cx).history().unwrap().undo_label().is_none()));
+    }
+
+    let area = view.debug_bounds("bsb-performance").unwrap().origin;
+    let zoom = view.update(|win, _| f32::from(win.rem_size()) / 16.);
+    view.simulate_click(area + point(px(53. * zoom), px(66. * zoom)), modifiers);
+    view.run_until_parked();
+    cx.read(|cx| {
+        assert!(player.read(cx).preview_values().is_empty());
+        let history = project.read(cx).history().unwrap();
+        assert_eq!(
+            history.undo_label(),
+            Some("Change BlueSynthBuilder control")
+        );
+        assert_eq!(history.document().revision(), 1);
+    });
+}
+
+#[gpui::test]
 #[ignore = "requires the current Blue Engine with Csound 7, temporary WAV files only"]
 fn offline_nested_knob_changes_gain_after_reopening(cx: &mut TestAppContext) {
     let (before, after) = change_gain(cx);

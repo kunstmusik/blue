@@ -248,6 +248,15 @@ impl ProjectHistory {
         Ok(Some(change.kind))
     }
 
+    pub(crate) fn live_change(&self, undo: bool) -> Option<blue_data::project::LiveEdit> {
+        let step = if undo {
+            self.redo.last()
+        } else {
+            self.undo.last()
+        }?;
+        step.inverse.live_edit()
+    }
+
     pub(crate) fn selection_after(&self, undo: bool) -> Option<(&[String], Option<&str>)> {
         if undo {
             let restored = self.redo.last()?.selection.as_ref()?;

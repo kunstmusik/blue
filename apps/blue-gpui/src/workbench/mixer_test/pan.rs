@@ -1,6 +1,6 @@
 use super::*;
 use crate::workbench::PanelKey;
-use blue_data::project::{MixerEdit, MixerPanMode, ProjectOperation};
+use blue_data::project::{MixerEdit, MixerPanControl, MixerPanMode, ProjectOperation};
 use gpui_kit::{Keystroke, Pixels, Point, point, px, size};
 
 const GEAR: &str = "mixer-settings-gear";
@@ -224,6 +224,42 @@ fn pan_drag_previews_once_and_cancels_on_escape_resize_revision_and_reparent(
     key(&mut child, "right");
     assert_eq!(mixer(cx, &project).channels[1].pan, 0.51);
     assert_history(cx, &project, true, Some("Set Channel Pan Position"));
+}
+
+#[gpui::test]
+fn live_pan_preview_is_discarded_on_blur(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    enable(&mut view);
+    let player = start_live_preview_test(cx, &shell, &project);
+    let original = mixer(cx, &project);
+    let bus = &original.channels[1];
+    let parameter = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .mixer_control_parameter_id(&bus.id, Some(MixerPanControl::Position))
+            .unwrap()
+            .to_owned()
+    });
+
+    let moved = drag(&mut view);
+    let [(owner, id, value)] = cx
+        .read(|cx| player.read(cx).preview_values())
+        .try_into()
+        .unwrap();
+    assert_eq!(owner, bus.id);
+    assert_eq!(id, parameter);
+    assert!(value > bus.pan);
+    assert_eq!(mixer(cx, &project), original);
+
+    view.update(|window, cx| window.focus(&shell.read(cx).focus.clone(), cx));
+    view.run_until_parked();
+    assert!(cx.read(|cx| player.read(cx).preview_values().is_empty()));
+    release(&mut view, moved);
+    assert_eq!(mixer(cx, &project), original);
+    assert_history(cx, &project, true, Some("Enable Mixer Panning"));
 }
 
 #[gpui::test]

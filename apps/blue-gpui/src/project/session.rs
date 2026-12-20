@@ -291,11 +291,21 @@ impl ProjectSession {
         self.replace_generation(generated);
     }
 
+    #[cfg(test)]
     pub(super) fn execute(
         &mut self,
         edit: Edit<'_>,
         save: Option<Save<'_>>,
         mut stop: impl FnMut(),
+    ) -> Result<Outcome, CommandError> {
+        self.execute_with_playback(edit, save, |_| stop())
+    }
+
+    pub(super) fn execute_with_playback(
+        &mut self,
+        edit: Edit<'_>,
+        save: Option<Save<'_>>,
+        mut reconcile: impl FnMut(Option<(&ProjectDocument, blue_data::project::LiveEdit)>),
     ) -> Result<Outcome, CommandError> {
         let Project::Editable(history) = &mut self.project else {
             return Err(CommandError::ReadOnly);
@@ -323,8 +333,9 @@ impl ProjectSession {
         }
         let committed = change.is_some();
         if committed {
+            let live = history.live_change(undo).filter(|_| save.is_none());
             self.replace_generation(None);
-            stop();
+            reconcile(self.document().zip(live));
         }
         let publication = match save {
             Some(save) => self.publish(save),
@@ -336,7 +347,7 @@ impl ProjectSession {
             self.audio_root = None;
             if !committed {
                 self.replace_generation(None);
-                stop();
+                reconcile(None);
             }
         }
         if committed || retargeted {

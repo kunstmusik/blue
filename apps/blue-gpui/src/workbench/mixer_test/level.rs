@@ -393,12 +393,55 @@ fn double_click_at(view: &mut VisualTestContext, position: Point<Pixels>) {
 }
 
 #[gpui::test]
+fn a_fader_drag_cannot_preview_into_a_replacement_run(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx);
+    let player = start_live_preview_test(cx, &shell, &project);
+    view.simulate_accessibility_activation();
+    let before = mixer(cx, &project);
+    let source = &before.channels[0];
+    let parameter = cx.read(|cx| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .mixer_control_parameter_id(&source.id, None)
+            .unwrap()
+            .to_owned()
+    });
+
+    let start = press(&mut view, SOURCE);
+    drag_to(&mut view, start + point(px(0.), px(24.)));
+    let preview = slider(&mut view, "Gain for 1")["numeric_value"]
+        .as_f64()
+        .unwrap();
+    assert_ne!(preview, source.level);
+    assert_eq!(
+        cx.read(|cx| player.read(cx).preview_values()),
+        [(source.id.clone(), parameter, preview)]
+    );
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+
+    let replacement = start_live_preview_test(cx, &shell, &project);
+    let moved = start + point(px(0.), px(40.));
+    drag_to(&mut view, moved);
+    assert!(cx.read(|cx| replacement.read(cx).preview_values().is_empty()));
+    key(&mut view, "escape");
+    release(&mut view, moved);
+    assert_eq!(mixer(cx, &project), before);
+    assert_history(cx, &project, false, None);
+}
+
+#[gpui::test]
 fn docking_cancels_the_origin_frame_drag_and_detached_keys_publish(cx: &mut TestAppContext) {
     let (_dir, shell, project, mut main) = setup(cx);
     let original = mixer(cx, &project);
+    let player = start_live_preview_test(cx, &shell, &project);
     let start = press(&mut main, BUS);
     let moved = start + point(px(0.), px(70.));
     drag_to(&mut main, moved);
+    assert_eq!(cx.read(|cx| player.read(cx).preview_values().len()), 1);
     let id = cx.read(|cx| {
         shell
             .read(cx)
@@ -411,6 +454,7 @@ fn docking_cancels_the_origin_frame_drag_and_detached_keys_publish(cx: &mut Test
         shell.update(cx, |panel, cx| panel.float_panels(id, false, window, cx))
     });
     main.run_until_parked();
+    assert!(cx.read(|cx| player.read(cx).preview_values().is_empty()));
     release(&mut main, moved);
     assert_eq!(mixer(cx, &project), original);
     assert_history(cx, &project, false, None);

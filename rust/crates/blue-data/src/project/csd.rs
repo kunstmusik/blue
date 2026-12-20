@@ -6,11 +6,11 @@ mod playback;
 mod tempo;
 pub use meters::{MeterBindingMap, MeterChannelBinding, MeterChannelKind};
 pub(super) use orchestra::{mixer_calls, track_clip_output};
-pub(super) use playback::authored_tempo;
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,
     MixerGateBindings, PannerBindings, PlaybackParameter, RenderCsdResult, RuntimeScoreCsd,
 };
+pub(super) use playback::{authored_gates, authored_tempo};
 
 use super::{
     BlueData, ProjectDocument, VERSION, java_double,
@@ -380,6 +380,9 @@ impl BlueData {
         let mut result = RenderCsdResult::new(output);
         if matches!(profile, Profile::Playback | Profile::Live) {
             self.bind_playback(&mut result, &arrangement, &instruments.gates, profile)?;
+        }
+        if profile == Profile::Playback {
+            result.manual_channels = instruments.manual_channels;
         }
         result.meter_binding_map = instruments.meter_binding_map;
         Ok(result)

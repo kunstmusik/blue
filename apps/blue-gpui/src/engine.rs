@@ -1,3 +1,5 @@
+mod live;
+pub(crate) use live::Preview;
 mod meter;
 mod output;
 mod server;
@@ -245,6 +247,7 @@ pub struct Player {
     test_meter_frame: Option<MeterFrame>,
     run: Option<Performance>,
     server: Option<server::Run>,
+    live: Option<live::Live>,
     #[cfg(test)]
     pub(crate) test_capture_path: Option<PathBuf>,
     position: Option<f64>,
@@ -354,6 +357,7 @@ impl Player {
             self.outcome = Some("Stopped".into());
         }
         self.monitor = None;
+        self.live = None;
         let had_process = self.run.take().is_some();
         let had_server = self.server.take().is_some();
         if had_process || had_server {

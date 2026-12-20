@@ -1,8 +1,11 @@
 //! The worker runs admission, one performance, then cleanup. A failed or
 //! ambiguous request fences the REQ socket for the remainder of the launch.
+//! A separately authenticated socket may resolve one ordered live write
+//! by identity without retransmitting its payload.
+mod delivery;
 use super::{
-    Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, Lifecycle, StopReason,
-    checked_deadline,
+    Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, GateCatalog, Lifecycle,
+    StopReason, checked_deadline,
     protocol::{self, Request},
     zmq::{Api, Context, Socket},
 };
@@ -308,6 +311,9 @@ struct Peer<'a> {
     child: &'a mut OwnedChild,
     private: &'a mut Private,
     control: Socket<'a>,
+    standby: Option<Socket<'a>>,
+    writes: delivery::Writes,
+    gates: Option<GateCatalog>,
     events: Socket<'a>,
     response: Vec<u8>,
     deadline: Duration,
@@ -345,6 +351,9 @@ impl<'a> Peer<'a> {
             child,
             private,
             control,
+            standby: None,
+            writes: Default::default(),
+            gates: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
             deadline: request_timeout,
@@ -455,6 +464,7 @@ impl<'a> Peer<'a> {
         &mut self,
         program: EngineProgram,
         config: &EngineConfig,
+        context: &'a Context<'a>,
         deadline: Instant,
     ) -> Result<EngineState, EngineError> {
         let mut expected = protocol::LAUNCH_QUERY.to_vec();
@@ -474,6 +484,7 @@ impl<'a> Peer<'a> {
                 project.meter_manifest.as_deref(),
             )?;
         }
+        self.negotiate_writes(&capabilities, context, &expected, deadline)?;
         let writer = self.private.writer;
         let mut create = writer.to_vec();
         create.extend_from_slice(self.private.name.as_bytes());
@@ -586,12 +597,24 @@ impl<'a> Peer<'a> {
                 "monitor private endpoints",
             )?;
             self.drain_events()?;
-            let (action, answer) = match input.recv_timeout(POLL) {
+            let command = match input.recv_timeout(POLL) {
                 Ok(command) => command,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => return Ok(()),
             };
             let deadline = Instant::now() + self.deadline;
+            let (action, answer) = match command {
+                Command::State(action, answer) => (action, answer),
+                Command::Delivery(action, answer) => {
+                    let result = self.deliver(action, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
+                    continue;
+                }
+            };
             let result = match action {
                 Action::State => {
                     let mut state = self.state(deadline)?;
@@ -666,6 +689,7 @@ impl<'a> Peer<'a> {
 pub(super) fn run(
     config: EngineConfig,
     program: EngineProgram,
+    gates: Option<GateCatalog>,
     input: Receiver<Command>,
     report: SyncSender<String>,
     dropped: Arc<AtomicBool>,
@@ -717,13 +741,16 @@ pub(super) fn run(
             deadline,
             config.request_timeout,
         )?;
-        let outcome = peer.admit(program, &config, deadline).and_then(|_| {
-            if report.send(peer.private.name.clone()).is_ok() {
-                peer.actions(input)
-            } else {
-                Ok(())
-            }
-        });
+        peer.gates = gates;
+        let outcome = peer
+            .admit(program, &config, &context, deadline)
+            .and_then(|_| {
+                if report.send(peer.private.name.clone()).is_ok() {
+                    peer.actions(input)
+                } else {
+                    Ok(())
+                }
+            });
         let outcome = outcome.map_err(|mut error| {
             if config.project.is_some() {
                 peer.child.drain();

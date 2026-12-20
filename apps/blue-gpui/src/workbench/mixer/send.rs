@@ -3,7 +3,7 @@
 mod amount;
 mod view;
 
-use super::{Chain, MixerPanel, Request, Stamp, inserts::Scope};
+use super::{Chain, GesturePreview, MixerPanel, Request, Stamp, inserts::Scope};
 use crate::style::{palette, unit};
 use amount::{AmountGesture, Geometry};
 use blue_data::project::{
@@ -620,6 +620,7 @@ impl MixerPanel {
         self.edit_send(
             form,
             MixerEdit::SetSendAmount { target, amount },
+            None,
             window,
             cx,
         );
@@ -673,6 +674,7 @@ impl MixerPanel {
         &mut self,
         form: EntityId,
         edit: MixerEdit,
+        live: Option<GesturePreview>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
@@ -685,7 +687,7 @@ impl MixerPanel {
         };
         let scope = dialog.scope.clone();
         let stamp = Rc::new(self.state.as_ref().unwrap().stamp.clone());
-        let mut request = Request::new(self, &scope, edit, None);
+        let mut request = Request::new(self, &scope, edit, None).with_preview(live);
         request.send = Some(stamp.clone());
         if let Some(editor) = self.send_dialog.as_mut().and_then(SendDialog::editor_mut) {
             editor.pending = Some(stamp);
@@ -777,7 +779,7 @@ impl MixerPanel {
         let operation = row.operation.clone().unwrap();
         self.close_send_targets(form, window, cx);
         if changed {
-            self.edit_send(form, operation, window, cx);
+            self.edit_send(form, operation, None, window, cx);
         }
     }
 

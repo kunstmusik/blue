@@ -133,6 +133,19 @@ fn mixer(cx: &TestAppContext, project: &Entity<ProjectEditor>) -> MixerSnapshot 
     })
 }
 
+fn start_live_preview_test(
+    cx: &mut TestAppContext,
+    shell: &Entity<Workbench>,
+    project: &Entity<ProjectEditor>,
+) -> Entity<crate::engine::Player> {
+    let document = cx.read(|cx| project.read(cx).history().unwrap().document().clone());
+    cx.update(|cx| {
+        let player = shell.read(cx).player.clone();
+        player.update(cx, |player, _| player.enable_preview_test(&document));
+        player
+    })
+}
+
 fn assert_history(
     cx: &TestAppContext,
     project: &Entity<ProjectEditor>,

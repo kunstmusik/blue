@@ -1,6 +1,6 @@
 //! MixerPanel owns one pointer preview at a time. Only release, reset and
 //! keyboard or accessibility commands submit a revision-bound level edit.
-use super::{MixerPanel, inserts::Scope, number::level_label};
+use super::{GesturePreview, MixerPanel, Request, inserts::Scope, number::level_label};
 use crate::style::{palette, scale, unit};
 use blue_data::project::{MixerChannel, MixerEdit};
 use gpui_kit::{component::tooltip::Tooltip, *};
@@ -149,6 +149,7 @@ pub(super) struct LevelDrag {
     original: f64,
     fraction: f64,
     preview: f64,
+    live: Option<GesturePreview>,
     reset: bool,
     _guards: [Subscription; 4],
 }
@@ -270,7 +271,7 @@ impl MixerPanel {
                 if let Some(next) = keyboard_db(base, &event.keystroke) {
                     window.prevent_default();
                     cx.stop_propagation();
-                    panel.command_level(key_target.as_ref(), &key_scope, next, window, cx);
+                    panel.command_level(key_target.as_ref(), &key_scope, next, None, window, cx);
                 }
             }));
         for (action, step) in [
@@ -280,7 +281,14 @@ impl MixerPanel {
             let target = channel.id.clone();
             let scope = scope.clone();
             let apply = cx.listener(move |panel, _: &(), window, cx| {
-                panel.command_level(&target, &scope, round_db(base + step, 10_000.), window, cx);
+                panel.command_level(
+                    &target,
+                    &scope,
+                    round_db(base + step, 10_000.),
+                    None,
+                    window,
+                    cx,
+                );
             });
             slider = slider.on_a11y_action(action, move |_, window, cx| apply(&(), window, cx));
         }
@@ -311,7 +319,7 @@ impl MixerPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !scope.current(self, window, cx) {
+        if !window.is_window_active() || !scope.current(self, window, cx) {
             return;
         }
         let Some(fader) = self.faders.get(target) else {
@@ -338,6 +346,7 @@ impl MixerPanel {
             original,
             fraction: db_fraction(original),
             preview: original,
+            live: self.begin_channel_preview(target, None, original, cx),
             reset: event.click_count == 2,
             _guards: guards,
         });
@@ -373,6 +382,9 @@ impl MixerPanel {
                 .relative_db(drag.original, drag.fraction, drag.origin_y - y);
             if next != drag.preview {
                 drag.preview = next;
+                if let Some(live) = &drag.live {
+                    live.update(next);
+                }
                 cx.notify();
             }
         }
@@ -390,7 +402,7 @@ impl MixerPanel {
             let drag = self.level_drag.take().unwrap();
             if !drag.reset || drag.geometry.bounds.contains(&position) {
                 let next = if drag.reset { 0. } else { drag.preview };
-                self.command_level(&drag.target, &drag.scope, next, window, cx);
+                self.command_level(&drag.target, &drag.scope, next, drag.live, window, cx);
             }
             cx.notify();
         }
@@ -401,23 +413,20 @@ impl MixerPanel {
         target: &str,
         scope: &Scope,
         next: f64,
+        live: Option<GesturePreview>,
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        self.cancel_level_drag(cx);
+        self.cancel_slider_drag(cx);
         if self
             .level_target(target, scope, window, cx)
             .is_some_and(|value| value != next)
         {
-            self.publish(
-                scope,
-                MixerEdit::SetChannelLevel {
-                    target: target.to_owned(),
-                    level: next,
-                },
-                window,
-                cx,
-            );
+            let edit = MixerEdit::SetChannelLevel {
+                target: target.to_owned(),
+                level: next,
+            };
+            cx.emit(Request::new(self, scope, edit, None).with_preview(live));
         }
     }
 

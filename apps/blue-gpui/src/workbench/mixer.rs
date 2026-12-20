@@ -9,6 +9,7 @@ mod meters;
 mod number;
 mod pan;
 mod pointer;
+mod preview;
 #[cfg(test)]
 mod publication_test;
 mod routing;
@@ -26,14 +27,16 @@ use gpui_kit::{component::dock::PanelId, *};
 use inserts::Scope;
 use level::{Fader, LevelDrag};
 use pan::{PanDrag, Panner};
+use preview::GesturePreview;
 use settings::SettingsDialog;
-use std::collections::HashMap;
+use std::{collections::HashMap, rc::Rc};
 #[cfg(test)]
 pub(in crate::workbench) use view::{display_name as view_display_name, mute_tooltip};
 
 pub(super) struct MixerPanel {
     project: Entity<ProjectEditor>,
     owner: WeakEntity<Workbench>,
+    player: WeakEntity<crate::engine::Player>,
     focus: FocusHandle,
     state: Option<Projection>,
     /// Keep the key if history temporarily removes the entry. Only a row
@@ -292,7 +295,10 @@ struct Request {
     edit: MixerEdit,
     media_revision: Option<u64>,
     input: Option<EntityId>,
-    send: Option<std::rc::Rc<Stamp>>,
+    send: Option<Rc<Stamp>>,
+    // Keep the lease alive through deferred validation and publication.
+    // A rejected request restores the current committed value on drop.
+    _preview: Option<Rc<GesturePreview>>,
 }
 
 impl Request {
@@ -308,7 +314,13 @@ impl Request {
             media_revision,
             input: panel.draft_id(),
             send: None,
+            _preview: None,
         }
+    }
+
+    fn with_preview(mut self, preview: Option<GesturePreview>) -> Self {
+        self._preview = preview.map(Rc::new);
+        self
     }
 
     fn operation(&self) -> ProjectOperation {
@@ -362,6 +374,7 @@ impl MixerPanel {
         let mut panel = Self {
             project,
             owner,
+            player: player.downgrade(),
             focus: cx.focus_handle(),
             state: None,
             selected: None,
@@ -416,6 +429,9 @@ impl MixerPanel {
     }
 
     fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.project.read(cx).prompt_active() {
+            self.cancel_slider_drag(cx);
+        }
         let media_revision = self.project.read(cx).media_revision();
         let media_changed = self.media_revision != media_revision;
         if media_changed {

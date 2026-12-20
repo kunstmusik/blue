@@ -671,3 +671,100 @@ impl From<&Resolution> for BsbResolution {
         }
     }
 }
+
+impl BsbInterface {
+    /// Resolve every scalar of a numeric gesture in widget order. An unbound,
+    /// ambiguous, automated or nonnumeric component makes the edit ineligible.
+    pub fn numeric_parameter_ids(&self, edit: &crate::project::BsbEdit) -> Option<Vec<&str>> {
+        use crate::project::BsbEdit;
+        let id = match edit {
+            BsbEdit::SetValue { widget, .. }
+            | BsbEdit::SetChecked { widget, .. }
+            | BsbEdit::SelectItem { widget, .. }
+            | BsbEdit::SetSlider { widget, .. }
+            | BsbEdit::SetXy { widget, .. } => widget,
+            _ => return None,
+        };
+        use BsbKind::*;
+        let bindings = match (&find_widget(&self.widgets, id)?.kind, edit) {
+            (
+                Knob { binding, .. } | Slider { binding, .. } | Value { binding, .. },
+                BsbEdit::SetValue { .. },
+            )
+            | (CheckBox { binding, .. }, BsbEdit::SetChecked { .. })
+            | (Dropdown { binding, .. }, BsbEdit::SelectItem { .. }) => vec![binding],
+            (SliderBank { sliders, .. }, BsbEdit::SetSlider { index, .. }) => {
+                vec![&sliders.get(*index)?.binding]
+            }
+            (XyController { x_axis, y_axis, .. }, BsbEdit::SetXy { .. }) => {
+                vec![&x_axis.binding, &y_axis.binding]
+            }
+            _ => return None,
+        };
+        bindings.into_iter().map(BsbBinding::manual_id).collect()
+    }
+
+    pub(in crate::project) fn matches_except_bound_values(mut self, mut other: Self) -> bool {
+        mask_bound_values(&mut self.widgets);
+        mask_bound_values(&mut other.widgets);
+        self.widgets == other.widgets
+    }
+}
+
+impl BsbBinding {
+    fn manual_id(&self) -> Option<&str> {
+        (self.automation_allowed && !self.automation_enabled && self.lock.is_none())
+            .then_some(self.parameter_id.as_deref())
+            .flatten()
+    }
+}
+
+fn find_widget<'a>(widgets: &'a [BsbWidget], id: &str) -> Option<&'a BsbWidget> {
+    for widget in widgets {
+        if widget.id == id {
+            return Some(widget);
+        }
+        if let BsbKind::Group { children, .. } = &widget.kind
+            && let Some(child) = find_widget(children, id)
+        {
+            return Some(child);
+        }
+    }
+    None
+}
+
+fn mask_bound_values(widgets: &mut [BsbWidget]) {
+    fn mask<T: Default>(value: &mut T, binding: &mut BsbBinding) {
+        if binding.manual_id().is_some() {
+            *value = T::default();
+            binding.fixed_value = None;
+        }
+    }
+    use BsbKind::*;
+    for widget in widgets {
+        match &mut widget.kind {
+            Group { children, .. } => mask_bound_values(children),
+            Knob { value, binding, .. }
+            | Slider { value, binding, .. }
+            | Value { value, binding, .. } => mask(value, binding),
+            CheckBox {
+                selected, binding, ..
+            } => mask(selected, binding),
+            Dropdown {
+                selected_index,
+                binding,
+                ..
+            } => mask(selected_index, binding),
+            XyController { x_axis, y_axis, .. } => {
+                mask(&mut x_axis.value, &mut x_axis.binding);
+                mask(&mut y_axis.value, &mut y_axis.binding);
+            }
+            SliderBank { sliders, .. } => {
+                for slider in sliders {
+                    mask(&mut slider.value, &mut slider.binding);
+                }
+            }
+            _ => {}
+        }
+    }
+}

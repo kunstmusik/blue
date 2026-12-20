@@ -784,13 +784,13 @@ impl Workbench {
         let replay = matches!(cmd, Command::Undo | Command::Redo);
         let focused = self.detached_draft_editors(cx);
         let changed = preview.update(cx, |p, cx| {
-            p.command(
+            p.command_with_playback(
                 cmd,
-                |cx| {
+                |cx, edit| {
                     self.player.update(cx, |player, cx| {
                         // A stale failure must not reopen Output on the next edit.
                         if player.active() || player.elapsed().is_some() {
-                            player.stop();
+                            player.reconcile(edit);
                             cx.notify();
                         }
                     });
@@ -960,6 +960,7 @@ impl Workbench {
             });
             let cancelled = token.clone();
             let jobs = self.player.read(cx).generation.clone();
+            let project = preview.clone();
             let worker = cx
                 .background_executor()
                 .spawn(async move { snapshot.compile(cancelled, jobs) });
@@ -976,8 +977,13 @@ impl Workbench {
                             window,
                             cx,
                             |player, plan, scope, meters, cx| {
+                                let live = project
+                                    .read(cx)
+                                    .history()
+                                    .and_then(|history| plan.live_state(history.document()).ok());
                                 player.start_plan(
                                     plan,
+                                    live,
                                     scope.directory(),
                                     scope.looping(),
                                     meters,
