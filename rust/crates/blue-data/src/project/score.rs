@@ -6,6 +6,8 @@ pub(super) mod automation_range;
 mod generators;
 mod group;
 mod jmask;
+mod library;
+pub use library::ProjectSoundObject;
 pub(super) mod layers;
 mod machine;
 mod media;

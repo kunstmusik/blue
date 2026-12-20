@@ -48,10 +48,11 @@ pub use opcode::{
 mod properties;
 mod resource;
 pub use resource::{
-    Resource, ResourceKind, ResourceLoad, ResourceOrigin, ResourceSnapshot, ResourceSource,
-    read_resource_xml,
+    Resource, ResourceKind, ResourceLoad, ResourceOrigin, ResourcePreview, ResourceSnapshot,
+    ResourceSource, read_resource_xml,
 };
 mod score;
+pub use score::ProjectSoundObject;
 pub use score::automation_range::{
     AutomationRangeLine, AutomationRangeLinePreview, AutomationRangePatch,
     AutomationRangePlacementPreview, AutomationRangePreview, AutomationRangeRow,

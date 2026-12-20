@@ -1,0 +1,622 @@
+//! The user library navigator owns browsing state. The workbench decides
+//! whether a preview still belongs to its project and presentation.
+mod view;
+mod worker;
+
+#[cfg(test)]
+mod tests;
+
+use blue_host::libraries::{ItemPayload, LibraryType, Node, NodeKind};
+use gpui_kit::{
+    component::input::{InputEvent, InputState},
+    *,
+};
+use std::collections::{HashMap, HashSet};
+use worker::{Data, Job, Outcome, Source, Worker};
+
+pub(super) struct Preview {
+    pub node: Node,
+    pub payload: ItemPayload,
+    pub breadcrumb: Vec<String>,
+}
+
+pub(super) struct StoreReset;
+
+impl EventEmitter<Preview> for Libraries {}
+impl EventEmitter<StoreReset> for Libraries {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum More {
+    Folder(String),
+    Search,
+}
+
+#[derive(Clone)]
+enum Row {
+    Node {
+        node: Node,
+        depth: usize,
+        breadcrumb: Vec<String>,
+    },
+    More {
+        source: More,
+        depth: usize,
+    },
+}
+
+impl Row {
+    fn id(&self) -> String {
+        match self {
+            Self::Node { node, .. } => node.id.clone(),
+            Self::More {
+                source: More::Folder(id),
+                ..
+            } => format!("more-{id}"),
+            Self::More {
+                source: More::Search,
+                ..
+            } => "more-results".into(),
+        }
+    }
+}
+
+struct Page<T> {
+    entries: Vec<T>,
+    has_more: bool,
+}
+
+impl<T> Page<T> {
+    fn append(page: &mut Option<Self>, entries: Vec<T>, has_more: bool) {
+        if let Some(page) = page {
+            page.entries.extend(entries);
+            page.has_more = has_more;
+        } else {
+            *page = Some(Self { entries, has_more });
+        }
+    }
+}
+
+struct SearchInput {
+    state: Entity<InputState>,
+    host: AnyWindowHandle,
+    _events: Subscription,
+}
+
+impl SearchInput {
+    fn mount(value: SharedString, window: &mut Window, cx: &mut Context<Libraries>) -> Self {
+        let state = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Search reusable objects")
+                .default_value(value)
+        });
+        let events =
+            crate::workbench::listeners::listen(cx, &state, window, Libraries::search_event);
+        Self {
+            state,
+            host: window.window_handle(),
+            _events: events,
+        }
+    }
+}
+
+pub(super) struct Libraries {
+    focus: FocusHandle,
+    search: SearchInput,
+    scroll: ScrollHandle,
+    source: Option<Source>,
+    worker: Option<Worker>,
+    revision: Option<u64>,
+    warning: Option<String>,
+    failure: Option<String>,
+    generation: u64,
+    running: bool,
+    retried: bool,
+    roots: Vec<Node>,
+    folders: HashMap<String, Page<Node>>,
+    expanded: HashSet<String>,
+    query: String,
+    filter: Option<LibraryType>,
+    results: Option<Page<Row>>,
+    rows: Vec<Row>,
+    selected: Option<String>,
+    selection_revision: u64,
+    pending_preview: Option<Job>,
+    published_preview: Option<(String, u64)>,
+    more: Option<More>,
+}
+
+impl Libraries {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self {
+            focus: cx.focus_handle(),
+            search: SearchInput::mount("".into(), window, cx),
+            scroll: ScrollHandle::new(),
+            #[cfg(not(test))]
+            source: Some(Source::User),
+            #[cfg(test)]
+            source: None,
+            worker: None,
+            revision: None,
+            warning: None,
+            failure: None,
+            generation: 0,
+            running: false,
+            retried: false,
+            roots: Vec::new(),
+            folders: HashMap::new(),
+            expanded: HashSet::new(),
+            query: String::new(),
+            filter: None,
+            results: None,
+            rows: Vec::new(),
+            selected: None,
+            selection_revision: 0,
+            pending_preview: None,
+            published_preview: None,
+            more: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn use_disposable(
+        &mut self,
+        runtime: blue_host::libraries::Runtime,
+        profile: blue_host::libraries::Profile,
+    ) {
+        assert!(self.worker.is_none());
+        self.source = Some(Source::Disposable { runtime, profile });
+    }
+
+    pub(super) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.host != window.window_handle() {
+            let value = self.search.state.read(cx).value();
+            self.search = SearchInput::mount(value, window, cx);
+            self.cancel_preview();
+            cx.notify();
+        }
+        if self.worker.is_none() && self.failure.is_none() {
+            self.refresh(cx);
+        }
+    }
+
+    pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.reset_store();
+        cx.emit(StoreReset);
+        if self.worker.is_none() {
+            let Some(source) = self.source.clone() else {
+                self.failure = Some("Library storage is unavailable in this test.".into());
+                cx.notify();
+                return;
+            };
+            self.worker = Some(Worker::new(cx.background_executor().clone(), source));
+        }
+        self.schedule(cx);
+        cx.notify();
+    }
+
+    /// A hidden tab keeps its session. Removing the pane retires the worker.
+    pub(super) fn retire(&mut self, cx: &mut Context<Self>) {
+        if self.worker.take().is_none() && self.failure.is_none() {
+            return;
+        }
+        self.reset_store();
+        // An outstanding request still owns the running slot until cancellation
+        // finishes. Its generation can no longer publish into this pane.
+        cx.notify();
+    }
+
+    fn reset_store(&mut self) {
+        self.failure = None;
+        self.warning = None;
+        self.retried = false;
+        self.revision = None;
+        self.roots.clear();
+        self.folders.clear();
+        self.reset_results();
+    }
+
+    /// Drop an unpublished item request on project or presentation changes.
+    pub(super) fn invalidate_preview(&mut self, cx: &mut Context<Self>) {
+        self.cancel_preview();
+        cx.notify();
+    }
+
+    pub(super) fn preview_current(&self, id: &str, revision: u64) -> bool {
+        self.preview_receipt(id, revision).is_some()
+    }
+
+    pub(super) fn preview_receipt(&self, id: &str, revision: u64) -> Option<u64> {
+        let (current, current_revision) = self.published_preview.as_ref()?;
+        (current == id && *current_revision == revision).then_some(self.selection_revision)
+    }
+
+    #[cfg(test)]
+    pub(super) fn prime_preview_for_test(&mut self, node: &Node, published: bool) -> u64 {
+        self.cancel_preview();
+        self.selected = Some(node.id.clone());
+        let target = self.selection_revision;
+        if published {
+            self.published_preview = Some((node.id.clone(), node.revision));
+        } else {
+            self.pending_preview = Some(Job::Preview {
+                node_id: node.id.clone(),
+                node_revision: node.revision,
+                target,
+                breadcrumb: vec![node.display_name.clone()],
+            });
+        }
+        target
+    }
+
+    fn cancel_preview(&mut self) {
+        self.selection_revision += 1;
+        self.pending_preview = None;
+        self.published_preview = None;
+    }
+
+    fn reset_results(&mut self) {
+        self.generation += 1;
+        self.results = None;
+        self.more = None;
+        self.cancel_preview();
+        self.rebuild_rows();
+    }
+
+    fn search_event(
+        &mut self,
+        input: &Entity<InputState>,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if input == &self.search.state
+            && self.search.host == window.window_handle()
+            && matches!(event, InputEvent::Change)
+        {
+            self.set_query(input.read(cx).value().trim().to_owned(), cx);
+        }
+    }
+
+    fn set_query(&mut self, query: String, cx: &mut Context<Self>) {
+        if self.query == query {
+            return;
+        }
+        self.query = query;
+        self.retried = false;
+        self.reset_results();
+        self.scroll = ScrollHandle::new();
+        self.schedule(cx);
+        cx.notify();
+    }
+
+    fn set_filter(&mut self, filter: Option<LibraryType>, cx: &mut Context<Self>) {
+        if self.filter == filter {
+            return;
+        }
+        self.filter = filter;
+        self.retried = false;
+        self.reset_results();
+        self.scroll = ScrollHandle::new();
+        self.schedule(cx);
+        cx.notify();
+    }
+
+    fn next_job(&mut self) -> Option<Job> {
+        if self.roots.is_empty() {
+            return Some(Job::Roots);
+        }
+        if let Some(job) = self.pending_preview.take() {
+            return Some(job);
+        }
+        if let Some(more) = self.more.take() {
+            match more {
+                More::Folder(parent) => {
+                    if let Some(page) = self.folders.get(&parent).filter(|page| page.has_more) {
+                        return Some(Job::Children {
+                            parent,
+                            offset: u32::try_from(page.entries.len()).ok()?,
+                        });
+                    }
+                }
+                More::Search => {
+                    if let Some(page) = self.results.as_ref().filter(|page| page.has_more) {
+                        return Some(Job::Search {
+                            query: self.query.clone(),
+                            filter: self.filter,
+                            offset: u32::try_from(page.entries.len()).ok()?,
+                        });
+                    }
+                }
+            }
+        }
+        if !self.query.is_empty() {
+            return self.results.is_none().then(|| Job::Search {
+                query: self.query.clone(),
+                filter: self.filter,
+                offset: 0,
+            });
+        }
+        self.rows.iter().find_map(|row| match row {
+            Row::Node { node, .. }
+                if self.expanded.contains(&node.id) && !self.folders.contains_key(&node.id) =>
+            {
+                Some(Job::Children {
+                    parent: node.id.clone(),
+                    offset: 0,
+                })
+            }
+            _ => None,
+        })
+    }
+
+    fn schedule(&mut self, cx: &mut Context<Self>) {
+        if self.running || self.failure.is_some() || self.worker.is_none() {
+            return;
+        }
+        let Some(job) = self.next_job() else {
+            return;
+        };
+        let task = self
+            .worker
+            .as_ref()
+            .unwrap()
+            .run(job.clone(), self.revision);
+        let generation = self.generation;
+        self.running = true;
+        cx.spawn(async move |owner, cx| {
+            let outcome = task.await;
+            _ = owner.update(cx, |this, cx| this.completed(generation, job, outcome, cx));
+        })
+        .detach();
+    }
+
+    fn completed(&mut self, generation: u64, job: Job, outcome: Outcome, cx: &mut Context<Self>) {
+        self.running = false;
+        if generation != self.generation
+            || matches!(&job, Job::Preview { target, .. } if *target != self.selection_revision)
+        {
+            self.schedule(cx);
+            cx.notify();
+            return;
+        }
+        match outcome {
+            Outcome::Changed if self.retried => {
+                self.failure =
+                    Some("The library changed while loading. Refresh to try again.".into());
+            }
+            Outcome::Changed => {
+                self.refresh(cx);
+                self.retried = true;
+                return;
+            }
+            Outcome::Failed(message) => {
+                self.failure = Some(message);
+            }
+            Outcome::Read { snapshot, data } => {
+                self.revision = Some(snapshot.content_revision);
+                self.warning = snapshot.migration_warning;
+                self.apply(job, data, cx);
+            }
+        }
+        self.schedule(cx);
+        cx.notify();
+    }
+
+    fn apply(&mut self, job: Job, data: Data, cx: &mut Context<Self>) {
+        match (job, data) {
+            (Job::Roots, Data::Roots(roots)) => self.roots = roots,
+            (Job::Children { parent, offset }, Data::Children(page)) => {
+                if offset == 0 {
+                    self.folders.insert(
+                        parent,
+                        Page {
+                            entries: page.nodes,
+                            has_more: page.has_more,
+                        },
+                    );
+                } else if let Some(existing) = self.folders.get_mut(&parent) {
+                    existing.has_more = page.has_more;
+                    existing.entries.extend(page.nodes);
+                }
+            }
+            (Job::Search { .. }, Data::Search(page)) => {
+                Page::append(
+                    &mut self.results,
+                    page.items
+                        .into_iter()
+                        .map(|item| Row::Node {
+                            node: item.node,
+                            breadcrumb: display_breadcrumb(item.breadcrumb),
+                            depth: 0,
+                        })
+                        .collect(),
+                    page.has_more,
+                );
+            }
+            (Job::Preview { target, .. }, Data::Preview(preview)) => {
+                if target == self.selection_revision
+                    && self.selected.as_deref() == Some(preview.node.id.as_str())
+                {
+                    self.published_preview = Some((preview.node.id.clone(), preview.node.revision));
+                    cx.emit(*preview);
+                }
+                return;
+            }
+            _ => return,
+        }
+        self.rebuild_rows();
+    }
+
+    fn rebuild_rows(&mut self) {
+        let mut rows = Vec::new();
+        if self.query.is_empty() {
+            for node in &self.roots {
+                if self.filter.is_none_or(|kind| kind == node.library_type) {
+                    self.append_node(&mut rows, node, 0, &[]);
+                }
+            }
+        } else if let Some(page) = &self.results {
+            rows.extend(page.entries.iter().cloned());
+            if page.has_more {
+                rows.push(Row::More {
+                    source: More::Search,
+                    depth: 0,
+                });
+            }
+        }
+        self.rows = rows;
+    }
+
+    fn append_node(&self, rows: &mut Vec<Row>, node: &Node, depth: usize, parents: &[String]) {
+        let mut breadcrumb = parents.to_vec();
+        breadcrumb.push(if node.node_kind == NodeKind::Root {
+            type_label(node.library_type).to_owned()
+        } else {
+            node.display_name.clone()
+        });
+        rows.push(Row::Node {
+            node: node.clone(),
+            depth,
+            breadcrumb: breadcrumb.clone(),
+        });
+        if depth >= 64 || !self.expanded.contains(&node.id) {
+            return;
+        }
+        let Some(page) = self.folders.get(&node.id) else {
+            return;
+        };
+        for child in &page.entries {
+            self.append_node(rows, child, depth + 1, &breadcrumb);
+        }
+        if page.has_more {
+            rows.push(Row::More {
+                source: More::Folder(node.id.clone()),
+                depth: depth + 1,
+            });
+        }
+    }
+
+    fn selected_index(&self) -> Option<usize> {
+        let selected = self.selected.as_ref()?;
+        self.rows.iter().position(|row| row.id() == *selected)
+    }
+
+    fn select(&mut self, index: usize) {
+        if let Some(row) = self.rows.get(index) {
+            self.selected = Some(row.id());
+            self.cancel_preview();
+            let heading = usize::from(self.query.is_empty() && !self.roots.is_empty());
+            self.scroll.scroll_to_item(index + heading);
+        }
+    }
+
+    fn toggle(&mut self, id: &str) {
+        if !self.expanded.remove(id) {
+            self.expanded.insert(id.to_owned());
+        }
+        self.rebuild_rows();
+    }
+
+    fn open_row(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(index) = self.rows.iter().position(|row| row.id() == id) else {
+            return;
+        };
+        self.select(index);
+        self.retried = false;
+        match &self.rows[index] {
+            Row::Node {
+                node, breadcrumb, ..
+            } if node.node_kind == NodeKind::Item => {
+                self.pending_preview = Some(Job::Preview {
+                    node_id: node.id.clone(),
+                    node_revision: node.revision,
+                    target: self.selection_revision,
+                    breadcrumb: breadcrumb.clone(),
+                });
+            }
+            Row::Node { .. } => self.toggle(id),
+            Row::More { source, .. } => self.more = Some(source.clone()),
+        }
+        self.schedule(cx);
+        cx.notify();
+    }
+
+    fn navigate(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let key = event.keystroke.key.as_str();
+        let index = self.selected_index();
+        match key {
+            "up" | "down" | "home" | "end" if !self.rows.is_empty() => {
+                let last = self.rows.len() - 1;
+                let index = match key {
+                    "up" => index.map_or(last, |i| i.saturating_sub(1)),
+                    "down" => index.map_or(0, |i| (i + 1).min(last)),
+                    "home" => 0,
+                    _ => last,
+                };
+                self.select(index);
+            }
+            "enter" | "space" => {
+                if let Some(index) = index {
+                    let id = self.rows[index].id();
+                    self.open_row(&id, cx);
+                }
+            }
+            "left" | "right" if self.query.is_empty() => {
+                let Some(Row::Node { node, depth, .. }) = index.and_then(|i| self.rows.get(i))
+                else {
+                    return;
+                };
+                let id = node.id.clone();
+                let expanded = self.expanded.contains(&id);
+                if key == "right" && node.node_kind != NodeKind::Item {
+                    if !expanded {
+                        self.open_row(&id, cx);
+                    } else if let Some(index) = index
+                        && matches!(self.rows.get(index + 1), Some(Row::Node { depth: child, .. }) if child > depth)
+                    {
+                        self.select(index + 1);
+                    }
+                } else if key == "left" && expanded {
+                    self.open_row(&id, cx);
+                } else if key == "left"
+                    && let Some(parent) = &node.parent_id
+                    && let Some(parent) = self.rows.iter().position(|row| row.id() == *parent)
+                {
+                    self.select(parent);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+fn type_label(kind: LibraryType) -> &'static str {
+    match kind {
+        LibraryType::Instrument => "Instruments",
+        LibraryType::Udo => "User-Defined Opcodes",
+        LibraryType::SoundObject => "SoundObjects",
+        LibraryType::Effect => "Effects",
+    }
+}
+
+fn display_breadcrumb(mut breadcrumb: Vec<String>) -> Vec<String> {
+    if let Some(root) = breadcrumb.first_mut() {
+        *root = match root.as_str() {
+            "Instrument Library" => "Instruments",
+            "UDO Library" => "User-Defined Opcodes",
+            "SoundObject Library" => "SoundObjects",
+            "Effect Library" => "Effects",
+            _ => return breadcrumb,
+        }
+        .into();
+    }
+    breadcrumb
+}
+
+impl Focusable for Libraries {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}

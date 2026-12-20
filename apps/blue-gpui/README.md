@@ -27,6 +27,8 @@ cargo run --locked -- --edit-project /path/to/study.blue
 
 ## Library storage
 
+In an editable project use **Window → Properties → Libraries** for the shared user tree. Search or filter by type and select an item to inspect it. Open **Project SoundObjects** with **F4** to inspect definitions stored in that project. Both panels can float. Opening the user panel starts the storage helper and can trigger migration. Opening Project SoundObjects alone does not start it.
+
 Libraries share Electron’s `Blue` userData directory. The Rust host opens
 `blue_libraries.sqlite` through a dedicated storage process built from
 Electron’s repository and migration sources. The same directory holds

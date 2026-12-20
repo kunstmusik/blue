@@ -94,6 +94,10 @@ pub(in crate::project) struct Effect {
     pub interface: Interface,
 }
 impl Effect {
+    pub(in crate::project) fn comments(&self) -> &str {
+        &self.comments
+    }
+
     pub(super) fn new_project_effect() -> Self {
         Self {
             parameters: vec![],

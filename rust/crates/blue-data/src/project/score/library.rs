@@ -1,0 +1,155 @@
+//! Detached views of the definitions shared by one project.
+use super::{
+    Content, Object,
+    nodes::{ScoreNode, ScoreNodeKind},
+};
+use crate::{
+    project::{
+        ProjectDocument, ResourcePreview,
+        xml::{Writer, number},
+    },
+    time::TimeValue,
+};
+use serde::Serialize;
+use std::collections::HashMap;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSoundObject {
+    /// Persisted definition ID, scoped to its project.
+    pub id: String,
+    pub name: String,
+    pub kind: &'static str,
+    /// Stored Instance wrappers across the score, Live, Clips and library.
+    pub linked_instance_count: usize,
+    /// The authored duration resolved in this project's timing context.
+    pub duration_beats: Option<f64>,
+}
+
+impl ProjectDocument {
+    /// Describe the accepted definitions in library order.
+    pub fn project_sound_objects(&self) -> Vec<ProjectSoundObject> {
+        let Some(project) = self.project() else {
+            return vec![];
+        };
+        let library = &project.score.library;
+        if library.is_empty() {
+            return vec![];
+        }
+
+        // Like Electron's findSharedInstanceUses, count authored edges once.
+        // Following them would count a definition's children at every use.
+        let mut counts = HashMap::new();
+        for root in project.stored_score_roots() {
+            count_instances(root, &mut counts);
+        }
+        library
+            .iter()
+            .map(|(id, object)| {
+                let duration = object.duration();
+                ProjectSoundObject {
+                    id: id.clone(),
+                    name: object.basic.name.clone(),
+                    kind: object.kind(),
+                    linked_instance_count: counts.get(id.as_str()).copied().unwrap_or(0),
+                    duration_beats: duration.is_finite().then_some(duration),
+                }
+            })
+            .collect()
+    }
+
+    /// Inspect an accepted definition with its project links intact.
+    pub fn project_sound_object_preview(&self, id: &str) -> Option<ResourcePreview> {
+        self.library_object(id).map(Object::preview)
+    }
+
+    /// Inspect the canonical object XML as text. References still use this
+    /// project's definition IDs, so the text may need this project's context.
+    pub fn project_sound_object_xml(&self, id: &str) -> Option<String> {
+        let mut writer = Writer::default();
+        self.library_object(id)?.write(&mut writer, None);
+        Some(writer.finish())
+    }
+
+    fn library_object(&self, id: &str) -> Option<&Object> {
+        self.project()?
+            .score
+            .library
+            .iter()
+            .find(|(candidate, _)| candidate == id)
+            .map(|(_, object)| object)
+    }
+}
+
+impl Object {
+    pub(in crate::project) fn preview(&self) -> ResourcePreview {
+        let mut fields = vec![
+            ("Start".into(), display_time(self.basic.start.authored)),
+            (
+                "Duration".into(),
+                display_time(self.basic.duration.authored),
+            ),
+        ];
+        let (code, comments) = match &self.content {
+            Content::Generic(text) | Content::Script { code: text, .. } => {
+                (Some(text.clone()), None)
+            }
+            Content::External {
+                text,
+                command,
+                syntax,
+            } => {
+                fields.push(("Command".into(), command.clone()));
+                fields.push(("Syntax".into(), syntax.clone()));
+                (Some(text.clone()), None)
+            }
+            Content::Comment(text) => (None, Some(text.clone())),
+            Content::Audio { file, post } => {
+                fields.push(("File".into(), file.clone()));
+                (Some(post.clone()), None)
+            }
+            Content::Frozen { file, .. } => {
+                fields.push(("File".into(), file.clone()));
+                (None, None)
+            }
+            Content::Instance(id) if id != "null" => {
+                fields.push(("Definition ID".into(), id.clone()));
+                (None, None)
+            }
+            _ => (None, None),
+        };
+        ResourcePreview {
+            name: self.basic.name.clone(),
+            object_type: self.kind().into(),
+            code,
+            comments,
+            fields,
+        }
+    }
+}
+
+fn display_time(time: TimeValue) -> String {
+    match time {
+        TimeValue::Beats(beats) => format!("{} beats", number(beats)),
+        TimeValue::Seconds(seconds) => format!("{} seconds", number(seconds)),
+        TimeValue::Frame(frames) => format!("{frames} frames"),
+        TimeValue::Time(h, m, s, ms) => format!("{h}:{m:02}:{s:02}.{ms:03}"),
+        TimeValue::Bbt(bar, beat, tick) => format!("{bar}:{beat}:{tick} BBT"),
+        TimeValue::Bbst(bar, beat, sixteenth, tick) => {
+            format!("{bar}:{beat}:{sixteenth}:{tick} BBST")
+        }
+        TimeValue::Bbf(bar, beat, fraction) => format!("{bar}:{beat}.{fraction:02} BBF"),
+    }
+}
+
+fn count_instances<'a>(node: ScoreNode<'a>, counts: &mut HashMap<&'a str, usize>) {
+    if let ScoreNodeKind::Placement(object) = node.0
+        && let Content::Instance(id) = &object.content
+        && id != "null"
+    {
+        *counts.entry(id).or_default() += 1;
+    }
+    for child in node.stored_children() {
+        count_instances(child, counts);
+    }
+}

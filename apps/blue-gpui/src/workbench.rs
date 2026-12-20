@@ -5,12 +5,15 @@ mod frame_actions;
 mod frames;
 mod geometry;
 mod inspector;
+mod libraries;
+mod library_item;
 mod listeners;
 mod locations;
 mod movement;
 mod origin;
 pub(crate) mod preferences;
 mod presentation;
+mod project_sounds;
 mod rail;
 pub(crate) mod registry;
 use registry::PanelKey;
@@ -200,6 +203,7 @@ impl DockExtent {
 }
 
 struct ProjectPanels {
+    libraries: Option<library_item::LibraryPanels>,
     generated: Entity<Pane>,
     details: PanelId,
     inspector: Option<Inspector>,
@@ -444,7 +448,18 @@ impl Workbench {
                 let inspector = score_editor
                     .is_some()
                     .then(|| Inspector::install(&mut right, &mut subscriptions, window, cx));
+                let libraries = score_editor.is_some().then(|| {
+                    library_item::LibraryPanels::install(
+                        &preview,
+                        &mut center,
+                        &mut right,
+                        &mut subscriptions,
+                        window,
+                        cx,
+                    )
+                });
                 project_panels = Some(ProjectPanels {
+                    libraries,
                     generated,
                     details: details_id,
                     score_editor,

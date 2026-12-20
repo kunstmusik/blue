@@ -1,0 +1,377 @@
+use super::{
+    Data, InputEvent, ItemPayload, Job, Libraries, LibraryType, Node, NodeKind, Outcome, Preview,
+    StoreReset,
+};
+use blue_host::libraries::{BrowsePage, ItemCounts, Profile, Runtime, Snapshot, SupportStatus};
+use gpui_kit::{
+    self as gpui, AppContext, Entity, TestAppContext, VisualTestContext, component::Root, px, size,
+};
+
+fn setup(cx: &mut TestAppContext) -> (Entity<Libraries>, VisualTestContext) {
+    crate::test_support::init(cx);
+    let mut content = None;
+    let window = cx.open_window(size(px(260.), px(440.)), |window, cx| {
+        let panel = cx.new(|cx| Libraries::new(window, cx));
+        content = Some(panel.clone());
+        Root::new(panel, window, cx)
+    });
+    let view = VisualTestContext::from_window(window.into(), cx);
+    view.run_until_parked();
+    (content.unwrap(), view)
+}
+
+fn node(id: &str, kind: NodeKind, parent: Option<&str>) -> Node {
+    Node {
+        id: id.into(),
+        library_type: LibraryType::Udo,
+        node_kind: kind,
+        parent_id: parent.map(str::to_owned),
+        display_name: id.into(),
+        search_name: id.to_lowercase(),
+        sort_index: 0,
+        revision: 1,
+        created_at: String::new(),
+        updated_at: String::new(),
+        created_by_import_batch_id: None,
+    }
+}
+
+fn preview(node: Node) -> Data {
+    Data::Preview(Box::new(Preview {
+        payload: ItemPayload {
+            node_id: node.id.clone(),
+            embedded_name: None,
+            object_type: "UserDefinedOpcode".into(),
+            support_status: SupportStatus::Unsupported,
+            support_reason_code: None,
+            support_message: None,
+            payload_xml: "<udo/>".into(),
+            raw_hash: String::new(),
+            canonical_content_hash: String::new(),
+            serializer_revision: None,
+            preview: Default::default(),
+            dependencies: Default::default(),
+            metadata_revision: 1,
+        },
+        node,
+        breadcrumb: vec!["User-Defined Opcodes".into()],
+    }))
+}
+
+fn snapshot() -> Snapshot {
+    Snapshot {
+        content_revision: 3,
+        item_counts: ItemCounts {
+            instrument: 0,
+            udo: 2,
+            sound_object: 0,
+            effect: 0,
+        },
+        migration_warning: None,
+    }
+}
+
+#[gpui::test]
+fn library_store_opens_only_on_activation_and_tests_need_explicit_paths(cx: &mut TestAppContext) {
+    let (panel, mut view) = setup(cx);
+    view.update(|window, cx| {
+        panel.update(cx, |this, cx| {
+            assert!(this.worker.is_none() && this.failure.is_none());
+            this.activate(window, cx);
+            assert!(this.worker.is_none());
+            assert!(
+                this.failure
+                    .as_deref()
+                    .unwrap()
+                    .contains("unavailable in this test")
+            );
+        });
+    });
+}
+
+#[gpui::test]
+fn library_can_restart_a_disposable_worker_after_removal(cx: &mut TestAppContext) {
+    let (panel, mut view) = setup(cx);
+    let temporary = tempfile::tempdir().unwrap();
+    let directory = temporary.path();
+    view.update(|window, cx| {
+        panel.update(cx, |this, cx| {
+            this.use_disposable(
+                Runtime {
+                    node: directory.join("missing-node"),
+                    helper: directory.join("helper.cjs"),
+                },
+                Profile::at(directory, directory).unwrap(),
+            );
+            this.activate(window, cx);
+        });
+    });
+    view.run_until_parked();
+    view.update(|_, cx| {
+        let panel = panel.read(cx);
+        assert!(panel.failure.is_some());
+        assert!(!panel.running);
+    });
+    view.update(|window, cx| {
+        panel.update(cx, |this, cx| {
+            this.retire(cx);
+            assert!(this.worker.is_none());
+            assert!(this.failure.is_none());
+            this.activate(window, cx);
+            assert!(this.worker.is_some());
+        });
+    });
+    view.run_until_parked();
+    view.update(|_, cx| assert!(panel.read(cx).failure.is_some()));
+    assert!(!directory.join("blue_libraries.sqlite").exists());
+}
+
+#[gpui::test]
+fn library_pages_and_selection_ignore_previous_filter_and_preview_replies(cx: &mut TestAppContext) {
+    let (panel, mut view) = setup(cx);
+    let first = node("CaptureLevel", NodeKind::Item, Some("UDO root"));
+    let second = node("CaptureBias", NodeKind::Item, Some("UDO root"));
+    view.update(|_, cx| {
+        panel.update(cx, |this, cx| {
+            let root = node("UDO root", NodeKind::Root, None);
+            let generation = this.generation;
+            this.completed(
+                generation,
+                Job::Roots,
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: Data::Roots(vec![root.clone()]),
+                },
+                cx,
+            );
+            assert_eq!(this.rows.len(), 1);
+            this.open_row(&root.id, cx);
+            this.completed(
+                generation,
+                Job::Children {
+                    parent: root.id.clone(),
+                    offset: 0,
+                },
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: Data::Children(BrowsePage {
+                        nodes: vec![first.clone()],
+                        has_more: true,
+                    }),
+                },
+                cx,
+            );
+            assert_eq!(this.rows.len(), 3);
+            this.completed(
+                generation,
+                Job::Children {
+                    parent: root.id,
+                    offset: 1,
+                },
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: Data::Children(BrowsePage {
+                        nodes: vec![second.clone()],
+                        has_more: false,
+                    }),
+                },
+                cx,
+            );
+            assert_eq!(this.rows.len(), 3);
+
+            this.open_row(&first.id, cx);
+            let old = this.pending_preview.take().unwrap();
+            this.open_row(&second.id, cx);
+            let current = this.pending_preview.take().unwrap();
+            this.completed(generation, old, Outcome::Failed("Older failure".into()), cx);
+            assert!(this.failure.is_none());
+            this.completed(
+                generation,
+                current,
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: preview(second.clone()),
+                },
+                cx,
+            );
+            assert!(this.preview_current(&second.id, second.revision));
+            this.invalidate_preview(cx);
+            assert!(!this.preview_current(&second.id, second.revision));
+
+            this.set_filter(Some(LibraryType::Effect), cx);
+            assert!(this.rows.is_empty());
+            this.completed(
+                generation,
+                Job::Roots,
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: Data::Roots(vec![node("stale", NodeKind::Root, None)]),
+                },
+                cx,
+            );
+            assert_eq!(this.roots[0].id, "UDO root");
+            this.set_filter(Some(LibraryType::Udo), cx);
+            assert_eq!(this.selected.as_deref(), Some(second.id.as_str()));
+        });
+    });
+}
+
+#[gpui::test]
+fn library_discards_a_successful_pending_preview_after_invalidation_or_filter_change(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut view) = setup(cx);
+    let item = node("CaptureLevel", NodeKind::Item, Some("UDO root"));
+    let published = std::rc::Rc::new(std::cell::Cell::new(0));
+    view.update(|_, cx| {
+        let published = published.clone();
+        cx.subscribe(&panel, move |_, _: &Preview, _| {
+            published.set(published.get() + 1)
+        })
+        .detach();
+        panel.update(cx, |this, cx| {
+            this.prime_preview_for_test(&item, false);
+            let pending = this.pending_preview.take().unwrap();
+            let generation = this.generation;
+            this.invalidate_preview(cx);
+            this.completed(
+                generation,
+                pending,
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: preview(item.clone()),
+                },
+                cx,
+            );
+            assert_eq!(this.preview_receipt(&item.id, item.revision), None);
+            assert_eq!(this.revision, None);
+
+            this.prime_preview_for_test(&item, false);
+            let pending = this.pending_preview.take().unwrap();
+            this.set_filter(Some(LibraryType::Effect), cx);
+            this.set_filter(Some(LibraryType::Udo), cx);
+            this.completed(
+                generation,
+                pending,
+                Outcome::Read {
+                    snapshot: snapshot(),
+                    data: preview(item.clone()),
+                },
+                cx,
+            );
+            assert_eq!(this.preview_receipt(&item.id, item.revision), None);
+            assert_eq!(this.revision, None);
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(published.get(), 0);
+}
+
+#[gpui::test]
+fn library_same_item_reselection_uses_a_new_hydration_receipt(cx: &mut TestAppContext) {
+    let (panel, mut view) = setup(cx);
+    let item = node("CaptureLevel", NodeKind::Item, Some("UDO root"));
+    let published = std::rc::Rc::new(std::cell::Cell::new(0));
+    view.update(|_, cx| {
+        let published = published.clone();
+        cx.subscribe(&panel, move |_, _: &Preview, _| {
+            published.set(published.get() + 1)
+        })
+        .detach();
+        panel.update(cx, |this, cx| {
+            let first = this.prime_preview_for_test(&item, false);
+            let first_job = this.pending_preview.take().unwrap();
+            let generation = this.generation;
+            let reply = || Outcome::Read {
+                snapshot: snapshot(),
+                data: preview(item.clone()),
+            };
+            this.completed(generation, first_job.clone(), reply(), cx);
+            let hydration = this.preview_receipt(&item.id, item.revision);
+            assert_eq!(hydration, Some(first));
+
+            let second = this.prime_preview_for_test(&item, false);
+            let second_job = this.pending_preview.take().unwrap();
+            assert_eq!(this.preview_receipt(&item.id, item.revision), None);
+            this.completed(generation, first_job, reply(), cx);
+            assert_eq!(this.preview_receipt(&item.id, item.revision), None);
+
+            this.completed(generation, second_job, reply(), cx);
+            assert_eq!(this.preview_receipt(&item.id, item.revision), Some(second));
+            assert_ne!(this.preview_receipt(&item.id, item.revision), hydration);
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(published.get(), 2);
+}
+
+#[gpui::test]
+fn library_search_remount_preserves_text_and_ignores_old_window_changes(cx: &mut TestAppContext) {
+    let (panel, mut first) = setup(cx);
+    let input = first.update(|window, cx| {
+        let input = panel.read(cx).search.state.clone();
+        input.update(cx, |input, cx| input.replace_all("  Capture  ", window, cx));
+        input
+    });
+    first.run_until_parked();
+    first.update(|_, cx| assert_eq!(panel.read(cx).query, "Capture"));
+    let other = cx.open_window(size(px(260.), px(440.)), |window, cx| {
+        panel.update(cx, |this, cx| this.activate(window, cx));
+        Root::new(panel.clone(), window, cx)
+    });
+    let mut other = VisualTestContext::from_window(other.into(), cx);
+    other.run_until_parked();
+    other.update(|window, cx| {
+        let current = panel.read(cx);
+        assert_ne!(current.search.state.entity_id(), input.entity_id());
+        assert_eq!(current.search.host, window.window_handle());
+        assert_eq!(
+            current.search.state.read(cx).value().as_ref(),
+            "  Capture  "
+        );
+        assert_eq!(current.query, "Capture");
+    });
+    first.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_all("Late old-host input", window, cx)
+        });
+        panel.update(cx, |this, cx| {
+            this.search_event(&input, &InputEvent::Change, window, cx);
+            assert_eq!(this.query, "Capture");
+        });
+    });
+    other.update(|window, cx| {
+        let current = panel.read(cx).search.state.clone();
+        current.update(cx, |input, cx| input.replace_all("Bias", window, cx));
+    });
+    other.run_until_parked();
+    other.update(|_, cx| assert_eq!(panel.read(cx).query, "Bias"));
+}
+
+#[gpui::test]
+fn library_explicit_and_external_refresh_revoke_preview_and_emit_store_reset(
+    cx: &mut TestAppContext,
+) {
+    let (panel, mut view) = setup(cx);
+    let item = node("CaptureLevel", NodeKind::Item, Some("UDO root"));
+    let resets = std::rc::Rc::new(std::cell::Cell::new(0));
+    view.update(|_, cx| {
+        let resets = resets.clone();
+        cx.subscribe(&panel, move |_, _: &StoreReset, _| {
+            resets.set(resets.get() + 1)
+        })
+        .detach();
+        panel.update(cx, |this, cx| {
+            this.prime_preview_for_test(&item, true);
+            this.refresh(cx);
+            assert_eq!(this.preview_receipt(&item.id, item.revision), None);
+            this.prime_preview_for_test(&item, true);
+            this.completed(this.generation, Job::Roots, Outcome::Changed, cx);
+            assert_eq!(this.preview_receipt(&item.id, item.revision), None);
+            this.retire(cx);
+            assert!(this.worker.is_none());
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(resets.get(), 2);
+}

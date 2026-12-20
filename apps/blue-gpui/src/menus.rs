@@ -94,7 +94,7 @@ fn window_menu() -> Menu {
             Menu::new(group).items(
                 PanelKey::ALL
                     .into_iter()
-                    .filter(|key| key.menu_group() == group)
+                    .filter(|key| *key != PanelKey::LibraryItem && key.menu_group() == group)
                     .map(|key| MenuItem::Action {
                         name: key.title().into(),
                         action: key.action(),

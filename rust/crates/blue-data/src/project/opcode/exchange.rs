@@ -73,16 +73,9 @@ impl From<&ProjectOpcodeSnapshot> for OpcodeDefinition {
     }
 }
 
-impl OpcodeDefinition {
-    /// Read a standalone Blue UDO using the existing project definition loader.
-    pub fn from_xml(xml: &str) -> Result<Self, EditError> {
-        let invalid = EditError::InvalidOpcodeXml;
-        let node = Element::parse(xml).map_err(|_| invalid)?;
-        if node.name != "udo" {
-            return Err(invalid);
-        }
-        let opcode = Opcode::read(&node, &mut vec![]).map_err(|_| invalid)?;
-        let definition = Self {
+impl From<Opcode> for OpcodeDefinition {
+    fn from(opcode: Opcode) -> Self {
+        Self {
             name: opcode.name,
             style: if opcode.modern {
                 ProjectOpcodeStyle::Modern
@@ -97,7 +90,20 @@ impl OpcodeDefinition {
             inputs: opcode.inputs,
             code: opcode.code,
             comments: opcode.comments,
-        };
+        }
+    }
+}
+
+impl OpcodeDefinition {
+    /// Read a standalone Blue UDO using the existing project definition loader.
+    pub fn from_xml(xml: &str) -> Result<Self, EditError> {
+        let invalid = EditError::InvalidOpcodeXml;
+        let node = Element::parse(xml).map_err(|_| invalid)?;
+        if node.name != "udo" {
+            return Err(invalid);
+        }
+        let opcode = Opcode::read(&node, &mut vec![]).map_err(|_| invalid)?;
+        let definition = Self::from(opcode);
         definition.validate()?;
         Ok(definition)
     }

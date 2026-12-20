@@ -156,7 +156,15 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::Source,
             ][..],
         ),
-        ("Properties", &[PanelKey::Details, PanelKey::Properties]),
+        (
+            "Properties",
+            &[
+                PanelKey::Details,
+                PanelKey::Properties,
+                PanelKey::Libraries,
+                PanelKey::ProjectSounds,
+            ],
+        ),
         (
             "Output",
             &[

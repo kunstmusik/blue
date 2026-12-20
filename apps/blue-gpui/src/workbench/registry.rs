@@ -21,11 +21,14 @@ pub(crate) enum PanelKey {
     ScoreEditor,
     Output,
     Mixer,
+    Libraries,
+    ProjectSounds,
+    LibraryItem,
     Syntax,
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 11] = [
+    pub(crate) const ALL: [Self; 14] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -36,6 +39,9 @@ impl PanelKey {
         Self::ScoreEditor,
         Self::Output,
         Self::Mixer,
+        Self::Libraries,
+        Self::ProjectSounds,
+        Self::LibraryItem,
         Self::Syntax,
     ];
 
@@ -51,6 +57,9 @@ impl PanelKey {
             Self::ScoreEditor => "ScoreObjectEditorTopComponent",
             Self::Output => "OutputTopComponent",
             Self::Mixer => "MixerTopComponent",
+            Self::Libraries => "LibrariesTopComponent",
+            Self::ProjectSounds => "SoundObjectLibraryTopComponent",
+            Self::LibraryItem => "LibraryItem",
             Self::Syntax => "Syntax",
         }
     }
@@ -67,16 +76,24 @@ impl PanelKey {
             Self::ScoreEditor => "Score Object Editor",
             Self::Output => "Output",
             Self::Mixer => "Mixer",
+            Self::Libraries => "Libraries",
+            Self::ProjectSounds => "Project SoundObjects",
+            Self::LibraryItem => "Library Item",
             Self::Syntax => "Syntax",
         }
     }
 
     pub(super) fn placement(self) -> DockPlacement {
         match self {
-            Self::Score | Self::Orchestra | Self::Opcodes | Self::Generated | Self::Source => {
-                DockPlacement::Center
+            Self::Score
+            | Self::Orchestra
+            | Self::Opcodes
+            | Self::LibraryItem
+            | Self::Generated
+            | Self::Source => DockPlacement::Center,
+            Self::Details | Self::Properties | Self::Libraries | Self::ProjectSounds => {
+                DockPlacement::Right
             }
-            Self::Details | Self::Properties => DockPlacement::Right,
             Self::ScoreEditor | Self::Output | Self::Mixer | Self::Syntax => DockPlacement::Bottom,
         }
     }
@@ -92,7 +109,13 @@ impl PanelKey {
     pub(super) fn initial(self) -> bool {
         !matches!(
             self,
-            Self::Orchestra | Self::Opcodes | Self::Properties | Self::Mixer
+            Self::Orchestra
+                | Self::Opcodes
+                | Self::Properties
+                | Self::Mixer
+                | Self::Libraries
+                | Self::ProjectSounds
+                | Self::LibraryItem
         )
     }
 
@@ -134,6 +157,7 @@ impl PanelKey {
                 }
             }
             Self::Properties => "f3",
+            Self::ProjectSounds => "f4",
             Self::ScoreEditor => {
                 if mac {
                     "cmd-shift-e"
@@ -149,7 +173,9 @@ impl PanelKey {
                     "ctrl-shift-o"
                 }
             }
-            Self::Generated | Self::Source | Self::Syntax => return None,
+            Self::Generated | Self::Source | Self::Syntax | Self::Libraries | Self::LibraryItem => {
+                return None;
+            }
         })
     }
 
@@ -165,6 +191,9 @@ impl PanelKey {
             Self::ScoreEditor => Box::new(crate::ShowScoreEditor),
             Self::Output => Box::new(crate::ShowOutput),
             Self::Mixer => Box::new(crate::ShowMixer),
+            Self::Libraries => Box::new(crate::ShowLibraries),
+            Self::ProjectSounds => Box::new(crate::ShowProjectSounds),
+            Self::LibraryItem => Box::new(crate::ShowLibraryItem),
             Self::Syntax => Box::new(crate::ShowSyntax),
         }
     }
@@ -212,6 +241,7 @@ impl Workbench {
         self.frames.forget_reopened(self.area.read(cx));
         self.sync_drag_origins(cx);
         self.locations.remember(self.area.read(cx));
+        self.retire_closed_libraries(cx);
         self.score_panel_layout_changed(cx);
         self.schedule_layout(cx);
     }
@@ -289,6 +319,9 @@ impl Workbench {
                         .map(|d| d.score.focus_handle(cx))
                 }
             }
+            (PanelKey::Libraries | PanelKey::ProjectSounds | PanelKey::LibraryItem, _) => self
+                .library_panels()
+                .map(|panels| panels.focus(key, window, cx)),
             (PanelKey::Mixer, _) => self.mixer.as_ref().map(|view| view.focus_handle(cx)),
             (PanelKey::Orchestra, Playback::Project(project)) => {
                 let p = project.read(cx);

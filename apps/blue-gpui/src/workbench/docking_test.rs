@@ -453,9 +453,15 @@ fn generated_pane_refreshes_after_center_tab_order_changes(cx: &mut TestAppConte
             let score = project.read(cx).draft.as_ref().unwrap().score.clone();
             let generated = shell.project_panels.as_ref().unwrap().generated.clone();
             let center = &mut shell.groups[0].1;
-            center.rotate_right(1);
+            let index = center.iter().position(|tab| *tab == generated).unwrap();
+            assert_ne!(index, 0);
+            center.rotate_left(index);
             assert_eq!(center[0], generated);
-            let untouched = center.last().unwrap().clone();
+            let untouched = center
+                .iter()
+                .find(|tab| tab.read(cx).key == super::PanelKey::Orchestra)
+                .unwrap()
+                .clone();
             let orchestra = untouched.read(cx).content.entity_id();
             shell.layout(window, cx);
 
