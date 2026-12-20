@@ -1717,6 +1717,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         projectCode,
         projectProperties,
         midiInputSteps,
+        blueLiveCase,
         clipsSteps,
         scoreTimingSteps,
         projectOpcodeSteps,
@@ -1776,6 +1777,31 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             report,
             scoreTiming: exerciseScoreTiming(handle, scoreTimingSteps, name, prefix),
           };
+        if (blueLiveCase) {
+          const { selectedId, edits } = blueLiveCase;
+          const state = () => {
+            const read = (request) =>
+              JSON.parse(handle.prepareBlueLiveTrigger(JSON.stringify(request))).notes;
+            return {
+              selected: read({ kind: 'selected', id: selectedId }),
+              enabled: read({ kind: 'enabled' }),
+            };
+          };
+          const before = state();
+          for (const edit of edits) {
+            const { document, revision } = JSON.parse(handle.blueLive());
+            const patch = JSON.stringify({ document, revision, edit });
+            if (!handle.applyBlueLive(patch)) throw new Error('Expected Blue Live edit');
+            expectError(() => handle.applyBlueLive(patch));
+          }
+          const after = state();
+          const xml = handle.saveXml();
+          if (!JSON.parse(handle.loadXml(xml, name, prefix)).ok)
+            throw new Error('Blue Live failed canonical reload');
+          if (handle.saveXml() !== xml || JSON.stringify(state()) !== JSON.stringify(after))
+            throw new Error('Blue Live changed on reload');
+          return { report, live: { before, after, xml } };
+        }
         if (midiInputSteps) {
           const state = () => ({
             snapshot: JSON.parse(handle.midiInput()),

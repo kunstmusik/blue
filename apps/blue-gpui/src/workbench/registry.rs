@@ -19,6 +19,7 @@ pub(crate) enum PanelKey {
     GlobalOrchestra,
     GlobalScore,
     ProjectProperties,
+    BlueLive,
     Clips,
     MidiInput,
     VirtualKeyboard,
@@ -36,7 +37,7 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 21] = [
+    pub(crate) const ALL: [Self; 22] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -44,6 +45,7 @@ impl PanelKey {
         Self::GlobalOrchestra,
         Self::GlobalScore,
         Self::ProjectProperties,
+        Self::BlueLive,
         Self::Clips,
         Self::Generated,
         Self::Source,
@@ -81,6 +83,7 @@ impl PanelKey {
             Self::GlobalOrchestra => "GlobalOrchestraTopComponent",
             Self::GlobalScore => "GlobalScoreTopComponent",
             Self::ProjectProperties => "ProjectPropertiesTopComponent",
+            Self::BlueLive => "BlueLiveTopComponent",
             Self::Clips => "ClipsTopComponent",
             Self::MidiInput => "MidiInputPanelTopComponent",
             Self::VirtualKeyboard => "VirtualKeyboardTopComponent",
@@ -107,6 +110,7 @@ impl PanelKey {
             Self::GlobalOrchestra => "Global Orchestra",
             Self::GlobalScore => "Global Score",
             Self::ProjectProperties => "Project Properties",
+            Self::BlueLive => "Blue Live",
             Self::Clips => "Clips",
             Self::MidiInput => "MIDI Input",
             Self::VirtualKeyboard => "Virtual Keyboard",
@@ -133,6 +137,7 @@ impl PanelKey {
             | Self::GlobalOrchestra
             | Self::GlobalScore
             | Self::ProjectProperties
+            | Self::BlueLive
             | Self::Clips
             | Self::LibraryItem
             | Self::Generated
@@ -166,6 +171,7 @@ impl PanelKey {
                 | Self::Tables
                 | Self::GlobalOrchestra
                 | Self::GlobalScore
+                | Self::BlueLive
                 | Self::Clips
                 | Self::Properties
                 | Self::Mixer
@@ -235,6 +241,13 @@ impl PanelKey {
                     "ctrl-7"
                 }
             }
+            Self::BlueLive => {
+                if mac {
+                    "cmd-8"
+                } else {
+                    "ctrl-8"
+                }
+            }
             Self::Properties => "f3",
             Self::ProjectSounds => "f4",
             Self::ScoreEditor => {
@@ -278,6 +291,7 @@ impl PanelKey {
             Self::Source => Box::new(crate::ShowSource),
             Self::Details => Box::new(crate::ShowDetails),
             Self::ProjectProperties => Box::new(crate::ShowProjectProperties),
+            Self::BlueLive => Box::new(crate::ShowBlueLive),
             Self::Clips => Box::new(crate::ShowClips),
             Self::MidiInput => Box::new(crate::ShowMidiInput),
             Self::VirtualKeyboard => Box::new(crate::ShowVirtualKeyboard),
@@ -437,6 +451,7 @@ impl Workbench {
             (PanelKey::Libraries | PanelKey::ProjectSounds | PanelKey::LibraryItem, _) => self
                 .library_panels()
                 .map(|panels| panels.focus(key, window, cx)),
+            (PanelKey::BlueLive, _) => self.blue_live.as_ref().map(|view| view.focus_handle(cx)),
             (PanelKey::VirtualKeyboard, _) => {
                 self.keyboard.as_ref().map(|view| view.focus_handle(cx))
             }

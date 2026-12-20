@@ -612,3 +612,7 @@ Independent review led to tests for both rounding directions of whole loops, Glo
 ## Phase 103.5 Managed MIDI input
 
 The Rust document owns key and velocity mapping, Scala tuning and the two literal constants. Native tests, the JS binding checks and live TypeScript comparisons passed in `pnpm rust:verify`. Each of native Rust, Node WASM and Chromium WASM passed 520 XML cases, 323 CSD cases and 255 standalone resource cases. All 77 originals at 134 paths still load after canonical reload. The focused selection included ten XML and seven CSD cases. The desktop tests cover entering, cancelling, saving, undoing and redoing constant changes and rejecting delayed scale results.
+
+## Phase 104 Blue Live workspace
+
+Native model tests cover reversible grid and saved-set edits, stable IDs, detached copying, blank historical cells, note ordering, ties, relative fields and rejection of mixed unsupported batches. Each target in `pnpm rust:verify` compares the Live authoring and trigger fixture against the TypeScript implementation. The ordinary Score CSD stays independent of Live cell edits. XML and project content survive reload. Undo history remains in memory.

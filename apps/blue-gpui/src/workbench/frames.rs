@@ -677,6 +677,7 @@ impl Workbench {
             || self.library_composing(cx)
             || self.arrangement_editing(cx)
             || self.project_code_composing(cx)
+            || self.performance_dirty(cx)
             || self.timeline_renaming(cx)
             || self.property_draft(cx)
             || self.score_editor_draft(cx)

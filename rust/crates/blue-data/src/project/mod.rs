@@ -6,6 +6,10 @@ pub use automation::{
     AutomationCurve, AutomationEdit, AutomationLayer, AutomationParameter, AutomationPatch,
     AutomationSnapshot,
 };
+pub use auxiliary::{
+    BlueLiveBatch, BlueLiveCell, BlueLiveEdit, BlueLiveNote, BlueLivePatch, BlueLiveSet,
+    BlueLiveSlot, BlueLiveSnapshot, BlueLiveTrigger, BlueLiveTriggerRequest,
+};
 mod blue_x7;
 pub use blue_x7::{
     BlueX7Control, BlueX7Edit, BlueX7SysexError, BlueX7SysexPreview, BlueX7View,

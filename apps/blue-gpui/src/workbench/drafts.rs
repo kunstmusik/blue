@@ -7,6 +7,16 @@ use gpui_kit::*;
 const MANAGER_PENDING: &str = "Finish the Score Manager rename or press Escape in its field first.";
 
 impl Workbench {
+    fn live_dirty(&self, cx: &App) -> bool {
+        self.blue_live
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).has_draft(cx))
+    }
+
+    pub(super) fn performance_dirty(&self, cx: &App) -> bool {
+        self.live_dirty(cx) || self.midi_dirty(cx)
+    }
+
     pub(super) fn midi_dirty(&self, cx: &App) -> bool {
         self.midi
             .as_ref()
@@ -112,7 +122,7 @@ impl Workbench {
     pub(super) fn competing_project_draft(&self, cx: &App) -> bool {
         self.mixer_editing(cx)
             || self.property_draft(cx)
-            || self.midi_dirty(cx)
+            || self.performance_dirty(cx)
             || self.project_properties_dirty(cx)
             || self.score_editor_draft(cx)
             || self.arrangement_dirty(cx)
@@ -131,7 +141,8 @@ impl Workbench {
     ) -> (bool, bool) {
         // Kit handles undo within the focused text buffer. Project history
         // must leave both that buffer and the existing redo branch intact.
-        if self.opcode_draft(cx) || self.midi_dirty(cx) || self.project_properties_dirty(cx) {
+        if self.opcode_draft(cx) || self.performance_dirty(cx) || self.project_properties_dirty(cx)
+        {
             return (false, false);
         }
         let Some(history) = project
@@ -208,7 +219,7 @@ impl Workbench {
             && preview.read(cx).pending(cx)
             && (self.score_editor_draft(cx)
                 || self.property_draft(cx)
-                || self.midi_dirty(cx)
+                || self.performance_dirty(cx)
                 || self.project_properties_dirty(cx)
                 || self.arrangement_editing(cx)
                 || self.mixer_editing(cx)
@@ -222,7 +233,7 @@ impl Workbench {
         if (matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx))
             || (matches!(cmd, Command::Undo)
                 && (self.opcode_draft(cx)
-                    || self.midi_dirty(cx)
+                    || self.performance_dirty(cx)
                     || self.project_properties_dirty(cx)))
         {
             return false;
@@ -320,6 +331,8 @@ impl Workbench {
             )
         } else if !matches!(owner, EditOwner::Opcode) && self.opcode_draft(cx) {
             Some(super::opcode_drafts::PENDING)
+        } else if !matches!(owner, EditOwner::BlueLive) && self.live_dirty(cx) {
+            Some("Apply or discard the text in Blue Live first.")
         } else if !matches!(owner, EditOwner::MidiInput) && self.midi_dirty(cx) {
             Some("Finish the MIDI Input edit or press Escape in its field first.")
         } else if !matches!(owner, EditOwner::ProjectProperties)
@@ -385,6 +398,10 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        if self.live_dirty(cx) {
+            files::alert("Apply or discard the text in Blue Live first.", window, cx);
+            return false;
+        }
         !self.project_code_composing(cx)
             && self.settle_midi(window, cx)
             && self.settle_project_properties(window, cx)

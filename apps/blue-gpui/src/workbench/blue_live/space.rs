@@ -1,0 +1,579 @@
+use super::{controls::button, *};
+use gpui_kit::component::{
+    Disableable,
+    menu::{ContextMenuExt, PopupMenu, PopupMenuItem},
+};
+use std::ops::Range;
+
+pub(super) struct Grid {
+    pub(super) offset: Point<Pixels>,
+    pub(super) width: Pixels,
+    pub(super) height: Pixels,
+    pub(super) columns: Range<usize>,
+    pub(super) rows: Range<usize>,
+    column: Pixels,
+    row: Pixels,
+    label: Pixels,
+    gutter: Pixels,
+    header: Pixels,
+    gap: Pixels,
+}
+
+impl Grid {
+    pub(super) fn new(
+        view: &BlueLiveSnapshot,
+        viewport: Size<Pixels>,
+        offset: Point<Pixels>,
+        rem: Pixels,
+    ) -> Self {
+        let px = |design| unit(design).to_pixels(rem);
+        let label = px(32.);
+        let gutter = px(4.);
+        let header = px(21.);
+        let gap = px(1.);
+        let row = px(24.) + gap;
+        let first_x = label + gutter + gap;
+        let column = ((viewport.width - first_x - gutter + gap) / view.columns.max(1) as f32)
+            .max(px(74.) + gap);
+        let width = first_x + column * view.columns as f32 - gap + gutter;
+        let height = header + row * view.rows as f32;
+        Self {
+            offset,
+            width,
+            height,
+            columns: visible(-offset.x, viewport.width, first_x, column, view.columns),
+            rows: visible(-offset.y, viewport.height, header, row, view.rows),
+            column,
+            row,
+            label,
+            gutter,
+            header,
+            gap,
+        }
+    }
+
+    fn x(&self, column: usize) -> Pixels {
+        self.gutter + self.label + self.gap + self.column * column as f32
+    }
+
+    fn y(&self, row: usize) -> Pixels {
+        self.header + self.row * row as f32
+    }
+}
+
+fn visible(
+    offset: Pixels,
+    viewport: Pixels,
+    start: Pixels,
+    extent: Pixels,
+    count: usize,
+) -> Range<usize> {
+    let first = ((offset - start) / extent).floor().max(0.) as usize;
+    let end = ((offset + viewport - start) / extent).ceil().max(0.) as usize;
+    first.saturating_sub(1).min(count)..end.saturating_add(1).min(count)
+}
+
+impl BlueLive {
+    pub(super) fn space(
+        &self,
+        view: &Projection,
+        scope: &Scope,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .child(self.toolbar(view, cx))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .child(self.sets(view, scope, cx))
+                    .child(self.grid(view, scope, window, cx)),
+            )
+            .children(self.score_view(cx))
+    }
+
+    fn sets(
+        &self,
+        view: &Projection,
+        scope: &Scope,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let total = view.data.sets.len();
+        let selected = self.selected_set;
+        let move_up = selected.filter(|&index| index > 0);
+        let move_down = selected.filter(|&index| index + 1 < total);
+        let scope_up = scope.clone();
+        let scope_down = scope.clone();
+        let scope_add = scope.clone();
+        let scope_remove = scope.clone();
+        let set_controls = |label, id| button(id, label).flex_1().min_w_0().h(unit(22.)).px_0();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(unit(140.))
+            .min_h_0()
+            .border_r_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .bg(rgb(palette::SURFACE))
+            .child(
+                div()
+                    .flex_none()
+                    .h(unit(25.))
+                    .flex()
+                    .items_center()
+                    .px(unit(8.))
+                    .border_b_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Saved Sets"),
+            )
+            .child(
+                div()
+                    .id("blue-live-saved-sets")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .bg(rgb(palette::CANVAS))
+                    .when(total == 0, |list| {
+                        list.child(
+                            div()
+                                .p(unit(8.))
+                                .text_size(unit(12.))
+                                .child("No saved sets"),
+                        )
+                    })
+                    .children(view.data.sets.iter().enumerate().map(|(index, set)| {
+                        let scope = scope.clone();
+                        div()
+                            .id(("blue-live-set", index))
+                            .debug_selector(move || format!("blue-live-set-{index}"))
+                            .role(Role::Button)
+                            .aria_label(set.name.clone())
+                            .tab_index(0)
+                            .cursor_pointer()
+                            .py(unit(4.))
+                            .px(unit(8.))
+                            .truncate()
+                            .when(selected == Some(index), |row| {
+                                row.bg(rgba(palette::ACCENT))
+                                    .text_color(rgb(palette::EMPHASIS))
+                            })
+                            .child(set.name.clone())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if this.apply(&scope, BlueLiveEdit::ApplySet { index }, window, cx)
+                                {
+                                    this.selected_set = Some(index);
+                                    cx.notify();
+                                }
+                            }))
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(unit(2.))
+                    .p(unit(4.))
+                    .border_t_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .child(
+                        set_controls("↑", "blue-live-set-up")
+                            .accessibility_label("Move set up")
+                            .disabled(move_up.is_none())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(from) = move_up
+                                    && this.apply(
+                                        &scope_up,
+                                        BlueLiveEdit::MoveSet { from, to: from - 1 },
+                                        window,
+                                        cx,
+                                    )
+                                {
+                                    this.selected_set = Some(from - 1);
+                                }
+                            })),
+                    )
+                    .child(
+                        set_controls("↓", "blue-live-set-down")
+                            .accessibility_label("Move set down")
+                            .disabled(move_down.is_none())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(from) = move_down
+                                    && this.apply(
+                                        &scope_down,
+                                        BlueLiveEdit::MoveSet { from, to: from + 1 },
+                                        window,
+                                        cx,
+                                    )
+                                {
+                                    this.selected_set = Some(from + 1);
+                                }
+                            })),
+                    )
+                    .child(
+                        set_controls("+", "blue-live-set-add")
+                            .accessibility_label("Capture current enabled state")
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let name = format!("Set {}", total + 1);
+                                if this.apply(
+                                    &scope_add,
+                                    BlueLiveEdit::SaveSet { name },
+                                    window,
+                                    cx,
+                                ) {
+                                    this.selected_set = Some(total);
+                                }
+                            })),
+                    )
+                    .child(
+                        set_controls("−", "blue-live-set-remove")
+                            .accessibility_label("Remove selected set")
+                            .disabled(selected.is_none())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                if let Some(index) = selected
+                                    && this.apply(
+                                        &scope_remove,
+                                        BlueLiveEdit::RemoveSet { index },
+                                        window,
+                                        cx,
+                                    )
+                                {
+                                    this.selected_set = None;
+                                }
+                            })),
+                    ),
+            )
+    }
+
+    fn grid(
+        &self,
+        view: &Projection,
+        scope: &Scope,
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let measured = self.scroll.bounds().size;
+        let viewport = if measured.width > px(0.) && measured.height > px(0.) {
+            measured
+        } else {
+            window.viewport_size()
+        };
+        let grid = Grid::new(
+            &view.data,
+            viewport,
+            self.scroll.offset(),
+            window.rem_size(),
+        );
+        let weak = cx.weak_entity();
+        let clip = div()
+            .id("blue-live-grid-scroll")
+            .debug_selector(|| "blue-live-grid".into())
+            .absolute()
+            .size_full()
+            .overflow_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .child(
+                div()
+                    .flex_none()
+                    .relative()
+                    .w(grid.width)
+                    .h(grid.height)
+                    .children(grid.rows.clone().map(|row| {
+                        div()
+                            .absolute()
+                            .left(grid.gutter)
+                            .top(grid.y(row))
+                            .w(grid.label)
+                            .h(grid.row - grid.gap)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(unit(11.))
+                            .child((row + 1).to_string())
+                    }))
+                    .children(
+                        grid.rows
+                            .clone()
+                            .flat_map(|row| grid.columns.clone().map(move |column| (row, column)))
+                            .map(|(row, column)| {
+                                self.cell(view, scope, BlueLiveSlot { column, row }, cx)
+                                    .absolute()
+                                    .left(grid.x(column))
+                                    .top(grid.y(row))
+                                    .w(grid.column - grid.gap)
+                                    .h(grid.row - grid.gap)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .absolute()
+                            .left(px(0.))
+                            .top((-grid.offset.y).max(px(0.)))
+                            .w(grid.width)
+                            .h(grid.header)
+                            .border_b_1()
+                            .border_color(rgb(palette::SURFACE_EDGE))
+                            .bg(rgb(palette::SURFACE))
+                            .children(grid.columns.clone().map(|column| {
+                                div()
+                                    .absolute()
+                                    .left(grid.x(column))
+                                    .top(px(0.))
+                                    .w(grid.column)
+                                    .h(grid.header)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .font_weight(FontWeight::BOLD)
+                                    .child((column + 1).to_string())
+                            })),
+                    ),
+            );
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .overflow_hidden()
+            .bg(rgb(palette::CANVAS))
+            .child(
+                canvas(
+                    move |bounds, _, cx| {
+                        if measured != bounds.size
+                            && bounds.size.width > px(0.)
+                            && bounds.size.height > px(0.)
+                        {
+                            cx.defer(move |cx| {
+                                let _ = weak.update(cx, |_, cx| cx.notify());
+                            });
+                        }
+                    },
+                    |_, (), _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            )
+            .child(clip)
+    }
+
+    fn cell(
+        &self,
+        view: &Projection,
+        scope: &Scope,
+        slot: BlueLiveSlot,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + Styled + use<> {
+        let (column, row) = (slot.column, slot.row);
+        let cell = view.cell(&slot);
+        let selected = match &self.target {
+            Some(Target::Cell(id)) => cell.is_some_and(|cell| &cell.id == id),
+            Some(Target::Empty(target)) => target.column == column && target.row == row,
+            None => false,
+        };
+        let title = cell.map_or_else(String::new, |cell| cell.name.clone());
+        let label = if title.is_empty() {
+            format!("Live cell {}, {}", column + 1, row + 1)
+        } else {
+            title.clone()
+        };
+        let enabled = cell.is_some_and(|cell| cell.enabled);
+        let scope = scope.clone();
+        let mouse_scope = scope.clone();
+        let context_scope = scope.clone();
+        let actions = self.cell_actions(view, &slot);
+        let toggle = cell.map(|cell| BlueLiveEdit::SetEnabled {
+            id: cell.id.clone(),
+            enabled: !enabled,
+        });
+        let target = cell.map_or_else(|| Target::Empty(slot), |cell| Target::Cell(cell.id.clone()));
+        let right_target = target.clone();
+        let weak = cx.weak_entity();
+        div()
+            .id(SharedString::from(format!("blue-live-cell-{column}-{row}")))
+            .debug_selector(move || format!("blue-live-cell-{column}-{row}"))
+            .role(Role::Button)
+            .aria_label(label)
+            .cursor_pointer()
+            .min_w_0()
+            .rounded(unit(2.))
+            .border_1()
+            .border_color(rgb(if selected {
+                palette::EMPHASIS
+            } else {
+                palette::SURFACE_EDGE
+            }))
+            .bg(rgb(if enabled {
+                palette::WARNING
+            } else {
+                palette::CANVAS
+            }))
+            .text_color(rgb(if enabled { 0x261600 } else { palette::MUTED }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .px(unit(4.))
+            .child(div().truncate().child(title))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, _, window, cx| {
+                    this.select(&mouse_scope, right_target.clone(), window, cx);
+                }),
+            )
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                if this.select(&scope, target.clone(), window, cx) && event.click_count() == 2 {
+                    let edit = match (&target, &toggle) {
+                        (Target::Empty(slot), _) => Some(BlueLiveEdit::Create { slot: *slot }),
+                        (_, edit) => edit.clone(),
+                    };
+                    if let Some(edit) = edit {
+                        this.apply(&scope, edit, window, cx);
+                    }
+                }
+            }))
+            .context_menu(move |menu, _, _| {
+                menu_entries(menu, actions.clone(), context_scope.clone(), weak.clone())
+            })
+    }
+
+    fn select(
+        &mut self,
+        scope: &Scope,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.current(scope, window, cx) {
+            return false;
+        }
+        if self.target.as_ref() != Some(&target) {
+            if self.score.as_ref().is_some_and(|draft| draft.dirty(cx)) {
+                self.report(
+                    "Apply or revert the current score before selecting another cell.",
+                    cx,
+                );
+                return false;
+            }
+            self.score = None;
+        }
+        self.target = Some(target);
+        self.focus.focus(window, cx);
+        cx.notify();
+        true
+    }
+
+    fn cell_actions(&self, view: &Projection, slot: &BlueLiveSlot) -> Vec<(&'static str, Action)> {
+        let edit = |edit| Action::Edit(edit);
+        let mut actions = Vec::new();
+        if let Some(cell) = view.cell(slot) {
+            let id = &cell.id;
+            if cell.score_text.is_some() {
+                actions.push(("Edit GenericScore", Action::EditScore(id.clone())));
+            }
+            let label = if cell.enabled { "Disable" } else { "Enable" };
+            actions.push((
+                label,
+                edit(BlueLiveEdit::SetEnabled {
+                    id: id.clone(),
+                    enabled: !cell.enabled,
+                }),
+            ));
+            if cell.score_text.is_some() {
+                actions.push(("Copy", Action::Copy(id.clone())));
+            }
+            actions.push(("Clear Cell", edit(BlueLiveEdit::Clear { id: id.clone() })));
+        } else {
+            actions.push((
+                "Add GenericScore",
+                edit(BlueLiveEdit::Create { slot: *slot }),
+            ));
+            if let Some(xml) = self.copy.as_ref() {
+                actions.push((
+                    "Paste",
+                    edit(BlueLiveEdit::Paste {
+                        xml: xml.clone(),
+                        slot: *slot,
+                    }),
+                ));
+            }
+        }
+        actions.extend([
+            (
+                "Insert Row Before",
+                edit(BlueLiveEdit::InsertRow { index: slot.row }),
+            ),
+            (
+                "Insert Row After",
+                edit(BlueLiveEdit::InsertRow {
+                    index: slot.row + 1,
+                }),
+            ),
+        ]);
+        if view.data.rows > 1 {
+            actions.push((
+                "Remove Row",
+                edit(BlueLiveEdit::RemoveRow { index: slot.row }),
+            ));
+        }
+        actions.extend([
+            (
+                "Insert Column Before",
+                edit(BlueLiveEdit::InsertColumn { index: slot.column }),
+            ),
+            (
+                "Insert Column After",
+                edit(BlueLiveEdit::InsertColumn {
+                    index: slot.column + 1,
+                }),
+            ),
+        ]);
+        if view.data.columns > 1 {
+            actions.push((
+                "Remove Column",
+                edit(BlueLiveEdit::RemoveColumn { index: slot.column }),
+            ));
+        }
+        actions
+    }
+}
+
+fn menu_entries(
+    mut menu: PopupMenu,
+    entries: Vec<(&'static str, Action)>,
+    scope: Scope,
+    view: WeakEntity<BlueLive>,
+) -> PopupMenu {
+    for (label, action) in entries {
+        let scope = scope.clone();
+        let view = view.clone();
+        menu = menu.item(
+            PopupMenuItem::element(move |_, _| {
+                div()
+                    .debug_selector(move || format!("blue-live-menu-{label}"))
+                    .child(label)
+            })
+            .accessibility_label(label)
+            .on_click(move |_, window, cx| {
+                let action = action.clone();
+                let scope = scope.clone();
+                let view = view.clone();
+                let host = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = host.update(cx, |_, window, cx| {
+                        let _ = view.update(cx, |panel, cx| panel.act(&scope, action, window, cx));
+                    });
+                });
+            }),
+        );
+    }
+    menu
+}

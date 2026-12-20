@@ -84,6 +84,8 @@ struct Case {
     mixer_steps: Option<Vec<MixerStep>>,
     #[serde(rename = "projectProperties")]
     project_properties: Option<blue_data::project::ProjectPropertiesEdit>,
+    #[serde(rename = "blueLiveCase")]
+    blue_live_case: Option<BlueLiveCase>,
     #[serde(rename = "midiInputSteps")]
     midi_input_steps: Option<Vec<blue_data::project::MidiInputEdit>>,
     #[serde(rename = "clipsSteps")]
@@ -104,6 +106,13 @@ struct Case {
     automation_joint: bool,
     #[serde(rename = "automationPlayback")]
     automation_playback: Option<AutomationPlaybackCase>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct BlueLiveCase {
+    selected_id: String,
+    edits: Vec<blue_data::project::BlueLiveEdit>,
 }
 
 #[derive(Deserialize)]
@@ -1358,6 +1367,35 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         );
         assert_eq!(state(doc), saved);
         return json!({"report":report,"scoreTiming":{"before":before,"steps":steps}});
+    }
+    if let Some(blue_live) = case.blue_live_case {
+        use blue_data::project::BlueLiveTrigger;
+        let state = |doc: &ProjectDocument| {
+            let selected = doc
+                .prepare_blue_live_trigger(BlueLiveTrigger::Selected(blue_live.selected_id.clone()))
+                .unwrap()
+                .notes;
+            let enabled = doc
+                .prepare_blue_live_trigger(BlueLiveTrigger::Enabled)
+                .unwrap()
+                .notes;
+            json!({"selected": selected, "enabled": enabled})
+        };
+        let before = state(doc);
+        for edit in blue_live.edits {
+            let patch = doc.blue_live_patch(edit);
+            assert!(
+                doc.submit(ProjectOperation::BlueLive(patch))
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let after = state(doc);
+        let xml = doc.project().unwrap().save_xml();
+        assert!(doc.load_xml(&xml, &case.name, &case.prefix).ok);
+        assert_eq!(after, state(doc));
+        assert_eq!(doc.project().unwrap().save_xml(), xml);
+        return json!({"report": report, "live": {"before": before, "after": after, "xml": xml}});
     }
     if let Some(edits) = case.midi_input_steps {
         let state = |doc: &ProjectDocument| {

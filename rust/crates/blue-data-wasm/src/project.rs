@@ -131,6 +131,25 @@ impl Project {
         Ok(self.0.midi_input_target()?)
     }
 
+    #[wasm_bindgen(js_name=blueLive)]
+    pub fn blue_live(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.blue_live()?)?)
+    }
+
+    #[wasm_bindgen(js_name=applyBlueLive)]
+    pub fn apply_blue_live(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::BlueLive(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
+    #[wasm_bindgen(js_name=prepareBlueLiveTrigger)]
+    pub fn prepare_blue_live_trigger(&self, request: &str) -> Result<String, JsError> {
+        let request: blue_data::project::BlueLiveTriggerRequest = serde_json::from_str(request)?;
+        Ok(serde_json::to_string(
+            &self.0.prepare_blue_live_trigger(request.into())?,
+        )?)
+    }
+
     #[wasm_bindgen(js_name=clipsSnapshot)]
     pub fn clips_snapshot(&self) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.0.clips_snapshot()?)?)

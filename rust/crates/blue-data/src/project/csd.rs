@@ -184,7 +184,7 @@ impl ProjectDocument {
         Ok((render, recording))
     }
 
-    fn compilable(&self) -> Result<&BlueData, CompileError> {
+    pub(super) fn compilable(&self) -> Result<&BlueData, CompileError> {
         if self.load_failed {
             return Err(CompileError::new(
                 "/blueData",

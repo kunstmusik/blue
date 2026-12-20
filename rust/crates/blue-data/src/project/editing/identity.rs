@@ -225,6 +225,7 @@ pub(in crate::project) struct IdentityIndex {
     // Removing a definition must not allow a queued link to resolve to a new one.
     loaded_definition_ids: Arc<HashSet<u64>>,
     loaded_clips_ids: Arc<HashSet<String>>,
+    loaded_live_ids: Arc<HashSet<String>>,
     groups: Vec<NodeId>,
     assignments: Vec<NodeId>,
     mixer_entries: MixerEntries,
@@ -333,6 +334,7 @@ impl IdentityIndex {
                     .map(str::to_owned)
                     .collect(),
             ),
+            loaded_live_ids: Arc::new(project.live.reserved_ids().map(str::to_owned).collect()),
             ..Self::default()
         };
         for node in project.score.group_nodes() {
@@ -405,6 +407,17 @@ impl IdentityIndex {
                 .map(|_| allocate_id(next))
                 .collect::<Result<_, _>>()?;
             Ok(keys)
+        })
+    }
+
+    pub(in crate::project) fn allocate_live_object(&self) -> Result<String, EditError> {
+        self.allocate(|next| {
+            loop {
+                let id = format!("live-{}", allocate_id(next)?.0);
+                if !self.loaded_live_ids.contains(&id) {
+                    return Ok(id);
+                }
+            }
         })
     }
 

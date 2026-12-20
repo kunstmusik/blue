@@ -1296,3 +1296,85 @@ mod tests {
         assert!(score.render_notes(0.0, -1.0).is_err());
     }
 }
+
+/// The fixed instrument prepared for the managed Blue Live phase.
+#[derive(Clone, Copy)]
+pub(in crate::project) struct LiveVoice {
+    pub target: u32,
+    pub required_fields: usize,
+    pub tempo_scale: f64,
+}
+
+pub(in crate::project) fn live_generic_notes(
+    object: &Object,
+    voice: LiveVoice,
+    context: &crate::time::TimeContext,
+    remaining: usize,
+) -> Result<Vec<super::super::BlueLiveNote>, CompileError> {
+    use crate::time::{TimeInput, TimePosition};
+    let invalid = |reason| CompileError::new(PATH, reason);
+    let Content::Generic(source) = &object.content else {
+        return Err(invalid(
+            "This input profile supports GenericScore Live cells.",
+        ));
+    };
+    if !object.basic.chain.0.is_empty() {
+        return Err(invalid(
+            "This input profile cannot evaluate Live note processors.",
+        ));
+    }
+    let start = context
+        .resolve(
+            TimeInput::Position(TimePosition(object.basic.start.authored)),
+            None,
+        )
+        .map_err(invalid)?
+        .beats;
+    // Electron prepares a detached GenericScore with TimeBehavior.NONE and
+    // shifts its note positions before scaling both p2 and p3 by Live tempo.
+    // Parse the authored notes directly so SCALE, REPEAT and duration cannot
+    // change the triggered material. No score text is sent to the host.
+    let notes = FieldBudget::new().parse(source)?;
+    if notes.len() > remaining {
+        return Err(invalid("The Blue Live batch exceeds 64 notes."));
+    }
+    notes
+        .into_iter()
+        .map(|note| {
+            let instrument = numeric(&note.instrument)
+                .filter(|n| n.trunc() == f64::from(voice.target))
+                .ok_or_else(|| invalid("The note does not target the fixed instrument."))?;
+            if !(voice.required_fields..=67).contains(&(note.fields.len() + 3)) {
+                return Err(invalid(
+                    "The note has an incompatible p-field count for the fixed instrument.",
+                ));
+            }
+            let pfields = note
+                .fields
+                .iter()
+                .map(|field| {
+                    numeric(field)
+                        .ok_or_else(|| invalid("Managed Blue Live requires numeric p-fields."))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let onset_seconds = finite((note.start + start) * voice.tempo_scale)?;
+            let magnitude = finite(note.duration * voice.tempo_scale)?;
+            let duration_seconds = blue_number(magnitude)
+                .parse::<f64>()
+                .map_err(|_| invalid("The note duration is outside the managed clock."))?;
+            if onset_seconds < 0. {
+                return Err(invalid("Managed Blue Live requires a nonnegative onset."));
+            }
+            Ok(super::super::BlueLiveNote {
+                instrument,
+                onset_seconds,
+                duration_seconds: if note.tied {
+                    -duration_seconds
+                } else {
+                    duration_seconds
+                },
+                pfields,
+            })
+        })
+        .collect()
+}

@@ -207,6 +207,7 @@ impl Player {
             && status.document == document.document_id()
             && status.revision.checked_add(1) == Some(document.revision())
         {
+            status.input.bind(document);
             status.revision = document.revision();
             true
         } else {
@@ -465,7 +466,7 @@ impl Startup {
 
 fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Receiver<Job>, u64) {
     let latest = LauncherStatus {
-        input: Port::default(),
+        input: Port::for_document(document),
         powered: matches!(command, LauncherCommand::Power),
         document: document.document_id().into(),
         revision: document.revision(),

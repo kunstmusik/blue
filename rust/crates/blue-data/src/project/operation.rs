@@ -4,6 +4,7 @@
 use super::{
     EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectCodeField,
     ProjectCodePatch, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
+    auxiliary::BlueLiveAction,
     clips::{ClipsAction, ClipsPlacementAction},
     editing::TextOrigin,
     instrument::editing::ArrangementAction,
@@ -90,6 +91,7 @@ pub enum ProjectOperation {
     ProjectCode(ProjectCodePatch),
     ProjectProperties(super::ProjectPropertiesPatch),
     MidiInput(super::MidiInputPatch),
+    BlueLive(super::BlueLivePatch),
     Clips(super::ClipsPatch),
     ClipsPlacement(super::ClipsPlacementPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
@@ -121,6 +123,7 @@ pub enum ChangeKind {
     ProjectCode(ProjectCodeField),
     ProjectProperties,
     MidiInput,
+    BlueLive,
     Clips,
     ProjectOpcode,
     Transport,
@@ -190,6 +193,7 @@ enum UndoOperation {
     },
     ProjectProperties(ProjectPropertiesChange),
     MidiInput(super::MidiInputEdit),
+    BlueLive(BlueLiveAction),
     Clips(ClipsAction),
     ClipsPlacement(ClipsPlacementAction),
     ProjectOpcode {
@@ -255,6 +259,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::MidiInput(patch.edit),
+            ),
+            Self::BlueLive(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::BlueLive(BlueLiveAction::new(patch.edit)),
             ),
             Self::Clips(patch) => (
                 patch.document,
@@ -435,6 +444,7 @@ impl ProjectDocument {
                 self.swap_project_properties(change, travel.is_some())?
             }
             UndoOperation::MidiInput(edit) => self.swap_midi_input(edit, travel.is_some())?,
+            UndoOperation::BlueLive(action) => self.swap_blue_live(action)?,
             UndoOperation::Clips(action) => self.swap_clips(action)?,
             UndoOperation::ClipsPlacement(action) => self.swap_clips_placement(action)?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,

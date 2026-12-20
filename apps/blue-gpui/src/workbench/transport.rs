@@ -498,6 +498,9 @@ impl Workbench {
                 }) {
                     port.all_notes_off();
                     workbench.cancel_keyboard(cx);
+                    if let Some(view) = &workbench.blue_live {
+                        view.update(cx, |view, cx| view.cancel(cx));
+                    }
                 }
             }));
         }

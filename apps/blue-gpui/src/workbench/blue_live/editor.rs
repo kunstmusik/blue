@@ -1,0 +1,355 @@
+use super::{controls::button, *};
+use gpui_kit::component::{
+    Disableable,
+    input::{Editor, EditorState},
+};
+
+#[derive(Clone)]
+enum Kind {
+    LiveCode,
+    Score(String),
+}
+
+pub(super) struct Draft {
+    kind: Kind,
+    document: String,
+    base: String,
+    input: Entity<EditorState>,
+    _observe: Subscription,
+}
+
+impl Draft {
+    fn new(
+        kind: Kind,
+        doc: &str,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<BlueLive>,
+    ) -> Self {
+        let input = Self::input(&text, window, cx);
+        let observe = cx.observe(&input, |_, _, cx| cx.notify());
+        Self {
+            kind,
+            document: doc.into(),
+            base: text,
+            input,
+            _observe: observe,
+        }
+    }
+
+    fn input(text: &str, window: &mut Window, cx: &mut Context<BlueLive>) -> Entity<EditorState> {
+        cx.new(|cx| {
+            EditorState::new(window, cx)
+                .language(crate::csound::LANGUAGE)
+                .line_number(true)
+                .soft_wrap(false)
+                .default_value(text.to_owned())
+        })
+    }
+
+    pub(super) fn dirty(&self, cx: &App) -> bool {
+        *self.input.read(cx).text() != self.base
+    }
+
+    pub(super) fn remount(&mut self, window: &mut Window, cx: &mut Context<BlueLive>) {
+        let text = self.input.read(cx).text().to_string();
+        self.input = Self::input(&text, window, cx);
+        self._observe = cx.observe(&self.input, |_, _, cx| cx.notify());
+    }
+
+    fn canonical<'a>(&self, projection: &'a Projection) -> Option<&'a str> {
+        if self.document != projection.data.document {
+            return None;
+        }
+        match &self.kind {
+            Kind::LiveCode => Some(&projection.data.live_code_text),
+            Kind::Score(id) => projection.by_id(id)?.score_text.as_deref(),
+        }
+    }
+
+    fn edit(&self, text: String) -> BlueLiveEdit {
+        match &self.kind {
+            Kind::LiveCode => BlueLiveEdit::SetLiveCode { text },
+            Kind::Score(id) => BlueLiveEdit::SetScoreText {
+                id: id.clone(),
+                text,
+            },
+        }
+    }
+}
+
+impl BlueLive {
+    pub(super) fn switch_tab(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.code_tab == code {
+            return;
+        }
+        self.cancel(cx);
+        self.code_tab = code;
+        self.notice = None;
+        if code {
+            self.sync_code(window, cx);
+            if let Some(draft) = &self.code {
+                draft.input.focus_handle(cx).focus(window, cx);
+            }
+        } else {
+            self.focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn sync_code(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = &self.projection {
+            if (self.code_tab || self.code.is_some())
+                && self.code.as_ref().is_none_or(|draft| !draft.dirty(cx))
+            {
+                if let Some(draft) = self
+                    .code
+                    .as_mut()
+                    .filter(|draft| draft.document == view.data.document)
+                {
+                    if draft.base != view.data.live_code_text {
+                        draft.base.clone_from(&view.data.live_code_text);
+                        let next = draft.base.clone();
+                        draft
+                            .input
+                            .update(cx, |input, cx| input.set_value(next, window, cx));
+                    }
+                } else {
+                    self.code = Some(Draft::new(
+                        Kind::LiveCode,
+                        &view.data.document,
+                        view.data.live_code_text.clone(),
+                        window,
+                        cx,
+                    ));
+                }
+            }
+            if let Some(draft) = self.score.as_mut().filter(|draft| !draft.dirty(cx)) {
+                if let Some(value) = draft.canonical(view) {
+                    if value != draft.base {
+                        draft.base = value.into();
+                        let next = draft.base.clone();
+                        draft
+                            .input
+                            .update(cx, |input, cx| input.set_value(next, window, cx));
+                    }
+                } else {
+                    self.score = None;
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_score(
+        &mut self,
+        scope: Scope,
+        id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.score.as_ref().is_some_and(|draft| draft.dirty(cx)) {
+            if !self
+                .score
+                .as_ref()
+                .is_some_and(|draft| matches!(&draft.kind, Kind::Score(current) if current == &id))
+            {
+                self.report(
+                    "Apply or revert the open Live score draft before editing another cell.",
+                    cx,
+                );
+                return;
+            }
+        } else {
+            let Some(view) = self.projection.as_ref() else {
+                return;
+            };
+            let Some(text) = view.by_id(&id).and_then(|cell| cell.score_text.clone()) else {
+                return;
+            };
+            self.score = Some(Draft::new(
+                Kind::Score(id),
+                &scope.document,
+                text,
+                window,
+                cx,
+            ));
+        }
+        self.focus_score(window, cx);
+        cx.notify();
+    }
+
+    pub(super) fn focus_score(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(draft) = &self.score {
+            draft.input.focus_handle(cx).focus(window, cx);
+        }
+    }
+
+    fn apply_text(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scope) = self.scope(window, cx) else {
+            return;
+        };
+        let Some(draft) = self.draft(code) else {
+            return;
+        };
+        if draft.input.read(cx).is_composing() {
+            return;
+        }
+        let Some(view) = self.projection.as_ref() else {
+            return;
+        };
+        if draft.canonical(view) != Some(draft.base.as_str())
+            || view.data.revision != scope.revision
+        {
+            self.report(
+                "This Live source changed. Copy your draft or revert to the current project text.",
+                cx,
+            );
+            return;
+        }
+        let text = draft.input.read(cx).text().to_string();
+        if text == draft.base {
+            return;
+        }
+        let edit = draft.edit(text.clone());
+        if self.apply(&scope, edit, window, cx)
+            && let Some(draft) = self.draft_mut(code)
+        {
+            draft.base = text;
+        }
+        cx.notify();
+    }
+
+    fn revert_text(&mut self, code: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.owns_frame(window, cx) {
+            return;
+        }
+        if code {
+            self.code = None;
+            self.sync_code(window, cx);
+            if let Some(draft) = &self.code {
+                draft.input.focus_handle(cx).focus(window, cx);
+            }
+        } else {
+            self.score = None;
+            self.focus.focus(window, cx);
+        }
+        self.notice = None;
+        cx.notify();
+    }
+
+    fn draft(&self, code: bool) -> Option<&Draft> {
+        if code {
+            self.code.as_ref()
+        } else {
+            self.score.as_ref()
+        }
+    }
+
+    fn draft_mut(&mut self, code: bool) -> Option<&mut Draft> {
+        if code {
+            self.code.as_mut()
+        } else {
+            self.score.as_mut()
+        }
+    }
+
+    fn editor(&self, draft: &Draft, code: bool, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let dirty = draft.dirty(cx);
+        let caption = if code {
+            "Live Code is saved with the project. Live evaluation is unavailable."
+        } else {
+            "GenericScore"
+        };
+        div()
+            .id(if code {
+                "blue-live-code-editor"
+            } else {
+                "blue-live-score-editor"
+            })
+            .debug_selector(move || {
+                if code {
+                    "blue-live-code-editor".into()
+                } else {
+                    "blue-live-score-editor".into()
+                }
+            })
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .flex_1()
+            .gap(unit(4.))
+            .child(div().text_size(unit(12.)).child(caption))
+            .child(
+                div()
+                    .min_h_0()
+                    .flex_1()
+                    .border_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .child(Editor::new(&draft.input).size_full().aria_label(if code {
+                        "Blue Live code editor"
+                    } else {
+                        "Live score editor"
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(unit(6.))
+                    .child(
+                        button("blue-live-apply-text", "Apply")
+                            .disabled(!dirty)
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.apply_text(code, window, cx)
+                            })),
+                    )
+                    .child(
+                        button(
+                            "blue-live-revert-text",
+                            if code { "Revert" } else { "Close" },
+                        )
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| this.revert_text(code, window, cx),
+                        )),
+                    )
+                    .when(code, |bar| {
+                        bar.when_some(self.notice.clone(), |bar, notice| {
+                            bar.child(div().text_color(rgb(palette::DANGER)).child(notice))
+                        })
+                    }),
+            )
+    }
+
+    pub(super) fn code_view(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .min_h_0()
+            .children(self.code.as_ref().map(|draft| {
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(self.editor(draft, true, cx).into_any_element())
+            }))
+    }
+
+    pub(super) fn score_view(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        self.score.as_ref().map(|draft| {
+            div()
+                .flex()
+                .flex_col()
+                .h(unit(158.))
+                .flex_none()
+                .border_t_1()
+                .border_color(rgb(palette::SURFACE_EDGE))
+                .bg(rgb(palette::SURFACE))
+                .p(unit(6.))
+                .child(self.editor(draft, false, cx))
+                .into_any_element()
+        })
+    }
+}

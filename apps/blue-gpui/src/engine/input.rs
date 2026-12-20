@@ -20,6 +20,7 @@ pub(crate) struct Port(Arc<Mutex<Queue>>, Option<u64>);
 
 #[derive(Debug, Default)]
 struct Queue {
+    document: Option<(String, u32)>,
     epoch: u64,
     accepting: bool,
     panic: bool,
@@ -28,6 +29,7 @@ struct Queue {
 
 #[derive(Debug)]
 struct Job {
+    epoch: u64,
     owner: u64,
     held: Option<Arc<AtomicBool>>,
     notes: Vec<ManagedInputNote>,
@@ -48,6 +50,34 @@ impl Drop for Press {
 }
 
 impl Port {
+    pub(crate) fn for_document(document: &blue_data::project::ProjectDocument) -> Self {
+        let port = Self::default();
+        port.bind(document);
+        port
+    }
+
+    pub(crate) fn bind(&self, document: &blue_data::project::ProjectDocument) {
+        if let Ok(mut q) = self.0.lock() {
+            q.document = Some((document.document_id().to_owned(), document.revision()));
+            q.epoch = q.epoch.wrapping_add(1);
+            q.jobs.clear();
+        }
+    }
+
+    pub(crate) fn trigger(&self, batch: blue_data::project::BlueLiveBatch) -> Result<(), String> {
+        let notes = batch
+            .notes
+            .into_iter()
+            .map(|note| ManagedInputNote {
+                instrument: Field::Number(note.instrument),
+                onset_seconds: note.onset_seconds,
+                duration_seconds: note.duration_seconds,
+                pfields: note.pfields.into_iter().map(Field::Number).collect(),
+            })
+            .collect();
+        self.enqueue(notes, None, Some((batch.document, batch.revision)))
+    }
+
     pub(crate) fn same_run(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0) && self.1 == other.1
     }
@@ -74,7 +104,7 @@ impl Port {
             duration_seconds: -1.,
             pfields: vec![Field::Number(pitch), Field::Number(velocity)],
         };
-        self.enqueue(vec![note], Some(held.clone()))?;
+        self.enqueue(vec![note], Some(held.clone()), None)?;
         Ok(Press(held))
     }
 
@@ -82,20 +112,35 @@ impl Port {
         &self,
         notes: Vec<ManagedInputNote>,
         held: Option<Arc<AtomicBool>>,
+        expected: Option<(String, u32)>,
     ) -> Result<(), String> {
         let mut queue = self.0.lock().map_err(|_| "Input is unavailable.")?;
+        if expected.is_some() && expected != queue.document {
+            return Err("The Live project changed before the trigger.".into());
+        }
         if !self.accepts(&queue) {
             return Err("Turn on Project Audio and wait for it to be ready.".into());
+        }
+        if notes.is_empty() {
+            return Ok(());
         }
         if queue.jobs.len() >= PENDING {
             return Err("Too many pending notes.".into());
         }
+        let epoch = queue.epoch;
         queue.jobs.push(Job {
+            epoch,
             owner: next_run(),
             held,
             notes,
         });
         Ok(())
+    }
+
+    fn current_job(&self, job: &Job) -> bool {
+        self.0
+            .lock()
+            .is_ok_and(|q| self.accepts(&q) && q.epoch == job.epoch)
     }
 
     pub(crate) fn all_notes_off(&self) {
@@ -175,7 +220,7 @@ impl Performer {
                 .held
                 .as_ref()
                 .is_some_and(|h| !h.load(Ordering::Acquire))
-                || !self.port.ready()
+                || !self.port.current_job(&job)
             {
                 continue;
             }
@@ -226,6 +271,17 @@ impl Drop for Performer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rebind_revokes_drained_input_as_well_as_queued_notes() {
+        let port = Port::default();
+        let _worker = Performer::new(port.clone());
+        let _press = port.press(1, 440., 0.1).unwrap();
+        let job = port.0.lock().unwrap().jobs.pop().unwrap();
+        assert!(port.current_job(&job));
+        port.bind(&blue_data::project::ProjectDocument::default());
+        assert!(!port.current_job(&job));
+    }
+
     #[test]
     fn stale_device_cannot_replay_after_the_worker_consumed_panic() {
         let port = Port::default();

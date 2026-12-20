@@ -32,6 +32,7 @@ mod processors;
 mod render;
 use generators::PatternGrid;
 use processors::Chain;
+pub(super) use render::{LiveVoice, live_generic_notes};
 use std::collections::{HashMap, HashSet};
 
 use super::instrument::GenericInstrument;
@@ -1143,6 +1144,13 @@ impl Object {
 
     pub(super) fn swap_clip_color(&mut self, value: i32) -> i32 {
         std::mem::replace(&mut self.basic.background_color, value)
+    }
+
+    pub(super) fn copy_live_generic(&self) -> Option<Self> {
+        self.clip_score_text()?;
+        let mut copy = self.clone();
+        copy.basic.start = Coordinate::beats(0.);
+        Some(copy)
     }
 
     pub(super) fn clip_score_text(&self) -> Option<&str> {

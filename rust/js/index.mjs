@@ -350,6 +350,22 @@ export class BlueProject {
     return this.#current().midiInputTarget();
   }
 
+  blueLive() {
+    return JSON.parse(this.#current().blueLive());
+  }
+
+  applyBlueLive(patch) {
+    const changed = this.#current().applyBlueLive(JSON.stringify(projectEditData(patch)));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
+  prepareBlueLiveTrigger(request) {
+    return JSON.parse(
+      this.#current().prepareBlueLiveTrigger(JSON.stringify(projectEditData(request))),
+    );
+  }
+
   clipsSnapshot() {
     return JSON.parse(this.#current().clipsSnapshot());
   }

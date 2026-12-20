@@ -21,6 +21,9 @@ export interface ProjectBindings {
     applyMidiInput(patch: string): boolean;
     mapMidiInput(key: number, velocity: number): string;
     midiInputTarget(): number;
+    blueLive(): string;
+    applyBlueLive(patch: string): boolean;
+    prepareBlueLiveTrigger(request: string): string;
     clipsSnapshot(): string;
     clipsClipText(slot: string, id: string): string;
     copyClipXml(slot: string, id: string): string;
@@ -181,6 +184,53 @@ export type MidiInputPatch = {
   revision: number;
   edit: MidiInputEdit;
 };
+
+export type BlueLiveSlot = { column: number; row: number };
+export type BlueLiveCell = {
+  slot: BlueLiveSlot;
+  id: string;
+  enabled: boolean;
+  name: string;
+  kind: string;
+  scoreText: string | null;
+};
+export type BlueLiveSet = { name: string; ids: string[] };
+export type BlueLiveSnapshot = {
+  document: string;
+  revision: number;
+  columns: number;
+  rows: number;
+  cells: BlueLiveCell[];
+  sets: BlueLiveSet[];
+  tempo: number;
+  repeat: number;
+  repeatEnabled: boolean;
+  liveCodeText: string;
+};
+export type BlueLiveEdit =
+  | { kind: 'create'; slot: BlueLiveSlot }
+  | { kind: 'paste'; xml: string; slot: BlueLiveSlot }
+  | { kind: 'setEnabled'; id: string; enabled: boolean }
+  | { kind: 'setScoreText'; id: string; text: string }
+  | { kind: 'clear'; id: string }
+  | { kind: 'move' | 'copy'; id: string; slot: BlueLiveSlot }
+  | { kind: 'insertRow' | 'removeRow' | 'insertColumn' | 'removeColumn'; index: number }
+  | { kind: 'setTempo'; tempo: number }
+  | { kind: 'setRepeat'; repeat: number }
+  | { kind: 'setRepeatEnabled'; enabled: boolean }
+  | { kind: 'setLiveCode'; text: string }
+  | { kind: 'saveSet'; name: string }
+  | { kind: 'applySet' | 'removeSet'; index: number }
+  | { kind: 'moveSet'; from: number; to: number };
+export type BlueLivePatch = { document: string; revision: number; edit: BlueLiveEdit };
+export type BlueLiveTrigger = { kind: 'selected'; id: string } | { kind: 'enabled' };
+export type BlueLiveNote = {
+  instrument: number;
+  onsetSeconds: number;
+  durationSeconds: number;
+  pfields: number[];
+};
+export type BlueLiveBatch = { document: string; revision: number; notes: BlueLiveNote[] };
 
 export type ProjectProperties = {
   title: string;
@@ -1531,6 +1581,9 @@ export class BlueProject {
   applyMidiInput(patch: MidiInputPatch): boolean;
   mapMidiInput(key: number, velocity: number): [pitch: number, amplitude: number];
   midiInputTarget(): number;
+  blueLive(): BlueLiveSnapshot;
+  applyBlueLive(patch: BlueLivePatch): boolean;
+  prepareBlueLiveTrigger(request: BlueLiveTrigger): BlueLiveBatch;
   clipsSnapshot(): ClipsSnapshot;
   clipsClipText(slot: ClipsSlot, id: string): string;
   copyClipXml(slot: ClipsSlot, id: string): string;

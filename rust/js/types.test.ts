@@ -9,6 +9,8 @@ import {
   type AutomationPointEdit,
   type AutomationRangePatch,
   type AutomationRangePreview,
+  type BlueLiveBatch,
+  type BlueLivePatch,
   type BlueX7Edit,
   type BsbEdit,
   type BsbInterface,
@@ -98,6 +100,17 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyMidiInput({ ...midiEdit, edit: { keyMapping: 'Direct Channel' } });
       // @ts-expect-error Authored constants retain their text.
       project.applyMidiInput({ ...midiEdit, edit: { ampConstant: 0.25 } });
+      const live = project.blueLive();
+      const liveEdit: BlueLivePatch = {
+        document: live.document,
+        revision: live.revision,
+        edit: { kind: 'create', slot: { column: 0, row: 0 } },
+      };
+      const changedLive: boolean = project.applyBlueLive(liveEdit);
+      const liveBatch: BlueLiveBatch = project.prepareBlueLiveTrigger({ kind: 'enabled' });
+      void [changedLive, liveBatch];
+      // @ts-expect-error Selection is by a persistent Live object ID.
+      project.prepareBlueLiveTrigger({ kind: 'selected', row: 0 });
       const { document: clipsDocument, revision: gridRevision } = project.clipsSnapshot();
       const bin = { sceneId: 's', groupId: 'g', trackId: 't' };
       const clipText: string = project.clipsClipText(bin, 'c');

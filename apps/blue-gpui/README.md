@@ -928,6 +928,12 @@ as read-only Csound text. Each Test starts a fresh helper, so project
 on-load definitions are unavailable in the preview. Cancel stops the
 helper and discards its result. JavaScript execution is unavailable.
 
+## Perform with Blue Live
+
+Choose **Window → Blue Live** or press Cmd/Ctrl+8. Select an empty Live Space cell and press Enter to add a GenericScore. Press Enter again to edit it. Apply or revert text in its editor before saving. The cell menu controls whether it participates in **Trigger**. **Trigger Selected** plays one cell. Turn on Project Audio before playing. **Repeat** schedules the enabled cells according to Live tempo and beat count. All Notes Off cancels the current repeat.
+
+The current input profile accepts batches of up to 64 numeric notes for one compatible fixed instrument. Unsupported batches fail together. Saved sets recall enabled cells. Live Code is stored with the project and is not executed.
+
 ## Play the virtual keyboard
 
 Open **Window → MIDI Input** to set key and velocity mappings or load a Scala scale. Apply a constant with Enter or cancel with Escape. Turn on **Project Audio**, then open **Window → Virtual Keyboard**. Direct Channel must match a qualified numeric input instrument (1–16) on a supported scheduled or Clips project. All Notes Off releases managed voices. Stop or turn off Project Audio to end the performance.

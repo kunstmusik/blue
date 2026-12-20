@@ -4,6 +4,14 @@ use super::xml::{Element, Result, Writer};
 use super::{Issue, score::Object};
 use std::collections::HashSet;
 
+mod editing;
+pub(super) use editing::BlueLiveAction;
+pub use editing::{
+    BlueLiveCell, BlueLiveEdit, BlueLivePatch, BlueLiveSet, BlueLiveSlot, BlueLiveSnapshot,
+};
+mod trigger;
+pub use trigger::{BlueLiveBatch, BlueLiveNote, BlueLiveTrigger, BlueLiveTriggerRequest};
+
 const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 type Grid = Vec<Vec<Option<LiveObject>>>;
@@ -327,6 +335,19 @@ fn read_live_grid(
 }
 
 impl LiveData {
+    pub(super) fn reserved_ids(&self) -> impl Iterator<Item = &str> {
+        self.bins
+            .iter()
+            .flatten()
+            .flatten()
+            .map(|object| object.id.as_str())
+            .chain(
+                self.sets
+                    .iter()
+                    .flat_map(|set| set.ids.iter().map(String::as_str)),
+            )
+    }
+
     pub(super) fn sounds(&self) -> impl Iterator<Item = &Object> {
         self.bins
             .iter()

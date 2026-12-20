@@ -334,3 +334,54 @@ fn project_audio_parks_score_and_plays_only_virtual_keys(cx: &mut TestAppContext
     assert!(samples.iter().filter(|v| **v > 0.05).count() > 3000);
     assert!(samples[samples.len() - 6000..].iter().all(|v| *v < 1e-6));
 }
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_plays_an_enabled_live_cell_and_panics_repeat(cx: &mut TestAppContext) {
+    let live = r#"<liveData><commandLineEnabled>false</commandLineEnabled><commandLineOverride>false</commandLineOverride><tempo>120</tempo><repeat>1</repeat><liveObjectBins columns="1" rows="1"><bin><liveObject uniqueId="tone"><enabled>true</enabled><soundObject type="blue.soundObject.GenericScore"><name>Tone</name><startTime type="BEATS"><csoundBeats>0</csoundBeats></startTime><subjectiveDuration type="BEATS"><csoundBeats>1</csoundBeats></subjectiveDuration><timeBehavior>0</timeBehavior><score>i1 0 0.3 440 0.15</score></soundObject></liveObject></bin></liveObjectBins></liveData></blueData>"#;
+    let (dir, _, input) = editable(&FIXTURE.replace("</blueData>", live));
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("live.pcm");
+    let player = capture(&shell, cx, &pcm);
+    cx.dispatch_action(crate::ShowBlueLive);
+    cx.run_until_parked();
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        drive(cx);
+        if cx.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(player.active(), "{}", player.messages());
+            player.clips_status().is_some_and(|s| s.input.ready())
+        }) {
+            break;
+        }
+        assert!(Instant::now() < deadline);
+    }
+    let wait = |cx: &mut VisualTestContext, millis| {
+        let stop = Instant::now() + Duration::from_millis(millis);
+        while Instant::now() < stop {
+            drive(cx);
+        }
+    };
+    wait(cx, 200);
+    click_transport(cx, "blue-live-trigger");
+    wait(cx, 350);
+    click_transport(cx, "blue-live-repeat");
+    wait(cx, 900);
+    click_transport(cx, "blue-notes-off");
+    wait(cx, 850);
+    cx.update(|_, cx| assert!(player.read(cx).active(), "{}", player.read(cx).messages()));
+    click_transport(cx, "blue-audio");
+    let data = fs::read(pcm).unwrap();
+    let samples = data[16..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|s| f64::from_le_bytes(s[..8].try_into().unwrap()).abs())
+        .collect::<Vec<_>>();
+    assert!(samples.len() > 80000);
+    assert!(samples[..4000].iter().all(|v| *v < 1e-6));
+    assert!(samples.iter().filter(|v| **v > 0.05).count() > 7500);
+    assert!(samples[samples.len() - 28000..].iter().all(|v| *v < 1e-6));
+}

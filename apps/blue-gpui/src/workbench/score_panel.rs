@@ -619,7 +619,7 @@ impl Workbench {
                 || self.mixer_editing(cx)
                 || self.score_editor_draft(cx)
                 || self.property_draft(cx)
-                || self.midi_dirty(cx)
+                || self.performance_dirty(cx)
                 || self.project_properties_dirty(cx)
                 || editor.pending(cx)
                 || editor.history().is_some_and(|h| h.dirty());

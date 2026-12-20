@@ -31,6 +31,7 @@ mod snap;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
 mod arrangement;
+mod blue_live;
 mod bsb;
 mod effects;
 pub(crate) mod files;
@@ -225,6 +226,7 @@ enum EditOwner<'a> {
     Project,
     ProjectProperties,
     MidiInput,
+    BlueLive,
     Orchestra,
     Opcode,
     MixerField,
@@ -246,6 +248,7 @@ pub struct Workbench {
     timeline: Option<Entity<Timeline>>,
     orchestra: Option<Entity<Orchestra>>,
     opcodes: Option<Entity<opcodes::OpcodePanel>>,
+    blue_live: Option<Entity<blue_live::BlueLive>>,
     midi: Option<Entity<midi::Midi>>,
     keyboard: Option<Entity<keyboard::Keyboard>>,
     mixer: Option<Entity<mixer::MixerPanel>>,
@@ -340,6 +343,7 @@ impl Workbench {
         let mut opcodes = None;
         let mut keyboard = None;
         let mut midi = None;
+        let mut blue_live = None;
         let mut mixer = None;
         let mut project_panels = None;
         let mut project_properties = None;
@@ -458,6 +462,23 @@ impl Workbench {
                             cx,
                         )
                     });
+                    let live_owner = cx.weak_entity();
+                    let live = cx.new(|cx| {
+                        blue_live::BlueLive::new(
+                            preview.clone(),
+                            live_owner,
+                            player.clone(),
+                            window,
+                            cx,
+                        )
+                    });
+                    center.push(pane(
+                        PanelKey::BlueLive,
+                        live.clone(),
+                        PaneFocus::TrackContainer,
+                        cx,
+                    ));
+                    blue_live = Some(live);
                     center.push(pane(PanelKey::Clips, clips, PaneFocus::TrackContainer, cx));
                     let keys =
                         cx.new(|cx| keyboard::Keyboard::new(preview.clone(), player.clone(), cx));
@@ -651,6 +672,7 @@ impl Workbench {
             opcodes,
             keyboard,
             midi,
+            blue_live,
             mixer,
             effects: Default::default(),
             project_panels,

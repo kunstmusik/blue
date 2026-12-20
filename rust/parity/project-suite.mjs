@@ -12,6 +12,7 @@ import { processorCases7 } from './processors7.mjs';
 import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
+import { blueLiveCases, blueLiveReference } from './blue-live.mjs';
 import { markerCases, markerReference } from './markers18.mjs';
 import { projectOpcodeCases, projectOpcodeReference } from './project-opcodes.mjs';
 import { placementCases, placementReference } from './placement19.mjs';
@@ -355,6 +356,16 @@ export function projectSuite(matches, prefixes = new Map()) {
       expected.push({
         report: { ok: true, diagnostics: [] },
         scoreTiming: scoreTimingReference(project, scoreTimingSteps, load),
+      });
+    } else if (options?.blueLiveCase) {
+      const { blueLiveCase } = options;
+      const project = load(xml);
+      const prefix = prefixes.get(name) ?? randomUUID();
+      if (!xml.includes('<mixer')) assignIds(project, prefix);
+      cases.push({ name, xml, edit: {}, prefix, blueLiveCase });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        live: blueLiveReference(project, blueLiveCase),
       });
     } else if (options?.midiInputSteps) {
       const { midiInputSteps } = options;
@@ -1042,6 +1053,7 @@ for (const [category, suites] of Object.entries({
   orchestra: [orchestraCases, arrangementCases, widgetCases, mixerCases, trackInstrumentCases],
   playback: [
     playbackCases,
+    blueLiveCases,
     preparedTrackCases,
     meterCases,
     automationPlaybackCases,
@@ -1217,6 +1229,7 @@ function verifyProjects(host, results, cases, expected) {
       reference?.automation ||
       reference?.projectSource ||
       reference?.midiInput ||
+      reference?.live ||
       reference?.launcher ||
       reference?.clips ||
       reference?.scoreTiming ||

@@ -168,6 +168,7 @@ fn window_menu_has_only_registered_commands() {
                 PanelKey::GlobalOrchestra,
                 PanelKey::GlobalScore,
                 PanelKey::ProjectProperties,
+                PanelKey::BlueLive,
                 PanelKey::Clips,
                 PanelKey::Generated,
                 PanelKey::Source,

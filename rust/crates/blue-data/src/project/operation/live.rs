@@ -54,7 +54,7 @@ impl Candidate {
 impl UndoOperation {
     pub(super) fn live_edit_candidate(&self, document: &ProjectDocument) -> Candidate {
         let kind = match self {
-            Self::MidiInput(_) => Some(LiveEdit::ManagedInput),
+            Self::MidiInput(_) | Self::BlueLive(_) => Some(LiveEdit::ManagedInput),
             Self::Mixer(MixerAction::Edit(edit)) => match edit {
                 MixerEdit::SetChannelLevel { .. }
                 | MixerEdit::SetPanValue { .. }
