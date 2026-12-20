@@ -1,5 +1,5 @@
 use super::{EXAMPLE, csd, load, move_note, operation, set_properties, xml};
-use blue_data::project::{ChangeKind, EditError, PianoRollEdit, PianoRollPatch};
+use blue_data::project::{ChangeKind, EditError, PianoRollEdit, PianoRollPatch, ProjectDocument};
 use serde_json::json;
 
 fn import_scale(text: impl Into<String>) -> PianoRollEdit {
@@ -392,4 +392,60 @@ fn scale_patch_accepts_only_named_import_text_and_empty_reset() {
         rejected["op"] = op;
         assert!(serde_json::from_value::<PianoRollPatch>(rejected).is_err());
     }
+}
+
+#[test]
+fn historical_scale_placeholder_preserves_tuning_and_normalizes_once() {
+    let original = load(EXAMPLE);
+    let canonical = xml(&original);
+    let historical = canonical.replacen("<scale>", "<scale> \t\n</scale><scale>", 1);
+    let mut document = ProjectDocument::default();
+    let report = document.load_xml(&historical, "legacy.blue", "legacy");
+    assert!(report.ok, "{report:?}");
+    let warning = report
+        .diagnostics
+        .iter()
+        .find(|d| d.issue.code == "SL-H10")
+        .unwrap();
+    assert_eq!(warning.issue.severity, "warning");
+    assert!(warning.issue.path.ends_with("/scale[1]"));
+    assert_eq!(xml(&document), canonical);
+    assert_eq!(csd(&document), csd(&original));
+
+    let reopened = document.load_xml(&canonical, "saved.blue", "reopened");
+    assert!(reopened.ok, "{reopened:?}");
+    assert!(
+        reopened
+            .diagnostics
+            .iter()
+            .all(|d| d.issue.code != "SL-H10")
+    );
+    assert_eq!(xml(&document), canonical);
+}
+
+#[test]
+fn historical_scale_warning_and_error_keep_original_paths_and_document() {
+    let mut document = load(EXAMPLE);
+    let before = xml(&document);
+    let state = document.history_state();
+    let revision = document.revision();
+    let targets = document.piano_roll_targets();
+    let input = before.replacen("<scale>", "<scale/><scale>", 1).replacen(
+        "<baseFrequency>",
+        "<baseFrequency>-",
+        1,
+    );
+    let report = document.load_xml(&input, "broken.blue", "rejected");
+    assert!(!report.ok);
+    let [.., warning, error] = report.diagnostics.as_slice() else {
+        panic!("missing migration diagnostics: {report:?}");
+    };
+    assert_eq!(warning.issue.code, "SL-H10");
+    assert!(warning.issue.path.ends_with("/scale[1]"));
+    assert_eq!(error.issue.code, "value");
+    assert!(error.issue.path.ends_with("/scale[2]/baseFrequency[1]"));
+    assert_eq!(xml(&document), before);
+    assert_eq!(document.history_state(), state);
+    assert_eq!(document.revision(), revision);
+    assert_eq!(document.piano_roll_targets(), targets);
 }

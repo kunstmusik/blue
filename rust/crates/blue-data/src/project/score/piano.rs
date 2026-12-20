@@ -16,7 +16,7 @@ use super::super::{
     timing::{DISPLAYS, SNAP_VALUES, nearest_snap, ruler_interval},
     xml::number,
 };
-use super::{Element, MAX_SCORE_EVENT_BYTES, Result, Writer};
+use super::{Element, Issue, MAX_SCORE_EVENT_BYTES, Result, Writer};
 use std::borrow::Cow;
 
 pub(super) const FIELDS: &[&str] = &[
@@ -102,6 +102,44 @@ fn note_template_override<'a>(template: &'a str, inherited: &str) -> Option<&'a 
     (!template.is_empty() && template != inherited).then_some(template)
 }
 
+// SL-H10: a historical TypeScript writer emitted an empty scale before
+// the actual tuning. Keep both original paths for diagnostics.
+fn read_scale(node: &Element, warnings: &mut Vec<Issue>) -> Result<Scale> {
+    let mut scales = node.many("scale");
+    let Some(first) = scales.next() else {
+        return Ok(Scale::default());
+    };
+    let Some(second) = scales.next() else {
+        return Scale::read(first);
+    };
+    if scales.next().is_some()
+        || !first.attributes.is_empty()
+        || !first.children.is_empty()
+        || !first.content.chars().all(is_ecmascript_whitespace)
+        || second.children.is_empty()
+    {
+        return Err(second.issue(
+            "cardinality",
+            None,
+            None,
+            "Duplicate piano-roll scales.",
+            "Keep one populated scale.",
+        ));
+    }
+    warnings.push(
+        first
+            .issue(
+                "SL-H10",
+                None,
+                None,
+                "Historical empty serializer scale placeholder normalized.",
+                "Empty serializer placeholder removed; the populated scale is preserved.",
+            )
+            .warning(),
+    );
+    Scale::read(second)
+}
+
 fn integer(node: &Element, name: &str, default: i64, min: i64, max: i64) -> Result<i64> {
     Ok(node
         .one(name)
@@ -142,7 +180,7 @@ impl Piano {
         self.events.len()
     }
 
-    pub fn read(n: &Element) -> Result<Self> {
+    pub fn read(n: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         let template = n.string_or("noteTemplate", DEFAULT_NOTE_TEMPLATE)?;
         let mut defs: Vec<PianoFieldDefinition> = vec![];
         for f in n.many("fieldDef") {
@@ -314,11 +352,6 @@ impl Piano {
         Ok(Self {
             template,
             instrument: n.string_or("instrumentId", "1")?,
-            scale: n
-                .one("scale")
-                .map(Scale::read)
-                .transpose()?
-                .unwrap_or_default(),
             method: integer(n, "pchGenerationMethod", 0, 0, 2)?,
             transpose: integer(n, "transposition", 0, i32::MIN.into(), i32::MAX.into())?,
             pixel: integer(n, "pixelSecond", 64, 1, i32::MAX.into())?,
@@ -330,6 +363,7 @@ impl Piano {
             historical_ruler: n.one("timeUnit").map(ruler_interval).transpose()?,
             secondary: display("secondaryTimeDisplay", "TIME")?,
             secondary_enabled: n.bool_or("secondaryRulerEnabled", false)?,
+            scale: read_scale(n, warnings)?,
             defs,
             events,
         })

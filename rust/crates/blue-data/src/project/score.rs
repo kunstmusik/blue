@@ -943,11 +943,15 @@ impl Object {
         if kind == "ObjectBuilder" {
             attrs.push("editEnabled");
         }
-        node.shape(
-            &attrs,
-            &fields,
-            &["soundLayer", "pianoNote", "fieldDef", "line", "zakline"],
-        )?;
+        let repeated: &[&str] = match kind {
+            "PolyObject" => &["soundLayer"],
+            "LineObject" => &["line"],
+            "ZakLineObject" => &["zakline"],
+            // PianoRoll validates the historical two-scale form itself.
+            "PianoRoll" => &["pianoNote", "fieldDef", "scale"],
+            _ => &[],
+        };
+        node.shape(&attrs, &fields, repeated)?;
         let mut basic = SoundObjectFields::read(
             node,
             name,
@@ -1084,7 +1088,7 @@ impl Object {
                 if node.one("repeatPoint").is_none() {
                     basic.repeat = Some(Coordinate::beats(4.));
                 }
-                Content::Piano(Box::new(piano::Piano::read(node)?))
+                Content::Piano(Box::new(piano::Piano::read(node, warnings)?))
             }
             "PatternObject" => Content::Pattern(PatternGrid::read(node)?),
             _ => unreachable!(),

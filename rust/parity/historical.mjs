@@ -6,16 +6,43 @@ const phrase =
 const group = `<soundObject type="blue.soundObject.PolyObject"><heightIndex>2</heightIndex>${fields}<soundLayer>${phrase}</soundLayer></soundObject>`;
 const roll =
   '<soundObject type="blue.soundObject.PianoRoll"><timeUnit>10</timeUnit><snapValue>0.5</snapValue><timeDisplay>0</timeDisplay><pixelSecond>128</pixelSecond></soundObject>';
+// SL-H10 is local to PianoRoll. Distinguish a retained tuning from 12TET defaults.
+const tuning =
+  '<scale><scaleName>Study</scaleName><baseFrequency>200</baseFrequency><octave>3</octave><ratios><ratio>1</ratio><ratio>1.5</ratio></ratios></scale>';
+const scaleCases = [
+  ['invalid pixel size before placeholder', '<pixelSecond>0</pixelSecond><scale/>' + tuning, true],
+  ['single empty', '<scale/>'],
+  ['single populated', tuning],
+  ['placeholder', '<scale/>' + tuning],
+  ['blank first', '<scale> \t\n\uFEFF</scale>' + tuning],
+  ['authored first', tuning + tuning, true],
+  ['reversed', tuning + '<scale/>', true],
+  ['two empty', '<scale/><scale/>', true],
+  ['first with attributes', '<scale name="saved"/>' + tuning, true],
+  ['first with text', '<scale>saved</scale>' + tuning, true],
+  ['first with a child', '<scale><scaleName/></scale>' + tuning, true],
+  ['third scale', '<scale/>' + tuning + '<scale/>', true],
+  ['invalid ratios', '<scale/><scale><ratios/></scale>', true],
+].map(([name, scales, reject]) => [
+  name,
+  `<soundObject type="blue.soundObject.PianoRoll"><subjectiveDuration>1</subjectiveDuration>${scales}<noteTemplate>i1 &lt;START&gt; &lt;DUR&gt; &lt;FREQ&gt; 0.2</noteTemplate><pianoNote><scaleDegree>1</scaleDegree></pianoNote></soundObject>`,
+  reject,
+]);
+
 export const historicalResources = [
   ['soundObject', group],
   ['soundObject', group.replace('<timeUnit>', '<timeState/><timeUnit>'), true],
   ['soundObject', group.replace('>5<', '>-1<'), true],
   ['soundObject', roll],
   ['soundObject', roll.replace('>10<', '>0<'), true],
+  ...scaleCases.map(([, xml, reject]) => ['soundObject', xml, reject]),
 ];
 
 export function historicalCases({ add, sparse }) {
   const test = (name, xml, reject = false) => add('historical ' + name, xml, { reject });
+  for (const [name, xml, reject] of scaleCases) {
+    test('PianoRoll scale ' + name, sparse.replace('</soundLayer>', xml + '</soundLayer>'), reject);
+  }
   const score = (data) => sparse.replace('<score>', '<score>' + data);
   const poly = (data) => sparse.replace('<startTime ', data + '<startTime ');
   const tempo =

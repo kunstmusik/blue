@@ -1,7 +1,7 @@
 // Read-only compatibility inventory. Never compile a project or invoke scripts.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
@@ -98,6 +98,15 @@ async function inventory(page) {
       await wasm.default();
     });
   }
+  // A historical TypeScript writer emitted two PianoRoll scales. Keep this
+  // regression separate from the bundled examples and their published counts.
+  const smoke = await inspect(readFileSync(join(root, 'fixtures/smoke-test.blue'), 'utf8'), page);
+  assert.ok(smoke.original.ok && smoke.canonical.ok, JSON.stringify(smoke));
+  assert.deepEqual(
+    smoke.original.diagnostics.map((d) => d.code),
+    ['SL-H10'],
+  );
+  assert.deepEqual(smoke.canonical.diagnostics, []);
   const { rows, unique } = await visitExamples((xml) => inspect(xml, page));
   for (const row of rows) {
     for (const key of ['original', 'canonical']) {
