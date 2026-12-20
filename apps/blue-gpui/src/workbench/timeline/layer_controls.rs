@@ -231,6 +231,7 @@ impl Timeline {
         self.gesture = None;
         self.marker_activity = None;
         self.cancel_placement(cx);
+        self.cancel_curve_gesture(cx);
         self.structure_generation += 1;
         self.cancel_automation(cx);
         true

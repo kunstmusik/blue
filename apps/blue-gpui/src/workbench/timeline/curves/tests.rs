@@ -206,7 +206,7 @@ fn timeline_line_modes_suspend_placement_in_docked_and_floating_score(cx: &mut T
     use crate::workbench::timeline::tests::{click, setup};
     use gpui_kit::MouseButton::{Left, Right};
 
-    let (_dir, shell, project, mut main) = setup(cx, &automation_xml("LINEAR", "-1"));
+    let (_dir, shell, project, mut main) = setup(cx, STUDY);
     let (panel, timeline) = cx.read(|cx| {
         let shell = shell.read(cx);
         (
@@ -228,6 +228,10 @@ fn timeline_line_modes_suspend_placement_in_docked_and_floating_score(cx: &mut T
     };
     let revision = |cx: &App| project.read(cx).history().unwrap().document().revision();
     click(&mut main, first);
+    main.update(|window, cx| window.focus(&timeline.read(cx).surface_focus(), cx));
+    main.simulate_keystrokes(&format!("{primary}-c"));
+    main.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).has_score_clipboard()));
     let before = cx.read(revision);
     let selected = cx.read(|cx| project.read(cx).score_selection().to_vec());
     assert_eq!(selected.len(), 1);
@@ -275,10 +279,7 @@ fn timeline_line_modes_suspend_placement_in_docked_and_floating_score(cx: &mut T
                 cx.read(|cx| project.read(cx).score_selection().to_vec()),
                 selected
             );
-            assert_eq!(
-                cx.read(|cx| project.read(cx).has_score_clipboard()),
-                floating
-            );
+            assert!(cx.read(|cx| project.read(cx).has_score_clipboard()));
             assert_eq!(view.debug_bounds(first).unwrap(), block);
         }
         click(view, "score-mode-score");

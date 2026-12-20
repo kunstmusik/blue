@@ -1253,6 +1253,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         pianoRollSteps,
         arrangementSteps,
         automation,
+        automationPointSteps,
         automationPlayback,
         mixerSteps,
         meters,
@@ -1312,13 +1313,38 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             )
           )
             throw new Error('No assignment');
-          const after = state();
+          const states = [before, state()];
+          const target = () =>
+            JSON.parse(handle.automationSnapshot()).parameters.find((p) => p.id === id);
+          for (const step of automationPointSteps ?? []) {
+            const revision = handle.revision();
+            const previous = states.at(-1);
+            const patch = JSON.stringify({
+              document,
+              revision,
+              layer: layers[0].id,
+              op: { owner, id, ...step },
+            });
+            const preview = JSON.parse(handle.previewAutomationPoints(patch));
+            if (handle.saveXml() !== previous.xml || handle.revision() !== revision)
+              throw new Error('Automation preview published');
+            const changed = JSON.stringify(preview) !== JSON.stringify(target().points);
+            if (handle.applyAutomation(patch) !== changed)
+              throw new Error('Automation point no-op mismatch');
+            if (JSON.stringify(preview) !== JSON.stringify(target().points))
+              throw new Error('Automation point preview differs from commit');
+            if (changed) expectError(() => handle.previewAutomationPoints(patch));
+            else if (handle.revision() !== revision)
+              throw new Error('No-op automation point changed the revision');
+            states.push(state());
+          }
+          const last = states.at(-1);
           if (
-            !JSON.parse(handle.loadXml(after.xml, name, prefix)).ok ||
-            JSON.stringify(state()) !== JSON.stringify(after)
+            !JSON.parse(handle.loadXml(last.xml, name, prefix)).ok ||
+            JSON.stringify(state()) !== JSON.stringify(last)
           )
             throw new Error('Automation reload');
-          return { report, automation: [before, after] };
+          return { report, automation: states };
         }
         if (mixerSteps) return { report, mixer: exerciseMixer(handle, mixerSteps) };
         if (meters) return { report, meters: exerciseMeters(handle, name, report.diagnostics) };

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn paint(hit: &PointHit, window: &mut Window, cx: &mut App) {
-    let (beat, value) = hit.line.points[hit.index];
+    let (beat, value) = hit.value;
     let x = format!("x: {}", coordinate(beat));
     let y = value_text(value, &hit.line.unit);
     let rem = window.rem_size();

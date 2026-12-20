@@ -1,5 +1,6 @@
 import {
   BlueProject,
+  type AutomationPointEdit,
   type BsbEdit,
   type BsbInterface,
   type EffectTransfer,
@@ -48,6 +49,23 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     project.applyAutomation({ ...row, op: { type: 'color', id, owner, color: 123 } });
     project.applyAutomation({ ...row, op: { type: 'clear' } });
     project.applyAutomation({ ...row, op: { type: 'cleanup' } });
+    const points: AutomationPointEdit[] = [
+      { type: 'insertPoint', id, owner, index: 1, time: 2, value: 0.19 },
+      { type: 'movePoint', id, owner, index: 1, time: 3, value: 0.25 },
+      { type: 'deletePoint', id, owner, index: 1 },
+      { type: 'moveRange', id, owner, start: 1, end: 2, delta: 1 },
+      { type: 'scaleRange', id, owner, start: 1, end: 2, anchor: 1, factor: 2 },
+      { type: 'shiftRangeValues', id, owner, start: 1, end: 2, delta: 0.25 },
+    ];
+    for (const op of points) {
+      const preview: [number, number][] = project.previewAutomationPoints({ ...row, op });
+      void preview;
+      project.applyAutomation({ ...row, op });
+    }
+    // @ts-expect-error A move must identify the captured authored point
+    project.applyAutomation({ ...row, op: { type: 'movePoint', id, owner, time: 1, value: 0 } });
+    // @ts-expect-error Preview accepts point edits only
+    project.previewAutomationPoints({ ...row, op: { type: 'clear' } });
     // @ts-expect-error Missing owner
     project.applyAutomation({ ...row, op: { type: 'assign', id, enable: true } });
     // @ts-expect-error Trusted inverses are private

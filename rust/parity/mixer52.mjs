@@ -47,6 +47,19 @@ export function mixerCases({ add }) {
     setChannelParameterIds(channel, 'study-' + index);
   gain.value.getMixer().getMaster().getLevelParameter().setUniqueId('study-gain');
   add('score automation gain history', gain.value.saveToString(), { automation: true });
+  gain.value.getMixer().getMaster().getLevelParameter().setResolutionText('0.25');
+  add('score automation point and range history', gain.value.saveToString(), {
+    automation: true,
+    automationPointSteps: [
+      { type: 'insertPoint', index: 1, time: 1, value: 0.19 },
+      { type: 'movePoint', index: 1, time: 1.5, value: 0.44 },
+      { type: 'deletePoint', index: 1 },
+      { type: 'scaleRange', start: 0, end: 6, anchor: 0, factor: 0.5 },
+      { type: 'moveRange', start: 0, end: 3, delta: 1 },
+      { type: 'shiftRangeValues', start: 1.5, end: 2.5, delta: 0.19 },
+      { type: 'moveRange', start: 0, end: 3, delta: 0 },
+    ],
+  });
   const study = readFileSync(
     new URL('../fixtures/mixer-insert-study.blue', import.meta.url),
     'utf8',

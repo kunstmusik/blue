@@ -240,6 +240,10 @@ export class BlueProject {
     return JSON.parse(this.#current().automationSnapshot());
   }
 
+  previewAutomationPoints(patch) {
+    return JSON.parse(this.#current().previewAutomationPoints(JSON.stringify(patch)));
+  }
+
   applyAutomation(patch) {
     const changed = this.#current().applyAutomation(JSON.stringify(patch));
     if (changed) this.#active?.abort();

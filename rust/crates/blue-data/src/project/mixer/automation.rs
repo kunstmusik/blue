@@ -39,7 +39,7 @@ pub(in crate::project) struct Automation {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum Curve {
+pub(in crate::project) enum Curve {
     #[default]
     Linear,
     Step,
@@ -58,6 +58,26 @@ impl Curve {
             _ => Err(node.unsupported("automation curve")),
         }
     }
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "LINEAR" => Some(Self::Linear),
+            "STEP" => Some(Self::Step),
+            "EXPONENTIAL" => Some(Self::Exponential),
+            _ => None,
+        }
+    }
+
+    pub fn interpolate(self, time: f64, (x, y): (f64, f64), (end, value): (f64, f64)) -> f64 {
+        match self {
+            Self::Linear => (value - y) / (end - x) * (time - x) + y,
+            Self::Step => y,
+            Self::Exponential => {
+                let base = y.max(0.0001);
+                base * (value.max(0.0001) / base).powf((time - x) / (end - x))
+            }
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Linear => "LINEAR",
@@ -76,11 +96,7 @@ pub struct AutomationCurve {
 impl AutomationCurve {
     pub(in crate::project) fn from_snapshot(curve: &str, resolution: &str) -> Self {
         Self {
-            curve: match curve {
-                "STEP" => Curve::Step,
-                "EXPONENTIAL" => Curve::Exponential,
-                _ => Curve::Linear,
-            },
+            curve: Curve::from_name(curve).unwrap_or_default(),
             resolution: Resolution::decimal(resolution).unwrap_or_default(),
         }
     }
@@ -116,14 +132,7 @@ impl Curve {
         if end == x {
             return y;
         }
-        let mut result = match self {
-            Self::Linear => (value - y) / (end - x) * (time - x) + y,
-            Self::Step => y,
-            Self::Exponential => {
-                let base = y.max(0.0001);
-                base * (value.max(0.0001) / base).powf((time - x) / (end - x))
-            }
-        };
+        let mut result = self.interpolate(time, (x, y), (end, value));
         if resolution.value > 0.0 && value < y {
             result += resolution.value * 0.99;
         }
@@ -302,10 +311,9 @@ impl ParameterDefault<'_> {
                     }
                     y = self.min + y * (self.max - self.min);
                 }
-                y = y.clamp(self.min, self.max);
-                if automation.resolution.value > 0.0 && y > self.min && y < self.max {
-                    y = automation.resolution.quantize(y - self.min, false) + self.min;
-                }
+                y = automation
+                    .resolution
+                    .normalize_line_value(y, self.min, self.max);
                 if !y.is_finite() {
                     return Err(line.unsupported("nonfinite resolution snap"));
                 }

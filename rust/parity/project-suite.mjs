@@ -1,3 +1,7 @@
+import {
+  moveRangeWithAnchors,
+  scaleRangeWithAnchors,
+} from '../../packages/blue-app/src/shared/automation-range-math.ts';
 import { machineCases } from './machines10.mjs';
 import { eventCases } from './events9.mjs';
 import { trackerCases } from './tracker9.mjs';
@@ -169,6 +173,44 @@ function parameters(project, master = project.getMixer().getMaster()) {
     master.getDualPanRightParameter(),
   ];
 }
+function applyReferenceAutomationPointStep(parameter, op) {
+  const points = parameter.getPoints();
+  const clampSnap = (value) => {
+    const min = parameter.getMinimum();
+    const max = parameter.getMaximum();
+    const step = parameter.getResolution();
+    const clamped = Math.min(max, Math.max(min, value));
+    if (!(step > 0 && Number.isFinite(step))) return clamped;
+    return Math.min(max, min + Math.round((clamped - min) / step) * step);
+  };
+  switch (op.type) {
+    case 'insertPoint':
+      parameter.addPoint(op.time, clampSnap(op.value));
+      return;
+    case 'movePoint':
+      points[op.index] = { time: op.time, value: clampSnap(op.value) };
+      break;
+    case 'deletePoint':
+      points.splice(op.index, 1);
+      break;
+    case 'moveRange':
+      parameter.setPoints(moveRangeWithAnchors(points, op.start, op.end, op.delta));
+      return;
+    case 'scaleRange':
+      parameter.setPoints(scaleRangeWithAnchors(points, op.start, op.end, op.anchor, op.factor));
+      return;
+    case 'shiftRangeValues':
+      for (const point of points) {
+        if (point.time >= op.start && point.time <= op.end)
+          point.value = clampSnap(point.value + op.delta);
+      }
+      break;
+    default:
+      assert.fail('Unexpected reference point edit ' + op.type);
+  }
+  parameter.setPoints(points);
+}
+
 function load(xml, warnings = []) {
   const result = readProjectXml(xml, { kind: 'project', label: 'saved.blue' });
   assert.deepEqual(result.diagnostics, warnings);
@@ -284,6 +326,7 @@ export function projectSuite(matches, prefixes = new Map()) {
         edit: {},
         prefix: prefixes.get(name) ?? randomUUID(),
         automation: true,
+        automationPointSteps: options.automationPointSteps,
       });
       const p = load(xml);
       const parameter = p.getMixer().getMaster().getLevelParameter();
@@ -305,7 +348,12 @@ export function projectSuite(matches, prefixes = new Map()) {
       list.setSelectedParameter(parameter.getUniqueId());
       const after = state();
       assert.notEqual(before.toDiskCSD, after.toDiskCSD);
-      expected.push({ report: { ok: true, diagnostics: [] }, automation: [before, after] });
+      const automation = [before, after];
+      for (const step of options.automationPointSteps ?? []) {
+        applyReferenceAutomationPointStep(parameter, step);
+        automation.push(state());
+      }
+      expected.push({ report: { ok: true, diagnostics: [] }, automation });
     } else if (options?.mixerSteps) {
       const { mixerSteps } = options;
       cases.push({

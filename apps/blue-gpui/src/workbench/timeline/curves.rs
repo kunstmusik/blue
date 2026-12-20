@@ -1,4 +1,7 @@
-//! Score's read-only automation overlay and its frame-local point hit map.
+//! Score automation display, point hit maps and detached editing.
+mod editing;
+#[cfg(test)]
+mod editing_tests;
 mod geometry;
 mod readout;
 #[cfg(test)]
@@ -6,6 +9,7 @@ pub(super) mod tests;
 
 use super::*;
 use blue_data::project::AutomationParameter;
+use editing::{LineEditor, LineVisual, PressFrame, RowSpace};
 use geometry::{CurveSpace, Geometry, Handle};
 use gpui_kit::component::ActiveTheme;
 use std::cell::{Cell, RefCell};
@@ -37,6 +41,7 @@ impl CurveLine {
             && a.unit == b.unit
             && a.resolution == b.resolution
             && a.curve == b.curve
+            && a.fixed == b.fixed
             && a.points == b.points
     }
 }
@@ -46,6 +51,7 @@ type CurvePointer = Rc<Cell<Option<(AnyWindowHandle, Point<Pixels>)>>>;
 #[derive(Default)]
 pub(super) struct CurveDisplay {
     pub(super) mode: ScoreMode,
+    pub(super) editor: LineEditor,
     rows: HashMap<String, Rc<[CurveLine]>>,
     cache: Rc<RefCell<CurveCache>>,
     pointer: CurvePointer,
@@ -66,6 +72,7 @@ struct RowDrawing {
     origin: Point<Pixels>,
     mode: ScoreMode,
     paths: Vec<LineDrawing>,
+    preview: LineVisual,
 }
 
 struct LineDrawing {
@@ -77,11 +84,13 @@ struct LineDrawing {
 pub(super) struct CurveFrame {
     visible: RefCell<Vec<VisibleRow>>,
     hovered: RefCell<Option<PointHit>>,
+    revision: Option<(String, u32)>,
+    scroll: ScrollHandle,
 }
 
 struct VisibleRow {
     id: String,
-    clip: Bounds<Pixels>,
+    space: RowSpace,
     drawing: Rc<RowDrawing>,
 }
 
@@ -89,6 +98,7 @@ struct PointHit {
     line: Rc<AutomationParameter>,
     index: usize,
     center: Point<Pixels>,
+    value: (f64, f64),
 }
 
 impl CurveDisplay {
@@ -109,6 +119,7 @@ impl CurveDisplay {
             };
             self.rows.insert(id.to_owned(), lines);
         }
+        self.editor.retain_target(&self.rows);
     }
 
     pub(super) fn clear_pointer(&self) {
@@ -125,11 +136,21 @@ impl CurveDisplay {
         layer: &LayerKey,
         axis: Axis,
         frame: &Rc<CurveFrame>,
+        cx: &Context<Timeline>,
     ) -> Option<impl IntoElement + use<>> {
         let id = layer.to_opaque_id();
         let lines = self.rows.get(&id)?.clone();
         let frame = frame.clone();
         let paint_frame = frame.clone();
+        let timeline = cx.weak_entity();
+        let selected = (self.mode == ScoreMode::SingleLine)
+            .then(|| lines.iter().find(|line| line.selected))
+            .flatten()
+            .map(|line| line.parameter.clone());
+        let visual = selected
+            .as_ref()
+            .map_or_else(LineVisual::default, |line| self.editor.visual(&id, line));
+        let capturing = self.editor.active();
         let cache = self.cache.clone();
         let pointer = self.pointer.clone();
         let mode = self.mode;
@@ -142,7 +163,28 @@ impl CurveDisplay {
                     }
                     let space = CurveSpace::new(axis, row, clip, window.rem_size());
                     let mut cache = cache.borrow_mut();
-                    let drawing = cache.row(&id, lines, space, row.origin, mode);
+                    let drawing = cache.row(&id, lines, space, row.origin, mode, &visual);
+                    let row_space = RowSpace {
+                        axis,
+                        curve: space,
+                        origin: row.origin,
+                        clip,
+                    };
+                    let press = selected.zip(frame.revision.as_ref()).map(
+                        |(line, (document, revision))| {
+                            let frame = PressFrame {
+                                row: row_space,
+                                host: window.window_handle(),
+                                document: document.clone(),
+                                revision: *revision,
+                                layer: id.clone(),
+                                line,
+                                viewport: frame.scroll.bounds(),
+                                scroll: frame.scroll.offset(),
+                            };
+                            (frame, window.insert_hitbox(clip, HitboxBehavior::Normal))
+                        },
+                    );
                     let position = pointer_in_window(&pointer, window);
                     let hovered = position.and_then(|p| drawing.hit(p, clip)).map(|hit| {
                         let radius = hit_radius(space.rem);
@@ -155,24 +197,67 @@ impl CurveDisplay {
                     });
                     frame.visible.borrow_mut().push(VisibleRow {
                         id,
-                        clip,
+                        space: row_space,
                         drawing: drawing.clone(),
                     });
-                    Some((drawing, clip, hovered))
+                    Some((drawing, clip, hovered, press, visual))
                 },
                 move |_, drawing, window, _| {
-                    if let Some((drawing, clip, hovered)) = drawing {
-                        let hovered = hovered.and_then(|(hit, hitbox)| {
-                            if !hitbox.is_hovered(window) {
-                                return None;
-                            }
-                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
-                            let index = hit.index;
-                            paint_frame.hovered.replace(Some(hit));
-                            Some(index)
-                        });
+                    if let Some((drawing, clip, hovered, press, visual)) = drawing {
+                        if let Some((frame, hitbox)) = press {
+                            let view = timeline.clone();
+                            let input = drawing.clone();
+                            window.on_mouse_event(
+                                move |event: &MouseDownEvent, phase, window, cx| {
+                                    if phase == DispatchPhase::Bubble
+                                        && matches!(
+                                            event.button,
+                                            MouseButton::Left | MouseButton::Right
+                                        )
+                                        && hitbox.is_hovered(window)
+                                    {
+                                        if !capturing {
+                                            let point = input
+                                                .hit(event.position, frame.row.clip)
+                                                .map(|hit| hit.index);
+                                            let _ = view.update(cx, |view, cx| {
+                                                view.press_curve(
+                                                    frame.clone(),
+                                                    point,
+                                                    event,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                    }
+                                },
+                            );
+                        }
+                        let hovered =
+                            (!capturing)
+                                .then_some(hovered)
+                                .flatten()
+                                .and_then(|(hit, hitbox)| {
+                                    if !hitbox.is_hovered(window) {
+                                        return None;
+                                    }
+                                    window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                                    let index = hit.index;
+                                    paint_frame.hovered.replace(Some(hit));
+                                    Some(index)
+                                });
+                        let active = visual
+                            .point
+                            .and_then(|index| drawing.active_point(index, clip));
+                        let highlighted = active.as_ref().map(|hit| hit.index).or(hovered);
+                        if let Some(active) = active {
+                            paint_frame.hovered.replace(Some(active));
+                        }
                         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                            drawing.paint(hovered, window);
+                            drawing.paint(highlighted, visual.span, window);
                         });
                     }
                 },
@@ -211,6 +296,7 @@ impl CurveDisplay {
                     if let Some(hit) = hit {
                         readout::paint(&hit, window, cx);
                     }
+                    editing::capture(&frame, &timeline, window);
                     let handle = window.window_handle();
                     let weak = timeline.clone();
                     let mouse = pointer.clone();
@@ -219,6 +305,7 @@ impl CurveDisplay {
                             || !weak.upgrade().is_some_and(|view| {
                                 let view = view.read(cx);
                                 view.curves.mode == ScoreMode::SingleLine
+                                    && !view.curves.editor.active()
                                     && view.automation_quiet_for_follow()
                                     && view.curve_host(window, cx)
                             })
@@ -274,11 +361,19 @@ fn same_hit(a: Option<PointHit>, b: Option<PointHit>) -> bool {
 }
 
 impl CurveFrame {
+    pub(super) fn new(transport: Option<&Transport>, scroll: &ScrollHandle) -> Self {
+        Self {
+            revision: transport.map(|t| (t.patch.document.clone(), t.patch.revision)),
+            scroll: scroll.clone(),
+            ..Self::default()
+        }
+    }
+
     fn hit(&self, pointer: Point<Pixels>) -> Option<PointHit> {
         self.visible
             .borrow()
             .iter()
-            .find_map(|row| row.drawing.hit(pointer, row.clip))
+            .find_map(|row| row.drawing.hit(pointer, row.space.clip))
     }
 }
 
@@ -290,12 +385,14 @@ impl CurveCache {
         space: CurveSpace,
         origin: Point<Pixels>,
         mode: ScoreMode,
+        visual: &LineVisual,
     ) -> Rc<RowDrawing> {
         if let Some(row) = self.rows.get(id)
             && Rc::ptr_eq(&row.lines, &lines)
             && row.space == space
             && row.origin == origin
             && row.mode == mode
+            && row.preview.same_geometry(visual)
         {
             return row.clone();
         }
@@ -308,7 +405,12 @@ impl CurveCache {
             .map(|line| {
                 let handles = mode == ScoreMode::MultiLine
                     || (mode == ScoreMode::SingleLine && line.selected);
-                let geometry = space.geometry(&line.parameter, handles);
+                let points = if line.selected {
+                    visual.points(&line.parameter)
+                } else {
+                    &line.parameter.points
+                };
+                let geometry = space.preview_geometry(&line.parameter, points, handles);
                 let path = stroke(&geometry, origin, space.rem);
                 LineDrawing { geometry, path }
             })
@@ -319,6 +421,7 @@ impl CurveCache {
             origin,
             mode,
             paths,
+            preview: visual.clone(),
         });
         self.rows.insert(id.to_owned(), row.clone());
         row
@@ -372,13 +475,26 @@ impl RowDrawing {
                     line: line.parameter.clone(),
                     index,
                     center: self.origin + center,
+                    value: self.preview.points(&line.parameter)[index],
                 });
             }
         }
         closest
     }
 
-    fn paint(&self, hovered: Option<usize>, window: &mut Window) {
+    fn active_point(&self, index: usize, clip: Bounds<Pixels>) -> Option<PointHit> {
+        let line = &self.lines.iter().find(|line| line.selected)?.parameter;
+        let value = *self.preview.points(line).get(index)?;
+        let center = self.origin + self.space.point(line, value);
+        clip.contains(&center).then(|| PointHit {
+            line: line.clone(),
+            index,
+            center,
+            value,
+        })
+    }
+
+    fn paint(&self, hovered: Option<usize>, span: Option<editing::Span>, window: &mut Window) {
         let pass = |active, window: &mut Window| {
             for (line, drawing) in self.lines.iter().zip(&self.paths) {
                 if (self.mode == ScoreMode::SingleLine && line.selected) != active {
@@ -404,7 +520,13 @@ impl RowDrawing {
                 };
                 let center = self.origin + handle.center;
                 circle(center, px(4. * scale), rim, window);
-                circle(center, px(2.5 * scale), rgb(0x05070d), window);
+                if !active
+                    || !span.is_some_and(|span| {
+                        span.contains(self.preview.points(&line.parameter)[handle.index].0)
+                    })
+                {
+                    circle(center, px(2.5 * scale), rgb(0x05070d), window);
+                }
             }
         }
     }
@@ -439,6 +561,7 @@ impl Timeline {
         host: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
+        self.cancel_curve_gesture(cx);
         if self.curves.pointer.get().is_some_and(|p| Some(p.0) != host) {
             self.curves.clear_pointer();
             cx.notify();
@@ -499,6 +622,7 @@ impl Timeline {
             return;
         }
         self.curves.mode = mode;
+        self.curves.editor.reset();
         self.curves.clear_pointer();
         self.cancel_placement(cx);
         self.cancel_automation(cx);

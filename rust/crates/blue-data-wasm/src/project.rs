@@ -144,6 +144,16 @@ impl Project {
         Ok(serde_json::to_string(&self.0.automation_snapshot())?)
     }
 
+    /// Return the prepared point list without publishing a revision.
+    #[wasm_bindgen(js_name=previewAutomationPoints)]
+    pub fn preview_automation_points(&self, patch: &str) -> Result<String, JsError> {
+        self.current()?;
+        let patch = serde_json::from_str(patch)?;
+        Ok(serde_json::to_string(
+            &self.0.preview_automation_points(&patch)?,
+        )?)
+    }
+
     #[wasm_bindgen(js_name=applyAutomation)]
     pub fn apply_automation(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Automation(serde_json::from_str(patch)?);

@@ -16,7 +16,7 @@ mod routing_editing;
 mod routing_references;
 mod send_editing;
 pub use automation::AutomationCurve;
-pub(super) use automation::{Automation, Control, Parameter};
+pub(super) use automation::{Automation, Control, Curve, Parameter};
 use automation::{PARAMETERS, ParameterDefault};
 pub(super) use resolution::Resolution;
 pub use routing::{MixerOutputChoice, MixerRoutingIssue};

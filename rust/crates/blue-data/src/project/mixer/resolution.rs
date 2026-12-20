@@ -156,6 +156,30 @@ impl Resolution {
             scale,
         })
     }
+    /// Nearest step for a nonnegative offset from the authoring minimum.
+    /// Match Electron's quotient before rounding, including 0.15 / 0.3.
+    /// Convert the integer step back through the exact XML decimal units.
+    pub fn nearest_step(&self, offset: f64) -> Option<f64> {
+        if self.units <= 0 {
+            return offset.is_finite().then_some(offset);
+        }
+        let steps = (offset / self.value).round();
+        if !steps.is_finite() || steps < 0. || steps >= i128::MAX as f64 {
+            return None;
+        }
+        let snapped = (steps as i128).checked_mul(self.units)?;
+        format!("{snapped}e{}", -self.scale).parse().ok()
+    }
+
+    pub fn normalize_line_value(&self, value: f64, min: f64, max: f64) -> f64 {
+        let value = value.clamp(min, max);
+        if self.value > 0.0 && value > min && value < max {
+            self.quantize(value - min, false) + min
+        } else {
+            value
+        }
+    }
+
     pub fn quantize(&self, value: f64, floor: bool) -> f64 {
         self.checked_quantize(value, floor).unwrap_or(value)
     }

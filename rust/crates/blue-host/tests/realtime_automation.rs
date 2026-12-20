@@ -248,3 +248,45 @@ fn seeded_and_ended_lines_keep_their_manual_lock() {
         session.stop().unwrap();
     }
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn replay_an_edited_point_and_its_inverse_from_fresh_preparations() {
+    let run = Run::new();
+    let mut doc = study(0.);
+    let state = doc.automation_snapshot();
+    let gain = state
+        .parameters
+        .into_iter()
+        .find(|p| p.id == "study-gain")
+        .unwrap();
+    let op = doc.automation_patch(
+        state.layers[0].id.clone(),
+        AutomationEdit::MovePoint {
+            owner: gain.owner,
+            id: gain.id,
+            index: 2,
+            time: 4.,
+            value: -12.,
+        },
+    );
+    let edit = doc
+        .submit(ProjectOperation::Automation(op))
+        .unwrap()
+        .unwrap();
+    let edited = [-6., -7.5, -9., -10.5, -15.];
+    let original = [-6., -9., -12., -15., -18.];
+    let check = |doc: &ProjectDocument, id, expected: &[f64]| {
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        assert_eq!(plan.revision, doc.revision());
+        let live = gains(&run.capture(&plan, id).1, 0.);
+        let disk = gains(&run.render(&doc.to_disk_csd().unwrap()), 0.);
+        eprintln!("edit pass {id} server {live:?} disk {disk:?}");
+        assert!(matches(&live, expected) && matches(&disk, expected));
+    };
+    check(&doc, 1, &edited);
+    let redo = doc.replay(&edit.inverse).unwrap();
+    check(&doc, 2, &original);
+    doc.replay(&redo.inverse).unwrap();
+    check(&doc, 3, &edited);
+}

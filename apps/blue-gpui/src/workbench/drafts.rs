@@ -110,6 +110,11 @@ impl Workbench {
             return false;
         };
         if !matches!(cmd, Command::Operation(..))
+            && let Some(timeline) = &self.timeline
+        {
+            timeline.update(cx, |timeline, cx| timeline.cancel_curve_gesture(cx));
+        }
+        if !matches!(cmd, Command::Operation(..))
             && let Some(panel) = self.score_panel()
         {
             panel.cancel_preview(cx);

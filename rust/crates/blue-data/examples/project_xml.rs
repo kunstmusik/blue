@@ -5,9 +5,9 @@ use arrangement_exercise::{ArrangementStep, exercise_arrangement};
 use mixer_exercise::{MixerStep, exercise_mixer};
 
 use blue_data::project::{
-    ChangeKind, CsdOptions, EditError, InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch,
-    MarkerState, ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit, PianoRollEdit,
-    PianoRollTarget, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
+    AutomationEdit, ChangeKind, CsdOptions, EditError, InstrumentEdit, LayerEdit, MarkerEdit,
+    MarkerPatch, MarkerState, ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit,
+    PianoRollEdit, PianoRollTarget, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
     SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
@@ -63,6 +63,8 @@ struct Case {
     meters: bool,
     #[serde(default)]
     automation: bool,
+    #[serde(default, rename = "automationPointSteps")]
+    automation_point_steps: Vec<Value>,
     #[serde(rename = "automationPlayback")]
     automation_playback: Option<AutomationPlaybackCase>,
 }
@@ -1148,12 +1150,55 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         assert_eq!(state(doc), before);
         doc.replay(&redo.inverse).unwrap();
         assert_eq!(state(doc), after);
+        let mut states = vec![before, after];
+        for mut step in case.automation_point_steps {
+            step["id"] = json!(gain.id);
+            step["owner"] = json!(gain.owner);
+            let op: AutomationEdit = serde_json::from_value(step).unwrap();
+            let patch = doc.automation_patch(snap.layers[0].id.clone(), op);
+            let revision = doc.revision();
+            let baseline = doc.history_state();
+            let previous = states.last().unwrap();
+            let preview = doc.preview_automation_points(&patch).unwrap();
+            assert_eq!(state(doc), *previous);
+            assert_eq!(doc.revision(), revision);
+            let change = doc
+                .submit(ProjectOperation::Automation(patch.clone()))
+                .unwrap();
+            let found = doc
+                .automation_snapshot()
+                .parameters
+                .into_iter()
+                .find(|p| p.id == gain.id)
+                .unwrap()
+                .points;
+            assert_eq!(preview, found);
+            let edited = state(doc);
+            if let Some(change) = change {
+                assert_eq!(change.kind, ChangeKind::Automation);
+                assert_eq!(
+                    doc.preview_automation_points(&patch),
+                    Err(EditError::StaleRevision)
+                );
+                let redo = doc.replay(&change.inverse).unwrap();
+                assert_eq!(doc.history_state(), baseline);
+                assert_eq!(state(doc), *previous);
+                doc.replay(&redo.inverse).unwrap();
+                assert_eq!(state(doc), edited);
+            } else {
+                assert_eq!(doc.revision(), revision);
+                assert_eq!(doc.history_state(), baseline);
+                assert_eq!(edited, *previous);
+            }
+            states.push(edited);
+        }
+        let last = states.last().unwrap();
         assert!(
-            doc.load_xml(after["xml"].as_str().unwrap(), &case.name, &case.prefix)
+            doc.load_xml(last["xml"].as_str().unwrap(), &case.name, &case.prefix)
                 .ok
         );
-        assert_eq!(state(doc), after);
-        return json!({"report":report,"automation":[before,after]});
+        assert_eq!(state(doc), *last);
+        return json!({"report":report,"automation":states});
     }
     if let Some(edits) = case.mixer_steps {
         return json!({

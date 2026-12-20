@@ -496,6 +496,7 @@ impl Timeline {
         self.cancel_layer_activity(cx);
         self.cancel_automation(cx);
         self.curves.clear_pointer();
+        self.curves.editor.reset();
         self.structure_generation += 1;
         self.reveal_zero = false;
         self.paste_point = None;
@@ -811,7 +812,7 @@ impl Timeline {
                             _ => block.into_any_element(),
                         }
                     }))
-                    .children(self.curves.layer(&layer.key, axis, paint.curves)),
+                    .children(self.curves.layer(&layer.key, axis, paint.curves, cx)),
             )
     }
 
@@ -863,6 +864,7 @@ impl Timeline {
                             this.zoom.saturating_sub(1)
                         };
                         let rem = window.rem_size();
+                        this.cancel_curve_gesture(cx);
                         let mut offset = this.scroll.offset();
                         let left = -offset.x / rem - axis.header;
                         if left > 0. {
@@ -899,6 +901,7 @@ impl Render for Timeline {
         self.invalidate_placement(window, cx);
         self.invalidate_layer_activity(window, cx);
         self.invalidate_automation(window, cx);
+        self.invalidate_curve_gesture(window, cx);
         let menu_axis = self.open_menu_axis(window, cx);
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
@@ -931,6 +934,7 @@ impl Render for Timeline {
             && self.marker_activity.is_none()
             && self.placement.is_none()
             && self.layer_activity.is_none()
+            && !self.curves.editor.active()
             && menu_axis.is_none()
             && viewport_ready;
         if can_reveal {
@@ -967,7 +971,7 @@ impl Render for Timeline {
             self.follow(axis, beat, window.rem_size());
         }
         let layout = ScoreLayout::default();
-        let curves = Rc::new(CurveFrame::default());
+        let curves = Rc::new(CurveFrame::new(project.transport(), &self.scroll));
         let selection = Rc::from(project.score_selection());
         // Highlight the menu's target without changing the accepted selection.
         let highlighted = self

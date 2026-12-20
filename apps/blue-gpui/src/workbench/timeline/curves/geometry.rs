@@ -44,12 +44,14 @@ impl CurveSpace {
         }
     }
 
-    fn x(self, beat: f64) -> Pixels {
+    pub(super) fn x(self, beat: f64) -> Pixels {
         self.spacing * (beat / self.interval - self.first) as f32
     }
 
-    fn beat(self, x: Pixels) -> f64 {
-        ((self.first + f64::from(x / self.spacing)) * self.interval).clamp(-f64::MAX, f64::MAX)
+    pub(super) fn beat(self, x: Pixels) -> f64 {
+        ((self.first + f64::from(f32::from(x)) / f64::from(f32::from(self.spacing)))
+            * self.interval)
+            .clamp(-f64::MAX, f64::MAX)
     }
 
     fn y(self, line: &AutomationParameter, value: f64) -> Pixels {
@@ -65,8 +67,36 @@ impl CurveSpace {
         inset + (self.height - inset * 2.) * (1. - fraction.clamp(0., 1.) as f32)
     }
 
+    pub(super) fn value(self, line: &AutomationParameter, y: Pixels) -> f64 {
+        let inset = px(5. * scale(self.rem));
+        if self.height <= inset * 2. {
+            return line.min;
+        }
+        let fraction = (1.
+            - f64::from(f32::from(y - inset)) / f64::from(f32::from(self.height - inset * 2.)))
+        .clamp(0., 1.);
+        line.min * (1. - fraction) + line.max * fraction
+    }
+
+    pub(super) fn point(
+        self,
+        line: &AutomationParameter,
+        (beat, value): (f64, f64),
+    ) -> Point<Pixels> {
+        point(self.x(beat), self.y(line, value))
+    }
+
+    #[cfg(test)]
     pub(super) fn geometry(self, line: &AutomationParameter, show_handles: bool) -> Geometry {
-        let points = &line.points;
+        self.preview_geometry(line, &line.points, show_handles)
+    }
+
+    pub(super) fn preview_geometry(
+        self,
+        line: &AutomationParameter,
+        points: &[(f64, f64)],
+        show_handles: bool,
+    ) -> Geometry {
         let mut stroke = Vec::new();
         let mut handles = Vec::new();
         let Some(&(last, tail)) = points.last() else {

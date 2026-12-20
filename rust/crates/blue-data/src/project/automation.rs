@@ -1,5 +1,6 @@
 //! Revision-bound Score automation. Layer membership and parameter state commit together.
 mod owners;
+mod points;
 pub use super::mixer::AutomationCurve;
 use super::{
     ChangeKind, EditError, ProjectDocument,
@@ -84,6 +85,47 @@ pub enum AutomationEdit {
         id: String,
         color: i32,
     },
+    InsertPoint {
+        owner: String,
+        id: String,
+        index: usize,
+        time: f64,
+        value: f64,
+    },
+    MovePoint {
+        owner: String,
+        id: String,
+        index: usize,
+        time: f64,
+        value: f64,
+    },
+    DeletePoint {
+        owner: String,
+        id: String,
+        index: usize,
+    },
+    MoveRange {
+        owner: String,
+        id: String,
+        start: f64,
+        end: f64,
+        delta: f64,
+    },
+    ScaleRange {
+        owner: String,
+        id: String,
+        start: f64,
+        end: f64,
+        anchor: f64,
+        factor: f64,
+    },
+    ShiftRangeValues {
+        owner: String,
+        id: String,
+        start: f64,
+        end: f64,
+        delta: f64,
+    },
     #[serde(deserialize_with = "empty")]
     Clear,
     #[serde(deserialize_with = "empty")]
@@ -106,6 +148,12 @@ impl AutomationEdit {
             Self::Cleanup => "Clean Up Missing Automation",
             Self::Select { .. } => "Select Automation Line",
             Self::Color { .. } => "Change Automation Color",
+            Self::InsertPoint { .. } => "Add Automation Point",
+            Self::MovePoint { .. } => "Move Automation Point",
+            Self::DeletePoint { .. } => "Delete Automation Point",
+            Self::MoveRange { .. } => "Move Automation Range",
+            Self::ScaleRange { .. } => "Scale Automation Range",
+            Self::ShiftRangeValues { .. } => "Shift Automation Values",
         }
     }
 }
@@ -125,6 +173,11 @@ named_patch!(AutomationPatch {
 #[derive(Clone, Debug)]
 pub(super) enum Action {
     Edit(String, AutomationEdit),
+    RestorePoints {
+        owner: String,
+        id: String,
+        points: Vec<(f64, f64)>,
+    },
     Restore {
         layers: Vec<AutomationLayer>,
         parameters: Vec<AutomationParameter>,
@@ -157,6 +210,22 @@ impl ProjectDocument {
         let before = self.automation_snapshot();
         let project = self.current.as_ref().ok_or(EditError::NoProject)?;
         let (layers, parameters) = match action {
+            Action::Edit(layer, op) if op.point_target().is_some() => {
+                let parameter = before.point_parameter(layer, op, project)?;
+                return self.swap_automation_points(
+                    parameter,
+                    parameter.preview_points(op)?,
+                    action,
+                );
+            }
+            Action::RestorePoints { owner, id, points } => {
+                let parameter = before
+                    .parameters
+                    .iter()
+                    .find(|p| p.owner == *owner && p.id == *id)
+                    .ok_or(Invalid)?;
+                return self.swap_automation_points(parameter, std::mem::take(points), action);
+            }
             Action::Edit(layer, op) => {
                 let mut after = before.clone();
                 after.prepare(layer, op, project)?;
@@ -267,6 +336,7 @@ impl AutomationSnapshot {
             | Select { owner, id }
             | Color { owner, id, .. }
             | Remove { owner, id } => (owner, id),
+            _ => return Err(Invalid),
         };
         let i = self.unique(id)?.ok_or(Invalid)?;
         let p = &mut self.parameters[i];
@@ -350,7 +420,7 @@ impl AutomationSnapshot {
                 }
                 p.color = Some(i64::from(*color));
             }
-            Clear | Cleanup => unreachable!(),
+            _ => return Err(Invalid),
         }
         Ok(())
     }

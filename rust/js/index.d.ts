@@ -23,6 +23,7 @@ export interface ProjectBindings {
     mixerSendMoveChoices(target: string): string;
     mixerSnapshot(): string;
     automationSnapshot(): string;
+    previewAutomationPoints(input: string): string;
     applyAutomation(input: string): boolean;
     applyMixer(input: string): boolean;
     markerState(): string;
@@ -153,13 +154,31 @@ export type AutomationEdit =
   | { type: 'move'; owner: string; id: string; from: string }
   | { type: 'remove' | 'select'; owner: string; id: string }
   | { type: 'color'; owner: string; id: string; color: number }
-  | { type: 'clear' | 'cleanup' };
+  | { type: 'clear' | 'cleanup' }
+  | AutomationPointEdit;
+
+export type AutomationPointEdit = { owner: string; id: string } & (
+  | {
+      type: 'insertPoint' | 'movePoint';
+      /** Captured insertion slot or existing point index in the authored order. */
+      index: number;
+      /** Candidate position in Score beats, clamped to neighbors. */
+      time: number;
+      value: number;
+    }
+  | { type: 'deletePoint'; index: number }
+  | { type: 'moveRange' | 'shiftRangeValues'; start: number; end: number; delta: number }
+  | { type: 'scaleRange'; start: number; end: number; anchor: number; factor: number }
+);
+
 export interface AutomationPatch {
   document: string;
   revision: number;
   layer: string;
   op: AutomationEdit;
 }
+
+export type AutomationPointPatch = Omit<AutomationPatch, 'op'> & { op: AutomationPointEdit };
 
 export interface MixerEntry {
   id: string;
@@ -899,6 +918,8 @@ export class BlueProject {
   mixerSendMoveChoices(target: string): MixerSendMoveChoice[];
   mixerSnapshot(): MixerSnapshot;
   automationSnapshot(): AutomationSnapshot;
+  /** Prepare the edited line as detached [beat, value] pairs at the patch revision. */
+  previewAutomationPoints(patch: AutomationPointPatch): [number, number][];
   applyAutomation(patch: AutomationPatch): boolean;
   applyMixer(patch: MixerPatch): boolean;
   markerState(): MarkerState;
