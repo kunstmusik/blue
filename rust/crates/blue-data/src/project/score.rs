@@ -107,6 +107,23 @@ pub(super) struct RenderedNotes {
     pub(super) duration: f64,
 }
 
+impl nodes::ScoreNode<'_> {
+    // Frozen originals are stored dependencies. Keep them outside the
+    // editable topology, whose children have placement keys and UI targets.
+    fn stored_children(self) -> impl Iterator<Item = Self> {
+        let original = match self.0 {
+            nodes::ScoreNodeKind::Placement(Object {
+                content: Content::Frozen { original, .. },
+                ..
+            }) => original
+                .as_deref()
+                .map(|object| Self(nodes::ScoreNodeKind::Placement(object))),
+            _ => None,
+        };
+        self.children().chain(original)
+    }
+}
+
 impl super::BlueData {
     /// Traverse stored templates once, including unplaced library objects and
     /// Blue Live. Instances refer to library entries, so no expansion is needed.
@@ -121,7 +138,7 @@ impl super::BlueData {
             {
                 templates.push(&machine.template);
             }
-            for child in node.children() {
+            for child in node.stored_children() {
                 collect(child, templates);
             }
         }
@@ -142,7 +159,7 @@ impl super::BlueData {
             {
                 sources.push(post);
             }
-            for child in node.children() {
+            for child in node.stored_children() {
                 collect(child, sources);
             }
         }
@@ -160,6 +177,7 @@ impl super::BlueData {
                 .iter()
                 .map(|(_, object)| object)
                 .chain(self.live.sounds())
+                .chain(self.clips.iter().flat_map(super::clips::Clips::sounds))
                 .map(|object| nodes::ScoreNode(nodes::ScoreNodeKind::Placement(object))),
         )
     }
@@ -174,7 +192,7 @@ impl super::BlueData {
             if let ScoreNodeKind::Layer(layer) = node.0 {
                 ids.extend(layer.automation_ids.iter().map(String::as_str));
             }
-            for child in node.children() {
+            for child in node.stored_children() {
                 collect(child, ids);
             }
         }
@@ -354,7 +372,7 @@ impl Score {
             .flat_map(Group::objects)
             .chain(library.iter().map(|(_, o)| o))
         {
-            object.validate_refs(node, &library, &index, &mut depth, 0)?;
+            object.validate_refs(node, &library, &index, &mut depth, 0, false)?;
         }
         Ok(Self {
             timing,
@@ -425,6 +443,25 @@ impl Score {
     pub(super) fn time_context(&self) -> &TimeContext {
         &self.context
     }
+    pub(super) fn resolve_live<'a>(
+        &self,
+        node: &Element,
+        cells: impl Iterator<Item = &'a mut Object>,
+    ) -> Result<()> {
+        let index = self
+            .library
+            .iter()
+            .enumerate()
+            .map(|(i, (id, _))| (id.as_str(), i))
+            .collect();
+        let mut depth = vec![None; self.library.len()];
+        for object in cells {
+            object.remap(&self.historical_ids);
+            object.validate_refs(node, &self.library, &index, &mut depth, 0, false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn read_clip(&self, node: &Element, warnings: &mut Vec<Issue>) -> Result<Object> {
         let mut object = Object::read(node, false, false, self.time_context(), warnings)?;
         object.remap(&self.historical_ids);
@@ -440,12 +477,10 @@ impl Score {
             &index,
             &mut vec![None; self.library.len()],
             0,
+            true,
         )?;
         let mut target = &object;
         while let Content::Instance(id) = &target.content {
-            if id == "null" {
-                return Err(node.unsupported("unbound instance in a Track clip"));
-            }
             target = &self.library[index[id.as_str()]].1;
         }
         if matches!(&target.content, Content::Poly(_) | Content::Audio { .. }) {
@@ -606,17 +641,32 @@ enum Content {
     JMask(jmask::JMask),
     Piano(Box<piano::Piano>),
     Lines(Vec<Line>),
+    Zak {
+        space: i64,
+        lines: Vec<(i64, Line)>,
+    },
+    // Retain the hidden source for thawing and library reference checks.
+    // Only the wrapper participates in the active placement tree.
+    Frozen {
+        channels: Option<i64>,
+        file: String,
+        original: Option<Box<Object>>,
+    },
     Tracker(Box<tracker::Tracker>),
     Machine(Box<machine::Machine>),
 }
 impl Object {
     pub(super) fn read_live(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
+        let object = Self::read_live_cell(node, warnings)?;
+        object.validate_refs(node, &[], &HashMap::new(), &mut [], 0, false)?;
+        Ok(object)
+    }
+
+    pub(super) fn read_live_cell(node: &Element, warnings: &mut Vec<Issue>) -> Result<Self> {
         // Live cells are not scheduled by the timeline. Preserve authored
         // coordinates even when the host has no active transport.
         let context = TimeContext::new(Default::default()).expect("valid default time context");
-        let object = Self::read(node, false, false, &context, warnings)?;
-        object.validate_refs(node, &[], &HashMap::new(), &mut [], 0)?;
-        Ok(object)
+        Self::read(node, false, false, &context, warnings)
     }
     pub(super) fn write_live(&self, w: &mut Writer) {
         self.write(w, None)
@@ -653,6 +703,10 @@ impl Object {
 
     fn remap(&mut self, aliases: &HashMap<String, String>) {
         match &mut self.content {
+            Content::Frozen {
+                original: Some(original),
+                ..
+            } => original.remap(aliases),
             Content::Instance(id) => {
                 if let Some(stable) = aliases.get(id) {
                     id.clone_from(stable);
@@ -675,13 +729,31 @@ impl Object {
         ids: &HashMap<&str, usize>,
         depth: &mut [Option<usize>],
         level: usize,
+        require_bound: bool,
     ) -> Result<usize> {
         if level >= 64 {
             return Err(node.unsupported("nested references deeper than 64"));
         }
         let mut height = 1;
         match &self.content {
-            Content::Instance(id) if id == "null" => {}
+            Content::Frozen {
+                original: Some(original),
+                ..
+            } => {
+                height +=
+                    original.validate_refs(node, library, ids, depth, level + 1, require_bound)?;
+            }
+            Content::Instance(id) if id == "null" => {
+                if require_bound {
+                    return Err(node.issue(
+                        "value",
+                        Some("payload"),
+                        node.attr("type"),
+                        "A clip Instance must resolve to a definition in this project library.",
+                        "Correct the scene, Track address or clip in a Clips-aware editor.",
+                    ));
+                }
+            }
             Content::Instance(id) => {
                 let Some(&i) = ids.get(id.as_str()) else {
                     return Err(node.issue(
@@ -697,9 +769,14 @@ impl Object {
                     Some(n) => height += n,
                     None => {
                         depth[i] = Some(0);
-                        let n = library[i]
-                            .1
-                            .validate_refs(node, library, ids, depth, level + 1)?;
+                        let n = library[i].1.validate_refs(
+                            node,
+                            library,
+                            ids,
+                            depth,
+                            level + 1,
+                            require_bound,
+                        )?;
                         depth[i] = Some(n);
                         height += n;
                     }
@@ -707,8 +784,16 @@ impl Object {
             }
             Content::Poly(p) => {
                 for child in p.layers.iter().flat_map(|l| &l.objects) {
-                    height =
-                        height.max(1 + child.validate_refs(node, library, ids, depth, level + 1)?)
+                    height = height.max(
+                        1 + child.validate_refs(
+                            node,
+                            library,
+                            ids,
+                            depth,
+                            level + 1,
+                            require_bound,
+                        )?,
+                    )
                 }
             }
             _ => {}
@@ -726,6 +811,11 @@ impl Object {
         context: &TimeContext,
         warnings: &mut Vec<Issue>,
     ) -> Result<Self> {
+        // The canonical timing fields add two levels below the object,
+        // including for empty frozen originals. XML paths count the root.
+        if node.path.matches('/').count() + 1 > super::xml::MAX_ELEMENT_DEPTH as usize {
+            return Err(node.unsupported("canonical sound object timing exceeds XML depth"));
+        }
         let raw = node.attr("type").unwrap_or(if node.name == "polyObject" {
             "PolyObject"
         } else {
@@ -779,6 +869,12 @@ impl Object {
                 &["seedUsed", "seed", "generationMode", "field"],
             ),
             "LineObject" => (kind, TimeBehavior::Scale, &["line"]),
+            "ZakLineObject" => (kind, TimeBehavior::Scale, &["zakSpace", "zakline"]),
+            "FrozenSoundObject" => (
+                "",
+                TimeBehavior::None,
+                &["numChannels", "frozenWaveFileName", "soundObject"],
+            ),
             "TrackerObject" => (
                 "Tracker",
                 TimeBehavior::Repeat,
@@ -845,7 +941,7 @@ impl Object {
         node.shape(
             &attrs,
             &fields,
-            &["soundLayer", "pianoNote", "fieldDef", "line"],
+            &["soundLayer", "pianoNote", "fieldDef", "line", "zakline"],
         )?;
         let mut basic = SoundObjectFields::read(
             node,
@@ -904,6 +1000,48 @@ impl Object {
                 post: node.string_or("csoundPostCode", "\touts\taChannel1, aChannel1")?,
             },
             "JMask" => Content::JMask(jmask::JMask::read(node)?),
+            "ZakLineObject" => {
+                let space = node
+                    .one("zakSpace")
+                    .map(|v| v.integer(0, i32::MAX.into()))
+                    .transpose()?
+                    .unwrap_or(0);
+                let mut channels = HashSet::new();
+                let mut lines = Vec::new();
+                for child in node.many("zakline") {
+                    let (channel, line) = Line::read_zak(child)?;
+                    if !channels.insert(channel) {
+                        return Err(child.issue(
+                            "conflict",
+                            Some("@channel"),
+                            None,
+                            "Duplicate Zak line channel.",
+                            "Use distinct channels.",
+                        ));
+                    }
+                    lines.push((channel, line));
+                }
+                Content::Zak { space, lines }
+            }
+            "FrozenSoundObject" => {
+                // Electron validates inherited timing fields but the frozen
+                // wrapper has fixed playback and never writes a repeat point.
+                basic.behavior = TimeBehavior::None;
+                basic.repeat = None;
+                Content::Frozen {
+                    channels: node
+                        .one("numChannels")
+                        .map(|v| v.integer(1, i32::MAX.into()))
+                        .transpose()?,
+                    file: node.string_or("frozenWaveFileName", "")?,
+                    original: node
+                        .one("soundObject")
+                        .map(|child| {
+                            Self::read(child, false, false, context, warnings).map(Box::new)
+                        })
+                        .transpose()?,
+                }
+            }
             "LineObject" => {
                 let mut lines = vec![];
                 let mut names = HashSet::new();
@@ -966,6 +1104,8 @@ impl Object {
             Content::Comment(_) => "blue.soundObject.Comment",
             Content::JMask(_) => "blue.soundObject.JMask",
             Content::Lines(_) => "blue.soundObject.LineObject",
+            Content::Zak { .. } => "blue.soundObject.ZakLineObject",
+            Content::Frozen { .. } => "blue.soundObject.FrozenSoundObject",
             Content::Tracker(_) => "blue.soundObject.TrackerObject",
             Content::Machine(_) => "blue.soundObject.Machine",
             Content::Piano(_) => "blue.soundObject.PianoRoll",
@@ -983,7 +1123,10 @@ impl Object {
         w.open("soundObject", &attrs);
         self.basic.write(
             w,
-            !matches!(self.content, Content::Audio { .. } | Content::Comment(_)),
+            !matches!(
+                self.content,
+                Content::Audio { .. } | Content::Comment(_) | Content::Frozen { .. }
+            ),
         );
         match &self.content {
             Content::Generic(t) => w.leaf("score", t),
@@ -1016,6 +1159,25 @@ impl Object {
             Content::Lines(lines) => {
                 for (index, line) in lines.iter().enumerate() {
                     line.write(w, index);
+                }
+            }
+            Content::Zak { space, lines } => {
+                w.leaf("zakSpace", space);
+                for (channel, line) in lines {
+                    line.write_zak(w, *channel);
+                }
+            }
+            Content::Frozen {
+                channels,
+                file,
+                original,
+            } => {
+                if let Some(channels) = channels {
+                    w.leaf("numChannels", channels);
+                }
+                w.leaf("frozenWaveFileName", file);
+                if let Some(original) = original {
+                    original.write(w, None);
                 }
             }
             Content::Tracker(t) => t.write(w),

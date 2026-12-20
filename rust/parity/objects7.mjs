@@ -1,5 +1,46 @@
+import { retainedObjects } from './retained-objects.mjs';
+
 // Exercise only XML, edits and reload. Never invoke authored score generators.
 export function objectCases({ add, canonical, replace }) {
+  for (const [name, xml, reject = false] of retainedObjects) {
+    add('retained ' + name, replace(canonical, '</soundLayer>', xml + '</soundLayer>'), {
+      compile: null,
+      reject,
+    });
+  }
+  const target = '<soundObject type="ZakLineObject"><zakSpace>2</zakSpace></soundObject>';
+  const frozenInstance =
+    '<soundObject type="FrozenSoundObject"><soundObject type="Instance"><soundObjectReference soundObjectLibraryID="0"/></soundObject></soundObject>';
+  const library = replace(
+    canonical,
+    '<soundObjectLibrary/>',
+    '<soundObjectLibrary>' + target + '</soundObjectLibrary>',
+  );
+  add(
+    'retained Frozen library reference',
+    replace(library, '</soundLayer>', frozenInstance + '</soundLayer>'),
+    { compile: null },
+  );
+  const live = library.replace(
+    '<bin>\n        <null/>',
+    '<bin>\n        <liveObject uniqueId="cell">' + frozenInstance + '</liveObject>',
+  );
+  if (live === library) throw new Error('Missing Blue Live grid cell');
+  add('retained Frozen Blue Live reference', live, { compile: null });
+  const clip = (item) =>
+    replace(
+      library,
+      '  </score>',
+      '<trackLayerGroup name="Rows" uniqueId="g"><tracks><track uniqueId="a"/><track uniqueId="b"/></tracks></trackLayerGroup></score>' +
+        '<clips version="1"><scene id="s" name="Verse" color="#AB1234"><clip groupId="g" trackId="a" id="c" mode="loop">' +
+        item +
+        '</clip></scene></clips>',
+    );
+  add('retained Frozen clip reference', clip(frozenInstance), { compile: null });
+  add('retained Frozen unbound clip reference', clip(frozenInstance.replace('"0"', '"null"')), {
+    compile: null,
+    reject: true,
+  });
   const fixture = (name, kind, body, reject = false, attrs = '') => {
     const object = `<soundObject type="blue.soundObject.${kind}"${attrs}>${body}</soundObject>`;
     add('objects7 ' + name, replace(canonical, '</soundLayer>', object + '</soundLayer>'), {
@@ -104,7 +145,7 @@ export function objectCases({ add, canonical, replace }) {
 }
 
 // Standalone loader coverage for each origin, independent of project migrations.
-export const objectResources = [
+const historicalObjects = [
   ['LineObject', '<line min="0" max="1"><linePoint x="0" y="0.5"/></line>'],
   ['Sound', '<instrumentText>  voice  </instrumentText>'],
   ['ObjectBuilder', '<syntaxType>Python</syntaxType><code>  score  </code>'],
@@ -116,3 +157,8 @@ export const objectResources = [
   `<soundObject type="blue.soundObject.${kind}">${body}</soundObject>`,
   reject,
 ]);
+
+export const objectResources = [
+  ...historicalObjects,
+  ...retainedObjects.map(([, xml, reject]) => ['soundObject', xml, reject]),
+];

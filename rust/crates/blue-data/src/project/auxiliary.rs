@@ -37,7 +37,11 @@ pub(super) struct LiveData {
 }
 
 impl LiveData {
-    pub(super) fn read(node: Option<&Element>, warnings: &mut Vec<Issue>) -> Result<Self> {
+    pub(super) fn read(
+        node: Option<&Element>,
+        score: &super::score::Score,
+        warnings: &mut Vec<Issue>,
+    ) -> Result<Self> {
         let mut live = Self {
             command_line: "csound -Wdo devaudio -L stdin".into(),
             command_line_enabled: false,
@@ -90,6 +94,14 @@ impl LiveData {
                 .collect::<Result<_>>()?;
             live.bins = vec![legacy];
         }
+        score.resolve_live(
+            node,
+            live.bins
+                .iter_mut()
+                .flatten()
+                .flatten()
+                .filter_map(|cell| cell.sound.as_deref_mut()),
+        )?;
         if let Some(sets) = node.one("liveObjectSetList") {
             sets.shape(&[], &["liveObjectSet"], &["liveObjectSet"])?;
             for set in sets.many("liveObjectSet") {
@@ -264,7 +276,7 @@ impl LiveObject {
             enabled: node.bool_or("enabled", false)?,
             sound: node
                 .one("soundObject")
-                .map(|n| Object::read_live(n, warnings))
+                .map(|n| Object::read_live_cell(n, warnings))
                 .transpose()?
                 .map(Box::new),
         })

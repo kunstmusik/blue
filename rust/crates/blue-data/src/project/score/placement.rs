@@ -27,7 +27,7 @@ impl SoundObjectFields {
     ) -> Result<Self> {
         let behavior = node
             .one("timeBehavior")
-            .map(TimeBehavior::read)
+            .map(|field| TimeBehavior::read(field, default_behavior))
             .transpose()?
             .unwrap_or(default_behavior);
         let repeat = if let Some(repeat) = node.one("repeatPoint") {
@@ -106,15 +106,24 @@ pub enum TimeBehavior {
 }
 
 impl TimeBehavior {
-    fn read(node: &Element) -> Result<Self> {
+    fn read(node: &Element, default: Self) -> Result<Self> {
+        // A frozen wrapper always has fixed timing, including when an older
+        // writer explicitly supplied the NOT_SUPPORTED sentinel.
+        let unsupported = || {
+            if default == Self::None {
+                Ok(Self::None)
+            } else {
+                Err(node.unsupported("the NOT_SUPPORTED time behavior"))
+            }
+        };
         let behavior = match node.text()? {
-            "NOT_SUPPORTED" => return Err(node.unsupported("the NOT_SUPPORTED time behavior")),
+            "NOT_SUPPORTED" => return unsupported(),
             "SCALE" => Self::Scale,
             "REPEAT_CLASSIC" => Self::RepeatClassic,
             "NONE" => Self::None,
             "REPEAT" => Self::Repeat,
             _ => match node.integer(-1, 3)? {
-                -1 => return Err(node.unsupported("the NOT_SUPPORTED time behavior")),
+                -1 => return unsupported(),
                 0 => Self::Scale,
                 1 => Self::RepeatClassic,
                 2 => Self::None,

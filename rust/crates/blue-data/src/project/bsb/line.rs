@@ -1,4 +1,4 @@
-//! Shared Line payload for score objects and BSB editors. The widget writer
+//! Shared Line payload for named and channel-addressed score objects and BSB editors. The widget writer
 //! also emits the varName alias and accepts historical color encodings.
 use super::{Element, Result, Writer};
 use crate::project::{mixer::Resolution, xml::number};
@@ -15,30 +15,67 @@ pub(in crate::project) struct Line {
     pub points: Vec<(f64, f64)>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Format {
+    Score,
+    Widget,
+    Zak,
+}
+
 impl Line {
     pub fn read(n: &Element) -> Result<Self> {
-        Self::parse(n, false)
+        Self::parse(n, Format::Score)
     }
     pub(super) fn widget(n: &Element) -> Result<Self> {
-        Self::parse(n, true)
+        Self::parse(n, Format::Widget)
     }
-    fn parse(n: &Element, widget: bool) -> Result<Self> {
-        n.shape(
-            &[
-                "name",
-                "varName",
-                "version",
-                "min",
-                "max",
-                "resolution",
-                "bdresolution",
-                "color",
-                "rightBound",
-                "endPointsLinked",
-            ],
-            &["linePoint", "points"],
-            &["linePoint"],
-        )?;
+    pub fn read_zak(n: &Element) -> Result<(i64, Self)> {
+        let raw = n.attr("channel").ok_or_else(|| {
+            n.issue(
+                "cardinality",
+                Some("@channel"),
+                None,
+                "Zak line requires a channel.",
+                "Supply an integral channel.",
+            )
+        })?;
+        let channel = n.parse_int(raw, "@channel", 0, i32::MAX.into())?;
+        let line = Self::parse(n, Format::Zak)?;
+        if n.attr("name").is_some() || n.attr("varName").is_some() {
+            return Err(n.issue(
+                "member",
+                Some("@name"),
+                None,
+                "Zak line uses channel identity rather than a name.",
+                "Remove the unsupported name.",
+            ));
+        }
+        Ok((channel, line))
+    }
+
+    fn parse(n: &Element, format: Format) -> Result<Self> {
+        let widget = format == Format::Widget;
+        // Channel identity is local to Zak lines. Keep it out of the
+        // accepted attributes for ordinary score and widget lines.
+        let attributes = [
+            "channel",
+            "name",
+            "varName",
+            "version",
+            "min",
+            "max",
+            "resolution",
+            "bdresolution",
+            "color",
+            "rightBound",
+            "endPointsLinked",
+        ];
+        let attributes = if format == Format::Zak {
+            &attributes[..]
+        } else {
+            &attributes[1..]
+        };
+        n.shape(attributes, &["linePoint", "points"], &["linePoint"])?;
         let name = n.attr("name");
         let alias = n.attr("varName");
         if name.zip(alias).is_some_and(|(a, b)| a != b) {
@@ -50,28 +87,60 @@ impl Line {
                 "Keep one consistent name.",
             ));
         }
-        let min = n.attr_number("min")?;
-        let max = n.attr_number("max")?;
-        if min > max {
-            return Err(n.unsupported("inverted line bounds"));
-        }
-        let relative = match n.attr("version") {
-            None | Some("1") => true,
-            Some("2") => false,
-            _ => return Err(n.unsupported("line version")),
+        let bound = |key| {
+            let raw = n.attr(key).ok_or_else(|| {
+                n.issue(
+                    "cardinality",
+                    Some(&format!("@{key}")),
+                    None,
+                    &format!("Line requires {key}."),
+                    "Supply complete Line bounds.",
+                )
+            })?;
+            n.parse_number(raw, &format!("@{key}"))
         };
+        let min = bound("min")?;
+        let max = bound("max")?;
+        if min > max {
+            return Err(n.issue(
+                "value",
+                None,
+                None,
+                "Line min exceeds max.",
+                "Correct the Line bounds.",
+            ));
+        }
+        let relative = n.parse_int(n.attr("version").unwrap_or("1"), "@version", 1, 2)? == 1;
         let mut points = Vec::new();
-        let mut append = |p: &Element, x: f64, mut y: f64| -> Result<()> {
+        let mut append = |x: f64, mut y: f64| -> Result<()> {
             if points.last().is_some_and(|&(prev, _)| x < prev) {
-                return Err(p.unsupported("decreasing line coordinates"));
+                return Err(n.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Line points are not ordered by x.",
+                    "Correct the point order; equal x discontinuities are supported.",
+                ));
             }
             if relative {
                 if !(0.0..=1.0).contains(&y) {
-                    return Err(p.unsupported("relative line ordinate"));
+                    return Err(n.issue(
+                        "value",
+                        None,
+                        Some(&number(y)),
+                        "Historical relative Line y is outside 0–1.",
+                        "Correct the normalized coordinate.",
+                    ));
                 }
                 y = min + y * (max - min);
                 if !y.is_finite() {
-                    return Err(p.unsupported("nonfinite line ordinate"));
+                    return Err(n.issue(
+                        "value",
+                        None,
+                        None,
+                        "Line range conversion is not finite.",
+                        "Use finite convertible bounds.",
+                    ));
                 }
             }
             points.push((x, y));
@@ -79,18 +148,24 @@ impl Line {
         };
         if let Some(old) = n.one("points") {
             if n.one("linePoint").is_some() {
-                return Err(old.unsupported("competing line points"));
+                return Err(old.issue(
+                    "conflict",
+                    None,
+                    None,
+                    "Legacy and current Line points coexist.",
+                    "Keep one point representation.",
+                ));
             }
             for pair in old.text()?.split_whitespace() {
                 let (x, y) = pair
                     .split_once(',')
                     .ok_or_else(|| old.unsupported("line pair"))?;
-                append(old, old.parse_number(x, "x")?, old.parse_number(y, "y")?)?;
+                append(old.parse_number(x, "x")?, old.parse_number(y, "y")?)?;
             }
         }
         for p in n.many("linePoint") {
             p.shape(&["x", "y"], &[], &[])?;
-            append(p, p.attr_number("x")?, p.attr_number("y")?)?;
+            append(p.attr_number("x")?, p.attr_number("y")?)?;
         }
         let color = match n.attr("color") {
             None => -8355712,
@@ -118,7 +193,10 @@ impl Line {
             )? as i32,
         };
         Ok(Self {
-            name: name.or(alias).unwrap_or("line0").into(),
+            name: name
+                .or(alias)
+                .unwrap_or(if format == Format::Zak { "" } else { "line0" })
+                .into(),
             min,
             max,
             resolution: Resolution::read(n)?,
@@ -129,28 +207,42 @@ impl Line {
         })
     }
     pub fn write(&self, w: &mut Writer, index: usize) {
-        if self.name.is_empty() {
-            self.emit(w, &format!("line{index}"), false)
+        let fallback;
+        let name = if self.name.is_empty() {
+            fallback = format!("line{index}");
+            &fallback
         } else {
-            self.emit(w, &self.name, false)
-        }
+            &self.name
+        };
+        self.emit(w, "line", &[("name", name), ("version", "2")]);
     }
     pub(super) fn write_widget(&self, w: &mut Writer) {
-        self.emit(w, &self.name, true)
+        self.emit(
+            w,
+            "line",
+            &[
+                ("name", &self.name),
+                ("varName", &self.name),
+                ("version", "2"),
+            ],
+        );
     }
-    fn emit(&self, w: &mut Writer, name: &str, widget: bool) {
-        let mut attrs = vec![("name", name)];
-        if widget {
-            attrs.push(("varName", name));
-        }
+    pub fn write_zak(&self, w: &mut Writer, channel: i64) {
+        self.emit(
+            w,
+            "zakline",
+            &[("version", "2"), ("channel", &channel.to_string())],
+        );
+    }
+    fn emit(&self, w: &mut Writer, tag: &str, identity: &[(&str, &str)]) {
+        let mut attrs = identity.to_vec();
         let max = number(self.max);
         let min = number(self.min);
         let color = self.color.to_string();
         let right = self.right_bound.to_string();
         let linked = self.linked.to_string();
         attrs.extend([
-            ("version", "2"),
-            ("max", &max),
+            ("max", max.as_str()),
             ("min", &min),
             ("bdresolution", &self.resolution.text),
             ("color", &color),
@@ -158,13 +250,13 @@ impl Line {
             ("endPointsLinked", &linked),
         ]);
         if self.points.is_empty() {
-            w.empty("line", &attrs);
+            w.empty(tag, &attrs);
             return;
         }
-        w.open("line", &attrs);
+        w.open(tag, &attrs);
         for &(x, y) in &self.points {
             w.empty("linePoint", &[("x", &number(x)), ("y", &number(y))]);
         }
-        w.close("line");
+        w.close(tag);
     }
 }

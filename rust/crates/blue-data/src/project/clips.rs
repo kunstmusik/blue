@@ -63,6 +63,16 @@ fn error(node: &Element, key: &str, value: &str, msg: &str) -> Box<Issue> {
 }
 
 impl Clips {
+    pub(super) fn sounds(&self) -> impl Iterator<Item = &Object> {
+        self.scenes
+            .iter()
+            .flat_map(|scene| &scene.cells)
+            .filter_map(|cell| match &cell.clip.as_ref()?.item {
+                Item::Sound(sound) => Some(sound.as_ref()),
+                Item::Audio(_) => None,
+            })
+    }
+
     pub(super) fn read(node: &Element, score: &Score, warnings: &mut Vec<Issue>) -> Result<Self> {
         node.shape(
             &["version", "launchQuantization", "launchMode"],

@@ -106,7 +106,7 @@ The [Electron Add SoundObject menu](../packages/blue-app/src/renderer/components
 | [PythonObject]     | Partial   | Open    | Open    | Partial     | Open    | [Opt-in Java](specs/host-execution/evidence.md#java-execution). After 81.5 compare on-load and generation, grant denial and editing without execution.                                             |
 | [JavaScriptObject] | Partial   | Open    | Open    | Open        | Open    | [Host tests](specs/host-execution/evidence.md#phase-5-verification) cover JavaScript outside GPUI. Track desktop execution separately from the editor.                                             |
 | [TrackerObject]    | Partial   | Open    | Open    | Partial     | Open    | [Historical grids](specs/project-xml/evidence.md#phase-7-readers-and-writers) and [audio](specs/csd-generation/evidence.md#verification). After 81.5 verify ties, OFF rows, columns and templates. |
-| [ZakLineObject]    | Open      | Open    | Open    | Open        | Open    | [Electron type](../packages/blue-data/src/sound-objects/zak-line-object.ts) lacks a Rust reader branch. Start with a standalone and project round trip before editor work.                         |
+| [ZakLineObject]    | Partial   | Open    | Open    | Open        | Open    | [Zak XML](specs/project-xml/evidence.md#zak-lines-and-frozen-originals) covers numbered channels and both point versions. Explicit unsupported timing is rejected.                                 |
 
 ## Score editing and media
 
@@ -126,7 +126,7 @@ The [Electron Add SoundObject menu](../packages/blue-app/src/renderer/components
 | [Sound automation]                                                                                          | Partial | [Private controls](specs/csd-generation/evidence.md#private-machine-automation). Compare Machine envelope editing separately from Score layer automation.                                                                      |
 | [Missing Audio Assets]                                                                                      | Partial | [Rooted media access] diagnoses missing files. Before scheduled media test search, relink, cancellation and Save As.                                                                                                           |
 | [AudioClip], [waveform] and [stretch](../packages/blue-app/src/main/clip-stretch-preparation.ts)            | Partial | [Track audio](../apps/blue-gpui/README.md#use-local-track-audio). Before scheduled media in 92–95 verify trim, fit, fades, tempo sync, looping, undo and unchanged source files.                                               |
-| [Freeze/Unfreeze ScoreObjects](../packages/blue-app/src/main/freeze-score-objects.ts)                       | Open    | After qualifying disk rendering, check [frozen originals] in XML first. The baseline Rust reader lacks this type. Verify cancellation, failed output, restoration and undo.                                                    |
+| [Freeze/Unfreeze ScoreObjects](../packages/blue-app/src/main/freeze-score-objects.ts)                       | Open    | [XML checks](specs/project-xml/evidence.md#zak-lines-and-frozen-originals) preserve [frozen originals]. After disk rendering check cancellation, failed output, playback, restoration and undo.                                |
 
 ## Orchestra, UDOs and libraries
 

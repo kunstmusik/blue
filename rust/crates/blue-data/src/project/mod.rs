@@ -345,7 +345,7 @@ impl BlueData {
             tables: root.string_or("tables", "")?,
             global_orc: global.string_or("globalOrc", "")?,
             global_sco: global.string_or("globalSco", "")?,
-            live: LiveData::read(root.one("liveData"), warnings)?,
+            live: LiveData::read(root.one("liveData"), &score, warnings)?,
             score,
             clips,
             scratch_text: scratch.string_or("scratchText", "")?,

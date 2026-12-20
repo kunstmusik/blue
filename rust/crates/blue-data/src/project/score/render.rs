@@ -764,7 +764,11 @@ impl Score {
         if !matches!(&object.content, Content::Machine(m) if m.output == "AUDIO")
             && !matches!(
                 &object.content,
-                Content::Audio { .. } | Content::Comment(_) | Content::Lines(_)
+                Content::Audio { .. }
+                    | Content::Comment(_)
+                    | Content::Lines(_)
+                    | Content::Zak { .. }
+                    | Content::Frozen { .. }
             )
         {
             timing.chain.check_dependencies(generation.session)?;
@@ -828,6 +832,15 @@ impl Score {
                     events.push(batch.pop().unwrap());
                 }
                 events
+            }
+            Content::Zak { .. } | Content::Frozen { .. } => {
+                return Err(CompileError::new(
+                    "/blueData/score/soundObject",
+                    format!(
+                        "{} is preserved in XML but does not support CSD generation yet.",
+                        object.kind()
+                    ),
+                ));
             }
             // Layers and pattern steps render lines in placement coordinates.
             Content::Lines(_) => {
