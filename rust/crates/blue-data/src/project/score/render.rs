@@ -49,6 +49,94 @@ impl Note {
     }
 }
 
+pub(in crate::project) struct ImportedScoreObject {
+    pub name: String,
+    pub start: f64,
+    pub duration: f64,
+    pub text: String,
+}
+
+pub(in crate::project) fn imported_score_objects(
+    source: &str,
+    per_instrument: bool,
+    mut remaining_xml: usize,
+) -> Result<Vec<ImportedScoreObject>, CompileError> {
+    use super::super::csound_import::{XML_SCORE_OBJECT_BYTES, escaped_bytes};
+    use std::{collections::BTreeMap, fmt::Write as _};
+
+    let exceeded = || {
+        CompileError::new(
+            PATH,
+            "Expanded Csound score exceeds the project XML budget.",
+        )
+    };
+    let mut charge = |bytes| {
+        remaining_xml = remaining_xml.checked_sub(bytes).ok_or_else(exceeded)?;
+        Ok::<_, CompileError>(())
+    };
+
+    let notes = FieldBudget::new().parse(source)?;
+    let mut groups: BTreeMap<Option<u32>, Vec<Note>> = BTreeMap::new();
+    for note in notes {
+        if note.start < 0. {
+            return Err(CompileError::new(
+                PATH,
+                "Imported note starts must be nonnegative.",
+            ));
+        }
+        let key = if per_instrument {
+            Some(
+                instrument_id(&note.instrument)
+                    .parse::<u32>()
+                    .map_err(|_| {
+                        CompileError::new(PATH, "Imported instrument number is too large.")
+                    })?,
+            )
+        } else {
+            None
+        };
+        groups.entry(key).or_default().push(note);
+    }
+    groups
+        .into_iter()
+        .map(|(key, notes)| {
+            charge(XML_SCORE_OBJECT_BYTES)?;
+            let start = if key.is_some() {
+                notes
+                    .iter()
+                    .map(|note| note.start)
+                    .fold(f64::INFINITY, f64::min)
+            } else {
+                0.
+            };
+            let mut duration: f64 = 0.;
+            let mut text = String::new();
+            for note in notes {
+                let offset = note.start - start;
+                duration = duration.max(finite(offset + note.duration)?);
+                let offset = blue_number(offset);
+                charge(
+                    4 + escaped_bytes(&note.instrument)
+                        + escaped_bytes(&offset)
+                        + escaped_bytes(&note.p3),
+                )?;
+                write!(text, "i{} {offset} {}", note.instrument, note.p3).unwrap();
+                for field in note.fields {
+                    charge(1 + escaped_bytes(&field))?;
+                    write!(text, " {field}").unwrap();
+                }
+                text.push('\n');
+            }
+            Ok(ImportedScoreObject {
+                name: key.map_or_else(|| "Imported Score".into(), |id| format!("Instrument {id}")),
+                start,
+                duration,
+                text,
+            })
+        })
+        .collect()
+}
+
 fn retarget_track_events(notes: &mut [Note], runtime_id: Option<&str>) {
     let Some(runtime_id) = runtime_id else { return };
     for note in notes

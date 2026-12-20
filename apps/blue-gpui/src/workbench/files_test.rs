@@ -73,6 +73,53 @@ fn key(view: &mut VisualTestContext, suffix: &str) {
     view.run_until_parked();
 }
 
+#[gpui::test]
+fn revert_confirms_and_preserves_edits_on_stale_or_failed_reload(cx: &mut TestAppContext) {
+    init(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("revert.blue");
+    fs::write(&file, START).unwrap();
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::open(file.clone(), true)));
+    let p = project(cx, &shell);
+    edit(&mut view, &p, "i1 0 1 610");
+    view.dispatch_action(crate::RevertProject);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert!(cx.read(|cx| p.read(cx).pending(cx)));
+    view.dispatch_action(crate::RevertProject);
+    view.run_until_parked();
+    edit(&mut view, &p, "i1 0 1 630");
+    cx.simulate_prompt_answer("Revert");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("changed"));
+    cx.simulate_prompt_answer("OK");
+    fs::write(&file, "<broken>").unwrap();
+    view.dispatch_action(crate::RevertProject);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Revert");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("Could not revert"));
+    cx.simulate_prompt_answer("OK");
+    assert!(cx.read(|cx| p.read(cx).pending(cx)));
+    let disk = START.replace("293.66", "480.25");
+    fs::write(&file, &disk).unwrap();
+    view.dispatch_action(crate::RevertProject);
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Revert");
+    view.run_until_parked();
+    let loaded = project(cx, &workbench(&mut view));
+    assert_ne!(loaded, p);
+    cx.read(|cx| {
+        let session = loaded.read(cx);
+        assert!(session.csd().unwrap().contains("480.25"));
+        assert!(!session.pending(cx));
+        assert!(!session.history().unwrap().dirty());
+        assert!(session.history().unwrap().undo_label().is_none());
+    });
+    assert_eq!(fs::read_to_string(&file).unwrap(), disk);
+}
+
 fn assert_blank_project(project: &ProjectEditor) {
     assert!(
         project.diagnostics().is_empty(),
@@ -675,4 +722,125 @@ fn actual_window_removal_stops_a_retained_player(cx: &mut TestAppContext) {
     other_view.update(|window, _| window.remove_window());
     cx.run_until_parked();
     assert!(second.load(std::sync::atomic::Ordering::Acquire));
+}
+
+#[gpui::test]
+fn imported_csd_is_untitled_dirty_and_saved_without_touching_its_source(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.csd");
+    let csd = "<CsoundSynthesizer>\n<CsInstruments>\nsr = 48000\nksmps = 64\nnchnls = 2\ninstr 1\naOsc oscili 0.1, 440\nout aOsc, aOsc\nendin\n</CsInstruments>\n<CsScore>\ni1 0 1\n</CsScore>\n</CsoundSynthesizer>";
+    fs::write(&source, csd).unwrap();
+    let destination = dir.path().join("converted.blue");
+    init(cx);
+    let mut view = open_welcome(cx);
+    view.update(|window, cx| window.dispatch_action(Box::new(crate::ImportCsd), cx));
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| Some(vec![source.clone()]));
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Single SoundObject");
+    view.run_until_parked();
+    let p = project(cx, &workbench(&mut view));
+    cx.read(|cx| {
+        let editor = p.read(cx);
+        assert_eq!(editor.path(), None);
+        assert_eq!(
+            editor.directory(),
+            Some(dir.path().canonicalize().unwrap().as_path())
+        );
+        let history = editor.history().unwrap();
+        assert!(history.dirty());
+        assert!(history.undo_label().is_none());
+        assert_eq!(history.document().score_targets().len(), 1);
+        assert!(editor.csd().unwrap().contains("sr=48000"));
+    });
+    key(&mut view, "w");
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    key(&mut view, "s");
+    assert!(cx.did_prompt_for_new_path());
+    cx.simulate_new_path_selection(|_| Some(destination.clone()));
+    view.run_until_parked();
+    assert!(!cx.read(|cx| p.read(cx).history().unwrap().dirty()));
+    let reopened = ProjectEditor::open(destination, true);
+    assert_eq!(
+        reopened.history().unwrap().document().score_targets().len(),
+        1
+    );
+    assert_eq!(fs::read_to_string(source).unwrap(), csd);
+}
+
+#[gpui::test]
+fn cancelling_paired_import_keeps_the_original_window_and_draft(cx: &mut TestAppContext) {
+    let (project, mut view) = launch(cx);
+    let dir = tempfile::tempdir().unwrap();
+    let orc = dir.path().join("source.orc");
+    fs::write(&orc, "instr 1\nendin\n").unwrap();
+    edit(&mut view, &project, "i1 0 1");
+    view.update(|window, cx| window.dispatch_action(Box::new(crate::ImportOrcSco), cx));
+    view.run_until_parked();
+    cx.simulate_path_prompt_response(|_| Some(vec![orc.clone()]));
+    view.run_until_parked();
+    assert!(cx.did_prompt_for_paths());
+    cx.simulate_path_prompt_response(|_| None);
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+    assert!(cx.read(|cx| project.read(cx).pending(cx)));
+    assert!(!cx.has_pending_prompt());
+}
+
+#[gpui::test]
+fn example_save_as_protects_factory_assets_and_warns_about_the_new_base(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = dir.path().join("Blue.app");
+    let factory = bundle.join("Contents/Resources/examples/soundObjects");
+    fs::create_dir_all(&factory).unwrap();
+    let factory = factory.canonicalize().unwrap();
+    let bundle = bundle.canonicalize().unwrap();
+    let original = factory.join("example.blue");
+    fs::write(&original, START).unwrap();
+    let session =
+        crate::project::ProjectSession::from_example(START.into(), factory.clone(), bundle.clone())
+            .unwrap();
+    init(cx);
+    let (shell, mut view) = open(cx, Input::from(ProjectEditor::new(session)));
+    let project = project(cx, &shell);
+    cx.read(|cx| {
+        assert_eq!(project.read(cx).directory(), Some(factory.as_path()));
+        assert_eq!(project.read(cx).save_directory(), None);
+    });
+
+    let protected = bundle.join("Contents/protected.blue");
+    key(&mut view, "s");
+    cx.simulate_new_path_selection(|_| Some(protected.clone()));
+    view.run_until_parked();
+    assert!(
+        cx.pending_prompt()
+            .unwrap()
+            .1
+            .contains("outside the factory examples")
+    );
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert!(!protected.exists());
+
+    let saved = dir.path().join("example-copy.blue");
+    key(&mut view, "s");
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("Relative media"));
+    cx.simulate_prompt_answer("Cancel");
+    view.run_until_parked();
+    assert!(!saved.exists());
+    assert!(cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+
+    key(&mut view, "s");
+    cx.simulate_new_path_selection(|_| Some(saved.clone()));
+    view.run_until_parked();
+    cx.simulate_prompt_answer("Save");
+    view.run_until_parked();
+    assert!(saved.is_file());
+    assert_eq!(fs::read_to_string(original).unwrap(), START);
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
 }

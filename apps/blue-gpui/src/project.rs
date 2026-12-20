@@ -7,6 +7,7 @@ mod media;
 mod playback;
 mod session;
 pub(crate) use playback::{PlaybackCompletion, PlaybackScope, PlaybackSnapshot, SharedScore};
+pub(crate) use session::{ProjectSession, SourceDirectory};
 
 use crate::history::ProjectHistory;
 use blue_data::project::{
@@ -17,7 +18,7 @@ pub(crate) use details::{ProjectDetails, Unavailable};
 use draft::{Draft, InstrumentTabs};
 pub(crate) use draft::{InstrumentTab, Selection, Target};
 use gpui_kit::*;
-use session::{Edit, ProjectSession, Publication, Save};
+use session::{Edit, Publication, Save};
 use std::path::{Path, PathBuf};
 
 pub enum Command<'a> {
@@ -110,7 +111,7 @@ pub struct ProjectEditor {
 }
 
 impl ProjectEditor {
-    fn new(session: ProjectSession) -> Self {
+    pub(crate) fn new(session: ProjectSession) -> Self {
         Self {
             session,
             media: Default::default(),
@@ -146,6 +147,27 @@ impl ProjectEditor {
         Self::new(ProjectSession::open(path, edit, jar, audio_root))
     }
 
+    pub(crate) fn reload_from_disk(&self) -> Result<Self, String> {
+        let path = self
+            .path()
+            .filter(|_| self.history().is_some())
+            .ok_or("Revert requires a saved, editable project.")?;
+        let editor = Self::with_runtime(
+            path.to_owned(),
+            true,
+            self.java_config().map(|cfg| cfg.jar.clone()),
+            self.session.audio_root.clone(),
+        );
+        if editor.history().is_none() {
+            return Err(format!(
+                "Could not revert {}.\n\n{}",
+                path.display(),
+                editor.diagnostics().join("\n")
+            ));
+        }
+        Ok(editor)
+    }
+
     pub fn new_project() -> Self {
         Self::new(ProjectSession::untitled(include_str!(
             "../samples/NewProject.blue"
@@ -165,6 +187,14 @@ impl ProjectEditor {
 
     pub fn directory(&self) -> Option<&Path> {
         self.session.directory()
+    }
+
+    pub(crate) fn save_directory(&self) -> Option<&Path> {
+        self.session.save_directory()
+    }
+
+    pub(crate) fn source_directory(&self) -> Option<SourceDirectory> {
+        self.session.source_directory()
     }
 
     pub fn history(&self) -> Option<&ProjectHistory> {

@@ -1,14 +1,21 @@
 //! Native menus, project paths and file pickers shared by document and welcome windows.
 use super::{Command, Input, Playback, ProjectEditor, Workbench};
-use gpui_kit::*;
+
+mod sources;
+use gpui_kit::{component::WindowExt, *};
+pub(crate) use sources::{Prepared, Request, open_source, show_examples};
 use std::{future::Future, path::PathBuf};
 
-fn items() -> [MenuItem; 8] {
+fn items() -> [MenuItem; 12] {
     [
         MenuItem::action("New Project", crate::NewProject),
         MenuItem::action("Open for Editing…", crate::OpenProject),
+        MenuItem::action("Open Example Project…", crate::OpenExample),
+        MenuItem::action("Import CSD…", crate::ImportCsd),
+        MenuItem::action("Import ORC/SCO…", crate::ImportOrcSco),
         MenuItem::action("Open CSD Demo", crate::OpenDemo),
         MenuItem::separator(),
+        MenuItem::action("Revert", crate::RevertProject),
         MenuItem::action("Save", crate::SaveProject),
         MenuItem::action("Save As…", crate::SaveAsProject),
         MenuItem::separator(),
@@ -162,6 +169,123 @@ impl Workbench {
         .detach();
     }
 
+    pub(super) fn open_source(
+        &mut self,
+        request: Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+            return;
+        }
+        self.picking = true;
+        let owner = cx.weak_entity();
+        open_source(request, window, cx, move |result, window, cx| {
+            _ = owner.update(cx, |shell, cx| {
+                shell.picking = false;
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
+                match result {
+                    Ok(Some(Prepared::Project(session))) => {
+                        crate::open_workbench(Input::from(ProjectEditor::new(*session)), cx);
+                    }
+                    Ok(Some(Prepared::Examples(examples))) => {
+                        let weak = cx.weak_entity();
+                        show_examples(examples, window, cx, move |path, window, cx| {
+                            _ = weak.update(cx, |shell, cx| {
+                                shell.open_source(Request::Example(path), window, cx);
+                            });
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => alert(&error, window, cx),
+                }
+            });
+        });
+    }
+
+    pub(super) fn can_revert(editor: &ProjectEditor, cx: &App) -> bool {
+        editor.path().is_some()
+            && editor
+                .history()
+                .is_some_and(|h| h.dirty() || editor.pending(cx))
+    }
+
+    fn revert_blocked(&self, cx: &App) -> bool {
+        self.clips_modal.active()
+            || self.library_pending(cx)
+            || self.competing_project_draft(cx)
+            || self.timeline_renaming(cx)
+            || self.arrangement_editing(cx)
+            || self.effect_editing(cx)
+    }
+
+    pub(super) fn revert_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        if self.picking || !Self::owns_window(window, cx) || !Self::can_revert(project.read(cx), cx)
+        {
+            return;
+        }
+        if self.revert_blocked(cx) {
+            alert(
+                "Finish other pending edits before reverting the project.",
+                window,
+                cx,
+            );
+            return;
+        }
+        let project = project.clone();
+        let Some(snapshot) = project.update(cx, |p, cx| p.begin_prompt(cx)) else {
+            return;
+        };
+        self.picking = true;
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Are you sure you want to revert to the last saved version of this project?",
+            Some("You will lose your current work if you proceed."),
+            &["Revert", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |owner, cx| {
+            let answer = answer.await;
+            _ = owner.update_in(cx, |shell, window, cx| {
+                shell.picking = false;
+                let current = project.update(cx, |p, cx| p.finish_prompt(snapshot, cx));
+                if !matches!(answer, Ok(0)) || !Self::owns_window(window, cx) {
+                    return;
+                }
+                if !current
+                    || shell.revert_blocked(cx)
+                    || !matches!(&shell.playback, Playback::Project(active) if active == &project)
+                {
+                    alert(
+                        "The project changed while confirming Revert. Try again.",
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                // Validate a detached replacement before stopping the old session.
+                match project.read(cx).reload_from_disk() {
+                    Err(error) => alert(&error, window, cx),
+                    Ok(replacement) => {
+                        shell.stop_playback(cx);
+                        shell.reset_frames(cx);
+                        window.replace_root(cx, |window, cx| {
+                            let view =
+                                cx.new(|cx| Workbench::new(Input::from(replacement), window, cx));
+                            component::Root::new(view, window, cx)
+                        });
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn save_as(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Playback::Project(project) = &self.playback else {
             return;
@@ -179,17 +303,47 @@ impl Workbench {
         self.picking = true;
         let directory = project
             .read(cx)
-            .directory()
+            .save_directory()
             .map(PathBuf::from)
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
+        let source = project.read(cx).source_directory();
+        let executor = cx.background_executor().clone();
         let selection = cx.prompt_for_new_path(&directory, Some("Untitled.blue"));
+        let owner = cx.entity_id();
         cx.spawn_in(window, async move |shell, cx| {
-            let result = selection
+            let mut result = selection
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|result| result.map_err(|e| e.to_string()))
                 .and_then(|selection| selection.map(|path| project_path(path, true)).transpose());
+            if let (Ok(Some(path)), Some(source)) = (&result, source) {
+                let path = path.clone();
+                match executor.spawn(async move { source.save_changes_base(&path) }).await {
+                    Ok(true) => {
+                        let reply = cx.update(|window, cx| {
+                            (crate::window_content_id(window, cx) == Some(owner)).then(|| {
+                                window.prompt(
+                                    PromptLevel::Warning,
+                                    "Save in a Different Folder?",
+                                    Some("Relative media, includes, and other resources will resolve from the new folder. Copy or relink any files the project needs."),
+                                    &["Cancel", "Save"],
+                                    cx,
+                                )
+                            })
+                        });
+                        let confirmed = match reply {
+                            Ok(Some(answer)) => matches!(answer.await, Ok(1)),
+                            _ => false,
+                        };
+                        if !confirmed {
+                            result = Ok(None);
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(error) => result = Err(error.to_string()),
+                }
+            }
             _ = shell.update_in(cx, |shell, window, cx| {
                 shell.picking = false;
                 let Playback::Project(project) = &shell.playback else {

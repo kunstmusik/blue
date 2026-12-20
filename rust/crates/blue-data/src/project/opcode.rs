@@ -7,7 +7,7 @@ mod editing;
 mod exchange;
 mod legacy;
 mod names;
-pub(super) use names::active_code;
+pub(super) use names::{InactiveSpan, active_code, active_code_with_spans};
 mod references;
 mod signatures;
 use super::{

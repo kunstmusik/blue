@@ -17,12 +17,12 @@ use std::{
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlaybackScope {
     pub(super) transport: TransportPatch,
-    pub(super) path: Option<PathBuf>,
+    pub(super) directory: Option<PathBuf>,
 }
 
 impl PlaybackScope {
     pub(crate) fn directory(&self) -> Option<&Path> {
-        self.path.as_deref().and_then(Path::parent)
+        self.directory.as_deref()
     }
 
     pub(crate) fn looping(&self) -> bool {
@@ -235,7 +235,7 @@ mod tests {
         PlaybackSnapshot {
             scope: PlaybackScope {
                 transport,
-                path: None,
+                directory: None,
             },
             document,
             host,

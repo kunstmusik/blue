@@ -4,13 +4,13 @@ mod view;
 mod tests;
 
 use crate::{
-    CloseWindow, Input, NewProject, OpenProject, Workbench,
+    CloseWindow, ImportCsd, ImportOrcSco, Input, NewProject, OpenExample, OpenProject, Workbench,
     menus::{self, PlaybackChecks},
     project::ProjectEditor,
     workbench::{files, transport},
 };
 use gpui_kit::{
-    component::{ActiveTheme, Root},
+    component::{ActiveTheme, Root, WindowExt},
     prelude::FluentBuilder,
     *,
 };
@@ -58,13 +58,13 @@ impl Welcome {
     }
 
     fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.picking && Self::owns_window(window, cx) {
+        if !self.picking && Self::owns_window(window, cx) && !window.has_active_dialog(cx) {
             Self::enter_workbench(ProjectEditor::new_project(), window, cx);
         }
     }
 
     fn open_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) {
+        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
             return;
         }
         self.picking = true;
@@ -92,8 +92,46 @@ impl Welcome {
         .detach();
     }
 
+    fn open_source(
+        &mut self,
+        request: files::Request,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
+            return;
+        }
+        self.picking = true;
+        cx.notify();
+        let owner = cx.weak_entity();
+        files::open_source(request, window, cx, move |result, window, cx| {
+            _ = owner.update(cx, |welcome, cx| {
+                welcome.picking = false;
+                cx.notify();
+                if !Self::owns_window(window, cx) {
+                    return;
+                }
+                match result {
+                    Ok(Some(files::Prepared::Project(session))) => {
+                        Self::enter_workbench(ProjectEditor::new(*session), window, cx);
+                    }
+                    Ok(Some(files::Prepared::Examples(examples))) => {
+                        let weak = cx.weak_entity();
+                        files::show_examples(examples, window, cx, move |path, window, cx| {
+                            _ = weak.update(cx, |welcome, cx| {
+                                welcome.open_source(files::Request::Example(path), window, cx);
+                            });
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => files::alert(&error, window, cx),
+                }
+            });
+        });
+    }
+
     fn open_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        if self.picking || !Self::owns_window(window, cx) {
+        if self.picking || !Self::owns_window(window, cx) || window.has_active_dialog(cx) {
             return;
         }
         match files::project_path(path, false) {
@@ -136,6 +174,15 @@ impl Render for Welcome {
             }))
             .on_action(cx.listener(|this, _: &OpenProject, window, cx| {
                 this.open_project(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &OpenExample, window, cx| {
+                this.open_source(files::Request::Examples, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ImportCsd, window, cx| {
+                this.open_source(files::Request::Csd, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ImportOrcSco, window, cx| {
+                this.open_source(files::Request::OrcSco, window, cx);
             }))
             .on_action(|_: &CloseWindow, window, _| window.remove_window())
             .size_full()

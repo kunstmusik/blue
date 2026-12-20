@@ -44,6 +44,7 @@ else
     echo "Packaging without the optional library helper." >&2
 fi
 stage assets/blue.icns "$app/Resources/blue.icns"
+sh examples-bundle.sh ../../examples "$app/Resources"
 sh notices.sh stage "$app/Resources/licenses"
 stage "$engine" target/debug/blue-engine
 stage "$engine" "$app/MacOS/blue-engine"

@@ -296,6 +296,13 @@ pub(in crate::project) fn active_code(text: &str) -> String {
     )
 }
 
+pub(in crate::project) fn active_code_with_spans(
+    text: &str,
+    inspect: impl FnMut(Range<usize>, InactiveSpan),
+) -> String {
+    mask_with_spans(text, super::conversion::extended_string, inspect)
+}
+
 /// Preserve source offsets while allowing a caller to recognize extended
 /// string syntax and inspect literals before masking their contents.
 pub(super) fn mask_inactive(
@@ -310,7 +317,7 @@ pub(super) fn mask_inactive(
     })
 }
 
-pub(super) enum InactiveSpan {
+pub(in crate::project) enum InactiveSpan {
     BlockComment,
     Literal,
 }

@@ -144,6 +144,13 @@ If a saved file has changed outside Blue, use Save As to keep a separate copy.
 
 ## Edit Csound text
 
+**File → Open Example Project**, **Import CSD** and **Import ORC/SCO** open
+an unsaved project in a new window. Keep paired files in one directory.
+Review imported settings before playback. Relative paths use the source
+folder until the first save. Copy linked assets if you save elsewhere.
+**Revert** discards changes to a saved project after confirmation and
+reloads its current disk contents.
+
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play** uses the CSD buffer.
 The source status strip hides in very short windows to preserve editing space.

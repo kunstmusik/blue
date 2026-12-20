@@ -141,16 +141,23 @@ pub struct ProjectHistory {
     document: ProjectDocument,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    saved: HistoryState,
+    saved: Option<HistoryState>,
 }
 
 impl ProjectHistory {
     pub fn new(document: ProjectDocument) -> Self {
         Self {
-            saved: document.history_state(),
+            saved: Some(document.history_state()),
             document,
             undo: vec![],
             redo: vec![],
+        }
+    }
+
+    pub(crate) fn unsaved(document: ProjectDocument) -> Self {
+        Self {
+            saved: None,
+            ..Self::new(document)
         }
     }
 
@@ -158,7 +165,7 @@ impl ProjectHistory {
         &self.document
     }
     pub fn dirty(&self) -> bool {
-        self.state() != self.saved
+        Some(self.state()) != self.saved
     }
     pub fn undo_label(&self) -> Option<&'static str> {
         self.undo.last().map(|s| s.label)
@@ -316,7 +323,7 @@ impl ProjectHistory {
     }
 
     pub(crate) fn mark_saved(&mut self, state: HistoryState) {
-        self.saved = state;
+        self.saved = Some(state);
     }
 }
 

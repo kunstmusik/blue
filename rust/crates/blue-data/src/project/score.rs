@@ -32,7 +32,9 @@ mod processors;
 mod render;
 use generators::PatternGrid;
 use processors::Chain;
-pub(super) use render::{LiveVoice, live_generic_notes};
+pub(super) use render::{
+    ImportedScoreObject, LiveVoice, imported_score_objects, live_generic_notes,
+};
 use std::collections::{HashMap, HashSet};
 
 use super::instrument::GenericInstrument;

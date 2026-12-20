@@ -53,9 +53,43 @@ pub(super) struct Outcome {
     pub(super) publication: io::Result<Publication>,
 }
 
-pub(super) struct ProjectSession {
+#[derive(Clone)]
+pub(crate) enum SourceDirectory {
+    Import(PathBuf),
+    Example {
+        directory: PathBuf,
+        protected_root: PathBuf,
+    },
+}
+
+impl SourceDirectory {
+    fn runtime(&self) -> &Path {
+        match self {
+            Self::Import(path) => path,
+            Self::Example { directory, .. } => directory,
+        }
+    }
+
+    pub(crate) fn save_changes_base(&self, path: &Path) -> io::Result<bool> {
+        let destination = path
+            .parent()
+            .ok_or_else(|| io::Error::other("Choose a project folder."))?
+            .canonicalize()?;
+        if let Self::Example { protected_root, .. } = self
+            && destination.starts_with(protected_root)
+        {
+            return Err(io::Error::other(
+                "Choose a folder outside the factory examples or application bundle.",
+            ));
+        }
+        Ok(destination != self.runtime())
+    }
+}
+
+pub(crate) struct ProjectSession {
     project: Project,
     file: ProjectFile,
+    source_directory: Option<SourceDirectory>,
     java: Option<blue_host::JavaConfig>,
     pub(super) audio_root: Option<PathBuf>,
     pub(super) transport: Option<Transport>,
@@ -76,11 +110,60 @@ impl ProjectSession {
         audio_root: Option<PathBuf>,
     ) -> Self {
         let (file, xml) = ProjectFile::open(path);
-        Self::from_xml(file, xml, editable, jar, audio_root)
+        Self::from_xml(file, xml, editable, jar, audio_root, None)
     }
 
     pub(super) fn untitled(xml: &str) -> Self {
-        Self::from_xml(ProjectFile::default(), Ok(xml.into()), true, None, None)
+        Self::from_xml(
+            ProjectFile::default(),
+            Ok(xml.into()),
+            true,
+            None,
+            None,
+            None,
+        )
+    }
+
+    pub(crate) fn from_source(
+        xml: String,
+        source_directory: PathBuf,
+    ) -> std::result::Result<Self, String> {
+        Self::from_unsaved(xml, SourceDirectory::Import(source_directory))
+    }
+
+    pub(crate) fn from_example(
+        xml: String,
+        source_directory: PathBuf,
+        protected_root: PathBuf,
+    ) -> std::result::Result<Self, String> {
+        Self::from_unsaved(
+            xml,
+            SourceDirectory::Example {
+                directory: source_directory,
+                protected_root,
+            },
+        )
+    }
+
+    fn from_unsaved(xml: String, source: SourceDirectory) -> std::result::Result<Self, String> {
+        let session = Self::from_xml(
+            ProjectFile::default(),
+            Ok(xml),
+            true,
+            None,
+            None,
+            Some(source),
+        );
+        let Some(document) = session
+            .history()
+            .and_then(|history| history.document().project())
+        else {
+            return Err(session.diagnostics.join("\n"));
+        };
+        // Imported shorthand can expand past the reader's limits on save.
+        // Reject that before opening an unsaved project with no undo history.
+        document.checked_save_xml()?;
+        Ok(session)
     }
 
     fn from_xml(
@@ -89,10 +172,12 @@ impl ProjectSession {
         editable: bool,
         jar: Option<PathBuf>,
         audio_root: Option<PathBuf>,
+        source_directory: Option<SourceDirectory>,
     ) -> Self {
         let mut session = Self {
             project: Project::LoadFailure,
             file,
+            source_directory,
             java: None,
             audio_root: None,
             transport: None,
@@ -156,7 +241,11 @@ impl ProjectSession {
         session.audio_root = audio_root;
         session.warnings = session.diagnostics.len();
         session.project = if editable {
-            Project::Editable(Box::new(ProjectHistory::new(document)))
+            Project::Editable(Box::new(if session.source_directory.is_some() {
+                ProjectHistory::unsaved(document)
+            } else {
+                ProjectHistory::new(document)
+            }))
         } else {
             Project::ReadOnly(Box::new(document))
         };
@@ -169,7 +258,22 @@ impl ProjectSession {
     }
 
     pub(super) fn directory(&self) -> Option<&Path> {
-        self.path().and_then(Path::parent)
+        self.path()
+            .and_then(Path::parent)
+            .or_else(|| self.source_directory.as_ref().map(SourceDirectory::runtime))
+    }
+
+    pub(super) fn save_directory(&self) -> Option<&Path> {
+        self.path()
+            .and_then(Path::parent)
+            .or(match &self.source_directory {
+                Some(SourceDirectory::Import(path)) => Some(path.as_path()),
+                _ => None,
+            })
+    }
+
+    pub(super) fn source_directory(&self) -> Option<SourceDirectory> {
+        self.source_directory.clone()
     }
 
     pub(super) fn history(&self) -> Option<&ProjectHistory> {
@@ -215,7 +319,7 @@ impl ProjectSession {
     pub(super) fn playback_scope(&self) -> Option<PlaybackScope> {
         Some(PlaybackScope {
             transport: self.transport.as_ref()?.patch.clone(),
-            path: self.path().map(Path::to_path_buf),
+            directory: self.directory().map(Path::to_path_buf),
         })
     }
 
@@ -382,6 +486,7 @@ impl ProjectSession {
         };
         let retargeted = matches!(publication, Ok(Publication::Retargeted));
         if retargeted {
+            self.source_directory = None;
             self.java = None;
             self.audio_root = None;
             if !committed {
@@ -400,6 +505,11 @@ impl ProjectSession {
     }
 
     fn publish(&mut self, save: Save<'_>) -> io::Result<Publication> {
+        if let Save::New(path) = &save
+            && let Some(source) = &self.source_directory
+        {
+            source.save_changes_base(path)?;
+        }
         let Project::Editable(history) = &mut self.project else {
             unreachable!("Only editable sessions publish project files");
         };
@@ -950,7 +1060,7 @@ mod tests {
     #[test]
     fn explicit_play_requests_meters_only_for_enabled_supported_projects() {
         let open = |xml: String| {
-            ProjectSession::from_xml(ProjectFile::default(), Ok(xml), true, None, None)
+            ProjectSession::from_xml(ProjectFile::default(), Ok(xml), true, None, None, None)
         };
         let enabled = MIXER.replace("<mixer>", "<mixer><enableMeters>true</enableMeters>");
         for xml in [

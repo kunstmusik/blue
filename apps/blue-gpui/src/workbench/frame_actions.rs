@@ -228,6 +228,9 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
     let area = owner.area.read(cx);
     let mut actions: Vec<Box<dyn Action>> = vec![
         Box::new(OpenProject),
+        Box::new(crate::OpenExample),
+        Box::new(crate::ImportCsd),
+        Box::new(crate::ImportOrcSco),
         Box::new(CloseWindow),
         Box::new(ResetLayout),
     ];
@@ -237,6 +240,10 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         (
             owner.share_source(cx).is_some(),
             Box::new(crate::OpenBlueShare),
+        ),
+        (
+            project.is_some_and(|editor| Workbench::can_revert(editor, cx)),
+            Box::new(crate::RevertProject),
         ),
         (history.is_some(), Box::new(SaveProject)),
         (history.is_some(), Box::new(SaveAsProject)),

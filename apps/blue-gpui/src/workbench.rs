@@ -1281,6 +1281,7 @@ impl Render for Workbench {
             || self.midi_dirty(cx)
             || self.project_properties_dirty(cx);
         let editable = history.is_some();
+        let can_revert = p.is_some_and(|editor| Self::can_revert(editor, cx));
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
         let (can_undo, can_redo) = self.history_actions(p, cx);
         let checks = self.playback_checks(cx);
@@ -1292,6 +1293,15 @@ impl Render for Workbench {
                     this.open_project(window, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &crate::OpenExample, window, cx| {
+                this.open_source(files::Request::Examples, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::ImportCsd, window, cx| {
+                this.open_source(files::Request::Csd, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &crate::ImportOrcSco, window, cx| {
+                this.open_source(files::Request::OrcSco, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| {
                 this.close(window, cx);
             }))
@@ -1303,6 +1313,11 @@ impl Render for Workbench {
             .when(can_redo, |el| {
                 el.on_action(cx.listener(|this, _: &crate::RedoProject, window, cx| {
                     this.project_command(Command::Redo, window, cx)
+                }))
+            })
+            .when(can_revert, |el| {
+                el.on_action(cx.listener(|this, _: &crate::RevertProject, window, cx| {
+                    this.revert_project(window, cx)
                 }))
             })
             .when(editable, |el| {

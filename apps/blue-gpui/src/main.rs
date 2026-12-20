@@ -37,6 +37,9 @@ gpui::actions!(
         Quit,
         NewProject,
         OpenProject,
+        OpenExample,
+        ImportCsd,
+        ImportOrcSco,
         OpenDemo,
         CloseWindow,
         SaveAsProject,
@@ -80,6 +83,7 @@ gpui::actions!(
         DiscardProject,
         UndoProject,
         RedoProject,
+        RevertProject,
         SaveProject
     ]
 );
