@@ -198,7 +198,14 @@ impl Manager {
                 edit: StructureEdit::RemoveGroup { group },
                 after: After::Group(i.saturating_sub(1)),
                 title: "Delete Layer Group?",
-                text: format!("Delete layer group “{}”?", g.name),
+                text: if g.is_track_group {
+                    format!(
+                        "Delete layer group “{}” and its linked Clips cells?",
+                        g.name
+                    )
+                } else {
+                    format!("Delete layer group “{}”?", g.name)
+                },
                 empty_group: None,
             })
         });
@@ -305,7 +312,11 @@ impl Manager {
                 edit: StructureEdit::RemoveLayer { layer },
                 after: After::ClearLayer,
                 title: "Remove Layers",
-                text: "Delete 1 layer?".into(),
+                text: if group.is_track_group {
+                    "Delete the Track and its linked Clips cells?".into()
+                } else {
+                    "Delete 1 layer?".into()
+                },
                 empty_group,
             })
         });

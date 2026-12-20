@@ -39,6 +39,7 @@ import {
 import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs';
 import { scoreCases } from './score4.mjs';
 import { preparedTrackCases, preparedTrackReference } from './prepared-track.mjs';
+import { clipsReference } from './clips.mjs';
 import { scoreTimingCases, scoreTimingReference } from './score-timing.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
@@ -327,6 +328,16 @@ export function projectSuite(matches, prefixes = new Map()) {
         arrangementSteps,
       });
       expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
+    } else if (options?.clipsSteps) {
+      const { clipsSteps } = options;
+      const prefix = prefixes.get(name) ?? randomUUID();
+      const project = load(xml);
+      if (!xml.includes('<mixer')) assignIds(project, prefix);
+      cases.push({ name, xml, edit: {}, prefix, clipsSteps });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        clips: clipsReference(project, clipsSteps, load),
+      });
     } else if (options?.scoreTimingSteps) {
       const { scoreTimingSteps } = options;
       const prefix = prefixes.get(name) ?? randomUUID();
@@ -1132,6 +1143,7 @@ function verifyProjects(host, results, cases, expected) {
       reference?.arrangement ||
       reference?.automation ||
       reference?.projectSource ||
+      reference?.clips ||
       reference?.scoreTiming ||
       reference?.projectOpcodes
     ) {
@@ -1219,6 +1231,7 @@ function verifyProjects(host, results, cases, expected) {
       test.pianoRollSteps ||
       test.arrangementSteps ||
       test.projectCode ||
+      test.clipsSteps ||
       test.scoreTimingSteps ||
       test.projectOpcodeSteps ||
       test.automation ||

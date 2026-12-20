@@ -486,6 +486,10 @@ impl<'a> LivePcm<'a> {
             LiveEdit::Automation => {
                 unreachable!("use the automation projection for definition updates")
             }
+            LiveEdit::Clips => {
+                assert!(update.gates.is_none());
+                assert!(update.values.is_empty());
+            }
             LiveEdit::ScheduledNoteMove => {
                 unreachable!("scheduled note moves use a separate shared Score pass")
             }

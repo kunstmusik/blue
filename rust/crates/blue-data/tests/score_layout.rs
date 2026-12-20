@@ -244,7 +244,7 @@ fn track_creation_uses_fresh_persistent_ids_and_preserves_exact_redo() {
 }
 
 #[test]
-fn linked_tracks_move_with_clips_and_cannot_be_deleted() {
+fn linked_mixer_tracks_move_with_clips_and_cannot_be_deleted() {
     let source = TRACK_XML.replace(
         "</blueData>",
         r##"
@@ -253,27 +253,6 @@ fn linked_tracks_move_with_clips_and_cannot_be_deleted() {
         <stop groupId="track-audio" trackId="stereo-track"/>
       </scene></clips></blueData>"##,
     );
-    let mut scene_only = source.clone();
-    let mixer_start = scene_only.find("<mixer ").unwrap();
-    let mixer_end = scene_only.find("</mixer>").unwrap() + "</mixer>".len();
-    scene_only.replace_range(mixer_start..mixer_end, "");
-    let mut scenes_only = load(&scene_only);
-    let scene_group = scenes_only.keyed_score_timeline().remove(0);
-    for edit in [
-        StructureEdit::RemoveGroup {
-            group: scene_group.key.to_opaque_id(),
-        },
-        StructureEdit::RemoveLayer {
-            layer: scene_group.layers[0].key.to_opaque_id(),
-        },
-    ] {
-        let operation = operation(&scenes_only, edit);
-        assert_eq!(
-            scenes_only.submit(operation).unwrap_err(),
-            EditError::LinkedScoreStructure
-        );
-    }
-
     let mut document = load(&source);
     let original = document.keyed_score_timeline();
     let original_xml = xml(&document);

@@ -105,6 +105,7 @@ impl Live {
             let edit = self.state.update_to(&next).map_err(|e| e.to_string())?;
             if matches!(kind, LiveEdit::Manual) && edit.gates.is_some()
                 || matches!(kind, LiveEdit::Gates) && !edit.values.is_empty()
+                || kind == LiveEdit::Clips && (!edit.values.is_empty() || edit.gates.is_some())
                 || edit.values.len() > 256
             {
                 return Err("The edit exceeds the live control scope.".into());
@@ -112,7 +113,7 @@ impl Live {
             Pending::Controls(edit)
         };
         let mut desired = self.queue.lock();
-        if desired.epoch != self.epoch {
+        if desired.epoch != self.epoch && kind != LiveEdit::Clips {
             return Err("The previous loop pass ended.".into());
         }
         self.revision = doc.revision();
@@ -226,13 +227,22 @@ impl Player {
     }
 
     pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
+        if let Some((document, LiveEdit::Clips)) = edit
+            && self.live.is_none()
+            && self
+                .server
+                .as_ref()
+                .is_some_and(|run| run.observe_grid(document))
+        {
+            return;
+        }
         if let Some((document, LiveEdit::ScheduledNoteMove)) = edit {
             self.request_note_move(document);
             return;
         }
         if let Some((document, kind)) = edit
             && let Some(live) = self.live.as_mut()
-            && self.position.is_some()
+            && (self.position.is_some() || kind == LiveEdit::Clips)
         {
             match live.commit(document, kind) {
                 Ok(()) => return,

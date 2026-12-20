@@ -16,6 +16,9 @@ use std::{
 #[derive(Default)]
 struct State {
     active: bool,
+    // Every project revision is observed. Only note moves are sent to the engine.
+    document: String,
+    observed: u32,
     requested: u32,
     applied: u32,
     pending: VecDeque<ProjectDocument>,
@@ -26,6 +29,18 @@ struct State {
 pub(super) struct Schedule(Arc<Mutex<State>>);
 
 impl Schedule {
+    pub(super) fn new(document: &str, revision: u32) -> Self {
+        Self(Arc::new(Mutex::new(State {
+            document: document.to_owned(),
+            observed: revision,
+            ..State::default()
+        })))
+    }
+
+    pub(super) fn observe_grid(&self, doc: &ProjectDocument) -> bool {
+        self.lock().observe(doc)
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -40,7 +55,7 @@ impl Schedule {
 
     pub(super) fn submit(&self, document: &ProjectDocument, log: &Log) -> Result<(), String> {
         let mut state = self.lock();
-        if !state.active || state.requested.checked_add(1) != Some(document.revision()) {
+        if !state.active || !state.observe(document) {
             return Err("Scheduled Score is no longer current.".into());
         }
         if state.pending.len() >= 8 {
@@ -118,8 +133,7 @@ impl Schedule {
                     format!("Scheduled Score is incompatible with this edit. {e} Play again.")
                 })?;
                 let revision = score.revision;
-                if score.document != last.document || last.revision.checked_add(1) != Some(revision)
-                {
+                if score.document != last.document || last.revision >= revision {
                     return Err("Scheduled Score received a stale revision. Play again.".into());
                 }
                 score
@@ -145,6 +159,16 @@ impl Schedule {
 }
 
 impl State {
+    fn observe(&mut self, doc: &ProjectDocument) -> bool {
+        if self.document != doc.document_id()
+            || self.observed.checked_add(1) != Some(doc.revision())
+        {
+            return false;
+        }
+        self.observed = doc.revision();
+        true
+    }
+
     fn complete(
         &mut self,
         log: &Log,
@@ -201,6 +225,27 @@ fn report(log: &Log, state: &State) {
 mod tests {
     use super::*;
     use blue_host::engine::{EngineError, ScheduledApplied};
+
+    #[test]
+    fn dormant_edits_advance_only_the_document_before_and_during_play() {
+        use blue_data::project::{ClipsEdit, ProjectOperation};
+        let mut doc = ProjectDocument::default();
+        assert!(doc.load_xml("<blueData/>", "grid.blue", "grid").ok);
+        let schedule = Schedule::new(doc.document_id(), doc.revision());
+        let edit = doc.clips_patch(ClipsEdit::CreateScene {});
+        let change = doc.submit(ProjectOperation::Clips(edit)).unwrap().unwrap();
+        assert!(schedule.observe_grid(&doc));
+        assert!(!schedule.observe_grid(&doc));
+        schedule.lock().active = true;
+        let undo = doc.replay(&change.inverse).unwrap();
+        assert!(schedule.observe_grid(&doc));
+        assert!(schedule.lock().pending.is_empty());
+        doc.replay(&undo.inverse).unwrap();
+        // The next audible snapshot may follow two unpublished revisions.
+        schedule.submit(&doc, &Log::default()).unwrap();
+        assert_eq!(schedule.lock().pending.len(), 1);
+        assert!(schedule.submit(&doc, &Log::default()).is_err());
+    }
 
     #[test]
     fn queued_undo_supersedes_rejection_but_never_hides_uncertainty() {

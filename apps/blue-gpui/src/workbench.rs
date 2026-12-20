@@ -1,4 +1,5 @@
 mod clipboard;
+mod clips;
 mod dock_commands;
 mod drafts;
 mod frame_actions;
@@ -246,6 +247,7 @@ pub struct Workbench {
     effects: effects::Interfaces,
     project_panels: Option<ProjectPanels>,
     project_properties: Option<Entity<project_properties::ProjectProperties>>,
+    clips_modal: clips::ModalPresence,
     playback: Playback,
     player: Entity<Player>,
     output: PanelId,
@@ -334,6 +336,7 @@ impl Workbench {
         let mut mixer = None;
         let mut project_panels = None;
         let mut project_properties = None;
+        let clips_modal = clips::ModalPresence::default();
         let playback = match input {
             Input::Project(preview) => {
                 preview.identify(window);
@@ -438,6 +441,11 @@ impl Workbench {
                         cx,
                     ));
                     center.push(properties_pane);
+                    let owner = cx.weak_entity();
+                    let clips = cx.new(|cx| {
+                        clips::Clips::new(preview.clone(), owner, clips_modal.clone(), cx)
+                    });
+                    center.push(pane(PanelKey::Clips, clips, PaneFocus::TrackContainer, cx));
                     project_properties = Some(properties);
                     score_editor = Some(ScorePanel::install(
                         &preview,
@@ -610,6 +618,7 @@ impl Workbench {
             effects: Default::default(),
             project_panels,
             project_properties,
+            clips_modal,
             playback,
             player,
             output,

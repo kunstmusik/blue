@@ -332,6 +332,21 @@ export class BlueProject {
     return changed;
   }
 
+  clipsSnapshot() {
+    return JSON.parse(this.#current().clipsSnapshot());
+  }
+
+  clipsClipText(slot, id) {
+    if (typeof id !== 'string') throw new TypeError('Expected a clip ID');
+    return this.#current().clipsClipText(JSON.stringify(projectEditData(slot)), id);
+  }
+
+  applyClips(patch) {
+    const changed = this.#current().applyClips(JSON.stringify(projectEditData(patch)));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   scoreTiming() {
     return JSON.parse(this.#current().scoreTiming());
   }

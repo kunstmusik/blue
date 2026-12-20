@@ -11,6 +11,7 @@ pub enum LiveEdit {
     Gates,
     Automation,
     ScheduledNoteMove,
+    Clips,
 }
 
 impl UndoRecord {

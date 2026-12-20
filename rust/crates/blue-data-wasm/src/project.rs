@@ -101,6 +101,25 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    #[wasm_bindgen(js_name=clipsSnapshot)]
+    pub fn clips_snapshot(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.clips_snapshot()?)?)
+    }
+
+    #[wasm_bindgen(js_name=clipsClipText)]
+    pub fn clips_clip_text(&self, slot: &str, id: &str) -> Result<String, JsError> {
+        Ok(self
+            .0
+            .clips_clip_text(&serde_json::from_str(slot)?, id)?
+            .to_owned())
+    }
+
+    #[wasm_bindgen(js_name=applyClips)]
+    pub fn apply_clips(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::Clips(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     /// Return the detached project tempo and meter maps and their visibility flags.
     #[wasm_bindgen(js_name=scoreTiming)]
     pub fn score_timing(&self) -> Result<String, JsError> {

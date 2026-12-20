@@ -224,6 +224,7 @@ pub(in crate::project) struct IdentityIndex {
     // These identifiers were authored before this document's allocator started.
     // Removing a definition must not allow a queued link to resolve to a new one.
     loaded_definition_ids: Arc<HashSet<u64>>,
+    loaded_clips_ids: Arc<HashSet<String>>,
     groups: Vec<NodeId>,
     assignments: Vec<NodeId>,
     mixer_entries: MixerEntries,
@@ -232,6 +233,10 @@ pub(in crate::project) struct IdentityIndex {
 }
 
 impl IdentityIndex {
+    pub(in crate::project) fn loaded_clips_id(&self, id: &str) -> bool {
+        self.loaded_clips_ids.contains(id)
+    }
+
     /// A preview in a separate document namespace can allocate independently.
     pub(in crate::project) fn detach_allocator(&mut self) {
         self.next = Arc::new(AtomicU64::new(self.next.load(Ordering::Relaxed)));
@@ -320,6 +325,14 @@ impl IdentityIndex {
             .collect();
         let mut index = Self {
             loaded_definition_ids: Arc::new(loaded_definition_ids),
+            loaded_clips_ids: Arc::new(
+                project
+                    .clips
+                    .iter()
+                    .flat_map(|clips| clips.reserved_ids())
+                    .map(str::to_owned)
+                    .collect(),
+            ),
             ..Self::default()
         };
         for node in project.score.group_nodes() {

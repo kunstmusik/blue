@@ -339,7 +339,8 @@ impl Workbench {
     }
 
     fn frame_prompt_active(&self, cx: &App) -> bool {
-        matches!(&self.playback,super::Playback::Project(project) if project.read(cx).prompt_active())
+        self.clips_modal.active()
+            || matches!(&self.playback,super::Playback::Project(project) if project.read(cx).prompt_active())
     }
 
     // Do not remove the native owner of a pending draft decision. A reply

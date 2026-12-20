@@ -18,6 +18,10 @@ pub use bsb::{
     BsbPreset, BsbPresetEdit, BsbPresetNode, BsbProperty, BsbResolution, BsbWidget, BsbWidgetType,
 };
 mod clips;
+pub use clips::{
+    ClipLaunchMode, ClipLaunchQuantization, ClipMode, ClipSoundType, ClipsCell, ClipsCellContent,
+    ClipsEdit, ClipsExpected, ClipsPatch, ClipsScene, ClipsSlot, ClipsSnapshot, ClipsTrack,
+};
 mod code;
 pub use code::{ProjectCodeField, ProjectCodePatch};
 mod coordinate;

@@ -179,6 +179,12 @@ impl AudioClip {
     pub(super) fn color(&self) -> i32 {
         self.color
     }
+    pub(super) fn swap_clip_name(&mut self, value: String) -> String {
+        std::mem::replace(&mut self.name, value)
+    }
+    pub(super) fn swap_clip_color(&mut self, value: i32) -> i32 {
+        std::mem::replace(&mut self.color, value)
+    }
     pub(super) fn file(&self) -> &str {
         &self.file
     }

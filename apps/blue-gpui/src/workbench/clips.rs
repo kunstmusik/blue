@@ -1,0 +1,468 @@
+//! Clips is a project-backed grid. The panel owns selection and gestures,
+//! while the shared document and project history own every authored change.
+mod form;
+#[cfg(test)]
+mod tests;
+mod view;
+
+use super::{PanelKey, Workbench, files};
+use crate::project::{Command, ProjectEditor};
+use crate::style::unit;
+use blue_data::project::{
+    ClipSoundType, ClipsCellContent, ClipsEdit, ClipsExpected, ClipsSlot, ClipsSnapshot,
+    ProjectOperation, ScoreGroupType, StructureEdit,
+};
+use gpui_kit::{component::WindowExt, *};
+use std::{cell::Cell, rc::Rc};
+
+#[derive(Clone)]
+struct Scope {
+    document: String,
+    revision: u32,
+    prompt: Option<u64>,
+    window: AnyWindowHandle,
+    root: EntityId,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+enum Target {
+    Scene(String),
+    Cell(ClipsSlot),
+}
+
+impl Target {
+    fn scene(&self) -> &str {
+        match self {
+            Self::Scene(id) => id,
+            Self::Cell(slot) => &slot.scene_id,
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Action {
+    Edit(ClipsEdit),
+    Open(form::Seed),
+    DeleteScene(String),
+    AddTrack,
+}
+
+#[derive(Clone, Default)]
+pub(super) struct ModalPresence(Rc<Cell<Option<AnyWindowHandle>>>);
+
+impl ModalPresence {
+    pub(super) fn active(&self) -> bool {
+        self.0.get().is_some()
+    }
+
+    fn open(&self, host: AnyWindowHandle) -> ModalLease {
+        self.0.set(Some(host));
+        ModalLease(self.clone(), host)
+    }
+}
+
+struct ModalLease(ModalPresence, AnyWindowHandle);
+
+impl Drop for ModalLease {
+    fn drop(&mut self) {
+        if self.0.0.get() == Some(self.1) {
+            self.0.0.set(None);
+        }
+    }
+}
+
+pub(super) struct Clips {
+    project: Entity<ProjectEditor>,
+    owner: WeakEntity<Workbench>,
+    snapshot: Option<Rc<ClipsSnapshot>>,
+    seen: Option<(String, u32)>,
+    projection_error: Option<String>,
+    modal: ModalPresence,
+    selected: Option<Target>,
+    focus: FocusHandle,
+    target_focus: FocusHandle,
+    scroll: ScrollHandle,
+    _observe: Subscription,
+}
+
+impl Clips {
+    pub(super) fn new(
+        project: Entity<ProjectEditor>,
+        owner: WeakEntity<Workbench>,
+        modal: ModalPresence,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let observe = cx.observe(&project, |this, _, cx| this.refresh(cx));
+        let mut this = Self {
+            project,
+            owner,
+            snapshot: None,
+            seen: None,
+            projection_error: None,
+            modal,
+            selected: None,
+            focus: cx.focus_handle().tab_stop(true),
+            target_focus: cx.focus_handle().tab_stop(true),
+            scroll: ScrollHandle::new(),
+            _observe: observe,
+        };
+        this.refresh(cx);
+        this
+    }
+
+    fn refresh(&mut self, cx: &mut Context<Self>) {
+        let p = self.project.read(cx);
+        let Some(transport) = p.transport() else {
+            if self.seen.take().is_some() {
+                self.snapshot = None;
+                self.projection_error = None;
+                self.selected = None;
+                cx.notify();
+            }
+            return;
+        };
+        let patch = &transport.patch;
+        let same_project = self
+            .seen
+            .as_ref()
+            .is_some_and(|(document, _)| *document == patch.document);
+        if same_project
+            && self
+                .seen
+                .as_ref()
+                .is_some_and(|(_, revision)| *revision == patch.revision)
+        {
+            return;
+        }
+        self.seen = Some((patch.document.clone(), patch.revision));
+        let next = p.history().map(|h| h.document().clips_snapshot());
+        self.projection_error = next
+            .as_ref()
+            .and_then(|next| next.as_ref().err())
+            .map(ToString::to_string);
+        if !same_project {
+            self.selected = None;
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
+        self.snapshot = next.and_then(Result::ok).map(Rc::new);
+        self.settle_selection();
+        cx.notify();
+    }
+
+    fn settle_selection(&mut self) {
+        let Some(view) = &self.snapshot else {
+            self.selected = None;
+            return;
+        };
+        if let Some(target) = &self.selected
+            && view.scenes.iter().any(|s| s.id == target.scene())
+        {
+            if let Target::Cell(slot) = &target
+                && !view
+                    .tracks
+                    .iter()
+                    .any(|track| track.group_id == slot.group_id && track.track_id == slot.track_id)
+            {
+                self.selected = Some(Target::Scene(slot.scene_id.clone()));
+            }
+        } else {
+            self.selected = view.scenes.first().map(|s| Target::Scene(s.id.clone()));
+        }
+    }
+
+    fn owns_frame(&self, window: &Window, cx: &App) -> bool {
+        let Some(owner) = self.owner.upgrade() else {
+            return false;
+        };
+        let owner = owner.read(cx);
+        let Some(pane) = owner.pane_for(PanelKey::Clips, cx) else {
+            return false;
+        };
+        let id = pane.entity_id().into();
+        owner.panel_window(id, cx) == window.window_handle() && owner.active_panel(id, cx)
+    }
+
+    fn scope(&self, window: &Window, cx: &App) -> Option<Scope> {
+        let view = self.snapshot.as_ref()?;
+        Some(Scope {
+            document: view.document.clone(),
+            revision: view.revision,
+            prompt: self.project.read(cx).prompt_epoch(),
+            window: window.window_handle(),
+            root: crate::window_content_id(window, cx)?,
+        })
+    }
+
+    fn current(&self, scope: &Scope, window: &Window, cx: &App) -> bool {
+        let p = self.project.read(cx);
+        scope.window == window.window_handle()
+            && crate::window_content_id(window, cx) == Some(scope.root)
+            && self.owns_frame(window, cx)
+            && !p.prompt_active()
+            && p.prompt_epoch() == scope.prompt
+            && p.transport().is_some_and(|transport| {
+                transport.patch.document == scope.document
+                    && transport.patch.revision == scope.revision
+            })
+    }
+
+    fn act(
+        &mut self,
+        scope: &Scope,
+        action: Action,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.current(scope, window, cx) {
+            return false;
+        }
+        let p = self.project.read(cx);
+        let Some(history) = p.history() else {
+            return false;
+        };
+        let doc = history.document();
+        let command = match action {
+            Action::Edit(edit) => Command::from(ProjectOperation::Clips(doc.clips_patch(edit))),
+            Action::AddTrack => {
+                let groups = doc.keyed_score_timeline();
+                let edit = groups
+                    .iter()
+                    .find(|g| g.kind == "tracks" && g.layers.is_empty())
+                    .map_or(
+                        StructureEdit::AddGroup {
+                            group_type: ScoreGroupType::Track,
+                            index: groups.len(),
+                        },
+                        |group| StructureEdit::AddLayer {
+                            group: group.key.to_opaque_id(),
+                            index: 0,
+                        },
+                    );
+                Command::Operation(
+                    Box::new(ProjectOperation::Structure(doc.structure_patch(edit))),
+                    "Add Track Layer",
+                )
+            }
+            Action::Open(seed) => {
+                self.open_form(scope.clone(), seed, window, cx);
+                return true;
+            }
+            Action::DeleteScene(scene_id) => {
+                let scope = scope.clone();
+                let Some((index, scene)) = self.snapshot.as_ref().and_then(|view| {
+                    view.scenes
+                        .iter()
+                        .enumerate()
+                        .find(|(_, scene)| scene.id == scene_id)
+                }) else {
+                    return false;
+                };
+                let detail = format!(
+                    "Remove scene {} “{}” and its Clips and Stop markers?",
+                    index + 1,
+                    scene.name,
+                );
+                let answer = window.prompt(
+                    PromptLevel::Warning,
+                    "Delete scene?",
+                    Some(&detail),
+                    &["Cancel", "Delete"],
+                    cx,
+                );
+                cx.spawn_in(window, async move |view, cx| {
+                    if matches!(answer.await, Ok(1)) {
+                        let _ = view.update_in(cx, |view, window, cx| {
+                            view.act(
+                                &scope,
+                                Action::Edit(ClipsEdit::RemoveScene { scene_id }),
+                                window,
+                                cx,
+                            );
+                        });
+                    }
+                })
+                .detach();
+                return true;
+            }
+        };
+        if !p.can_set_range(cx) {
+            files::alert("Apply or discard pending project edits first.", window, cx);
+            return false;
+        }
+        self.owner
+            .update(cx, |owner, cx| {
+                if owner.competing_project_draft(cx) || owner.timeline_renaming(cx) {
+                    files::alert("Finish the pending edit first.", window, cx);
+                    return false;
+                }
+                owner.apply_project_command(command, window, cx)
+            })
+            .unwrap_or(false)
+    }
+
+    fn cell(&self, slot: &ClipsSlot) -> Option<&ClipsCellContent> {
+        self.snapshot
+            .as_ref()?
+            .scenes
+            .iter()
+            .find(|s| s.id == slot.scene_id)?
+            .cells
+            .iter()
+            .find(|cell| cell.group_id == slot.group_id && cell.track_id == slot.track_id)
+            .map(|cell| &cell.content)
+    }
+
+    fn expected(&self, slot: &ClipsSlot) -> ClipsExpected {
+        match self.cell(slot) {
+            None => ClipsExpected::Keep,
+            Some(ClipsCellContent::Stop) => ClipsExpected::Stop,
+            Some(ClipsCellContent::Clip { id, .. }) => ClipsExpected::Clip {
+                clip_id: id.clone(),
+            },
+        }
+    }
+
+    fn stop_action(&self, slot: ClipsSlot) -> Action {
+        let expected = self.expected(&slot);
+        Action::Edit(if matches!(expected, ClipsExpected::Stop) {
+            ClipsEdit::ClearCell { slot, expected }
+        } else {
+            ClipsEdit::SetStop { slot, expected }
+        })
+    }
+
+    fn activate(&mut self, target: &Target, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scope) = self.scope(window, cx) else {
+            return;
+        };
+        let action = match target {
+            Target::Scene(id) => Action::Open(form::Seed::Scene(id.clone())),
+            Target::Cell(slot) => match self.cell(slot) {
+                Some(ClipsCellContent::Clip {
+                    id, object_type, ..
+                }) => {
+                    let object = if *object_type == "GenericScore" {
+                        form::Seed::Text(slot.clone(), id.clone())
+                    } else {
+                        form::Seed::Clip(slot.clone(), id.clone())
+                    };
+                    Action::Open(object)
+                }
+                _ => Action::Edit(ClipsEdit::CreateClip {
+                    slot: slot.clone(),
+                    expected: self.expected(slot),
+                    object_type: ClipSoundType::PianoRoll,
+                }),
+            },
+        };
+        self.act(&scope, action, window, cx);
+    }
+
+    fn select(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.target_focus, cx);
+        self.selected = Some(target);
+        cx.notify();
+    }
+
+    fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.owns_frame(window, cx)
+            || !(self.focus.is_focused(window) || self.target_focus.is_focused(window))
+            || window.has_active_dialog(cx)
+        {
+            return;
+        }
+        let Some(view) = &self.snapshot else {
+            return;
+        };
+        let Some(target) = self.selected.clone() else {
+            return;
+        };
+        let Some(row) = view.scenes.iter().position(|s| s.id == target.scene()) else {
+            return;
+        };
+        let col = match &target {
+            Target::Scene(_) => 0,
+            Target::Cell(slot) => view
+                .tracks
+                .iter()
+                .position(|t| t.group_id == slot.group_id && t.track_id == slot.track_id)
+                .map_or(0, |i| i + 1),
+        };
+        let (next_row, next_col) = match e.keystroke.key.as_str() {
+            "up" => (row.saturating_sub(1), col),
+            "down" => ((row + 1).min(view.scenes.len() - 1), col),
+            "left" => (row, col.saturating_sub(1)),
+            "right" => (row, (col + 1).min(view.tracks.len())),
+            "home" => (row, 0),
+            "end" => (row, view.tracks.len()),
+            "enter" => {
+                cx.stop_propagation();
+                self.activate(&target, window, cx);
+                return;
+            }
+            "space"
+                if let Target::Cell(slot) = &target
+                    && !matches!(self.expected(slot), ClipsExpected::Clip { .. }) =>
+            {
+                cx.stop_propagation();
+                if let Some(scope) = self.scope(window, cx) {
+                    let action = self.stop_action(slot.clone());
+                    self.act(&scope, action, window, cx);
+                }
+                return;
+            }
+            "delete" | "backspace" if let Target::Cell(slot) = &target => {
+                cx.stop_propagation();
+                if let Some(scope) = self.scope(window, cx) {
+                    let expected = self.expected(slot);
+                    self.act(
+                        &scope,
+                        Action::Edit(ClipsEdit::ClearCell {
+                            slot: slot.clone(),
+                            expected,
+                        }),
+                        window,
+                        cx,
+                    );
+                }
+                return;
+            }
+            _ => return,
+        };
+        cx.stop_propagation();
+        let scene_id = view.scenes[next_row].id.clone();
+        let target = view
+            .tracks
+            .get(next_col.saturating_sub(1))
+            .filter(|_| next_col > 0)
+            .map_or_else(
+                || Target::Scene(scene_id.clone()),
+                |track| {
+                    Target::Cell(ClipsSlot {
+                        scene_id: scene_id.clone(),
+                        group_id: track.group_id.clone(),
+                        track_id: track.track_id.clone(),
+                    })
+                },
+            );
+        self.scroll.scroll_to_item(next_row + 1);
+        let mut offset = self.scroll.offset();
+        let pixels = |value| unit(value).to_pixels(window.rem_size());
+        let left = if next_col == 0 {
+            pixels(12.)
+        } else {
+            pixels(192. + 196. * (next_col - 1) as f32)
+        };
+        let right = left + pixels(if next_col == 0 { 176. } else { 192. });
+        let viewport = self.scroll.bounds().size.width;
+        if viewport > px(0.) {
+            if left + offset.x < px(0.) {
+                offset.x = -left;
+            } else if right + offset.x > viewport {
+                offset.x = viewport - right;
+            }
+            self.scroll.set_offset(offset);
+        }
+        self.select(target, window, cx);
+    }
+}

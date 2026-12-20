@@ -82,6 +82,24 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyProjectProperties({ document, revision, edit: { sampleRate: 44100 } });
       // @ts-expect-error Machine preferences do not belong to the project.
       project.applyProjectProperties({ document, revision, edit: { audioDevice: 'default' } });
+      const { document: clipsDocument, revision: gridRevision } = project.clipsSnapshot();
+      const bin = { sceneId: 's', groupId: 'g', trackId: 't' };
+      const clipText: string = project.clipsClipText(bin, 'c');
+      const gridPatch = { document: clipsDocument, revision: gridRevision };
+      const clipChanged: boolean = project.applyClips({
+        ...gridPatch,
+        op: { type: 'setClipText', slot: bin, clipId: 'c', text: clipText },
+      });
+      void clipChanged;
+      project.applyClips({
+        ...gridPatch,
+        op: { type: 'setStop', slot: bin, expected: { kind: 'keep' } },
+      });
+      project.applyClips({
+        ...gridPatch,
+        // @ts-expect-error A clip expectation needs its occupant identity.
+        op: { type: 'clearCell', slot: bin, expected: { kind: 'clip' } },
+      });
       const timing: ScoreTiming = project.scoreTiming();
       const tempo: ScoreTimingPatch = {
         document,

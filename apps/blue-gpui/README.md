@@ -827,6 +827,12 @@ and clicks the rendered row centers without adjusting editor zoom.
 On macOS use Cmd+Enter to apply, Cmd+S to save, Cmd+Option+Z to undo and
 Cmd+Option+Shift+Z to redo. Elsewhere substitute Ctrl and Alt for Cmd and Option.
 
+### Author scenes and clips
+
+Open **Window → Editors → Clips**. If there are no Tracks, use **Add Track Layer**. Choose **Create Scene** and use a bin's menu to create a GenericScore, PianoRoll or PatternObject. Use the scene menu to edit its name and color, duplicate it, move it or remove it. Drag a clip to move it. Editing a GenericScore changes the clip's local text.
+
+A blank bin means Keep Playing. A Stop marker releases its Track when that scene is launched. Launch Quantization and Launch Mode are project settings. Removing a Track removes its bins in the same undo step.
+
 ## Use local Track audio
 
 ```sh

@@ -413,6 +413,24 @@ impl Score {
                     .filter_map(move |l| l.id.as_deref().map(|id| (group, id)))
             })
     }
+    pub(super) fn clip_track_labels(
+        &self,
+    ) -> impl Iterator<Item = (&str, &str, &str, &str)> + Clone {
+        self.groups
+            .iter()
+            .filter_map(|group| match group {
+                Group::Tracks {
+                    id, name, layers, ..
+                } => Some((id.as_str(), name.as_str(), layers)),
+                _ => None,
+            })
+            .flat_map(|(group, name, layers)| {
+                layers.iter().filter_map(move |layer| {
+                    Some((group, layer.id.as_deref()?, name, layer.name.as_str()))
+                })
+            })
+    }
+
     pub(super) fn instrument_track_layers(
         &self,
     ) -> impl Iterator<Item = (usize, usize, &str, &str, &SoundLayer)> {
@@ -1113,6 +1131,32 @@ impl Object {
     pub(super) fn duration(&self) -> f64 {
         self.basic.duration.beats
     }
+    pub(super) fn clip_metadata(&self) -> (&str, i32) {
+        (&self.basic.name, self.basic.background_color)
+    }
+
+    pub(super) fn swap_clip_name(&mut self, value: String) -> String {
+        std::mem::replace(&mut self.basic.name, value)
+    }
+
+    pub(super) fn swap_clip_color(&mut self, value: i32) -> i32 {
+        std::mem::replace(&mut self.basic.background_color, value)
+    }
+
+    pub(super) fn clip_score_text(&self) -> Option<&str> {
+        match &self.content {
+            Content::Generic(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    pub(super) fn clip_score_text_mut(&mut self) -> Option<&mut String> {
+        match &mut self.content {
+            Content::Generic(text) => Some(text),
+            _ => None,
+        }
+    }
+
     pub(super) fn kind(&self) -> &'static str {
         match self.content {
             Content::Generic(_) => GENERIC_SCORE,

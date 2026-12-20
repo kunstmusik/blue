@@ -255,6 +255,26 @@ export function projectCases4({ add, canonical, sparse, replace, rejectSubset })
     'clip and stop in track order',
     scene(stop + clip(phrase), '<scene id="t" name="Break" color="#112233"/>'),
   );
+  const slot = { sceneId: 's', groupId: 'g', trackId: 'a' };
+  const emptyBin = { ...slot, sceneId: 't' };
+  add(
+    'scene and clip history leaves Score compilation unchanged',
+    scene(stop + clip(phrase), '<scene id="t" name="Break" color="#112233"/>'),
+    {
+      clipsSteps: [
+        { type: 'setLaunchMode', value: 'legatoFromProject' },
+        { type: 'setLaunchQuantization', value: 'None' },
+        { type: 'updateScene', sceneId: 's', name: 'Chorus & echo', color: '#abc321' },
+        { type: 'setClipText', slot, clipId: 'c', text: 'i1 0 1 333 0.1\n; & retained' },
+        { type: 'updateClip', slot, clipId: 'c', mode: 'oneShot' },
+        { type: 'moveScene', sceneId: 't', beforeSceneId: 's' },
+        { type: 'setStop', slot: emptyBin, expected: { kind: 'keep' } },
+        { type: 'setStop', slot: emptyBin, expected: { kind: 'stop' } },
+        { type: 'clearCell', slot: emptyBin, expected: { kind: 'stop' } },
+        { type: 'removeScene', sceneId: 's' },
+      ],
+    },
+  );
   const audio =
     '<audioClip><name>Hit</name><audioFile>media/a &amp; b.wav</audioFile><numChannels>2</numChannels><start>0</start><duration>2</duration><fadeInType>Symmetric</fadeInType><backgroundColor>4294967295</backgroundColor><audioTiming version="1" mode="sync" sourceBpm="120" endSeconds="1"/><audioProcessing version="1" gainDb="-6" transpose="2" detune="0.5" reverse="true" channelMode="swap"/></audioClip>';
   add('scene audio excerpt and processing', scene(clip(audio)));

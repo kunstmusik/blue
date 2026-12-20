@@ -233,6 +233,7 @@ impl ProjectHistory {
             },
             ChangeKind::ProjectCode(_)
             | ChangeKind::ProjectProperties
+            | ChangeKind::Clips
             | ChangeKind::ScoreTiming
             | ChangeKind::Transport
             | ChangeKind::Arrangement(_)

@@ -2,6 +2,7 @@
 use super::{StructureAction, StructureChange, StructureEdit};
 use crate::project::{
     BlueData, ChangeKind, EditError, GroupKey, LayerKey, ProjectDocument,
+    clips::DetachedCells,
     editing::{
         identity::{DetachedKeys, IdentityIndex, Kind, NodeId},
         target_key,
@@ -38,6 +39,7 @@ enum Detached {
         slot: usize,
         group: Group,
         keys: DetachedKeys,
+        cells: DetachedCells,
     },
     GroupName {
         key: NodeId,
@@ -49,6 +51,7 @@ enum Detached {
         slot: usize,
         layer: Box<AuthoredLayer>,
         keys: DetachedKeys,
+        cells: DetachedCells,
     },
 }
 
@@ -116,6 +119,7 @@ impl Layout<'_> {
                 chain: Default::default(),
             }),
             ScoreGroupType::Track => {
+                self.check_track_addition()?;
                 let id = self.available_track_id("blue-track-group")?;
                 let row = self.available_track_id("blue-track")?;
                 Group::Tracks {
@@ -146,10 +150,13 @@ impl Layout<'_> {
                     preset(poly.default_height_index, 8),
                 ))
             }
-            Group::Tracks { height, .. } => AuthoredLayer::Sound(SoundLayer::authored(
-                Some(self.available_track_id("blue-track")?),
-                preset(*height, 9),
-            )),
+            Group::Tracks { height, .. } => {
+                self.check_track_addition()?;
+                AuthoredLayer::Sound(SoundLayer::authored(
+                    Some(self.available_track_id("blue-track")?),
+                    preset(*height, 9),
+                ))
+            }
             Group::Patterns(_) => AuthoredLayer::Pattern(Row::authored()),
         };
         let keys = self.index.allocate_score_branch(layer.node())?;
@@ -160,20 +167,22 @@ impl Layout<'_> {
         let (key, slot) = self.group(target)?;
         let group = &self.project.score.groups[slot];
         check_removal(ScoreNode(ScoreNodeKind::Group(group)))?;
-        if let Group::Tracks { id, layers, .. } = group {
-            if self.project.mixer.references_score_association(id)
-                || self
-                    .project
-                    .clips
-                    .as_ref()
-                    .is_some_and(|clips| clips.references_track(id, None))
-            {
+        let cells = if let Group::Tracks { id, layers, .. } = group {
+            if self.project.mixer.references_score_association(id) {
                 return Err(EditError::LinkedScoreStructure);
             }
             for layer in layers {
-                self.check_track_removal(id, layer)?;
+                self.check_track_removal(layer)?;
             }
-        }
+            self.project
+                .clips
+                .as_mut()
+                .map_or_else(DetachedCells::default, |clips| {
+                    clips.detach_track_cells(id, None)
+                })
+        } else {
+            DetachedCells::default()
+        };
         let group = self.project.score.groups.remove(slot);
         let keys = self.index.remove(key).expect("resolved group");
         Ok((
@@ -181,6 +190,7 @@ impl Layout<'_> {
                 slot,
                 group,
                 keys,
+                cells,
             }))),
             StructureChange::GroupRemoved {
                 target: target.into(),
@@ -197,9 +207,21 @@ impl Layout<'_> {
             .nth(slot)
             .ok_or(EditError::MissingLayerTarget)?;
         check_removal(layer)?;
-        if let Group::Tracks { id, layers, .. } = &self.project.score.groups[group_slot] {
-            self.check_track_removal(id, &layers[slot])?;
-        }
+        let cells = if let Group::Tracks { id, layers, .. } = group {
+            self.check_track_removal(&layers[slot])?;
+            let track = layers[slot]
+                .id
+                .as_deref()
+                .expect("Track has an XML identity");
+            self.project
+                .clips
+                .as_mut()
+                .map_or_else(DetachedCells::default, |clips| {
+                    clips.detach_track_cells(id, Some(track))
+                })
+        } else {
+            DetachedCells::default()
+        };
         let layer = match Rows::of(&mut self.project.score.groups[group_slot]) {
             Rows::Sound(layers) => AuthoredLayer::Sound(layers.remove(slot)),
             Rows::Pattern(rows) => AuthoredLayer::Pattern(rows.remove(slot)),
@@ -211,6 +233,7 @@ impl Layout<'_> {
                 slot,
                 layer: Box::new(layer),
                 keys,
+                cells,
             }))),
             StructureChange::LayerRemoved {
                 target: target.into(),
@@ -313,10 +336,17 @@ impl Layout<'_> {
 
     fn restore(&mut self, detached: &DetachedLayout) -> Result<Option<Transition>, EditError> {
         match &detached.0 {
-            Detached::Group { slot, group, keys } => {
+            Detached::Group {
+                slot,
+                group,
+                keys,
+                cells,
+            } => {
                 insertion_slot(*slot, self.project.score.groups.len())?;
                 self.check_detached(keys)?;
-                Ok(Some(self.attach_group(*slot, group.clone(), keys.clone())))
+                let restored = self.attach_group(*slot, group.clone(), keys.clone());
+                self.restore_clip_cells(cells);
+                Ok(Some(restored))
             }
             Detached::GroupName {
                 key,
@@ -338,17 +368,19 @@ impl Layout<'_> {
                 slot,
                 layer,
                 keys,
+                cells,
             } => {
                 let group_slot = self.group_slot(*parent)?;
                 self.check_detached(keys)?;
-                self.attach_layer(
+                let restored = self.attach_layer(
                     *parent,
                     group_slot,
                     *slot,
                     layer.as_ref().clone(),
                     keys.clone(),
-                )
-                .map(Some)
+                )?;
+                self.restore_clip_cells(cells);
+                Ok(Some(restored))
             }
         }
     }
@@ -424,7 +456,7 @@ impl Layout<'_> {
         Ok(())
     }
 
-    fn check_track_removal(&self, group: &str, layer: &SoundLayer) -> Result<(), EditError> {
+    fn check_track_removal(&self, layer: &SoundLayer) -> Result<(), EditError> {
         let track = layer.id.as_deref().expect("Track has an XML identity");
         let assignment_references =
             self.project.assignment.iter().any(|assignment| {
@@ -433,15 +465,23 @@ impl Layout<'_> {
         if layer.instrument.is_some()
             || assignment_references
             || self.project.mixer.references_score_association(track)
-            || self
-                .project
-                .clips
-                .as_ref()
-                .is_some_and(|clips| clips.references_track(group, Some(track)))
         {
             return Err(EditError::LinkedScoreStructure);
         }
         Ok(())
+    }
+
+    fn check_track_addition(&self) -> Result<(), EditError> {
+        if let Some(clips) = &self.project.clips {
+            clips.check_track_addition(self.project.score.track_addresses().count() + 1)?;
+        }
+        Ok(())
+    }
+
+    fn restore_clip_cells(&mut self, cells: &DetachedCells) {
+        if let Some(clips) = &mut self.project.clips {
+            clips.restore_track_cells(cells, &self.project.score);
+        }
     }
 
     fn available_track_id(&self, prefix: &str) -> Result<String, EditError> {

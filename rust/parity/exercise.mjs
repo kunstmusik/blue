@@ -103,6 +103,49 @@ export function compilePair(project, save, reject = false, profiles = null) {
   return outputs;
 }
 
+function exerciseClips(handle, edits, name, prefix) {
+  expectError(() => handle.clipsClipText(JSON.stringify(['s', 'g', 'a']), 'c'));
+  const scope = () => {
+    const { document, revision } = JSON.parse(handle.clipsSnapshot());
+    return { document, revision };
+  };
+  const state = () => ({ xml: handle.saveXml(), ...compilePair(handle, () => handle.saveXml()) });
+  const before = state();
+  const initial = scope();
+  const slot = { sceneId: 's', groupId: 'g', trackId: 'a' };
+  for (const op of [
+    { type: 'clearCell', slot, expected: { kind: 'keep' } },
+    { type: 'clearCell', slot: ['s', 'g', 'a'], expected: { kind: 'clip', clipId: 'c' } },
+    { type: 'updateScene', sceneId: 's' },
+    { type: 'updateClip', slot, clipId: 'c' },
+    { type: 'createScene', restore: true },
+    { type: 'restore' },
+    { type: 'setClipText', slot, clipId: 'unknown', text: '' },
+  ])
+    expectError(() => handle.applyClips(JSON.stringify({ ...initial, op })));
+  if (JSON.stringify(initial) !== JSON.stringify(scope()) || before.xml !== handle.saveXml())
+    throw new Error('Rejected grid edit mutated the document');
+  const steps = edits.map((edit) => {
+    const { document, revision } = scope();
+    const patch = JSON.stringify({ document, revision, op: edit });
+    const changed = handle.applyClips(patch);
+    const next = scope();
+    if (next.document !== document || next.revision !== revision + Number(changed))
+      throw new Error('Clips edit changed the wrong revision');
+    if (changed) expectError(() => handle.applyClips(patch));
+    return { changed, ...state() };
+  });
+  const { changed: _changed, ...saved } = steps.at(-1);
+  const old = { ...scope(), op: { type: 'createScene' } };
+  if (
+    !JSON.parse(handle.loadXml(saved.xml, name, prefix)).ok ||
+    JSON.stringify(state()) !== JSON.stringify(saved)
+  )
+    throw new Error('Clips state changed after reload');
+  expectError(() => handle.applyClips(JSON.stringify(old)));
+  return { before, steps };
+}
+
 function exerciseScoreTiming(handle, edits, name, prefix) {
   const scope = () => {
     const { document, revision } = JSON.parse(handle.patch(null, '{}'));
@@ -1654,6 +1697,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         arrangementSteps,
         projectCode,
         projectProperties,
+        clipsSteps,
         scoreTimingSteps,
         projectOpcodeSteps,
         automation,
@@ -1705,6 +1749,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
+        if (clipsSteps) return { report, clips: exerciseClips(handle, clipsSteps, name, prefix) };
         if (scoreTimingSteps)
           return {
             report,

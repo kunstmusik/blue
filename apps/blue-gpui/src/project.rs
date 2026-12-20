@@ -36,6 +36,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Transport(p) if p.range.end < 0. => "Set render start",
             ProjectOperation::Transport(_) => "Set render range",
             ProjectOperation::ScoreTiming(p) => p.edit.label(),
+            ProjectOperation::Clips(p) => p.op.label(),
             ProjectOperation::Text(_) => "Edit project",
             ProjectOperation::ProjectProperties(_) => "Edit Project Properties",
             ProjectOperation::ProjectCode(p) => p.field.label(),

@@ -19,6 +19,7 @@ pub(crate) enum PanelKey {
     GlobalOrchestra,
     GlobalScore,
     ProjectProperties,
+    Clips,
     Generated,
     Source,
     Details,
@@ -33,7 +34,7 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 18] = [
+    pub(crate) const ALL: [Self; 19] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -41,6 +42,7 @@ impl PanelKey {
         Self::GlobalOrchestra,
         Self::GlobalScore,
         Self::ProjectProperties,
+        Self::Clips,
         Self::Generated,
         Self::Source,
         Self::Details,
@@ -75,6 +77,7 @@ impl PanelKey {
             Self::GlobalOrchestra => "GlobalOrchestraTopComponent",
             Self::GlobalScore => "GlobalScoreTopComponent",
             Self::ProjectProperties => "ProjectPropertiesTopComponent",
+            Self::Clips => "ClipsTopComponent",
             Self::Generated => "GeneratedCsd",
             Self::Source => "Source",
             Self::Details => "ProjectDetails",
@@ -98,6 +101,7 @@ impl PanelKey {
             Self::GlobalOrchestra => "Global Orchestra",
             Self::GlobalScore => "Global Score",
             Self::ProjectProperties => "Project Properties",
+            Self::Clips => "Clips",
             Self::Generated => "Generated CSD",
             Self::Source => "Source",
             Self::Details => "Project details",
@@ -121,6 +125,7 @@ impl PanelKey {
             | Self::GlobalOrchestra
             | Self::GlobalScore
             | Self::ProjectProperties
+            | Self::Clips
             | Self::LibraryItem
             | Self::Generated
             | Self::Source => DockPlacement::Center,
@@ -147,6 +152,7 @@ impl PanelKey {
                 | Self::Tables
                 | Self::GlobalOrchestra
                 | Self::GlobalScore
+                | Self::Clips
                 | Self::Properties
                 | Self::Mixer
                 | Self::Libraries
@@ -230,7 +236,8 @@ impl PanelKey {
                     "ctrl-shift-o"
                 }
             }
-            Self::Generated
+            Self::Clips
+            | Self::Generated
             | Self::Source
             | Self::Details
             | Self::Syntax
@@ -253,6 +260,7 @@ impl PanelKey {
             Self::Source => Box::new(crate::ShowSource),
             Self::Details => Box::new(crate::ShowDetails),
             Self::ProjectProperties => Box::new(crate::ShowProjectProperties),
+            Self::Clips => Box::new(crate::ShowClips),
             Self::Properties => Box::new(crate::ShowProperties),
             Self::ScoreEditor => Box::new(crate::ShowScoreEditor),
             Self::Output => Box::new(crate::ShowOutput),

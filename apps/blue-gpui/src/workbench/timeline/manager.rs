@@ -48,6 +48,7 @@ struct Scope {
 struct Group {
     key: GroupKey,
     name: String,
+    is_track_group: bool,
     layers: Vec<(LayerKey, String)>,
 }
 
@@ -56,6 +57,7 @@ impl From<&TimelineGroup> for Group {
         Self {
             key: group.key.clone(),
             name: group.name.clone(),
+            is_track_group: group.kind == "tracks",
             layers: group
                 .layers
                 .iter()

@@ -26,6 +26,14 @@ pub(super) struct Observation {
     pub(super) meters: Option<MeterPass>,
 }
 
+impl Run {
+    pub(super) fn observe_grid(&self, doc: &blue_data::project::ProjectDocument) -> bool {
+        self.schedule
+            .as_ref()
+            .is_none_or(|queue| queue.observe_grid(doc))
+    }
+}
+
 impl Drop for Run {
     fn drop(&mut self) {
         self.cancelled.store(true, Ordering::Release);
@@ -412,7 +420,8 @@ fn select_shared(
     match candidate? {
         // The ordinary writer still owns editable controls and gates.
         SharedScore::Scheduled(score) if schedule_matches(&score, plan, live) => {
-            Some(SharedRequest::Scheduled(score, Schedule::default()))
+            let queue = Schedule::new(&score.document, score.revision);
+            Some(SharedRequest::Scheduled(score, queue))
         }
         SharedScore::Stock(score)
             if score.matches_plan(plan)

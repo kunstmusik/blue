@@ -1,0 +1,825 @@
+use super::*;
+use crate::style::{palette, unit};
+use blue_data::project::{
+    ClipLaunchMode, ClipLaunchQuantization, ClipMode, ClipsScene, ClipsTrack,
+};
+use gpui_kit::{
+    component::{
+        Disableable,
+        button::{Button, ButtonVariants},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenu, PopupMenuItem},
+    },
+    prelude::FluentBuilder,
+};
+
+type Entry = (String, Action);
+
+const TYPES: [(&str, ClipSoundType); 3] = [
+    ("PianoRoll", ClipSoundType::PianoRoll),
+    ("PatternObject", ClipSoundType::PatternObject),
+    ("GenericScore", ClipSoundType::GenericScore),
+];
+const QUANTIZATIONS: [ClipLaunchQuantization; 6] = [
+    ClipLaunchQuantization::Bar,
+    ClipLaunchQuantization::Half,
+    ClipLaunchQuantization::Quarter,
+    ClipLaunchQuantization::Eighth,
+    ClipLaunchQuantization::Sixteenth,
+    ClipLaunchQuantization::None,
+];
+const MODES: [ClipLaunchMode; 3] = [
+    ClipLaunchMode::TriggerFromStart,
+    ClipLaunchMode::LegatoFromClip,
+    ClipLaunchMode::LegatoFromProject,
+];
+
+fn mode_label(mode: ClipLaunchMode) -> &'static str {
+    match mode {
+        ClipLaunchMode::TriggerFromStart => "Trigger from Start",
+        ClipLaunchMode::LegatoFromClip => "Legato from Clip",
+        ClipLaunchMode::LegatoFromProject => "Legato from Project",
+    }
+}
+fn quantization_label(value: ClipLaunchQuantization) -> &'static str {
+    match value {
+        ClipLaunchQuantization::Bar => "1 Bar",
+        ClipLaunchQuantization::Half => "1/2",
+        ClipLaunchQuantization::Quarter => "1/4",
+        ClipLaunchQuantization::Eighth => "1/8",
+        ClipLaunchQuantization::Sixteenth => "1/16",
+        ClipLaunchQuantization::None => "None",
+    }
+}
+
+fn track_name(track: &ClipsTrack, column: usize) -> String {
+    let name = track.track_name.trim();
+    if name.is_empty() {
+        format!("Track {}", column + 1)
+    } else {
+        name.to_owned()
+    }
+}
+
+fn label_button(id: &'static str, label: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .compact()
+        .h(unit(30.))
+        .px(unit(10.))
+        .label(label)
+}
+
+fn menu_entries(
+    mut menu: PopupMenu,
+    entries: Vec<Entry>,
+    scope: Scope,
+    view: WeakEntity<Clips>,
+) -> PopupMenu {
+    for (label, action) in entries {
+        let scope = scope.clone();
+        let view = view.clone();
+        let selector = format!("clips-menu-{label}");
+        menu = menu.item(
+            PopupMenuItem::element({
+                let selector = selector.clone();
+                let label = label.clone();
+                move |_, _| {
+                    let selector = selector.clone();
+                    div()
+                        .debug_selector(move || selector.clone())
+                        .child(label.clone())
+                }
+            })
+            .accessibility_label(label)
+            .on_click(move |_, window, cx| {
+                // Close the menu before opening a modal on the same host.
+                let action = action.clone();
+                let scope = scope.clone();
+                let view = view.clone();
+                let host = window.window_handle();
+                cx.defer(move |cx| {
+                    let _ = host.update(cx, |_, window, cx| {
+                        let _ = view.update(cx, |clips, cx| {
+                            clips.act(&scope, action, window, cx);
+                        });
+                    });
+                });
+            }),
+        );
+    }
+    menu
+}
+
+pub(super) fn authored_color(text: &str) -> Rgba {
+    rgb(text
+        .strip_prefix('#')
+        .and_then(|s| u32::from_str_radix(s, 16).ok())
+        .unwrap_or(0x404040))
+}
+
+fn tile(selected: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(unit(48.))
+        .flex_none()
+        .overflow_hidden()
+        .rounded(unit(4.))
+        .border_1()
+        .border_color(rgb(if selected {
+            palette::FOCUS
+        } else {
+            palette::SURFACE_EDGE
+        }))
+        .bg(rgb(if selected {
+            palette::SELECTED_TAB
+        } else {
+            palette::SURFACE
+        }))
+}
+
+#[derive(Clone)]
+enum DragItem {
+    Scene(String),
+    Clip(ClipsSlot, String),
+}
+
+struct Drag {
+    item: DragItem,
+    scope: Scope,
+    label: String,
+}
+
+struct DragLabel(String);
+
+impl Render for DragLabel {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .rounded(unit(4.))
+            .px(unit(8.))
+            .py(unit(5.))
+            .bg(rgb(palette::SELECTED_TAB))
+            .text_color(rgb(palette::FOREGROUND))
+            .child(self.0.clone())
+    }
+}
+
+fn drag_label(drag: &Drag, _: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<DragLabel> {
+    cx.new(|_| DragLabel(drag.label.clone()))
+}
+
+impl Clips {
+    fn toolbar(&self, view: &ClipsSnapshot, scope: &Scope, cx: &mut Context<Self>) -> Div {
+        let add = scope.clone();
+        let track = scope.clone();
+        let quantization = view.launch_quantization;
+        let mode = view.launch_mode;
+        let select_quantization = {
+            let scope = scope.clone();
+            let weak = cx.weak_entity();
+            move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                for value in QUANTIZATIONS {
+                    let scope = scope.clone();
+                    let weak = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(quantization_label(value))
+                            .checked(value == quantization)
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |clips, cx| {
+                                    clips.act(
+                                        &scope,
+                                        Action::Edit(ClipsEdit::SetLaunchQuantization { value }),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    );
+                }
+                menu
+            }
+        };
+        let select_mode = {
+            let scope = scope.clone();
+            let weak = cx.weak_entity();
+            move |mut menu: PopupMenu, _: &mut Window, _: &mut Context<PopupMenu>| {
+                for value in MODES {
+                    let scope = scope.clone();
+                    let weak = weak.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(mode_label(value))
+                            .checked(value == mode)
+                            .on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |clips, cx| {
+                                    clips.act(
+                                        &scope,
+                                        Action::Edit(ClipsEdit::SetLaunchMode { value }),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            }),
+                    );
+                }
+                menu
+            }
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(unit(8.))
+            .px(unit(12.))
+            .py(unit(8.))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .bg(rgb(palette::SIDEBAR))
+            .child(
+                label_button("clips-create-scene", "+ Create Scene")
+                    .debug_selector(|| "clips-create-scene".into())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(&add, Action::Edit(ClipsEdit::CreateScene {}), window, cx);
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(unit(8.))
+                    .child(
+                        div()
+                            .text_color(rgb(palette::MUTED))
+                            .child("Launch Quantization"),
+                    )
+                    .child(
+                        div().child(
+                            label_button(
+                                "clips-launch-quantization",
+                                format!("{} ⌄", quantization_label(quantization)),
+                            )
+                            .accessibility_label("Launch Quantization")
+                            .dropdown_menu(select_quantization),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(unit(8.))
+                    .child(div().text_color(rgb(palette::MUTED)).child("Launch Mode"))
+                    .child(
+                        div().child(
+                            label_button("clips-launch-mode", format!("{} ⌄", mode_label(mode)))
+                                .accessibility_label("Launch Mode")
+                                .dropdown_menu(select_mode),
+                        ),
+                    ),
+            )
+            .child(label_button("clips-stop-all", "■ Stop All Clips").disabled(true))
+            .when(view.tracks.is_empty(), |bar| {
+                bar.child(
+                    label_button("clips-add-track", "Add Track Layer")
+                        .debug_selector(|| "clips-add-track".into())
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.act(&track, Action::AddTrack, window, cx);
+                        })),
+                )
+            })
+    }
+
+    fn scene_actions(&self, scene_id: &str, row: usize, view: &ClipsSnapshot) -> Vec<Entry> {
+        let mut entries = vec![
+            (
+                "Edit scene…".into(),
+                Action::Open(form::Seed::Scene(scene_id.into())),
+            ),
+            (
+                "Duplicate scene".into(),
+                Action::Edit(ClipsEdit::DuplicateScene {
+                    scene_id: scene_id.into(),
+                }),
+            ),
+        ];
+        let move_before = |scene: Option<&ClipsScene>| {
+            Action::Edit(ClipsEdit::MoveScene {
+                scene_id: scene_id.into(),
+                before_scene_id: scene.map(|s| s.id.clone()),
+            })
+        };
+        if row > 0 {
+            entries.push((
+                "Move scene up".into(),
+                move_before(view.scenes.get(row - 1)),
+            ));
+        }
+        if row + 1 < view.scenes.len() {
+            entries.push((
+                "Move scene down".into(),
+                move_before(view.scenes.get(row + 2)),
+            ));
+        }
+        entries.push(("Delete scene…".into(), Action::DeleteScene(scene_id.into())));
+        entries
+    }
+
+    fn scene_row(
+        &self,
+        row: usize,
+        scene: &ClipsScene,
+        view: &ClipsSnapshot,
+        scope: &Scope,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let target = Target::Scene(scene.id.clone());
+        let marker = Drag {
+            item: DragItem::Scene(scene.id.clone()),
+            scope: scope.clone(),
+            label: scene.name.clone(),
+        };
+        let weak = cx.weak_entity();
+        let entries = self.scene_actions(&scene.id, row, view);
+        let context_entries = entries.clone();
+        let context_scope = scope.clone();
+        let context_view = weak.clone();
+        let selected = self.selected.as_ref() == Some(&target);
+        let mouse_target = target.clone();
+        let menu_scope = scope.clone();
+        let drop_scene = scene.id.clone();
+        tile(self.selected.as_ref() == Some(&target))
+            .id(("clips-scene", row))
+            .debug_selector(move || format!("clips-scene-{row}"))
+            .aria_label(scene.name.clone())
+            .w(unit(176.))
+            .border_l(unit(3.))
+            .border_color(authored_color(&scene.color))
+            .child(
+                div()
+                    .w(unit(28.))
+                    .text_center()
+                    .text_color(rgb(palette::MUTED))
+                    .child("▷"),
+            )
+            .child(
+                div()
+                    .id(("clips-scene-body", row))
+                    .debug_selector(move || format!("clips-scene-body-{row}"))
+                    .when(selected, |body| {
+                        body.track_focus(&self.target_focus).tab_index(0)
+                    })
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(scene.name.clone())
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, _, window, cx| {
+                            this.select(mouse_target.clone(), window, cx);
+                        }),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select(target.clone(), window, cx);
+                    }))
+                    .context_menu(move |menu, _, _| {
+                        menu_entries(
+                            menu,
+                            context_entries.clone(),
+                            context_scope.clone(),
+                            context_view.clone(),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .id(("clips-scene-grip", row))
+                    .w(unit(20.))
+                    .h_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .cursor_grab()
+                    .text_color(rgb(palette::MUTED))
+                    .child("⠿")
+                    .on_drag(marker, drag_label),
+            )
+            .child(
+                Button::new(("clips-scene-actions", row))
+                    .debug_selector(move || format!("clips-scene-actions-{row}"))
+                    .compact()
+                    .ghost()
+                    .w(unit(26.))
+                    .p_0()
+                    .accessibility_label(format!("{}, scene actions", scene.name))
+                    .label("⋯")
+                    .dropdown_menu(move |menu, _, _| {
+                        menu_entries(menu, entries.clone(), menu_scope.clone(), weak.clone())
+                    }),
+            )
+            .on_drop(cx.listener(move |this, drag: &Drag, window, cx| {
+                let DragItem::Scene(id) = &drag.item else {
+                    return;
+                };
+                if id == &drop_scene {
+                    return;
+                }
+                let Some(snapshot) = &this.snapshot else {
+                    return;
+                };
+                let Some(from) = snapshot.scenes.iter().position(|s| &s.id == id) else {
+                    return;
+                };
+                let Some(to) = snapshot.scenes.iter().position(|s| s.id == drop_scene) else {
+                    return;
+                };
+                let before = snapshot
+                    .scenes
+                    .get(to + usize::from(from < to))
+                    .map(|s| s.id.clone());
+                this.act(
+                    &drag.scope,
+                    Action::Edit(ClipsEdit::MoveScene {
+                        scene_id: id.clone(),
+                        before_scene_id: before,
+                    }),
+                    window,
+                    cx,
+                );
+            }))
+    }
+
+    fn cell_actions(&self, slot: &ClipsSlot) -> Vec<Entry> {
+        let expected = self.expected(slot);
+        let mut entries = vec![];
+        if let Some(ClipsCellContent::Clip {
+            id,
+            mode,
+            object_type,
+            ..
+        }) = self.cell(slot)
+        {
+            let clip_id = id.clone();
+            let target = slot.clone();
+            entries.push((
+                "Edit clip…".into(),
+                Action::Open(form::Seed::Clip(target.clone(), clip_id.clone())),
+            ));
+            if *object_type == "GenericScore" {
+                entries.push((
+                    "Edit score text…".into(),
+                    Action::Open(form::Seed::Text(target.clone(), clip_id.clone())),
+                ));
+            }
+            let (label, mode) = match mode {
+                ClipMode::OneShot => ("Set Loop", ClipMode::Loop),
+                ClipMode::Loop => ("Set One-shot", ClipMode::OneShot),
+            };
+            entries.push((
+                label.into(),
+                Action::Edit(ClipsEdit::UpdateClip {
+                    slot: target.clone(),
+                    clip_id: clip_id.clone(),
+                    name: None,
+                    color: None,
+                    mode: Some(mode),
+                }),
+            ));
+            if let Some(view) = &self.snapshot {
+                for scene in &view.scenes {
+                    if scene.id == slot.scene_id {
+                        continue;
+                    }
+                    let destination = ClipsSlot {
+                        scene_id: scene.id.clone(),
+                        ..slot.clone()
+                    };
+                    let expected = self.expected(&destination);
+                    entries.push((
+                        format!("Duplicate to {}", scene.name),
+                        Action::Edit(ClipsEdit::DuplicateClip {
+                            slot: target.clone(),
+                            clip_id: clip_id.clone(),
+                            destination_scene_id: scene.id.clone(),
+                            expected: expected.clone(),
+                        }),
+                    ));
+                    entries.push((
+                        format!("Move to {}", scene.name),
+                        Action::Edit(ClipsEdit::MoveClip {
+                            source: target.clone(),
+                            clip_id: clip_id.clone(),
+                            destination,
+                            expected,
+                        }),
+                    ));
+                }
+            }
+            entries.push((
+                "Clear slot".into(),
+                Action::Edit(ClipsEdit::ClearCell {
+                    slot: slot.clone(),
+                    expected,
+                }),
+            ));
+        } else {
+            for (label, object_type) in TYPES {
+                entries.push((
+                    label.into(),
+                    Action::Edit(ClipsEdit::CreateClip {
+                        slot: slot.clone(),
+                        expected: expected.clone(),
+                        object_type,
+                    }),
+                ));
+            }
+            let label = if matches!(expected, ClipsExpected::Stop) {
+                "Clear Stop marker"
+            } else {
+                "Set Stop marker"
+            };
+            entries.push((label.into(), self.stop_action(slot.clone())));
+        }
+        entries
+    }
+
+    fn bin(
+        &self,
+        row: usize,
+        col: usize,
+        scene: &ClipsScene,
+        track: &ClipsTrack,
+        scope: &Scope,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let slot = ClipsSlot {
+            scene_id: scene.id.clone(),
+            group_id: track.group_id.clone(),
+            track_id: track.track_id.clone(),
+        };
+        let target = Target::Cell(slot.clone());
+        let cell = self.cell(&slot);
+        let stopped = matches!(cell, Some(ClipsCellContent::Stop));
+        let occupied = matches!(cell, Some(ClipsCellContent::Clip { .. }));
+        let leading = if occupied {
+            "▷"
+        } else if stopped {
+            "■"
+        } else {
+            "□"
+        };
+        let state = match cell {
+            Some(ClipsCellContent::Clip { name, .. }) => name.as_str(),
+            Some(ClipsCellContent::Stop) => "Stop",
+            None => "Keep Playing",
+        };
+        let label = format!(
+            "{}, {} / {}, {state}",
+            scene.name,
+            track.group_name,
+            track_name(track, col)
+        );
+        let leading_action = self.stop_action(slot.clone());
+        let leading_scope = scope.clone();
+        let leading_label = if stopped {
+            "Clear Stop marker"
+        } else {
+            "Set Stop marker"
+        };
+        let weak = cx.weak_entity();
+        let menu_slot = slot.clone();
+        let dropped = slot.clone();
+        let drag_scope = scope.clone();
+        let menu_scope = scope.clone();
+        let selected = self.selected.as_ref() == Some(&target);
+        let mut body = div()
+            .id(("clips-slot-body", col))
+            .when(selected, |body| {
+                body.track_focus(&self.target_focus).tab_index(0)
+            })
+            .debug_selector(move || format!("clips-slot-{row}-{col}"))
+            .flex_1()
+            .h_full()
+            .min_w_0()
+            .px(unit(8.))
+            .aria_label(label)
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener({
+                    let target = target.clone();
+                    move |this, _, window, cx| this.select(target.clone(), window, cx)
+                }),
+            )
+            .on_click(cx.listener({
+                let target = target.clone();
+                move |this, e: &ClickEvent, window, cx| {
+                    this.select(target.clone(), window, cx);
+                    if e.click_count() == 2 {
+                        this.activate(&target, window, cx);
+                    }
+                }
+            }));
+        if let Some(ClipsCellContent::Clip {
+            id,
+            name,
+            color,
+            mode,
+            duration_beats,
+            ..
+        }) = cell
+        {
+            let drag = Drag {
+                item: DragItem::Clip(slot, id.clone()),
+                scope: drag_scope,
+                label: name.clone(),
+            };
+            let length = format!("{duration_beats:.2}");
+            let length = length.trim_end_matches('0').trim_end_matches('.');
+            let detail = format!(
+                "{} · {length} beats",
+                match mode {
+                    ClipMode::OneShot => "One-shot",
+                    ClipMode::Loop => "Loop",
+                },
+            );
+            body = body
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(unit(2.))
+                .border_t(unit(2.))
+                .border_color(authored_color(color))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(name.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(unit(11.))
+                        .text_color(rgb(palette::MUTED))
+                        .child(detail),
+                )
+                .on_drag(drag, drag_label);
+        }
+        tile(self.selected.as_ref() == Some(&target))
+            .id(("clips-cell", col))
+            .w(unit(192.))
+            .child(
+                Button::new(("clips-slot-leading", col))
+                    .debug_selector(move || format!("clips-stop-{row}-{col}"))
+                    .compact()
+                    .ghost()
+                    .w(unit(32.))
+                    .h_full()
+                    .p_0()
+                    .disabled(occupied)
+                    .accessibility_label(leading_label)
+                    .label(leading)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.act(&leading_scope, leading_action.clone(), window, cx);
+                    })),
+            )
+            .child(div().w(px(1.)).h_full().bg(rgb(palette::SURFACE_EDGE)))
+            .child(body.context_menu(move |menu, _, cx| {
+                let Some(entity) = weak.upgrade() else {
+                    return menu;
+                };
+                menu_entries(
+                    menu,
+                    entity.read(cx).cell_actions(&menu_slot),
+                    menu_scope.clone(),
+                    weak.clone(),
+                )
+            }))
+            .on_drop(cx.listener(move |this, drag: &Drag, window, cx| {
+                let DragItem::Clip(source, clip_id) = &drag.item else {
+                    return;
+                };
+                if source == &dropped {
+                    return;
+                }
+                let expected = this.expected(&dropped);
+                this.act(
+                    &drag.scope,
+                    Action::Edit(ClipsEdit::MoveClip {
+                        source: source.clone(),
+                        clip_id: clip_id.clone(),
+                        destination: dropped.clone(),
+                        expected,
+                    }),
+                    window,
+                    cx,
+                );
+            }))
+    }
+}
+
+impl Render for Clips {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = div()
+            .id("clips-panel")
+            .debug_selector(|| "clips-panel".into())
+            .aria_label("Clips")
+            .size_full()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(palette::BACKGROUND))
+            .text_color(rgb(palette::FOREGROUND))
+            .text_size(unit(13.))
+            .track_focus(&self.focus)
+            .tab_index(0)
+            .on_key_down(cx.listener(Self::key));
+        let Some((view, scope)) = self.snapshot.as_ref().zip(self.scope(window, cx)) else {
+            return root.child(
+                div().p(unit(12.)).child(
+                    self.projection_error
+                        .clone()
+                        .unwrap_or_else(|| "No project loaded".into()),
+                ),
+            );
+        };
+        let multiple_groups = view.tracks.first().is_some_and(|first| {
+            view.tracks
+                .iter()
+                .any(|other| first.group_id != other.group_id)
+        });
+        let header = div()
+            .flex()
+            .gap(unit(4.))
+            .h(unit(36.))
+            .child(
+                div()
+                    .w(unit(176.))
+                    .flex_none()
+                    .px(unit(8.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Scene"),
+            )
+            .children(view.tracks.iter().enumerate().map(|(column, track)| {
+                let name = track_name(track, column);
+                let label = if multiple_groups
+                    && !track.group_name.is_empty()
+                    && track.group_name != name
+                {
+                    format!("{} / {name}", track.group_name)
+                } else {
+                    name
+                };
+                div()
+                    .flex_none()
+                    .w(unit(192.))
+                    .px(unit(4.))
+                    .truncate()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+            }));
+        root.child(self.toolbar(view, &scope, cx))
+            .when(view.tracks.is_empty(), |root| {
+                root.child(
+                    div()
+                        .px(unit(12.))
+                        .pt(unit(8.))
+                        .text_color(rgb(palette::MUTED))
+                        .child("Add a Track Layer to give scenes a clip destination."),
+                )
+            })
+            .when(view.scenes.is_empty(), |root| {
+                root.child(
+                    div()
+                        .px(unit(12.))
+                        .py(unit(8.))
+                        .text_color(rgb(palette::MUTED))
+                        .child("Create a scene to organize clips across Tracks."),
+                )
+            })
+            .child(
+                div()
+                    .id("clips-grid")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_scroll()
+                    .track_scroll(&self.scroll)
+                    .p(unit(12.))
+                    .flex()
+                    .flex_col()
+                    .gap(unit(4.))
+                    .child(header)
+                    .children(view.scenes.iter().enumerate().map(|(row, scene)| {
+                        div()
+                            .id(("clips-grid-row", row))
+                            .flex()
+                            .gap(unit(4.))
+                            .flex_none()
+                            .h(unit(48.))
+                            .child(self.scene_row(row, scene, view, &scope, cx))
+                            .children(
+                                view.tracks.iter().enumerate().map(|(col, track)| {
+                                    self.bin(row, col, scene, track, &scope, cx)
+                                }),
+                            )
+                    })),
+            )
+    }
+}

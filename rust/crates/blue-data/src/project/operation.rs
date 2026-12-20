@@ -4,6 +4,7 @@
 use super::{
     EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectCodeField,
     ProjectCodePatch, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
+    clips::ClipsAction,
     editing::TextOrigin,
     instrument::editing::ArrangementAction,
     markers::MarkerAction,
@@ -88,6 +89,7 @@ pub enum ProjectOperation {
     Text(ProjectPatch),
     ProjectCode(ProjectCodePatch),
     ProjectProperties(super::ProjectPropertiesPatch),
+    Clips(super::ClipsPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
     ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
     Arrangement(super::ArrangementPatch),
@@ -116,6 +118,7 @@ pub enum ChangeKind {
     },
     ProjectCode(ProjectCodeField),
     ProjectProperties,
+    Clips,
     ProjectOpcode,
     Transport,
     ScoreTiming,
@@ -183,6 +186,7 @@ enum UndoOperation {
         text: String,
     },
     ProjectProperties(ProjectPropertiesChange),
+    Clips(ClipsAction),
     ProjectOpcode {
         id: String,
         text: ProjectOpcodeText,
@@ -241,6 +245,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::ProjectProperties(ProjectPropertiesChange::new(patch.edit)),
+            ),
+            Self::Clips(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Clips(ClipsAction::Edit(patch.op)),
             ),
             Self::ProjectOpcode(patch) => (
                 patch.document,
@@ -410,6 +419,7 @@ impl ProjectDocument {
             UndoOperation::ProjectProperties(change) => {
                 self.swap_project_properties(change, travel.is_some())?
             }
+            UndoOperation::Clips(action) => self.swap_clips(action)?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
             UndoOperation::ProjectOpcodeDefinition(action) => {
                 self.swap_project_opcode_definition(action)?
@@ -460,6 +470,7 @@ impl ProjectDocument {
         }
 
         let live_edit = match &kind {
+            ChangeKind::Clips => Some(LiveEdit::Clips),
             ChangeKind::Automation
             | ChangeKind::AutomationRange {
                 points: true,

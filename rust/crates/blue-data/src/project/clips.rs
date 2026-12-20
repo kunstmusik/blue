@@ -7,21 +7,28 @@ use super::{
 };
 use std::collections::{HashMap, HashSet};
 
-#[derive(Clone, Debug)]
+mod editing;
+pub(super) use editing::ClipsAction;
+pub use editing::{
+    ClipLaunchMode, ClipLaunchQuantization, ClipMode, ClipSoundType, ClipsCell, ClipsCellContent,
+    ClipsEdit, ClipsExpected, ClipsPatch, ClipsScene, ClipsSlot, ClipsSnapshot, ClipsTrack,
+};
+
+#[derive(Clone, Debug, Default)]
 pub(super) struct Clips {
-    grid: String,
-    launch: String,
+    grid: ClipLaunchQuantization,
+    launch: ClipLaunchMode,
     scenes: Vec<Scene>,
 }
 #[derive(Clone, Debug)]
-struct Scene {
+pub(super) struct Scene {
     id: String,
     name: String,
     color: String,
     cells: Vec<Cell>,
 }
 #[derive(Clone, Debug)]
-struct Cell {
+pub(super) struct Cell {
     group: String,
     track: String,
     clip: Option<Clip>,
@@ -29,7 +36,7 @@ struct Cell {
 #[derive(Clone, Debug)]
 struct Clip {
     id: String,
-    mode: String,
+    mode: ClipMode,
     item: Item,
 }
 #[derive(Clone, Debug)]
@@ -40,7 +47,10 @@ enum Item {
 
 fn attr<'a>(node: &'a Element, name: &str) -> Result<&'a str> {
     let raw = node.attr(name).unwrap_or_default();
-    if raw.trim().is_empty() {
+    if raw
+        .trim_matches(super::format::is_ecmascript_whitespace)
+        .is_empty()
+    {
         return Err(node.issue(
             "value",
             Some(&format!("@{name}")),
@@ -63,6 +73,19 @@ fn error(node: &Element, key: &str, value: &str, msg: &str) -> Box<Issue> {
 }
 
 impl Clips {
+    pub(super) fn reserved_ids(&self) -> impl Iterator<Item = &str> {
+        self.scenes
+            .iter()
+            .flat_map(|row| {
+                std::iter::once(row.id.as_str()).chain(
+                    row.cells
+                        .iter()
+                        .filter_map(|cell| Some(cell.clip.as_ref()?.id.as_str())),
+                )
+            })
+            .filter(|id| id.starts_with("blue-scene-") || id.starts_with("blue-clip-"))
+    }
+
     pub(super) fn sounds(&self) -> impl Iterator<Item = &Object> {
         self.scenes
             .iter()
@@ -119,26 +142,17 @@ impl Clips {
             ));
         }
         let grid = node.attr("launchQuantization").unwrap_or("1 bar");
-        if !matches!(grid, "1 bar" | "1/2" | "1/4" | "1/8" | "1/16" | "None") {
-            return Err(error(
+        let grid = ClipLaunchQuantization::read(grid).ok_or_else(|| {
+            error(
                 node,
                 "@launchQuantization",
                 grid,
                 "Unsupported clip launch quantization.",
-            ));
-        }
+            )
+        })?;
         let launch = node.attr("launchMode").unwrap_or("triggerFromStart");
-        if !matches!(
-            launch,
-            "triggerFromStart" | "legatoFromClip" | "legatoFromProject"
-        ) {
-            return Err(error(
-                node,
-                "@launchMode",
-                launch,
-                "Unsupported clip launch mode.",
-            ));
-        }
+        let launch = ClipLaunchMode::read(launch)
+            .ok_or_else(|| error(node, "@launchMode", launch, "Unsupported clip launch mode."))?;
         let addresses = score
             .track_addresses()
             .enumerate()
@@ -208,9 +222,8 @@ impl Clips {
                     if !clip_ids.insert(id) {
                         return Err(error(n, "@id", id, "Duplicate clip ID."));
                     }
-                    if !matches!(mode, "oneShot" | "loop") {
-                        return Err(error(n, "@mode", mode, "Expected oneShot or loop."));
-                    }
+                    let mode = ClipMode::read(mode)
+                        .ok_or_else(|| error(n, "@mode", mode, "Expected oneShot or loop."))?;
                     let [payload] = n.children.as_slice() else {
                         return Err(error(
                             n,
@@ -221,7 +234,7 @@ impl Clips {
                     };
                     Some(Clip {
                         id: id.into(),
-                        mode: mode.into(),
+                        mode,
                         item: Item::read(payload, score, warnings)?,
                     })
                 };
@@ -240,16 +253,42 @@ impl Clips {
             });
         }
         Ok(Self {
-            grid: grid.into(),
-            launch: launch.into(),
+            grid,
+            launch,
             scenes,
         })
     }
-    pub(super) fn references_track(&self, group: &str, track: Option<&str>) -> bool {
-        self.scenes
-            .iter()
-            .flat_map(|scene| &scene.cells)
-            .any(|cell| cell.group == group && track.is_none_or(|track| cell.track == track))
+    pub(super) fn check_track_addition(
+        &self,
+        tracks: usize,
+    ) -> std::result::Result<(), super::EditError> {
+        editing::grid_budget(self.scenes.len(), tracks)
+    }
+
+    pub(super) fn detach_track_cells(&mut self, group: &str, track: Option<&str>) -> DetachedCells {
+        let mut saved = vec![];
+        for scene in &mut self.scenes {
+            let removed = scene.cells.extract_if(.., |cell| {
+                cell.group == group && track.is_none_or(|track| cell.track == track)
+            });
+            saved.extend(removed.map(|cell| (scene.id.clone(), cell)));
+        }
+        DetachedCells(saved)
+    }
+
+    pub(super) fn restore_track_cells(&mut self, cells: &DetachedCells, score: &Score) {
+        if cells.0.is_empty() {
+            return;
+        }
+        for (scene, cell) in &cells.0 {
+            let owner = self
+                .scenes
+                .iter_mut()
+                .find(|entry| entry.id == *scene)
+                .expect("linear history restores the cell's scene before the Track");
+            owner.cells.push(cell.clone());
+        }
+        self.order_by_score(score);
     }
 
     pub(super) fn order_by_score(&mut self, score: &Score) {
@@ -267,11 +306,11 @@ impl Clips {
 
     pub(super) fn write(&self, w: &mut Writer) {
         let mut attrs = vec![("version", "1")];
-        if self.grid != "1 bar" {
-            attrs.push(("launchQuantization", &self.grid));
+        if self.grid != ClipLaunchQuantization::default() {
+            attrs.push(("launchQuantization", self.grid.as_str()));
         }
-        if self.launch != "triggerFromStart" {
-            attrs.push(("launchMode", &self.launch));
+        if self.launch != ClipLaunchMode::default() {
+            attrs.push(("launchMode", self.launch.as_str()));
         }
         if self.scenes.is_empty() {
             if attrs.len() > 1 {
@@ -314,7 +353,45 @@ impl Clips {
     }
 }
 
+#[derive(Debug, Default)]
+pub(super) struct DetachedCells(Vec<(String, Cell)>);
+
 impl Item {
+    fn metadata(&self) -> (&str, i32) {
+        match self {
+            Self::Audio(audio) => (audio.name(), audio.color()),
+            Self::Sound(sound) => sound.clip_metadata(),
+        }
+    }
+
+    fn swap_name(&mut self, name: String) -> String {
+        match self {
+            Self::Audio(audio) => audio.swap_clip_name(name),
+            Self::Sound(sound) => sound.swap_clip_name(name),
+        }
+    }
+
+    fn swap_color(&mut self, color: i32) -> i32 {
+        match self {
+            Self::Audio(audio) => audio.swap_clip_color(color),
+            Self::Sound(sound) => sound.swap_clip_color(color),
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Sound(sound) => sound.clip_score_text(),
+            Self::Audio(_) => None,
+        }
+    }
+
+    fn text_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::Sound(sound) => sound.clip_score_text_mut(),
+            Self::Audio(_) => None,
+        }
+    }
+
     fn read(node: &Element, score: &Score, warnings: &mut Vec<Issue>) -> Result<Self> {
         let (item, (start, length)) = if node.name == "audioClip" {
             let audio = AudioClip::read(node)?;

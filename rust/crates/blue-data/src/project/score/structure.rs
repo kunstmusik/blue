@@ -213,6 +213,16 @@ impl NewPlacement {
 }
 
 impl Object {
+    pub(in crate::project) fn new_clip(kind: crate::project::ClipSoundType) -> Self {
+        use crate::project::ClipSoundType;
+        let placement = match kind {
+            ClipSoundType::GenericScore => NewPlacement::Generic,
+            ClipSoundType::PianoRoll => NewPlacement::PianoRoll,
+            ClipSoundType::PatternObject => NewPlacement::PatternObject,
+        };
+        placement.object(0., -12566464)
+    }
+
     fn is_structure_object(&self) -> bool {
         matches!(
             self.content,

@@ -95,6 +95,9 @@ impl Workbench {
     }
 
     pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.clips_modal.active() {
+            return false;
+        }
         if self.library_pending(cx) {
             self.reveal_library_draft(window, cx);
             return false;
@@ -110,7 +113,8 @@ impl Workbench {
                 p.update(cx, |p, cx| {
                     p.should_close(window, cx, move |cx| {
                         owner.upgrade().is_some_and(|w| {
-                            !w.read(cx).library_pending(cx)
+                            !w.read(cx).clips_modal.active()
+                                && !w.read(cx).library_pending(cx)
                                 && !w.read(cx).opcode_draft(cx)
                                 && !w.read(cx).project_properties_dirty(cx)
                                 && !w.read(cx).score_editor_draft(cx)

@@ -17,6 +17,9 @@ export interface ProjectBindings {
     applyArrangement(input: string): string;
     projectProperties(): string;
     applyProjectProperties(patch: string): boolean;
+    clipsSnapshot(): string;
+    clipsClipText(slot: string, id: string): string;
+    applyClips(patch: string): boolean;
     scoreTiming(): string;
     applyScoreTiming(patch: string): boolean;
     projectCode(field: ProjectCodeField): string;
@@ -204,6 +207,72 @@ export type ScoreMeterChange = {
   numerator: number;
   denominator: number;
 };
+export type ClipLaunchMode = 'triggerFromStart' | 'legatoFromClip' | 'legatoFromProject';
+export type ClipLaunchQuantization = '1 bar' | '1/2' | '1/4' | '1/8' | '1/16' | 'None';
+export type ClipMode = 'oneShot' | 'loop';
+export type ClipsAddress = { groupId: string; trackId: string };
+export type ClipsSlot = ClipsAddress & { sceneId: string };
+export type ClipsExpected = { kind: 'keep' } | { kind: 'stop' } | { kind: 'clip'; clipId: string };
+export type ClipsContent =
+  | { kind: 'stop' }
+  | {
+      kind: 'clip';
+      id: string;
+      name: string;
+      color: string;
+      mode: ClipMode;
+      objectType: string;
+      durationBeats: number;
+    };
+export type ClipsSnapshot = {
+  document: string;
+  revision: number;
+  launchMode: ClipLaunchMode;
+  launchQuantization: ClipLaunchQuantization;
+  tracks: (ClipsAddress & { groupName: string; trackName: string })[];
+  scenes: {
+    id: string;
+    name: string;
+    color: string;
+    cells: (ClipsAddress & { content: ClipsContent })[];
+  }[];
+};
+type ClipsMetadata = { name: string; color?: string } | { color: string; name?: string };
+export type ClipsEdit =
+  | { type: 'createScene' }
+  | ({ type: 'updateScene'; sceneId: string } & ClipsMetadata)
+  | { type: 'duplicateScene' | 'removeScene'; sceneId: string }
+  | { type: 'moveScene'; sceneId: string; beforeSceneId?: string }
+  | { type: 'setLaunchMode'; value: ClipLaunchMode }
+  | { type: 'setLaunchQuantization'; value: ClipLaunchQuantization }
+  | { type: 'setStop' | 'clearCell'; slot: ClipsSlot; expected: ClipsExpected }
+  | {
+      type: 'createClip';
+      slot: ClipsSlot;
+      expected: ClipsExpected;
+      objectType: 'genericScore' | 'pianoRoll' | 'patternObject';
+    }
+  | ({ type: 'updateClip'; slot: ClipsSlot; clipId: string } & (
+      | (ClipsMetadata & { mode?: ClipMode })
+      | { mode: ClipMode; name?: string; color?: string }
+    ))
+  | {
+      type: 'duplicateClip';
+      slot: ClipsSlot;
+      clipId: string;
+      destinationSceneId: string;
+      expected: ClipsExpected;
+    }
+  | {
+      type: 'moveClip';
+      source: ClipsSlot;
+      clipId: string;
+      destination: ClipsSlot;
+      expected: ClipsExpected;
+    }
+  | { type: 'setClipText'; slot: ClipsSlot; clipId: string; text: string };
+export type ClipsPatch = { document: string; revision: number; op: ClipsEdit };
+
 export type ScoreTiming = {
   tempoEnabled: boolean;
   /** Whether the tempo envelope is expanded. */
@@ -1355,6 +1424,9 @@ export class BlueProject {
   projectProperties(): ProjectProperties;
   applyProjectProperties(patch: ProjectPropertiesPatch): boolean;
   /** Inspect authored score timing without rendering or changing the document. */
+  clipsSnapshot(): ClipsSnapshot;
+  clipsClipText(slot: ClipsSlot, id: string): string;
+  applyClips(patch: ClipsPatch): boolean;
   scoreTiming(): ScoreTiming;
   /** Submit one revision-bound tempo or meter change. */
   applyScoreTiming(patch: ScoreTimingPatch): boolean;
