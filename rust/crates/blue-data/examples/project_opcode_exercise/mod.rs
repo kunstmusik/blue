@@ -1,4 +1,7 @@
-use blue_data::project::{ChangeKind, ProjectDocument, ProjectOpcodePatch, ProjectOperation};
+use blue_data::project::{
+    ChangeKind, ProjectDocument, ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeStyle,
+    ProjectOperation,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -20,12 +23,32 @@ pub(super) enum ProjectOpcodeStep {
 }
 
 fn snapshot(doc: &ProjectDocument) -> Value {
-    let mut opcodes = json!(doc.project_opcode_state().unwrap().opcodes);
+    let state = doc.project_opcode_state().unwrap();
+    let source: Vec<_> = state
+        .opcodes
+        .iter()
+        .map(|opcode| {
+            let style = match opcode.style {
+                "CLASSIC" => ProjectOpcodeStyle::Classic,
+                "MODERN" => ProjectOpcodeStyle::Modern,
+                style => panic!("Unknown project UDO style {style}"),
+            };
+            ProjectOpcodeSnapshot::format_source(
+                &opcode.name,
+                style,
+                &opcode.out_types,
+                &opcode.inputs,
+                &opcode.code,
+            )
+        })
+        .collect();
+    let mut opcodes = json!(state.opcodes);
     for opcode in opcodes.as_array_mut().unwrap() {
         opcode.as_object_mut().unwrap().remove("id");
     }
     json!({
         "opcodes": opcodes,
+        "source": source,
         "xml": doc.project().unwrap().save_xml(),
         "csd": super::compile_pair(doc, false, false, false),
     })

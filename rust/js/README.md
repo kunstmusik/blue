@@ -41,11 +41,14 @@ Use `applyProjectOpcodeDefinition({ document, revision, edit })` to author the l
 | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `add`       | Optional `style` (`MODERN` by default). Insert after the optional `after` target, or append.                                                                       |
 | `edit`      | Target `id` and one or more of `name`, `inputs`, `outTypes`, `code` and `comments`. The fields commit together. `inputs` describes the existing declaration style. |
+| `convert`   | Target `id` and destination `style`. Retains the callable signature and target ID.                                                                                 |
 | `duplicate` | Target `id`. Insert a copy with a new name and ID immediately after the source.                                                                                    |
 | `move`      | Target `id` and final zero-based slot `to`. The definition keeps its ID.                                                                                           |
 | `remove`    | Target `id`.                                                                                                                                                       |
 
 A committed command returns `true` and cancels pending compilation. No-ops return `false`. Rejected requests throw. Both leave the revision and pending compilation intact. Refresh the snapshot after a commit.
+
+Use `formatProjectOpcodeSource({ name, style, outTypes, inputs, code })` to format a detached draft as Csound source. Pass all five fields, including empty strings when applicable. Use `CLASSIC` or `MODERN` for `style`. This uses the CSD declaration formatter and leaves project state and pending compilation intact. Conversion is a separate command and rejects a change that would lose authored information such as a default argument.
 
 ### Other project edits
 

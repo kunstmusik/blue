@@ -36,7 +36,7 @@ fn single_line(value: &str) -> Option<&str> {
     (!value.contains(['\n', '\r'])).then(|| value.trim())
 }
 
-type Types = Vec<(char, bool)>;
+pub(super) type Types = Vec<(char, bool)>;
 
 fn packed_types(mut value: &str, allowed: &str) -> Option<Types> {
     let mut tokens = Vec::new();
@@ -100,7 +100,7 @@ pub(super) fn output_types(modern: bool, value: &str) -> Option<Types> {
     Some(tokens)
 }
 
-fn input_types(modern: bool, value: &str) -> Option<Types> {
+pub(super) fn input_types(modern: bool, value: &str) -> Option<Types> {
     let value = declaration(modern, value)?;
     if !modern {
         return match value {
@@ -121,7 +121,7 @@ fn input_types(modern: bool, value: &str) -> Option<Types> {
         .collect()
 }
 
-fn modern_argument(value: &str) -> Option<(&str, (char, bool))> {
+pub(super) fn modern_argument(value: &str) -> Option<(&str, (char, bool))> {
     let (declaration, default) = value
         .split_once('=')
         .map_or((value, None), |(left, right)| (left, Some(right.trim())));

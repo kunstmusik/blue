@@ -278,6 +278,10 @@ test('raw opcode definition binding rejects malformed named commands atomically'
     withEdit({ kind: 'move', id, to: '1' }),
     withEdit({ kind: 'move', id, to: -1 }),
     withEdit({ kind: 'move', id, to: 0.5 }),
+    withEdit({ kind: 'convert', id }),
+    withEdit({ kind: 'convert', id, style: 'classic' }),
+    withEdit({ kind: 'convert', id, style: null }),
+    withEdit({ kind: 'convert', id, style: 'CLASSIC', code: '' }),
     withEdit({ kind: 'remove', id, code: '' }),
     { ...valid, document: 'another-document' },
   ]) {
@@ -296,4 +300,111 @@ test('raw opcode definition binding rejects malformed named commands atomically'
   assert.equal(raw.applyProjectOpcodeDefinition(JSON.stringify(valid)), false);
   assert.equal(raw.projectOpcodeState(), state);
   assert.equal(raw.saveXml(), xml);
+});
+
+test(
+  'formats detached UDO source without publishing or aborting compilation',
+  options,
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const project = new BlueProject(bindings);
+    const raw = new bindings.Project();
+    t.after(() => {
+      project.close();
+      raw.free();
+    });
+
+    const draft = {
+      name: 'PreviewDraft',
+      style: 'MODERN',
+      outTypes: '()',
+      inputs: 'kLevel = 1',
+      code: '  printks "level", 0.25\n\n',
+    };
+    const formatted = 'opcode PreviewDraft(kLevel = 1):void\n      printks "level", 0.25\nendop';
+    assert.equal(project.formatProjectOpcodeSource(draft), formatted);
+    assert.equal(
+      raw.formatProjectOpcodeSource(
+        draft.name,
+        draft.style,
+        draft.outTypes,
+        draft.inputs,
+        draft.code,
+      ),
+      formatted,
+    );
+    assert.equal(
+      raw.formatProjectOpcodeSource('Empty', 'CLASSIC', '', '0', ''),
+      '\topcode Empty,0,0\n\n\n\n\tendop',
+    );
+    for (const fields of [
+      [],
+      [draft.name, 'modern', draft.outTypes, draft.inputs, draft.code],
+      [true, draft.style, draft.outTypes, draft.inputs, draft.code],
+      [draft.name, draft.style, draft.outTypes, null, draft.code],
+      [draft.name, draft.style, draft.outTypes, draft.inputs, { toString: () => draft.code }],
+    ]) {
+      assert.throws(() => raw.formatProjectOpcodeSource(...fields), /style|strings/i);
+    }
+
+    assert.ok(project.load(readFileSync(fixture, 'utf8'), 'project-udos.blue', 'source-draft').ok);
+    const state = project.projectOpcodeState();
+    const xml = project.saveXml();
+    const csd = await project.compile();
+    const pending = project.compile();
+    for (const invalid of [
+      null,
+      Object.values(draft),
+      { ...draft, name: undefined },
+      { ...draft, style: 'invalid' },
+      { ...draft, inputs: null },
+      { ...draft, code: { toJSON: () => draft.code } },
+      { ...draft, comments: '' },
+    ]) {
+      assert.throws(() => project.formatProjectOpcodeSource(invalid), TypeError);
+    }
+    assert.equal(project.formatProjectOpcodeSource(draft), formatted);
+    assert.deepEqual(project.projectOpcodeState(), state);
+    assert.equal(project.saveXml(), xml);
+    assert.equal(await pending, csd);
+  },
+);
+
+test('converts one overload and rejects a default-losing conversion', options, (t) => {
+  const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+  const project = new BlueProject(bindings);
+  t.after(() => project.close());
+  assert.ok(project.load(readFileSync(fixture, 'utf8'), 'project-udos.blue', 'conversion').ok);
+  const before = project.projectOpcodeState();
+  const [classic, modern] = before.opcodes;
+  const apply = (edit) =>
+    project.applyProjectOpcodeDefinition({
+      document: before.document,
+      revision: project.projectOpcodeState().revision,
+      edit,
+    });
+
+  assert.equal(apply({ kind: 'convert', id: classic.id, style: 'MODERN' }), true);
+  const after = project.projectOpcodeState();
+  assert.deepEqual(after, {
+    document: before.document,
+    revision: before.revision + 1,
+    opcodes: [
+      {
+        ...classic,
+        style: 'MODERN',
+        inputs: 'aSignal, kGain',
+        code: 'aScaled = aSignal * kGain\nxout aScaled',
+      },
+      modern,
+    ],
+  });
+  assert.equal(apply({ kind: 'convert', id: classic.id, style: 'MODERN' }), false);
+
+  assert.equal(apply({ kind: 'edit', id: modern.id, inputs: 'kLevel, kOffset = 0' }), true);
+  const defaulted = project.projectOpcodeState();
+  const xml = project.saveXml();
+  assert.throws(() => apply({ kind: 'convert', id: modern.id, style: 'CLASSIC' }), /default/i);
+  assert.deepEqual(project.projectOpcodeState(), defaulted);
+  assert.equal(project.saveXml(), xml);
 });

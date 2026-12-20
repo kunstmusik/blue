@@ -244,6 +244,22 @@ export class BlueProject {
     return changed;
   }
 
+  formatProjectOpcodeSource(draft) {
+    const fields = opcodeDefinitionFields(draft);
+    const { name, style, outTypes, inputs, code } = fields;
+    const values = [name, style, outTypes, inputs, code];
+    if (
+      Object.keys(fields).length !== values.length ||
+      values.some((value) => value === undefined)
+    ) {
+      throw new TypeError('Expected name, style, outTypes, inputs and code for project UDO source');
+    }
+    if (style !== 'CLASSIC' && style !== 'MODERN') {
+      throw new TypeError('Expected CLASSIC or MODERN UDO style');
+    }
+    return this.#current().formatProjectOpcodeSource(name, style, outTypes, inputs, code);
+  }
+
   scoreTargets() {
     return JSON.parse(this.#current().scoreTargets());
   }

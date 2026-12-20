@@ -25,11 +25,16 @@ impl Workbench {
                 cx,
                 pane,
                 window,
-                |owner, _, active: &PaneActivity, _, cx| {
+                |owner, _, active: &PaneActivity, window, cx| {
                     if !active.0
                         && let Some(view) = &owner.opcodes
                     {
-                        view.update(cx, |panel, cx| panel.deactivate(cx));
+                        owner.in_view_window(PanelKey::Opcodes, window, cx, |window, cx| {
+                            view.update(cx, |panel, cx| {
+                                panel.deactivate(cx);
+                                panel.dismiss_preview(window, cx);
+                            });
+                        });
                     }
                 },
             ),
@@ -162,6 +167,16 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Converting replaces both the body and the declaration. Keep an
+        // unapplied draft and the redo branch intact if conversion is unsafe.
+        if matches!(action, OpcodeCommand::Convert(..)) && self.opcode_draft(cx) {
+            files::alert(
+                "Apply or discard the pending UDO edit before changing style.",
+                window,
+                cx,
+            );
+            return;
+        }
         if !self.settle_opcodes(window, cx) || self.opcode_draft(cx) {
             return;
         }
@@ -285,6 +300,13 @@ fn list_edit(
                 Some(index),
             )
         }
+        OpcodeCommand::Convert(id, style) => (
+            ProjectOpcodeEdit::Convert {
+                id: id.clone(),
+                style: *style,
+            },
+            Some(slot(id)?),
+        ),
         OpcodeCommand::Duplicate(id) => (
             ProjectOpcodeEdit::Duplicate { id: id.clone() },
             Some(slot(id)? + 1),

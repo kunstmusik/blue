@@ -12,8 +12,8 @@ use gpui_kit::{
 };
 
 const TABLE_FILL: u32 = 0x000000;
-const INPUT_FILL: u32 = 0x0a0f1a;
-const EDITOR_FILL: u32 = 0x0d1524;
+pub(super) const INPUT_FILL: u32 = 0x0a0f1a;
+pub(super) const EDITOR_FILL: u32 = 0x0d1524;
 const STYLE_BADGE: u32 = 0x111a2d;
 const LABEL_TEXT: u32 = 0x8a99b5;
 const COLUMNS: [f32; 4] = [0.226, 0.212, 0.204, 0.358];
@@ -246,7 +246,7 @@ impl OpcodePanel {
         } else {
             "opcode-comments-editor"
         };
-        let field_label = if code {
+        let editor_label = if code {
             "UDO code editor"
         } else {
             "UDO comments editor"
@@ -273,10 +273,12 @@ impl OpcodePanel {
                                     .flex_1(),
                             )
                             .child(
-                                style_field(if modern { "Modern" } else { "Classic" })
+                                field_label("Style")
                                     .w(unit(128.))
-                                    .max_w(relative(0.4)),
-                            ),
+                                    .max_w(relative(0.36))
+                                    .child(self.style_control(selected.style, cx)),
+                            )
+                            .child(self.preview_button(cx)),
                     )
                     .child(
                         div()
@@ -323,7 +325,7 @@ impl OpcodePanel {
                     .py(unit(8.))
                     .child(
                         Editor::new(&editor)
-                            .aria_label(field_label)
+                            .aria_label(editor_label)
                             .appearance(false)
                             .bordered(false)
                             .h(relative(1.))
@@ -433,14 +435,6 @@ fn field_chrome(focused: bool) -> Div {
         }))
         .bg(rgb(INPUT_FILL))
         .text_color(rgb(palette::BRIGHT))
-}
-
-fn style_field(value: &'static str) -> Div {
-    field_label("Style").child(
-        field_chrome(false)
-            .px(unit(8.))
-            .child(div().truncate().child(value)),
-    )
 }
 
 fn editable_field(

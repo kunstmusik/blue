@@ -1,6 +1,7 @@
 //! A JS caller owns one handle per open document and frees it on close.
 use blue_data::project::{
-    BlueData, ChangeKind, CsdOptions, ProjectDocument, ProjectOperation, RenderCsdResult,
+    BlueData, ChangeKind, CsdOptions, ProjectDocument, ProjectOpcodeSnapshot, ProjectOpcodeStyle,
+    ProjectOperation, RenderCsdResult,
 };
 use serde_json::json;
 use wasm_bindgen::prelude::*;
@@ -100,6 +101,36 @@ impl Project {
     pub fn apply_project_opcode_definition(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::ProjectOpcodeDefinition(serde_json::from_str(patch)?);
         Ok(self.0.submit(operation)?.is_some())
+    }
+
+    /// Format a detached draft with the same declaration formatter as generated CSD.
+    #[wasm_bindgen(js_name=formatProjectOpcodeSource)]
+    pub fn format_project_opcode_source(
+        &self,
+        name: JsValue,
+        style: JsValue,
+        out_types: JsValue,
+        inputs: JsValue,
+        code: JsValue,
+    ) -> Result<String, JsError> {
+        let [
+            Some(name),
+            Some(style),
+            Some(out_types),
+            Some(inputs),
+            Some(code),
+        ] = [name, style, out_types, inputs, code].map(|value| value.as_string())
+        else {
+            return Err(JsError::new("Project UDO source fields must be strings"));
+        };
+        let style = match style.as_str() {
+            "CLASSIC" => ProjectOpcodeStyle::Classic,
+            "MODERN" => ProjectOpcodeStyle::Modern,
+            _ => return Err(JsError::new("Expected CLASSIC or MODERN UDO style")),
+        };
+        Ok(ProjectOpcodeSnapshot::format_source(
+            &name, style, &out_types, &inputs, &code,
+        ))
     }
 
     #[wasm_bindgen(js_name=scoreTargets)]

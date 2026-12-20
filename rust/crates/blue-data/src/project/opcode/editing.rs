@@ -4,6 +4,8 @@ use crate::project::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
+use super::{ProjectOpcodeStyle, outputs, render_source};
+
 pub(super) const PREFIX: &str = "project-opcode:";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
@@ -17,6 +19,30 @@ pub struct ProjectOpcodeSnapshot {
     pub inputs: String,
     pub code: String,
     pub comments: String,
+}
+
+impl ProjectOpcodeSnapshot {
+    /// The selected definition as an isolated Csound declaration.
+    pub fn source(&self) -> String {
+        let style = if self.style == "MODERN" {
+            ProjectOpcodeStyle::Modern
+        } else {
+            ProjectOpcodeStyle::Classic
+        };
+        Self::format_source(&self.name, style, &self.out_types, &self.inputs, &self.code)
+    }
+
+    /// Formats a selected definition, including an unsubmitted draft.
+    pub fn format_source(
+        name: &str,
+        style: ProjectOpcodeStyle,
+        out_types: &str,
+        inputs: &str,
+        code: &str,
+    ) -> String {
+        let modern = style == ProjectOpcodeStyle::Modern;
+        render_source(name, modern, &outputs(modern, out_types), inputs, code)
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]

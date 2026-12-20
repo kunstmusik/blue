@@ -108,6 +108,9 @@ function exerciseProjectOpcodes(handle, edits) {
   const read = () => JSON.parse(handle.projectOpcodeState());
   const snapshot = ({ opcodes }) => ({
     opcodes: opcodes.map(({ id: _id, ...fields }) => fields),
+    source: opcodes.map(({ name, style, outTypes, inputs, code }) =>
+      handle.formatProjectOpcodeSource(name, style, outTypes, inputs, code),
+    ),
     xml: save(),
     csd: compilePair(handle, save),
   });

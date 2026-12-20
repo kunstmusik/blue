@@ -114,6 +114,10 @@ Escape in the editor cancels it. With multiple cursors, the first Escape
 returns to one cursor. Undo and redo follow project history after publication.
 Play again to hear a changed definition.
 
+Apply or discard pending edits before changing **Style**. If Blue cannot
+convert a declaration safely, edit it manually. **Test Opcode** previews
+the current draft as read-only Csound source. It does not start playback.
+
 Apply or discard pending edits before removal. Blue checks for known callers
 and can decline destructive changes when it cannot resolve references.
 Instrument and effect UDO tabs still show their own embedded definitions.

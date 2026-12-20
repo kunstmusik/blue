@@ -2,7 +2,10 @@
 //! and GPUI entity IDs are only meaningful for the current app process.
 use super::{Pane, Playback, Workbench, locations::PanelLocations};
 use gpui_kit::{
-    component::dock::{DockPlacement, PanelId},
+    component::{
+        WindowExt,
+        dock::{DockPlacement, PanelId},
+    },
     *,
 };
 
@@ -231,6 +234,10 @@ impl Workbench {
         let Some(tab) = self.pane_for(key, cx) else {
             return;
         };
+        if window.has_active_dialog(cx) {
+            window.activate_window();
+            return;
+        }
         // Revealing a sibling can detach Mixer before its input receives
         // Blur, including when a floating frame dispatches the command.
         if key != PanelKey::Mixer && !self.settle_mixer(None, window, cx) {
@@ -349,6 +356,14 @@ impl Workbench {
                         .host(id)
                         .is_some_and(|(h, a)| h == handle && a == area)
                 {
+                    return;
+                }
+                // Bringing a frame forward must leave its modal in control of
+                // keyboard focus, especially Escape and editor shortcuts.
+                if window.has_active_dialog(cx) {
+                    if focus {
+                        window.activate_window();
+                    }
                     return;
                 }
                 area.update(cx, |area, cx| {

@@ -103,34 +103,61 @@ pub(super) fn append(
 // Keep byte offsets and line boundaries so the original spelling of non-code
 // survives replacement. Csound block comments can separate declaration tokens.
 pub(super) fn active_code(text: &str) -> String {
+    mask_inactive(
+        text,
+        |tail, _| {
+            let tail = tail.strip_prefix(b"{{")?;
+            Some(
+                tail.windows(2)
+                    .position(|pair| pair == b"}}")
+                    .map_or(tail.len() + 2, |n| n + 4),
+            )
+        },
+        |_| {},
+    )
+}
+
+/// Preserve source offsets while allowing a caller to recognize extended
+/// string syntax and inspect literals before masking their contents.
+pub(super) fn mask_inactive(
+    text: &str,
+    extended_string: impl Fn(&[u8], Option<u8>) -> Option<usize>,
+    mut inspect_string: impl FnMut(&[u8]),
+) -> String {
     let mut bytes = text.as_bytes().to_vec();
+    let source = text.as_bytes();
     let mut i = 0;
-    while i < bytes.len() {
+    while i < source.len() {
         let start = i;
-        let tail = &bytes[i..];
-        if tail.starts_with(b"/*") || tail.starts_with(b"{{") {
-            let close = if bytes[i] == b'/' { b"*/" } else { b"}}" };
-            i = tail[2..]
+        let tail = &source[i..];
+        if let Some(comment) = tail.strip_prefix(b"/*") {
+            i = comment
                 .windows(2)
-                .position(|pair| pair == close)
-                .map_or(bytes.len(), |n| start + n + 4);
-        } else if tail.starts_with(b"//") || bytes[i] == b';' {
+                .position(|pair| pair == b"*/")
+                .map_or(source.len(), |n| start + n + 4);
+        } else if tail.starts_with(b"//") || source[i] == b';' {
             i += tail
                 .iter()
                 .position(|b| matches!(b, b'\r' | b'\n'))
                 .unwrap_or(tail.len());
-        } else if bytes[i] == b'"' {
+        } else if source[i] == b'"' {
             i += 1;
-            while i < bytes.len() {
-                let c = bytes[i];
+            while i < source.len() {
+                let c = source[i];
                 i += 1;
                 if c == b'"' {
                     break;
                 }
-                if c == b'\\' && i < bytes.len() {
+                if c == b'\\' && i < source.len() {
                     i += 1;
                 }
             }
+            inspect_string(&source[start..i]);
+        } else if let Some(length) =
+            extended_string(tail, i.checked_sub(1).map(|previous| source[previous]))
+        {
+            i += length;
+            inspect_string(&source[start..i]);
         } else {
             i += 1;
             continue;

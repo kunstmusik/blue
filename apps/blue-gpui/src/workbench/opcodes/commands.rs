@@ -1,11 +1,12 @@
 use super::{OpcodeEvent, OpcodePanel, OpcodeSelection};
 use crate::style::{palette, rem_value, unit};
+use blue_data::project::ProjectOpcodeStyle;
 use gpui_kit::{
     base::Disableable,
     component::{
         Icon, IconName,
         button::{Button, ButtonVariants},
-        menu::{ContextMenuExt, PopupMenuItem},
+        menu::{ContextMenuExt, DropdownMenu, PopupMenuItem},
     },
     *,
 };
@@ -17,6 +18,7 @@ pub(in crate::workbench) enum OpcodeCommand {
     MoveUp(String),
     MoveDown(String),
     Remove(String),
+    Convert(String, ProjectOpcodeStyle),
 }
 
 impl OpcodePanel {
@@ -74,7 +76,8 @@ impl OpcodePanel {
             OpcodeCommand::Duplicate(id)
             | OpcodeCommand::MoveUp(id)
             | OpcodeCommand::MoveDown(id)
-            | OpcodeCommand::Remove(id) => id,
+            | OpcodeCommand::Remove(id)
+            | OpcodeCommand::Convert(id, _) => id,
         };
         let Some(index) = state.opcodes.iter().position(|row| row.id == *id) else {
             return false;
@@ -82,6 +85,10 @@ impl OpcodePanel {
         match action {
             OpcodeCommand::MoveUp(_) => index > 0,
             OpcodeCommand::MoveDown(_) => index + 1 < state.opcodes.len(),
+            OpcodeCommand::Convert(_, style) => {
+                self.selected_key() == Some(id.as_str())
+                    && state.opcodes[index].style != style_name(*style)
+            }
             _ => true,
         }
     }
@@ -122,6 +129,92 @@ impl OpcodePanel {
                         view.request_command(OpcodeCommand::Add, window, cx);
                     })),
             )
+    }
+
+    pub(super) fn style_control(
+        &self,
+        current: &'static str,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let view = cx.weak_entity();
+        let label = if current == "MODERN" {
+            "Modern"
+        } else {
+            "Classic"
+        };
+        Button::new("opcode-style")
+            .debug_selector(|| "opcode-style".into())
+            .ghost()
+            .w_full()
+            .h(unit(26.))
+            .px(unit(8.))
+            .py_0()
+            .bg(rgb(super::view::INPUT_FILL))
+            .border_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .text_color(rgb(palette::BRIGHT))
+            .text_size(unit(13.))
+            .font_weight(FontWeight::NORMAL)
+            .accessibility_label(format!("Style, {label}"))
+            .disabled(self.composing(cx) || !self.project.read(cx).can_set_range(cx))
+            .child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(unit(4.))
+                    .child(div().truncate().child(label))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(unit(14.))
+                            .text_color(rgb(palette::MUTED)),
+                    ),
+            )
+            .dropdown_menu(move |menu, window, cx| {
+                let Some(entity) = view.upgrade() else {
+                    return menu;
+                };
+                let panel = entity.read(cx);
+                let Some(from) = panel.command_scope(window, cx) else {
+                    return menu;
+                };
+                let Some(selected) = panel
+                    .selected()
+                    .filter(|selected| selected.style == current)
+                else {
+                    return menu;
+                };
+                [
+                    (
+                        "opcode-style-classic",
+                        "Classic",
+                        ProjectOpcodeStyle::Classic,
+                    ),
+                    ("opcode-style-modern", "Modern", ProjectOpcodeStyle::Modern),
+                ]
+                .into_iter()
+                .fold(
+                    menu.min_w(window.rem_size() * rem_value(128.)),
+                    |menu, (selector, label, style)| {
+                        let action = OpcodeCommand::Convert(selected.id.clone(), style);
+                        let view = view.clone();
+                        let from = from.clone();
+                        menu.item(
+                            PopupMenuItem::element(move |_, _| {
+                                div().debug_selector(move || selector.into()).child(label)
+                            })
+                            .accessibility_label(label)
+                            .checked(selected.style == style_name(style))
+                            .on_click(move |_, window, cx| {
+                                let _ = view.update(cx, |panel, cx| {
+                                    panel.emit_command(action.clone(), &from, window, cx);
+                                });
+                            }),
+                        )
+                    },
+                )
+            })
     }
 
     pub(super) fn row_menu(
@@ -178,5 +271,12 @@ impl OpcodePanel {
                     OpcodeCommand::Remove(target.clone()),
                 ))
         })
+    }
+}
+
+fn style_name(style: ProjectOpcodeStyle) -> &'static str {
+    match style {
+        ProjectOpcodeStyle::Classic => "CLASSIC",
+        ProjectOpcodeStyle::Modern => "MODERN",
     }
 }

@@ -1,5 +1,6 @@
 //! UDOs use the same typed reader in projects, instruments and standalone resources.
 //! XML normalization and formatting follow @blue/data/src/opcodes (MIT).
+mod conversion;
 mod definition_editing;
 mod editing;
 mod legacy;
@@ -194,32 +195,30 @@ impl Opcode {
         w.close("udo");
     }
     pub(super) fn render(&self) -> String {
-        if !self.modern {
-            return format!(
-                "\topcode {},{},{}\n\n{}\n\n\tendop",
-                self.name, self.outputs, self.inputs, self.code
-            );
-        }
-        let mut out = format!(
-            "opcode {}({}):{}\n",
-            self.name,
-            self.inputs,
-            signature(&self.outputs)
-        );
-        for line in self
-            .code
-            .trim_end_matches(['\r', '\n'])
-            .split_terminator('\n')
-        {
-            if !line.is_empty() {
-                out.push_str("    ");
-            }
-            out.push_str(line);
-            out.push('\n');
-        }
-        out.push_str("endop");
-        out
+        render_source(
+            &self.name,
+            self.modern,
+            &self.outputs,
+            &self.inputs,
+            &self.code,
+        )
     }
+}
+
+fn render_source(name: &str, modern: bool, outputs: &str, inputs: &str, code: &str) -> String {
+    if !modern {
+        return format!("\topcode {name},{outputs},{inputs}\n\n{code}\n\n\tendop");
+    }
+    let mut out = format!("opcode {name}({inputs}):{}\n", signature(outputs));
+    for line in code.trim_end_matches(['\r', '\n']).split_terminator('\n') {
+        if !line.is_empty() {
+            out.push_str("    ");
+        }
+        out.push_str(line);
+        out.push('\n');
+    }
+    out.push_str("endop");
+    out
 }
 
 fn outputs(modern: bool, value: &str) -> String {

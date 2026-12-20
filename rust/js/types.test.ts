@@ -21,6 +21,7 @@ import {
   type ProjectBindings,
   type ProjectOpcodeDefinitionPatch,
   type ProjectOpcodePatch,
+  type ProjectOpcodeSource,
   type ProjectOpcodeState,
   type ScheduledScore,
   type SendTransfer,
@@ -45,7 +46,21 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         comments: opcode.comments,
       };
       const committed: boolean = project.applyProjectOpcode(both);
-      void [style, signature, committed];
+      const source: ProjectOpcodeSource = {
+        name: opcode.name,
+        style,
+        outTypes: opcode.outTypes,
+        inputs: opcode.inputs,
+        code: opcode.code,
+      };
+      const formatted: string = project.formatProjectOpcodeSource(source);
+      void [signature, committed, formatted];
+      // @ts-expect-error Code is required for formatting, even when empty
+      project.formatProjectOpcodeSource({ name: opcode.name, style, outTypes: '', inputs: '' });
+      // @ts-expect-error Select the declaration fields first, omitting identity and comments
+      project.formatProjectOpcodeSource(opcode);
+      // @ts-expect-error Preview has the declaration fields
+      project.formatProjectOpcodeSource({ ...source, comments: '' });
       project.applyProjectOpcode({ ...destination, code: '' });
       project.applyProjectOpcode({ ...destination, comments: '' });
       // @ts-expect-error At least one text field is required
@@ -63,6 +78,12 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       const definitionChanged: boolean = project.applyProjectOpcodeDefinition(definition);
       void definitionChanged;
       project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'add' } });
+      project.applyProjectOpcodeDefinition({
+        ...owner,
+        edit: { kind: 'convert', id: opcode.id, style },
+      });
+      // @ts-expect-error A conversion needs an explicit destination style
+      project.applyProjectOpcodeDefinition({ ...owner, edit: { kind: 'convert', id: opcode.id } });
       project.applyProjectOpcodeDefinition({
         ...owner,
         edit: { kind: 'add', style: 'CLASSIC', after: opcode.id },

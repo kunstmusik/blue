@@ -1,4 +1,5 @@
 //! End-to-end editor actions in actual Kit roots, including a detached pane.
+mod conversion;
 mod definitions;
 
 use super::{PanelKey, Playback, ProjectEditor, Workbench, opcodes::OpcodePanel};

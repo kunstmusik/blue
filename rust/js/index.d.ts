@@ -17,6 +17,13 @@ export interface ProjectBindings {
     projectOpcodeState(): string;
     applyProjectOpcode(input: string): boolean;
     applyProjectOpcodeDefinition(input: string): boolean;
+    formatProjectOpcodeSource(
+      name: string,
+      style: ProjectOpcodeSource['style'],
+      outTypes: string,
+      inputs: string,
+      code: string,
+    ): string;
     scoreTargets(): string;
     transport(): string;
     applyTransport(input: string): string;
@@ -82,6 +89,12 @@ export interface ProjectOpcodeSnapshot {
   comments: string;
 }
 
+/** The declaration and code fields needed to format a detached UDO draft. */
+export type ProjectOpcodeSource = Pick<
+  ProjectOpcodeSnapshot,
+  'name' | 'style' | 'outTypes' | 'inputs' | 'code'
+> & { id?: never; comments?: never };
+
 export interface ProjectOpcodeState {
   document: string;
   revision: number;
@@ -112,6 +125,8 @@ export type ProjectOpcodeDefinitionEdit =
       > &
         ProjectOpcodeDefinitionFields;
     }[keyof ProjectOpcodeDefinitionFields])
+  /** Convert an existing definition while retaining its ID and callable signature. */
+  | { kind: 'convert'; id: string; style: ProjectOpcodeSnapshot['style'] }
   | { kind: 'duplicate'; id: string }
   /** Move an existing target to its final zero-based slot. */
   | { kind: 'move'; id: string; to: number }
@@ -1061,6 +1076,8 @@ export class BlueProject {
   applyProjectOpcode(patch: ProjectOpcodePatch): boolean;
   /** Author a project opcode definition at the captured revision. Return whether it committed. */
   applyProjectOpcodeDefinition(patch: ProjectOpcodeDefinitionPatch): boolean;
+  /** Format a detached draft as Csound source without changing the project or pending compilation. */
+  formatProjectOpcodeSource(draft: ProjectOpcodeSource): string;
   scoreTargets(): ScoreTarget[];
   revision(): number;
   patch(target: string | null, change: ProjectEdit): ProjectPatch;

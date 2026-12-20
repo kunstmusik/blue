@@ -70,25 +70,52 @@ export function projectOpcodeCases({ add }) {
       { edit: { kind: 'remove', id: 3 }, order: [0, 1, 2, 4, 5] },
     ],
   });
+  add('project UDO style conversion and generated source', withVoid, {
+    projectOpcodeSteps: [
+      { edit: { kind: 'convert', id: 0, style: 'MODERN' } },
+      { edit: { kind: 'convert', id: 1, style: 'CLASSIC' } },
+      { edit: { kind: 'convert', id: 1, style: 'CLASSIC' } },
+      { edit: { kind: 'edit', id: 0, inputs: 'aSignal, kGain = 1' } },
+      { edit: { kind: 'convert', id: 0, style: 'CLASSIC' }, reject: true },
+      {
+        edit: {
+          kind: 'edit',
+          id: 1,
+          code: 'kLevel, kOffset xin ; preserve this inline comment\nxout kLevel + kOffset',
+        },
+      },
+      { edit: { kind: 'convert', id: 1, style: 'MODERN' }, reject: true },
+      { edit: { kind: 'edit', id: 2, inputs: '', code: 'prints "Message"' } },
+      { edit: { kind: 'convert', id: 2, style: 'CLASSIC' } },
+      { edit: { kind: 'convert', id: 2, style: 'MODERN' } },
+    ],
+  });
 }
 
 function snapshot(project) {
   const save = () => project.saveToString();
-  const opcodes = project
-    .getOpcodeList()
-    .getOpcodes()
-    .map((opcode) => ({
-      name: opcode.getName(),
-      style: opcode.getStyle(),
-      outTypes: opcode.getOutTypes(),
-      inputs: opcode.getStyle() === 'MODERN' ? opcode.getInputArguments() : opcode.getInTypes(),
-      code: opcode.getCode(),
-      comments: opcode.getComments(),
-    }));
-  return { opcodes, xml: save(), csd: compilePair(project, save) };
+  const definitions = project.getOpcodeList().getOpcodes();
+  const opcodes = definitions.map((opcode) => ({
+    name: opcode.getName(),
+    style: opcode.getStyle(),
+    outTypes: opcode.getOutTypes(),
+    inputs: opcode.getStyle() === 'MODERN' ? opcode.getInputArguments() : opcode.getInTypes(),
+    code: opcode.getCode(),
+    comments: opcode.getComments(),
+  }));
+  return {
+    opcodes,
+    source: definitions.map((opcode) => opcode.generateCode()),
+    xml: save(),
+    csd: compilePair(project, save),
+  };
 }
 
-function applyReferenceDefinition(list, { edit, createdName }, OpcodeDefinition) {
+function applyReferenceDefinition(
+  list,
+  { edit, createdName },
+  { OpcodeDefinition, convertToClassic, convertToModern },
+) {
   switch (edit.kind) {
     case 'add': {
       const opcode = new OpcodeDefinition();
@@ -111,6 +138,14 @@ function applyReferenceDefinition(list, { edit, createdName }, OpcodeDefinition)
       }
       if (edit.code !== undefined) opcode.setCode(edit.code);
       if (edit.comments !== undefined) opcode.setComments(edit.comments);
+      assert(list.replaceOpcodeAt(edit.id, OpcodeDefinition.loadFromXML(opcode.saveAsXML())));
+      break;
+    }
+    case 'convert': {
+      const opcode = list.getOpcode(edit.id);
+      if (edit.style === opcode.getStyle()) break;
+      if (edit.style === 'MODERN') convertToModern(opcode);
+      else convertToClassic(opcode);
       assert(list.replaceOpcodeAt(edit.id, OpcodeDefinition.loadFromXML(opcode.saveAsXML())));
       break;
     }
@@ -142,14 +177,14 @@ export function projectOpcodeReference(project, edits, reload) {
       ['LogValue', 'MODERN', '', 'iValue'],
     ],
   );
-  const { OpcodeDefinition } = referenceRequire('index.js');
+  const reference = referenceRequire('index.js');
   const list = project.getOpcodeList();
   let previous = before;
   const steps = edits.map((step) => {
     const { index, code, comments, edit, reject } = step;
     if (edit) {
       // Native authoring rejects these commands before applying a model mutation.
-      if (!reject) applyReferenceDefinition(list, step, OpcodeDefinition);
+      if (!reject) applyReferenceDefinition(list, step, reference);
     } else {
       const opcode = list.getOpcode(index);
       if (code !== undefined) opcode.setCode(code);
@@ -166,11 +201,14 @@ export function projectOpcodeReference(project, edits, reload) {
     previous = next;
     return { changed, ...next };
   });
+  const expectedChanges = {
+    add: [true, true, true, true, true, true, false, false, false, false, true],
+    convert: [true, true, false, true, false, true, false, true, true, true],
+    text: [true, false, true, true],
+  };
   assert.deepEqual(
     steps.map(({ changed }) => changed),
-    edits[0].edit
-      ? [true, true, true, true, true, true, false, false, false, false, true]
-      : [true, false, true, true],
+    expectedChanges[edits[0].edit?.kind ?? 'text'],
   );
   const reopened = snapshot(reload(previous.xml));
   assert.deepEqual(reopened, previous);

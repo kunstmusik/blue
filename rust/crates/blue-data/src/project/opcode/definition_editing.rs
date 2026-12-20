@@ -1,6 +1,8 @@
 //! Revision-bound authoring for the project list. Keys and exact inverse
 //! coordinates belong to the document, independently of the serialized UDOs.
-use super::{Opcode, editing::PREFIX, editing::present_text, outputs, references, signatures};
+use super::{
+    Opcode, conversion, editing::PREFIX, editing::present_text, outputs, references, signatures,
+};
 use crate::project::{
     ChangeKind, EditError, ProjectDocument,
     editing::{identity::NodeId, target_key},
@@ -81,6 +83,10 @@ pub enum ProjectOpcodeEdit {
         )]
         comments: Option<String>,
     },
+    Convert {
+        id: String,
+        style: ProjectOpcodeStyle,
+    },
     Duplicate {
         id: String,
     },
@@ -107,6 +113,7 @@ impl ProjectOpcodeEdit {
                 ..
             } => "Rename Project UDO",
             Self::Edit { .. } => "Edit Project UDO",
+            Self::Convert { .. } => "Convert Project UDO Style",
             Self::Duplicate { .. } => "Duplicate Project UDO",
             Self::Move { .. } => "Move Project UDO",
             Self::Remove { .. } => "Remove Project UDO",
@@ -211,6 +218,16 @@ impl ProjectDocument {
                     slot: slot + 1,
                     definition,
                 }
+            }
+            ProjectOpcodeEdit::Convert { id, style } => {
+                let (key, slot) = self.opcode_key_and_slot(id)?;
+                let current = &rows[slot];
+                let modern = *style == ProjectOpcodeStyle::Modern;
+                if current.modern == modern {
+                    return Ok(None);
+                }
+                let definition = conversion::convert(current)?;
+                ProjectOpcodeAction::Replace { key, definition }
             }
             ProjectOpcodeEdit::Move { id, to } => {
                 let (key, slot) = self.opcode_key_and_slot(id)?;

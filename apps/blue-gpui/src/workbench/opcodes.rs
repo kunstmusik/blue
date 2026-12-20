@@ -1,5 +1,6 @@
 //! Project UDO selection and text drafts. Workbench owns publication and history.
 mod commands;
+mod preview;
 mod split;
 mod view;
 
@@ -63,6 +64,7 @@ pub(super) struct OpcodePanel {
     table_focus: FocusHandle,
     table_scroll: ScrollHandle,
     split: split::Split,
+    preview: Option<preview::Preview>,
     // Invalidate queued selection across cancellation, rebasing and entity replacement.
     epoch: u64,
     reported_dirty: bool,
@@ -126,6 +128,7 @@ impl OpcodePanel {
             table_focus: cx.focus_handle().tab_stop(true),
             table_scroll: ScrollHandle::new(),
             split: split::Split::new(cx),
+            preview: None,
             epoch: 0,
             reported_dirty: false,
             _keys: keys,
@@ -304,7 +307,9 @@ impl OpcodePanel {
             cx.notify();
             return true;
         }
-        self.buffers = Some(Buffers::new(item, window, cx));
+        let buffers = Buffers::new(item, window, cx);
+        self.dismiss_preview(window, cx);
+        self.buffers = Some(buffers);
         window.focus(&self.table_focus, cx);
         self.epoch += 1;
         cx.notify();
@@ -459,6 +464,7 @@ impl OpcodePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_preview(window, cx);
         self.state = state;
         if let Some((buffers, item)) = self.buffers.as_ref().zip(self.selected()) {
             let [name, out_types, inputs, code, comments] = canonical_values(item);
