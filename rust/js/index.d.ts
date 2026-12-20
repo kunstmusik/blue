@@ -80,8 +80,9 @@ export interface ProjectBindings {
   };
 }
 
-export interface ProjectOpcodeSnapshot {
-  id: string;
+/** One detached UDO definition for exchange between owners or documents. */
+export interface OpcodeDefinition {
+  id?: never;
   name: string;
   style: 'CLASSIC' | 'MODERN';
   outTypes: string;
@@ -90,6 +91,39 @@ export interface ProjectOpcodeSnapshot {
   code: string;
   comments: string;
 }
+
+export interface ProjectOpcodeSnapshot extends Omit<OpcodeDefinition, 'id'> {
+  id: string;
+}
+
+/** Standalone WASM functions used by the UDO exchange helpers. */
+export interface OpcodeTransferBindings {
+  parseOpcodeXml(xml: string): string;
+  parseCsoundOpcodes(source: string): string;
+  writeOpcodeXml(definitionJson: string): string;
+  formatOpcodeDefinitionSource(definitionJson: string): string;
+}
+
+/** Parse one standalone Blue UDO XML document. */
+export function parseOpcodeXml(bindings: OpcodeTransferBindings, xml: string): OpcodeDefinition;
+
+/** Parse all Csound UDO declarations or throw if any declaration is invalid. */
+export function parseCsoundOpcodes(
+  bindings: OpcodeTransferBindings,
+  source: string,
+): OpcodeDefinition[];
+
+/** Write a detached UDO to standalone Blue XML. */
+export function writeOpcodeXml(
+  bindings: OpcodeTransferBindings,
+  definition: OpcodeDefinition,
+): string;
+
+/** Format a detached UDO as Csound source. */
+export function formatOpcodeDefinitionSource(
+  bindings: OpcodeTransferBindings,
+  definition: OpcodeDefinition,
+): string;
 
 /** The declaration and code fields needed to format a detached UDO draft. */
 export type ProjectOpcodeSource = Pick<
@@ -120,6 +154,8 @@ interface ProjectOpcodeDefinitionFields {
 export type ProjectOpcodeDefinitionEdit =
   /** Insert after an existing target, or append. Style defaults to MODERN. */
   | { kind: 'add'; style?: ProjectOpcodeSnapshot['style']; after?: string }
+  /** Insert detached definitions in order, after an existing key or at the end. */
+  | { kind: 'insert'; after?: string; definitions: readonly OpcodeDefinition[] }
   /** Commit one or more definition fields atomically. */
   | ({ kind: 'edit'; id: string } & {
       [Field in keyof ProjectOpcodeDefinitionFields]-?: Required<

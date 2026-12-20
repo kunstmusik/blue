@@ -1,6 +1,9 @@
-use super::{OpcodeEvent, OpcodePanel, OpcodeSelection};
+use super::{
+    OpcodeEvent, OpcodePanel, OpcodeSelection,
+    transfer::{self, Clipboard, Transfer},
+};
 use crate::style::{palette, rem_value, unit};
-use blue_data::project::ProjectOpcodeStyle;
+use blue_data::project::{OpcodeDefinition, ProjectOpcodeStyle};
 use gpui_kit::{
     base::Disableable,
     component::{
@@ -14,6 +17,15 @@ use gpui_kit::{
 #[derive(Clone)]
 pub(in crate::workbench) enum OpcodeCommand {
     Add,
+    Insert {
+        after: Option<String>,
+        definitions: Vec<OpcodeDefinition>,
+    },
+    Paste {
+        after: Option<String>,
+        definition: Box<OpcodeDefinition>,
+    },
+    Cut(String),
     Duplicate(String),
     MoveUp(String),
     MoveDown(String),
@@ -73,7 +85,13 @@ impl OpcodePanel {
         };
         let id = match action {
             OpcodeCommand::Add => return true,
-            OpcodeCommand::Duplicate(id)
+            OpcodeCommand::Insert { after, .. } | OpcodeCommand::Paste { after, .. } => {
+                return after
+                    .as_ref()
+                    .is_none_or(|id| state.opcodes.iter().any(|row| row.id == *id));
+            }
+            OpcodeCommand::Cut(id)
+            | OpcodeCommand::Duplicate(id)
             | OpcodeCommand::MoveUp(id)
             | OpcodeCommand::MoveDown(id)
             | OpcodeCommand::Remove(id)
@@ -134,6 +152,7 @@ impl OpcodePanel {
                         view.request_command(OpcodeCommand::Add, window, cx);
                     })),
             )
+            .child(self.import_button(cx))
     }
 
     pub(super) fn style_control(
@@ -256,6 +275,24 @@ impl OpcodePanel {
                     });
                 })
             };
+            let enabled = panel.accepts_transfer(&from, window, cx);
+            let command = |action, label, available| {
+                transfer::item(
+                    &view,
+                    &from,
+                    Some(&target),
+                    action,
+                    label,
+                    enabled && available,
+                )
+            };
+            let remove = item(
+                "opcode-remove",
+                "Remove",
+                OpcodeCommand::Remove(target.clone()),
+            );
+            let export = (view.clone(), from.clone(), target.clone());
+            let available = cx.try_global::<Clipboard>().is_some();
             menu.min_w(window.rem_size() * rem_value(176.))
                 .item(item(
                     "opcode-move-up",
@@ -268,17 +305,31 @@ impl OpcodePanel {
                     OpcodeCommand::MoveDown(target.clone()),
                 ))
                 .separator()
+                .item(command(Transfer::Copy, "Copy", true))
+                .item(command(Transfer::Cut, "Cut", true))
+                .item(command(Transfer::Paste, "Paste", available))
                 .item(item(
                     "opcode-duplicate",
                     "Duplicate",
                     OpcodeCommand::Duplicate(target.clone()),
                 ))
                 .separator()
-                .item(item(
-                    "opcode-remove",
-                    "Remove",
-                    OpcodeCommand::Remove(target.clone()),
-                ))
+                .submenu("Export", window, cx, move |menu, _, _| {
+                    let option = |csound, label| {
+                        transfer::item(
+                            &export.0,
+                            &export.1,
+                            Some(&export.2),
+                            Transfer::Export(csound),
+                            label,
+                            enabled,
+                        )
+                    };
+                    menu.item(option(false, "Blue UDO (.blueUDO)"))
+                        .item(option(true, "Csound UDO (.udo)"))
+                })
+                .separator()
+                .item(remove)
         })
     }
 }

@@ -73,6 +73,17 @@ impl Fields {
         let inputs = header_buffer(initial.inputs.to_string(), window, cx);
         let outputs = header_buffer(initial.outputs.to_string(), window, cx);
         let code = editor_buffer(initial.code, true, window, cx);
+        let completion_fields = cx.weak_entity();
+        code.update(cx, |code, _| {
+            csound::completion::install(code, move |window, cx| {
+                let fields = completion_fields.upgrade()?;
+                let fields = fields.read(cx);
+                if fields.tab != Tab::Code {
+                    return None;
+                }
+                fields.opcodes.read(cx).effect_completion_scope(window, cx)
+            });
+        });
         let comments = editor_buffer(initial.comments, false, window, cx);
         let input_events = [
             cx.subscribe(&name, |this, _, event: &InputEvent, cx| {
@@ -224,6 +235,10 @@ impl Fields {
         }
         if self.in_udo() && self.opcodes.read(cx).dirty(cx) {
             cx.emit(Action::LeftOpcode);
+        }
+        if self.tab == Tab::Code {
+            self.code
+                .update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
         }
         self.tab = tab;
         self.opcodes.update(cx, |panel, cx| {
@@ -555,6 +570,7 @@ impl Render for Fields {
                     && event.keystroke.modifiers == Modifiers::default()
                     && !this.is_composing(cx)
                     && !this.opcodes.read(cx).keeps_escape(window, cx)
+                    && !(this.tab == Tab::Code && this.code.read(cx).completion_menu_state().open)
                 {
                     cx.stop_propagation();
                     cx.emit(Action::Cancel);

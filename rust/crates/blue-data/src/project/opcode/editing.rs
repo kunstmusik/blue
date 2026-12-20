@@ -7,7 +7,7 @@ use crate::project::{
 };
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{OpcodeList, ProjectOpcodeStyle, outputs, render_source};
+use super::{OpcodeList, ProjectOpcodeStyle, outputs, render_source, signatures};
 
 pub(super) const PREFIX: &str = "project-opcode:";
 
@@ -25,6 +25,34 @@ pub struct ProjectOpcodeSnapshot {
 }
 
 impl ProjectOpcodeSnapshot {
+    /// Canonical input and output types for comparing overloads across styles.
+    /// Legacy and partially entered signatures can be displayed without inferring their types.
+    pub fn normalized_callable_types(
+        style: ProjectOpcodeStyle,
+        inputs: &str,
+        outputs: &str,
+    ) -> Option<(String, String)> {
+        fn format(types: signatures::Types) -> String {
+            types
+                .into_iter()
+                .map(|(rate, array)| {
+                    let mut kind = rate.to_string();
+                    if array {
+                        kind.push_str("[]");
+                    }
+                    kind
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+
+        let modern = style == ProjectOpcodeStyle::Modern;
+        Some((
+            format(signatures::input_types(modern, inputs)?),
+            format(signatures::output_types(modern, outputs)?),
+        ))
+    }
+
     /// The selected definition as an isolated Csound declaration.
     pub fn source(&self) -> String {
         let style = if self.style == "MODERN" {

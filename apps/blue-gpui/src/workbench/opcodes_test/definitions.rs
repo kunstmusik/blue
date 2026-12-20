@@ -115,6 +115,78 @@ fn opcode_menu_copy_and_reorder_keep_the_selected_key_and_original(cx: &mut Test
 }
 
 #[gpui::test]
+fn opcode_copy_paste_cut_and_history_are_independent_of_text(cx: &mut TestAppContext) {
+    let (w, mut v) = Workspace::open(cx);
+    let original = w.state(cx);
+    click(&mut v, "opcode-row-0");
+    menu(&mut v, "opcode-row-1", "opcode-transfer-Copy");
+    assert_eq!(w.state(cx), original);
+    menu(&mut v, "opcode-row-1", "opcode-transfer-Paste");
+    let copied = w.state(cx);
+    assert_eq!(copied.opcodes.len(), 3);
+    let copy = &copied.opcodes[2];
+    assert_ne!(copy.id, original.opcodes[1].id);
+    assert_ne!(copy.name, original.opcodes[1].name);
+    assert_eq!(copy.code, original.opcodes[1].code);
+    assert_eq!(copy.comments, original.opcodes[1].comments);
+    let modifier = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    click(&mut v, "opcode-row-2");
+    v.simulate_keystrokes(&format!("{modifier}-x"));
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, original.opcodes);
+    v.dispatch_action(crate::UndoProject);
+    v.run_until_parked();
+    assert_eq!(w.state(cx).opcodes, copied.opcodes);
+    click(&mut v, "opcode-row-2");
+    w.edit(&mut v, "kEdited = 2");
+    v.simulate_keystrokes(&format!("{modifier}-a {modifier}-c"));
+    v.run_until_parked();
+    let clipboard = cx.read(|cx| {
+        cx.try_global::<super::super::opcodes::Clipboard>()
+            .unwrap()
+            .0
+            .clone()
+    });
+    assert_eq!(clipboard.name, copy.name);
+    assert_eq!(clipboard.code, copy.code);
+}
+
+#[gpui::test]
+fn opcode_cut_of_a_legacy_signature_preserves_the_row_and_clipboard(cx: &mut TestAppContext) {
+    let legacy = XML.replace("<inTypes>ak</inTypes>", "<inTypes>?</inTypes>");
+    let (_dir, shell, mut view) = open_score(cx, &legacy, true);
+    view.simulate_keystrokes(PanelKey::Opcodes.shortcut().unwrap());
+    view.run_until_parked();
+    let rows = |cx: &gpui::App| {
+        shell
+            .read(cx)
+            .opcodes
+            .as_ref()
+            .unwrap()
+            .read(cx)
+            .state()
+            .unwrap()
+            .clone()
+    };
+    let original = cx.read(rows);
+    menu(&mut view, "opcode-row-1", "opcode-transfer-Copy");
+    menu(&mut view, "opcode-row-0", "opcode-transfer-Cut");
+    assert!(cx.has_pending_prompt());
+    assert_eq!(cx.read(rows), original);
+    let payload = cx.read(|cx| {
+        cx.try_global::<super::super::opcodes::Clipboard>()
+            .unwrap()
+            .0
+            .clone()
+    });
+    assert_eq!(payload.code, original.opcodes[1].code);
+}
+
+#[gpui::test]
 fn opcode_add_after_an_overload_and_invalid_name_preserve_redo(cx: &mut TestAppContext) {
     let (w, mut v) = Workspace::open(cx);
     let before = w.state(cx);

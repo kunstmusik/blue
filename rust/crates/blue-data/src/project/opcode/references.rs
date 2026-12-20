@@ -172,6 +172,17 @@ fn reserved_names(
 /// A local declaration can disappear after an ordinary body edit if the
 /// compiler starts reusing an equivalent definition from another list. A
 /// later instrument can then publish its own definition under that same name.
+pub(super) fn guard_project_insert_aliases(
+    project: &BlueData,
+    candidate: &OpcodeList,
+) -> Result<(), EditError> {
+    compare_bindings(
+        project,
+        authored_bindings(project, &project.opcodes, None, None),
+        authored_bindings(project, candidate, None, None),
+    )
+}
+
 pub(super) fn guard_instrument_aliases(
     project: &BlueData,
     owner_slot: usize,
@@ -179,8 +190,13 @@ pub(super) fn guard_instrument_aliases(
 ) -> Result<(), EditError> {
     compare_bindings(
         project,
-        authored_bindings(project, None, None),
-        authored_bindings(project, Some((owner_slot, candidate)), None),
+        authored_bindings(project, &project.opcodes, None, None),
+        authored_bindings(
+            project,
+            &project.opcodes,
+            Some((owner_slot, candidate)),
+            None,
+        ),
     )
 }
 
@@ -191,8 +207,8 @@ pub(in crate::project) fn guard_effect_aliases(
 ) -> Result<(), EditError> {
     compare_bindings(
         project,
-        authored_bindings(project, None, None),
-        authored_bindings(project, None, Some((location, candidate))),
+        authored_bindings(project, &project.opcodes, None, None),
+        authored_bindings(project, &project.opcodes, None, Some((location, candidate))),
     )
 }
 
@@ -299,6 +315,40 @@ fn visit_effect_code(effect: &Effect, mut visit: impl FnMut(&str)) {
     }
 }
 
+pub(super) fn guard_project_insert(project: &BlueData, name: &str) -> Result<(), EditError> {
+    known_reference(guard_export(project, None, name))
+}
+
+pub(super) fn guard_instrument_insert(
+    project: &BlueData,
+    slot: usize,
+    name: &str,
+) -> Result<(), EditError> {
+    let assignment = &project.assignment.iter().as_slice()[slot];
+    let mut scan = References::new(name, None);
+    scan.instrument(&assignment.instrument, Some(assignment));
+    known_reference(scan.check())?;
+    if assignment.enabled && !has_name(&project.opcodes, name) {
+        known_reference(guard_export(project, Some(slot), name))?;
+    }
+    Ok(())
+}
+
+pub(super) fn guard_effect_insert(effect: &Effect, name: &str) -> Result<(), EditError> {
+    let mut scan = References::new(name, None);
+    scan.effect(effect);
+    known_reference(scan.check())
+}
+
+/// Insertion protects concrete calls. A script or include whose contents
+/// are unknown is no evidence that a previously unbound name was called.
+fn known_reference(result: Result<(), EditError>) -> Result<(), EditError> {
+    match result {
+        Err(EditError::ProjectOpcodeUnresolvedReference) => Ok(()),
+        result => result,
+    }
+}
+
 fn token_separator(ch: char) -> bool {
     !(ch.is_ascii_alphanumeric() || ch == '_')
 }
@@ -339,30 +389,35 @@ fn guard_export(
     let mut scan = References::new(name, None);
     scan.code(&project.global_orc);
     scan.list(&project.opcodes);
+    let mut instrument = |voice: &GenericInstrument, assignment: Option<&Assignment>| {
+        if has_name(&voice.opcodes, name) {
+            scan.list_defaults(&voice.opcodes);
+        } else {
+            scan.instrument(voice, assignment);
+        }
+    };
     for (slot, assignment) in project.assignment.iter().enumerate() {
-        if Some(slot) != owner_slot && !has_name(&assignment.instrument.opcodes, name) {
-            scan.instrument(&assignment.instrument, Some(assignment));
+        if Some(slot) != owner_slot {
+            instrument(&assignment.instrument, Some(assignment));
         }
     }
-    for (_, instrument) in project.score.track_instruments() {
-        if !has_name(&instrument.opcodes, name) {
-            scan.instrument(instrument, None);
-        }
+    for (_, voice) in project.score.track_instruments() {
+        instrument(voice, None);
     }
-    for instrument in project.machine_instruments() {
-        if !has_name(&instrument.opcodes, name) {
-            scan.instrument(instrument, None);
-        }
+    for voice in project.machine_instruments() {
+        instrument(voice, None);
     }
     for code in project.audio_post_code() {
         scan.code(code);
     }
     for (_, channel) in project.mixer.channels() {
         for entry in channel.chains.iter().flatten() {
-            if let Entry::Effect(effect) = entry
-                && !has_name(&effect.opcodes, name)
-            {
-                scan.effect(effect);
+            if let Entry::Effect(effect) = entry {
+                if has_name(&effect.opcodes, name) {
+                    scan.list_defaults(&effect.opcodes);
+                } else {
+                    scan.effect(effect);
+                }
             }
         }
     }
@@ -457,8 +512,20 @@ impl References<'_> {
         }
     }
 
+    fn list_defaults(&mut self, list: &OpcodeList) {
+        // Compilation remaps an owner's code bodies. Its authored argument
+        // declarations still refer to the original opcode name.
+        for definition in &list.0 {
+            self.defaults(definition);
+        }
+    }
+
     fn definition(&mut self, opcode: &Opcode) {
         self.code(&opcode.code);
+        self.defaults(opcode);
+    }
+
+    fn defaults(&mut self, opcode: &Opcode) {
         if opcode.modern {
             // Only defaults are expressions. A parameter with the same
             // spelling is not itself a call.

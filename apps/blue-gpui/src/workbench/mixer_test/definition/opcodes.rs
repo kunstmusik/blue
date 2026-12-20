@@ -7,6 +7,59 @@ const SOURCE: &str = "opcode-code-editor";
 const HALF: &str = "kValue, kGain xin\nxout kValue * kGain * 0.5";
 const CALLER: &str = "kLevel PreScale 1, <gain>\naout1 = ain1 * kLevel\naout2 = ain2 * kLevel";
 
+#[gpui::test]
+fn effect_completion_stays_in_its_candidate(cx: &mut TestAppContext) {
+    let (_dir, _shell, project, mut view) = setup(cx);
+    for (selector, prefix, expected) in [
+        (PRE_GAIN, "Pre", "PreScale"),
+        (POST_GAIN, "Pre", "Pre\n"),
+        (POST_GAIN, "Post", "PostScale"),
+    ] {
+        open_definition(&mut view, selector);
+        click(&mut view, "effect-definition-tab-code");
+        replace(&mut view, "effect-definition-code", prefix);
+        key(&mut view, "ctrl-space");
+        key(&mut view, "enter");
+        project_key(&mut view, "a");
+        project_key(&mut view, "c");
+        let text = cx.read(|cx| cx.read_from_clipboard().unwrap().text().unwrap());
+        assert_eq!(text, expected);
+        click(&mut view, CANCEL);
+        assert_history(cx, &project, false, None);
+    }
+}
+
+#[gpui::test]
+fn effect_opcodes_paste_then_rename_a_fresh_row_across_drafts(cx: &mut TestAppContext) {
+    let (_dir, _shell, p, mut v) = setup(cx);
+    let mixer = mixer(cx, &p);
+    let first = &mixer.channels[2].pre[0].id;
+    let second = &mixer.channels[2].post[0].id;
+    let original = effect(cx, &p, first);
+    let destination = effect(cx, &p, second);
+    open_definition(&mut v, PRE_GAIN);
+    click(&mut v, UDO);
+    click(&mut v, ROW);
+    project_key(&mut v, "c");
+    click(&mut v, CANCEL);
+    open_definition(&mut v, POST_GAIN);
+    click(&mut v, UDO);
+    click(&mut v, ROW);
+    project_key(&mut v, "v");
+    assert!(v.debug_bounds("opcode-row-1").is_some());
+    replace(&mut v, "opcode-name", "CopiedGain");
+    click(&mut v, OK);
+    assert!(v.debug_bounds(FIELDS).is_none());
+    assert_eq!(effect(cx, &p, first), original);
+    let changed = effect(cx, &p, second);
+    assert!(changed.udo_code.contains("CopiedGain"));
+    assert!(changed.udo_code.contains("PostScale"));
+    project_key(&mut v, "alt-z");
+    assert_eq!(effect(cx, &p, second), destination);
+    project_key(&mut v, "alt-shift-z");
+    assert_eq!(effect(cx, &p, second), changed);
+}
+
 fn edit_gain(cx: &mut TestAppContext) -> [String; 2] {
     let (dir, _shell, p, mut v) = setup(cx);
     let before = mixer(cx, &p);

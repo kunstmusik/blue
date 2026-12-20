@@ -2,7 +2,7 @@
 //! source scope of delayed list commands until their reply arrives.
 use super::{Draft, STALE};
 use crate::workbench::{
-    opcode_drafts::list_edit,
+    opcode_drafts::{PreparedList, list_edit},
     opcodes::{OpcodeCommand, OpcodeEvent, OpcodePanel, OpcodeSelection},
 };
 use blue_data::project::{EffectEdit, MixerEdit, ProjectOperation};
@@ -118,14 +118,26 @@ impl Draft {
         if !self.settle_opcode(window, cx) {
             return;
         }
-        let Some((edit, select)) = view
-            .read(cx)
-            .state()
-            .and_then(|state| list_edit(state, action, from.selected_key()))
-        else {
+        let Some(state) = view.read(cx).state() else {
             return;
         };
-        let allocated = matches!(action, OpcodeCommand::Add | OpcodeCommand::Duplicate(_));
+        let PreparedList { edit, select, cut } = match list_edit(
+            state,
+            action,
+            from.selected_key(),
+            &self.candidate,
+            Some(&self.target),
+        ) {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                self.error(error.to_string(), cx);
+                return;
+            }
+        };
+        let inserted = match &edit {
+            blue_data::project::ProjectOpcodeEdit::Insert { definitions, .. } => definitions.len(),
+            _ => 0,
+        };
         let op = ProjectOperation::Mixer(self.candidate.mixer_patch(MixerEdit::EditEffect {
             target: self.target.clone(),
             edits: vec![EffectEdit::Opcode { edit }],
@@ -134,6 +146,9 @@ impl Draft {
             return;
         }
         self.clear_opcode_error(cx);
+        if let Some(payload) = cut {
+            cx.set_global(payload);
+        }
         if let Some(index) = select {
             let id = view
                 .read(cx)
@@ -141,10 +156,20 @@ impl Draft {
                 .and_then(|state| state.opcodes.get(index))
                 .map(|row| row.id.clone());
             if let Some(id) = id {
-                if allocated {
-                    // The preview key will differ when this step is replayed.
-                    // The batch resolves it by its successful insertion's step.
-                    self.opcode_handles.insert(id.clone(), self.edits.len() - 1);
+                // The draft keys can differ on replay. Preserve the batch step
+                // and every inserted row offset for later moves and text edits.
+                let step = self.edits.len() - 1;
+                if matches!(action, OpcodeCommand::Add | OpcodeCommand::Duplicate(_)) {
+                    self.opcode_handles
+                        .insert(id.clone(), format!("effect-opcode@{step}"));
+                } else if inserted > 0
+                    && let Some(state) = view.read(cx).state()
+                {
+                    for (offset, row) in state.opcodes.iter().skip(index).take(inserted).enumerate()
+                    {
+                        self.opcode_handles
+                            .insert(row.id.clone(), format!("effect-opcode@{step}:{offset}"));
+                    }
                 }
                 view.update(cx, |view, cx| view.select(&id, window, cx));
             }

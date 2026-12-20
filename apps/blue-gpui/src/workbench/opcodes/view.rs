@@ -1,11 +1,11 @@
-use super::{OpcodeField, OpcodeOwner, OpcodePanel, OpcodeTab};
+use super::{OpcodeField, OpcodeOwner, OpcodePanel, OpcodeTab, transfer::Transfer};
 use crate::style::{palette, unit};
 use blue_data::project::ProjectOpcodeSnapshot;
 use gpui_kit::{
     base::{Tab, Tabs},
     component::{
         ActiveTheme,
-        input::{Editor, GutterStyle, Textarea, TextareaState},
+        input::{Copy, Cut, Editor, GutterStyle, Paste, Textarea, TextareaState},
     },
     prelude::FluentBuilder,
     *,
@@ -100,6 +100,15 @@ impl OpcodePanel {
                     .overflow_y_scroll()
                     .track_scroll(&self.table_scroll)
                     .on_key_down(cx.listener(Self::select_relative))
+                    .on_action(cx.listener(|panel, _: &Copy, window, cx| {
+                        panel.transfer_key(Transfer::Copy, window, cx)
+                    }))
+                    .on_action(cx.listener(|panel, _: &Cut, window, cx| {
+                        panel.transfer_key(Transfer::Cut, window, cx)
+                    }))
+                    .on_action(cx.listener(|panel, _: &Paste, window, cx| {
+                        panel.transfer_key(Transfer::Paste, window, cx)
+                    }))
                     .children(rows.iter().enumerate().map(|(index, row)| {
                         self.row(index, row, self.selected_key() == Some(row.id.as_str()), cx)
                     }))
@@ -215,7 +224,18 @@ impl OpcodePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if event.keystroke.modifiers != Modifiers::default() {
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.secondary(cx) && !modifiers.shift && !modifiers.alt {
+            let command = match event.keystroke.key.as_str() {
+                "c" => Transfer::Copy,
+                "x" => Transfer::Cut,
+                "v" => Transfer::Paste,
+                _ => return,
+            };
+            self.transfer_key(command, window, cx);
+            return;
+        }
+        if modifiers != Modifiers::default() {
             return;
         }
         let Some(state) = self.state.as_ref() else {

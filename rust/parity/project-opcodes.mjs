@@ -90,20 +90,61 @@ export function projectOpcodeCases({ add }) {
       { edit: { kind: 'convert', id: 2, style: 'MODERN' } },
     ],
   });
+
+  const csound = [
+    'opcode ShareGain,a,a',
+    'aSignal xin',
+    'xout aSignal * 0.5',
+    'endop',
+    '',
+    'opcode ShareGain(kSignal):k',
+    'xout kSignal * 0.25',
+    'endop',
+  ].join('\n');
+  const exchange = {
+    csound,
+    xml: '<udo><style>MODERN</style><opcodeName>ArchiveNote</opcodeName><outTypes>void</outTypes><inputArguments>iValue</inputArguments><codeBody>print iValue</codeBody><comments>  Notes λ &amp; gain&#13;Next line  </comments></udo>',
+    invalidCsound: [csound + '\nopcode Unfinished,0,0\n', '; no UDO declarations'],
+    invalidXml: ['<udo><unexpected/></udo>', '<udo/><udo/>'],
+  };
+  const freeTone = {
+    name: 'FreeTone',
+    style: 'CLASSIC',
+    outTypes: '0',
+    inputs: '0',
+    code: 'prints "Ready"\n',
+    comments: 'After rejected insertion',
+  };
+  add('project UDO transfer and overload XML and CSD', withVoid, {
+    projectOpcodeSteps: [
+      { edit: { kind: 'insert', after: 1 }, exchange, order: [0, 1, null, null, null, 2] },
+      {
+        edit: {
+          kind: 'insert',
+          definitions: [freeTone, { ...freeTone, name: 'ShareGain', outTypes: 'a', inputs: 'a' }],
+        },
+        reject: true,
+      },
+      { edit: { kind: 'insert', definitions: [freeTone] }, order: [0, 1, 2, 3, 4, 5, null] },
+    ],
+  });
 }
 
-export function opcodeListReference(list) {
-  const definitions = list.getOpcodes();
-  const opcodes = definitions.map((opcode) => ({
+function detachedOpcodeReference(opcode) {
+  return {
     name: opcode.getName(),
     style: opcode.getStyle(),
     outTypes: opcode.getOutTypes(),
     inputs: opcode.getStyle() === 'MODERN' ? opcode.getInputArguments() : opcode.getInTypes(),
     code: opcode.getCode(),
     comments: opcode.getComments(),
-  }));
+  };
+}
+
+export function opcodeListReference(list) {
+  const definitions = list.getOpcodes();
   return {
-    opcodes,
+    opcodes: definitions.map(detachedOpcodeReference),
     source: definitions.map((opcode) => opcode.generateCode()),
   };
 }
@@ -132,6 +173,21 @@ export function applyReferenceDefinition(
         edit.after === undefined ? list.size() : edit.after + 1,
         OpcodeDefinition.loadFromXML(opcode.saveAsXML()),
       );
+      break;
+    }
+    case 'insert': {
+      const start = edit.after === undefined ? list.size() : edit.after + 1;
+      for (const [offset, fields] of edit.definitions.entries()) {
+        const opcode = new OpcodeDefinition();
+        opcode.setName(fields.name);
+        opcode.setStyle(fields.style);
+        opcode.setOutTypes(fields.outTypes);
+        if (fields.style === 'MODERN') opcode.setInputArguments(fields.inputs);
+        else opcode.setInTypes(fields.inputs);
+        opcode.setCode(fields.code);
+        opcode.setComments(fields.comments);
+        list.addOpcodeAt(start + offset, OpcodeDefinition.loadFromXML(opcode.saveAsXML()));
+      }
       break;
     }
     case 'edit': {
@@ -172,6 +228,29 @@ export function applyReferenceDefinition(
   }
 }
 
+function exchangeReference({ xml, csound, invalidCsound, invalidXml }, reference) {
+  const { Element, OpcodeDefinition, parseUDOText } = reference;
+  const fromXml = (xml) => OpcodeDefinition.loadFromXML(Element.parse(xml));
+  const parsed = parseUDOText(csound).getOpcodes();
+  assert.deepEqual(
+    parsed.map((opcode) => opcode.getName()),
+    ['ShareGain', 'ShareGain'],
+  );
+  // Electron accepts the complete declarations before an unfinished tail.
+  // Blue's authoring import rejects that entire input instead.
+  assert.equal(parseUDOText(invalidCsound[0]).size(), parsed.length);
+  assert.equal(parseUDOText(invalidCsound[1]).size(), 0);
+  for (const invalid of invalidXml) assert.throws(() => fromXml(invalid));
+  const opcodes = [...parsed, fromXml(xml)];
+  const definitions = opcodes.map(detachedOpcodeReference);
+  const encoded = opcodes.map((opcode) => opcode.saveAsXML().toXml());
+  assert.deepEqual(
+    encoded.map((value) => detachedOpcodeReference(fromXml(value))),
+    definitions,
+  );
+  return { definitions, xml: encoded, source: opcodes.map((opcode) => opcode.generateCode()) };
+}
+
 // Use the live TypeScript opcode setters and generator behind Electron.
 export function projectOpcodeReference(project, edits, reload) {
   const before = snapshot(project);
@@ -188,9 +267,15 @@ export function projectOpcodeReference(project, edits, reload) {
   let previous = before;
   const steps = edits.map((step) => {
     const { index, code, comments, edit, reject } = step;
+    const exchange = step.exchange && exchangeReference(step.exchange, reference);
     if (edit) {
       // Native authoring rejects these commands before applying a model mutation.
-      if (!reject) applyReferenceDefinition(list, step, reference);
+      if (!reject) {
+        const input = exchange
+          ? { ...step, edit: { ...edit, definitions: exchange.definitions } }
+          : step;
+        applyReferenceDefinition(list, input, reference);
+      }
     } else {
       const opcode = list.getOpcode(index);
       if (code !== undefined) opcode.setCode(code);
@@ -205,11 +290,12 @@ export function projectOpcodeReference(project, edits, reload) {
       }
     }
     previous = next;
-    return { changed, ...next };
+    return { changed, ...next, ...(exchange && { exchange }) };
   });
   const expectedChanges = {
     add: [true, true, true, true, true, true, false, false, false, false, true],
     convert: [true, true, false, true, false, true, false, true, true, true],
+    insert: [true, false, true],
     text: [true, false, true, true],
   };
   assert.deepEqual(

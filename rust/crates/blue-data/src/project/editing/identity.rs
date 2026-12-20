@@ -592,10 +592,6 @@ impl IdentityIndex {
         self.project_opcodes.iter().position(|&id| id == key)
     }
 
-    pub(in crate::project) fn allocate_opcode(&self) -> Result<NodeId, EditError> {
-        self.allocate(allocate_id)
-    }
-
     pub(in crate::project) fn project_opcodes_mut(&mut self) -> &mut Vec<NodeId> {
         &mut self.project_opcodes
     }

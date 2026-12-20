@@ -93,6 +93,41 @@ fn click(view: &mut VisualTestContext, selector: &'static str) {
 }
 
 #[gpui::test]
+fn project_completion_shows_overloads_and_escape_closes_its_menu_first(cx: &mut TestAppContext) {
+    use gpui_kit::component::input::Position;
+    let (workspace, mut view) = Workspace::open(cx);
+    click(&mut view, "opcode-row-0");
+    workspace.edit(&mut view, "Adj");
+    view.update(|window, cx| {
+        workspace
+            .panel
+            .read(cx)
+            .editor()
+            .unwrap()
+            .update(cx, |editor, cx| {
+                editor.set_cursor_position(Position::new(0, 3), window, cx);
+            });
+    });
+    view.simulate_keystrokes("ctrl-space");
+    view.run_until_parked();
+    cx.read(|cx| {
+        let editor = workspace.panel.read(cx).editor().unwrap();
+        let menu = editor.read(cx).completion_menu_state();
+        assert!(menu.open);
+        assert_eq!(menu.items.len(), 2);
+        assert!(menu.items.iter().all(|item| item.label == "AdjustLevel"));
+        assert_ne!(menu.items[0].detail, menu.items[1].detail);
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), "Adj");
+    assert!(cx.read(|cx| workspace.panel.read(cx).dirty(cx)));
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(!cx.read(|cx| workspace.panel.read(cx).dirty(cx)));
+}
+
+#[gpui::test]
 fn opcodes_switch_commits_both_buffers_once_and_history_follows_the_overload(
     cx: &mut TestAppContext,
 ) {

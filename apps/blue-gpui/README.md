@@ -107,6 +107,22 @@ to insert a Modern definition after the selection or append it to an empty
 list. Right-click a row to duplicate, reorder or remove it. Drag the divider
 to resize the list.
 
+Use **Import** to read a Blue definition (`.blueUDO`) or the declarations in a
+Csound `.udo`, `.inc`, `.orc` or `.csd` file. A rejected declaration cancels the
+whole import. Right-click a row and choose **Export** to write a new file.
+Choose a fresh filename. Blue XML preserves the comments and signature.
+Csound export writes the declaration for use in an orchestra.
+
+With the table focused, use Cmd/Ctrl+C, X or V to copy, cut or paste a UDO
+across projects, instruments and effect drafts. The UDO clipboard is separate
+from text. Paste gives the copy a fresh identity and can add a suffix to
+avoid a name conflict. Effect edits stay in the dialog until **OK**.
+
+Press **Ctrl+Space** in a Csound editor to see matching UDO signatures.
+Local declarations take precedence over identical project signatures.
+The editor also scans the current code buffer for definitions up to 128 KiB.
+Overloads appear separately. Escape closes suggestions first.
+
 Select by signature when two definitions share a name. The name, output,
 inputs, Code and Comments form one draft. Press Enter in a signature field,
 choose **Edit → Apply Project Edits**, switch rows or save to commit the draft.

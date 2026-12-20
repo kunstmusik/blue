@@ -4,8 +4,8 @@ use super::{
     opcodes::{OpcodeCommand, OpcodeEvent, OpcodePanel, OpcodeSelection},
 };
 use blue_data::project::{
-    ArrangementEdit, ArrangementPatch, ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit,
-    ProjectOpcodeState, ProjectOpcodeStyle,
+    ArrangementEdit, ArrangementPatch, OpcodeDefinition, ProjectOpcodeDefinitionPatch,
+    ProjectOpcodeEdit, ProjectOpcodeState, ProjectOpcodeStyle,
 };
 use gpui_kit::{component::dock::PanelId, *};
 
@@ -190,8 +190,22 @@ impl Workbench {
         let Some(state) = view.read(cx).state() else {
             return;
         };
-        let Some((edit, select)) = list_edit(state, action, from.selected_key()) else {
+        let panel = view.read(cx);
+        let Some(doc) = panel.document(cx) else {
             return;
+        };
+        let PreparedList { edit, select, cut } = match list_edit(
+            state,
+            action,
+            from.selected_key(),
+            doc,
+            panel.instrument_target(),
+        ) {
+            Ok(prepared) => prepared,
+            Err(reason) => {
+                files::alert(&reason.to_string(), window, cx);
+                return;
+            }
         };
         let patch = ProjectOpcodeDefinitionPatch {
             document: state.document.clone(),
@@ -201,9 +215,13 @@ impl Workbench {
         let Some(operation) = self.opcode_operation(view, patch, cx) else {
             return;
         };
-        if self.run_prepared_project_command(operation.into(), EditOwner::Opcode, window, cx)
-            && let Some(index) = select
-        {
+        if !self.run_prepared_project_command(operation.into(), EditOwner::Opcode, window, cx) {
+            return;
+        }
+        if let Some(payload) = cut {
+            cx.set_global(payload);
+        }
+        if let Some(index) = select {
             // Resolve an insertion's newly allocated key from the committed list.
             view.update(cx, |view, cx| {
                 if let Some(row) = view.state().and_then(|s| s.opcodes.get(index)) {
@@ -347,13 +365,47 @@ impl Workbench {
     }
 }
 
+pub(super) struct PreparedList {
+    pub edit: ProjectOpcodeEdit,
+    pub select: Option<usize>,
+    pub cut: Option<super::opcodes::Clipboard>,
+}
+
 pub(super) fn list_edit(
     state: &ProjectOpcodeState,
     action: &OpcodeCommand,
     selected: Option<&str>,
-) -> Option<(ProjectOpcodeEdit, Option<usize>)> {
-    let slot = |id: &str| state.opcodes.iter().position(|row| row.id == id);
-    Some(match action {
+    document: &blue_data::project::ProjectDocument,
+    owner: Option<&str>,
+) -> Result<PreparedList, blue_data::project::EditError> {
+    use blue_data::project::EditError::{InvalidProjectOpcodePosition, MissingProjectOpcodeTarget};
+    let slot = |id: &str| {
+        state
+            .opcodes
+            .iter()
+            .position(|row| row.id == id)
+            .ok_or(MissingProjectOpcodeTarget)
+    };
+    let insert = |after: &Option<String>, definitions| {
+        let index = match after {
+            Some(id) => slot(id)? + 1,
+            None => state.opcodes.len(),
+        };
+        Ok::<_, blue_data::project::EditError>((
+            ProjectOpcodeEdit::Insert {
+                after: after.clone(),
+                definitions,
+            },
+            Some(index),
+        ))
+    };
+    let mut cut = None;
+    let (edit, select) = match action {
+        OpcodeCommand::Insert { after, definitions } => insert(after, definitions.clone())?,
+        OpcodeCommand::Paste { after, definition } => insert(
+            after,
+            vec![document.opcode_paste_definition(owner, definition)?],
+        )?,
         OpcodeCommand::Add => {
             let index = match selected {
                 Some(id) => slot(id)? + 1,
@@ -381,12 +433,22 @@ pub(super) fn list_edit(
         OpcodeCommand::MoveUp(id) | OpcodeCommand::MoveDown(id) => {
             let from = slot(id)?;
             let to = if matches!(action, OpcodeCommand::MoveUp(_)) {
-                from.checked_sub(1)?
+                from.checked_sub(1).ok_or(InvalidProjectOpcodePosition)?
             } else {
-                (from + 1 < state.opcodes.len()).then_some(from + 1)?
+                (from + 1 < state.opcodes.len())
+                    .then_some(from + 1)
+                    .ok_or(InvalidProjectOpcodePosition)?
             };
             (ProjectOpcodeEdit::Move { id: id.clone(), to }, Some(to))
         }
-        OpcodeCommand::Remove(id) => (ProjectOpcodeEdit::Remove { id: id.clone() }, None),
-    })
+        OpcodeCommand::Cut(id) | OpcodeCommand::Remove(id) => {
+            if matches!(action, OpcodeCommand::Cut(_)) {
+                let definition = OpcodeDefinition::from(&state.opcodes[slot(id)?]);
+                definition.validate()?;
+                cut = Some(super::opcodes::Clipboard(definition));
+            }
+            (ProjectOpcodeEdit::Remove { id: id.clone() }, None)
+        }
+    };
+    Ok(PreparedList { edit, select, cut })
 }

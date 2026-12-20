@@ -1,8 +1,10 @@
 //! UDOs use the same typed reader in projects, instruments and standalone resources.
 //! XML normalization and formatting follow @blue/data/src/opcodes (MIT).
 mod conversion;
+mod csound_import;
 mod definition_editing;
 mod editing;
+mod exchange;
 mod legacy;
 mod names;
 mod references;
@@ -21,6 +23,7 @@ pub(super) use definition_editing::{
 pub use definition_editing::{ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeStyle};
 pub(super) use editing::ProjectOpcodeText;
 pub use editing::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
+pub use exchange::OpcodeDefinition;
 pub(super) use references::{guard_effect_aliases, guard_retired_effect_opcodes};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

@@ -1,6 +1,6 @@
 //! Portable Blue project and timing handles owned by the JS caller.
 mod project;
-use blue_data::time::TimeContext;
+use blue_data::{project::OpcodeDefinition, time::TimeContext};
 pub use project::{Project, TableNumbers};
 use wasm_bindgen::prelude::*;
 
@@ -11,6 +11,45 @@ pub fn read_resource_xml(xml: &str, source: &str) -> Result<String, JsError> {
     let source = serde_json::from_str(source)?;
     let loaded = blue_data::project::read_resource_xml(xml, &source);
     Ok(serde_json::to_string(&loaded.snapshot())?)
+}
+
+/// Parse a standalone Blue UDO into a detached JSON definition.
+#[wasm_bindgen(js_name=parseOpcodeXml)]
+pub fn parse_opcode_xml(xml: JsValue) -> Result<String, JsError> {
+    let xml = xml
+        .as_string()
+        .ok_or_else(|| JsError::new("Blue UDO XML must be a string"))?;
+    Ok(serde_json::to_string(&OpcodeDefinition::from_xml(&xml)?)?)
+}
+
+/// Parse complete Csound UDO declarations into an ordered detached JSON list.
+#[wasm_bindgen(js_name=parseCsoundOpcodes)]
+pub fn parse_csound_opcodes(source: JsValue) -> Result<String, JsError> {
+    let source = source
+        .as_string()
+        .ok_or_else(|| JsError::new("Csound UDO source must be a string"))?;
+    Ok(serde_json::to_string(&OpcodeDefinition::parse_csound(
+        &source,
+    )?)?)
+}
+
+fn decode_opcode_definition(input: JsValue) -> Result<OpcodeDefinition, JsError> {
+    let json = input
+        .as_string()
+        .ok_or_else(|| JsError::new("UDO definition JSON must be a string"))?;
+    Ok(serde_json::from_str(&json)?)
+}
+
+/// Serialize a detached JSON definition as standalone Blue UDO XML.
+#[wasm_bindgen(js_name=writeOpcodeXml)]
+pub fn write_opcode_xml(definition: JsValue) -> Result<String, JsError> {
+    Ok(decode_opcode_definition(definition)?.to_xml())
+}
+
+/// Format a detached JSON definition as one Csound UDO declaration.
+#[wasm_bindgen(js_name=formatOpcodeDefinitionSource)]
+pub fn format_opcode_definition_source(definition: JsValue) -> Result<String, JsError> {
+    Ok(decode_opcode_definition(definition)?.source())
 }
 
 /// Compile timing settings once. Call free() when the context is no longer needed.

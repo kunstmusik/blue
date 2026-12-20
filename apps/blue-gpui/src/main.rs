@@ -105,6 +105,11 @@ fn bind_actions(cx: &mut App) {
         ]
     };
     cx.bind_keys([
+        KeyBinding::new(
+            "ctrl-space",
+            gpui::base::input::ShowCompletions,
+            Some("Input && mode == editor"),
+        ),
         KeyBinding::new(QUIT_KEY, Quit, None),
         KeyBinding::new(RUN_KEY, ToggleCsd, None),
         KeyBinding::new("shift-escape", ToggleGroupZoom, None),

@@ -50,6 +50,12 @@ A committed command returns `true` and cancels pending compilation. No-ops retur
 
 Use `formatProjectOpcodeSource({ name, style, outTypes, inputs, code })` to format a detached draft as Csound source. Pass all five fields, including empty strings when applicable. Use `CLASSIC` or `MODERN` for `style`. This uses the CSD declaration formatter and leaves project state and pending compilation intact. Conversion is a separate command and rejects a change that would lose authored information such as a default argument.
 
+### UDO exchange
+
+Import the standalone helpers `parseOpcodeXml(bindings, xml)` or `parseCsoundOpcodes(bindings, source)` from the JS package. They return a detached definition or an ordered list and throw if parsing fails. Use `writeOpcodeXml(bindings, definition)` for lossless Blue UDO exchange. Use `formatOpcodeDefinitionSource(bindings, definition)` for a Csound declaration. Each definition carries its name, style, output types, active input declaration, code and comments.
+
+To import or paste, use `{ kind: 'insert', definitions, after? }` with the current owner and revision. Use document-local `after` to insert after that row or omit it to append. The entire list commits together and receives fresh keys. Identical callable signatures are rejected. When an effect batch refers to a UDO created by an earlier insert in the same batch, use `effect-opcode@<edit index>:<row offset>`. Both indexes are zero-based. Use the committed snapshot for actual definition IDs after the batch.
+
 ### Instrument UDOs
 
 Use `instrumentOpcodeState(target)` for a GenericInstrument or BlueSynthBuilder assignment. Get the stable assignment `target` from `instrumentTargets()`. Submit its document, revision and local UDO key through `applyArrangement({ document, revision, op: { type: 'opcode', target, edit } })`. The `edit` variants match project definition edits. Read the current list after each commit. A commit returns `{ target, action: 'opcode' }` and cancels pending compilation. Identical edits return `null`. The definition key stays with the assignment across renumbering. A pasted instrument receives independent definition keys.

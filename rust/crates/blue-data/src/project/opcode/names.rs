@@ -7,7 +7,10 @@ use crate::project::{
     instrument::GenericInstrument,
     mixer::{Effect, Entry, MixerChannelSlot, MixerTap},
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 const GENERATED_ALIAS: &str = "uniqueUDO";
 
@@ -36,10 +39,11 @@ pub(super) struct AuthoredBindings {
 /// returns use their render order and effects follow each stored pre/post tap.
 pub(super) fn authored_bindings(
     project: &BlueData,
+    project_opcodes: &OpcodeList,
     assignment_candidate: Option<(usize, &OpcodeList)>,
     effect_candidate: Option<(MixerEntryLocation, &Effect)>,
 ) -> AuthoredBindings {
-    let mut master = project.opcodes.clone();
+    let mut master = project_opcodes.clone();
     let mut bindings = AuthoredBindings {
         exports: master
             .0
@@ -275,6 +279,24 @@ pub(super) fn mask_inactive(
     extended_string: impl Fn(&[u8], Option<u8>) -> Option<usize>,
     mut inspect_string: impl FnMut(&[u8]),
 ) -> String {
+    mask_with_spans(text, extended_string, |span, kind| {
+        if matches!(kind, InactiveSpan::Literal) {
+            inspect_string(&text.as_bytes()[span]);
+        }
+    })
+}
+
+pub(super) enum InactiveSpan {
+    BlockComment,
+    Literal,
+}
+
+/// Also report spans whose contents may cross a source extraction boundary.
+pub(super) fn mask_with_spans(
+    text: &str,
+    extended_string: impl Fn(&[u8], Option<u8>) -> Option<usize>,
+    mut inspect: impl FnMut(Range<usize>, InactiveSpan),
+) -> String {
     let mut bytes = text.as_bytes().to_vec();
     let source = text.as_bytes();
     let mut i = 0;
@@ -286,6 +308,7 @@ pub(super) fn mask_inactive(
                 .windows(2)
                 .position(|pair| pair == b"*/")
                 .map_or(source.len(), |n| start + n + 4);
+            inspect(start..i, InactiveSpan::BlockComment);
         } else if tail.starts_with(b"//") || source[i] == b';' {
             i += tail
                 .iter()
@@ -303,12 +326,12 @@ pub(super) fn mask_inactive(
                     i += 1;
                 }
             }
-            inspect_string(&source[start..i]);
+            inspect(start..i, InactiveSpan::Literal);
         } else if let Some(length) =
             extended_string(tail, i.checked_sub(1).map(|previous| source[previous]))
         {
             i += length;
-            inspect_string(&source[start..i]);
+            inspect(start..i, InactiveSpan::Literal);
         } else {
             i += 1;
             continue;

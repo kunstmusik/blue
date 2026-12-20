@@ -8,7 +8,8 @@ use crate::project::{
     },
     editing::identity::{MixerEntryLocation, NodeId},
     opcode::{
-        EFFECT_OPCODE_PREFIX, OpcodeOwner, guard_effect_aliases, guard_retired_effect_opcodes,
+        EFFECT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner, guard_effect_aliases,
+        guard_retired_effect_opcodes,
     },
     operation::named,
     xml::{Writer, valid_text},
@@ -88,7 +89,7 @@ const BATCH_ALIAS_PREFIX: &str = "effect-opcode@";
 #[derive(Default)]
 struct OpcodeBatch {
     keys: Vec<NodeId>,
-    aliases: HashMap<usize, NodeId>,
+    aliases: HashMap<(usize, Option<usize>), NodeId>,
     retired: Vec<String>,
 }
 
@@ -98,13 +99,13 @@ impl OpcodeBatch {
             return Ok(id.into());
         };
         let invalid = EditError::InvalidEffectOpcodeBatchTarget;
-        let step = alias.parse::<usize>().map_err(|_| invalid)?;
-        if step.to_string() != alias {
-            return Err(invalid);
-        }
+        let (step, row) = match alias.split_once(':') {
+            Some((step, row)) => (batch_index(step)?, Some(batch_index(row)?)),
+            None => (batch_index(alias)?, None),
+        };
         let key = self
             .aliases
-            .get(&step)
+            .get(&(step, row))
             .filter(|key| self.keys.contains(key))
             .ok_or(invalid)?;
         Ok(format!(
@@ -112,6 +113,26 @@ impl OpcodeBatch {
             key.score_target_id(document)
         ))
     }
+
+    fn remember_insertion(&mut self, step: usize, operation: &OpcodeListAction) {
+        match operation {
+            OpcodeListAction::Insert { key, .. } => {
+                self.aliases.insert((step, None), *key);
+            }
+            OpcodeListAction::InsertMany { keys, .. } => {
+                for (row, &key) in keys.iter().enumerate() {
+                    self.aliases.insert((step, Some(row)), key);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn batch_index(text: &str) -> Result<usize, EditError> {
+    let invalid = EditError::InvalidEffectOpcodeBatchTarget;
+    let index = text.parse::<usize>().map_err(|_| invalid)?;
+    (index.to_string() == text).then_some(index).ok_or(invalid)
 }
 
 impl Effect {
@@ -204,9 +225,7 @@ impl Effect {
                     else {
                         continue;
                     };
-                    if let Some(key) = operation.inserted_key() {
-                        batch.aliases.insert(step, key);
-                    }
+                    batch.remember_insertion(step, &operation);
                     if let Some(retired) = operation.retired_name(&before.opcodes, &batch.keys) {
                         batch.retired.push(retired.into());
                     }

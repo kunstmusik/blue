@@ -55,7 +55,7 @@ pub(in crate::workbench) struct Draft {
     dialog: Option<DialogId>,
     candidate: ProjectDocument,
     edits: Vec<EffectEdit>,
-    opcode_handles: HashMap<String, usize>,
+    opcode_handles: HashMap<String, String>,
     removing_opcode: bool,
     content: Option<Content>,
 }
@@ -466,10 +466,11 @@ impl Draft {
                 self.edits.extend(steps.into_iter().map(|mut step| {
                     if let EffectEdit::Opcode { edit } = &mut step {
                         let Ok(()) = edit.map_target(|id| {
-                            Ok::<_, Infallible>(self.opcode_handles.get(id).map_or_else(
-                                || id.to_owned(),
-                                |index| format!("effect-opcode@{index}"),
-                            ))
+                            Ok::<_, Infallible>(
+                                self.opcode_handles
+                                    .get(id)
+                                    .map_or_else(|| id.to_owned(), Clone::clone),
+                            )
                         });
                     }
                     step

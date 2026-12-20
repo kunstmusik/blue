@@ -84,8 +84,38 @@ function opcodeDefinitionFields(record, numberField, nestedField, copyNested) {
   return fields;
 }
 
+function copyOpcodeDefinitions(definitions) {
+  if (
+    !Array.isArray(definitions) ||
+    Reflect.ownKeys(definitions).length !== definitions.length + 1
+  ) {
+    throw new TypeError('Expected an ordered list of UDO definitions');
+  }
+  return Array.from({ length: definitions.length }, (_, index) =>
+    opcodeDefinitionFields(opcodeDataField(definitions, index)),
+  );
+}
+
 function copyOpcodeEdit(edit) {
-  return opcodeDefinitionFields(edit, 'to');
+  return opcodeDefinitionFields(edit, 'to', 'definitions', copyOpcodeDefinitions);
+}
+
+export function parseOpcodeXml(bindings, xml) {
+  if (typeof xml !== 'string') throw new TypeError('Blue UDO XML must be a string');
+  return JSON.parse(bindings.parseOpcodeXml(xml));
+}
+
+export function parseCsoundOpcodes(bindings, source) {
+  if (typeof source !== 'string') throw new TypeError('Csound UDO source must be a string');
+  return JSON.parse(bindings.parseCsoundOpcodes(source));
+}
+
+export function writeOpcodeXml(bindings, definition) {
+  return bindings.writeOpcodeXml(JSON.stringify(opcodeDefinitionFields(definition)));
+}
+
+export function formatOpcodeDefinitionSource(bindings, definition) {
+  return bindings.formatOpcodeDefinitionSource(JSON.stringify(opcodeDefinitionFields(definition)));
 }
 
 function copyScopedOpcodeEdit(command) {

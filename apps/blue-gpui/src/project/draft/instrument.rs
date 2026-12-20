@@ -1,5 +1,8 @@
 use super::{Draft, code_editor};
-use crate::project::{DraftReplaced, ProjectEditor};
+use crate::{
+    csound::completion::{self, Cache, Definition, Source},
+    project::{DraftReplaced, ProjectEditor},
+};
 use blue_data::project::InstrumentEdit;
 use gpui_kit::{component::input::EditorState, *};
 
@@ -45,12 +48,13 @@ impl InstrumentTab {
     fn buffer(
         self,
         text: &str,
-        builder: bool,
+        edit: &InstrumentEdit,
+        owner: WeakEntity<ProjectEditor>,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<EditorState> {
         cx.new(|cx| {
-            let editor = if self == Self::Comments {
+            let mut editor = if self == Self::Comments {
                 EditorState::new(window, cx)
                     .placeholder("Instrument comments")
                     .auto_close(false)
@@ -60,12 +64,39 @@ impl InstrumentTab {
                     .folding(false)
                     .soft_wrap(true)
             } else {
-                code_editor(window, cx).placeholder(if builder {
+                code_editor(window, cx).placeholder(if edit.always_on.is_some() {
                     "Enter BlueSynthBuilder Csound code"
                 } else {
                     "Enter instrument Csound code"
                 })
             };
+            if self.is_code() && self != Self::GlobalSco {
+                let source = cx.entity_id();
+                let target = edit.target.clone();
+                let cache = Cache::default();
+                completion::install(&mut editor, move |_, cx| {
+                    let owner = owner.upgrade()?;
+                    let project = owner.read(cx);
+                    if project.selected_instrument() != Some(target.as_str())
+                        || project.instrument_tab() != self
+                        || project.instrument_editor(self)?.entity_id() != source
+                    {
+                        return None;
+                    }
+                    let document = project.history()?.document();
+                    Some(cache.get(document.revision(), || {
+                        let mut definitions = completion::project(document);
+                        if let Ok(state) = document.instrument_opcode_state(&target) {
+                            definitions.extend(
+                                state.opcodes.iter().filter_map(|udo| {
+                                    Definition::snapshot(udo, Source::Instrument)
+                                }),
+                            );
+                        }
+                        definitions
+                    }))
+                });
+            }
             // Electron instrument editors group typing for 500 ms.
             editor
                 .undo_group_interval(std::time::Duration::from_millis(500))
@@ -107,6 +138,7 @@ impl InstrumentTabs {
 pub(super) fn buffers(
     previous: Option<&Draft>,
     edit: Option<&InstrumentEdit>,
+    owner: WeakEntity<ProjectEditor>,
     window: &mut Window,
     cx: &mut App,
 ) -> [Option<Entity<EditorState>>; InstrumentTab::EDITABLE.len()] {
@@ -121,7 +153,7 @@ pub(super) fn buffers(
                 .and_then(|draft| draft.instrument_editor(tab))
                 .filter(|editor| editor.read(cx).text() == text)
                 .cloned()
-                .unwrap_or_else(|| tab.buffer(text, edit.always_on.is_some(), window, cx)),
+                .unwrap_or_else(|| tab.buffer(text, edit, owner.clone(), window, cx)),
         )
     })
 }
@@ -199,6 +231,9 @@ impl ProjectEditor {
             window.blur(cx);
         }
         if self.instrument_tab() != tab {
+            if let Some(editor) = self.instrument_editor(self.instrument_tab()) {
+                editor.update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
+            }
             self.instrument_tabs.show(tab);
             cx.emit(DraftReplaced);
             cx.notify();

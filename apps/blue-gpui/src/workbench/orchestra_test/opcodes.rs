@@ -116,6 +116,91 @@ fn opcodes_switch_owners_replay_and_reopen(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn instrument_completion_tracks_draft_and_rejects_detached_buffers(cx: &mut TestAppContext) {
+    use crate::{project::InstrumentTab, workbench::opcodes::OpcodeField};
+    use gpui_kit::component::input::Position;
+    let (study, mut view) = Study::open(cx);
+    let old_editor = view.update(|window, cx| {
+        let panel = study.panel.read(cx);
+        let signature = panel.signature_input(OpcodeField::Name).unwrap();
+        let editor = panel.editor().unwrap();
+        signature.update(cx, |input, cx| input.set_value("DraftGain", window, cx));
+        editor
+    });
+    // Deliver the signature change, which dismisses any earlier completion
+    // request, before the user requests completions in the code buffer.
+    view.run_until_parked();
+    view.update(|window, cx| {
+        old_editor.update(cx, |editor, cx| {
+            editor.set_cursor_position(Position::new(0, 0), window, cx);
+            editor.show_completions(window, cx);
+        });
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let menu = old_editor.read(cx).completion_menu_state();
+        assert!(menu.open);
+        assert!(menu.items.iter().any(|item| item.label == "DraftGain"));
+        assert!(menu.items.iter().any(|item| {
+            item.label == "ToneGain"
+                && item
+                    .detail
+                    .as_deref()
+                    .is_some_and(|detail| detail.ends_with("Project UDO"))
+        }));
+    });
+    click(&mut view, "opcode-comments-tab");
+    cx.read(|cx| {
+        assert!(
+            study
+                .panel
+                .read(cx)
+                .editor()
+                .unwrap()
+                .read(cx)
+                .lsp()
+                .completion_provider
+                .is_none()
+        );
+    });
+    view.update(|window, cx| {
+        study
+            .panel
+            .update(cx, |panel, cx| assert!(panel.cancel(window, cx)));
+    });
+    click(&mut view, "instrument-1");
+    click(&mut view, "orchestra-tab-code");
+    let body = view.update(|window, cx| {
+        let body = study
+            .project
+            .read(cx)
+            .instrument_editor(InstrumentTab::Body)
+            .unwrap()
+            .clone();
+        body.update(cx, |editor, cx| {
+            editor.set_cursor_position(Position::new(0, 0), window, cx);
+            editor.show_completions(window, cx);
+        });
+        body
+    });
+    view.run_until_parked();
+    cx.read(|cx| {
+        let menu = body.read(cx).completion_menu_state();
+        assert!(menu.open);
+        let [item] = menu.items.as_slice() else {
+            panic!("expected the local definition")
+        };
+        assert_eq!(item.label, "ToneGain");
+        assert!(item.detail.as_deref().unwrap().ends_with("Instrument UDO"));
+    });
+    view.update(|window, cx| {
+        old_editor.update(cx, |editor, cx| editor.show_completions(window, cx));
+    });
+    view.run_until_parked();
+    assert!(!cx.read(|cx| old_editor.read(cx).completion_menu_state().open));
+}
+
+#[gpui::test]
 fn opcodes_dirty_owner_cannot_replace_the_instrument_clipboard(cx: &mut TestAppContext) {
     use super::rows::menu;
     let (study, mut view) = Study::open(cx);

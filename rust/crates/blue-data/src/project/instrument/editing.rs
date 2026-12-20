@@ -14,7 +14,7 @@ use crate::project::{
         validate_preset_paths,
     },
     editing::{
-        identity::{DetachedKeys, IdentityIndex, NodeId},
+        identity::{DetachedKeys, IdentityIndex, NodeId, allocate_id},
         target_key,
     },
     opcode::{INSTRUMENT_OPCODE_PREFIX, OpcodeListAction, OpcodeOwner},
@@ -223,15 +223,22 @@ impl ProjectDocument {
 
     /// Project UDO fields for one supported, keyed Orchestra assignment.
     pub fn instrument_opcode_state(&self, target: &str) -> Result<ProjectOpcodeState, EditError> {
-        let project = self.project().ok_or(EditError::NoProject)?;
-        let (key, slot) = resolve(&self.document, &self.identities, target)?;
-        let instrument = &project.assignment.0[slot].instrument;
-        check_opcode_owner(instrument)?;
+        let (key, owner) = self.instrument_opcode_owner(target)?;
         Ok(self.opcode_state(
-            &instrument.opcodes,
+            owner.opcodes(),
             self.identities.assignment_opcodes(key),
             INSTRUMENT_OPCODE_PREFIX,
         ))
+    }
+
+    pub(in crate::project) fn instrument_opcode_owner(
+        &self,
+        target: &str,
+    ) -> Result<(NodeId, OpcodeOwner<'_>), EditError> {
+        let project = self.project().ok_or(EditError::NoProject)?;
+        let (key, slot) = resolve(&self.document, &self.identities, target)?;
+        check_opcode_owner(&project.assignment.0[slot].instrument)?;
+        Ok((key, OpcodeOwner::Instrument { project, slot }))
     }
 
     /// Export one node using the canonical preset serializer and tree order.
@@ -481,12 +488,14 @@ fn prepare(
         ArrangementEdit::Opcode { target, edit } => {
             let (key, slot) = resolve(document, index, target)?;
             check_opcode_owner(&assignments[slot].instrument)?;
-            let Some(action) = (OpcodeOwner::Instrument { project, slot }).prepare(
-                document,
-                index.assignment_opcodes(key),
-                edit,
-                || index.allocate_opcode(),
-            )?
+            let Some(action) = index.allocate(|next| {
+                OpcodeOwner::Instrument { project, slot }.prepare(
+                    document,
+                    index.assignment_opcodes(key),
+                    edit,
+                    || allocate_id(next),
+                )
+            })?
             else {
                 return Ok(None);
             };

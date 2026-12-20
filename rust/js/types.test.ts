@@ -1,5 +1,9 @@
 import {
   BlueProject,
+  formatOpcodeDefinitionSource,
+  parseCsoundOpcodes,
+  parseOpcodeXml,
+  writeOpcodeXml,
   type ArrangementChange,
   type ArrangementPatch,
   type AutomationPointEdit,
@@ -17,6 +21,8 @@ import {
   type MixerRoutingIssue,
   type MixerSend,
   type MixerSendMoveChoice,
+  type OpcodeDefinition,
+  type OpcodeTransferBindings,
   type PianoFieldDefinition,
   type PianoFieldValue,
   type PianoNoteDetails,
@@ -989,4 +995,34 @@ export function checkScheduledScore(project: BlueProject): [bigint, number, stri
   const prepared: ScheduledScore = project.prepareScheduledScore();
   const first = prepared.events[0];
   return [BigInt(first.key), first.startBeat, prepared.startup.csdText];
+}
+
+export function checkOpcodeExchange(
+  bindings: OpcodeTransferBindings,
+  project: BlueProject,
+  xml: string,
+  source: string,
+) {
+  const parsed: OpcodeDefinition = parseOpcodeXml(bindings, xml);
+  const declarations: OpcodeDefinition[] = parseCsoundOpcodes(bindings, source);
+  const encoded: string = writeOpcodeXml(bindings, parsed);
+  const formatted: string = formatOpcodeDefinitionSource(bindings, parsed);
+  const { document, revision, opcodes } = project.projectOpcodeState();
+  const inserted: boolean = project.applyProjectOpcodeDefinition({
+    document,
+    revision,
+    edit: { kind: 'insert', after: opcodes[0].id, definitions: [...declarations, parsed] },
+  });
+  // @ts-expect-error An exchange payload has no runtime ID
+  writeOpcodeXml(bindings, opcodes[0]);
+  // @ts-expect-error A definition must include authored comments, even when empty
+  const invalid: OpcodeDefinition = {
+    name: 'Tone',
+    style: 'CLASSIC',
+    outTypes: '0',
+    inputs: '0',
+    code: '',
+  };
+  void invalid;
+  return { encoded, formatted, inserted };
 }

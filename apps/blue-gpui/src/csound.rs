@@ -1,7 +1,10 @@
+pub(crate) mod completion;
+
 use gpui_kit::component::highlighter::{GrammarConfig, LanguageRegistry};
 use tree_sitter::Tree;
 
 pub const LANGUAGE: &str = "csound";
+const MAX_INSPECT_SOURCE_BYTES: usize = 128 * 1024;
 
 pub const STARTER: &str = include_str!("../samples/Glass.csd");
 
@@ -25,7 +28,7 @@ pub fn register() {
 // The editor owns its incremental highlighter. This separate, bounded parse
 // lets us inspect the grammar's recovery and the node under the caret.
 pub fn inspect(text: &str) -> Option<Tree> {
-    if text.len() > 128 * 1024 {
+    if text.len() > MAX_INSPECT_SOURCE_BYTES {
         return None;
     }
     let mut parser = tree_sitter::Parser::new();

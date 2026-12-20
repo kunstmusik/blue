@@ -1,5 +1,8 @@
 //! Shared UDO selection and text drafts for project, instrument and effect editors.
 mod commands;
+mod files;
+mod transfer;
+pub(super) use transfer::Clipboard;
 mod preview;
 mod split;
 mod view;
@@ -7,7 +10,13 @@ mod view;
 pub(super) use commands::OpcodeCommand;
 
 use super::ProjectEditor;
-use crate::{csound, project::InstrumentTab};
+use crate::{
+    csound::{
+        self,
+        completion::{self, Cache, Definition, Source},
+    },
+    project::InstrumentTab,
+};
 use blue_data::project::{
     ProjectOpcodeDefinitionPatch, ProjectOpcodeEdit, ProjectOpcodeSnapshot, ProjectOpcodeState,
 };
@@ -88,6 +97,7 @@ pub(super) struct OpcodePanel {
     table_scroll: ScrollHandle,
     split: split::Split,
     preview: Option<preview::Preview>,
+    global_completions: Cache,
     // Invalidate queued selection across cancellation, rebasing and entity replacement.
     epoch: u64,
     reported_dirty: bool,
@@ -158,6 +168,11 @@ impl OpcodePanel {
             if panel.composing(cx)
                 || !panel.owns_window(window, cx)
                 || (panel.is_effect() && (!panel.owner_is_current(cx) || panel.preview_visible()))
+                || (key == "escape"
+                    && panel.editor().is_some_and(|editor| {
+                        editor.focus_handle(cx).is_focused(window)
+                            && editor.read(cx).completion_menu_state().open
+                    }))
             {
                 return;
             }
@@ -191,10 +206,18 @@ impl OpcodePanel {
             table_scroll: ScrollHandle::new(),
             split: split::Split::new(cx),
             preview: None,
+            global_completions: Cache::default(),
             epoch: 0,
             reported_dirty: false,
             _keys: keys,
         }
+    }
+
+    pub(super) fn document<'a>(
+        &self,
+        cx: &'a App,
+    ) -> Option<&'a blue_data::project::ProjectDocument> {
+        Some(self.project.read(cx).history()?.document())
     }
 
     fn load(project: &ProjectEditor, owner: &OpcodeOwner) -> Option<ProjectOpcodeState> {
@@ -294,8 +317,71 @@ impl OpcodePanel {
     pub(super) fn keeps_escape(&self, window: &Window, cx: &App) -> bool {
         self.preview_visible()
             || self.editor().is_some_and(|editor| {
-                editor.focus_handle(cx).is_focused(window) && editor.read(cx).selections().len() > 1
+                editor.focus_handle(cx).is_focused(window)
+                    && (editor.read(cx).selections().len() > 1
+                        || editor.read(cx).completion_menu_state().open)
             })
+    }
+
+    pub(super) fn effect_completion_scope(
+        &self,
+        window: &Window,
+        cx: &App,
+    ) -> Option<Vec<Definition>> {
+        if !self.is_effect()
+            || self.effect_tab == EffectTab::Stale
+            || !self.owner_is_current(cx)
+            || !self.owns_window(window, cx)
+            || self.preview_visible()
+        {
+            return None;
+        }
+        self.completion_scope(cx)
+    }
+
+    fn completion_scope(&self, cx: &App) -> Option<Vec<Definition>> {
+        let state = self.state.as_ref()?;
+        if Some(state.revision) != self.revision(cx) {
+            return None;
+        }
+        let source = match self.owner {
+            OpcodeOwner::Project => Source::Project,
+            OpcodeOwner::Instrument(_) => Source::Instrument,
+            OpcodeOwner::Effect { .. } => Source::Effect,
+        };
+        let mut definitions: Vec<_> = state
+            .opcodes
+            .iter()
+            .filter_map(|row| {
+                if let Some(buffers) = self.buffers.as_ref().filter(|buffer| buffer.id == row.id) {
+                    // The provider runs while the code editor is borrowed. Only
+                    // read the other three inputs, whose drafts replace this row.
+                    let [name, outputs, inputs] = buffers
+                        .signature
+                        .each_ref()
+                        .map(|input| input.read(cx).text().to_string());
+                    Definition::new(&name, row.style, &inputs, &outputs, source)
+                } else {
+                    Definition::snapshot(row, source)
+                }
+            })
+            .collect();
+        if source != Source::Project {
+            let document = self.project.read(cx).history()?.document();
+            definitions.extend(
+                self.global_completions
+                    .get(document.revision(), || completion::project(document)),
+            );
+        }
+        Some(definitions)
+    }
+
+    fn dismiss_completions(&self, cx: &mut App) {
+        if let Some(buffers) = &self.buffers {
+            buffers
+                .code
+                .update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
+        }
     }
 
     fn revision(&self, cx: &App) -> Option<u32> {
@@ -476,6 +562,7 @@ impl OpcodePanel {
             return true;
         }
         let buffers = Buffers::new(item, window, cx);
+        self.dismiss_completions(cx);
         self.dismiss_preview(window, cx);
         self.buffers = Some(buffers);
         window.focus(&self.table_focus, cx);
@@ -496,6 +583,7 @@ impl OpcodePanel {
         let transfer_focus = self
             .editor()
             .is_some_and(|editor| editor.focus_handle(cx).is_focused(window));
+        self.dismiss_completions(cx);
         self.tab = tab;
         self.epoch += 1;
         if transfer_focus && let Some(editor) = self.editor() {
@@ -638,6 +726,7 @@ impl OpcodePanel {
     // authority just because the user returned to this tab.
     pub(super) fn deactivate(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
+        self.dismiss_completions(cx);
         self.cancel_split(cx);
     }
 
@@ -659,7 +748,11 @@ impl OpcodePanel {
             return;
         }
         let revision = self.revision(cx);
-        if self.state.as_ref().map(|state| state.revision) == revision || self.dirty(cx) {
+        if self.state.as_ref().map(|state| state.revision) == revision {
+            return;
+        }
+        if self.dirty(cx) {
+            self.dismiss_completions(cx);
             return;
         }
         // A panel stays with one project. Advance the stale-command guard on
@@ -721,6 +814,7 @@ impl OpcodePanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_completions(cx);
         self.dismiss_preview(window, cx);
         self.state = state;
         if let Some((buffers, item)) = self.buffers.as_ref().zip(self.selected()) {
@@ -745,8 +839,9 @@ impl Buffers {
         cx: &mut Context<OpcodePanel>,
     ) -> Self {
         // Both use the multi-line editor, which keeps literal tabs and CRLF.
+        let panel = cx.weak_entity();
         let code = cx.new(|cx| {
-            EditorState::new(window, cx)
+            let mut editor = EditorState::new(window, cx)
                 .language(csound::LANGUAGE)
                 .line_number(true)
                 .soft_wrap(false)
@@ -754,7 +849,21 @@ impl Buffers {
                     tab_size: 4,
                     hard_tabs: true,
                 })
-                .default_value(item.code.clone())
+                .default_value(item.code.clone());
+            let source = cx.entity_id();
+            completion::install(&mut editor, move |window, cx| {
+                let panel = panel.upgrade()?;
+                let panel = panel.read(cx);
+                if panel.tab != OpcodeTab::Code
+                    || panel.buffers.as_ref()?.code.entity_id() != source
+                    || !panel.accepts_editor_commands(cx)
+                    || !panel.owns_window(window, cx)
+                {
+                    return None;
+                }
+                panel.completion_scope(cx)
+            });
+            editor
         });
         let comments = cx.new(|cx| {
             EditorState::new(window, cx)
@@ -840,6 +949,13 @@ fn observe_buffer<M: InputModeKind>(
             .as_ref()
             .is_some_and(|b| b.contains(source.entity_id()))
         {
+            if panel.buffers.as_ref().is_some_and(|b| {
+                b.signature
+                    .iter()
+                    .any(|input| input.entity_id() == source.entity_id())
+            }) {
+                panel.dismiss_completions(cx);
+            }
             panel.draft_changed(cx);
         }
     })

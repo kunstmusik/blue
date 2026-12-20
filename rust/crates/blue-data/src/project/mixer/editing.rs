@@ -16,7 +16,7 @@ use crate::project::{
         identity::{MixerEntryLocation, NodeId, allocate_id},
         target_key,
     },
-    opcode::EFFECT_OPCODE_PREFIX,
+    opcode::{EFFECT_OPCODE_PREFIX, OpcodeOwner},
     operation::{named, named_patch},
     properties::channel_count,
 };
@@ -721,13 +721,29 @@ impl ProjectDocument {
 
     /// Project UDO fields keyed to one mixer effect instance.
     pub fn effect_opcode_state(&self, target: &str) -> Result<ProjectOpcodeState, EditError> {
+        let (key, owner) = self.effect_opcode_owner(target)?;
+        Ok(self.opcode_state(
+            owner.opcodes(),
+            self.identities.effect_opcodes(key),
+            EFFECT_OPCODE_PREFIX,
+        ))
+    }
+
+    pub(in crate::project) fn effect_opcode_owner(
+        &self,
+        target: &str,
+    ) -> Result<(NodeId, OpcodeOwner<'_>), EditError> {
         let project = self.project().ok_or(EditError::NoProject)?;
         let (key, location) = self.resolve_mixer_entry(target)?;
         let effect = effect_at(&project.mixer, location)?;
-        Ok(self.opcode_state(
-            &effect.opcodes,
-            self.identities.effect_opcodes(key),
-            EFFECT_OPCODE_PREFIX,
+        Ok((
+            key,
+            OpcodeOwner::Effect {
+                project,
+                effect,
+                initial: effect,
+                location,
+            },
         ))
     }
 

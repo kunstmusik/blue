@@ -194,8 +194,13 @@ impl ProjectEditor {
                 })
             });
         let score = score_buffer(previous, score_id, original, window, cx);
-        let [body, always_on, global_orc, global_sco, comments] =
-            instrument::buffers(previous, instrument_edit.as_ref(), window, cx);
+        let [body, always_on, global_orc, global_sco, comments] = instrument::buffers(
+            previous,
+            instrument_edit.as_ref(),
+            cx.weak_entity(),
+            window,
+            cx,
+        );
         let base = h.document().patch(
             target.map(|s| s.id.clone()),
             ProjectEdit {
@@ -247,6 +252,9 @@ impl ProjectEditor {
             self.instrument_tabs.reset_content(builder);
         }
         if let Some(previous) = previous {
+            if let Some(input) = previous.instrument_editor(previous_tab) {
+                input.update(cx, |editor, cx| editor.dismiss_lsp_overlays(cx));
+            }
             let focus = if previous.title.focus_handle(cx).is_focused(window) {
                 Some(&draft.title)
             } else if previous.score.focus_handle(cx).is_focused(window) {

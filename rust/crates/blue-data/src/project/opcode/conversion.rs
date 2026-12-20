@@ -64,7 +64,7 @@ fn conversion_code(body: &str) -> Result<String, EditError> {
 
 // Both extended Csound string forms nest their own delimiter pairs.
 // The new declaration formatter indents physical lines within the body.
-fn extended_string(tail: &[u8], previous: Option<u8>) -> Option<usize> {
+pub(super) fn extended_string(tail: &[u8], previous: Option<u8>) -> Option<usize> {
     let (open, close) = if tail.starts_with(b"{{") {
         (b"{{", b"}}")
     } else if tail.starts_with(b"R{")

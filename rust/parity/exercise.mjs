@@ -112,7 +112,23 @@ function opcodeListSnapshot(handle, { opcodes }) {
   };
 }
 
-function exerciseProjectOpcodes(handle, edits) {
+function exerciseOpcodeExchange(bindings, { xml, csound, invalidCsound, invalidXml }) {
+  const parseXml = (text) => JSON.parse(bindings.parseOpcodeXml(text));
+  for (const invalid of invalidCsound) expectError(() => bindings.parseCsoundOpcodes(invalid));
+  for (const invalid of invalidXml) expectError(() => parseXml(invalid));
+  const definitions = [...JSON.parse(bindings.parseCsoundOpcodes(csound)), parseXml(xml)];
+  const records = definitions.map((definition) => JSON.stringify(definition));
+  const encoded = records.map((record) => bindings.writeOpcodeXml(record));
+  if (JSON.stringify(encoded.map(parseXml)) !== JSON.stringify(definitions))
+    throw new Error('Standalone UDO XML changed after reload');
+  return {
+    definitions,
+    xml: encoded,
+    source: records.map((record) => bindings.formatOpcodeDefinitionSource(record)),
+  };
+}
+
+function exerciseProjectOpcodes(handle, edits, bindings) {
   const save = () => handle.saveXml();
   const read = () => JSON.parse(handle.projectOpcodeState());
   const snapshot = (state) => ({
@@ -126,11 +142,13 @@ function exerciseProjectOpcodes(handle, edits) {
     throw new Error('Missing or duplicate project UDO key');
   const before = snapshot(initial);
   let state = initial;
-  const steps = edits.map(({ index, code, comments, edit, order, reject }) => {
+  const steps = edits.map(({ index, code, comments, edit, order, reject, exchange }) => {
     const { document, revision, opcodes } = state;
+    const exchanged = exchange && exerciseOpcodeExchange(bindings, exchange);
     let changed = false;
     if (edit) {
       const operation = { ...edit };
+      if (exchanged) operation.definitions = exchanged.definitions;
       for (const key of ['id', 'after']) {
         if (typeof edit[key] === 'number') operation[key] = opcodes[edit[key]].id;
       }
@@ -162,7 +180,7 @@ function exerciseProjectOpcodes(handle, edits) {
         throw new Error('Project UDO edit changed an existing identity');
       }
     }
-    return { changed, ...snapshot(state) };
+    return { changed, ...snapshot(state), ...(exchanged && { exchange: exchanged }) };
   });
   const xml = steps.at(-1).xml;
   const report = JSON.parse(handle.loadXml(xml, 'saved.blue', 'project-opcode-reload'));
@@ -1401,7 +1419,7 @@ function exerciseScheduledScore(Project, xml, name, prefix, moves) {
   }
 }
 
-export function exerciseProjects(Project, cases, { canonical, voice }, TimingContext) {
+export function exerciseProjects(Project, cases, { canonical, voice }, TimingContext, bindings) {
   const handle = new Project();
   const independent = new Project();
   try {
@@ -1495,7 +1513,10 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
         if (projectOpcodeSteps)
-          return { report, projectOpcodes: exerciseProjectOpcodes(handle, projectOpcodeSteps) };
+          return {
+            report,
+            projectOpcodes: exerciseProjectOpcodes(handle, projectOpcodeSteps, bindings),
+          };
         if (automationPlayback)
           return {
             report,
@@ -1741,7 +1762,7 @@ export function exerciseSelected(wasm, { cases, projectCases, setup, resources }
   return {
     results: cases.length ? exercise(wasm.TimingContext, cases) : [],
     projects: projectCases.length
-      ? exerciseProjects(wasm.Project, projectCases, setup, wasm.TimingContext)
+      ? exerciseProjects(wasm.Project, projectCases, setup, wasm.TimingContext, wasm)
       : [],
     resources: resources.length ? exerciseResources(wasm.readResourceXml, resources) : [],
   };
