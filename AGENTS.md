@@ -28,6 +28,10 @@ Read [Rust guidance](rust/AGENTS.md), [desktop guidance](apps/blue-gpui/AGENTS.m
 - Use the repository CLI through `pnpm exec openspec`. Use available project skills for the requested stage. A request for a plan ends at the plan. For explicitly authorized implementation, follow the end-to-end workflow in the delivery guide. Keep durable decisions and measurements with their capability.
 - Before coding, read [LICENSING.md](LICENSING.md), [Principle VI](openspec/constitution.md#vi-license-boundaries-and-source-provenance), component licenses, metadata, third-party notices and headers. Check destination and distribution terms for dependencies, assets, examples, tables, snippets, ports and translations. Public source, automated translation and owner approval cannot grant third-party rights. Cite original behavioral references. Record source URL, revision, license, destination, notices and distribution obligations. Preserve notices and update inventories and packaging checks. Block incorporation of unresolved material and continue unaffected work.
 
+## Cross-platform services
+
+Prefer existing abstractions and maintained cross-platform Rust libraries for native services. Before writing platform bindings, compare behavior, safety, maintenance, licensing and distribution across macOS, Linux and Windows. Dependency count alone cannot justify handwritten FFI. Isolate necessary OS integration behind a narrow interface and follow the [platform review](openspec/delivery.md#review-native-services).
+
 ## Node.js dependency policy
 
 - Implement new desktop features in Rust. Keep platform services in native hosts. Do not add Node runtime dependencies, Node subprocesses, TypeScript helpers or production imports from Electron or its TypeScript packages.

@@ -21,6 +21,12 @@ For Rust and GPUI changes, list new runtime, build and packaging dependencies in
 
 Use the existing Delivery review to compare the design with the actual imports, subprocesses, helper responsibilities and shipped files. Adding a new service to the Unified Libraries and Blue Share helper counts even when the process list stays the same. Adding fixtures to an existing TypeScript or WASM comparison suite does not introduce a desktop dependency.
 
+## Review native services
+
+For new or materially changed OS integrations, apply the [cross-platform service policy](../AGENTS.md#cross-platform-services). In the design compare the existing abstraction and maintained cross-platform candidates against the required behavior, callback safety, maintenance, licensing, system libraries and packaging. For direct bindings, explain the unmet requirement and identify the adapter that owns handles, callbacks, errors and teardown.
+
+For macOS, Linux and Windows, describe the supported path, fallback or explicit limitation. Use the existing Checks and Review items to verify the relevant paths, including failure and cancellation. In evidence separate source inspection, target builds, runtime tests and physical checks. Record the next check for gaps and update the [desktop platform inventory](specs/rust-development/platforms.md) when coverage changes.
+
 ## Implementation and review
 
 Identify file owners and independent checks before parallel work. Integrate before adversarial review. Reviewers should try stale input, failure and cancellation, undo across savepoints, XML retention, platform gaps and any new license obligations. Resolve issues and rerun checks. Record findings and any unavailable checks. A self-review must be labeled and cannot stand in for an independent review before a phase commit.

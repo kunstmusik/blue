@@ -1,5 +1,11 @@
 # Rust development evidence
 
+## Native platform review
+
+The [desktop platform inventory](platforms.md) records the `7ccd58da3` source baseline. Reviewed target gates, native imports, OS paths, fallbacks, engine admission, packaging and CI. Self-review traced managed input separately from device discovery and checked platform alternatives for window management, output publication and storage. Independent review found no blocking discrepancies and confirmed all 42 new links and anchors. The inventory clarifies the older Score test profile default and the precise interval for testing a competing instrument replacement on Windows.
+
+Verified generated OpenSpec design, task and apply instructions for `review-native-platform-services`, local links, strict `pnpm spec:check`, scoped formatting and whitespace. Documentation only. No builds, native window, MIDI device or audio tests were run for this inventory.
+
 ## Desktop Node dependency boundary
 
 At `c3574234d`, [helper dispatch](../../../rust/libraries/helper.ts) and the [bundle](../../../rust/libraries/build.mjs) share one process for Unified Libraries and Blue Share. [Desktop setup](../../../apps/blue-gpui/README.md) describes operation when the helper is missing. The [dependency review](../../delivery.md#review-dependencies) checks responsibility changes even when the executable list is unchanged.
