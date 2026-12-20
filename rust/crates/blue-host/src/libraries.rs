@@ -5,9 +5,14 @@
 //! to its owner. Reopening requires an explicit decision by the caller.
 
 mod discovery;
+mod exchange;
 mod transport;
 mod wire;
 
+pub use exchange::{
+    ExportOutput, ExportPreview, ExportScope, ImportDiagnostic, ImportFolderChoice,
+    ImportFolderConflict, ImportPreview, ImportResult, ImportSource, ImportStatus, RecoveryAction,
+};
 pub use wire::{
     BrowsePage, ItemCounts, ItemPayload, LibraryType, Node, NodeKind, SearchItem, SearchPage,
     Snapshot, SupportStatus,
@@ -108,6 +113,25 @@ impl Client {
         cancelled: Arc<AtomicBool>,
     ) -> Result<(Self, Snapshot), Error> {
         let budget = Budget::new(timeout, &cancelled)?;
+        let mut client = Self::launch(runtime, profile, timeout, cancelled, &budget, false)?;
+        let snapshot = client.call(Operation::GetSnapshot, &NO_ARGS, budget).map_err(|error| {
+            match error {
+                Error::Protocol(detail) => Error::Protocol(format!(
+                    "{detail}. Check BLUE_LIBRARY_NODE supports node:sqlite and rebuild the library helper."
+                )),
+                other => other,
+            }
+        })?;
+        Ok((client, snapshot))
+    }
+    fn launch(
+        runtime: &Runtime,
+        profile: &Profile,
+        timeout: Duration,
+        cancelled: Arc<AtomicBool>,
+        budget: &Budget,
+        recovery_only: bool,
+    ) -> Result<Self, Error> {
         budget.check()?;
         validate_path("Node executable", &runtime.node, false)?;
         validate_path("library helper", &runtime.helper, true)?;
@@ -118,8 +142,11 @@ impl Client {
             std::fs::create_dir_all(parent).map_err(Error::Io)?;
         }
         let mut command = Command::new(&runtime.node);
+        command.arg(&runtime.helper);
+        if recovery_only {
+            command.arg("--recover");
+        }
         command
-            .arg(&runtime.helper)
             .arg("--database")
             .arg(&profile.database)
             .arg("--legacy")
@@ -130,21 +157,12 @@ impl Client {
             .env_remove("NODE_PATH");
         budget.check()?;
 
-        let mut client = Self {
+        Ok(Self {
             transport: Some(Transport::spawn(command)?),
             timeout,
             cancelled,
             next_id: 1,
-        };
-        let snapshot = client.call(Operation::GetSnapshot, &NO_ARGS, budget).map_err(|error| {
-            match error {
-                Error::Protocol(detail) => Error::Protocol(format!(
-                    "{detail}. Check BLUE_LIBRARY_NODE supports node:sqlite and rebuild the library helper."
-                )),
-                other => other,
-            }
-        })?;
-        Ok((client, snapshot))
+        })
     }
 
     pub fn get_snapshot(&mut self) -> Result<Snapshot, Error> {

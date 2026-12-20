@@ -52,18 +52,22 @@ export function initializeUnifiedLibrarySchema(
   database.exec('PRAGMA synchronous = FULL');
   database.exec('PRAGMA trusted_schema = OFF');
   // WAL persists on disk. Refuse foreign or newer stores before changing it.
-  readDatabaseVersion(database);
+  readLibraryDatabaseVersion(database);
   if (options.fileBacked) database.exec('PRAGMA journal_mode = WAL');
 
   if (!readUnifiedLibraryPragmas(database).foreignKeys)
     throw new Error('Unified Library foreign keys are disabled');
 
-  if (readDatabaseVersion(database) === CURRENT_LIBRARY_SCHEMA_VERSION) return;
+  if (readLibraryDatabaseVersion(database) === CURRENT_LIBRARY_SCHEMA_VERSION) return;
 
   database.exec('BEGIN IMMEDIATE');
   try {
     // Re-read under the write lock in case another connection already upgraded the database.
-    for (let version = readDatabaseVersion(database); version < migrations.length; version++) {
+    for (
+      let version = readLibraryDatabaseVersion(database);
+      version < migrations.length;
+      version++
+    ) {
       migrations[version]!(database);
       database.exec(`PRAGMA user_version = ${version + 1}`);
     }
@@ -74,7 +78,13 @@ export function initializeUnifiedLibrarySchema(
   }
 }
 
-function readDatabaseVersion(database: DatabaseSync): number {
+export class MissingLibraryStoreStateError extends Error {
+  constructor() {
+    super('Unrecognized or incomplete Unified Library schema: missing store state.');
+  }
+}
+
+export function readLibraryDatabaseVersion(database: DatabaseSync): number {
   const version = Number(readPragmaValue(database, 'user_version'));
   if (version > CURRENT_LIBRARY_SCHEMA_VERSION) {
     throw new Error(`Unsupported newer Unified Library schema version: ${version}`);
@@ -93,10 +103,18 @@ function readDatabaseVersion(database: DatabaseSync): number {
                    'import_batches', 'import_sources', 'import_changes')
     `)
       .get();
-    if (
-      tables?.n !== 6 ||
-      !database.prepare('SELECT 1 FROM library_store_state WHERE singleton_id = 1').get()
-    ) {
+    if (tables?.n !== 6) {
+      throw new Error('Unrecognized or incomplete Unified Library schema.');
+    }
+    if (!database.prepare('SELECT 1 FROM library_store_state WHERE singleton_id = 1').get()) {
+      // Known roots distinguish this recoverable logical damage from an
+      // unrelated schema with a version number or colliding table names.
+      const rootPresent = database.prepare(
+        "SELECT 1 FROM library_nodes WHERE id = ? AND library_type = ? AND node_kind = 'root' AND parent_id IS NULL",
+      );
+      if (Object.entries(ROOT_IDS).every(([kind, id]) => rootPresent.get(id, kind))) {
+        throw new MissingLibraryStoreStateError();
+      }
       throw new Error('Unrecognized or incomplete Unified Library schema.');
     }
   }

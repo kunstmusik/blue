@@ -1,5 +1,6 @@
 //! The user library navigator owns browsing state. The workbench decides
 //! whether a preview still belongs to its project and presentation.
+pub(super) mod exchange;
 pub(super) mod organization;
 mod view;
 pub(super) mod worker;
@@ -125,6 +126,7 @@ pub(super) struct Libraries {
     pending_preview: Option<Job>,
     published_preview: Option<(String, u64)>,
     more: Option<More>,
+    exchange: exchange::State,
     organization: organization::Organization,
 }
 
@@ -158,6 +160,7 @@ impl Libraries {
             pending_preview: None,
             published_preview: None,
             more: None,
+            exchange: Default::default(),
             organization: organization::Organization::default(),
         }
     }
@@ -175,6 +178,7 @@ impl Libraries {
     pub(super) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.host != window.window_handle() {
             let value = self.search.state.read(cx).value();
+            self.cancel_exchange(cx);
             self.cancel_host_fields(cx);
             self.search = SearchInput::mount(value, window, cx);
             self.cancel_preview();
@@ -186,6 +190,11 @@ impl Libraries {
     }
 
     pub(super) fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.exchange_writing() {
+            return;
+        }
+        self.cancel_exchange(cx);
+        self.clear_exchange_status();
         self.reset_store();
         cx.emit(StoreReset);
         if self.worker.is_none() {
@@ -216,6 +225,7 @@ impl Libraries {
 
     /// A hidden tab keeps its session. Removing the pane retires the worker.
     pub(super) fn retire(&mut self, cx: &mut Context<Self>) {
+        self.cancel_exchange(cx);
         self.retire_organization(cx);
         if self.worker.take().is_none() && self.failure.is_none() {
             return;

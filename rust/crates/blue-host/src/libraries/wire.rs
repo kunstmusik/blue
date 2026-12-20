@@ -156,6 +156,12 @@ pub(super) enum Operation {
     DuplicateNode,
     ListDescendantNodeIds,
     DeleteNode,
+    PreviewImport,
+    ApplyImport,
+    PreviewExport,
+    ApplyExport,
+    RecoverFresh,
+    RecoverBackup,
     Close,
 }
 
@@ -171,6 +177,10 @@ impl Operation {
                 | Self::ReorderNode
                 | Self::DuplicateNode
                 | Self::DeleteNode
+                | Self::ApplyImport
+                | Self::ApplyExport
+                | Self::RecoverFresh
+                | Self::RecoverBackup
         )
     }
 
@@ -192,6 +202,12 @@ impl Operation {
             Self::DuplicateNode => "duplicateNode",
             Self::ListDescendantNodeIds => "listDescendantNodeIds",
             Self::DeleteNode => "deleteNode",
+            Self::PreviewImport => "previewImport",
+            Self::ApplyImport => "applyImport",
+            Self::PreviewExport => "previewExport",
+            Self::ApplyExport => "applyExport",
+            Self::RecoverFresh => "recoverFresh",
+            Self::RecoverBackup => "recoverBackup",
             Self::Close => "close",
         }
     }

@@ -137,6 +137,20 @@ impl Action {
 }
 
 impl Libraries {
+    pub(super) fn organization_busy(&self) -> bool {
+        self.organization.pending.is_some()
+            || self.organization.rename.is_some()
+            || self.organization.dialog.is_some()
+    }
+    pub(super) fn current_library(&self) -> Option<blue_host::libraries::LibraryType> {
+        self.filter.or_else(|| {
+            let index = self.selected_index()?;
+            match &self.rows[index] {
+                Row::Node { node, .. } => Some(node.library_type),
+                _ => None,
+            }
+        })
+    }
     fn draft_pending(&self, id: &str, cx: &App) -> bool {
         self.item
             .as_ref()
@@ -544,7 +558,10 @@ impl Libraries {
         window: &Window,
         cx: &App,
     ) -> bool {
-        if self.organization.pending.is_some() || !target.current(self, window) {
+        if self.exchange_pending()
+            || self.organization.pending.is_some()
+            || !target.current(self, window)
+        {
             return false;
         }
         match action {
@@ -586,6 +603,7 @@ impl Libraries {
             self.select(index);
         }
         self.organization.issue = None;
+        self.clear_exchange_status();
         match action {
             Action::CreateFolder => {
                 self.organization_open_prompt(target, form::Kind::Create, window, cx)
@@ -656,7 +674,7 @@ impl Libraries {
     }
 
     fn organization_submit(&mut self, target: Target, command: Mutation, cx: &mut Context<Self>) {
-        if self.organization.pending.is_some() {
+        if self.exchange_pending() || self.organization.pending.is_some() {
             return;
         }
         self.organization.ticket += 1;

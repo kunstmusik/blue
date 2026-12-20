@@ -64,6 +64,7 @@ pub(super) struct Item {
     notice: Option<String>,
     busy: bool,
     reload_failed: bool,
+    conflict: Option<publish::Conflict>,
     focus: FocusHandle,
     request: u64,
     content: Option<Content>,
@@ -72,6 +73,12 @@ pub(super) struct Item {
 }
 
 impl Item {
+    pub(super) fn blocks_exchange(&self, cx: &App) -> bool {
+        self.busy
+            || self.dirty(cx)
+            || !self.parked.is_empty()
+            || self.draft.as_ref().is_some_and(|d| d.composing(cx))
+    }
     fn new(user: Entity<Libraries>, owner: WeakEntity<Workbench>, cx: &mut Context<Self>) -> Self {
         Self {
             user,
@@ -81,6 +88,7 @@ impl Item {
             notice: None,
             busy: false,
             reload_failed: false,
+            conflict: None,
             focus: cx.focus_handle(),
             request: 0,
             content: None,
@@ -95,6 +103,7 @@ impl Item {
     }
 
     fn display(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
+        self.retire_library_conflict(cx);
         self.invalidate();
         self.reload_failed = false;
         self.tabs.clear();
@@ -129,6 +138,7 @@ impl Item {
     }
 
     fn clear(&mut self, cx: &mut Context<Self>) {
+        self.retire_library_conflict(cx);
         self.invalidate();
         self.draft = None;
         self.content = None;
@@ -343,6 +353,7 @@ impl LibraryPanels {
                         if activity.0 {
                             view.activate(window, cx)
                         } else {
+                            view.cancel_exchange(cx);
                             view.invalidate_preview(cx);
                         }
                     });
@@ -366,7 +377,10 @@ impl LibraryPanels {
                             item.content.as_ref().map(|v| &v.origin),
                             Some(Origin::User { .. })
                         ) {
-                            if !item.busy && !item.dirty(cx) {
+                            if !item.busy
+                                && !item.dirty(cx)
+                                && !item.draft.as_ref().is_some_and(|d| d.composing(cx))
+                            {
                                 item.clear(cx);
                             } else {
                                 item.notice =
@@ -398,6 +412,25 @@ impl LibraryPanels {
                 if owner.active_panel(project_id, cx) {
                     owner.change_definition(change, window, cx);
                 }
+            },
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
+            &user,
+            user_id,
+            cx,
+            move |owner, view, event: &super::libraries::exchange::Requested, window, cx| {
+                if !owner.active_panel(user_id, cx) {
+                    return;
+                }
+                if owner.library_pending(cx) || owner.library_composing(cx) {
+                    super::files::alert(
+                        "Finish, save or revert the library draft first.",
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                view.update(cx, |panel, cx| panel.begin_exchange(event.0, window, cx));
             },
         ));
         let source = project.clone();

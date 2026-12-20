@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import { after, before, test } from 'node:test';
@@ -72,11 +72,12 @@ async function profile() {
   };
 }
 
-function helper(t, paths) {
+function helper(t, paths, recovery = false) {
   const child = spawn(
     process.execPath,
     [
       helperPath,
+      ...(recovery ? ['--recover'] : []),
       '--database',
       paths.databasePath,
       '--legacy',
@@ -875,4 +876,350 @@ test('organizing shared libraries checks selected revisions and keeps duplicate 
   for (const id of ids) await assert.rejects(fromElectron.getNode(id), /not found/i);
   assert.deepEqual(await fromElectron.getNode(moved.id), moved);
   assert.deepEqual(await request('listDescendantNodeIds', source.id), [child.id, source.id]);
+});
+
+const legacyInstruments = (item = instrumentXml) =>
+  '<instrumentLibrary><instrumentCategory categoryName="Instrument Library" isRoot="true">' +
+  '<instrumentCategory categoryName="Pads" isRoot="false">' +
+  item +
+  '</instrumentCategory></instrumentCategory></instrumentLibrary>';
+
+test('reviewed manual import requires the reviewed files, store revision, and conflict choices', async (t) => {
+  const paths = await profile();
+  const fromElectron = await electronClient(t, paths);
+  const { request } = helper(t, paths);
+  const source = join(dirname(paths.databasePath), 'selected-instruments.xml');
+  const malformed = join(dirname(paths.databasePath), 'malformed.xml');
+  const root = await fromElectron.getRoot('instrument');
+  await writeFile(source, legacyInstruments());
+  await writeFile(malformed, '<bad');
+  const first = await request('previewImport', [source]);
+  assert.equal(first.sources[0].itemCount, 1);
+  assert.equal((await fromElectron.getSnapshot()).itemCounts.instrument, 0);
+  await writeFile(source, legacyInstruments(instrumentXml.replace('out 0', 'out 1')));
+  await assert.rejects(request('applyImport', first.previewToken, {}), /source changed/i);
+
+  const second = await request('previewImport', [source]);
+  const selected = await fromElectron.createFolder({
+    libraryType: 'instrument',
+    parentId: root.id,
+    displayName: 'Pads',
+  });
+  await fromElectron.createFolder({
+    libraryType: 'instrument',
+    parentId: root.id,
+    displayName: 'Pads',
+  });
+  await assert.rejects(
+    request('applyImport', second.previewToken, {}),
+    /stale library content revision/i,
+  );
+  const third = await request('previewImport', [source, malformed]);
+  assert.equal(third.sources[1].libraryType, null);
+  assert.ok(third.sources[1].error);
+  const [conflict] = third.sources[0].folderConflicts;
+  assert.ok(conflict.candidates.some(({ nodeId }) => nodeId === selected.id));
+  const result = await request('applyImport', third.previewToken, {
+    [conflict.conflictId]: selected.id,
+  });
+  assert.equal(result.status, 'partial');
+  assert.equal(result.createdNodeCount, 1);
+  await assert.rejects(request('applyImport', third.previewToken, {}), /expired/i);
+  const [item] = await fromElectron.listChildren(selected.id);
+  assert.match((await fromElectron.getItemPayload(item.id)).payloadXml, /out 1/);
+
+  const report = query(paths.databasePath, (db) =>
+    db.prepare("SELECT COUNT(*) AS count FROM import_batches WHERE mode = 'manualXmlFiles'").get(),
+  );
+  assert.equal(report.count, 1);
+});
+
+test('manual import keeps nested choices within each parent and gives identical inputs distinct reviews', async (t) => {
+  const paths = await profile();
+  const owner = await electronClient(t, paths);
+  const { request } = helper(t, paths);
+  const root = await owner.getRoot('instrument');
+  const folder = (parentId, displayName) =>
+    owner.createFolder({ libraryType: 'instrument', parentId, displayName });
+  const a = await folder(root.id, 'Pads');
+  const b = await folder(root.id, 'Pads');
+  const childA = await folder(a.id, 'Child');
+  const childB = await folder(b.id, 'Child');
+  const content = legacyInstruments(
+    '<instrumentCategory categoryName="Child" isRoot="false">' +
+      instrumentXml +
+      '</instrumentCategory>',
+  );
+  const files = ['a.xml', 'b.xml'].map((name) => join(dirname(paths.databasePath), name));
+  await Promise.all(files.map((file) => writeFile(file, content)));
+  let review = await request('previewImport', files);
+  assert.equal(review.sources[0].sourceHash, review.sources[1].sourceHash);
+  assert.deepEqual(
+    review.sources.map((source) => source.ambiguousFolderCount),
+    [1, 1],
+  );
+  const [first, second] = review.sources.map((source) => source.folderConflicts[0]);
+  assert.notEqual(first.conflictId, second.conflictId);
+  await assert.rejects(
+    request('applyImport', review.previewToken, {
+      [first.conflictId]: a.id,
+      [second.conflictId]: b.id,
+      fabricatedChildChoice: childB.id,
+    }),
+    /unknown import folder choice/i,
+  );
+  assert.equal((await owner.getSnapshot()).itemCounts.instrument, 0);
+
+  const alternateA = await folder(a.id, 'Child');
+  const alternateB = await folder(b.id, 'Child');
+  review = await request('previewImport', files);
+  const choices = (preview) => {
+    const [left, right] = preview.sources;
+    const [leftPads, leftChildA, leftChildB] = left.folderConflicts;
+    const [rightPads, rightChildA, rightChildB] = right.folderConflicts;
+    return {
+      [leftPads.conflictId]: a.id,
+      [leftChildA.conflictId]: childA.id,
+      [leftChildB.conflictId]: childB.id,
+      [rightPads.conflictId]: b.id,
+      [rightChildA.conflictId]: childA.id,
+      [rightChildB.conflictId]: alternateB.id,
+    };
+  };
+  const [, leftChildA] = review.sources[0].folderConflicts;
+  await assert.rejects(
+    request('applyImport', review.previewToken, {
+      ...choices(review),
+      [leftChildA.conflictId]: childB.id,
+    }),
+    /selected destination.+no longer valid/i,
+  );
+  assert.equal(
+    query(
+      paths.databasePath,
+      (db) =>
+        db
+          .prepare("SELECT COUNT(*) AS count FROM import_batches WHERE mode = 'manualXmlFiles'")
+          .get().count,
+    ),
+    0,
+  );
+  review = await request('previewImport', files);
+  const applied = await request('applyImport', review.previewToken, choices(review));
+  assert.equal(applied.status, 'completed');
+  assert.equal(applied.createdNodeCount, 2);
+  assert.equal((await owner.listChildren(childA.id)).length, 1);
+  assert.equal((await owner.listChildren(alternateB.id)).length, 1);
+  assert.equal((await owner.listChildren(alternateA.id)).length, 0);
+  assert.equal((await owner.listChildren(childB.id)).length, 0);
+});
+
+test('manual import accepts a UTF-8 BOM and split Unicode but rejects malformed UTF-8', async (t) => {
+  const paths = await profile();
+  const { request } = helper(t, paths);
+  const directory = dirname(paths.databasePath);
+  const good = join(directory, 'bom.xml');
+  const bad = join(directory, 'invalid-utf8.xml');
+  const xml = legacyInstruments();
+  const prefix = '\uFEFF<?xml version="1.0" encoding="UTF-8"?><!--';
+  const noteOffset = Buffer.byteLength(prefix + '-->' + xml.split('𝄞')[0]);
+  const padding = ' '.repeat(65535 - noteOffset);
+  await writeFile(good, prefix + padding + '-->' + xml);
+  await writeFile(
+    bad,
+    Buffer.concat([
+      Buffer.from(xml.split('𝄞')[0]),
+      Buffer.from([0xf0, 0x28, 0x8c, 0x28]),
+      Buffer.from(xml.split('𝄞')[1]),
+    ]),
+  );
+  const preview = await request('previewImport', [good, bad]);
+  assert.equal(preview.sources[0].error, undefined);
+  assert.match(preview.sources[1].error, /valid UTF-8/);
+  const imported = await request('applyImport', preview.previewToken, {});
+  assert.equal(imported.status, 'partial');
+  const root = await request('getRoot', 'instrument');
+  const [pads] = await request('listChildren', root.id);
+  const [item] = await request('listChildren', pads.id);
+  assert.equal((await request('getItemPayload', item.id)).payloadXml, instrumentXml);
+});
+
+test('export review binds the approved files and protects managed paths', async (t) => {
+  const paths = await profile();
+  const fromElectron = await electronClient(t, paths);
+  const { request } = helper(t, paths);
+  const root = await fromElectron.getRoot('instrument');
+  await request('createItem', {
+    libraryType: 'instrument',
+    parentId: root.id,
+    displayName: 'Pad',
+    payloadXml: instrumentXml,
+  });
+  const exportDirectory = join(dirname(paths.databasePath), 'chosen folder');
+  await mkdir(exportDirectory);
+  const target = join(exportDirectory, 'current.xml');
+  await writeFile(target, 'original file');
+  const reviewed = await request('previewExport', 'instrument', target);
+  assert.equal(reviewed.outputs[0].overwritesExisting, true);
+  assert.equal(await readFile(target, 'utf8'), 'original file');
+  await writeFile(target, 'competing replacement');
+  await assert.rejects(request('applyExport', reviewed.previewToken), /destination changed/i);
+  assert.equal(await readFile(target, 'utf8'), 'competing replacement');
+  const stale = await request('previewExport', 'instrument', target);
+  await fromElectron.createFolder({
+    libraryType: 'instrument',
+    parentId: root.id,
+    displayName: 'Extra',
+  });
+  await assert.rejects(
+    request('applyExport', stale.previewToken),
+    /stale library content revision/i,
+  );
+  assert.equal(await readFile(target, 'utf8'), 'competing replacement');
+
+  const fresh = await request('previewExport', 'instrument', target);
+  assert.equal(await request('applyExport', fresh.previewToken), null);
+  assert.match(await readFile(target, 'utf8'), /instrumentLibrary/);
+  await assert.rejects(request('applyExport', fresh.previewToken), /expired/i);
+  for (const blocked of [
+    paths.databasePath,
+    paths.migrationStatePath,
+    paths.databasePath + '-wal',
+    ...[
+      'blue_code_repository.sqlite',
+      'blue_code_repository.sqlite-wal',
+      'blue_code_repository.sqlite-shm',
+      'blue_code_repository.sqlite-journal',
+      'blue-code-repository-state.json',
+      'program-settings.json',
+    ].map((name) => join(dirname(paths.databasePath), name)),
+    join(paths.legacyConfigurationDirectory, 'udoLibrary.xml'),
+  ]) {
+    await assert.rejects(request('previewExport', 'instrument', blocked), /managed profile files/i);
+  }
+  const hardLink = join(exportDirectory, 'database link.xml');
+  await link(paths.databasePath, hardLink);
+  await assert.rejects(request('previewExport', 'instrument', hardLink), /multiply linked path/i);
+  await rm(hardLink);
+  const arbitraryDatabase = join(exportDirectory, 'unrelated.xml');
+  query(arbitraryDatabase, (db) => db.exec('CREATE TABLE keep_me (value INTEGER)'));
+  const arbitraryBytes = await readFile(arbitraryDatabase);
+  await assert.rejects(
+    request('previewExport', 'instrument', arbitraryDatabase),
+    /cannot replace a SQLite database/i,
+  );
+  assert.deepEqual(await readFile(arbitraryDatabase), arbitraryBytes);
+
+  const all = await request('previewExport', 'all', exportDirectory);
+  assert.equal(all.outputs.length, 4);
+  assert.ok(all.outputs.every((output) => !output.overwritesExisting));
+  assert.equal(await request('applyExport', all.previewToken), null);
+  for (const { targetPath } of all.outputs) {
+    assert.ok(electron.parseRawXmlDocument(await readFile(targetPath, 'utf8')));
+  }
+});
+
+test('recovery refuses active leases, healthy stores, and newer or unrelated databases', async (t) => {
+  const paths = await profile();
+  const reader = await electronClient(t, paths);
+  const original = await reader.getSnapshot();
+  await assert.rejects(helper(t, paths, true).request('recoverFresh'), /locked/i);
+  assert.deepEqual(await reader.getSnapshot(), original);
+  await reader.close();
+  const active = helper(t, paths);
+  assert.deepEqual(await active.request('getSnapshot'), original);
+  await assert.rejects(helper(t, paths, true).request('recoverFresh'), /locked/i);
+  assert.deepEqual(await active.request('getSnapshot'), original);
+  await active.request('close');
+  await active.exited;
+  await assert.rejects(helper(t, paths, true).request('recoverFresh'), /can be opened/i);
+  query(paths.databasePath, (db) => db.exec('PRAGMA user_version = 999'));
+  const newer = await readFile(paths.databasePath);
+  await assert.rejects(helper(t, paths, true).request('recoverFresh'), /newer/i);
+  assert.deepEqual(await readFile(paths.databasePath), newer);
+
+  const foreign = await profile();
+  query(foreign.databasePath, (db) => db.exec('CREATE TABLE unrelated (value INTEGER)'));
+  const originalForeign = await readFile(foreign.databasePath);
+  await assert.rejects(helper(t, foreign, true).request('recoverFresh'), /unversioned/i);
+  assert.deepEqual(await readFile(foreign.databasePath), originalForeign);
+});
+
+async function assertPreserved(paths, original) {
+  const directory = dirname(paths.databasePath);
+  const files = await readdir(directory);
+  const matches = files.filter((name) =>
+    /^blue_libraries\.sqlite\.failed-\d+-[0-9a-f-]{36}$/i.test(name),
+  );
+  assert.equal(matches.length, 1);
+  assert.deepEqual(await readFile(join(directory, matches[0])), Buffer.from(original));
+}
+
+test('explicit recovery preserves damaged files, restores a verified backup, and skips fresh migration', async (t) => {
+  const original = 'Not a SQLite library database';
+  const paths = await profile();
+  await writeFile(paths.databasePath, original);
+  await assert.rejects(helper(t, paths).request('getSnapshot'), /not a database/i);
+  await writeFile(
+    join(paths.legacyConfigurationDirectory, 'userInstrumentLibrary.xml'),
+    legacyInstruments(),
+  );
+  const replacement = helper(t, paths, true);
+  const snapshot = await replacement.request('recoverFresh');
+  assert.equal(snapshot.itemCounts.instrument, 0);
+  await assertPreserved(paths, original);
+  assert.deepEqual(await replacement.request('getSnapshot'), snapshot);
+
+  const saved = await profile();
+  const backupOwner = await electronClient(t, saved);
+  const backupClient = helper(t, saved);
+  const root = await backupClient.request('getRoot', 'instrument');
+  const item = await backupClient.request('createItem', {
+    libraryType: 'instrument',
+    parentId: root.id,
+    displayName: 'Restored',
+    payloadXml: instrumentXml,
+  });
+  const damaged = await profile();
+  await writeFile(damaged.databasePath, original);
+  const restored = helper(t, damaged, true);
+  const recovered = await restored.request('recoverBackup', saved.databasePath);
+  assert.equal(recovered.itemCounts.instrument, 1);
+  assert.equal((await restored.request('getItemPayload', item.id)).payloadXml, instrumentXml);
+  await assertPreserved(damaged, original);
+  assert.equal((await backupOwner.getItemPayload(item.id)).payloadXml, instrumentXml);
+});
+
+test('recoverable missing store state accepts an empty backup and suppresses Java migration after reopen', async (t) => {
+  const damaged = await profile();
+  const active = await electronClient(t, damaged);
+  await active.close();
+  query(damaged.databasePath, (db) => db.exec('DELETE FROM library_store_state'));
+  const original = await readFile(damaged.databasePath);
+  await assert.rejects(helper(t, damaged).request('getSnapshot'), /missing store state/i);
+  await rm(damaged.migrationStatePath, { force: true });
+  await writeFile(
+    join(damaged.legacyConfigurationDirectory, 'userInstrumentLibrary.xml'),
+    legacyInstruments(),
+  );
+  const backup = await profile();
+  const empty = await electronClient(t, backup);
+  assert.equal((await empty.getSnapshot()).itemCounts.instrument, 0);
+  await empty.close();
+
+  const foreign = await profile();
+  await writeFile(foreign.databasePath, original);
+  query(foreign.databasePath, (db) => db.exec('DELETE FROM library_nodes'));
+  const foreignBytes = await readFile(foreign.databasePath);
+  await assert.rejects(helper(t, foreign, true).request('recoverFresh'), /unrecognized/i);
+  assert.deepEqual(await readFile(foreign.databasePath), foreignBytes);
+
+  const recovery = helper(t, damaged, true);
+  const snapshot = await recovery.request('recoverBackup', backup.databasePath);
+  assert.equal(snapshot.itemCounts.instrument, 0);
+  await assertPreserved(damaged, original);
+  await recovery.request('close');
+  await recovery.exited;
+  const reopened = await electronClient(t, damaged);
+  assert.equal((await reopened.getSnapshot()).itemCounts.instrument, 0);
 });

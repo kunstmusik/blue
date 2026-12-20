@@ -118,7 +118,7 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 - Keep [Project SoundObjects](../packages/blue-app/src/renderer/components/workbench/panels/SoundObjectLibraryPanel.tsx) separate from Libraries in 83–85, as registered in the [Window menu](../packages/blue-app/src/shared/workbench-menu.ts). Verify shared definitions, linked Instances and independent copies, propagation, safe deletion, transfer and undo through project history.
 - [Phase 84](specs/desktop-workbench/evidence.md#phase-84-user-library-editors) adds the four library item editors, organization and draft handling. Share the existing editors where possible. Verify Apply, Cancel, close, independent copies and concurrent project windows.
 - [Phase 85](specs/desktop-workbench/evidence.md#phase-85-library-transfers) connects contextual insertion, copy, cut, paste and drag-and-drop across project and user scopes, including the UDO transfers prepared in Phase 81. Verify destination eligibility, identity remapping, dependencies, undo and failed transfers.
-- Phase 86 covers import, export, name conflicts and storage recovery. Test malformed resources, external changes and interrupted writes. Protect both the original and any recoverable draft.
+- [Phase 86](specs/desktop-workbench/evidence.md#phase-86-library-exchange-and-recovery) covers import, export, name conflicts and storage recovery. Test malformed resources, external changes and interrupted writes. Protect both the original and any recoverable draft.
 
 ### Orchestra and project authoring
 
@@ -150,6 +150,14 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 - Schedule [live effects](../specs/130-live-mixer-effects/contracts/mixer-revision.md), [Orchestra replacement](../specs/131-dynamic-orchestra-crud/contracts/engine.md) and [routing](../specs/132-dynamic-mixer-routing/contracts/engine.md) independently. An effect needs a qualified insertion site. Replacing an instrument needs a compatible shared session and reserved definitions. Routing needs the mixer contract and its own routing and automation capabilities. Require real audio, rejection and recovery for each.
 
 - For Windows, qualify the engine server over Electron’s loopback TCP transport. Verify startup, stop/replay, process ownership, controls, meters and scheduling. Diagnose unsupported platforms before library discovery. Qualify or distribute a reviewed libzmq build before relaxing the exact 4.3.5 requirement.
+
+### Post-parity — Native Unified Library storage and migrations
+
+Keep Electron and GPUI on the same writable `blue_libraries.sqlite` and profile throughout the transition. This milestone is independent of the broader Node and pnpm decision.
+
+1. Add a read-only `rusqlite` repository in `blue-host` behind the existing [library API](../rust/crates/blue-host/src/libraries.rs) and GPUI worker. Open an Electron-created profile first. Share the [v1 SQL](../packages/blue-app/src/main/unified-library/schema.ts), fixed roots, constraints and indexes. Keep `user_version` at 2 through cutover, including the [Machine metadata migration](../packages/blue-app/src/main/unified-library/migrate-machine-library-metadata.ts), rollback and refusal of foreign or newer databases. Keep SQLite outside portable Rust and WASM.
+2. Match the [repository](../packages/blue-app/src/main/unified-library/repository.ts) for writes, XML classification, canonical hashes, search normalization, ordering, optimistic revisions and import audits. Compare live TypeScript fixtures and retain original payload bytes and unsupported entries. Port legacy import, exchange and recovery with the same [startup protocol](../packages/blue-app/src/main/unified-library/startup.ts), `blue-libraries-state.json`, startup lock, lifetime lease, WAL, busy handling and transactions. Verify SQLite backups before recovery.
+3. Extend [interoperability tests](../rust/libraries/storage.test.mjs) to run independent Electron → Rust → Electron and Rust → Electron → Rust reads and writes on the same disposable profile. Exercise fresh, v1 and v2 databases, migration rollback, stale edits, concurrent opens and writes, exactly-once import and recovery with active peers. Only then remove the GPUI helper and its packaged Node requirement. Electron can keep its client. Coordinate subsequent schema changes while both applications can write.
 
 ## Carry forward
 

@@ -592,3 +592,19 @@ fn library_pending_copy_and_unresolved_dependencies_never_expose_old_xml(cx: &mu
     });
     assert!(requests.borrow().is_empty());
 }
+
+#[gpui::test]
+fn library_current_export_respects_filter_and_visible_selection(cx: &mut TestAppContext) {
+    let (panel, mut view, _) = organization_fixture(cx);
+    view.update(|_, cx| {
+        panel.update(cx, |this, _| {
+            this.selected = Some("root".into());
+            assert_eq!(this.current_library(), Some(LibraryType::Udo));
+            this.filter = Some(LibraryType::Effect);
+            assert_eq!(this.current_library(), Some(LibraryType::Effect));
+            this.filter = None;
+            this.rows.clear();
+            assert_eq!(this.current_library(), None);
+        })
+    });
+}

@@ -50,6 +50,111 @@ fn comments(item: &Entity<Item>, view: &mut VisualTestContext, text: &'static st
     view.run_until_parked();
 }
 
+fn click_conflict_control(view: &mut VisualTestContext, selector: &'static str) {
+    let center = view
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"))
+        .center();
+    view.simulate_click(center, gpui::Modifiers::default());
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn library_conflict_cancel_failed_reload_and_stale_callback_preserve_the_draft(
+    cx: &mut TestAppContext,
+) {
+    use blue_host::libraries::{Profile, Runtime};
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path();
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let first = super::tests::user_node();
+    let item = view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let panels = owner.library_panels().unwrap();
+            panels.user.update(cx, |user, _| {
+                user.use_disposable(
+                    Runtime {
+                        node: path.join("missing-node"),
+                        helper: path.join("missing-helper"),
+                    },
+                    Profile::at(path, path).unwrap(),
+                );
+            });
+            owner.present_item(content(first.clone()), window, cx);
+            panels.item.clone()
+        })
+    });
+    view.run_until_parked();
+    comments(&item, &mut view, "keep this unsaved conflict draft");
+    let ticket = view.update(|window, cx| {
+        item.update(cx, |editor, cx| {
+            editor.note_library_conflict(window, cx, true);
+            editor.request
+        })
+    });
+    view.run_until_parked();
+    assert!(view.debug_bounds("library-item-conflict-dialog").is_some());
+
+    click_conflict_control(&mut view, "library-item-conflict-cancel");
+    cx.read(|cx| {
+        assert!(item.read(cx).has_library_conflict());
+        assert!(item.read(cx).dirty(cx));
+    });
+    assert!(view.debug_bounds("library-item-conflict-dialog").is_none());
+
+    click_conflict_control(&mut view, "library-resolve-conflict");
+    view.update(|window, cx| {
+        item.update(cx, |editor, cx| {
+            editor.respond_to_conflict(ticket, true, window, cx);
+            assert!(!editor.busy);
+        });
+    });
+    assert!(view.debug_bounds("library-item-conflict-dialog").is_some());
+    click_conflict_control(&mut view, "library-item-conflict-reload");
+    cx.read(|cx| {
+        let editor = item.read(cx);
+        assert!(!editor.busy);
+        assert!(editor.has_library_conflict());
+        assert!(editor.reload_failed, "{:?}", editor.notice);
+        assert_eq!(editor.content.as_ref().unwrap().xml, XML);
+        assert!(
+            editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .values(cx)
+                .iter()
+                .any(|(_, value)| value == "keep this unsaved conflict draft")
+        );
+    });
+
+    click_conflict_control(&mut view, "library-resolve-conflict");
+    let dismissed = cx.read(|cx| item.read(cx).request);
+    let mut other = first.clone();
+    other.id = "another-item".into();
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.present_item(content(other), window, cx);
+        });
+    });
+    view.run_until_parked();
+    view.update(|window, cx| {
+        item.update(cx, |editor, cx| {
+            editor.respond_to_conflict(dismissed, true, window, cx);
+            assert!(!editor.busy);
+            assert!(!editor.has_library_conflict());
+            assert_eq!(
+                editor.content.as_ref().unwrap().user_id(),
+                Some("another-item")
+            );
+            assert_eq!(editor.parked.len(), 1);
+            assert_eq!(editor.parked[0].content.user_id(), Some(first.id.as_str()));
+        });
+    });
+    assert!(view.debug_bounds("library-item-conflict-dialog").is_none());
+}
+
 #[gpui::test]
 fn library_retains_dirty_drafts_by_id_and_vetoes_close_until_reverted(cx: &mut TestAppContext) {
     let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
@@ -119,9 +224,11 @@ fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContex
         .unwrap();
     let (_d1, a, mut first) = test_support::open_score(cx, test_support::SINE, true);
     let (_d2, b, mut second) = test_support::open_score(cx, test_support::SINE, true);
+    let (_d3, c, mut third) = test_support::open_score(cx, test_support::SINE, true);
     for (shell, view, text, stale) in [
         (&a, &mut first, "winner", false),
         (&b, &mut second, "retained", true),
+        (&c, &mut third, "edited again", true),
     ] {
         let editor = view.update(|window, cx| {
             shell.update(cx, |owner, cx| {
@@ -170,8 +277,22 @@ fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContex
         assert_eq!(after.display_name, "Alias");
         assert_eq!(after.revision, node.revision + 1);
         if stale {
-            view.update(|window, cx| editor.update(cx, |item, cx| item.revert(window, cx)));
-            view.run_until_parked();
+            assert!(view.debug_bounds("library-item-conflict-dialog").is_some());
+            click_conflict_control(view, "library-item-conflict-cancel");
+            assert!(cx.read(|cx| editor.read(cx).dirty(cx)));
+            assert!(
+                client
+                    .get_item_payload(&node.id)
+                    .unwrap()
+                    .payload_xml
+                    .contains("winner")
+            );
+            if text == "edited again" {
+                comments(&editor, view, "original");
+                assert!(!cx.read(|cx| editor.read(cx).dirty(cx)));
+            }
+            click_conflict_control(view, "library-resolve-conflict");
+            click_conflict_control(view, "library-item-conflict-reload");
             cx.read(|cx| {
                 let item = editor.read(cx);
                 assert!(!item.dirty(cx), "{:?}", item.notice);

@@ -1,7 +1,6 @@
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { StringDecoder } from 'node:string_decoder';
 import { SaxesParser } from 'saxes';
 import {
   LEGACY_LIBRARY_FORMATS,
@@ -51,7 +50,7 @@ interface PendingManualPreview {
   readonly sources: readonly {
     readonly preview: ManualImportSourcePreview;
     readonly plan?: LegacyLibraryDocumentPlan;
-    readonly folderResolutionPaths?: Readonly<Record<string, string>>;
+    readonly folderResolutionKeys?: Readonly<Record<string, string>>;
   }[];
 }
 
@@ -74,9 +73,14 @@ export interface LibraryExportPreflight {
   readonly unrepresentableCount: 0;
 }
 
+export class UnconfirmedLibraryExchangeError extends Error {}
+
 export function commitAtomicExport(
   outputs: readonly AtomicExportOutput[],
-  options: { readonly failAfterPromotions?: number } = {},
+  options: {
+    readonly failAfterPromotions?: number;
+    readonly validateDestinations?: () => void;
+  } = {},
 ): void {
   if (outputs.length === 0) return;
   const transactionId = randomUUID();
@@ -116,6 +120,7 @@ export function commitAtomicExport(
       }),
       'utf8',
     );
+    options.validateDestinations?.();
     for (const output of prepared) {
       if (output.existed) {
         fs.renameSync(output.targetPath, output.backupPath);
@@ -128,22 +133,34 @@ export function commitAtomicExport(
       if (options.failAfterPromotions === promoted.length)
         throw new Error('Injected export promotion failure');
     }
+  } catch (error) {
+    try {
+      for (const output of promoted.reverse()) {
+        if (fs.existsSync(output.targetPath)) fs.unlinkSync(output.targetPath);
+      }
+      for (const output of backedUp.reverse()) {
+        if (fs.existsSync(output.backupPath)) fs.renameSync(output.backupPath, output.targetPath);
+      }
+      for (const output of prepared) {
+        if (fs.existsSync(output.stagedPath)) fs.unlinkSync(output.stagedPath);
+      }
+      if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
+    } catch (cleanupError) {
+      throw new UnconfirmedLibraryExchangeError('Library export rollback was incomplete.', {
+        cause: cleanupError,
+      });
+    }
+    throw error;
+  }
+  // All destinations have been published. A cleanup failure must not roll
+  // those files back after some of their originals have been removed.
+  try {
     for (const output of backedUp) fs.unlinkSync(output.backupPath);
     fs.unlinkSync(journalPath);
   } catch (error) {
-    for (const output of promoted.reverse()) {
-      if (fs.existsSync(output.targetPath)) fs.unlinkSync(output.targetPath);
-    }
-    for (const output of backedUp.reverse()) {
-      if (fs.existsSync(output.backupPath)) fs.renameSync(output.backupPath, output.targetPath);
-    }
-    for (const output of prepared) {
-      if (fs.existsSync(output.stagedPath)) fs.unlinkSync(output.stagedPath);
-      if (fs.existsSync(output.backupPath) && !fs.existsSync(output.targetPath))
-        fs.renameSync(output.backupPath, output.targetPath);
-    }
-    if (fs.existsSync(journalPath)) fs.unlinkSync(journalPath);
-    throw error;
+    throw new UnconfirmedLibraryExchangeError('Library export completed with incomplete cleanup.', {
+      cause: error,
+    });
   }
 }
 
@@ -265,7 +282,16 @@ export function createLegacyLibraryStream(source: XmlSource) {
 
 async function readLegacyLibrarySource(sourcePath: string) {
   const hash = createHash('sha256');
-  const decoder = new StringDecoder('utf8');
+  // Keep a leading UTF-8 BOM as the previous streaming reader did so
+  // the text hash stays stable for valid legacy files.
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+  const decode = (chunk?: Buffer) => {
+    try {
+      return decoder.decode(chunk, { stream: chunk !== undefined });
+    } catch (cause) {
+      throw new Error('Library XML must contain valid UTF-8.', { cause });
+    }
+  };
   const parser = createLegacyLibraryStream({
     kind: 'library',
     label: sourcePath,
@@ -276,7 +302,7 @@ async function readLegacyLibrarySource(sourcePath: string) {
     hash.update(chunk);
     if (parseError !== undefined) continue;
     try {
-      parser.write(decoder.write(chunk));
+      parser.write(decode(chunk));
     } catch (error) {
       parseError = error;
     }
@@ -284,7 +310,7 @@ async function readLegacyLibrarySource(sourcePath: string) {
   const sourceHash = hash.digest('hex');
   try {
     if (parseError !== undefined) throw parseError;
-    parser.write(decoder.end());
+    parser.write(decode());
     return { sourceHash, plan: parser.finish() };
   } catch (error) {
     return { sourceHash, error };
@@ -371,18 +397,18 @@ export class UnifiedLibraryImportExportService {
     const sources: {
       preview: ManualImportSourcePreview;
       plan?: LegacyLibraryDocumentPlan;
-      folderResolutionPaths?: Readonly<Record<string, string>>;
+      folderResolutionKeys?: Readonly<Record<string, string>>;
     }[] = [];
-    for (const sourcePath of sourcePaths) {
+    for (const [sourceIndex, sourcePath] of sourcePaths.entries()) {
       const source = await readLegacyLibrarySource(sourcePath);
       const { sourceHash } = source;
       try {
         if ('error' in source) throw source.error;
         const { plan } = source;
-        const conflicts = await this.analyzeManualPlan(plan, sourceHash);
+        const conflicts = await this.analyzeManualPlan(plan, sourceIndex);
         sources.push({
           plan,
-          folderResolutionPaths: conflicts.folderResolutionPaths,
+          folderResolutionKeys: conflicts.folderResolutionKeys,
           preview: {
             sourcePath,
             sourceHash,
@@ -430,6 +456,7 @@ export class UnifiedLibraryImportExportService {
   async executeManualImport(
     previewToken: string,
     folderSelections: Readonly<Record<string, string>> = {},
+    expectedContentRevision?: number,
   ): Promise<ManualLibraryImportResult> {
     const pending = this.takeManualPreview(previewToken);
     if (!pending || pending.expiresAt <= Date.now()) throw new Error('Import preview expired');
@@ -438,7 +465,18 @@ export class UnifiedLibraryImportExportService {
     this.operationActive = true;
     const batchId = randomUUID();
     const startedAt = new Date().toISOString();
+    let batchStarted = false;
     try {
+      const knownConflicts = new Set(
+        pending.sources.flatMap((source) =>
+          source.preview.folderConflicts.map((conflict) => conflict.conflictId),
+        ),
+      );
+      for (const conflictId of Object.keys(folderSelections)) {
+        if (!knownConflicts.has(conflictId)) {
+          throw new Error('Unknown import folder choice. Review the selected sources again.');
+        }
+      }
       for (const source of pending.sources) {
         if ((await hashFile(source.preview.sourcePath)) !== source.preview.sourceHash) {
           throw new Error(`Import source changed after preview: ${source.preview.sourcePath}`);
@@ -460,7 +498,9 @@ export class UnifiedLibraryImportExportService {
         mode: 'manualXmlFiles',
         sourceCount: pending.sources.length,
         startedAt,
+        expectedContentRevision,
       });
+      batchStarted = true;
       let createdNodeCount = 0;
       let exactDuplicateCount = 0;
       let aliasCount = 0;
@@ -482,9 +522,10 @@ export class UnifiedLibraryImportExportService {
         }
         try {
           const folderResolutions = Object.fromEntries(
-            Object.entries(source.folderResolutionPaths ?? {}).map(
-              ([conflictId, resolutionPath]) => [resolutionPath, folderSelections[conflictId]!],
-            ),
+            Object.entries(source.folderResolutionKeys ?? {}).map(([conflictId, resolutionKey]) => [
+              resolutionKey,
+              folderSelections[conflictId]!,
+            ]),
           );
           const result = await this.repository.importLegacyDocument({
             batchId,
@@ -494,7 +535,9 @@ export class UnifiedLibraryImportExportService {
             plan: source.plan,
             conflictPolicy: 'merge',
             folderResolutions,
+            expectedContentRevision,
           });
+          if (expectedContentRevision !== undefined) expectedContentRevision += 1;
           createdNodeCount += result.createdNodeIds.length;
           exactDuplicateCount += result.exactDuplicateCount;
           aliasCount += result.aliasCount;
@@ -535,6 +578,16 @@ export class UnifiedLibraryImportExportService {
         aliasCount,
         diagnostics: pending.sources.flatMap((source) => source.preview.diagnostics ?? []),
       };
+    } catch (error) {
+      if (batchStarted) {
+        throw new UnconfirmedLibraryExchangeError(
+          'Library import may have published some sources.',
+          {
+            cause: error,
+          },
+        );
+      }
+      throw error;
     } finally {
       this.operationActive = false;
     }
@@ -555,6 +608,7 @@ export class UnifiedLibraryImportExportService {
     libraryType: LibraryType,
     targetPath: string,
     approve: (preflight: LibraryExportPreflight) => Promise<boolean> = async () => true,
+    validateDestinations?: () => void,
   ): Promise<boolean> {
     if (this.operationActive)
       throw new Error('A library interchange operation is already in progress');
@@ -577,7 +631,7 @@ export class UnifiedLibraryImportExportService {
         }))
       )
         return false;
-      commitAtomicExport([{ targetPath, contents }]);
+      commitAtomicExport([{ targetPath, contents }], { validateDestinations });
       return true;
     } finally {
       this.operationActive = false;
@@ -587,6 +641,7 @@ export class UnifiedLibraryImportExportService {
   async exportAll(
     destinationDirectory: string,
     approve: (preflight: LibraryExportPreflight) => Promise<boolean> = async () => true,
+    validateDestinations?: () => void,
   ): Promise<boolean> {
     if (this.operationActive)
       throw new Error('A library interchange operation is already in progress');
@@ -608,7 +663,7 @@ export class UnifiedLibraryImportExportService {
         });
       }
       if (!(await approve({ outputs: summaries, unrepresentableCount: 0 }))) return false;
-      commitAtomicExport(outputs);
+      commitAtomicExport(outputs, { validateDestinations });
       return true;
     } finally {
       this.operationActive = false;
@@ -828,74 +883,69 @@ export class UnifiedLibraryImportExportService {
 
   private async analyzeManualPlan(
     plan: LegacyLibraryDocumentPlan,
-    sourceHash: string,
+    sourceIndex: number,
   ): Promise<{
     exactDuplicateCount: number;
     aliasConflictCount: number;
     ambiguousFolderCount: number;
     folderConflicts: ManualImportSourcePreview['folderConflicts'];
-    folderResolutionPaths: Readonly<Record<string, string>>;
+    folderResolutionKeys: Readonly<Record<string, string>>;
   }> {
     let exactDuplicateCount = 0;
     let aliasConflictCount = 0;
     const folderConflicts: ManualImportSourcePreview['folderConflicts'][number][] = [];
-    const folderResolutionPaths: Record<string, string> = {};
+    const folderResolutionKeys: Record<string, string> = {};
     const root = await this.repository.getRoot(plan.libraryType);
     const walk = async (
-      parentIds: readonly string[],
+      parentId: string,
       children: readonly LegacyLibraryTreeNode[],
       sourceBreadcrumb: readonly string[],
       sourceIndices: readonly number[],
+      countItems: boolean,
     ): Promise<void> => {
-      const siblingGroups = await Promise.all(
-        parentIds.map((parentId) => this.repository.listChildren(parentId)),
-      );
-      const parentId = parentIds.length === 1 ? parentIds[0] : undefined;
+      const siblings = await this.repository.listChildren(parentId);
       let itemHashes: Set<string> | undefined;
       let itemNames: Set<string> | undefined;
       for (const [childIndex, child] of children.entries()) {
         const childIndices = [...sourceIndices, childIndex];
         if (child.kind === 'folder') {
-          const matches = siblingGroups.flatMap((siblings) =>
-            siblings.filter(
-              (candidate) =>
-                candidate.nodeKind === 'folder' && candidate.displayName === child.name,
-            ),
+          const matches = siblings.filter(
+            (candidate) => candidate.nodeKind === 'folder' && candidate.displayName === child.name,
           );
-          const uniqueMatches = [
-            ...new Map(matches.map((candidate) => [candidate.id, candidate])).values(),
-          ];
           const childBreadcrumb = [...sourceBreadcrumb, child.name];
-          if (uniqueMatches.length > 1) {
-            const resolutionPath = childIndices.join('.');
-            const conflictId = `${sourceHash}:${resolutionPath}`;
-            folderResolutionPaths[conflictId] = resolutionPath;
+          if (matches.length > 1) {
+            // A choice applies only within the named destination parent. Same-name
+            // folders in different parents are independent, unique destinations.
+            const resolutionKey = `${parentId}:${childIndices.join('.')}`;
+            const conflictId = `${sourceIndex}:${resolutionKey}`;
+            folderResolutionKeys[conflictId] = resolutionKey;
             folderConflicts.push({
               conflictId,
               sourceBreadcrumb: childBreadcrumb,
               candidates: await Promise.all(
-                uniqueMatches.map(async (candidate) => ({
+                matches.map(async (candidate) => ({
                   nodeId: candidate.id,
                   breadcrumb: await this.repository.getBreadcrumb(candidate.id),
                 })),
               ),
             });
           }
-          if (uniqueMatches.length > 0) {
+          for (const candidate of matches) {
             await walk(
-              uniqueMatches.map((candidate) => candidate.id),
+              candidate.id,
               child.children,
               childBreadcrumb,
               childIndices,
+              countItems && matches.length === 1,
             );
           }
           continue;
         }
-        if (parentId === undefined) continue;
+        if (!countItems) continue;
         if (!itemHashes || !itemNames) {
           itemHashes = new Set(await this.repository.listChildItemHashes(parentId));
           itemNames = new Set(
-            (siblingGroups[0] ?? [])
+            siblings
               .filter((sibling) => sibling.nodeKind === 'item')
               .map((sibling) => sibling.displayName),
           );
@@ -904,13 +954,13 @@ export class UnifiedLibraryImportExportService {
         else if (itemNames.has(child.displayName)) aliasConflictCount += 1;
       }
     };
-    await walk([root.id], plan.root.children, [plan.root.name], []);
+    await walk(root.id, plan.root.children, [plan.root.name], [], true);
     return {
       exactDuplicateCount,
       aliasConflictCount,
       ambiguousFolderCount: folderConflicts.length,
       folderConflicts,
-      folderResolutionPaths,
+      folderResolutionKeys,
     };
   }
 
@@ -981,6 +1031,10 @@ export class UnifiedLibraryImportExportService {
       diagnostics: [],
       sourceRawHash: '',
     };
+  }
+
+  discardManualPreview(token: string): void {
+    this.takeManualPreview(token);
   }
 
   private takeManualPreview(token: string): PendingManualPreview | undefined {

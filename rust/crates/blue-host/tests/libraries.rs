@@ -1,4 +1,7 @@
-use blue_host::libraries::{Client, Error, LibraryType, NodeKind, Profile, Runtime, SupportStatus};
+use blue_host::libraries::{
+    Client, Error, ExportScope, ImportStatus, LibraryType, NodeKind, Profile, RecoveryAction,
+    Runtime, SupportStatus,
+};
 use std::{
     env, fs,
     path::PathBuf,
@@ -228,6 +231,82 @@ fn real_helper_guards_library_edits_and_subtrees() {
     assert_eq!(other.get_item_payload(&copy.id).unwrap().payload_xml, draft);
     client.close().unwrap();
     other.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires explicit BLUE_LIBRARY_NODE and BLUE_LIBRARY_HELPER paths"]
+fn real_helper_exchanges_and_recovers_disposable_profiles() {
+    let temp = TempProfile::new();
+    let profile = temp.paths();
+    fs::create_dir(&profile.legacy).unwrap();
+    let runtime = Runtime {
+        node: env::var_os("BLUE_LIBRARY_NODE").unwrap().into(),
+        helper: env::var_os("BLUE_LIBRARY_HELPER").unwrap().into(),
+    };
+    let timeout = Duration::from_secs(30);
+    let (mut client, initial) = Client::open(&runtime, &profile, timeout, Arc::default()).unwrap();
+    let source = temp.0.join("original instruments.xml");
+    fs::write(
+        &source,
+        format!(r#"<instrumentLibrary><instrumentCategory categoryName="Instruments" isRoot="true">{INSTRUMENT}</instrumentCategory></instrumentLibrary>"#),
+    ).unwrap();
+    let preview = client.preview_import(&[source]).unwrap();
+    assert_eq!(preview.content_revision, initial.content_revision);
+    assert_eq!(preview.sources[0].item_count, 1);
+    assert_eq!(
+        preview.sources[0].library_type,
+        Some(LibraryType::Instrument)
+    );
+    assert_eq!(client.get_snapshot().unwrap(), initial);
+    let result = client
+        .apply_import(&preview.preview_token, &Default::default())
+        .unwrap();
+    assert_eq!(result.status, ImportStatus::Completed);
+    assert_eq!(result.created_node_count, 1);
+    let destination = temp.0.join("exported instruments.xml");
+    let export = client
+        .preview_export(ExportScope::Current(LibraryType::Instrument), &destination)
+        .unwrap();
+    assert_eq!(export.outputs[0].target_path, destination);
+    assert!(!export.outputs[0].overwrites_existing);
+    assert!(!destination.exists());
+    client.apply_export(&export.preview_token).unwrap();
+    assert!(
+        fs::read_to_string(destination)
+            .unwrap()
+            .contains(INSTRUMENT)
+    );
+
+    let failed = TempProfile::new();
+    let failed_profile = failed.paths();
+    fs::create_dir(&failed_profile.legacy).unwrap();
+    let bad = b"Damaged SQLite library";
+    fs::write(&failed_profile.database, bad).unwrap();
+    assert!(matches!(
+        Client::recover(
+            &runtime,
+            &failed_profile,
+            timeout,
+            Arc::default(),
+            RecoveryAction::Retry
+        ),
+        Err(Error::Rejected(_))
+    ));
+    let (restored, snapshot) = Client::recover(
+        &runtime,
+        &failed_profile,
+        timeout,
+        Arc::default(),
+        RecoveryAction::Restore(&profile.database),
+    )
+    .unwrap();
+    assert_eq!(snapshot.item_counts.instrument, 1);
+    assert!(fs::read_dir(&failed.0).unwrap().flatten().any(|entry| {
+        entry.file_name().to_string_lossy().contains(".failed-")
+            && fs::read(entry.path()).is_ok_and(|bytes| bytes == bad)
+    }));
+    restored.close().unwrap();
+    client.close().unwrap();
 }
 
 #[cfg(unix)]

@@ -42,6 +42,18 @@ app is open. Quit older Electron builds before migrating or recovering a
 profile. Those builds do not take the new locks. Java import reads the four
 legacy sources in `~/.blue` and preserves the originals.
 
+Use the Libraries menu to review a file import or a Java configuration
+directory, or export the current type or all four libraries. Check target
+paths before confirming. Save or revert pending Library Item edits first.
+If another window saved the item, Cancel keeps your draft. Resolve conflict
+lets you reload the latest saved version and discard your draft. Saving a
+user library item writes to SQLite independently of saving the project.
+
+If opening fails, retry after closing other clients. For a damaged database
+you can restore a backup or create a fresh library after confirmation.
+Recovery preserves the damaged files. To import Java libraries again,
+use the directory import action after recovery.
+
 Use the [filtered workspace install](../../rust/README.md#run-from-the-repository-root)
 and `pnpm rust:ui` to build and locate the helper. For Cargo launches, run
 `pnpm rust:libraries:build` from the repository root and set

@@ -875,8 +875,10 @@ export class UnifiedLibraryRepository {
     readonly mode: 'automatic' | 'manualJavaFolder' | 'manualXmlFiles';
     readonly sourceCount: number;
     readonly startedAt: string;
+    readonly expectedContentRevision?: number;
   }): void {
     this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       this.readStatement(
         `
         INSERT INTO import_batches (id, mode, status, started_at, source_count)
@@ -894,8 +896,10 @@ export class UnifiedLibraryRepository {
     readonly plan: LegacyLibraryDocumentPlan;
     readonly conflictPolicy?: 'preserve' | 'merge';
     readonly folderResolutions?: Readonly<Record<string, string>>;
+    readonly expectedContentRevision?: number;
   }): RepositoryImportSourceResult {
     return this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       const root = this.getRoot(input.plan.libraryType);
       const createdNodeIds: string[] = [];
       let exactDuplicateCount = 0;
@@ -938,7 +942,8 @@ export class UnifiedLibraryRepository {
               return;
             }
             if (matches.length > 1) {
-              const selectedNodeId = input.folderResolutions?.[sourceIndices.join('.')];
+              const selectedNodeId =
+                input.folderResolutions?.[`${parentId}:${sourceIndices.join('.')}`];
               const selected = matches.find((candidate) => candidate.id === selectedNodeId);
               if (!selected) throw new Error(`Ambiguous destination folder: ${child.name}`);
               child.children.forEach((nested, index) =>

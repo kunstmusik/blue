@@ -6,11 +6,14 @@ import {
   stableTextHash,
 } from '../../packages/blue-data/src/libraries/library-payload-adapters';
 import { parseRawXmlDocument } from '../../packages/blue-data/src/libraries/raw-xml-document';
+import { UnconfirmedLibraryExchangeError } from '../../packages/blue-app/src/main/unified-library/import-export-service';
 import { LibraryMigrationStateStore } from '../../packages/blue-app/src/main/unified-library/migration-state-store';
 import type { LibraryType } from '../../packages/blue-app/src/shared/unified-library';
 import type { RepositoryItemPayloadInput } from '../../packages/blue-app/src/main/unified-library/repository';
 import { UnifiedLibraryRepositoryClient } from '../../packages/blue-app/src/main/unified-library/repository-client';
 import { openUnifiedLibraryRepository } from '../../packages/blue-app/src/main/unified-library/startup';
+import { absolutePath, Exchange } from './exchange';
+import { recoverLibrary } from './recovery';
 
 const version = 1;
 const maxLineBytes = 16 * 1024 * 1024;
@@ -25,6 +28,10 @@ const mutations = new Set([
   'reorderNode',
   'duplicateNode',
   'deleteNode',
+  'applyImport',
+  'applyExport',
+  'recoverFresh',
+  'recoverBackup',
 ]);
 
 function readPaths(args: readonly string[]) {
@@ -262,6 +269,7 @@ async function dispatch(
   operation: string,
   args: readonly unknown[],
   migrationWarning: string | undefined,
+  exchange: Exchange,
 ): Promise<unknown> {
   switch (operation) {
     case 'getSnapshot': {
@@ -353,6 +361,26 @@ async function dispatch(
       checkReplySize(ids, 'The library deletion receipt exceeds the 16 MiB reply limit.');
       return client.deleteNode(nodeId, revision, ids, content);
     }
+    case 'previewImport':
+      count(args, 1);
+      if (!Array.isArray(args[0])) throw new Error('Expected a list of library sources.');
+      return exchange.previewImport(args[0].map(absolutePath));
+    case 'applyImport': {
+      count(args, 2);
+      const selections = Object.fromEntries(
+        Object.entries(record(args[1])).map(([key, value]) => [key, string(value)]),
+      );
+      return exchange.applyImport(string(args[0]), selections);
+    }
+    case 'previewExport':
+      count(args, 2);
+      return exchange.previewExport({
+        scope: args[0] === 'all' ? 'all' : libraryType(args[0]),
+        path: absolutePath(args[1]),
+      });
+    case 'applyExport':
+      count(args, 1);
+      return exchange.applyExport(string(args[0]));
     case 'close':
       count(args, 0);
       await client.close();
@@ -401,18 +429,27 @@ async function reply(id: number, result: Result, writeMayHaveCommitted: boolean)
 }
 
 async function start() {
-  const { databasePath, ...options } = readPaths(process.argv.slice(2));
+  const args = process.argv.slice(2);
+  // A replacement starts in its own mode. Ordinary opening may run migration,
+  // so that path must never run before the owner requests recovery.
+  const recoveryOnly = args[0] === '--recover';
+  const profile = readPaths(recoveryOnly ? args.slice(1) : args);
+  const { databasePath, ...options } = profile;
   // Keep the failure until the initial getSnapshot request can receive a correlated reply.
-  const startup = await openUnifiedLibraryRepository(
-    databasePath,
-    options,
-    UnifiedLibraryRepositoryClient.openInline,
-  ).then(
-    ({ client }) => ({ client, error: null }),
-    (error: unknown) => ({ client: null, error }),
-  );
+  const startup = recoveryOnly
+    ? { client: null, error: null }
+    : await openUnifiedLibraryRepository(
+        databasePath,
+        options,
+        UnifiedLibraryRepositoryClient.openInline,
+      ).then(
+        ({ client }) => ({ client, error: null }),
+        (error: unknown) => ({ client: null, error }),
+      );
+  let client = startup.client;
+  let exchange = client ? new Exchange(client, profile) : null;
   try {
-    const migrationWarning = startup.client
+    const migrationWarning = client
       ? describeMigrationWarning(options.migrationStatePath)
       : undefined;
     for await (const value of readRequests()) {
@@ -426,21 +463,35 @@ async function start() {
         if (request.version !== version) throw new Error('Unsupported library protocol version.');
         if (!Array.isArray(request.args)) throw new Error('Expected a library argument array.');
         const operation = string(request.operation);
-        if (!startup.client) throw startup.error;
         writeMayHaveCommitted = mutations.has(operation);
-        result = {
-          ok: true,
-          value: await dispatch(startup.client, operation, request.args, migrationWarning),
-        };
-        close = operation === 'close';
+        if (operation === 'recoverFresh' || operation === 'recoverBackup') {
+          if (!recoveryOnly || client)
+            throw new Error('Recovery requires a separate library helper.');
+          count(request.args, operation === 'recoverFresh' ? 0 : 1);
+          const backup = operation === 'recoverBackup' ? absolutePath(request.args[0]) : undefined;
+          const recovered = await recoverLibrary(profile, backup);
+          client = recovered.client;
+          exchange = new Exchange(client, profile);
+          result = { ok: true, value: recovered.repository };
+        } else {
+          if (!client || !exchange)
+            throw startup.error ?? new Error('A recovery request is required.');
+          result = {
+            ok: true,
+            value: await dispatch(client, operation, request.args, migrationWarning, exchange),
+          };
+          close = operation === 'close';
+        }
       } catch (error) {
+        if (error instanceof UnconfirmedLibraryExchangeError) throw error;
         result = { ok: false, error: message(error) };
       }
       await reply(id, result, writeMayHaveCommitted);
-      if (!startup.client || close) return;
+      if (!client || close) return;
     }
   } finally {
-    await startup.client?.close();
+    exchange?.dispose();
+    await client?.close();
   }
 }
 

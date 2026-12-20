@@ -1,4 +1,9 @@
-use super::{Libraries, Row, type_label, worker::TYPES};
+use super::{
+    Libraries, Row,
+    exchange::{Action as Exchange, Requested},
+    type_label,
+    worker::TYPES,
+};
 use crate::style::{palette, unit};
 use blue_host::libraries::{LibraryType, NodeKind};
 use gpui_kit::{
@@ -46,7 +51,9 @@ impl Render for Libraries {
             .text_color(rgb(palette::FOREGROUND))
             .text_size(unit(13.))
             .line_height(unit(17.))
-            .child(self.toolbar(window, cx))
+            .when(self.failure.is_none(), |panel| {
+                panel.child(self.toolbar(window, cx))
+            })
             .when_some(self.warning.clone(), |this, warning| {
                 this.child(
                     div()
@@ -59,25 +66,12 @@ impl Render for Libraries {
                 )
             })
             .when_some(self.failure.clone(), |this, error| {
-                this.child(
-                    div()
-                        .debug_selector(|| "library-browse-failure".into())
-                        .flex_none()
-                        .p(unit(10.))
-                        .text_color(rgb(palette::DANGER))
-                        .child(error)
-                        .child(
-                            Button::new("library-retry")
-                                .ghost()
-                                .mt(unit(4.))
-                                .px(unit(7.))
-                                .label("Retry")
-                                .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                        ),
-                )
+                this.child(self.recovery_view(error, cx))
             })
             .when_some(
-                self.organization_status().map(str::to_owned),
+                self.organization_status()
+                    .or_else(|| self.exchange_status())
+                    .map(str::to_owned),
                 |pane, message| {
                     pane.child(
                         div()
@@ -90,57 +84,59 @@ impl Render for Libraries {
                     )
                 },
             )
-            .child(
-                div()
-                    .id("library-tree")
-                    .debug_selector(|| "library-tree".into())
-                    .role(Role::Tree)
-                    .aria_label(if self.query.is_empty() {
-                        "User libraries"
-                    } else {
-                        "Library search results"
-                    })
-                    .when(self.rows.is_empty(), |tree| {
-                        tree.track_focus(&self.focus).tab_index(0)
-                    })
-                    .focus_visible(|tree| tree.border_color(rgb(palette::FOCUS)))
-                    .border_1()
-                    .border_color(rgb(TREE_BACKGROUND))
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll)
-                    .px(unit(2.))
-                    .on_key_down(cx.listener(Self::navigate))
-                    .when(self.query.is_empty() && !self.roots.is_empty(), |tree| {
-                        tree.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .h(unit(28.))
-                                .px(unit(8.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(palette::MUTED))
-                                .child("USER LIBRARIES"),
+            .when(self.failure.is_none(), |panel| {
+                panel.child(
+                    div()
+                        .id("library-tree")
+                        .debug_selector(|| "library-tree".into())
+                        .role(Role::Tree)
+                        .aria_label(if self.query.is_empty() {
+                            "User libraries"
+                        } else {
+                            "Library search results"
+                        })
+                        .when(self.rows.is_empty(), |tree| {
+                            tree.track_focus(&self.focus).tab_index(0)
+                        })
+                        .focus_visible(|tree| tree.border_color(rgb(palette::FOCUS)))
+                        .border_1()
+                        .border_color(rgb(TREE_BACKGROUND))
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.scroll)
+                        .px(unit(2.))
+                        .on_key_down(cx.listener(Self::navigate))
+                        .when(self.query.is_empty() && !self.roots.is_empty(), |tree| {
+                            tree.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .h(unit(28.))
+                                    .px(unit(8.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(palette::MUTED))
+                                    .child("USER LIBRARIES"),
+                            )
+                        })
+                        .children(
+                            self.rows
+                                .iter()
+                                .enumerate()
+                                .map(|(index, row)| self.row(row, index == tab_stop, cx)),
                         )
-                    })
-                    .children(
-                        self.rows
-                            .iter()
-                            .enumerate()
-                            .map(|(index, row)| self.row(row, index == tab_stop, cx)),
-                    )
-                    .when(self.rows.is_empty() && self.failure.is_none(), |tree| {
-                        tree.child(
-                            div()
-                                .px(unit(12.))
-                                .py(unit(11.))
-                                .text_size(unit(12.))
-                                .text_color(rgb(palette::MUTED))
-                                .child(empty),
-                        )
-                    }),
-            )
+                        .when(self.rows.is_empty() && self.failure.is_none(), |tree| {
+                            tree.child(
+                                div()
+                                    .px(unit(12.))
+                                    .py(unit(11.))
+                                    .text_size(unit(12.))
+                                    .text_color(rgb(palette::MUTED))
+                                    .child(empty),
+                            )
+                        }),
+                )
+            })
     }
 }
 
@@ -148,6 +144,11 @@ impl Libraries {
     fn toolbar(&self, window: &Window, cx: &Context<Self>) -> Div {
         let view = cx.weak_entity();
         let refresh = cx.weak_entity();
+        let current = self.current_library();
+        let disabled = self.exchange_pending()
+            || self.failure.is_some()
+            || self.revision.is_none()
+            || self.organization_busy();
         let focused = self.search.state.focus_handle(cx).is_focused(window);
         div()
             .flex()
@@ -239,9 +240,33 @@ impl Libraries {
                     .label("⋮")
                     .dropdown_menu(move |menu, _, _| {
                         let owner = refresh.clone();
-                        menu.item(
+                        let mut menu = menu;
+                        for (label, action) in [
+                            ("Import XML…", Some(Exchange::Import)),
+                            (
+                                "Import Java Configuration Directory…",
+                                Some(Exchange::Directory),
+                            ),
+                            ("Export Current…", current.map(Exchange::ExportCurrent)),
+                            ("Export All…", Some(Exchange::ExportAll)),
+                        ] {
+                            let source = refresh.clone();
+                            menu = menu.item(
+                                PopupMenuItem::element(move |_, _| div().child(label))
+                                    .accessibility_label(label)
+                                    .disabled(disabled || action.is_none())
+                                    .on_click(move |_, _, cx| {
+                                        if let Some(action) = action {
+                                            _ = source
+                                                .update(cx, |_, cx| cx.emit(Requested(action)))
+                                        }
+                                    }),
+                            );
+                        }
+                        menu.separator().item(
                             PopupMenuItem::element(|_, _| div().child("Refresh Libraries"))
                                 .accessibility_label("Refresh Libraries")
+                                .disabled(disabled)
                                 .on_click(move |_, _, cx| {
                                     _ = owner.update(cx, |this, cx| this.refresh(cx));
                                 }),

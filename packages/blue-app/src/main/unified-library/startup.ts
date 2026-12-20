@@ -12,7 +12,10 @@ type RepositoryClientFactory = (databasePath: string) => UnifiedLibraryRepositor
 interface StartupOptions {
   readonly legacyConfigurationDirectory?: string;
   readonly migrationStatePath?: string;
-  readonly replacement?: { readonly stagedPath?: string };
+  readonly replacement?: {
+    readonly stagedPath?: string;
+    readonly validateDestination?: () => void;
+  };
   readonly onMigrating?: (state: LegacyMigrationState) => void;
 }
 
@@ -69,9 +72,8 @@ export async function openUnifiedLibraryRepository(
   { legacyConfigurationDirectory, migrationStatePath, replacement, onMigrating }: StartupOptions,
   createRepository: RepositoryClientFactory,
 ): Promise<StartupResult> {
-  const fresh = replacement !== undefined && replacement.stagedPath === undefined;
   const stateStore =
-    migrationStatePath && (fresh || legacyConfigurationDirectory)
+    migrationStatePath && (replacement || legacyConfigurationDirectory)
       ? new LibraryMigrationStateStore(migrationStatePath)
       : null;
   // The two databases store no data and are never unlinked. Their transactions guard
@@ -94,6 +96,7 @@ export async function openUnifiedLibraryRepository(
       else retainReadLock(lease);
     }
     if (replacement) {
+      replacement.validateDestination?.();
       preserved = preserveDatabaseFiles(databasePath);
       if (replacement.stagedPath) renameSync(replacement.stagedPath, databasePath);
     }
@@ -103,13 +106,13 @@ export async function openUnifiedLibraryRepository(
     let migrationState: LegacyMigrationState | undefined;
     if (stateStore) {
       migrationState = stateStore.load().legacyMigrationState;
-      if (fresh && migrationState === 'never') {
+      if (replacement && migrationState === 'never') {
         migrationState = stateStore.finishAttempt({
           state: 'skipped',
           resultKind: 'noSources',
           batchId: null,
         }).legacyMigrationState;
-      } else if (legacyConfigurationDirectory) {
+      } else if (!replacement && legacyConfigurationDirectory) {
         onMigrating?.(migrationState);
         const importer = new UnifiedLibraryImportExportService(client);
         try {

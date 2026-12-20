@@ -196,8 +196,11 @@ impl Item {
 
     fn editor_toolbar(&self, dirty: bool, locked: bool, cx: &Context<Self>) -> Div {
         let request = self.request;
+        let conflict = self.has_library_conflict();
         let status = if self.busy {
             "Working…"
+        } else if conflict {
+            "Conflict — reload or preserve your draft"
         } else if dirty {
             "Unsaved changes"
         } else {
@@ -213,23 +216,33 @@ impl Item {
             .border_b_1()
             .border_color(rgb(palette::SURFACE_EDGE))
             .child(
-                toolbar_button("library-save", "Save", locked || !dirty).on_click(cx.listener(
-                    move |item, _, window, cx| {
+                toolbar_button("library-save", "Save", locked || !dirty || conflict).on_click(
+                    cx.listener(move |item, _, window, cx| {
                         if item.request == request {
                             item.save(window, cx);
                         }
-                    },
-                )),
+                    }),
+                ),
             )
             .child(
-                toolbar_button("library-revert", "Revert", locked || !dirty).on_click(cx.listener(
-                    move |item, _, window, cx| {
+                toolbar_button("library-revert", "Revert", locked || !dirty || conflict).on_click(
+                    cx.listener(move |item, _, window, cx| {
                         if item.request == request {
                             item.revert(window, cx);
                         }
-                    },
-                )),
+                    }),
+                ),
             )
+            .when(conflict, |bar| {
+                bar.child(
+                    toolbar_button("library-resolve-conflict", "Resolve conflict", locked)
+                        .on_click(cx.listener(move |item, _, window, cx| {
+                            if item.request == request {
+                                item.show_library_conflict(window, cx);
+                            }
+                        })),
+                )
+            })
             .child(
                 div()
                     .id("library-status")

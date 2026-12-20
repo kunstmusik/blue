@@ -1,5 +1,9 @@
 //! All user store writes go through a separate bounded host request. Removing a
 //! navigation tab may retire a read, but must not cancel a save in progress.
+#[path = "conflict.rs"]
+mod conflict;
+pub(super) use conflict::Conflict;
+
 use super::{Content, Item, Libraries, Origin, Workbench, draft::Model};
 use crate::workbench::{frames, libraries::organization::MutationRequest};
 use blue_data::project::{ResourceOrigin, ResourceSource, read_resource_xml};
@@ -9,7 +13,11 @@ use std::sync::Arc;
 
 impl Item {
     pub(super) fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.publish(false, window, cx);
+        if self.has_library_conflict() {
+            self.show_library_conflict(window, cx);
+        } else {
+            self.publish(false, window, cx);
+        }
     }
 
     pub(super) fn publish(&mut self, reload: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -18,10 +26,12 @@ impl Item {
             return;
         };
         let Some(model) = &content.model else { return };
+        // Undoing to the original text after Cancel still leaves a stale revision.
+        let resolving_conflict = reload && self.has_library_conflict();
         if self.busy
             || draft.host != window.window_handle()
             || draft.composing(cx)
-            || !draft.dirty(cx)
+            || (!resolving_conflict && !draft.dirty(cx))
         {
             return;
         }
@@ -29,6 +39,11 @@ impl Item {
             self.publish_definition(reload, cx);
             return;
         };
+        if self.user.read(cx).exchange_pending() {
+            self.notice = Some("Finish the library operation first.".into());
+            cx.notify();
+            return;
+        }
         let Some(source) = self.user.read(cx).source() else {
             self.notice = Some("Library storage is unavailable.".into());
             cx.notify();
@@ -38,9 +53,10 @@ impl Item {
         let edits = submitted.clone();
         let resource = model.resource.clone();
         let breadcrumb = content.breadcrumb.clone();
+        let origin = content.origin.clone();
         self.busy = true;
         self.notice = None;
-        self.invalidate();
+        let request = self.invalidate();
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             if reload {
@@ -69,12 +85,18 @@ impl Item {
                         "The library changed during reload. Try again.".into(),
                     ));
                 }
-                return Ok(super::user_content(&super::Preview {
+                let latest = super::user_content(&super::Preview {
                     node: fresh,
                     payload,
                     breadcrumb,
                 })
-                .await);
+                .await;
+                if latest.model.is_none() {
+                    return Err(Error::Rejected(latest.warning.unwrap_or_else(|| {
+                        "The latest library item cannot be opened for editing.".into()
+                    })));
+                }
+                return Ok(latest);
             }
             let xml = resource.edited_xml(&edits).map_err(Error::Rejected)?;
             let load = read_resource_xml(
@@ -120,10 +142,15 @@ impl Item {
                     return;
                 }
                 let host = owner.read(cx).panel_window(panels.item_id, cx);
+                let visible = owner.read(cx).active_panel(panels.item_id, cx);
                 // Use the current host even if the tab moved or was hidden.
                 let _ = host.update(cx, |_, window, cx| {
                     this.update(cx, |item, cx| {
                         item.busy = false;
+                        if item.content.as_ref().is_none_or(|content| content.origin != origin) {
+                            cx.notify();
+                            return;
+                        }
                         match result {
                             Ok(saved) => {
                                 let current = item
@@ -132,8 +159,11 @@ impl Item {
                                     .map(|d| d.values(cx))
                                     .unwrap_or_default();
                                 let index = item.draft.as_ref().map_or(0, |d| d.index);
-                                if reload && current!=submitted {
-                                    item.notice=Some("A new edit arrived during reload. Revert again to discard it.".into());
+                                if reload && (item.request != request || current != submitted) {
+                                    item.notice = Some(
+                                        "The editor changed during reload. Your draft is still open."
+                                            .into(),
+                                    );
                                     cx.notify();
                                     return;
                                 }
@@ -150,8 +180,11 @@ impl Item {
                                 if matches!(error, Error::UnconfirmedMutation { .. }) {
                                     item.user.update(cx, |u, cx| u.refresh_after_save(cx));
                                 }
-                                item.reload_failed=reload;
+                                item.reload_failed = reload;
                                 item.notice = Some(error.to_string());
+                                if !reload && is_stale_item_save(&error) {
+                                    item.note_library_conflict(window, cx, visible);
+                                }
                             }
                         }
                         cx.notify();
@@ -163,16 +196,27 @@ impl Item {
     }
 }
 
+fn is_stale_item_save(error: &Error) -> bool {
+    matches!(error, Error::Rejected(message) if message == "Stale revision"
+        || message.starts_with("Stale revision: expected "))
+}
+
 impl Workbench {
     pub(in crate::workbench) fn library_composing(&self, cx: &App) -> bool {
         self.library_panels()
-            .and_then(|p| p.item.read(cx).draft.as_ref())
-            .is_some_and(|d| d.composing(cx))
+            .is_some_and(|panels| panels.user.read(cx).exchange_writing())
+            || self
+                .library_panels()
+                .and_then(|p| p.item.read(cx).draft.as_ref())
+                .is_some_and(|d| d.composing(cx))
     }
     pub(in crate::workbench) fn library_pending(&self, cx: &App) -> bool {
         self.library_panels().is_some_and(|panels| {
             let item = panels.item.read(cx);
-            item.busy || item.dirty(cx) || !item.parked.is_empty()
+            panels.user.read(cx).exchange_writing()
+                || item.busy
+                || item.dirty(cx)
+                || !item.parked.is_empty()
         })
     }
 
@@ -184,6 +228,14 @@ impl Workbench {
         let Some(panels) = self.library_panels() else {
             return;
         };
+        if panels.user.read(cx).exchange_writing() {
+            crate::workbench::files::alert(
+                "Wait for the library operation to finish before closing.",
+                window,
+                cx,
+            );
+            return;
+        }
         self.show_panel(panels.item_id, window, cx);
         self.in_panel_window(panels.item_id, window, cx, |window, cx| {
             panels.item.update(cx, |item, cx| {
