@@ -19,7 +19,10 @@ export interface ProjectBindings {
     applyProjectProperties(patch: string): boolean;
     clipsSnapshot(): string;
     clipsClipText(slot: string, id: string): string;
+    copyClipXml(slot: string, id: string): string;
     applyClips(patch: string): boolean;
+    previewClipsPlacement(request: string): string;
+    applyClipsPlacement(patch: string): boolean;
     scoreTiming(): string;
     applyScoreTiming(patch: string): boolean;
     projectCode(field: ProjectCodeField): string;
@@ -238,7 +241,50 @@ export type ClipsSnapshot = {
   }[];
 };
 type ClipsMetadata = { name: string; color?: string } | { color: string; name?: string };
+export type ClipsPlacementRequest = {
+  sceneId: string;
+  clipId?: string;
+  startBeat: number;
+  durationBeats?: number;
+};
+export type ClipsPlacementPatch = {
+  document: string;
+  revision: number;
+  request: ClipsPlacementRequest;
+};
+export type ClipsPlacementPreview = {
+  patch: ClipsPlacementPatch;
+  startBeat: number;
+  durationBeats: number;
+  blockers: string[];
+  placements: (ClipsAddress & {
+    trackName: string;
+    clipId: string;
+    clipName: string;
+    startBeat: number;
+    durationBeats: number;
+    partial: boolean;
+  })[];
+};
+export type ClipLibrarySource =
+  | { type: 'xml'; xml: string }
+  | { type: 'projectDefinition'; definitionId: string; linked: boolean };
 export type ClipsEdit =
+  | { type: 'pasteClip'; slot: ClipsSlot; expected: ClipsExpected; mode: ClipMode; xml: string }
+  | {
+      type: 'pasteLibraryClip';
+      slot: ClipsSlot;
+      expected: ClipsExpected;
+      source: ClipLibrarySource;
+    }
+  | { type: 'copyScoreClip'; slot: ClipsSlot; expected: ClipsExpected; source: string }
+  | {
+      type: 'copyClip';
+      source: ClipsSlot;
+      clipId: string;
+      destination: ClipsSlot;
+      expected: ClipsExpected;
+    }
   | { type: 'createScene' }
   | ({ type: 'updateScene'; sceneId: string } & ClipsMetadata)
   | { type: 'duplicateScene' | 'removeScene'; sceneId: string }
@@ -1426,7 +1472,10 @@ export class BlueProject {
   /** Inspect authored score timing without rendering or changing the document. */
   clipsSnapshot(): ClipsSnapshot;
   clipsClipText(slot: ClipsSlot, id: string): string;
+  copyClipXml(slot: ClipsSlot, id: string): string;
   applyClips(patch: ClipsPatch): boolean;
+  previewClipsPlacement(request: ClipsPlacementRequest): ClipsPlacementPreview;
+  applyClipsPlacement(patch: ClipsPlacementPatch): boolean;
   scoreTiming(): ScoreTiming;
   /** Submit one revision-bound tempo or meter change. */
   applyScoreTiming(patch: ScoreTimingPatch): boolean;

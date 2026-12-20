@@ -10,11 +10,11 @@ use structure_authoring::{AuthoringStep, exercise_authoring};
 
 use blue_data::project::{
     AutomationEdit, AutomationRangeLine, AutomationRangeRow, AutomationRangeTransform,
-    AutomationScaleEdge, ChangeKind, ClipsEdit, CsdOptions, EditError, InstrumentEdit, LayerEdit,
-    MarkerEdit, MarkerPatch, MarkerState, ObjectPropertiesKind, ObjectPropertyEdit,
-    PatternGridEdit, PianoRollEdit, PianoRollTarget, PlacementEdit, ProjectDocument, ProjectEdit,
-    ProjectOperation, ScheduledScore, ScoreTimingEdit, SelectionChange, SelectionEdit,
-    SelectionMove, StructureEdit, StructurePatch,
+    AutomationScaleEdge, ChangeKind, ClipsEdit, ClipsPlacementRequest, CsdOptions, EditError,
+    InstrumentEdit, LayerEdit, MarkerEdit, MarkerPatch, MarkerState, ObjectPropertiesKind,
+    ObjectPropertyEdit, PatternGridEdit, PianoRollEdit, PianoRollTarget, PlacementEdit,
+    ProjectDocument, ProjectEdit, ProjectOperation, ScheduledScore, ScoreTimingEdit,
+    SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,6 +24,13 @@ use serde_json::{Value, json};
 enum Compile {
     Both,
     InvalidEdit,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum GridStep {
+    Edit(ClipsEdit),
+    Place { place: ClipsPlacementRequest },
 }
 
 #[derive(Deserialize)]
@@ -76,7 +83,7 @@ struct Case {
     #[serde(rename = "projectProperties")]
     project_properties: Option<blue_data::project::ProjectPropertiesEdit>,
     #[serde(rename = "clipsSteps")]
-    clips_steps: Option<Vec<ClipsEdit>>,
+    clips_steps: Option<Vec<GridStep>>,
     #[serde(rename = "scoreTimingSteps")]
     score_timing_steps: Option<Vec<ScoreTimingEdit>>,
     #[serde(rename = "projectCode")]
@@ -1284,15 +1291,19 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         let before = state(doc);
         let mut steps = Vec::with_capacity(edits.len());
         for edit in edits {
-            let patch = doc.clips_patch(edit);
+            let op = match edit {
+                GridStep::Edit(edit) => ProjectOperation::Clips(doc.clips_patch(edit)),
+                GridStep::Place { place } => {
+                    let preview = doc.preview_clips_placement(&place).unwrap();
+                    assert!(preview.blockers.is_empty());
+                    ProjectOperation::ClipsPlacement(preview.patch())
+                }
+            };
             let revision = doc.revision();
-            let changed = doc
-                .submit(ProjectOperation::Clips(patch.clone()))
-                .unwrap()
-                .is_some();
+            let changed = doc.submit(op.clone()).unwrap().is_some();
             assert_eq!(doc.revision(), revision + u32::from(changed));
             if changed {
-                assert!(doc.submit(ProjectOperation::Clips(patch)).is_err());
+                assert!(doc.submit(op).is_err());
             }
             let mut step = state(doc);
             step["changed"] = changed.into();

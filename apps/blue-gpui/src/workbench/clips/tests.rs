@@ -166,3 +166,237 @@ fn clips_color_only_edit_preserves_legacy_whitespace_and_blocks_close_while_open
         assert!(!shell.read(cx).clips_modal.active());
     });
 }
+
+#[gpui::test]
+fn clips_transfer_pastes_library_places_at_typed_beat_and_replays(cx: &mut TestAppContext) {
+    use crate::workbench::library_transfer::{self, Transfer};
+    use blue_host::libraries::LibraryType;
+
+    let (_dir, shell, mut view) = open_score(cx, SINE, true);
+    let project = view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            let Playback::Project(project) = &shell.playback else {
+                panic!();
+            };
+            let project = project.clone();
+            shell.activate_panel(PanelKey::Clips, window, cx);
+            project
+        })
+    });
+    view.run_until_parked();
+    click(&mut view, "clips-add-track");
+    click(&mut view, "clips-create-scene");
+    let xml = SINE
+        .split_once("<soundObject type=\"blue.soundObject.GenericScore\">")
+        .unwrap()
+        .1
+        .split_once("</soundObject>")
+        .unwrap()
+        .0;
+    view.update(|_, cx| {
+        library_transfer::copy(
+            Transfer::detached(
+                LibraryType::SoundObject,
+                "Library phrase".into(),
+                format!("<soundObject type=\"blue.soundObject.GenericScore\">{xml}</soundObject>"),
+            ),
+            cx,
+        );
+    });
+    let at = view.debug_bounds("clips-slot-0-0").unwrap().center();
+    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    click(&mut view, "clips-menu-Paste");
+    let snapshot = |cx: &gpui::App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .clips_snapshot()
+            .unwrap()
+    };
+    assert!(matches!(
+        cx.read(snapshot).scenes[0].cells[0].content,
+        ClipsCellContent::Clip { .. }
+    ));
+    let at = view.debug_bounds("clips-slot-0-0").unwrap().center();
+    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    click(&mut view, "clips-menu-Place in Score…");
+    assert!(view.debug_bounds("clips-transfer-dialog").is_some());
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("2.25");
+    view.run_until_parked();
+    click(&mut view, "clips-placement-preview");
+    let track_items = |cx: &gpui::App| {
+        project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline()
+            .into_iter()
+            .find(|g| g.kind == "tracks")
+            .unwrap()
+            .layers
+            .remove(0)
+            .objects
+    };
+    assert!(cx.read(track_items).is_empty());
+    click(&mut view, "clips-transfer-apply");
+    assert!(view.debug_bounds("clips-transfer-dialog").is_none());
+    let added = cx.read(track_items);
+    assert_eq!(added.len(), 1);
+    assert_eq!(added[0].start_beat, 2.25);
+    assert!(cx.read(|cx| !project.read(cx).score_selection().is_empty()));
+    for (command, count) in [(Command::Undo, 0), (Command::Redo, 1)] {
+        view.update(|window, cx| {
+            shell.update(cx, |shell, cx| {
+                assert!(shell.apply_project_command(command, window, cx))
+            });
+        });
+        view.run_until_parked();
+        assert_eq!(cx.read(track_items).len(), count);
+    }
+    assert_eq!(cx.read(track_items)[0].key, added[0].key);
+    assert_eq!(cx.read(snapshot).scenes[0].cells.len(), 1);
+
+    click(&mut view, "clips-create-scene");
+    click(&mut view, "clips-create-scene");
+    let at = view.debug_bounds("clips-slot-0-0").unwrap().center();
+    view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+    view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+    view.run_until_parked();
+    click(&mut view, "clips-menu-Set Loop");
+    let original = cx.read(snapshot);
+    let ClipsCellContent::Clip {
+        id: original_id, ..
+    } = &original.scenes[0].cells[0].content
+    else {
+        panic!();
+    };
+    click(&mut view, "clips-slot-0-0");
+    let platform_key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    view.simulate_keystrokes(&format!("{platform_key}-x"));
+    view.run_until_parked();
+    assert!(cx.read(snapshot).scenes[0].cells.is_empty());
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(Command::Undo, window, cx))
+        });
+    });
+    view.run_until_parked();
+    assert!(
+        matches!(&cx.read(snapshot).scenes[0].cells[0].content, ClipsCellContent::Clip { id, .. } if id == original_id)
+    );
+    for destination in ["clips-slot-1-0", "clips-slot-2-0"] {
+        click(&mut view, destination);
+        view.simulate_keystrokes(&format!("{platform_key}-v"));
+        view.run_until_parked();
+    }
+    let pasted = cx.read(snapshot);
+    let ids = pasted
+        .scenes
+        .iter()
+        .map(|scene| {
+            let ClipsCellContent::Clip { id, mode, .. } = &scene.cells[0].content else {
+                panic!();
+            };
+            assert_eq!(*mode, blue_data::project::ClipMode::Loop);
+            id
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(ids.len(), 3);
+
+    click(&mut view, "clips-slot-0-0");
+    view.simulate_keystrokes("backspace");
+    view.run_until_parked();
+    assert!(cx.read(snapshot).scenes[0].cells.is_empty());
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::Score, window, cx)
+        });
+    });
+    view.run_until_parked();
+    for apply in [false, true] {
+        let at = view.debug_bounds("timeline-block-1-0-0").unwrap().center();
+        view.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+        view.simulate_mouse_up(at, MouseButton::Right, Modifiers::default());
+        view.run_until_parked();
+        click(&mut view, "score-copy-to-clips");
+        assert!(view.debug_bounds("clips-transfer-dialog").is_some());
+        if apply {
+            click(&mut view, "clips-transfer-apply");
+        } else {
+            view.simulate_keystrokes("escape");
+            view.run_until_parked();
+            assert!(cx.read(snapshot).scenes[0].cells.is_empty());
+        }
+    }
+    let result = cx.read(snapshot);
+    assert!(matches!(
+        result.scenes[0].cells[0].content,
+        ClipsCellContent::Clip { .. }
+    ));
+    assert_eq!(
+        result.scenes[1..]
+            .iter()
+            .map(|scene| scene.cells.len())
+            .sum::<usize>(),
+        2
+    );
+    assert_eq!(cx.read(track_items)[0].key, added[0].key);
+}
+
+#[gpui::test]
+fn clips_pastes_audio_copied_from_a_focused_root_score_track(cx: &mut TestAppContext) {
+    let xml = crate::test_support::TRACK_MEDIA.replace(
+        "</blueData>",
+        r##"<clips version="1"><scene id="audio" name="Audio" color="#404040"/></clips></blueData>"##,
+    );
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    let project = view.update(|_, cx| match &shell.read(cx).playback {
+        Playback::Project(project) => project.clone(),
+        _ => panic!(),
+    });
+    click(&mut view, "timeline-clip-0-0-0");
+    let platform_key = if cfg!(target_os = "macos") {
+        "cmd"
+    } else {
+        "ctrl"
+    };
+    view.simulate_keystrokes(&format!("{platform_key}-c"));
+    view.run_until_parked();
+    view.update(|window, cx| {
+        shell.update(cx, |shell, cx| {
+            shell.activate_panel(PanelKey::Clips, window, cx)
+        });
+    });
+    view.run_until_parked();
+    click(&mut view, "clips-slot-0-0");
+    view.simulate_keystrokes(&format!("{platform_key}-v"));
+    view.run_until_parked();
+    cx.read(|cx| {
+        let document = project.read(cx).history().unwrap().document();
+        let snapshot = document.clips_snapshot().unwrap();
+        let [cell] = snapshot.scenes[0].cells.as_slice() else {
+            panic!("expected one copied audio clip");
+        };
+        assert!(
+            matches!(&cell.content, ClipsCellContent::Clip {name, object_type, ..}
+            if name == "Source" && *object_type == "AudioClip")
+        );
+        assert_eq!(document.keyed_score_timeline()[0].layers[0].clips.len(), 1);
+    });
+}

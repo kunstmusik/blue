@@ -100,6 +100,45 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
         // @ts-expect-error A clip expectation needs its occupant identity.
         op: { type: 'clearCell', slot: bin, expected: { kind: 'clip' } },
       });
+      project.applyClips({
+        ...gridPatch,
+        op: {
+          type: 'pasteClip',
+          slot: bin,
+          expected: { kind: 'keep' },
+          xml: project.copyClipXml(bin, 'c'),
+          mode: 'loop',
+        },
+      });
+      const placementPreview = project.previewClipsPlacement({ sceneId: 's', startBeat: 0 });
+      project.applyClipsPlacement(placementPreview.patch);
+      // @ts-expect-error Only the captured patch is valid input.
+      project.applyClipsPlacement(placementPreview);
+      project.applyClips({
+        ...gridPatch,
+        op: {
+          type: 'pasteLibraryClip',
+          slot: bin,
+          expected: { kind: 'keep' },
+          source: { type: 'projectDefinition', definitionId: 'd', linked: false },
+        },
+      });
+      project.applyClips({
+        ...gridPatch,
+        op: { type: 'copyScoreClip', slot: bin, expected: { kind: 'keep' }, source: 'placement' },
+      });
+      project.applyClips({
+        ...gridPatch,
+        op: {
+          type: 'copyClip',
+          source: bin,
+          clipId: 'c',
+          destination: { ...bin, sceneId: 't' },
+          expected: { kind: 'stop' },
+        },
+      });
+      // @ts-expect-error A placement must identify its scene.
+      project.previewClipsPlacement({ startBeat: 2 });
       const timing: ScoreTiming = project.scoreTiming();
       const tempo: ScoreTimingPatch = {
         document,

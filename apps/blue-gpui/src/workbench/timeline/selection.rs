@@ -310,12 +310,54 @@ impl Timeline {
         });
     }
 
+    pub(super) fn focus_track_copy(
+        &mut self,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(transport) = self.project.read(cx).transport() {
+            self.track_copy_target = Some((target, transport.patch.revision));
+            window.focus(&self.track_copy_focus, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn is_track_copy_target(&self, target: &str, cx: &App) -> bool {
+        self.track_copy_target
+            .as_ref()
+            .is_some_and(|(key, revision)| {
+                key == target
+                    && self
+                        .project
+                        .read(cx)
+                        .transport()
+                        .is_some_and(|transport| transport.patch.revision == *revision)
+            })
+    }
+
     pub(super) fn score_shortcut(
         &mut self,
         event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let modifiers = event.keystroke.modifiers;
+        if self.track_copy_focus.is_focused(window) {
+            if self.placement_mode()
+                && self.curve_host(window, cx)
+                && modifiers.secondary(cx)
+                && !modifiers.alt
+                && !modifiers.shift
+                && event.keystroke.key.as_str() == "c"
+                && let Some((target, _)) = &self.track_copy_target
+                && self.is_track_copy_target(target, cx)
+            {
+                cx.stop_propagation();
+                self.clipboard_command(ScoreClipboardRequest::Copy, vec![target.clone()], cx);
+            }
+            return;
+        }
         // Marker and layer fields also live in this pane. Only the score
         // surface itself owns these shortcuts.
         if !self.placement_mode()
@@ -326,7 +368,6 @@ impl Timeline {
         {
             return;
         }
-        let modifiers = event.keystroke.modifiers;
         let request = match (modifiers.secondary(cx), event.keystroke.key.as_str()) {
             (true, "c") if !modifiers.alt && !modifiers.shift => Some(ScoreClipboardRequest::Copy),
             (true, "x") if !modifiers.alt && !modifiers.shift => Some(ScoreClipboardRequest::Cut),

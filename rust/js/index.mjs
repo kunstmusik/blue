@@ -341,8 +341,29 @@ export class BlueProject {
     return this.#current().clipsClipText(JSON.stringify(projectEditData(slot)), id);
   }
 
+  copyClipXml(slot, id) {
+    if (typeof id !== 'string') throw new TypeError('Expected a clip ID');
+    return this.#current().copyClipXml(JSON.stringify(projectEditData(slot)), id);
+  }
+
   applyClips(patch) {
     const changed = this.#current().applyClips(JSON.stringify(projectEditData(patch)));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
+  previewClipsPlacement(request) {
+    const {
+      document,
+      revision,
+      request: input,
+      ...preview
+    } = JSON.parse(this.#current().previewClipsPlacement(JSON.stringify(projectEditData(request))));
+    return { ...preview, patch: { document, revision, request: input } };
+  }
+
+  applyClipsPlacement(patch) {
+    const changed = this.#current().applyClipsPlacement(JSON.stringify(projectEditData(patch)));
     if (changed) this.#active?.abort();
     return changed;
   }

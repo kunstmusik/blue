@@ -95,6 +95,48 @@ impl Excerpt {
             .then_some(derived)
     }
 
+    pub(super) fn original_length(&self, start: f64) -> Option<f64> {
+        (self.mode == "original").then_some(self.end - start)
+    }
+
+    pub(super) fn cut_prefix(
+        &mut self,
+        start: f64,
+        beats: f64,
+        elapsed_seconds: f64,
+        reverse: bool,
+    ) -> Option<(f64, TimeValue)> {
+        let seconds = match self.bpm {
+            Some(bpm) if self.mode != "original" => beats * (60. / bpm),
+            _ => elapsed_seconds,
+        };
+        let (from, through) = if reverse {
+            (self.end - seconds, self.end)
+        } else {
+            (start, start + seconds)
+        };
+        if !from.is_finite()
+            || !through.is_finite()
+            || from < start
+            || through > self.end
+            || through <= from
+        {
+            return None;
+        }
+        let length = through - from;
+        let duration = if self.mode == "original" {
+            TimeValue::Seconds(length)
+        } else {
+            let beats_for_source = length * (self.bpm? / 60.);
+            if (beats_for_source - beats).abs() > beats * f64::EPSILON.sqrt() {
+                return None;
+            }
+            TimeValue::Beats(beats_for_source)
+        };
+        self.end = through;
+        Some((from, duration))
+    }
+
     pub(super) fn write(&self, w: &mut Writer) {
         let end = number(self.end);
         let mut attrs = vec![("version", "1"), ("mode", &self.mode), ("endSeconds", &end)];
@@ -120,6 +162,10 @@ pub(super) struct Processing {
     mode: Option<String>,
 }
 impl Processing {
+    pub(super) fn reverse(&self) -> bool {
+        self.reverse
+    }
+
     pub(super) fn read(node: &Element) -> Result<Self> {
         node.shape(
             &[

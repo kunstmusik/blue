@@ -2,6 +2,8 @@
 //! Only its current choice can publish; navigation and competing presses
 //! revoke it. GPUI Kit owns the popup, dismissal, and focus restoration.
 use super::*;
+use crate::workbench::PanelKey;
+use crate::workbench::clips::{Drag as ClipsDrag, transfer as clips_transfer};
 use crate::workbench::library_transfer::{self, ProjectDrag, Transfer};
 use blue_data::project::StructureEdit;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -35,6 +37,9 @@ pub(super) enum StructureMenu {
         target: String,
         eligible: bool,
     },
+    TrackClip {
+        target: String,
+    },
 }
 
 enum Choices {
@@ -46,10 +51,14 @@ enum Choices {
         target: String,
         copyable: bool,
         removable: bool,
+        clips_copyable: bool,
     },
     Object {
         targets: Vec<String>,
         eligible: bool,
+    },
+    TrackClip {
+        target: String,
     },
 }
 
@@ -186,18 +195,27 @@ impl Timeline {
     ) -> Stateful<Div> {
         let timeline = cx.weak_entity();
         let validate = scope.clone();
+        let drop_layer = layer.clone();
+        let validate_layer = layer.clone();
         let accepts = move |data: &dyn std::any::Any, window: &mut Window, cx: &mut App| {
             let Some(timeline) = timeline.upgrade() else {
                 return false;
             };
             let timeline = timeline.read(cx);
             timeline.structure_current(&validate, window, cx)
-                && library_transfer::drag_value(data, cx)
+                && (library_transfer::drag_value(data, cx)
                     .is_some_and(|value| timeline.accepts_library_paste(value, cx))
+                    || data.downcast_ref::<ClipsDrag>().is_some_and(|drag| {
+                        timeline
+                            .clip_drop_source(drag, &validate_layer, window, cx)
+                            .is_some()
+                    }))
         };
         let hover_direct = accepts.clone();
         let hover_project = accepts.clone();
+        let hover_clips = accepts.clone();
         let scope = scope.clone();
+        let clips_scope = scope.clone();
         let drop = move |this: &mut Self,
                          value: &Transfer,
                          window: &mut Window,
@@ -223,12 +241,122 @@ impl Timeline {
             .drag_over::<ProjectDrag>(move |style, value, window, cx| {
                 library_drop_style(style, hover_project(value, window, cx))
             })
+            .drag_over::<ClipsDrag>(move |style, value, window, cx| {
+                library_drop_style(style, hover_clips(value, window, cx))
+            })
+            .on_drop(cx.listener(move |this, drag: &ClipsDrag, window, cx| {
+                if !this.structure_current(&clips_scope, window, cx) {
+                    return;
+                }
+                let Some((origin, drag, placement)) =
+                    this.clip_drop_source(drag, &drop_layer, window, cx)
+                else {
+                    return;
+                };
+                let Some(transport) = this.project.read(cx).transport() else {
+                    return;
+                };
+                let raw = this.pointer_beat(clips_scope.axis, window.mouse_position().x, window);
+                let beat =
+                    transport.snap_creation_beat_at_scale(raw, clips_scope.axis.pixels_per_beat());
+                clips_transfer::place(origin, Some(drag), placement, Some(beat), window, cx);
+            }))
             .on_drop(cx.listener(drop))
             .on_drop(cx.listener(move |this, value: &ProjectDrag, window, cx| {
                 if let Some(value) = value.transfer() {
                     drop_project(this, &value, window, cx);
                 }
             }))
+    }
+
+    fn clip_drop_source(
+        &self,
+        drag: &ClipsDrag,
+        layer: &str,
+        window: &Window,
+        cx: &App,
+    ) -> Option<(
+        clips_transfer::Origin,
+        clips_transfer::Origin,
+        clips_transfer::Placement,
+    )> {
+        if !self.path.is_empty() {
+            return None;
+        }
+        let track = self.track_addresses.get(layer)?;
+        let origin = clips_transfer::Origin::capture(
+            self.owner.clone(),
+            self.project.clone(),
+            PanelKey::Score,
+            window,
+            cx,
+        )?;
+        let (source, placement) = drag.score_placement(&origin, track, cx)?;
+        Some((origin, source, placement))
+    }
+
+    fn clips_copy_source(&self, target: &str) -> Option<(String, (String, String))> {
+        self.groups
+            .iter()
+            .filter(|group| group.kind == "tracks")
+            .flat_map(|group| &group.layers)
+            .find_map(|layer| {
+                let address = self.track_addresses.get(&layer.key.to_opaque_id())?;
+                let name = layer
+                    .objects
+                    .iter()
+                    .find(|object| {
+                        object.target.as_deref() == Some(target)
+                            || object.key.to_opaque_id() == target
+                    })
+                    .map(|object| object.name.clone())
+                    .or_else(|| {
+                        layer
+                            .clips
+                            .iter()
+                            .find(|clip| clip.key.to_opaque_id() == target)
+                            .map(|clip| clip.name.clone())
+                    })?;
+                Some((name, address.clone()))
+            })
+    }
+
+    fn open_clips_destinations(
+        &self,
+        scope: &StructureScope,
+        generation: u64,
+        target: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.structure_generation != generation || !self.structure_current(scope, window, cx) {
+            return;
+        }
+        let Some((name, address)) = self.clips_copy_source(&target) else {
+            return;
+        };
+        let Some(origin) = clips_transfer::Origin::capture(
+            self.owner.clone(),
+            self.project.clone(),
+            PanelKey::Score,
+            window,
+            cx,
+        ) else {
+            return;
+        };
+        let host = window.window_handle();
+        let timeline = cx.weak_entity();
+        let scope = scope.clone();
+        cx.defer(move |cx| {
+            let _ = host.update(cx, |_, window, cx| {
+                if timeline
+                    .upgrade()
+                    .is_some_and(|timeline| timeline.read(cx).structure_current(&scope, window, cx))
+                {
+                    clips_transfer::score_destination(origin, target, name, address, window, cx);
+                }
+            });
+        });
     }
 
     pub(super) fn structure_menu(
@@ -277,13 +405,15 @@ impl Timeline {
                             && s.project.read(cx).history().is_some_and(|history| {
                                 history.document().placed_sound_object_xml(target).is_ok()
                             });
-                        if !copyable && !*removable {
+                        let clips_copyable = s.clips_copy_source(target).is_some();
+                        if !copyable && !*removable && !clips_copyable {
                             return;
                         }
                         Choices::Placement {
                             target: target.clone(),
                             copyable,
                             removable: *removable,
+                            clips_copyable,
                         }
                     }
                     StructureMenu::Layer {
@@ -339,6 +469,14 @@ impl Timeline {
                         }
                         Choices::Create(options, request)
                     }
+                    StructureMenu::TrackClip { target } => {
+                        if s.clips_copy_source(target).is_none() {
+                            return;
+                        }
+                        Choices::TrackClip {
+                            target: target.clone(),
+                        }
+                    }
                     StructureMenu::Object { target, eligible } => {
                         let selected = s.visible_selection(cx);
                         let targets = if selected.contains(target) {
@@ -382,7 +520,9 @@ impl Timeline {
                     popup: popup.downgrade(),
                     targets: match &choices {
                         Choices::Create(..) => vec![],
-                        Choices::Placement { target, .. } => vec![target.clone()],
+                        Choices::Placement { target, .. } | Choices::TrackClip { target } => {
+                            vec![target.clone()]
+                        }
                         Choices::Object { targets, .. } => targets.clone(),
                     },
                     scope: menu_scope.clone(),
@@ -407,12 +547,43 @@ impl Timeline {
                     generation,
                 )
             };
+            let copy_to_clips = |menu: PopupMenu, target: &str| {
+                if !timeline
+                    .upgrade()
+                    .is_some_and(|entity| entity.read(cx).clips_copy_source(target).is_some())
+                {
+                    return menu;
+                }
+                let timeline = timeline.clone();
+                let scope = menu_scope.clone();
+                let target = target.to_owned();
+                menu.item(
+                    PopupMenuItem::element(|_, _| {
+                        div()
+                            .debug_selector(|| "score-copy-to-clips".into())
+                            .child("Copy to Clips…")
+                    })
+                    .accessibility_label("Copy to Clips…")
+                    .on_click(move |_, window, cx| {
+                        let _ = timeline.update(cx, |s, cx| {
+                            s.open_clips_destinations(
+                                &scope,
+                                generation,
+                                target.clone(),
+                                window,
+                                cx,
+                            );
+                        });
+                    }),
+                )
+            };
             let menu = menu.min_w(window.rem_size() * 11.);
             match choices {
                 Choices::Placement {
                     target,
                     copyable,
                     removable,
+                    clips_copyable,
                 } => {
                     let menu = if removable {
                         menu.item(item(
@@ -424,11 +595,12 @@ impl Timeline {
                     } else {
                         menu
                     };
-                    if !copyable {
+                    let menu = copy_to_clips(menu, &target);
+                    if !copyable && !clips_copyable {
                         return menu;
                     }
                     let targets = [target];
-                    if removable {
+                    if removable && copyable {
                         menu.separator()
                             .item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
                             .item(clipboard("Cut", ScoreClipboardRequest::Cut, &targets))
@@ -436,6 +608,11 @@ impl Timeline {
                         menu.item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
                     }
                 }
+                Choices::TrackClip { target } => copy_to_clips(menu, &target).item(clipboard(
+                    "Copy",
+                    ScoreClipboardRequest::Copy,
+                    &[target],
+                )),
                 Choices::Create(options, paste) => {
                     let menu = menu.submenu("Add SoundObject", window, cx, {
                         let timeline = timeline.clone();
@@ -472,6 +649,11 @@ impl Timeline {
                         menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets))
                     };
                     if eligible {
+                        let menu = if let [target] = targets.as_slice() {
+                            copy_to_clips(menu, target)
+                        } else {
+                            menu
+                        };
                         menu.separator()
                             .item(clipboard("Copy", ScoreClipboardRequest::Copy, &targets))
                             .item(clipboard("Cut", ScoreClipboardRequest::Cut, &targets))

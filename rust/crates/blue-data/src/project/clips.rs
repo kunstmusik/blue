@@ -8,10 +8,16 @@ use super::{
 use std::collections::{HashMap, HashSet};
 
 mod editing;
+mod placement;
 pub(super) use editing::ClipsAction;
 pub use editing::{
-    ClipLaunchMode, ClipLaunchQuantization, ClipMode, ClipSoundType, ClipsCell, ClipsCellContent,
-    ClipsEdit, ClipsExpected, ClipsPatch, ClipsScene, ClipsSlot, ClipsSnapshot, ClipsTrack,
+    ClipLaunchMode, ClipLaunchQuantization, ClipLibrarySource, ClipMode, ClipSoundType, ClipsCell,
+    ClipsCellContent, ClipsEdit, ClipsExpected, ClipsPatch, ClipsScene, ClipsSlot, ClipsSnapshot,
+    ClipsTrack,
+};
+pub(super) use placement::ClipsPlacementAction;
+pub use placement::{
+    ClipsPlacementPatch, ClipsPlacementPreview, ClipsPlacementRequest, ClipsPlacementRow,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -40,7 +46,7 @@ struct Clip {
     item: Item,
 }
 #[derive(Clone, Debug)]
-enum Item {
+pub(super) enum Item {
     Audio(Box<AudioClip>),
     Sound(Box<Object>),
 }

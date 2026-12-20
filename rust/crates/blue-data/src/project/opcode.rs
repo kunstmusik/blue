@@ -7,6 +7,7 @@ mod editing;
 mod exchange;
 mod legacy;
 mod names;
+pub(super) use names::active_code;
 mod references;
 mod signatures;
 use super::{

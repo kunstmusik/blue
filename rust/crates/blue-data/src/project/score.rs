@@ -3,8 +3,10 @@
 
 pub(super) mod automation;
 pub(super) mod automation_range;
+mod clips_transfer;
 mod generators;
 mod group;
+pub(in crate::project) use clips_transfer::{ClipTrack, TrackItemRef};
 mod jmask;
 mod library;
 pub use library::ProjectSoundObject;

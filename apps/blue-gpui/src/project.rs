@@ -37,6 +37,10 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Transport(_) => "Set render range",
             ProjectOperation::ScoreTiming(p) => p.edit.label(),
             ProjectOperation::Clips(p) => p.op.label(),
+            ProjectOperation::ClipsPlacement(p) if p.request.clip_id.is_some() => {
+                "Place Clip in Score"
+            }
+            ProjectOperation::ClipsPlacement(_) => "Place Scene in Score",
             ProjectOperation::Text(_) => "Edit project",
             ProjectOperation::ProjectProperties(_) => "Edit Project Properties",
             ProjectOperation::ProjectCode(p) => p.field.label(),

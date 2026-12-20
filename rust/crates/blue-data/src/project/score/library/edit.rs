@@ -3,6 +3,7 @@ use super::super::{
     Content, Group, MAX_REFERENCE_DEPTH, Object, Score,
     nodes::{ScoreNode, ScoreNodeKind},
     placement::{Coordinate, SoundObjectFields, TimeBehavior, edit::checked_end},
+    processors::{Processor, Tuning},
 };
 use crate::{
     project::{
@@ -13,7 +14,10 @@ use crate::{
     },
     time::TimeContext,
 };
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Debug)]
 pub(in crate::project::score) enum DefinitionHistory {
@@ -156,6 +160,114 @@ pub(in crate::project::score) fn replace_definition(
     )))
 }
 
+impl Score {
+    pub(in crate::project) fn clipboard_sound(&self, node: Element) -> Result<Object, EditError> {
+        let (object, _) = decode_object(node, self.time_context())?;
+        require_embedded_clip_scales(self, &object)?;
+        Ok(object)
+    }
+
+    pub(in crate::project) fn library_clip_xml(&self, node: Element) -> Result<Object, EditError> {
+        let (object, _) = decode_object(node, self.time_context())?;
+        ensure_detached(&object)?;
+        require_embedded_clip_scales(self, &object)?;
+        Ok(object)
+    }
+
+    pub(in crate::project) fn library_clip_definition(
+        &self,
+        id: &str,
+        linked: bool,
+    ) -> Result<Object, EditError> {
+        let definition = &self.library[definition_slot(self, id)?].1;
+        require_embedded_clip_scales(self, definition)?;
+        if linked {
+            if id == "null" {
+                return Err(EditError::InvalidSharedSoundObjectReference);
+            }
+            let mut instance = shared_instance(id, definition, 0.);
+            instance.basic.duration = definition.basic.duration;
+            Ok(instance)
+        } else {
+            // Preserve intentional project-local references inside an
+            // independent copy of the selected definition.
+            Ok(definition.clone())
+        }
+    }
+
+    pub(in crate::project) fn normalize_clip_source(
+        &self,
+        object: &mut Object,
+    ) -> Result<(), EditError> {
+        if !object.duration().is_finite() || object.duration() <= 0. {
+            return Err(EditError::InvalidClipContent);
+        }
+        object.basic.start = Coordinate::beats(0.);
+        let node = project_element(object, self.time_context())?;
+        let ids = definition_indices(self);
+        validate_references(self, object, &node, &ids, &mut vec![None; ids.len()], true)?;
+        check_track_type(terminal(self, object, None).0)
+    }
+
+    pub(in crate::project) fn validate_clip_placement(
+        &self,
+        object: &Object,
+        path: &[usize],
+    ) -> Result<(), EditError> {
+        validate_placement(self, path, object).map(|_| ())
+    }
+}
+
+// Library transfer has no filesystem host. Embedded scales are resolved;
+// external Scala filename references need the caller to resolve them first.
+fn require_embedded_clip_scales<'a>(score: &'a Score, object: &'a Object) -> Result<(), EditError> {
+    let definitions = definition_indices(score);
+    let mut seen = HashSet::new();
+    let mut pending = vec![ScoreNode(ScoreNodeKind::Placement(object))];
+    while let Some(node) = pending.pop() {
+        let chain = match node.0 {
+            ScoreNodeKind::Placement(object) => {
+                if let Content::Instance(id) = &object.content
+                    && seen.insert(id.as_str())
+                    && let Some(&slot) = definitions.get(id.as_str())
+                {
+                    pending.push(ScoreNode(ScoreNodeKind::Placement(&score.library[slot].1)));
+                }
+                &object.basic.chain
+            }
+            ScoreNodeKind::Layer(layer) => &layer.chain,
+            _ => {
+                pending.extend(node.stored_children());
+                continue;
+            }
+        };
+        if chain
+            .0
+            .iter()
+            .any(|processor| matches!(processor, Processor::Tune(_, Tuning::External { .. })))
+        {
+            return Err(EditError::UnresolvedClipLibraryTuning);
+        }
+        pending.extend(node.stored_children());
+    }
+    Ok(())
+}
+
+fn shared_instance(id: &str, definition: &Object, start: f64) -> Object {
+    Object {
+        basic: SoundObjectFields {
+            name: definition.basic.name.clone(),
+            background_color: definition.basic.background_color,
+            start: Coordinate::beats(start),
+            duration: Coordinate::beats(definition.duration()),
+            behavior: TimeBehavior::Scale,
+            repeat: None,
+            chain: Default::default(),
+        },
+        content: Content::Instance(id.into()),
+    }
+}
+
 pub(in crate::project::score) fn prepare_shared_placement(
     score: &Score,
     id: &str,
@@ -168,18 +280,7 @@ pub(in crate::project::score) fn prepare_shared_placement(
         if id == "null" {
             return Err(EditError::InvalidSharedSoundObjectReference);
         }
-        let instance = Object {
-            basic: SoundObjectFields {
-                name: definition.basic.name.clone(),
-                background_color: definition.basic.background_color,
-                start: Coordinate::beats(start),
-                duration: Coordinate::beats(definition.duration()),
-                behavior: TimeBehavior::Scale,
-                repeat: None,
-                chain: Default::default(),
-            },
-            content: Content::Instance(id.into()),
-        };
+        let instance = shared_instance(id, definition, start);
         let node = validate_placement(score, path, &instance)?;
         let ids = definition_indices(score);
         let height = validate_references(

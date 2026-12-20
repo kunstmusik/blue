@@ -309,6 +309,7 @@ pub(super) struct Timeline {
     pub(super) follow_playhead: bool,
     project: Entity<ProjectEditor>,
     groups: Vec<TimelineGroup>,
+    track_addresses: crate::workbench::clips::transfer::TrackAddresses,
     path: Vec<PlacementKey>,
     zoom: u8,
     scroll: ScrollHandle,
@@ -319,6 +320,8 @@ pub(super) struct Timeline {
     marker_focus: FocusHandle,
     placement: Option<PlacementGesture>,
     placement_focus: FocusHandle,
+    track_copy_focus: FocusHandle,
+    track_copy_target: Option<(String, u32)>,
     pub(super) paste_dialog:
         std::rc::Weak<std::cell::Cell<Option<gpui_kit::component::dialog::DialogId>>>,
     structure_generation: u64,
@@ -370,11 +373,16 @@ impl Timeline {
                     return;
                 };
                 this.groups = history.document().keyed_score_timeline();
+                this.track_addresses = crate::workbench::clips::transfer::track_addresses(
+                    history.document(),
+                    &this.groups,
+                );
                 this.timing_rows
                     .replace(history.document().score_timing().ok());
                 let depth = this.resolve_path().1;
                 this.path.truncate(depth);
                 this.cancel_placement(cx);
+                this.track_copy_target = None;
                 this.cancel_layer_activity(cx);
                 #[cfg(test)]
                 {
@@ -398,7 +406,10 @@ impl Timeline {
         let timing_rows = timing_rows::TimingRows::new(timing_view, cx);
         let mut automation = AutomationUi::default();
         let mut curves = CurveDisplay::default();
+        let mut track_addresses = Default::default();
         if let Some(history) = project.read(cx).history() {
+            track_addresses =
+                crate::workbench::clips::transfer::track_addresses(history.document(), &groups);
             let catalog = Catalog::new(history.document().automation_snapshot(), &groups);
             curves.replace_catalog(&catalog);
             automation.replace_catalog(catalog);
@@ -433,6 +444,8 @@ impl Timeline {
             marker_focus: cx.focus_handle(),
             placement: None,
             placement_focus: cx.focus_handle(),
+            track_copy_focus: cx.focus_handle(),
+            track_copy_target: None,
             paste_dialog: Default::default(),
             structure_generation: 0,
             structure_popup: None,
@@ -447,6 +460,7 @@ impl Timeline {
             focus: cx.focus_handle(),
             project,
             groups,
+            track_addresses,
             path: vec![],
             zoom: 0,
             scroll: ScrollHandle::new(),
@@ -626,6 +640,11 @@ impl Timeline {
                 && self.project.read(cx).transport().is_some()
         });
         let placement_available = placement_target.is_some();
+        let copy_focused = self.is_track_copy_target(&item.key.to_opaque_id(), cx);
+        let copy_track_item = self.path.is_empty()
+            && layer
+                .as_ref()
+                .is_some_and(|layer| self.track_addresses.contains_key(&layer.to_opaque_id()));
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
         let editor = match kind {
@@ -660,6 +679,7 @@ impl Timeline {
         );
         div()
             .id(SharedString::from(item.key.to_opaque_id()))
+            .when(copy_focused, |el| el.track_focus(&self.track_copy_focus))
             .when(self.placement_mode(), |el| el.block_mouse_except_scroll())
             .debug_selector(move || format!("timeline-block-{g}-{l}-{i}"))
             .absolute()
@@ -700,7 +720,7 @@ impl Timeline {
             .when(
                 self.placement_mode()
                     && !placement_available
-                    && (nested || editor.is_some() || target.is_some()),
+                    && (nested || editor.is_some() || target.is_some() || copy_track_item),
                 |el| {
                     el.cursor_pointer().on_mouse_down(
                         MouseButton::Left,
@@ -711,6 +731,9 @@ impl Timeline {
                                 || this.settle_timeline_draft_on_press(window, cx)
                             {
                                 return;
+                            }
+                            if copy_track_item {
+                                this.focus_track_copy(key.to_opaque_id(), window, cx);
                             }
                             if let Some(id) = &target {
                                 cx.emit(PickScore(id.clone()));
@@ -936,9 +959,11 @@ impl Timeline {
                     }))
                     .children(clips.iter().enumerate().map(|(i, (clip, authored))| {
                         let id = clip.key.to_opaque_id();
+                        let copy_focused = self.is_track_copy_target(&id, cx);
                         let bounds = bounds(clip_bounds(clip, *authored), lanes[objects.len() + i]);
-                        div()
+                        let element = div()
                             .id(SharedString::from(id.clone()))
+                            .when(copy_focused, |el| el.track_focus(&self.track_copy_focus))
                             .debug_selector(move || format!("timeline-clip-{g}-{l}-{i}"))
                             .absolute()
                             .left(bounds.left())
@@ -948,9 +973,30 @@ impl Timeline {
                             .overflow_hidden()
                             .child(bar::paint(
                                 clip.color,
-                                self.multi.selected(&id),
+                                self.multi.selected(&id) || copy_focused,
                                 clip.name.clone(),
-                            ))
+                            ));
+                        if let Some(scope) = &scope {
+                            let target = id.clone();
+                            let element = element.on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, window, cx| {
+                                    if !this.settle_timeline_draft_on_press(window, cx) {
+                                        window.prevent_default();
+                                        cx.stop_propagation();
+                                        this.focus_track_copy(target.clone(), window, cx);
+                                    }
+                                }),
+                            );
+                            self.structure_menu(
+                                element,
+                                scope,
+                                StructureMenu::TrackClip { target: id },
+                                cx,
+                            )
+                        } else {
+                            element.into_any_element()
+                        }
                     }))
                     .when(
                         placement_enabled && self.curves.mode == curves::ScoreMode::MultiLine,

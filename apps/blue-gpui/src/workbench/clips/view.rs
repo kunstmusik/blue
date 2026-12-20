@@ -33,6 +33,14 @@ const MODES: [ClipLaunchMode; 3] = [
     ClipLaunchMode::LegatoFromProject,
 ];
 
+fn copy_drag(modifiers: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        modifiers.alt
+    } else {
+        modifiers.control
+    }
+}
+
 fn mode_label(mode: ClipLaunchMode) -> &'static str {
     match mode {
         ClipLaunchMode::TriggerFromStart => "Trigger from Start",
@@ -51,7 +59,7 @@ fn quantization_label(value: ClipLaunchQuantization) -> &'static str {
     }
 }
 
-fn track_name(track: &ClipsTrack, column: usize) -> String {
+pub(super) fn track_name(track: &ClipsTrack, column: usize) -> String {
     let name = track.track_name.trim();
     if name.is_empty() {
         format!("Track {}", column + 1)
@@ -143,10 +151,39 @@ enum DragItem {
     Clip(ClipsSlot, String),
 }
 
-struct Drag {
+pub(in crate::workbench) struct Drag {
     item: DragItem,
     scope: Scope,
+    origin: transfer::Origin,
     label: String,
+}
+
+impl Drag {
+    pub(in crate::workbench) fn score_placement(
+        &self,
+        origin: &transfer::Origin,
+        track: &(String, String),
+        cx: &App,
+    ) -> Option<(transfer::Origin, transfer::Placement)> {
+        if !self.origin.attached(cx) || !origin.same_project(&self.origin) {
+            return None;
+        }
+        let (scene_id, clip_id) = match &self.item {
+            DragItem::Scene(id) => (id.clone(), None),
+            DragItem::Clip(slot, id) if slot.group_id == track.0 && slot.track_id == track.1 => {
+                (slot.scene_id.clone(), Some(id.clone()))
+            }
+            DragItem::Clip(..) => return None,
+        };
+        Some((
+            self.origin.clone(),
+            transfer::Placement {
+                scene_id,
+                clip_id,
+                name: self.label.clone(),
+            },
+        ))
+    }
 }
 
 struct DragLabel(String);
@@ -318,6 +355,14 @@ impl Clips {
                 move_before(view.scenes.get(row + 2)),
             ));
         }
+        entries.push((
+            "Place in Score…".into(),
+            Action::Place(transfer::Placement {
+                scene_id: scene_id.into(),
+                clip_id: None,
+                name: view.scenes[row].name.clone(),
+            }),
+        ));
         entries.push(("Delete scene…".into(), Action::DeleteScene(scene_id.into())));
         entries
     }
@@ -334,6 +379,7 @@ impl Clips {
         let marker = Drag {
             item: DragItem::Scene(scene.id.clone()),
             scope: scope.clone(),
+            origin: transfer::Origin::drag(self, scope.clone()),
             label: scene.name.clone(),
         };
         let weak = cx.weak_entity();
@@ -447,11 +493,21 @@ impl Clips {
             }))
     }
 
-    fn cell_actions(&self, slot: &ClipsSlot) -> Vec<Entry> {
+    fn cell_actions(&self, slot: &ClipsSlot, cx: &App) -> Vec<Entry> {
         let expected = self.expected(slot);
         let mut entries = vec![];
+        if let Some(source) = self.paste_source(false, cx) {
+            entries.push(("Paste".into(), Action::Transfer(slot.clone(), source)));
+        }
+        if let Some(source) = self.paste_source(true, cx) {
+            entries.push((
+                "Paste Independent Copy".into(),
+                Action::Transfer(slot.clone(), source),
+            ));
+        }
         if let Some(ClipsCellContent::Clip {
             id,
+            name,
             mode,
             object_type,
             ..
@@ -483,36 +539,32 @@ impl Clips {
                     mode: Some(mode),
                 }),
             ));
-            if let Some(view) = &self.snapshot {
-                for scene in &view.scenes {
-                    if scene.id == slot.scene_id {
-                        continue;
-                    }
-                    let destination = ClipsSlot {
-                        scene_id: scene.id.clone(),
-                        ..slot.clone()
-                    };
-                    let expected = self.expected(&destination);
-                    entries.push((
-                        format!("Duplicate to {}", scene.name),
-                        Action::Edit(ClipsEdit::DuplicateClip {
-                            slot: target.clone(),
-                            clip_id: clip_id.clone(),
-                            destination_scene_id: scene.id.clone(),
-                            expected: expected.clone(),
-                        }),
-                    ));
-                    entries.push((
-                        format!("Move to {}", scene.name),
-                        Action::Edit(ClipsEdit::MoveClip {
-                            source: target.clone(),
-                            clip_id: clip_id.clone(),
-                            destination,
-                            expected,
-                        }),
-                    ));
-                }
-            }
+            entries.extend([
+                (
+                    "Copy".into(),
+                    Action::Copy(target.clone(), clip_id.clone(), false),
+                ),
+                (
+                    "Cut".into(),
+                    Action::Copy(target.clone(), clip_id.clone(), true),
+                ),
+                (
+                    "Copy to…".into(),
+                    Action::Choose(target.clone(), clip_id.clone(), false),
+                ),
+                (
+                    "Move to…".into(),
+                    Action::Choose(target.clone(), clip_id.clone(), true),
+                ),
+                (
+                    "Place in Score…".into(),
+                    Action::Place(transfer::Placement {
+                        scene_id: target.scene_id.clone(),
+                        clip_id: Some(clip_id),
+                        name: name.clone(),
+                    }),
+                ),
+            ]);
             entries.push((
                 "Clear slot".into(),
                 Action::Edit(ClipsEdit::ClearCell {
@@ -587,6 +639,10 @@ impl Clips {
         let weak = cx.weak_entity();
         let menu_slot = slot.clone();
         let dropped = slot.clone();
+        let library_slot = slot.clone();
+        let project_slot = slot.clone();
+        let library_scope = scope.clone();
+        let project_scope = scope.clone();
         let drag_scope = scope.clone();
         let menu_scope = scope.clone();
         let selected = self.selected.as_ref() == Some(&target);
@@ -628,7 +684,8 @@ impl Clips {
         {
             let drag = Drag {
                 item: DragItem::Clip(slot, id.clone()),
-                scope: drag_scope,
+                scope: drag_scope.clone(),
+                origin: transfer::Origin::drag(self, drag_scope),
                 label: name.clone(),
             };
             let length = format!("{duration_beats:.2}");
@@ -687,7 +744,7 @@ impl Clips {
                 };
                 menu_entries(
                     menu,
-                    entity.read(cx).cell_actions(&menu_slot),
+                    entity.read(cx).cell_actions(&menu_slot, cx),
                     menu_scope.clone(),
                     weak.clone(),
                 )
@@ -699,19 +756,61 @@ impl Clips {
                 if source == &dropped {
                     return;
                 }
-                let expected = this.expected(&dropped);
+                if !drag.origin.attached(cx) {
+                    return;
+                }
                 this.act(
                     &drag.scope,
-                    Action::Edit(ClipsEdit::MoveClip {
-                        source: source.clone(),
-                        clip_id: clip_id.clone(),
-                        destination: dropped.clone(),
-                        expected,
-                    }),
+                    Action::Transfer(
+                        dropped.clone(),
+                        transfer::Source::Bin {
+                            slot: source.clone(),
+                            clip_id: clip_id.clone(),
+                            moving: !copy_drag(window.modifiers()),
+                        },
+                    ),
                     window,
                     cx,
                 );
             }))
+            .on_drop(cx.listener(
+                move |this, value: &library_transfer::Transfer, window, cx| {
+                    if let Some(source) = transfer::Source::library(
+                        value.clone(),
+                        false,
+                        false,
+                        &library_scope.document,
+                        cx,
+                    ) {
+                        this.act(
+                            &library_scope,
+                            Action::Transfer(library_slot.clone(), source),
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ))
+            .on_drop(cx.listener(
+                move |this, value: &library_transfer::ProjectDrag, window, cx| {
+                    if let Some(value) = value.transfer()
+                        && let Some(source) = transfer::Source::library(
+                            value,
+                            false,
+                            false,
+                            &project_scope.document,
+                            cx,
+                        )
+                    {
+                        this.act(
+                            &project_scope,
+                            Action::Transfer(project_slot.clone(), source),
+                            window,
+                            cx,
+                        );
+                    }
+                },
+            ))
     }
 }
 

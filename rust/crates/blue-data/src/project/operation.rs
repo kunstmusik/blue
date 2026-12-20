@@ -4,7 +4,7 @@
 use super::{
     EditError, PatternGridPatch, PatternRowChange, PianoRollPatch, ProjectCodeField,
     ProjectCodePatch, ProjectDocument, ProjectEdit, ProjectPatch, RenderRange, TransportPatch,
-    clips::ClipsAction,
+    clips::{ClipsAction, ClipsPlacementAction},
     editing::TextOrigin,
     instrument::editing::ArrangementAction,
     markers::MarkerAction,
@@ -90,6 +90,7 @@ pub enum ProjectOperation {
     ProjectCode(ProjectCodePatch),
     ProjectProperties(super::ProjectPropertiesPatch),
     Clips(super::ClipsPatch),
+    ClipsPlacement(super::ClipsPlacementPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
     ProjectOpcodeDefinition(super::ProjectOpcodeDefinitionPatch),
     Arrangement(super::ArrangementPatch),
@@ -187,6 +188,7 @@ enum UndoOperation {
     },
     ProjectProperties(ProjectPropertiesChange),
     Clips(ClipsAction),
+    ClipsPlacement(ClipsPlacementAction),
     ProjectOpcode {
         id: String,
         text: ProjectOpcodeText,
@@ -250,6 +252,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::Clips(ClipsAction::Edit(patch.op)),
+            ),
+            Self::ClipsPlacement(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ClipsPlacement(ClipsPlacementAction::Prepare(patch.request)),
             ),
             Self::ProjectOpcode(patch) => (
                 patch.document,
@@ -420,6 +427,7 @@ impl ProjectDocument {
                 self.swap_project_properties(change, travel.is_some())?
             }
             UndoOperation::Clips(action) => self.swap_clips(action)?,
+            UndoOperation::ClipsPlacement(action) => self.swap_clips_placement(action)?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
             UndoOperation::ProjectOpcodeDefinition(action) => {
                 self.swap_project_opcode_definition(action)?

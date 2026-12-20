@@ -70,6 +70,10 @@ impl ScoreTiming {
     }
 
     /// Disabled maps contribute neither a tempo statement nor a render clock.
+    pub(super) fn tempo_enabled(&self) -> bool {
+        self.tempo.enabled
+    }
+
     pub(super) fn active_tempos(&self) -> &[TempoPoint] {
         if self.tempo.enabled {
             &self.tempo.points

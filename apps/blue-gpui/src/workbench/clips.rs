@@ -3,9 +3,11 @@
 mod form;
 #[cfg(test)]
 mod tests;
+pub(super) mod transfer;
 mod view;
+pub(super) use view::Drag;
 
-use super::{PanelKey, Workbench, files};
+use super::{PanelKey, Workbench, files, library_transfer};
 use crate::project::{Command, ProjectEditor};
 use crate::style::unit;
 use blue_data::project::{
@@ -45,6 +47,10 @@ enum Action {
     Open(form::Seed),
     DeleteScene(String),
     AddTrack,
+    Transfer(ClipsSlot, transfer::Source),
+    Choose(ClipsSlot, String, bool),
+    Place(transfer::Placement),
+    Copy(ClipsSlot, String, bool),
 }
 
 #[derive(Clone, Default)]
@@ -69,6 +75,30 @@ impl Drop for ModalLease {
             self.0.0.set(None);
         }
     }
+}
+
+struct BinClipboard {
+    generation: u64,
+    document: String,
+    xml: Rc<str>,
+    mode: blue_data::project::ClipMode,
+}
+
+impl Global for BinClipboard {}
+
+pub(super) fn copy_clipboard(
+    document: String,
+    xml: Rc<str>,
+    mode: blue_data::project::ClipMode,
+    cx: &mut App,
+) {
+    let generation = library_transfer::reserve(cx);
+    cx.set_global(BinClipboard {
+        generation,
+        document,
+        xml,
+        mode,
+    });
 }
 
 pub(super) struct Clips {
@@ -243,6 +273,58 @@ impl Clips {
                     "Add Track Layer",
                 )
             }
+            Action::Transfer(slot, source) => {
+                self.transfer_to(scope, slot, source, window, cx);
+                return true;
+            }
+            Action::Choose(slot, clip_id, moving) => {
+                let Some(ClipsCellContent::Clip { name, .. }) = self.cell(&slot) else {
+                    return false;
+                };
+                let name = name.clone();
+                let Some(origin) = self.origin(window, cx) else {
+                    return false;
+                };
+                let source = transfer::Source::Bin {
+                    slot: slot.clone(),
+                    clip_id,
+                    moving,
+                };
+                transfer::destination(origin, source, name, None, Some(&slot), window, cx);
+                return true;
+            }
+            Action::Place(source) => {
+                let Some(origin) = self.origin(window, cx) else {
+                    return false;
+                };
+                transfer::place(origin, None, source, None, window, cx);
+                return true;
+            }
+            Action::Copy(slot, clip_id, cut) => {
+                let Some(ClipsCellContent::Clip { mode, .. }) = self.cell(&slot) else {
+                    return false;
+                };
+                let mode = *mode;
+                let xml = match doc.copy_clip_xml(&slot, &clip_id) {
+                    Ok(xml) => xml.into(),
+                    Err(error) => {
+                        files::alert(&error.to_string(), window, cx);
+                        return false;
+                    }
+                };
+                if cut {
+                    let expected = ClipsExpected::Clip { clip_id };
+                    let op = ProjectOperation::Clips(
+                        doc.clips_patch(ClipsEdit::ClearCell { slot, expected }),
+                    );
+                    let command = Command::Operation(Box::new(op), "Cut Clip");
+                    if !self.publish(command, window, cx) {
+                        return false;
+                    }
+                }
+                copy_clipboard(scope.document.clone(), xml, mode, cx);
+                return true;
+            }
             Action::Open(seed) => {
                 self.open_form(scope.clone(), seed, window, cx);
                 return true;
@@ -285,7 +367,11 @@ impl Clips {
                 return true;
             }
         };
-        if !p.can_set_range(cx) {
+        self.publish(command, window, cx)
+    }
+
+    fn publish(&self, command: Command<'_>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.project.read(cx).can_set_range(cx) {
             files::alert("Apply or discard pending project edits first.", window, cx);
             return false;
         }
@@ -298,6 +384,143 @@ impl Clips {
                 owner.apply_project_command(command, window, cx)
             })
             .unwrap_or(false)
+    }
+
+    fn origin(&self, window: &Window, cx: &App) -> Option<transfer::Origin> {
+        transfer::Origin::capture(
+            self.owner.clone(),
+            self.project.clone(),
+            PanelKey::Clips,
+            window,
+            cx,
+        )
+    }
+
+    fn transfer_to(
+        &mut self,
+        scope: &Scope,
+        slot: ClipsSlot,
+        source: transfer::Source,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if matches!(&source, transfer::Source::Bin { slot: original, .. } if original == &slot) {
+            return;
+        }
+        let expected = self.expected(&slot);
+        let displaced = match self.cell(&slot) {
+            Some(ClipsCellContent::Stop) => Some("the Stop marker".to_owned()),
+            Some(ClipsCellContent::Clip { name, .. }) => Some(format!("clip “{name}”")),
+            None => None,
+        };
+        let Some(displaced) = displaced else {
+            self.finish_transfer(scope, slot, source, expected, window, cx);
+            return;
+        };
+        let Some(view) = &self.snapshot else { return };
+        let Some((row, scene)) = view
+            .scenes
+            .iter()
+            .enumerate()
+            .find(|(_, scene)| scene.id == slot.scene_id)
+        else {
+            return;
+        };
+        let Some((column, track)) =
+            view.tracks.iter().enumerate().find(|(_, track)| {
+                track.group_id == slot.group_id && track.track_id == slot.track_id
+            })
+        else {
+            return;
+        };
+        let detail = format!(
+            "{} into scene {} “{}”, {} / {}, and replace {}?",
+            source.verb(),
+            row + 1,
+            scene.name,
+            track.group_name,
+            view::track_name(track, column),
+            displaced
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            "Replace this slot?",
+            Some(&detail),
+            &["Cancel", "Replace"],
+            cx,
+        );
+        let scope = scope.clone();
+        cx.spawn_in(window, async move |view, cx| {
+            if matches!(answer.await, Ok(1)) {
+                let _ = view.update_in(cx, |view, window, cx| {
+                    view.finish_transfer(&scope, slot, source, expected, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn finish_transfer(
+        &mut self,
+        scope: &Scope,
+        slot: ClipsSlot,
+        source: transfer::Source,
+        expected: ClipsExpected,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current(scope, window, cx) || self.expected(&slot) != expected {
+            return;
+        }
+        if let transfer::Source::Bin {
+            slot: original,
+            clip_id,
+            ..
+        } = &source
+        {
+            if original == &slot {
+                return;
+            }
+            if !matches!(self.cell(original), Some(ClipsCellContent::Clip { id, .. }) if id == clip_id)
+            {
+                return;
+            }
+        }
+        let edit = source.edit(slot.clone(), expected, self.project.read(cx), cx);
+        match edit {
+            Ok(edit) => {
+                if self.act(scope, Action::Edit(edit), window, cx) {
+                    self.select(Target::Cell(slot), window, cx);
+                }
+            }
+            Err(error) => files::alert(&error, window, cx),
+        }
+    }
+
+    fn paste_source(&self, independent: bool, cx: &App) -> Option<transfer::Source> {
+        if !independent
+            && let Some(value) = cx.try_global::<BinClipboard>()
+            && value.generation == library_transfer::generation(cx)
+            && self.snapshot.as_ref()?.document == value.document
+        {
+            return Some(transfer::Source::Clipboard {
+                generation: value.generation,
+                document: value.document.clone(),
+                xml: value.xml.clone(),
+                mode: value.mode,
+            });
+        }
+        let value = library_transfer::current(cx)?;
+        if independent && value.project.is_none() {
+            return None;
+        }
+        transfer::Source::library(
+            value,
+            independent,
+            true,
+            &self.snapshot.as_ref()?.document,
+            cx,
+        )
     }
 
     fn cell(&self, slot: &ClipsSlot) -> Option<&ClipsCellContent> {
@@ -388,6 +611,35 @@ impl Clips {
                 .position(|t| t.group_id == slot.group_id && t.track_id == slot.track_id)
                 .map_or(0, |i| i + 1),
         };
+        let modifiers = e.keystroke.modifiers;
+        if modifiers.secondary(cx) && !modifiers.alt && !modifiers.shift {
+            if let Target::Cell(slot) = &target {
+                let action = match e.keystroke.key.as_str() {
+                    "v" => self
+                        .paste_source(false, cx)
+                        .map(|source| Action::Transfer(slot.clone(), source)),
+                    "c" | "x" => match self.cell(slot) {
+                        Some(ClipsCellContent::Clip { id, .. }) => Some(Action::Copy(
+                            slot.clone(),
+                            id.clone(),
+                            e.keystroke.key == "x",
+                        )),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(action) = action
+                    && let Some(scope) = self.scope(window, cx)
+                {
+                    cx.stop_propagation();
+                    self.act(&scope, action, window, cx);
+                }
+            }
+            return;
+        }
+        if modifiers.modified() {
+            return;
+        }
         let (next_row, next_col) = match e.keystroke.key.as_str() {
             "up" => (row.saturating_sub(1), col),
             "down" => ((row + 1).min(view.scenes.len() - 1), col),

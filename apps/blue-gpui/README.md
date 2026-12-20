@@ -833,6 +833,8 @@ Open **Window → Editors → Clips**. If there are no Tracks, use **Add Track L
 
 A blank bin means Keep Playing. A Stop marker releases its Track when that scene is launched. Launch Quantization and Launch Mode are project settings. Removing a Track removes its bins in the same undo step.
 
+Use **Copy to Clips…** on a root Track item or drag a library SoundObject into a bin. Copy a bin with Option-drag on macOS or Ctrl-drag elsewhere. Cut and Paste use a project-local snapshot. **Place in Score** on a clip or scene previews a finite passage. Type an insertion beat and optional duration, refresh the preview and resolve any collision before applying. Undo restores the whole passage in one step.
+
 ## Use local Track audio
 
 ```sh

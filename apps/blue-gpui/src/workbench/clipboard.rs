@@ -66,7 +66,19 @@ impl Workbench {
                         match doc.copy_score_selection(&command.targets) {
                             Ok(contents) => copied = Some(contents),
                             Err(error) => {
-                                files::alert(&error.to_string(), window, cx);
+                                if matches!(request, Copy)
+                                    && let Some(xml) = single
+                                        .and_then(|target| doc.copy_track_item_xml(target).ok())
+                                {
+                                    super::clips::copy_clipboard(
+                                        command.document.clone(),
+                                        xml.into(),
+                                        blue_data::project::ClipMode::OneShot,
+                                        cx,
+                                    );
+                                } else {
+                                    files::alert(&error.to_string(), window, cx);
+                                }
                                 return;
                             }
                         }
@@ -86,7 +98,18 @@ impl Workbench {
                                 detached = Some(value);
                             }
                             Err(error) if structural.is_some() => {
-                                files::alert(&error.to_string(), window, cx);
+                                if matches!(request, Copy)
+                                    && let Ok(xml) = doc.copy_track_item_xml(target)
+                                {
+                                    super::clips::copy_clipboard(
+                                        command.document.clone(),
+                                        xml.into(),
+                                        blue_data::project::ClipMode::OneShot,
+                                        cx,
+                                    );
+                                } else {
+                                    files::alert(&error.to_string(), window, cx);
+                                }
                                 return;
                             }
                             Err(_) => {}

@@ -281,7 +281,7 @@ pub(super) fn append(
 
 // Keep byte offsets and line boundaries so the original spelling of non-code
 // survives replacement. Csound block comments can separate declaration tokens.
-pub(super) fn active_code(text: &str) -> String {
+pub(in crate::project) fn active_code(text: &str) -> String {
     mask_inactive(
         text,
         |tail, _| {

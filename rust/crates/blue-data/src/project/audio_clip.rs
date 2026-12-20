@@ -201,6 +201,39 @@ impl AudioClip {
         (self.start, self.duration)
     }
 
+    pub(super) fn set_clip_start(&mut self, beat: f64) {
+        self.start = TimeValue::Beats(beat);
+    }
+
+    pub(super) fn original_excerpt_seconds(&self) -> Option<f64> {
+        self.excerpt.as_ref()?.original_length(self.file_start)
+    }
+
+    pub(super) fn cut_clip_prefix(&mut self, beats: f64, elapsed_seconds: f64) -> bool {
+        if self.fade_in != 0.
+            || self.fade_out != 0.
+            || self.file_start < 0.
+            || self.audio_duration < 0.
+        {
+            return false;
+        }
+        if let Some(excerpt) = &mut self.excerpt {
+            let Some((start, duration)) = excerpt.cut_prefix(
+                self.file_start,
+                beats,
+                elapsed_seconds,
+                self.processing.reverse(),
+            ) else {
+                return false;
+            };
+            self.file_start = start;
+            self.duration = duration;
+        } else {
+            self.duration = TimeValue::Beats(beats);
+        }
+        true
+    }
+
     pub(super) fn set_placement(&mut self, start: TimeValue, duration: TimeValue) {
         self.start = start;
         self.duration = duration;

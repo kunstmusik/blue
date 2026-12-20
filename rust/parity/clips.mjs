@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
+import { referenceRequire } from './reference-build.mjs';
+
+const { prepareClipPlacement } = referenceRequire('index.js');
 
 function editGrid(grid, edit) {
   const { slot, sceneId, value } = edit;
@@ -41,7 +44,12 @@ export function clipsReference(project, edits, load) {
   const before = state(project);
   const steps = edits.map((edit) => {
     const prior = project.saveToString();
-    editGrid(project.getClips(), edit);
+    if (edit.place) {
+      const { preview, placements } = prepareClipPlacement(project, edit.place);
+      assert.deepEqual(preview.blockers, []);
+      assert.ok(placements.length);
+      for (const { track, item } of placements) track.push(item);
+    } else editGrid(project.getClips(), edit);
     const next = state(project);
     return { changed: prior !== next.xml, ...next };
   });

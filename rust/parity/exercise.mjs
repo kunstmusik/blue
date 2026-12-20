@@ -127,12 +127,30 @@ function exerciseClips(handle, edits, name, prefix) {
     throw new Error('Rejected grid edit mutated the document');
   const steps = edits.map((edit) => {
     const { document, revision } = scope();
-    const patch = JSON.stringify({ document, revision, op: edit });
-    const changed = handle.applyClips(patch);
+    const apply = edit.place ? (s) => handle.applyClipsPlacement(s) : (s) => handle.applyClips(s);
+    if (edit.place) {
+      const preview = JSON.parse(handle.previewClipsPlacement(JSON.stringify(edit.place)));
+      if (
+        preview.document !== document ||
+        preview.revision !== revision ||
+        preview.blockers.length ||
+        !preview.placements.length
+      )
+        throw new Error('Unexpected placement preview');
+    }
+    const patch = JSON.stringify(
+      edit.place ? { document, revision, request: edit.place } : { document, revision, op: edit },
+    );
+    const changed = apply(patch);
     const next = scope();
     if (next.document !== document || next.revision !== revision + Number(changed))
       throw new Error('Clips edit changed the wrong revision');
-    if (changed) expectError(() => handle.applyClips(patch));
+    if (changed) expectError(() => apply(patch));
+    if (edit.place) {
+      const blocked = JSON.parse(handle.previewClipsPlacement(JSON.stringify(edit.place)));
+      if (!blocked.blockers.length) throw new Error('Expected occupied Track');
+      expectError(() => apply(JSON.stringify({ ...scope(), request: edit.place })));
+    }
     return { changed, ...state() };
   });
   const { changed: _changed, ...saved } = steps.at(-1);

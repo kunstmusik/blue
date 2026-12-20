@@ -275,6 +275,22 @@ export function projectCases4({ add, canonical, sparse, replace, rejectSubset })
       ],
     },
   );
+  add(
+    'fractional duration keeps exact repeat count and typed start',
+    scene(stop + clip(phrase.replace('>2</subjectiveDuration>', '>0.1</subjectiveDuration>'))),
+    {
+      clipsSteps: [
+        { place: { sceneId: 's', startBeat: 4.125 } },
+        { place: { sceneId: 's', startBeat: 2, durationBeats: 0.3 } },
+      ],
+    },
+  );
+  add('looped clip scene pass and touching single placement', scene(stop + clip(phrase)), {
+    clipsSteps: [
+      { place: { sceneId: 's', startBeat: 4, durationBeats: 4 } },
+      { place: { sceneId: 's', clipId: 'c', startBeat: 8, durationBeats: 2 } },
+    ],
+  });
   const audio =
     '<audioClip><name>Hit</name><audioFile>media/a &amp; b.wav</audioFile><numChannels>2</numChannels><start>0</start><duration>2</duration><fadeInType>Symmetric</fadeInType><backgroundColor>4294967295</backgroundColor><audioTiming version="1" mode="sync" sourceBpm="120" endSeconds="1"/><audioProcessing version="1" gainDb="-6" transpose="2" detune="0.5" reverse="true" channelMode="swap"/></audioClip>';
   add('scene audio excerpt and processing', scene(clip(audio)));

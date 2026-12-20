@@ -193,6 +193,33 @@ pub enum ClipsEdit {
         destination_scene_id: String,
         expected: ClipsExpected,
     },
+    PasteClip {
+        #[serde(deserialize_with = "named")]
+        slot: ClipsSlot,
+        expected: ClipsExpected,
+        xml: String,
+        mode: ClipMode,
+    },
+    PasteLibraryClip {
+        #[serde(deserialize_with = "named")]
+        slot: ClipsSlot,
+        expected: ClipsExpected,
+        source: ClipLibrarySource,
+    },
+    CopyScoreClip {
+        #[serde(deserialize_with = "named")]
+        slot: ClipsSlot,
+        expected: ClipsExpected,
+        source: String,
+    },
+    CopyClip {
+        #[serde(deserialize_with = "named")]
+        source: ClipsSlot,
+        clip_id: String,
+        #[serde(deserialize_with = "named")]
+        destination: ClipsSlot,
+        expected: ClipsExpected,
+    },
     MoveClip {
         #[serde(deserialize_with = "named")]
         source: ClipsSlot,
@@ -201,6 +228,18 @@ pub enum ClipsEdit {
         destination: ClipsSlot,
         expected: ClipsExpected,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum ClipLibrarySource {
+    Xml { xml: String },
+    ProjectDefinition { definition_id: String, linked: bool },
 }
 
 impl ClipsEdit {
@@ -220,6 +259,10 @@ impl ClipsEdit {
             Self::SetClipText { .. } => "Edit clip score",
             Self::DuplicateClip { .. } => "Duplicate clip",
             Self::MoveClip { .. } => "Move clip",
+            Self::CopyClip { .. } => "Copy clip",
+            Self::PasteClip { .. } => "Paste clip",
+            Self::PasteLibraryClip { .. } => "Paste Library clip",
+            Self::CopyScoreClip { .. } => "Copy Score item to Clips",
         }
     }
 }
@@ -380,31 +423,80 @@ impl ProjectDocument {
         clip.item.text().ok_or(EditError::InvalidClipContent)
     }
 
+    /// Snapshot the item while the source is still present. A clipboard
+    /// carrying project references stays scoped to this document.
+    pub fn copy_clip_xml(&self, slot: &ClipsSlot, id: &str) -> Result<String, EditError> {
+        let data = self.current.as_ref().ok_or(EditError::NoProject)?;
+        let clips = data.clips.as_ref().ok_or(EditError::MissingClipsScene)?;
+        let clip = clip_at(clips, &locate(data, clips, slot)?, id)?;
+        Self::snapshot_xml(data, &clip.item)
+    }
+
+    /// Capture the content at Copy time. Only the same document may paste
+    /// this snapshot because library references use project-local IDs.
+    pub fn copy_track_item_xml(&self, target: &str) -> Result<String, EditError> {
+        let data = self.current.as_ref().ok_or(EditError::NoProject)?;
+        let item =
+            data.score
+                .copy_root_track_item(&self.identities, &self.document, target, None)?;
+        Self::snapshot_xml(data, &item)
+    }
+
+    fn snapshot_xml(data: &BlueData, item: &Item) -> Result<String, EditError> {
+        let mut writer = crate::project::xml::Writer::default();
+        match item {
+            Item::Audio(a) => a.write(&mut writer),
+            Item::Sound(s) => s.write_live(&mut writer),
+        }
+        let xml = writer.finish();
+        // Do not allow Cut to remove a source that cannot be pasted back.
+        normalize_inbound(data, &mut clipboard_item(data, &xml)?)?;
+        Ok(xml)
+    }
+
     pub(in crate::project) fn swap_clips(
         &mut self,
         action: &mut ClipsAction,
     ) -> Result<Option<ChangeKind>, EditError> {
         let data = self.current.as_mut().ok_or(EditError::NoProject)?;
         let empty = Clips::default();
-        let prepared = match action {
+        let (prepared, check_canonical) = match action {
             ClipsAction::Edit(edit) => {
                 let clips = data.clips.as_ref().unwrap_or(&empty);
-                let Some(prepared) = prepare(data, clips, &self.identities, edit)? else {
+                let Some(prepared) = prepare(data, clips, &self.identities, &self.document, edit)?
+                else {
                     return Ok(None);
                 };
-                prepared
+                let check_canonical = prepared.checks_canonical_growth(clips);
+                (prepared, check_canonical)
             }
-            ClipsAction::Restore(saved) => saved.clone(),
+            ClipsAction::Restore(saved) => (saved.clone(), false),
         };
-        let clips = data.clips.get_or_insert_with(Clips::default);
+        let had_clips = data.clips.is_some();
         let changed_cells = matches!(prepared, Restore::Cells(_));
-        let inverse = prepared.apply(clips);
-        if changed_cells {
-            clips.order_by_score(&data.score);
+        let inverse = apply_clips(data, prepared, changed_cells);
+        // Structural edits can increase nesting and the combined project
+        // node/path count. Roll back before publication if the canonical
+        // project cannot be read. Local metadata/text edits stay local.
+        if check_canonical && data.checked_save_xml().is_err() {
+            apply_clips(data, inverse, changed_cells);
+            if !had_clips {
+                data.clips = None;
+            }
+            return Err(EditError::ClipsXmlLimit);
         }
         *action = ClipsAction::Restore(inverse);
         Ok(Some(ChangeKind::Clips))
     }
+}
+
+fn apply_clips(data: &mut BlueData, prepared: Restore, changed_cells: bool) -> Restore {
+    let clips = data.clips.get_or_insert_with(Clips::default);
+    let inverse = prepared.apply(clips);
+    if changed_cells {
+        clips.order_by_score(&data.score);
+    }
+    inverse
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +575,19 @@ impl CellIndex {
 }
 
 impl Restore {
+    fn checks_canonical_growth(&self, clips: &Clips) -> bool {
+        match self {
+            Self::Scene { value: Some(_), .. } | Self::Rows { .. } => true,
+            Self::Cells(entries) => entries.iter().any(|(_, cell)| cell.is_some()),
+            Self::Mode(_) | Self::Grid(_) => {
+                clips.scenes.is_empty()
+                    && clips.grid == ClipLaunchQuantization::default()
+                    && clips.launch == ClipLaunchMode::default()
+            }
+            _ => false,
+        }
+    }
+
     fn apply(self, clips: &mut Clips) -> Self {
         use std::mem::replace;
         match self {
@@ -556,6 +661,7 @@ fn prepare(
     data: &BlueData,
     clips: &Clips,
     identities: &IdentityIndex,
+    document: &str,
     edit: &ClipsEdit,
 ) -> Result<Option<Restore>, EditError> {
     let result = match edit {
@@ -642,7 +748,7 @@ fn prepare(
             index: scene_index(clips, scene_id)?,
             value: None,
         }),
-        edit => return prepare_cell(data, clips, identities, edit),
+        edit => return prepare_cell(data, clips, identities, document, edit),
     };
     Ok(result)
 }
@@ -651,6 +757,7 @@ fn prepare_cell(
     data: &BlueData,
     clips: &Clips,
     identities: &IdentityIndex,
+    document: &str,
     edit: &ClipsEdit,
 ) -> Result<Option<Restore>, EditError> {
     let result = match edit {
@@ -749,6 +856,91 @@ fn prepare_cell(
             let incoming = destination.replacement(Some(clip));
             Some(Restore::Cells(vec![(destination, Some(incoming))]))
         }
+        ClipsEdit::PasteClip {
+            slot,
+            expected,
+            xml,
+            mode,
+        } => {
+            let index = locate(data, clips, slot)?;
+            check_expected(index.cell(clips), expected)?;
+            let item = clipboard_item(data, xml)?;
+            Some(inbound_clips_cell(data, identities, index, item, *mode)?)
+        }
+        ClipsEdit::PasteLibraryClip {
+            slot,
+            expected,
+            source,
+        } => {
+            let index = locate(data, clips, slot)?;
+            check_expected(index.cell(clips), expected)?;
+            let item = match source {
+                ClipLibrarySource::Xml { xml } => {
+                    let node = crate::project::xml::Element::parse(xml)
+                        .map_err(|_| EditError::InvalidSoundObjectXml)?;
+                    if node.name == "audioClip" {
+                        let audio = crate::project::audio_clip::AudioClip::read(&node)
+                            .map_err(|_| EditError::InvalidClipContent)?;
+                        Item::Audio(Box::new(audio))
+                    } else {
+                        Item::Sound(Box::new(data.score.library_clip_xml(node)?))
+                    }
+                }
+                ClipLibrarySource::ProjectDefinition {
+                    definition_id,
+                    linked,
+                } => Item::Sound(Box::new(
+                    data.score.library_clip_definition(definition_id, *linked)?,
+                )),
+            };
+            Some(inbound_clips_cell(
+                data,
+                identities,
+                index,
+                item,
+                ClipMode::OneShot,
+            )?)
+        }
+        ClipsEdit::CopyScoreClip {
+            slot,
+            expected,
+            source,
+        } => {
+            let index = locate(data, clips, slot)?;
+            check_expected(index.cell(clips), expected)?;
+            let item = data.score.copy_root_track_item(
+                identities,
+                document,
+                source,
+                Some((&slot.group_id, &slot.track_id)),
+            )?;
+            Some(inbound_clips_cell(
+                data,
+                identities,
+                index,
+                item,
+                ClipMode::OneShot,
+            )?)
+        }
+        ClipsEdit::CopyClip {
+            source,
+            clip_id,
+            destination,
+            expected,
+        } => {
+            let source = locate(data, clips, source)?;
+            let destination = locate(data, clips, destination)?;
+            let clip = clip_at(clips, &source, clip_id)?;
+            check_expected(destination.cell(clips), expected)?;
+            if source == destination {
+                None
+            } else {
+                let mut copy = clip.clone();
+                copy.id = fresh_id(identities, "clip")?;
+                let incoming = destination.replacement(Some(copy));
+                Some(Restore::Cells(vec![(destination, Some(incoming))]))
+            }
+        }
         ClipsEdit::MoveClip {
             source,
             clip_id,
@@ -772,6 +964,54 @@ fn prepare_cell(
         _ => unreachable!("scene and grid settings use their own edits"),
     };
     Ok(result)
+}
+
+fn clipboard_item(data: &BlueData, xml: &str) -> Result<Item, EditError> {
+    let node =
+        crate::project::xml::Element::parse(xml).map_err(|_| EditError::InvalidSoundObjectXml)?;
+    if node.name == "audioClip" {
+        let clip = crate::project::audio_clip::AudioClip::read(&node)
+            .map_err(|_| EditError::InvalidClipContent)?;
+        Ok(Item::Audio(Box::new(clip)))
+    } else {
+        Ok(Item::Sound(Box::new(data.score.clipboard_sound(node)?)))
+    }
+}
+
+fn inbound_clips_cell(
+    data: &BlueData,
+    identities: &IdentityIndex,
+    index: CellIndex,
+    mut item: Item,
+    mode: ClipMode,
+) -> Result<Restore, EditError> {
+    normalize_inbound(data, &mut item)?;
+    let clip = Clip {
+        id: fresh_id(identities, "clip")?,
+        mode,
+        item,
+    };
+    let incoming = index.replacement(Some(clip));
+    Ok(Restore::Cells(vec![(index, Some(incoming))]))
+}
+
+fn normalize_inbound(data: &BlueData, item: &mut Item) -> Result<(), EditError> {
+    match item {
+        Item::Sound(object) => data.score.normalize_clip_source(object)?,
+        Item::Audio(audio) => {
+            if audio.file().trim().is_empty()
+                || audio
+                    .bounds(data.score.time_context())
+                    .map_or(true, |(_, duration)| {
+                        !duration.is_finite() || duration <= 0.
+                    })
+            {
+                return Err(EditError::InvalidClipContent);
+            }
+            audio.set_clip_start(0.);
+        }
+    }
+    Ok(())
 }
 
 fn scene_index(clips: &Clips, id: &str) -> Result<usize, EditError> {

@@ -426,6 +426,18 @@ impl IdentityIndex {
         self.allocate(|next| DetachedKeys::score_node(node, next))
     }
 
+    pub(in crate::project) fn allocate_score_branches<'a>(
+        &self,
+        nodes: impl Iterator<Item = ScoreNode<'a>> + Clone,
+    ) -> Result<Vec<DetachedKeys>, EditError> {
+        self.allocate(|next| {
+            nodes
+                .clone()
+                .map(|node| DetachedKeys::score_node(node, next))
+                .collect()
+        })
+    }
+
     pub(in crate::project) fn allocate_placements(
         &self,
         count: usize,

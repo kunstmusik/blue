@@ -114,9 +114,28 @@ impl Project {
             .to_owned())
     }
 
+    #[wasm_bindgen(js_name=copyClipXml)]
+    pub fn copy_clip_xml(&self, slot: &str, id: &str) -> Result<String, JsError> {
+        Ok(self.0.copy_clip_xml(&serde_json::from_str(slot)?, id)?)
+    }
+
     #[wasm_bindgen(js_name=applyClips)]
     pub fn apply_clips(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Clips(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
+    #[wasm_bindgen(js_name=previewClipsPlacement)]
+    pub fn preview_clips_placement(&self, request: &str) -> Result<String, JsError> {
+        let preview = self
+            .0
+            .preview_clips_placement(&serde_json::from_str(request)?)?;
+        Ok(serde_json::to_string(&preview)?)
+    }
+
+    #[wasm_bindgen(js_name=applyClipsPlacement)]
+    pub fn apply_clips_placement(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ClipsPlacement(serde_json::from_str(patch)?);
         Ok(self.0.submit(operation)?.is_some())
     }
 
