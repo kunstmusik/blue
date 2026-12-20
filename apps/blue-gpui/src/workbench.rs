@@ -37,6 +37,7 @@ mod effects;
 pub(crate) mod files;
 mod keyboard;
 mod midi;
+mod midi_import;
 mod mixer;
 mod opcode_drafts;
 mod opcodes;
@@ -1302,6 +1303,11 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &crate::ImportOrcSco, window, cx| {
                 this.open_source(files::Request::OrcSco, window, cx);
             }))
+            .when(p.is_some(), |el| {
+                el.on_action(cx.listener(|this, _: &crate::ImportMidiFile, window, cx| {
+                    this.import_midi(window, cx);
+                }))
+            })
             .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| {
                 this.close(window, cx);
             }))

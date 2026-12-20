@@ -8,7 +8,7 @@ pub(super) fn is_ecmascript_whitespace(character: char) -> bool {
 
 /// Integral starts and tempos include a decimal. Normalize negative zero and
 /// retain the JS exponent threshold used by formatJavaDouble.
-pub(super) fn java_double(value: f64) -> String {
+pub fn java_double(value: f64) -> String {
     if value == 0.0 {
         return "0.0".into();
     }

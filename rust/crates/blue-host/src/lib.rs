@@ -4,6 +4,7 @@ pub mod engine;
 mod java;
 pub mod libraries;
 mod media;
+pub mod midi_import;
 use blue_data::project::{
     CompileError, CompileHost, CsdOptions, EnginePlan, HostReply, HostRequest, ProjectDocument,
     RenderCsdResult,

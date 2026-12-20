@@ -6,13 +6,14 @@ use gpui_kit::{component::WindowExt, *};
 pub(crate) use sources::{Prepared, Request, open_source, show_examples};
 use std::{future::Future, path::PathBuf};
 
-fn items() -> [MenuItem; 12] {
+fn items() -> [MenuItem; 13] {
     [
         MenuItem::action("New Project", crate::NewProject),
         MenuItem::action("Open for Editing…", crate::OpenProject),
         MenuItem::action("Open Example Project…", crate::OpenExample),
         MenuItem::action("Import CSD…", crate::ImportCsd),
         MenuItem::action("Import ORC/SCO…", crate::ImportOrcSco),
+        MenuItem::action("Import MIDI File…", crate::ImportMidiFile),
         MenuItem::action("Open CSD Demo", crate::OpenDemo),
         MenuItem::separator(),
         MenuItem::action("Revert", crate::RevertProject),

@@ -40,6 +40,7 @@ gpui::actions!(
         OpenExample,
         ImportCsd,
         ImportOrcSco,
+        ImportMidiFile,
         OpenDemo,
         CloseWindow,
         SaveAsProject,

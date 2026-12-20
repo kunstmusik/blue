@@ -141,7 +141,8 @@ pub use csd::{
     PreparedClipScore, PreparedTrackEvent, PreparedTrackScore, RenderCsdResult, RuntimeScoreCsd,
     ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
-use format::{blue_number, java_double};
+use format::blue_number;
+pub use format::java_double;
 use instrument::Arrangement;
 use metadata::{Markers, PluginData};
 use midi::MidiInputProcessor;
