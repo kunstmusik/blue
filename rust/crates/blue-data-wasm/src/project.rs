@@ -594,6 +594,12 @@ impl Project {
         )?)
     }
 
+    /// Compile immutable synth events for the shared launcher. No I/O.
+    #[wasm_bindgen(js_name=prepareClipScore)]
+    pub fn prepare_clip_score(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.prepare_clip_score()?)?)
+    }
+
     /// Prepare a detached, bounded scheduled Score. No host code executes.
     #[wasm_bindgen(js_name=prepareScheduledScore)]
     pub fn prepare_scheduled_score(&self) -> Result<String, JsError> {

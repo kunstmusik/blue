@@ -2,7 +2,38 @@ import assert from 'node:assert/strict';
 import { compilePair } from './exercise.mjs';
 import { referenceRequire } from './reference-build.mjs';
 
-const { prepareClipPlacement } = referenceRequire('index.js');
+const { TrackLayerGroup, prepareClipPlayback, prepareClipPlacement } = referenceRequire('index.js');
+
+export function launcherReference(project) {
+  const selection = project
+    .getClips()
+    .scenes.flatMap((row) =>
+      row.cells.filter((c) => c.kind === 'clip').map((c) => ({ sceneId: row.id, clipId: c.id })),
+    );
+  const prepared = prepareClipPlayback(project, selection);
+  assert.ok(prepared.eligible, JSON.stringify(prepared.reasons));
+  const tracks = [...project.getScore()]
+    .filter((group) => group instanceof TrackLayerGroup)
+    .flatMap((group) => [...group].map((track) => [group.getUniqueId(), track.getUniqueId()]));
+  return prepared.clips.map(({ clipId, groupId, trackId, durationBeats, loop, events }, index) => ({
+    clipId,
+    trackKey: tracks.findIndex(([group, track]) => group === groupId && track === trackId) + 1,
+    instanceId: String(index + 1),
+    lengthBeats: durationBeats,
+    looping: loop,
+    events: events.map(({ key, startBeat, endBeat, pfields }) => {
+      const [source, sourceOrder] = JSON.parse(key);
+      assert.equal(source, clipId);
+      return {
+        key: String(sourceOrder + 1),
+        sourceOrder,
+        startBeat,
+        endBeat,
+        pfields: [...pfields],
+      };
+    }),
+  }));
+}
 
 function editGrid(grid, edit) {
   const { slot, sceneId, value } = edit;

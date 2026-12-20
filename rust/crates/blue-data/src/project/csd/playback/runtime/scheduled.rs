@@ -19,8 +19,8 @@ const ORCHESTRA: &str = "/blueData/arrangement";
 const TEMPO: &str = "/blueData/score/timeContext/tempoMap";
 // The shared v1 scheduler admits at most this many starts within a rolling
 // control-period window, regardless of the transport's block phase.
-const MAX_DUE_EVENTS_PER_BLOCK: usize = 64;
-const MAX_ENGINE_FRAME: f64 = (1_u64 << 52) as f64;
+pub(super) const MAX_DUE_EVENTS_PER_BLOCK: usize = 64;
+pub(super) const MAX_ENGINE_FRAME: f64 = (1_u64 << 52) as f64;
 // Upper bound for the shared v1 Score-only request. The host also checks
 // negotiated limits and its exact encoded size before dispatch.
 const MAX_CANDIDATE_BYTES: usize = 4 * 1024 * 1024;
@@ -69,8 +69,16 @@ pub struct ScheduledNoteMove {
     pub new_start_beat: f64,
 }
 
+pub(super) struct ScheduledGraph {
+    pub target: u32,
+    pub required_fields: usize,
+    pub start_beat: f64,
+    pub bounded: bool,
+    pub tempo: Vec<ScheduledTempoPoint>,
+}
+
 impl ProjectDocument {
-    pub fn prepare_scheduled_score(&self) -> Result<ScheduledScore, CompileError> {
+    pub(super) fn scheduled_graph(&self) -> Result<ScheduledGraph, CompileError> {
         let data = self.compilable()?;
         if !data.automation_ids().is_empty() {
             return Err(CompileError::new(
@@ -163,6 +171,26 @@ impl ProjectDocument {
         }
         let global_score: Vec<_> = orchestra::statements(&data.global_sco).collect();
         let tempo = qualify_tempo(&global_score, data.score.timing.active_tempos())?;
+        Ok(ScheduledGraph {
+            target,
+            required_fields,
+            start_beat,
+            bounded,
+            tempo,
+        })
+    }
+}
+
+impl ProjectDocument {
+    pub fn prepare_scheduled_score(&self) -> Result<ScheduledScore, CompileError> {
+        let data = self.compilable()?;
+        let ScheduledGraph {
+            target,
+            required_fields,
+            start_beat,
+            bounded,
+            tempo,
+        } = self.scheduled_graph()?;
         let document = Arc::from(self.document.as_str());
         let events = data.score.scheduled_piano_events(
             &document,

@@ -1,8 +1,10 @@
+use super::launch::{BinState, TransportAction, timing_label, track_key};
 use super::*;
 use crate::style::{palette, unit};
 use blue_data::project::{
     ClipLaunchMode, ClipLaunchQuantization, ClipMode, ClipsScene, ClipsTrack,
 };
+use blue_host::engine::ClipSource;
 use gpui_kit::{
     component::{
         Disableable,
@@ -205,9 +207,89 @@ fn drag_label(drag: &Drag, _: Point<Pixels>, _: &mut Window, cx: &mut App) -> En
 }
 
 impl Clips {
+    fn track_header(
+        &self,
+        column: usize,
+        label: String,
+        scope: &Scope,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let track = track_key(column);
+        let feedback = self.track_feedback(track);
+        let pending = feedback.and_then(|track| track.pending);
+        let state = feedback.map(|track| {
+            pending
+                .map(timing_label)
+                .unwrap_or_else(|| match track.source {
+                    ClipSource::Score => "Follow Score".into(),
+                    ClipSource::Clip(_) => "Playing Clip".into(),
+                    ClipSource::Stopped => "Silent".into(),
+                })
+        });
+        let fence = self.launch_fence(scope);
+        let cancel_stop = pending.is_some_and(|pending| pending.source == ClipSource::Stopped);
+        let transport_label = if cancel_stop {
+            format!("Cancel queued stop for {label}")
+        } else {
+            format!("Stop {label}")
+        };
+        div()
+            .flex()
+            .items_center()
+            .flex_none()
+            .w(unit(192.))
+            .px(unit(4.))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(label),
+                    )
+                    .when_some(state, |title, status| {
+                        title.child(
+                            div()
+                                .truncate()
+                                .text_size(unit(11.))
+                                .text_color(rgb(if pending.is_some() {
+                                    palette::WARNING
+                                } else {
+                                    palette::MUTED
+                                }))
+                                .child(status),
+                        )
+                    }),
+            )
+            .child(
+                Button::new(("clips-track-stop", column))
+                    .debug_selector(move || format!("clips-track-stop-{column}"))
+                    .compact()
+                    .ghost()
+                    .w(unit(24.))
+                    .p_0()
+                    .disabled(!self.track_stop_available(track))
+                    .accessibility_label(transport_label)
+                    .label(if cancel_stop { "×" } else { "■" })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.transport_action(
+                            &fence,
+                            TransportAction::TrackStop(track),
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+    }
+
     fn toolbar(&self, view: &ClipsSnapshot, scope: &Scope, cx: &mut Context<Self>) -> Div {
         let add = scope.clone();
         let track = scope.clone();
+        let release = self.launch_fence(scope);
         let quantization = view.launch_quantization;
         let mode = view.launch_mode;
         let select_quantization = {
@@ -312,7 +394,21 @@ impl Clips {
                         ),
                     ),
             )
-            .child(label_button("clips-stop-all", "■ Stop All Clips").disabled(true))
+            .child(
+                label_button(
+                    "clips-stop-all",
+                    if self.preparing_clips() {
+                        "× Cancel Clip preparation"
+                    } else {
+                        "■ Stop All Clips"
+                    },
+                )
+                .debug_selector(|| "clips-stop-all".into())
+                .disabled(!self.stop_all_available())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.transport_action(&release, TransportAction::StopAll, window, cx);
+                })),
+            )
             .when(view.tracks.is_empty(), |bar| {
                 bar.child(
                     label_button("clips-add-track", "Add Track Layer")
@@ -391,6 +487,14 @@ impl Clips {
         let mouse_target = target.clone();
         let menu_scope = scope.clone();
         let drop_scene = scene.id.clone();
+        let launch_scene = scene.id.clone();
+        let launch_scope = self.launch_fence(scope);
+        let feedback = self.scene_feedback(scene);
+        let launch_label = if feedback == Some("Queued") {
+            format!("Cancel queued change for scene {}", scene.name)
+        } else {
+            format!("Launch scene {}", scene.name)
+        };
         tile(self.selected.as_ref() == Some(&target))
             .id(("clips-scene", row))
             .debug_selector(move || format!("clips-scene-{row}"))
@@ -399,11 +503,29 @@ impl Clips {
             .border_l(unit(3.))
             .border_color(authored_color(&scene.color))
             .child(
-                div()
+                Button::new(("clips-scene-launch", row))
+                    .debug_selector(move || format!("clips-launch-scene-{row}"))
+                    .compact()
+                    .ghost()
                     .w(unit(28.))
-                    .text_center()
-                    .text_color(rgb(palette::MUTED))
-                    .child("▷"),
+                    .h_full()
+                    .p_0()
+                    .disabled(!self.scene_available(scene))
+                    .accessibility_label(launch_label)
+                    .label(if feedback == Some("Queued") {
+                        "×"
+                    } else {
+                        "▷"
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select(Target::Scene(launch_scene.clone()), window, cx);
+                        this.transport_action(
+                            &launch_scope,
+                            TransportAction::Scene(launch_scene.clone()),
+                            window,
+                            cx,
+                        );
+                    })),
             )
             .child(
                 div()
@@ -414,9 +536,27 @@ impl Clips {
                     })
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(scene.name.clone())
+                    .flex()
+                    .flex_col()
+                    .justify_center()
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(scene.name.clone()),
+                    )
+                    .when_some(feedback, |body, text| {
+                        body.child(
+                            div()
+                                .text_size(unit(11.))
+                                .text_color(rgb(if text == "Queued" {
+                                    palette::WARNING
+                                } else {
+                                    palette::FOREGROUND
+                                }))
+                                .child(text),
+                        )
+                    })
                     .on_mouse_down(
                         MouseButton::Right,
                         cx.listener(move |this, _, window, cx| {
@@ -610,11 +750,16 @@ impl Clips {
         let target = Target::Cell(slot.clone());
         let cell = self.cell(&slot);
         let stopped = matches!(cell, Some(ClipsCellContent::Stop));
-        let occupied = matches!(cell, Some(ClipsCellContent::Clip { .. }));
-        let leading = if occupied {
-            "▷"
-        } else if stopped {
+        let (occupied, feedback) = match cell {
+            Some(ClipsCellContent::Clip { id, .. }) => (true, self.bin_feedback(id)),
+            _ => (false, BinState::default()),
+        };
+        let leading = if feedback.pending.is_some() {
+            "×"
+        } else if feedback.playing || stopped {
             "■"
+        } else if occupied {
+            "▷"
         } else {
             "□"
         };
@@ -631,10 +776,14 @@ impl Clips {
         );
         let leading_action = self.stop_action(slot.clone());
         let leading_scope = scope.clone();
-        let leading_label = if stopped {
-            "Clear Stop marker"
+        let launch_scope = self.launch_fence(scope);
+        let launch_slot = slot.clone();
+        let leading_label = if occupied {
+            format!("{} {state} in {}", feedback.verb(), scene.name)
+        } else if stopped {
+            "Clear Stop marker".into()
         } else {
-            "Set Stop marker"
+            "Set Stop marker".into()
         };
         let weak = cx.weak_entity();
         let menu_slot = slot.clone();
@@ -690,8 +839,9 @@ impl Clips {
             };
             let length = format!("{duration_beats:.2}");
             let length = length.trim_end_matches('0').trim_end_matches('.');
+            let unit_name = if length == "1" { "beat" } else { "beats" };
             let detail = format!(
-                "{} · {length} beats",
+                "{} · {length} {unit_name}",
                 match mode {
                     ClipMode::OneShot => "One-shot",
                     ClipMode::Loop => "Loop",
@@ -714,27 +864,68 @@ impl Clips {
                     div()
                         .truncate()
                         .text_size(unit(11.))
-                        .text_color(rgb(palette::MUTED))
-                        .child(detail),
+                        .text_color(rgb(if feedback.pending.is_some() {
+                            palette::WARNING
+                        } else {
+                            palette::MUTED
+                        }))
+                        .child(
+                            feedback
+                                .pending
+                                .or(feedback.stopping)
+                                .map(timing_label)
+                                .unwrap_or(detail),
+                        ),
                 )
+                .when_some(feedback.phase, |body, ratio| {
+                    body.child(
+                        div()
+                            .debug_selector(move || format!("clips-phase-{row}-{col}"))
+                            .h(unit(2.))
+                            .w(relative(ratio))
+                            .bg(rgb(palette::FOCUS)),
+                    )
+                })
                 .on_drag(drag, drag_label);
         }
         tile(self.selected.as_ref() == Some(&target))
             .id(("clips-cell", col))
             .w(unit(192.))
+            .when(feedback.pending.is_some() || feedback.playing, |tile| {
+                tile.border_color(rgb(if feedback.pending.is_some() {
+                    palette::WARNING
+                } else {
+                    palette::FOCUS
+                }))
+            })
             .child(
                 Button::new(("clips-slot-leading", col))
-                    .debug_selector(move || format!("clips-stop-{row}-{col}"))
+                    .debug_selector(move || {
+                        if occupied {
+                            format!("clips-play-bin-{row}-{col}")
+                        } else {
+                            format!("clips-stop-{row}-{col}")
+                        }
+                    })
                     .compact()
                     .ghost()
                     .w(unit(32.))
                     .h_full()
                     .p_0()
-                    .disabled(occupied)
                     .accessibility_label(leading_label)
                     .label(leading)
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.act(&leading_scope, leading_action.clone(), window, cx);
+                        if occupied {
+                            this.select(Target::Cell(launch_slot.clone()), window, cx);
+                            this.transport_action(
+                                &launch_scope,
+                                TransportAction::Bin(launch_slot.clone()),
+                                window,
+                                cx,
+                            );
+                        } else {
+                            this.act(&leading_scope, leading_action.clone(), window, cx);
+                        }
                     })),
             )
             .child(div().w(px(1.)).h_full().bg(rgb(palette::SURFACE_EDGE)))
@@ -866,15 +1057,23 @@ impl Render for Clips {
                 } else {
                     name
                 };
-                div()
-                    .flex_none()
-                    .w(unit(192.))
-                    .px(unit(4.))
-                    .truncate()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(label)
+                self.track_header(column, label, &scope, cx)
             }));
         root.child(self.toolbar(view, &scope, cx))
+            .when_some(self.playback_message(), |root, message| {
+                root.child(
+                    div()
+                        .debug_selector(|| "clips-playback-feedback".into())
+                        .px(unit(12.))
+                        .pt(unit(6.))
+                        .text_color(rgb(if self.playback.error.is_some() {
+                            palette::WARNING
+                        } else {
+                            palette::MUTED
+                        }))
+                        .child(message.to_owned()),
+                )
+            })
             .when(view.tracks.is_empty(), |root| {
                 root.child(
                     div()

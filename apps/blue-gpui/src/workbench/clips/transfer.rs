@@ -14,6 +14,7 @@ use gpui_kit::component::{
     input::{Input, InputState},
     menu::{DropdownMenu, PopupMenuItem},
 };
+use gpui_kit::prelude::FluentBuilder;
 
 use crate::workbench::library_transfer::{self, Transfer};
 use std::collections::HashMap;
@@ -959,7 +960,12 @@ impl Render for Form {
                                     ),
                             ),
                     ));
-                if let Some(preview) = &fields.preview {
+                if !self.valid(window, cx) {
+                    root =
+                        root.child("The project or source panel changed. Open the transfer again.");
+                } else if !Self::unchanged_preview(fields, cx) && fields.preview.is_some() {
+                    root = root.child("Refresh the preview before placing in Score.");
+                } else if let Some(preview) = &fields.preview {
                     root = root
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(format!(
                             "{} placements · Beat {} · {} beats",
@@ -1076,8 +1082,11 @@ impl Render for Form {
                                     .hover(rgb(palette::PRIMARY_HOVER).into())
                                     .active(rgb(palette::FOCUS).into()),
                             )
-                            .bg(rgb(palette::PRIMARY))
-                            .text_color(rgb(palette::ON_PRIMARY))
+                            .when(!disabled, |button| {
+                                button
+                                    .bg(rgb(palette::PRIMARY))
+                                    .text_color(rgb(palette::ON_PRIMARY))
+                            })
                             .disabled(disabled)
                             .label(label)
                             .on_click(cx.listener(Self::apply_click)),

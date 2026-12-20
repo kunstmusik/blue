@@ -39,7 +39,7 @@ import {
 import { meterCases, meterReference, prepareMeterFixture } from './meters63.mjs';
 import { scoreCases } from './score4.mjs';
 import { preparedTrackCases, preparedTrackReference } from './prepared-track.mjs';
-import { clipsReference } from './clips.mjs';
+import { clipsReference, launcherReference } from './clips.mjs';
 import { scoreTimingCases, scoreTimingReference } from './score-timing.mjs';
 import { orchestraCases } from './orchestra4.mjs';
 import { arrangementCases, arrangementReference } from './arrangement41.mjs';
@@ -271,6 +271,12 @@ export function projectSuite(matches, prefixes = new Map()) {
     if (subset) {
       cases.push({ name, xml, edit, prefix: prefixes.get(name) ?? randomUUID() });
       expected.push(null);
+    } else if (options?.launcher) {
+      cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...options });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        launcher: launcherReference(load(xml)),
+      });
     } else if (options?.preparedTrackMedia) {
       cases.push({ name, xml, prefix: prefixes.get(name) ?? randomUUID(), edit: {}, ...options });
       expected.push({
@@ -983,6 +989,22 @@ add('historical live object without ID', canonical.replace('<null/>', '<liveObje
 });
 historicalCases({ add, sparse });
 family = 'score';
+const launcherStudy = readFileSync(
+  new URL('../crates/blue-host/tests/fixtures/clips-launcher.blue', import.meta.url),
+  'utf8',
+);
+add('two Track synth launcher cycles', launcherStudy, { launcher: true });
+add(
+  'cross-group launcher and out-of-order notes',
+  launcherStudy
+    .replace(
+      '<track name="Second"',
+      '</tracks></trackLayerGroup><trackLayerGroup uniqueId="other" name="Other"><tracks><track name="Second"',
+    )
+    .replaceAll('groupId="launcher" trackId="second"', 'groupId="other" trackId="second"')
+    .replace('i1 0 3.9 220 0.12', 'i1 2 1 220 0.12\ni1 0 1 330 0.1'),
+  { launcher: true },
+);
 add(
   'address second nested score',
   readFileSync(new URL('../fixtures/targets.blue', import.meta.url), 'utf8'),
@@ -1143,6 +1165,7 @@ function verifyProjects(host, results, cases, expected) {
       reference?.arrangement ||
       reference?.automation ||
       reference?.projectSource ||
+      reference?.launcher ||
       reference?.clips ||
       reference?.scoreTiming ||
       reference?.projectOpcodes
@@ -1231,6 +1254,7 @@ function verifyProjects(host, results, cases, expected) {
       test.pianoRollSteps ||
       test.arrangementSteps ||
       test.projectCode ||
+      test.launcher ||
       test.clipsSteps ||
       test.scoreTimingSteps ||
       test.projectOpcodeSteps ||

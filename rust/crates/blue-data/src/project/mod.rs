@@ -122,8 +122,9 @@ use auxiliary::LiveData;
 pub use csd::{
     BlueX7Binding, ChannelPannerBinding, CompileError, CsdOptions, GateLocator, MeterBindingMap,
     MeterChannelBinding, MeterChannelKind, MidiInstrumentTarget, MixerGate, MixerGateBindings,
-    PannerBindings, PlaybackParameter, PreparedTrackEvent, PreparedTrackScore, RenderCsdResult,
-    RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
+    PannerBindings, PlaybackParameter, PreparedClip, PreparedClipEvent, PreparedClipScore,
+    PreparedTrackEvent, PreparedTrackScore, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove,
+    ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
 use format::{blue_number, java_double};
 use instrument::Arrangement;

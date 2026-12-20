@@ -110,6 +110,8 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
           mode: 'loop',
         },
       });
+      const clipKey: string | undefined = project.prepareClipScore().clips[0]?.events[0]?.key;
+      void clipKey;
       const placementPreview = project.previewClipsPlacement({ sceneId: 's', startBeat: 0 });
       project.applyClipsPlacement(placementPreview.patch);
       // @ts-expect-error Only the captured patch is valid input.

@@ -78,6 +78,15 @@ fn error(node: &Element, key: &str, value: &str, msg: &str) -> Box<Issue> {
     )
 }
 
+type LaunchItem<'a> = (
+    &'a str,
+    &'a str,
+    &'a str,
+    &'a str,
+    ClipMode,
+    Option<&'a Object>,
+);
+
 impl Clips {
     pub(super) fn reserved_ids(&self) -> impl Iterator<Item = &str> {
         self.scenes
@@ -90,6 +99,27 @@ impl Clips {
                 )
             })
             .filter(|id| id.starts_with("blue-scene-") || id.starts_with("blue-clip-"))
+    }
+
+    pub(super) fn launch_items(&self) -> impl Iterator<Item = LaunchItem<'_>> {
+        self.scenes
+            .iter()
+            .flat_map(|row| row.cells.iter().map(move |cell| (&row.name, cell)))
+            .filter_map(|(scene, cell)| {
+                let clip = cell.clip.as_ref()?;
+                let sound = match &clip.item {
+                    Item::Audio(_) => None,
+                    Item::Sound(object) => Some(object.as_ref()),
+                };
+                Some((
+                    cell.group.as_str(),
+                    cell.track.as_str(),
+                    scene.as_str(),
+                    clip.id.as_str(),
+                    clip.mode,
+                    sound,
+                ))
+            })
     }
 
     pub(super) fn sounds(&self) -> impl Iterator<Item = &Object> {

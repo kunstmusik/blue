@@ -835,6 +835,12 @@ A blank bin means Keep Playing. A Stop marker releases its Track when that scene
 
 Use **Copy to Clips…** on a root Track item or drag a library SoundObject into a bin. Copy a bin with Option-drag on macOS or Ctrl-drag elsewhere. Cut and Paste use a project-local snapshot. **Place in Score** on a clip or scene previews a finite passage. Type an insertion beat and optional duration, refresh the preview and resolve any collision before applying. Undo restores the whole passage in one step.
 
+### Launch clips
+
+Choose the triangle on a bin or scene, or select it and press Space. Escape cancels preparation or the selected pending launch. The Track stop and **Stop All Clips** follow Launch Quantization. An empty cell keeps playing, while a Stop marker releases that Track. The panel distinguishes queued requests from confirmed engine changes.
+
+Try `rust/crates/blue-host/tests/fixtures/clips-launcher.blue` with the shared Blue Engine. The initial launcher supports one eligible synth, fixed tempo and numeric GenericScore, PianoRoll and linked bins. Every occupied bin must qualify. Audio, Machine and automated or mixed projects are outside this launcher. Editing the project retires the current performance.
+
 ## Use local Track audio
 
 ```sh

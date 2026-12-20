@@ -84,6 +84,7 @@ export interface ProjectBindings {
     /** Standalone realtime CSD and optional meter bindings as JSON. */
     toRealtimeCSD?(options?: string): string;
     toDiskCSD(): string;
+    prepareClipScore(): string;
     prepareScheduledScore(): string;
     prepareTrackScoreStep(resolved?: string): string;
     compileStep(
@@ -1416,6 +1417,36 @@ export interface ScheduledScore {
   events: ScheduledScoreEvent[];
 }
 
+export interface PreparedClipEvent {
+  key: string;
+  sourceOrder: number;
+  startBeat: number;
+  endBeat: number;
+  pfields: number[];
+}
+export interface PreparedClipScore {
+  document: string;
+  revision: number;
+  startup: ScheduledScoreStartup;
+  startBeat: number;
+  endBeat: number;
+  bounded: boolean;
+  tailSeconds: number;
+  tempo: ScheduledScore['tempo'];
+  grid: [number, number][];
+  tracks: number[];
+  events: PreparedClipEvent[];
+  scoreTrackKeys: number[];
+  clips: {
+    clipId: string;
+    instanceId: string;
+    trackKey: number;
+    lengthBeats: number;
+    looping: boolean;
+    events: PreparedClipEvent[];
+  }[];
+}
+
 export interface PreparedTrackEvent {
   key: string;
   trackKey: number;
@@ -1535,6 +1566,7 @@ export class BlueProject {
   saveXml(): string;
   edit(change: ProjectEdit): ProjectEdit;
   /** Prepare a qualified schedule from committed state without running anything. */
+  prepareClipScore(): PreparedClipScore;
   prepareScheduledScore(): ScheduledScore;
   prepareTrackScore(
     resolveAudio: (

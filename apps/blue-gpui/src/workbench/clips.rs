@@ -1,6 +1,7 @@
 //! Clips is a project-backed grid. The panel owns selection and gestures,
 //! while the shared document and project history own every authored change.
 mod form;
+mod launch;
 #[cfg(test)]
 mod tests;
 pub(super) mod transfer;
@@ -8,8 +9,11 @@ mod view;
 pub(super) use view::Drag;
 
 use super::{PanelKey, Workbench, files, library_transfer};
-use crate::project::{Command, ProjectEditor};
 use crate::style::unit;
+use crate::{
+    engine::Player,
+    project::{Command, ProjectEditor},
+};
 use blue_data::project::{
     ClipSoundType, ClipsCellContent, ClipsEdit, ClipsExpected, ClipsSlot, ClipsSnapshot,
     ProjectOperation, ScoreGroupType, StructureEdit,
@@ -104,6 +108,8 @@ pub(super) fn copy_clipboard(
 pub(super) struct Clips {
     project: Entity<ProjectEditor>,
     owner: WeakEntity<Workbench>,
+    player: Entity<Player>,
+    playback: launch::Playback,
     snapshot: Option<Rc<ClipsSnapshot>>,
     seen: Option<(String, u32)>,
     projection_error: Option<String>,
@@ -113,19 +119,24 @@ pub(super) struct Clips {
     target_focus: FocusHandle,
     scroll: ScrollHandle,
     _observe: Subscription,
+    _playback_observe: Subscription,
 }
 
 impl Clips {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
         owner: WeakEntity<Workbench>,
+        player: Entity<Player>,
         modal: ModalPresence,
         cx: &mut Context<Self>,
     ) -> Self {
         let observe = cx.observe(&project, |this, _, cx| this.refresh(cx));
+        let playback_observe = cx.observe(&player, |this, _, cx| this.refresh_playback(cx));
         let mut this = Self {
             project,
             owner,
+            player,
+            playback: launch::Playback::default(),
             snapshot: None,
             seen: None,
             projection_error: None,
@@ -135,6 +146,7 @@ impl Clips {
             target_focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _observe: observe,
+            _playback_observe: playback_observe,
         };
         this.refresh(cx);
         this
@@ -147,6 +159,7 @@ impl Clips {
                 self.snapshot = None;
                 self.projection_error = None;
                 self.selected = None;
+                self.playback = launch::Playback::default();
                 cx.notify();
             }
             return;
@@ -170,12 +183,14 @@ impl Clips {
             .as_ref()
             .and_then(|next| next.as_ref().err())
             .map(ToString::to_string);
+        self.playback = launch::Playback::default();
         if !same_project {
             self.selected = None;
             self.scroll.set_offset(point(px(0.), px(0.)));
         }
         self.snapshot = next.and_then(Result::ok).map(Rc::new);
         self.settle_selection();
+        self.refresh_playback(cx);
         cx.notify();
     }
 
@@ -594,10 +609,13 @@ impl Clips {
         {
             return;
         }
-        let Some(view) = &self.snapshot else {
+        let Some(target) = self.selected.clone() else {
             return;
         };
-        let Some(target) = self.selected.clone() else {
+        if self.keyboard_transport(&target, e, window, cx) {
+            return;
+        }
+        let Some(view) = &self.snapshot else {
             return;
         };
         let Some(row) = view.scenes.iter().position(|s| s.id == target.scene()) else {

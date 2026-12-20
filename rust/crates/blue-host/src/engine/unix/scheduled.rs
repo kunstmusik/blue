@@ -564,13 +564,23 @@ pub(super) fn check_shared_layout(
     quantum: u32,
     tracks: &[u32],
 ) -> Result<(), EngineError> {
+    check_readiness(snapshot, rate, quantum)?;
+    if snapshot.track_keys != tracks || !snapshot.score_tracks_only {
+        return Err(EngineError::UnsupportedCapability(
+            "Shared Score layout differs from compilation",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_readiness(
+    snapshot: &Snapshot,
+    rate: f64,
+    quantum: u32,
+) -> Result<(), EngineError> {
     let reason = match snapshot.readiness {
         Readiness::Ready => {
-            if snapshot.rate != rate
-                || snapshot.quantum != quantum
-                || snapshot.track_keys != tracks
-                || !snapshot.score_tracks_only
-            {
+            if snapshot.rate != rate || snapshot.quantum != quantum {
                 return Err(EngineError::UnsupportedCapability(
                     "Shared Score layout differs from compilation",
                 ));
@@ -822,6 +832,10 @@ mod tests {
                 track_keys: vec![],
                 score_tracks_only: true,
                 score_readers: None,
+                clip_tracks: vec![],
+                clip_retirement: None,
+                clip_commands: vec![],
+                clip_records: vec![],
             },
             receipt,
         )

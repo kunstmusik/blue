@@ -2,6 +2,7 @@
 //! worker. A loop opens a new private engine pass from that same plan.
 use super::*;
 use crate::project::SharedScore;
+pub(super) mod launcher;
 mod scheduled;
 mod stock;
 mod track_media;
@@ -13,6 +14,7 @@ use scheduled::Schedule;
 
 pub(super) struct Run {
     schedule: Option<Schedule>,
+    launcher: Option<launcher::Handle>,
     cancelled: Arc<AtomicBool>,
     current: Arc<Mutex<Observation>>,
     worker: Option<thread::JoinHandle<Result<(), String>>>,
@@ -101,31 +103,73 @@ fn library() -> Result<PathBuf, String> {
     )
 }
 
+struct Endpoint {
+    engine: PathBuf,
+    zmq: PathBuf,
+}
+
+impl Endpoint {
+    fn open() -> Result<Self, String> {
+        Ok(Self {
+            engine: executable().map_err(|error| error.to_string())?,
+            zmq: library()?,
+        })
+    }
+
+    fn configure(
+        &self,
+        cancelled: Arc<AtomicBool>,
+        directory: Option<PathBuf>,
+        meter_manifest: Option<String>,
+    ) -> EngineConfig {
+        let mut config = EngineConfig::new(self.engine.clone(), self.zmq.clone());
+        config.cancelled = cancelled;
+        config.working_directory = directory;
+        config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
+        config.project = Some(ProjectOutput { meter_manifest });
+        config
+    }
+}
+
+fn spawn_worker(
+    name: &str,
+    generation: Arc<Mutex<()>>,
+    perform: impl FnOnce() -> Result<(), String> + Send + 'static,
+) -> io::Result<thread::JoinHandle<Result<(), String>>> {
+    thread::Builder::new().name(name.into()).spawn(move || {
+        let _exclusive = generation
+            .lock()
+            .map_err(|_| "Previous playback worker failed")?;
+        perform()
+    })
+}
+
 impl Request {
     fn perform(
         mut self,
         cancelled: Arc<AtomicBool>,
         current: Arc<Mutex<Observation>>,
     ) -> Result<(), String> {
-        let engine = executable().map_err(|e| e.to_string())?;
-        let zmq = library()?;
+        let endpoint = Endpoint::open()?;
         let mut pass = 1u64;
         let mut delivery = live::Delivery::default();
         let base = self.plan.clone();
         while !cancelled.load(Ordering::Acquire) {
             let configure = || {
-                let mut config = EngineConfig::new(engine.clone(), zmq.clone());
-                config.cancelled = cancelled.clone();
-                config.working_directory = self.directory.clone();
-                config.csound_library = env::var_os("LIBCSOUND_PATH").map(PathBuf::from);
-                config.project = Some(ProjectOutput {
-                    meter_manifest: self.meters.as_ref().map(|m| m.manifest().to_owned()),
-                });
+                let config = endpoint.configure(
+                    cancelled.clone(),
+                    self.directory.clone(),
+                    self.meters
+                        .as_ref()
+                        .map(|meters| meters.manifest().to_owned()),
+                );
                 #[cfg(test)]
-                {
+                let config = {
+                    let mut config = config;
                     config.capture_path = self.capture_path.clone();
                     config.paced_capture = config.capture_path.is_some();
-                }
+                    config
+                };
                 config
             };
             let mut config = configure();
@@ -206,7 +250,7 @@ impl Request {
                             .verify_fallback(&cancelled)
                             .map_err(|e| e.to_string())?;
                     }
-                    return self.fallback(&engine, &cancelled, current);
+                    return self.fallback(&endpoint.engine, &cancelled, current);
                 }
                 Err(error) => {
                     return Err(format!(
@@ -379,16 +423,12 @@ impl Run {
         };
         let token = cancelled.clone();
         let observation = current.clone();
-        let worker = thread::Builder::new()
-            .name("blue-project-play".into())
-            .spawn(move || {
-                let _exclusive = generation
-                    .lock()
-                    .map_err(|_| "Previous playback worker failed")?;
-                request.perform(token, observation)
-            })?;
+        let worker = spawn_worker("blue-project-play", generation, move || {
+            request.perform(token, observation)
+        })?;
         Ok(Self {
             schedule,
+            launcher: None,
             cancelled,
             current,
             worker: Some(worker),
@@ -515,6 +555,9 @@ impl Player {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        if let Some(launcher) = &mut run.launcher {
+            launcher.refresh();
+        }
         self.position = run.latest.elapsed;
         if run.schedule.as_ref().is_some_and(Schedule::take_notice) {
             self.new_notice = true;

@@ -302,6 +302,7 @@ use std::borrow::Cow;
 
 // Allocate private voices only as audible placements are visited. All state
 // belongs to one compilation, including repeated occurrences of a template.
+mod launcher;
 mod render_host;
 mod render_lines;
 use crate::project::{csd::track_clip_output, host::Session, mixer::Mixer};

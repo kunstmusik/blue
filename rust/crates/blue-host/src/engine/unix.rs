@@ -3,6 +3,7 @@
 //! A separately authenticated socket may resolve one ordered live write
 //! by identity without retransmitting its payload.
 mod automation;
+mod clips;
 mod delivery;
 mod scheduled;
 mod stock;
@@ -341,6 +342,7 @@ struct Peer<'a> {
     gates: Option<GateCatalog>,
     scheduled: Option<scheduled::Session>,
     stock: Option<stock::Session>,
+    clips: Option<clips::Session>,
     track_media: Option<track_media::Session>,
     events: Socket<'a>,
     response: Vec<u8>,
@@ -385,6 +387,7 @@ impl<'a> Peer<'a> {
             gates: None,
             scheduled: None,
             stock: None,
+            clips: None,
             track_media: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
@@ -516,11 +519,17 @@ impl<'a> Peer<'a> {
                 .as_array()
                 .is_some_and(|features| features.iter().any(|capability| capability == name))
         };
+        let clips = matches!(shared, Some(SharedPreparation::Clips(_)));
         let stock = matches!(shared, Some(SharedPreparation::Stock(_)));
         let track_media = matches!(shared, Some(SharedPreparation::TrackMedia(_)));
         if shared.is_some() && !has("runtime-score-shared-v1") {
             return Err(EngineError::UnsupportedCapability(
                 "shared Score playback is unavailable",
+            ));
+        }
+        if clips && !has("runtime-score-shared-clip-phase-v1") {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks shared Clip feedback",
             ));
         }
         if stock && !has("runtime-score-shared-stock-v1") {
@@ -541,7 +550,7 @@ impl<'a> Peer<'a> {
                 project.meter_manifest.as_deref(),
             )?;
         }
-        if !stock && !track_media {
+        if !stock && !track_media && !clips {
             self.negotiate_writes(
                 &capabilities,
                 context,
@@ -563,7 +572,7 @@ impl<'a> Peer<'a> {
                 "-+rtaudio=null",
                 "-+rtmidi=null",
                 "-d",
-                if capture && !config.paced_capture && !stock && !track_media {
+                if capture && !config.paced_capture && !stock && !track_media && !clips {
                     "-n"
                 } else {
                     "-odac"
@@ -585,6 +594,10 @@ impl<'a> Peer<'a> {
             }
             Some(SharedPreparation::TrackMedia(media)) => {
                 self.admit_track_media(*media, &program, deadline)?;
+                return self.state(deadline);
+            }
+            Some(SharedPreparation::Clips(score)) => {
+                self.admit_clips(*score, &program, deadline)?;
                 return self.state(deadline);
             }
             None => {}
@@ -702,6 +715,25 @@ impl<'a> Peer<'a> {
                     let _ = answer.send(Ok(result));
                     continue;
                 }
+                Command::ClipsState(answer) => {
+                    if self.clips.is_none() {
+                        let _ = answer.send(Err(EngineError::UnsupportedCapability(
+                            "This pass has no shared Clip launcher",
+                        )));
+                    } else {
+                        let state = self.clips_state(deadline)?;
+                        let _ = answer.send(Ok(state));
+                    }
+                    continue;
+                }
+                Command::Clips(action, answer) => {
+                    let result = self.command_clips(action, deadline);
+                    if let Err(super::DeliveryError::Unresolved(error)) = result {
+                        return Err(error);
+                    }
+                    let _ = answer.send(result);
+                    continue;
+                }
                 Command::Stock(action, answer) => {
                     match self.stock_action(action, deadline) {
                         result @ (Ok(_)
@@ -773,6 +805,7 @@ impl<'a> Peer<'a> {
                 }
                 Action::Wait(timeout) => self.wait(timeout),
                 Action::Stop => {
+                    self.stop_clips(deadline)?;
                     self.stop_stock(deadline)?;
                     self.stop_track_media(deadline)?;
                     self.stop_scheduled(deadline)?;

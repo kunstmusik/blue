@@ -139,7 +139,7 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 - [Phase 95](specs/csd-generation/evidence.md#phase-95-prepared-track-media) admits one prepared fixed-tempo Track clip and verifies reader ownership, timing and release. Before expanding the profile, cover multiple readers, tempo changes during playback, continuous handoff and the Project Audio controls. Existing Mixer controls keep their ordinary writer.
 - [Phase 96](specs/desktop-workbench/evidence.md#phase-96-clip-grid-authoring) builds the [Clips grid and scene editor](../specs/125-clips-scene-authoring/spec.md). Author and reopen bins, slots, clips and scenes. Cover selection, reordering, naming, duplication, deletion and undo before launching audio.
 - [Phase 97](specs/desktop-workbench/evidence.md#phase-97-clip-transfers) connects [library and grid transfers](../specs/128-library-grid-transfers/spec.md). Drag a library SoundObject or Score placement into a bin and place a clip or finite scene pass back at a Score beat. Check stale drops, copying and history.
-- Phase 98 adds Clip and scene launching, quantization, release and confirmed playback feedback.
+- [Phase 98](specs/desktop-workbench/evidence.md#phase-98-clip-and-scene-launch) adds Clip and scene launching, quantization, release and confirmed playback feedback.
 - Phase 99 adds handoff between Score and Clips. Compare real engine captures through stop, cancellation and replay.
 - Phases 100–102 cover live effect insertion, Orchestra replacement and mixer routing in that order. Each requires a separately negotiated engine contract and proof of audible adoption and recovery. Keep Blue Live, local audition and project permission decisions separate.
 

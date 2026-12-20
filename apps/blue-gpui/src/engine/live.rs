@@ -227,6 +227,12 @@ impl Player {
     }
 
     pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
+        if self.clips_active() {
+            // The launcher owns one compiled graph at the captured revision.
+            // A project edit invalidates queued commands and native replies.
+            self.stop();
+            return;
+        }
         if let Some((document, LiveEdit::Clips)) = edit
             && self.live.is_none()
             && self

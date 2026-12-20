@@ -7,7 +7,9 @@ use super::{BlueData, CompileError, Profile, ProjectDocument, RenderCsdResult};
 use serde::Serialize;
 use std::fmt::Write;
 
+mod launcher;
 mod scheduled;
+pub use launcher::{PreparedClip, PreparedClipEvent, PreparedClipScore};
 mod track_media;
 pub use scheduled::{ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint};
 pub use track_media::{PreparedTrackEvent, PreparedTrackScore};

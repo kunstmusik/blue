@@ -54,6 +54,8 @@ struct Case {
     scheduled_score_moves: Option<Vec<f64>>,
     #[serde(default, rename = "scheduledScoreFallback")]
     scheduled_score_fallback: bool,
+    #[serde(default, rename = "launcher")]
+    launcher: bool,
     #[serde(rename = "preparedTrackMedia")]
     prepared_track_media: Option<blue_data::project::HostReply>,
     #[serde(default, rename = "requiresHost")]
@@ -1244,6 +1246,10 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
             case.name
         );
         return json!({"report":report});
+    }
+    if case.launcher {
+        let plan = doc.prepare_clip_score().unwrap();
+        return json!({"report":report,"launcher":plan.clips});
     }
     if let Some(media) = case.prepared_track_media {
         return json!({"report": report, "preparedTrack": prepared_track_summary(doc, media)});

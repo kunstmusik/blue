@@ -693,6 +693,10 @@ export class BlueProject {
     return JSON.parse(inverse);
   }
 
+  prepareClipScore() {
+    return JSON.parse(this.#current().prepareClipScore());
+  }
+
   prepareScheduledScore() {
     return JSON.parse(this.#current().prepareScheduledScore());
   }

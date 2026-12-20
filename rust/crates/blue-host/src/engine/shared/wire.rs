@@ -1,9 +1,14 @@
 //! Protocol v2 scheduled shared Score subset. Based on the in-tree MIT
 //! RuntimeScoreProtocol.cpp, runtime-score-shared-protocol.ts and shared-playback-wire.tsv.
-use super::ScheduledTransport;
+use super::{
+    ScheduledTransport,
+    clips::{
+        ClipAction, ClipCrossing, ClipMember, ClipPending, ClipReceipt, ClipSource, ClipTrackState,
+    },
+};
 use crate::engine::EngineError;
 use blue_data::{
-    project::{PreparedTrackScore, ScheduledScore},
+    project::{PreparedClipScore, PreparedTrackScore, ScheduledScore},
     time::{Curve, TempoPoint},
 };
 use std::collections::HashSet;
@@ -76,6 +81,244 @@ pub(crate) fn control(
         }
     }
     bytes
+}
+
+pub(crate) fn clip_read(owner: Owner, after: u64) -> Vec<u8> {
+    let mut bytes = read(owner, after);
+    if owner != Owner::default() {
+        bytes.push(1);
+    }
+    bytes
+}
+
+pub(crate) fn clip_control(
+    owner: Owner,
+    command: u64,
+    revision: u64,
+    run: u64,
+    action: &ClipAction,
+) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    owner_bytes(&mut bytes, owner);
+    for field in [command, revision, run] {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+    bytes.push(action.kind());
+    match action {
+        ClipAction::Reserve(launches, grid, ready) => {
+            bytes.push(*grid as u8);
+            bytes.push(if *ready { 2 } else { 0 });
+            bytes.extend_from_slice(&(launches.len() as u16).to_le_bytes());
+            for launch in launches {
+                bytes.extend_from_slice(&launch.track_key.to_le_bytes());
+                let (kind, instance) = launch.source.wire();
+                bytes.push(kind);
+                bytes.extend_from_slice(&instance.to_le_bytes());
+                bytes.push(launch.entry as u8);
+            }
+        }
+        ClipAction::Ready(ticket) | ClipAction::Cancel(ticket, _) => {
+            bytes.extend_from_slice(&ticket.id.to_le_bytes());
+            if let ClipAction::Cancel(_, track) = action {
+                bytes.extend_from_slice(&u16::from(track.is_some()).to_le_bytes());
+                if let Some(track) = track {
+                    bytes.extend_from_slice(&track.to_le_bytes());
+                }
+            }
+        }
+        ClipAction::StopClip { track, instance } => {
+            bytes.extend_from_slice(&track.to_le_bytes());
+            bytes.extend_from_slice(&instance.to_le_bytes());
+        }
+        ClipAction::StopAll(grid) => bytes.push(*grid as u8),
+        ClipAction::Stop => {}
+    }
+    bytes
+}
+
+pub(crate) fn publish_clips(
+    owner: Owner,
+    revision: u64,
+    score: &PreparedClipScore,
+    limits: Limits,
+) -> Result<Vec<u8>, EngineError> {
+    let invalid = || EngineError::InvalidInput("Invalid compiled launcher graph".into());
+    let tracks: HashSet<_> = score.tracks.iter().copied().collect();
+    if tracks.len() != score.tracks.len()
+        || tracks.contains(&0)
+        || tracks.is_empty()
+        || score.clips.is_empty()
+        || score.score_track_keys.len() != score.events.len()
+        || score
+            .score_track_keys
+            .iter()
+            .any(|key| *key != 0 && !tracks.contains(key))
+        || !is_beat(score.start_beat)
+        || !is_beat(score.end_beat)
+        || score.end_beat < score.start_beat
+        || !(0. ..=60.).contains(&score.tail_seconds)
+    {
+        return Err(invalid());
+    }
+    let [tempo] = score.tempo.as_slice() else {
+        return Err(invalid());
+    };
+    if tempo.beat != 0. || tempo.linear || !tempo.bpm.is_finite() || tempo.bpm <= 0. {
+        return Err(invalid());
+    }
+    let event_count = score.events.len().saturating_add(
+        score
+            .clips
+            .iter()
+            .map(|clip| clip.events.len())
+            .sum::<usize>(),
+    );
+    if event_count > limits.events
+        || tracks.len() > limits.tracks
+        || score.clips.len() > limits.clips
+        || limits.commands == 0
+        || limits.records == 0
+        || limits.pending == 0
+    {
+        return Err(EngineError::UnsupportedCapability(
+            "The compiled launcher exceeds negotiated engine limits",
+        ));
+    }
+
+    let mut bytes = vec![0; 4];
+    owner_bytes(&mut bytes, owner);
+    bytes.extend_from_slice(&revision.to_le_bytes());
+    bytes.extend_from_slice(&0_u64.to_le_bytes()); // Park a fresh revision.
+    bytes.extend_from_slice(&score.end_beat.to_le_bytes());
+    bytes.extend_from_slice(&score.tail_seconds.to_le_bytes());
+    bytes.extend_from_slice(&1_u32.to_le_bytes());
+    bytes.extend_from_slice(&(score.events.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(&tempo.beat.to_le_bytes());
+    bytes.extend_from_slice(&tempo.bpm.to_le_bytes());
+    bytes.push(0);
+    let mut keys = HashSet::new();
+    let mut order = HashSet::new();
+    let mut prior = -1.;
+    for event in &score.events {
+        if !keys.insert(event.key) || !order.insert(event.source_order) || event.start_beat < prior
+        {
+            return Err(invalid());
+        }
+        append_clip_event(
+            &mut bytes,
+            event.key,
+            event.start_beat,
+            event.end_beat,
+            &event.pfields,
+        )?;
+        prior = event.start_beat;
+    }
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No automation.
+    let has_grid = !score.grid.is_empty();
+    bytes.push(16 | 64 | if has_grid { 32 } else { 0 }); // Positioned Clip inventory and optional grid.
+    bytes.push(0); // Default entry from start.
+    bytes.extend_from_slice(&(score.clips.len() as u16).to_le_bytes());
+    let mut identities = HashSet::new();
+    for clip in &score.clips {
+        if clip.instance_id == 0
+            || !identities.insert(clip.instance_id)
+            || !tracks.contains(&clip.track_key)
+            || !(0. ..=65_536.).contains(&clip.length_beats)
+            || clip.length_beats == 0.
+            || clip.events.is_empty()
+        {
+            return Err(invalid());
+        }
+        bytes.extend_from_slice(&clip.instance_id.to_le_bytes());
+        bytes.extend_from_slice(&clip.length_beats.to_le_bytes());
+        bytes.push(u8::from(clip.looping));
+        bytes.extend_from_slice(&clip.track_key.to_le_bytes());
+        if has_grid {
+            bytes.extend_from_slice(&0_u64.to_le_bytes()); // No deprecated staged stop.
+        }
+        bytes.extend_from_slice(&(clip.events.len() as u32).to_le_bytes());
+        keys.clear();
+        prior = -1.;
+        for event in &clip.events {
+            if !keys.insert(event.key)
+                || event.start_beat < prior
+                || event.end_beat > clip.length_beats
+            {
+                return Err(invalid());
+            }
+            append_clip_event(
+                &mut bytes,
+                event.key,
+                event.start_beat,
+                event.end_beat,
+                &event.pfields,
+            )?;
+            prior = event.start_beat;
+        }
+    }
+    if has_grid {
+        if score.grid.len() > MAX_TEMPO || score.grid[0].0 != 0. {
+            return Err(invalid());
+        }
+        bytes.extend_from_slice(&(score.grid.len() as u16).to_le_bytes());
+        prior = -1.;
+        for &(beat, interval) in &score.grid {
+            if !is_beat(beat) || beat <= prior || !interval.is_finite() || interval <= 0. {
+                return Err(invalid());
+            }
+            bytes.extend_from_slice(&beat.to_le_bytes());
+            bytes.extend_from_slice(&interval.to_le_bytes());
+            prior = beat;
+        }
+    }
+    let len = (bytes.len() - 4) as u32;
+    bytes[..4].copy_from_slice(&len.to_le_bytes());
+    bytes.extend_from_slice(&(score.tracks.len() as u16).to_le_bytes());
+    for key in &score.tracks {
+        bytes.extend_from_slice(&key.to_le_bytes());
+    }
+    for (event, track) in score.events.iter().zip(&score.score_track_keys) {
+        bytes.extend_from_slice(&track.to_le_bytes());
+        bytes.extend_from_slice(&event.source_order.to_le_bytes());
+    }
+    bytes.extend_from_slice(&0_u16.to_le_bytes()); // No prepared audio readers in this profile.
+    if bytes.len() > limits.bytes || bytes.len() > MAX_BYTES {
+        return Err(EngineError::UnsupportedCapability(
+            "The compiled launcher exceeds the wire byte budget",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn append_clip_event(
+    bytes: &mut Vec<u8>,
+    key: u64,
+    start: f64,
+    end: f64,
+    fields: &[f64],
+) -> Result<(), EngineError> {
+    if key == 0
+        || !is_beat(start)
+        || !is_beat(end)
+        || end <= start
+        || !(3..=64).contains(&fields.len())
+        || fields.iter().any(|value| !value.is_finite())
+        || fields[0] <= 0.
+        || fields[1] < 0.
+        || fields[2] <= 0.
+    {
+        return Err(EngineError::InvalidInput(
+            "Invalid compiled launcher event".into(),
+        ));
+    }
+    bytes.extend_from_slice(&key.to_le_bytes());
+    bytes.extend_from_slice(&start.to_le_bytes());
+    bytes.extend_from_slice(&end.to_le_bytes());
+    bytes.push(fields.len() as u8);
+    for field in fields {
+        bytes.extend_from_slice(&field.to_le_bytes());
+    }
+    Ok(())
 }
 
 pub(crate) fn publish(
@@ -351,17 +594,28 @@ pub(crate) enum Readiness {
     HostFault,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ResultCode {
-    Reserved,
-    Ready,
-    Applied,
-    Cancelled,
-    Missed,
-    Rejected,
-    Stale,
-    Expired,
-    Unavailable,
+pub(crate) use super::clips::ClipResultCode as ResultCode;
+
+#[derive(Debug)]
+pub(crate) struct ClipDetails {
+    pub proof: Receipt,
+    pub crossing: Option<ClipCrossing>,
+    pub target: Option<u64>,
+    pub members: Vec<ClipMember>,
+}
+
+impl ClipDetails {
+    pub(crate) fn view(self) -> ClipReceipt {
+        ClipReceipt {
+            command_id: self.proof.identity,
+            code: self.proof.code,
+            frame_order: self.proof.effective,
+            crossing: self.crossing,
+            run_token: self.proof.run,
+            members: self.members,
+            target_command: self.target,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -414,6 +668,10 @@ pub(crate) struct Snapshot {
     pub track_keys: Vec<u32>,
     pub score_tracks_only: bool,
     pub score_readers: Option<Vec<(u64, u64)>>,
+    pub clip_tracks: Vec<ClipTrackState>,
+    pub clip_retirement: Option<u64>,
+    pub clip_commands: Vec<ClipDetails>,
+    pub clip_records: Vec<(u64, ClipDetails, u32)>,
 }
 
 struct Reader<'a>(&'a [u8]);
@@ -470,18 +728,22 @@ impl Reader<'_> {
         Ok(beat)
     }
 
-    fn source(&mut self) -> Parsed<u8> {
-        let kind = self.byte()?;
-        let instance = self.u64()?;
-        expect(kind <= 2 && (kind == 1) == (instance != 0))?;
-        Ok(kind)
+    fn source(&mut self) -> Parsed<ClipSource> {
+        match (self.byte()?, self.u64()?) {
+            (0, 0) => Ok(ClipSource::Score),
+            (1, instance) if instance != 0 => Ok(ClipSource::Clip(instance)),
+            (2, 0) => Ok(ClipSource::Stopped),
+            _ => Err(malformed()),
+        }
     }
 
-    fn crossing(&mut self) -> Parsed<Option<u64>> {
+    fn crossing(&mut self) -> Parsed<Option<ClipCrossing>> {
         if self.flag()? {
-            self.beat()?;
-            self.u64()?;
-            Ok(Some(self.u64()?))
+            Ok(Some(ClipCrossing {
+                beat: self.beat()?,
+                pass: self.u64()?,
+                frame: self.u64()?,
+            }))
         } else {
             Ok(None)
         }
@@ -497,7 +759,7 @@ impl Reader<'_> {
         expect(self.0.is_empty())
     }
 
-    fn receipt(&mut self) -> Parsed<Receipt> {
+    fn receipt(&mut self) -> Parsed<ClipDetails> {
         let identity = self.u64()?;
         let kind = self.byte()?;
         use ResultCode::*;
@@ -533,32 +795,46 @@ impl Reader<'_> {
                 && (reason == 8
                     || crossing
                         .zip(effective)
-                        .is_none_or(|(frame, (actual, _))| frame == actual)),
+                        .is_none_or(|(position, (actual, _))| position.frame == actual)),
         )?;
-        let mut members = HashSet::new();
+        let mut tracks = HashSet::new();
+        let mut members = Vec::new();
         for _ in 0..self.count(MAX_TRACKS)? {
-            let track = self.u32()?;
-            expect(track != 0 && members.insert(track))?;
-            self.source()?;
-            self.beat()?;
+            let track_key = self.u32()?;
+            expect(track_key != 0 && tracks.insert(track_key))?;
+            members.push(ClipMember {
+                track_key,
+                source: self.source()?,
+                entry_beat: self.beat()?,
+            });
         }
-        Ok(Receipt {
-            identity,
-            kind,
-            code,
-            run,
-            revision,
-            reason,
-            effective,
+        Ok(ClipDetails {
+            proof: Receipt {
+                identity,
+                kind,
+                code,
+                run,
+                revision,
+                reason,
+                effective,
+            },
+            crossing,
+            target: (command != 0).then_some(command),
+            members,
         })
     }
 }
 
 pub(crate) fn receipt(bytes: &[u8]) -> Parsed<Receipt> {
+    Ok(clip_receipt(bytes)?.proof)
+}
+
+pub(crate) fn clip_receipt(bytes: &[u8]) -> Parsed<ClipDetails> {
     let mut reader = Reader(bytes);
     let result = reader.receipt()?;
+    let header = result.proof;
     if !reader.0.is_empty() {
-        expect(result.kind == 0 && result.code == ResultCode::Rejected && result.reason == 6)?;
+        expect(header.kind == 0 && header.code == ResultCode::Rejected && header.reason == 6)?;
         expect(reader.byte()? <= 5)?;
         let track = reader.u32()?;
         expect(reader.u64()? == 0 || track != 0)?;
@@ -630,49 +906,73 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
     let mut tracks = HashSet::new();
     let mut track_keys = Vec::with_capacity(track_count);
     let mut score_tracks_only = true;
+    let mut clip_tracks = Vec::new();
     for _ in 0..track_count {
         let key = r.u32()?;
         expect(key != 0 && tracks.insert(key))?;
         track_keys.push(key);
         let source = r.source()?;
-        score_tracks_only &= source == 0;
-        if r.flag()? {
-            score_tracks_only = false;
-            expect(r.u64()? != 0)?;
-            r.source()?;
-            r.crossing()?;
-        }
-        if clip_phase && r.flag()? {
-            let phase = r.float()?;
-            let length = r.float()?;
-            expect(
-                readiness == Ready
-                    && source == 1
-                    && matches!(transport, Playing | Paused)
-                    && length <= (1_u64 << 52) as f64
-                    && phase >= 0.
-                    && phase < length,
-            )?;
+        let pending = if r.flag()? {
+            let command_id = r.u64()?;
+            expect(command_id != 0 && command_id <= last_command)?;
+            Some(ClipPending {
+                command_id,
+                source: r.source()?,
+                crossing: r.crossing()?,
+            })
+        } else {
+            None
+        };
+        score_tracks_only &= source == ClipSource::Score && pending.is_none();
+        if clip_phase {
+            let phase_frames = if r.flag()? {
+                let phase = r.float()?;
+                let length = r.float()?;
+                expect(
+                    readiness == Ready
+                        && matches!(source, ClipSource::Clip(_))
+                        && matches!(transport, Playing | Paused)
+                        && length <= (1_u64 << 52) as f64
+                        && phase >= 0.
+                        && phase < length,
+                )?;
+                Some((phase, length))
+            } else {
+                None
+            };
+            clip_tracks.push(ClipTrackState {
+                track_key: key,
+                source,
+                pending,
+                phase_frames,
+            });
         }
     }
     let mut commands = Vec::new();
     let mut command_ids = HashSet::new();
+    let mut clip_commands = Vec::new();
     for _ in 0..r.count(limits.commands)? {
-        let result = r.receipt()?;
+        let details = r.receipt()?;
+        let result = details.proof;
         expect(
             result.kind != 0
                 && result.identity <= last_command
                 && command_ids.insert(result.identity),
         )?;
         commands.push(result);
+        if clip_phase {
+            clip_commands.push(details);
+        }
     }
     let overflow = r.flag()?;
     let mut records = Vec::new();
     let mut previous_id = 0;
+    let mut clip_records = Vec::new();
     let mut previous_frame = None;
     for _ in 0..r.count(limits.records)? {
         let id = r.u64()?;
-        let result = r.receipt()?;
+        let details = r.receipt()?;
+        let result = details.proof;
         let effective = result.effective.ok_or_else(malformed)?;
         expect(id > previous_id && previous_frame.is_none_or(|prior| effective > prior))?;
         previous_id = id;
@@ -691,10 +991,18 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
             expect(r.beat()? > start)?;
         }
         records.push((id, result));
+        if clip_phase {
+            clip_records.push((id, details, releases as u32));
+        }
     }
     let mut score_readers = None;
+    let mut clip_retirement = None;
     if !r.0.is_empty() {
-        expect(readiness == Ready && r.u64()? <= last_command)?;
+        let retirement = r.u64()?;
+        expect(readiness == Ready && retirement <= last_command)?;
+        if clip_phase {
+            clip_retirement = Some(retirement);
+        }
         retention(&mut r, limits.voices + limits.tracks * 3, false)?;
         if !r.0.is_empty() {
             score_readers = Some(retention(&mut r, 4 * MAX_EVENTS + MAX_VOICES, true)?);
@@ -722,6 +1030,10 @@ pub(crate) fn snapshot(bytes: &[u8], clip_phase: bool) -> Parsed<Snapshot> {
         track_keys,
         score_tracks_only,
         score_readers,
+        clip_tracks,
+        clip_retirement,
+        clip_commands,
+        clip_records,
     })
 }
 

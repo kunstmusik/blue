@@ -1699,6 +1699,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         runtime,
         scheduledScoreMoves,
         scheduledScoreFallback,
+        launcher,
         preparedTrackMedia,
         requiresHost,
         nested,
@@ -1743,6 +1744,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             throw new Error('Failed load changed project for ' + name);
           return { report };
         }
+        if (launcher) return { report, launcher: JSON.parse(handle.prepareClipScore()).clips };
         if (preparedTrackMedia)
           return {
             report,

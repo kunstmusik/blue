@@ -8,9 +8,9 @@ pub use meters::{MeterBindingMap, MeterChannelBinding, MeterChannelKind};
 pub(super) use orchestra::{mixer_calls, track_clip_output};
 pub use playback::{
     BlueX7Binding, ChannelPannerBinding, GateLocator, MidiInstrumentTarget, MixerGate,
-    MixerGateBindings, PannerBindings, PlaybackParameter, PreparedTrackEvent, PreparedTrackScore,
-    RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent,
-    ScheduledTempoPoint,
+    MixerGateBindings, PannerBindings, PlaybackParameter, PreparedClip, PreparedClipEvent,
+    PreparedClipScore, PreparedTrackEvent, PreparedTrackScore, RenderCsdResult, RuntimeScoreCsd,
+    ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
 pub(super) use playback::{authored_gates, authored_tempo};
 

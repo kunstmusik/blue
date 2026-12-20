@@ -3,6 +3,9 @@ pub(crate) use live::Preview;
 mod meter;
 mod output;
 mod server;
+#[cfg(test)]
+pub(crate) use server::launcher::{LauncherBinding, LauncherResult};
+pub(crate) use server::launcher::{LauncherChange, LauncherCommand, LauncherStatus};
 
 #[cfg(test)]
 mod meter_signals;
@@ -323,6 +326,18 @@ impl Player {
     }
 
     pub fn status(&self) -> String {
+        if let Some(status) = self.clips_status() {
+            return status.state.as_ref().map_or_else(
+                || "Preparing Clips…".into(),
+                |state| {
+                    if state.transport == blue_host::engine::ScheduledTransport::Parked {
+                        "Clips ready".into()
+                    } else {
+                        "Clips".into()
+                    }
+                },
+            );
+        }
         match self.run.is_some() || self.server.is_some() {
             true => self
                 .elapsed()

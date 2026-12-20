@@ -1,0 +1,188 @@
+//! Public launcher commands and co-temporal native state.
+
+use super::ScheduledTransport;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ClipGrid {
+    Immediate,
+    Bar,
+    Half,
+    Beat,
+    Eighth,
+    Sixteenth,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ClipEntry {
+    FromStart,
+    FromClip,
+    FromProject,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipSource {
+    Score,
+    Clip(u64),
+    Stopped,
+}
+
+impl ClipSource {
+    pub(crate) fn wire(self) -> (u8, u64) {
+        match self {
+            Self::Score => (0, 0),
+            Self::Clip(instance) => (1, instance),
+            Self::Stopped => (2, 0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipLaunch {
+    pub track_key: u32,
+    pub instance_id: u64,
+    pub entry: ClipEntry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClipChange {
+    pub track_key: u32,
+    pub source: ClipSource,
+    pub entry: ClipEntry,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipCrossing {
+    pub frame: u64,
+    pub beat: f64,
+    pub pass: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipPending {
+    pub command_id: u64,
+    pub source: ClipSource,
+    pub crossing: Option<ClipCrossing>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipTrackState {
+    pub track_key: u32,
+    pub source: ClipSource,
+    pub pending: Option<ClipPending>,
+    /// (Elapsed phase, cycle length) in output frames.
+    pub phase_frames: Option<(f64, f64)>,
+}
+
+/// Admission to a particular private owner and transport generation. Use
+/// the corresponding native result or effect to learn the command outcome.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipTicket {
+    pub(crate) owner: u64,
+    pub(crate) generation: u64,
+    pub(crate) id: u64,
+    pub(crate) run: u64,
+    pub(crate) kind: u8,
+    pub(crate) crossing: Option<ClipCrossing>,
+}
+
+impl ClipTicket {
+    pub fn id(self) -> u64 {
+        self.id
+    }
+    pub fn run_token(self) -> u64 {
+        self.run
+    }
+    pub fn crossing(self) -> Option<ClipCrossing> {
+        self.crossing
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClipResultCode {
+    Reserved,
+    Ready,
+    Applied,
+    Cancelled,
+    Missed,
+    Rejected,
+    Stale,
+    Expired,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClipMember {
+    pub track_key: u32,
+    pub source: ClipSource,
+    pub entry_beat: f64,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipReceipt {
+    pub command_id: u64,
+    pub code: ClipResultCode,
+    pub frame_order: Option<(u64, u32)>,
+    pub crossing: Option<ClipCrossing>,
+    pub run_token: u64,
+    pub members: Vec<ClipMember>,
+    pub target_command: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClipEffect {
+    pub sequence: u64,
+    pub receipt: ClipReceipt,
+    /// Number of actual outgoing activation releases observed by native.
+    pub releases: u32,
+}
+
+#[derive(Debug)]
+pub struct ClipSessionState {
+    pub frame: u64,
+    pub run_token: u64,
+    pub beat: f64,
+    pub pass: u64,
+    pub applied_revision: u32,
+    pub sample_rate: f64,
+    pub ksmps: u32,
+    pub transport: ScheduledTransport,
+    pub score_participating: bool,
+    pub tracks: Vec<ClipTrackState>,
+    /// Current retained command outcomes. Admissions may precede these.
+    pub results: Vec<ClipReceipt>,
+    /// New applied evidence since the previous successful observation.
+    pub effects: Vec<ClipEffect>,
+    pub output: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) enum ClipAction {
+    Reserve(Vec<ClipChange>, ClipGrid, bool),
+    Ready(ClipTicket),
+    Cancel(ClipTicket, Option<u32>),
+    StopClip { track: u32, instance: u64 },
+    StopAll(ClipGrid),
+    Stop,
+}
+
+impl ClipAction {
+    pub(crate) fn kind(&self) -> u8 {
+        match self {
+            Self::Reserve(..) => 8,
+            Self::Ready(_) => 9,
+            Self::Cancel(..) => 10,
+            Self::StopAll(_) => 11,
+            Self::StopClip { .. } => 12,
+            Self::Stop => 6,
+        }
+    }
+
+    pub(crate) fn target(&self) -> Option<ClipTicket> {
+        match self {
+            Self::Ready(ticket) | Self::Cancel(ticket, _) => Some(*ticket),
+            _ => None,
+        }
+    }
+}

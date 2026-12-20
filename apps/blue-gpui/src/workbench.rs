@@ -443,7 +443,13 @@ impl Workbench {
                     center.push(properties_pane);
                     let owner = cx.weak_entity();
                     let clips = cx.new(|cx| {
-                        clips::Clips::new(preview.clone(), owner, clips_modal.clone(), cx)
+                        clips::Clips::new(
+                            preview.clone(),
+                            owner,
+                            player.clone(),
+                            clips_modal.clone(),
+                            cx,
+                        )
                     });
                     center.push(pane(PanelKey::Clips, clips, PaneFocus::TrackContainer, cx));
                     project_properties = Some(properties);

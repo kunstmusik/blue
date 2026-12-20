@@ -1,0 +1,1001 @@
+//! Clips controls project committed bins into commands for the current
+//! Player owner. Only native snapshots show a Clip as queued or sounding.
+use super::*;
+use crate::engine::{LauncherChange, LauncherCommand, LauncherStatus};
+use blue_data::project::{ClipLaunchMode, ClipLaunchQuantization, ClipsScene};
+use blue_host::engine::{
+    ClipEntry, ClipGrid, ClipPending, ClipResultCode, ClipSource, ClipTrackState,
+    ScheduledTransport,
+};
+use std::collections::VecDeque;
+
+#[derive(Clone)]
+pub(super) struct LaunchFence {
+    project: Scope,
+    status: Option<Rc<LauncherStatus>>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(super) enum TransportAction {
+    Bin(ClipsSlot),
+    Scene(String),
+    TrackStop(u32),
+    StopAll,
+    Cancel(u64),
+    CancelTrack(u64, u32),
+}
+
+#[derive(Default)]
+pub(super) struct Playback {
+    status: Option<Rc<LauncherStatus>>,
+    preparing: bool,
+    started_run: Option<u64>,
+    scenes: VecDeque<SceneRequest>,
+    flight: Option<Flight>,
+    pub(super) error: Option<String>,
+}
+
+struct Flight {
+    run: u64,
+    request: u64,
+    action: TransportAction,
+}
+
+struct SceneRequest {
+    run: u64,
+    request: u64,
+    scene: String,
+}
+
+impl Playback {
+    fn remember_scene(&mut self, run: u64, request: u64, scene: String) {
+        // Match the launcher worker's bounded receipt buffer.
+        const RETAINED_REQUESTS: usize = 64;
+        if self.scenes.len() == RETAINED_REQUESTS {
+            self.scenes.pop_front();
+        }
+        self.scenes.push_back(SceneRequest {
+            run,
+            request,
+            scene,
+        });
+    }
+
+    fn scene_request(&self, status: &LauncherStatus, scene: &str) -> Option<u64> {
+        let state = status.state.as_ref()?;
+        self.scenes.iter().rev().find_map(|origin| {
+            if origin.run != status.run || origin.scene != scene {
+                return None;
+            }
+            let result = status
+                .results
+                .iter()
+                .find(|result| result.request == origin.request)?;
+            state
+                .tracks
+                .iter()
+                .any(|track| {
+                    track
+                        .pending
+                        .is_some_and(|pending| result.native_id == Some(pending.command_id))
+                })
+                .then_some(origin.request)
+        })
+    }
+
+    fn preparing_at(&self, status: Option<&LauncherStatus>) -> bool {
+        status.is_some_and(|status| {
+            self.started_run == Some(status.run)
+                && status.state.as_ref().is_none_or(|s| s.run_token == 0)
+        })
+    }
+}
+
+fn track_in(status: Option<&LauncherStatus>, key: u32) -> Option<&ClipTrackState> {
+    status?
+        .state
+        .as_ref()?
+        .tracks
+        .iter()
+        .find(|track| track.track_key == key)
+}
+
+fn request_for(status: Option<&LauncherStatus>, native_id: u64) -> Option<u64> {
+    status?
+        .results
+        .iter()
+        .find_map(|result| (result.native_id == Some(native_id)).then_some(result.request))
+}
+
+fn instance_in(status: Option<&LauncherStatus>, clip: &str) -> Option<(u32, u64)> {
+    let binding = status?
+        .bindings
+        .iter()
+        .find(|binding| binding.clip_id == clip)?;
+    Some((binding.track_key, binding.instance_id))
+}
+
+fn sounding_scene(scene: &ClipsScene, status: &LauncherStatus) -> Option<&'static str> {
+    let state = status.state.as_ref()?;
+    let matching = scene
+        .cells
+        .iter()
+        .filter(|cell| {
+            let ClipsCellContent::Clip { id, .. } = &cell.content else {
+                return false;
+            };
+            instance_in(Some(status), id).is_some_and(|(key, instance)| {
+                track_in(Some(status), key)
+                    .is_some_and(|track| track.source == ClipSource::Clip(instance))
+            })
+        })
+        .count();
+    let sounding = state
+        .tracks
+        .iter()
+        .filter(|track| matches!(track.source, ClipSource::Clip(_)))
+        .count();
+    if matching == 0 {
+        None
+    } else if matching == sounding {
+        Some("Playing")
+    } else {
+        Some("Mixed")
+    }
+}
+
+fn track_stop(
+    track: &ClipTrackState,
+    status: &LauncherStatus,
+    grid: ClipGrid,
+) -> Option<LauncherCommand> {
+    if let Some(pending) = track
+        .pending
+        .filter(|pending| pending.source == ClipSource::Stopped)
+    {
+        return Some(LauncherCommand::CancelTrack(
+            request_for(Some(status), pending.command_id)?,
+            track.track_key,
+        ));
+    }
+    // A new Stop supersedes an incoming launch on this Track. Cancelling
+    // the launch would leave its current Clip sounding.
+    Some(LauncherCommand::Scene {
+        changes: vec![LauncherChange::Stop(track.track_key)],
+        grid,
+    })
+}
+
+#[derive(PartialEq)]
+enum ActionState {
+    Bin {
+        instance: Option<u64>,
+        playing: bool,
+        pending: Option<u64>,
+    },
+    Scene(Option<u64>),
+    Track(Option<TrackActionState>),
+    StopAll {
+        ready: bool,
+        preparing_clips: bool,
+    },
+    Cancel(Option<u64>),
+}
+
+#[derive(PartialEq)]
+struct TrackActionState {
+    source: ClipSource,
+    pending: Option<(ClipSource, u64)>,
+}
+
+impl From<&ClipTrackState> for TrackActionState {
+    fn from(track: &ClipTrackState) -> Self {
+        Self {
+            source: track.source,
+            pending: track
+                .pending
+                .map(|pending| (pending.source, pending.command_id)),
+        }
+    }
+}
+
+fn bin_action_state(status: Option<&LauncherStatus>, id: &str) -> ActionState {
+    let binding = instance_in(status, id);
+    let feedback = binding
+        .and_then(|(key, instance)| track_in(status, key).map(|track| project_bin(track, instance)))
+        .unwrap_or_default();
+    ActionState::Bin {
+        instance: binding.map(|(_, id)| id),
+        playing: feedback.playing,
+        pending: feedback.pending.map(|pending| pending.command_id),
+    }
+}
+
+#[derive(Default)]
+pub(super) struct BinState {
+    pub(super) playing: bool,
+    pub(super) pending: Option<ClipPending>,
+    pub(super) stopping: Option<ClipPending>,
+    pub(super) phase: Option<f32>,
+}
+
+impl BinState {
+    pub(super) fn verb(&self) -> &'static str {
+        if self.pending.is_some() {
+            "Cancel queued launch of"
+        } else if self.playing {
+            "Stop"
+        } else {
+            "Launch"
+        }
+    }
+}
+
+pub(super) fn timing_label(pending: ClipPending) -> String {
+    let action = match pending.source {
+        ClipSource::Clip(_) => "Launch queued",
+        ClipSource::Stopped => "Stop queued",
+        ClipSource::Score => "Return queued",
+    };
+    pending.crossing.map_or_else(
+        || action.to_owned(),
+        |crossing| {
+            if crossing.pass == 0 {
+                format!("{action} · Beat {:.2}", crossing.beat)
+            } else {
+                format!(
+                    "{action} · Beat {:.2}, pass {}",
+                    crossing.beat,
+                    crossing.pass.saturating_add(1)
+                )
+            }
+        },
+    )
+}
+
+fn pending_for_request(
+    status: Option<&LauncherStatus>,
+    request: u64,
+    key: Option<u32>,
+) -> Option<u64> {
+    let status = status?;
+    let native = status
+        .results
+        .iter()
+        .find(|item| item.request == request)?
+        .native_id?;
+    status
+        .state
+        .as_ref()?
+        .tracks
+        .iter()
+        .any(|track| {
+            key.is_none_or(|key| track.track_key == key)
+                && track
+                    .pending
+                    .is_some_and(|pending| pending.command_id == native)
+        })
+        .then_some(native)
+}
+
+fn grid(value: ClipLaunchQuantization) -> ClipGrid {
+    match value {
+        ClipLaunchQuantization::Bar => ClipGrid::Bar,
+        ClipLaunchQuantization::Half => ClipGrid::Half,
+        ClipLaunchQuantization::Quarter => ClipGrid::Beat,
+        ClipLaunchQuantization::Eighth => ClipGrid::Eighth,
+        ClipLaunchQuantization::Sixteenth => ClipGrid::Sixteenth,
+        ClipLaunchQuantization::None => ClipGrid::Immediate,
+    }
+}
+
+fn entry(value: ClipLaunchMode) -> ClipEntry {
+    match value {
+        ClipLaunchMode::TriggerFromStart => ClipEntry::FromStart,
+        ClipLaunchMode::LegatoFromClip => ClipEntry::FromClip,
+        ClipLaunchMode::LegatoFromProject => ClipEntry::FromProject,
+    }
+}
+
+pub(super) fn track_key(column: usize) -> u32 {
+    // The portable launcher uses the committed Clips projection's Track
+    // order. A captured project revision fences this ordinal against moves.
+    column as u32 + 1
+}
+
+fn project_bin(track: &ClipTrackState, instance: u64) -> BinState {
+    let playing = track.source == ClipSource::Clip(instance);
+    BinState {
+        playing,
+        pending: track
+            .pending
+            .filter(|pending| pending.source == ClipSource::Clip(instance)),
+        stopping: track.pending.filter(|pending| {
+            playing && matches!(pending.source, ClipSource::Stopped | ClipSource::Score)
+        }),
+        phase: playing
+            .then_some(track.phase_frames)
+            .flatten()
+            .map(|(phase, cycle)| (phase / cycle).clamp(0., 1.) as f32),
+    }
+}
+
+fn scene_changes(view: &ClipsSnapshot, scene: &ClipsScene) -> Vec<LauncherChange> {
+    let entry = entry(view.launch_mode);
+    scene
+        .cells
+        .iter()
+        .filter_map(|cell| match &cell.content {
+            ClipsCellContent::Clip { id, .. } => Some(LauncherChange::Play {
+                clip_id: id.clone(),
+                entry,
+            }),
+            ClipsCellContent::Stop => view
+                .tracks
+                .iter()
+                .position(|track| {
+                    track.group_id == cell.group_id && track.track_id == cell.track_id
+                })
+                .map(|column| LauncherChange::Stop(track_key(column))),
+        })
+        .collect()
+}
+
+fn same_feedback(old: &LauncherStatus, new: &LauncherStatus) -> bool {
+    old.run == new.run
+        && old.document == new.document
+        && old.revision == new.revision
+        && match (&old.state, &new.state) {
+            (Some(a), Some(b)) => {
+                a.tracks == b.tracks
+                    && a.transport == b.transport
+                    && a.score_participating == b.score_participating
+            }
+            (None, None) => true,
+            _ => false,
+        }
+        && old.results.len() == new.results.len()
+        && old.results.iter().zip(&new.results).all(|(a, b)| {
+            a.request == b.request
+                && a.native_id == b.native_id
+                && a.code == b.code
+                && a.message == b.message
+        })
+}
+
+impl Clips {
+    pub(super) fn refresh_playback(&mut self, cx: &mut Context<Self>) {
+        let player = self.player.read(cx);
+        let latest = player.clips_status().filter(|status| {
+            self.seen.as_ref().is_some_and(|(doc, revision)| {
+                doc == &status.document && *revision == status.revision
+            })
+        });
+        let preparing = self.playback.preparing_at(latest);
+        self.playback
+            .scenes
+            .retain(|origin| latest.is_some_and(|status| status.run == origin.run));
+        let mut changed = match (&self.playback.status, latest) {
+            (Some(old), Some(new)) => !same_feedback(old, new),
+            (None, None) => false,
+            _ => true,
+        };
+        changed |= std::mem::replace(&mut self.playback.preparing, preparing) != preparing;
+        if let Some(flight) = &self.playback.flight {
+            if let Some(current) = latest.filter(|status| status.run == flight.run) {
+                if let Some(result) = current.results.iter().find(|r| r.request == flight.request)
+                    && !matches!(
+                        result.code,
+                        ClipResultCode::Ready | ClipResultCode::Reserved
+                    )
+                {
+                    self.playback.error = result.message.clone();
+                    self.playback.flight = None;
+                    changed = true;
+                }
+            } else {
+                if latest.is_none() && !player.active() && player.failed {
+                    self.playback.error = player.messages().lines().next().map(str::to_owned);
+                }
+                self.playback.flight = None;
+                changed = true;
+            }
+        }
+        if changed {
+            self.playback.status = latest.cloned().map(Rc::new);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn launch_fence(&self, project: &Scope) -> LaunchFence {
+        LaunchFence {
+            project: project.clone(),
+            status: self.playback.status.clone(),
+        }
+    }
+
+    pub(super) fn playback_message(&self) -> Option<&str> {
+        self.playback
+            .error
+            .as_deref()
+            .or(self.playback.preparing.then_some("Preparing Clips…"))
+    }
+
+    pub(super) fn track_feedback(&self, key: u32) -> Option<&ClipTrackState> {
+        track_in(self.playback.status.as_deref(), key)
+    }
+
+    fn instance(&self, id: &str) -> Option<(u32, u64)> {
+        instance_in(self.playback.status.as_deref(), id)
+    }
+
+    pub(super) fn cancel_request(&self, pending: ClipPending) -> Option<u64> {
+        request_for(self.playback.status.as_deref(), pending.command_id)
+    }
+
+    pub(super) fn bin_feedback(&self, id: &str) -> BinState {
+        let Some((key, instance)) = self.instance(id) else {
+            return BinState::default();
+        };
+        let Some(track) = self.track_feedback(key) else {
+            return BinState::default();
+        };
+        project_bin(track, instance)
+    }
+
+    pub(super) fn preparing_clips(&self) -> bool {
+        self.playback.preparing
+    }
+
+    pub(super) fn stop_all_available(&self) -> bool {
+        if self.preparing_clips() {
+            return true;
+        }
+        self.playback
+            .status
+            .as_ref()
+            .and_then(|status| status.state.as_ref())
+            .is_some_and(|state| {
+                state.tracks.iter().any(|track| {
+                    matches!(track.source, ClipSource::Clip(_))
+                        || track
+                            .pending
+                            .is_some_and(|pending| matches!(pending.source, ClipSource::Clip(_)))
+                })
+            })
+    }
+
+    fn scene_pending(&self, scene: &ClipsScene) -> Option<u64> {
+        self.playback
+            .scene_request(self.playback.status.as_deref()?, &scene.id)
+    }
+
+    pub(super) fn scene_feedback(&self, scene: &ClipsScene) -> Option<&'static str> {
+        if self.scene_pending(scene).is_some() {
+            Some("Queued")
+        } else {
+            sounding_scene(scene, self.playback.status.as_deref()?)
+        }
+    }
+
+    pub(super) fn scene_available(&self, scene: &ClipsScene) -> bool {
+        scene.cells.iter().any(|cell| match &cell.content {
+            ClipsCellContent::Clip { .. } => true,
+            ClipsCellContent::Stop => self.rolling(),
+        })
+    }
+
+    fn rolling(&self) -> bool {
+        self.playback
+            .status
+            .as_ref()
+            .and_then(|status| status.state.as_ref())
+            .is_some_and(|state| state.transport == ScheduledTransport::Playing)
+    }
+
+    pub(super) fn track_stop_available(&self, key: u32) -> bool {
+        let participating = self
+            .playback
+            .status
+            .as_ref()
+            .and_then(|status| status.state.as_ref())
+            .is_some_and(|state| state.score_participating);
+        self.track_feedback(key).is_some_and(|track| {
+            track.pending.is_some()
+                || matches!(track.source, ClipSource::Clip(_))
+                || (track.source == ClipSource::Score && participating)
+        })
+    }
+
+    fn playback_command(&self, action: &TransportAction) -> Option<LauncherCommand> {
+        let view = self.snapshot.as_ref()?;
+        let grid = grid(view.launch_quantization);
+        let entry = entry(view.launch_mode);
+        let command = match action {
+            TransportAction::Bin(slot) => {
+                let ClipsCellContent::Clip { id, .. } = self.cell(slot)? else {
+                    return None;
+                };
+                let state = self.bin_feedback(id);
+                if let Some(pending) = state.pending {
+                    LauncherCommand::CancelTrack(
+                        self.cancel_request(pending)?,
+                        self.instance(id)?.0,
+                    )
+                } else if state.playing {
+                    LauncherCommand::StopClip(id.clone())
+                } else {
+                    LauncherCommand::Scene {
+                        changes: vec![LauncherChange::Play {
+                            clip_id: id.clone(),
+                            entry,
+                        }],
+                        grid,
+                    }
+                }
+            }
+            TransportAction::Scene(id) => {
+                let scene = view.scenes.iter().find(|scene| &scene.id == id)?;
+                if let Some(request) = self.scene_pending(scene) {
+                    return Some(LauncherCommand::Cancel(request));
+                }
+                if !self.scene_available(scene) {
+                    return None;
+                }
+                let changes = scene_changes(view, scene);
+                LauncherCommand::Scene { changes, grid }
+            }
+            TransportAction::TrackStop(track) => {
+                if !self.track_stop_available(*track) {
+                    return None;
+                }
+                track_stop(
+                    self.track_feedback(*track)?,
+                    self.playback.status.as_deref()?,
+                    grid,
+                )?
+            }
+            TransportAction::StopAll => LauncherCommand::StopAll(grid),
+            TransportAction::Cancel(request) => LauncherCommand::Cancel(*request),
+            TransportAction::CancelTrack(request, track) => {
+                LauncherCommand::CancelTrack(*request, *track)
+            }
+        };
+        Some(command)
+    }
+
+    fn action_state(
+        &self,
+        action: &TransportAction,
+        status: Option<&LauncherStatus>,
+    ) -> Option<ActionState> {
+        Some(match action {
+            TransportAction::Bin(slot) => {
+                let ClipsCellContent::Clip { id, .. } = self.cell(slot)? else {
+                    return None;
+                };
+                bin_action_state(status, id)
+            }
+            TransportAction::Scene(scene) => ActionState::Scene(
+                status.and_then(|status| self.playback.scene_request(status, scene)),
+            ),
+            TransportAction::TrackStop(key) => {
+                ActionState::Track(track_in(status, *key).map(TrackActionState::from))
+            }
+            TransportAction::StopAll => ActionState::StopAll {
+                ready: status
+                    .and_then(|s| s.state.as_ref())
+                    .is_some_and(|s| s.run_token != 0),
+                preparing_clips: self.playback.preparing_at(status),
+            },
+            TransportAction::Cancel(request) => {
+                ActionState::Cancel(pending_for_request(status, *request, None))
+            }
+            TransportAction::CancelTrack(request, key) => {
+                ActionState::Cancel(pending_for_request(status, *request, Some(*key)))
+            }
+        })
+    }
+
+    pub(super) fn transport_action(
+        &mut self,
+        fence: &LaunchFence,
+        action: TransportAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.current(&fence.project, window, cx) {
+            return false;
+        }
+        let expected = fence.status.as_deref();
+        let current = self.player.read(cx).clips_status();
+        let actual = current.map(|status| status.run);
+        let capture = self.action_state(&action, expected);
+        let latest = self.action_state(&action, current);
+        let cached = self.action_state(&action, self.playback.status.as_deref());
+        let same_project = current.is_none_or(|status| {
+            status.document == fence.project.document && status.revision == fence.project.revision
+        });
+        if !same_project
+            || actual != expected.map(|status| status.run)
+            || capture != latest
+            || cached != latest
+        {
+            files::alert("Playback changed. Try the Clip action again.", window, cx);
+            return false;
+        }
+        if matches!(
+            action,
+            TransportAction::Cancel(_) | TransportAction::CancelTrack(..)
+        ) && latest == Some(ActionState::Cancel(None))
+        {
+            return false;
+        }
+        if action == TransportAction::StopAll && self.playback.preparing_at(current) {
+            self.player.update(cx, |player, cx| {
+                player.stop();
+                cx.notify();
+            });
+            self.refresh_playback(cx);
+            return true;
+        }
+        let Some(command) = self.playback_command(&action) else {
+            return false;
+        };
+        let origin_scene = match (&action, &command) {
+            (TransportAction::Scene(scene), LauncherCommand::Scene { .. }) => Some(scene.clone()),
+            _ => None,
+        };
+        let needs_commit = matches!(&command, LauncherCommand::Scene { changes, .. }
+            if changes.iter().any(|change| matches!(change, LauncherChange::Play { .. })));
+        if needs_commit
+            && self
+                .playback
+                .flight
+                .as_ref()
+                .is_some_and(|flight| flight.action == action && Some(flight.run) == actual)
+        {
+            return false;
+        }
+        if needs_commit
+            && (!self.project.read(cx).can_set_range(cx)
+                || self.owner.upgrade().is_some_and(|owner| {
+                    let owner = owner.read(cx);
+                    owner.competing_project_draft(cx) || owner.timeline_renaming(cx)
+                }))
+        {
+            files::alert(
+                "Apply or discard pending project edits before launching Clips.",
+                window,
+                cx,
+            );
+            return false;
+        }
+
+        let result = self.player.update(cx, |player, cx| {
+            let project = self.project.read(cx);
+            let history = project
+                .history()
+                .ok_or("The Clip project is unavailable.")?;
+            let document = history.document();
+            let request = if let Some(run) = actual {
+                player.command_clips_for(document, run, command)?
+            } else {
+                let directory = project.directory().map(std::path::Path::to_path_buf);
+                player.start_clips(document.clone(), directory.as_deref(), command, cx)?
+            };
+            let run = player
+                .clips_status()
+                .ok_or("There is no Clip performance.")?
+                .run;
+            cx.notify();
+            Ok::<_, String>((run, request))
+        });
+        match result {
+            Ok((run, request)) => {
+                if actual.is_none() {
+                    self.playback.started_run = Some(run);
+                }
+                if let Some(scene) = origin_scene {
+                    self.playback.remember_scene(run, request, scene);
+                }
+                self.playback.flight = Some(Flight {
+                    run,
+                    request,
+                    action,
+                });
+                self.playback.error = None;
+                self.refresh_playback(cx);
+                true
+            }
+            Err(error) => {
+                files::alert(&error, window, cx);
+                false
+            }
+        }
+    }
+
+    pub(super) fn keyboard_transport(
+        &mut self,
+        target: &Target,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if event.keystroke.modifiers != Modifiers::default() {
+            return false;
+        }
+        let action = match (event.keystroke.key.as_str(), target) {
+            ("space", Target::Scene(id)) => TransportAction::Scene(id.clone()),
+            ("space", Target::Cell(slot))
+                if matches!(self.cell(slot), Some(ClipsCellContent::Clip { .. })) =>
+            {
+                TransportAction::Bin(slot.clone())
+            }
+            ("escape", _) if self.preparing_clips() => TransportAction::StopAll,
+            ("escape", Target::Scene(id)) => {
+                let Some(scene) = self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|view| view.scenes.iter().find(|scene| &scene.id == id))
+                else {
+                    return false;
+                };
+                let Some(request) = self.scene_pending(scene) else {
+                    return false;
+                };
+                TransportAction::Cancel(request)
+            }
+            ("escape", Target::Cell(slot)) => {
+                let Some(ClipsCellContent::Clip { id, .. }) = self.cell(slot) else {
+                    return false;
+                };
+                let Some(request) = self
+                    .bin_feedback(id)
+                    .pending
+                    .and_then(|pending| self.cancel_request(pending))
+                else {
+                    return false;
+                };
+                let Some((key, _)) = self.instance(id) else {
+                    return false;
+                };
+                TransportAction::CancelTrack(request, key)
+            }
+            _ => return false,
+        };
+        if !event.is_held
+            && let Some(scope) = self.scope(window, cx)
+        {
+            self.transport_action(&self.launch_fence(&scope), action, window, cx);
+        }
+        cx.stop_propagation();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        Playback, bin_action_state, grid, pending_for_request, project_bin, scene_changes,
+        sounding_scene, track_stop,
+    };
+    use crate::engine::{
+        LauncherBinding, LauncherChange, LauncherCommand, LauncherResult, LauncherStatus,
+    };
+    use blue_data::project::ProjectDocument;
+    use blue_host::engine::{
+        ClipCrossing, ClipEntry, ClipGrid, ClipPending, ClipResultCode, ClipSessionState,
+        ClipSource, ClipTrackState, ScheduledTransport,
+    };
+    use std::sync::Arc;
+
+    fn track(key: u32, source: ClipSource, pending: Option<(u64, ClipSource)>) -> ClipTrackState {
+        ClipTrackState {
+            track_key: key,
+            source,
+            pending: pending.map(|(command_id, source)| ClipPending {
+                command_id,
+                source,
+                crossing: None,
+            }),
+            phase_frames: None,
+        }
+    }
+
+    fn status(tracks: Vec<ClipTrackState>) -> LauncherStatus {
+        LauncherStatus {
+            document: "project".into(),
+            revision: 1,
+            run: 7,
+            state: Some(Arc::new(ClipSessionState {
+                frame: 0,
+                run_token: 1,
+                beat: 0.,
+                pass: 0,
+                applied_revision: 1,
+                sample_rate: 48_000.,
+                ksmps: 64,
+                transport: ScheduledTransport::Playing,
+                score_participating: false,
+                tracks,
+                results: vec![],
+                effects: vec![],
+                output: vec![],
+            })),
+            bindings: [
+                LauncherBinding {
+                    clip_id: "low".into(),
+                    track_key: 1,
+                    instance_id: 11,
+                },
+                LauncherBinding {
+                    clip_id: "high".into(),
+                    track_key: 2,
+                    instance_id: 12,
+                },
+                LauncherBinding {
+                    clip_id: "short".into(),
+                    track_key: 2,
+                    instance_id: 13,
+                },
+            ]
+            .into(),
+            results: vec![LauncherResult {
+                request: 19,
+                native_id: Some(31),
+                code: ClipResultCode::Reserved,
+                message: None,
+            }],
+        }
+    }
+
+    #[test]
+    fn scene_commands_keep_empty_tracks_and_preserve_authored_stop_and_launch() {
+        let input =
+            include_str!("../../../../../rust/crates/blue-host/tests/fixtures/clips-launcher.blue")
+                .replace(
+                    "</soundObject>
+      </clip>
+    </scene>
+  </clips>",
+                    "</soundObject>
+      </clip>
+      <stop groupId=\"launcher\" trackId=\"first\"/>
+    </scene>
+  </clips>",
+                );
+        let mut document = ProjectDocument::default();
+        let loaded = document.load_xml(&input, "clips.blue", "panel-launcher");
+        assert!(loaded.ok, "{loaded:?}");
+        let view = document.clips_snapshot().unwrap();
+        let scene = view.scenes.iter().find(|scene| scene.id == "hit").unwrap();
+        let changes = scene_changes(&view, scene);
+        assert!(matches!(changes.as_slice(), [
+            LauncherChange::Stop(1),
+            LauncherChange::Play { clip_id, entry: ClipEntry::FromStart }
+        ] if clip_id == "short"));
+        assert_eq!(grid(view.launch_quantization), ClipGrid::Bar);
+
+        let source = input.replace("<stop groupId=\"launcher\" trackId=\"first\"/>", "");
+        assert!(
+            document
+                .load_xml(&source, "keep.blue", "panel-launcher-keep")
+                .ok
+        );
+        let view = document.clips_snapshot().unwrap();
+        let scene = view.scenes.iter().find(|scene| scene.id == "hit").unwrap();
+        assert!(matches!(scene_changes(&view, scene).as_slice(), [
+            LauncherChange::Play { clip_id, .. }
+        ] if clip_id == "short"));
+    }
+
+    #[test]
+    fn pending_replacement_never_shows_as_playing_or_inherits_phase() {
+        let track = ClipTrackState {
+            track_key: 1,
+            source: ClipSource::Clip(11),
+            pending: Some(ClipPending {
+                command_id: 9,
+                source: ClipSource::Clip(12),
+                crossing: Some(ClipCrossing {
+                    frame: 64,
+                    beat: 4.,
+                    pass: 0,
+                }),
+            }),
+            phase_frames: Some((24_000., 48_000.)),
+        };
+        let playing = project_bin(&track, 11);
+        assert!(playing.playing);
+        assert_eq!(playing.phase, Some(0.5));
+        assert!(playing.pending.is_none());
+        let queued = project_bin(&track, 12);
+        assert!(!queued.playing);
+        assert!(queued.phase.is_none());
+        assert_eq!(queued.pending.unwrap().command_id, 9);
+    }
+    #[test]
+    fn track_stop_supersedes_incoming_launch_and_cancels_only_its_own_pending_stop() {
+        let pending_launch = track(1, ClipSource::Clip(11), Some((31, ClipSource::Clip(13))));
+        let queued_stop = track(2, ClipSource::Clip(12), Some((31, ClipSource::Stopped)));
+        let native = status(vec![pending_launch.clone(), queued_stop.clone()]);
+        assert!(matches!(
+            track_stop(&pending_launch, &native, ClipGrid::Bar),
+            Some(LauncherCommand::Scene { changes, grid: ClipGrid::Bar })
+                if matches!(changes.as_slice(), [LauncherChange::Stop(1)])
+        ));
+        assert!(matches!(
+            track_stop(&queued_stop, &native, ClipGrid::Bar),
+            Some(LauncherCommand::CancelTrack(19, 2))
+        ));
+        assert_eq!(pending_for_request(Some(&native), 19, Some(2)), Some(31));
+        assert_eq!(pending_for_request(Some(&native), 19, Some(3)), None);
+    }
+
+    #[test]
+    fn queued_scene_requires_that_scene_request_even_if_track_stops_match() {
+        let mut playback = Playback::default();
+        let native = status(vec![
+            track(1, ClipSource::Clip(11), Some((31, ClipSource::Stopped))),
+            track(2, ClipSource::Clip(12), Some((55, ClipSource::Clip(13)))),
+        ]);
+        assert_eq!(playback.scene_request(&native, "stops"), None); // unrelated Track/Stop All
+        playback.remember_scene(6, 19, "stops".into());
+        assert_eq!(playback.scene_request(&native, "stops"), None); // earlier native run
+        playback.remember_scene(7, 19, "stops".into());
+        assert_eq!(playback.scene_request(&native, "stops"), Some(19));
+        assert_eq!(playback.scene_request(&native, "duplicate stops"), None);
+        let replaced = status(vec![track(
+            1,
+            ClipSource::Clip(11),
+            Some((55, ClipSource::Stopped)),
+        )]);
+        assert_eq!(playback.scene_request(&replaced, "stops"), None);
+    }
+
+    #[test]
+    fn scene_is_mixed_only_when_a_different_scene_contributes_sounding_clips() {
+        let input =
+            include_str!("../../../../../rust/crates/blue-host/tests/fixtures/clips-launcher.blue");
+        let mut document = ProjectDocument::default();
+        assert!(document.load_xml(input, "clips.blue", "sounding-scenes").ok);
+        let view = document.clips_snapshot().unwrap();
+        let scene = view.scenes.iter().find(|scene| scene.id == "loop").unwrap();
+        let hit = view.scenes.iter().find(|scene| scene.id == "hit").unwrap();
+        let single = status(vec![
+            track(1, ClipSource::Clip(11), None),
+            track(2, ClipSource::Stopped, Some((31, ClipSource::Clip(13)))),
+        ]);
+        assert_eq!(sounding_scene(scene, &single), Some("Playing"));
+        assert_eq!(sounding_scene(hit, &single), None);
+        let mixed = status(vec![
+            track(1, ClipSource::Clip(11), None),
+            track(2, ClipSource::Clip(13), None),
+        ]);
+        assert_eq!(sounding_scene(scene, &mixed), Some("Mixed"));
+        assert_eq!(sounding_scene(hit, &mixed), Some("Mixed"));
+    }
+
+    #[test]
+    fn stale_bin_press_and_score_owned_preparation_have_distinct_action_state() {
+        let queued = status(vec![track(
+            1,
+            ClipSource::Stopped,
+            Some((31, ClipSource::Clip(11))),
+        )]);
+        let sounding = status(vec![track(1, ClipSource::Clip(11), None)]);
+        assert!(bin_action_state(Some(&queued), "low") != bin_action_state(Some(&sounding), "low"));
+        let mut preparing = status(vec![]);
+        Arc::get_mut(preparing.state.as_mut().unwrap())
+            .unwrap()
+            .run_token = 0;
+        let mut playback = Playback::default();
+        assert!(!playback.preparing_at(Some(&preparing)));
+        playback.started_run = Some(preparing.run);
+        assert!(playback.preparing_at(Some(&preparing)));
+        preparing.state = None;
+        assert!(playback.preparing_at(Some(&preparing)));
+        assert!(!playback.preparing_at(Some(&sounding)));
+    }
+}

@@ -10,6 +10,11 @@ mod shared;
 mod unix;
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 mod zmq;
+use shared::clips::ClipAction;
+pub use shared::clips::{
+    ClipChange, ClipCrossing, ClipEffect, ClipEntry, ClipGrid, ClipLaunch, ClipMember, ClipPending,
+    ClipReceipt, ClipResultCode, ClipSessionState, ClipSource, ClipTicket, ClipTrackState,
+};
 pub use shared::{ScheduledApplied, ScheduledState, ScheduledTransport};
 
 use std::{
@@ -397,6 +402,7 @@ enum SharedPreparation {
     Scheduled(Box<blue_data::project::ScheduledScore>),
     Stock(shared::StockPreparation),
     TrackMedia(Box<crate::PreparedTrackMedia>),
+    Clips(Box<blue_data::project::PreparedClipScore>),
 }
 
 enum StockAction {
@@ -419,6 +425,8 @@ enum Command {
     Delivery(Delivery, SyncSender<DeliveryResult>),
     ScheduledState(SyncSender<Result<ScheduledState, EngineError>>),
     Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
+    ClipsState(SyncSender<Result<ClipSessionState, EngineError>>),
+    Clips(ClipAction, SyncSender<Result<ClipTicket, DeliveryError>>),
     PublishScheduled(
         Box<blue_data::project::ScheduledScore>,
         SyncSender<Result<ScheduledApplied, DeliveryError>>,
@@ -602,6 +610,38 @@ impl EngineSession {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = (config, media, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
+    }
+
+    /// Prepare one parked shared launcher with a static compiled graph.
+    pub fn prepare_clips(
+        config: EngineConfig,
+        score: &blue_data::project::PreparedClipScore,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
+            Self::start_worker(
+                config,
+                Pass {
+                    document: score.document.clone(),
+                    revision: score.revision.into(),
+                    id,
+                },
+                EngineProgram {
+                    orchestra: orchestra.into(),
+                    score: startup_score.into(),
+                    channels: Vec::new(),
+                },
+                None,
+                Some(SharedPreparation::Clips(Box::new(score.clone()))),
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, score, id);
             Err(EngineError::UnsupportedPlatform)
         }
     }
@@ -802,6 +842,82 @@ impl EngineSession {
             return Err(self.join().err().unwrap_or(EngineError::Worker));
         }
         self.receive(receive)?
+    }
+
+    /// Read the launcher clock, authoritative Track sources and new effects.
+    pub fn clips_state(&mut self) -> Result<ClipSessionState, EngineError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::ClipsState(send)).is_err() {
+            return Err(self.join().err().unwrap_or(EngineError::Worker));
+        }
+        self.receive(receive)?
+    }
+
+    /// Reserve a group at the next eligible native boundary. A ready group
+    /// can take effect immediately. Await native evidence before showing it
+    /// as sounding. An unready reservation requires a later Ready command.
+    pub fn reserve_clips(
+        &mut self,
+        launches: &[ClipLaunch],
+        grid: ClipGrid,
+        ready: bool,
+    ) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Reserve(
+            launches
+                .iter()
+                .map(|launch| ClipChange {
+                    track_key: launch.track_key,
+                    source: ClipSource::Clip(launch.instance_id),
+                    entry: launch.entry,
+                })
+                .collect(),
+            grid,
+            ready,
+        ))
+    }
+
+    /// Reserve an atomic scene of Clip launches and scoped Track stops.
+    pub fn reserve_clip_changes(
+        &mut self,
+        changes: &[ClipChange],
+        grid: ClipGrid,
+        ready: bool,
+    ) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Reserve(changes.to_vec(), grid, ready))
+    }
+
+    pub fn ready_clips(&mut self, ticket: &ClipTicket) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Ready(*ticket))
+    }
+
+    pub fn cancel_clips(&mut self, ticket: &ClipTicket) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Cancel(*ticket, None))
+    }
+
+    pub fn cancel_clip_track(
+        &mut self,
+        ticket: &ClipTicket,
+        track: u32,
+    ) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::Cancel(*ticket, Some(track)))
+    }
+
+    pub fn stop_clip(&mut self, track: u32, instance: u64) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::StopClip { track, instance })
+    }
+
+    pub fn stop_all_clips(&mut self, grid: ClipGrid) -> Result<ClipTicket, DeliveryError> {
+        self.clips(ClipAction::StopAll(grid))
+    }
+
+    fn clips(&mut self, action: ClipAction) -> Result<ClipTicket, DeliveryError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self.commands.send(Command::Clips(action, send)).is_err() {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        self.receive(receive).map_err(DeliveryError::Unresolved)?
     }
 
     pub fn wait_for_completion(&mut self, timeout: Duration) -> Answer {
