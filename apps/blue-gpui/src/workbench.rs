@@ -26,6 +26,8 @@ mod bsb;
 mod effects;
 pub(crate) mod files;
 mod mixer;
+mod opcode_drafts;
+mod opcodes;
 mod orchestra;
 use crate::style::unit;
 use orchestra::Orchestra;
@@ -210,6 +212,7 @@ struct ProjectPanels {
 enum EditOwner<'a> {
     Project,
     Orchestra,
+    Opcode,
     MixerField,
     MixerControl,
     Effect(&'a str),
@@ -228,6 +231,7 @@ pub struct Workbench {
     locations: locations::PanelLocations,
     timeline: Option<Entity<Timeline>>,
     orchestra: Option<Entity<Orchestra>>,
+    opcodes: Option<Entity<opcodes::OpcodePanel>>,
     mixer: Option<Entity<mixer::MixerPanel>>,
     effects: effects::Interfaces,
     project_panels: Option<ProjectPanels>,
@@ -315,6 +319,7 @@ impl Workbench {
         }));
         let mut timeline = None;
         let mut orchestra = None;
+        let mut opcodes = None;
         let mut mixer = None;
         let mut project_panels = None;
         let playback = match input {
@@ -375,6 +380,16 @@ impl Workbench {
                         cx.new(|cx| mixer::MixerPanel::new(preview.clone(), owner, &player, cx)),
                     );
                     center.push(orchestra_tab);
+                    let view = cx.new(|cx| opcodes::OpcodePanel::new(preview.clone(), window, cx));
+                    let tab = pane(
+                        PanelKey::Opcodes,
+                        view.clone(),
+                        PaneFocus::TrackContainer,
+                        cx,
+                    );
+                    subscriptions.extend(Self::bind_opcodes(&view, &tab, window, cx));
+                    opcodes = Some(view);
+                    center.push(tab);
                     score_editor = Some(ScorePanel::install(
                         &preview,
                         &area,
@@ -530,6 +545,7 @@ impl Workbench {
             locations: Default::default(),
             timeline,
             orchestra,
+            opcodes,
             mixer,
             effects: Default::default(),
             project_panels,
@@ -801,6 +817,9 @@ impl Workbench {
                 cx,
             )
         });
+        if changed {
+            self.sync_opcodes(window, cx);
+        }
         self.restore_draft_focus(focused, window, cx);
         let success = preview.read(cx).message.is_empty();
         if alert_on_error && !success {
@@ -1051,7 +1070,7 @@ impl Render for Workbench {
             _ => None,
         };
         let history = p.and_then(ProjectEditor::history);
-        let pending = p.is_some_and(|p| p.pending(cx));
+        let pending = p.is_some_and(|p| p.pending(cx)) || self.opcode_draft(cx);
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));
         let (can_undo, can_redo) = self.history_actions(p, cx);
@@ -1185,6 +1204,8 @@ mod files_test;
 
 #[cfg(test)]
 mod mixer_test;
+#[cfg(test)]
+mod opcodes_test;
 #[cfg(test)]
 mod orchestra_test;
 

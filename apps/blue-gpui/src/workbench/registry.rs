@@ -10,6 +10,7 @@ use gpui_kit::{
 pub(crate) enum PanelKey {
     Score,
     Orchestra,
+    Opcodes,
     Generated,
     Source,
     Details,
@@ -21,9 +22,10 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 10] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Score,
         Self::Orchestra,
+        Self::Opcodes,
         Self::Generated,
         Self::Source,
         Self::Details,
@@ -38,6 +40,7 @@ impl PanelKey {
         match self {
             Self::Score => "ScoreTopComponent",
             Self::Orchestra => "OrchestraTopComponent",
+            Self::Opcodes => "UserDefinedOpcodeTopComponent",
             Self::Generated => "GeneratedCsd",
             Self::Source => "Source",
             Self::Details => "ProjectDetails",
@@ -53,6 +56,7 @@ impl PanelKey {
         match self {
             Self::Score => "Score",
             Self::Orchestra => "Orchestra",
+            Self::Opcodes => "UDOs",
             Self::Generated => "Generated CSD",
             Self::Source => "Source",
             Self::Details => "Project details",
@@ -66,7 +70,9 @@ impl PanelKey {
 
     pub(super) fn placement(self) -> DockPlacement {
         match self {
-            Self::Score | Self::Orchestra | Self::Generated | Self::Source => DockPlacement::Center,
+            Self::Score | Self::Orchestra | Self::Opcodes | Self::Generated | Self::Source => {
+                DockPlacement::Center
+            }
             Self::Details | Self::Properties => DockPlacement::Right,
             Self::ScoreEditor | Self::Output | Self::Mixer | Self::Syntax => DockPlacement::Bottom,
         }
@@ -81,7 +87,10 @@ impl PanelKey {
     }
 
     pub(super) fn initial(self) -> bool {
-        !matches!(self, Self::Orchestra | Self::Properties | Self::Mixer)
+        !matches!(
+            self,
+            Self::Orchestra | Self::Opcodes | Self::Properties | Self::Mixer
+        )
     }
 
     // Standalone buffers are the window's document. Only the guarded window
@@ -105,6 +114,13 @@ impl PanelKey {
                     "cmd-2"
                 } else {
                     "ctrl-2"
+                }
+            }
+            Self::Opcodes => {
+                if mac {
+                    "cmd-3"
+                } else {
+                    "ctrl-3"
                 }
             }
             Self::Details => {
@@ -138,6 +154,7 @@ impl PanelKey {
         match self {
             Self::Score => Box::new(crate::ShowScore),
             Self::Orchestra => Box::new(crate::ShowOrchestra),
+            Self::Opcodes => Box::new(crate::ShowOpcodes),
             Self::Generated => Box::new(crate::ShowGenerated),
             Self::Source => Box::new(crate::ShowSource),
             Self::Details => Box::new(crate::ShowDetails),
@@ -262,6 +279,14 @@ impl Workbench {
                 }
                 None
             }
+            (PanelKey::Opcodes, _) => {
+                let view = self.opcodes.as_ref();
+                if let Some(editor) = view.and_then(|view| view.read(cx).editor()) {
+                    editor.update(cx, |editor, cx| editor.focus(window, cx));
+                    return;
+                }
+                view.map(|view| view.focus_handle(cx))
+            }
             _ => None,
         }
         .unwrap_or_else(|| tab.focus_handle(cx));
@@ -363,6 +388,17 @@ mod tests {
     }
 
     #[gpui::test]
+    fn opcode_workspace_requires_an_editable_project(cx: &mut TestAppContext) {
+        let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, false);
+        view.simulate_keystrokes(PanelKey::Opcodes.shortcut().unwrap());
+        view.run_until_parked();
+        view.update(|window, cx| {
+            assert!(!window.is_action_available(&crate::ShowOpcodes, cx));
+            assert!(shell.read(cx).pane_for(PanelKey::Opcodes, cx).is_none());
+        });
+    }
+
+    #[gpui::test]
     fn panel_keys_follow_the_focused_window_without_publishing_the_draft(cx: &mut TestAppContext) {
         let (_dir, shell, mut view) = test_support::open_score(cx, test_support::TARGETS, true);
         let (other, mut other_view) =
@@ -386,7 +422,7 @@ mod tests {
         let tab_id =
             |key, cx: &App| PanelId::from(shell.read(cx).pane_for(key, cx).unwrap().entity_id());
         cx.read(|cx| {
-            for key in [PanelKey::Orchestra, PanelKey::Properties] {
+            for key in [PanelKey::Orchestra, PanelKey::Opcodes, PanelKey::Properties] {
                 assert!(area.read(cx).panel(tab_id(key, cx)).is_none());
             }
         });
@@ -395,6 +431,8 @@ mod tests {
             PanelKey::Mixer,
             PanelKey::Orchestra,
             PanelKey::Orchestra,
+            PanelKey::Opcodes,
+            PanelKey::Opcodes,
             PanelKey::Details,
             PanelKey::Properties,
             PanelKey::Score,
@@ -426,8 +464,10 @@ mod tests {
         other_view.run_until_parked();
         other_view.update(|_, cx| {
             let other = other.read(cx);
-            let tab = other.pane_for(PanelKey::Orchestra, cx).unwrap();
-            assert!(other.area.read(cx).panel(tab.entity_id().into()).is_none());
+            for key in [PanelKey::Orchestra, PanelKey::Opcodes] {
+                let tab = other.pane_for(key, cx).unwrap();
+                assert!(other.area.read(cx).panel(tab.entity_id().into()).is_none());
+            }
         });
     }
 }

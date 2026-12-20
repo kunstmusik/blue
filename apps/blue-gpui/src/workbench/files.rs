@@ -106,7 +106,8 @@ impl Workbench {
                 p.update(cx, |p, cx| {
                     p.should_close(window, cx, move |cx| {
                         owner.upgrade().is_some_and(|w| {
-                            !w.read(cx).score_editor_draft(cx)
+                            !w.read(cx).opcode_draft(cx)
+                                && !w.read(cx).score_editor_draft(cx)
                                 && !w.read(cx).arrangement_editing(cx)
                                 && !w.read(cx).effect_editing(cx)
                         })
@@ -191,6 +192,7 @@ impl Workbench {
                     Ok(None) => {}
                     Ok(Some(path))
                         if current
+                            && !shell.opcode_draft(cx)
                             && !shell.score_editor_draft(cx)
                             && !shell.arrangement_editing(cx) =>
                     {

@@ -48,6 +48,7 @@ gpui::actions!(
         ToggleLoop,
         ShowScore,
         ShowOrchestra,
+        ShowOpcodes,
         ShowGenerated,
         ShowSource,
         ShowDetails,

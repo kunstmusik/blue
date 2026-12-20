@@ -1,0 +1,426 @@
+use super::{OpcodePanel, OpcodeTab};
+use crate::style::{palette, unit};
+use blue_data::project::ProjectOpcodeSnapshot;
+use gpui_kit::{
+    base::{Tab, Tabs},
+    component::{
+        ActiveTheme,
+        input::{Editor, GutterStyle},
+    },
+    prelude::FluentBuilder,
+    *,
+};
+
+const TABLE_FILL: u32 = 0x000000;
+const INPUT_FILL: u32 = 0x0a0f1a;
+const EDITOR_FILL: u32 = 0x0d1524;
+const STYLE_BADGE: u32 = 0x111a2d;
+const LABEL_TEXT: u32 = 0x8a99b5;
+const COLUMNS: [f32; 4] = [0.226, 0.212, 0.204, 0.358];
+const COLUMN_LABELS: [&str; 4] = ["Name", "Style", "Out Types", "In Types / Input Args"];
+
+impl Focusable for OpcodePanel {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.table_focus.clone()
+    }
+}
+
+impl Render for OpcodePanel {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .debug_selector(|| "project-opcodes".into())
+            .id("project-opcodes")
+            .size_full()
+            .overflow_y_scroll()
+            .bg(rgb(INPUT_FILL))
+            .text_size(unit(13.))
+            .line_height(unit(16.))
+            .text_color(rgb(palette::FOREGROUND))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    // Leave an editor viewport even when panel docks take most
+                    // of the height. The enclosing workspace can still scroll.
+                    .min_h(unit(332.))
+                    .child(self.table(cx))
+                    .child(
+                        div()
+                            .debug_selector(|| "opcode-divider".into())
+                            .h(unit(12.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(rgb(palette::SIDEBAR))
+                            .child(div().w(unit(40.)).h(px(1.)).bg(rgba(palette::DIVIDER))),
+                    )
+                    .child(self.definition(cx)),
+            )
+    }
+}
+
+impl OpcodePanel {
+    fn table(&self, cx: &Context<Self>) -> Div {
+        let rows = self
+            .state
+            .as_ref()
+            .map_or(&[][..], |s| s.opcodes.as_slice());
+        div()
+            .debug_selector(|| "opcode-table".into())
+            .flex()
+            .flex_col()
+            .w_full()
+            .h(unit(200.))
+            .max_h(relative(0.39))
+            .flex_none()
+            .min_w_0()
+            .overflow_hidden()
+            .bg(rgb(TABLE_FILL))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(unit(33.))
+                    .flex_none()
+                    .bg(rgb(palette::SIDEBAR))
+                    .border_b_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(palette::BRIGHT))
+                    .children(
+                        COLUMN_LABELS
+                            .into_iter()
+                            .enumerate()
+                            .map(|(index, label)| cell(index).child(div().truncate().child(label))),
+                    ),
+            )
+            .child(
+                div()
+                    .id("opcode-rows")
+                    .role(Role::Table)
+                    .aria_label("Project UDOs")
+                    .track_focus(&self.table_focus)
+                    .tab_index(0)
+                    .focus_visible(|style| style.bg(rgb(palette::PANEL_HEADER)))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.table_scroll)
+                    .on_key_down(cx.listener(Self::select_relative))
+                    .children(rows.iter().enumerate().map(|(index, row)| {
+                        self.row(index, row, self.selected_key() == Some(row.id.as_str()), cx)
+                    }))
+                    .when(rows.is_empty(), |table| {
+                        table.child(
+                            div()
+                                .px(unit(12.))
+                                .py(unit(8.))
+                                .text_color(rgb(palette::MUTED))
+                                .child("This project has no UDOs."),
+                        )
+                    }),
+            )
+    }
+
+    fn row(
+        &self,
+        index: usize,
+        row: &ProjectOpcodeSnapshot,
+        selected: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let id = row.id.clone();
+        let style = row.style;
+        let edited_out_types = display_types(&row.out_types);
+        let edited_inputs = display_types(&row.inputs);
+        div()
+            .id(SharedString::from(id.clone()))
+            .debug_selector(move || format!("opcode-row-{index}"))
+            .role(Role::Row)
+            .aria_label(format!(
+                "{}, {style}, {edited_out_types}, {edited_inputs}",
+                row.name
+            ))
+            .aria_selected(selected)
+            .flex()
+            .items_center()
+            .h(unit(41.))
+            .pt(unit(8.))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .cursor_pointer()
+            .when_else(
+                selected,
+                |row| row.bg(rgba(palette::SELECTION)),
+                |row| row.hover(|style| style.bg(rgb(palette::PRIMARY).opacity(0.1))),
+            )
+            .child(
+                cell(0).child(
+                    div()
+                        .text_color(rgb(palette::BRIGHT))
+                        .truncate()
+                        .child(row.name.clone()),
+                ),
+            )
+            .child(
+                cell(1).child(
+                    div()
+                        .max_w_full()
+                        .truncate()
+                        .rounded(unit(4.))
+                        .px(unit(6.))
+                        .py(unit(2.))
+                        .text_size(unit(12.))
+                        .line_height(unit(15.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .when_else(
+                            style == "CLASSIC",
+                            |badge| {
+                                badge
+                                    .bg(rgba(palette::SELECTION))
+                                    .text_color(rgb(palette::PRIMARY))
+                            },
+                            |badge| badge.bg(rgb(STYLE_BADGE)).text_color(rgb(palette::BRIGHT)),
+                        )
+                        .child(style),
+                ),
+            )
+            .child(cell(2).child(div().truncate().child(edited_out_types.to_owned())))
+            .child(cell(3).child(div().truncate().child(edited_inputs.to_owned())))
+            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                // The current buffer keeps focus until its owner accepts a switch.
+                window.prevent_default();
+            })
+            .on_click(cx.listener(move |panel, _, window, cx| {
+                if panel.selected_key() == Some(id.as_str()) && !panel.composing(cx) {
+                    window.focus(&panel.table_focus, cx);
+                } else {
+                    panel.request_select(&id, window, cx);
+                }
+            }))
+    }
+
+    fn select_relative(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.keystroke.modifiers != Modifiers::default() {
+            return;
+        }
+        let Some(state) = self.state.as_ref() else {
+            return;
+        };
+        let rows = &state.opcodes;
+        let selected = self
+            .selected_key()
+            .and_then(|id| rows.iter().position(|row| row.id == id));
+        let next = match event.keystroke.key.as_str() {
+            "up" => selected.map_or(0, |index| index.saturating_sub(1)),
+            "down" => selected.map_or(0, |index| (index + 1).min(rows.len().saturating_sub(1))),
+            "home" => 0,
+            "end" => rows.len().saturating_sub(1),
+            _ => return,
+        };
+        if let Some(row) = rows.get(next) {
+            let id = row.id.clone();
+            cx.stop_propagation();
+            self.request_select(&id, window, cx);
+        }
+    }
+
+    fn definition(&self, cx: &Context<Self>) -> Div {
+        let content = div().flex().flex_col().flex_1().min_h_0().min_w_0();
+        let Some((selected, editor)) = self.selected().zip(self.editor()) else {
+            return content
+                .justify_center()
+                .items_center()
+                .px(unit(12.))
+                .text_color(rgb(palette::MUTED))
+                .child("Select a single UDO to edit its properties.");
+        };
+        let modern = selected.style == "MODERN";
+        let code = self.tab == OpcodeTab::Code;
+        let selector = if code {
+            "opcode-code-editor"
+        } else {
+            "opcode-comments-editor"
+        };
+        let field_label = if code {
+            "UDO code editor"
+        } else {
+            "UDO comments editor"
+        };
+        content
+            .child(
+                div()
+                    .debug_selector(|| "opcode-signature".into())
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap(unit(12.))
+                    .px(unit(12.))
+                    .py(unit(8.))
+                    .bg(rgb(palette::SIDEBAR))
+                    .border_b_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(unit(12.))
+                            .child(field("Opcode Name", &selected.name).flex_1())
+                            .child(
+                                field("Style", if modern { "Modern" } else { "Classic" })
+                                    .w(unit(128.))
+                                    .max_w(relative(0.4)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(unit(12.))
+                            .child(field("Out Types", &selected.out_types).flex_1())
+                            .child(
+                                field(
+                                    if modern {
+                                        "Input Arguments"
+                                    } else {
+                                        "In Types"
+                                    },
+                                    &selected.inputs,
+                                )
+                                .flex_1(),
+                            ),
+                    ),
+            )
+            .child(self.tabs(cx))
+            .child(
+                div()
+                    .debug_selector(move || selector.into())
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .rounded(unit(8.))
+                    .border_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .bg(rgb(EDITOR_FILL))
+                    .py(unit(8.))
+                    .child(
+                        Editor::new(&editor)
+                            .aria_label(field_label)
+                            .appearance(false)
+                            .bordered(false)
+                            .h(relative(1.))
+                            .text_size(unit(13.))
+                            .line_height(unit(18.))
+                            .bg(rgb(EDITOR_FILL))
+                            .when_else(
+                                code,
+                                |editor| {
+                                    editor.gutter_style(GutterStyle::default().with_gap(unit(16.)))
+                                },
+                                |editor| editor.font_family(cx.theme().font_family.clone()),
+                            ),
+                    ),
+            )
+    }
+
+    fn tabs(&self, cx: &Context<Self>) -> Tabs {
+        Tabs::new("opcode-tabs")
+            .flex()
+            .flex_none()
+            .h(unit(35.))
+            .px(unit(8.))
+            .bg(rgb(palette::SIDEBAR))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .children(
+                [
+                    ("opcode-code-tab", "Code", OpcodeTab::Code),
+                    ("opcode-comments-tab", "Comments", OpcodeTab::Comments),
+                ]
+                .map(|(selector, label, tab)| {
+                    let active = tab == self.tab;
+                    Tab::new(selector)
+                        .debug_selector(move || selector.into())
+                        .accessibility_label(label)
+                        .selected(active)
+                        .relative()
+                        .flex_none()
+                        .h(unit(34.))
+                        .px(unit(12.))
+                        .pb(unit(2.))
+                        .text_color(rgb(if active {
+                            palette::BRIGHT
+                        } else {
+                            palette::MUTED
+                        }))
+                        .cursor_pointer()
+                        .hover(|style| style.text_color(rgb(palette::BRIGHT)))
+                        .focus_visible(|style| style.bg(rgb(palette::BUTTON)))
+                        .child(div().child(label))
+                        .when(active, |tab| {
+                            tab.child(
+                                div()
+                                    .absolute()
+                                    .left_0()
+                                    .right_0()
+                                    .bottom_0()
+                                    .h(unit(2.))
+                                    .bg(rgb(palette::PRIMARY)),
+                            )
+                        })
+                        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+                        .on_click(cx.listener(move |panel, _, window, cx| {
+                            panel.set_tab(tab, window, cx);
+                        }))
+                }),
+            )
+    }
+}
+
+fn display_types(types: &str) -> &str {
+    if types.is_empty() { "-" } else { types }
+}
+
+fn cell(index: usize) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .w(relative(COLUMNS[index]))
+        .min_w_0()
+        .flex_none()
+        .px(unit(12.))
+}
+
+fn field(label: &'static str, value: &str) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .min_w_0()
+        .gap(unit(4.))
+        .child(
+            div()
+                .truncate()
+                .text_color(rgb(LABEL_TEXT))
+                .child(label.to_uppercase()),
+        )
+        .child(
+            div()
+                .h(unit(26.))
+                .flex()
+                .items_center()
+                .min_w_0()
+                .px(unit(8.))
+                .rounded(unit(4.))
+                .border_1()
+                .border_color(rgb(palette::SURFACE_EDGE))
+                .bg(rgb(INPUT_FILL))
+                .text_color(rgb(palette::BRIGHT))
+                .child(div().truncate().child(value.to_owned())),
+        )
+}

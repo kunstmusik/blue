@@ -151,6 +151,7 @@ fn window_menu_has_only_registered_commands() {
             &[
                 PanelKey::Score,
                 PanelKey::Orchestra,
+                PanelKey::Opcodes,
                 PanelKey::Generated,
                 PanelKey::Source,
             ][..],

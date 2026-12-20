@@ -100,14 +100,30 @@ with playback disabled. Source edits stay in memory. Blue prompts before discard
 **Output** shows engine diagnostics. **Syntax** reports Tree-sitter issues. Inspection pauses above
 128 KiB. Csound compilation can still fail after a clean parse.
 
+## Edit project UDOs
+
+In an editable project, choose **Window → Editors → UDOs**. Select a row by
+its signature. Two user-defined opcodes can share a name. **Code** and
+**Comments** keep separate buffers for that definition. Choose **Edit → Apply
+Project Edits**, switch rows or save to commit both together. Press Escape in
+the editor to cancel both drafts. With multiple cursors, the first Escape
+returns to one cursor. Undo and redo follow project history after publication.
+Play again to hear a changed definition.
+
+This panel edits existing project definitions. The signature is read-only.
+Instrument and effect UDO tabs still show their own embedded definitions.
+The [project UDO study](../../rust/fixtures/project-udos.blue) contains two
+AdjustLevel overloads for trying the editor.
+
 ## Arrange the workbench
 
-Use **Window → Editors**, **Properties** and **Output** to bring a tab forward or reopen it. Orchestra opens on demand. On macOS use Cmd, elsewhere Ctrl.
+Use **Window → Editors**, **Properties** and **Output** to bring a tab forward or reopen it. Orchestra and UDOs open on demand. On macOS use Cmd, elsewhere Ctrl.
 
 | Panel                   | Shortcut         |
 | ----------------------- | ---------------- |
 | Score                   | Cmd/Ctrl+1       |
 | Orchestra               | Cmd/Ctrl+2       |
+| UDOs                    | Cmd/Ctrl+3       |
 | Project details         | Cmd/Ctrl+7       |
 | Score Object Properties | F3               |
 | Score Object Editor     | Cmd/Ctrl+Shift+E |

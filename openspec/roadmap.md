@@ -91,15 +91,15 @@ These are provisional priorities. Scope and verify each slice separately. First 
 
 ### Project and embedded UDOs
 
-| Phase | Work                                                                            | Acceptance example                                                                                                                                         |
-| ----- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 75    | [Project UDO text](specs/project-editing/evidence.md#phase-75-project-udo-text) | Edit only the second overload. Verify identity, both declaration styles, save, undo, XML and generated CSD across hosts.                                   |
-| 76    | Project UDO workspace                                                           | Open from Window or Cmd/Ctrl+3, select an existing row and edit Code and Comments. Protect pending edits across selection, save, undo and floating frames. |
-| 77    | Definition and list commands                                                    | Add, rename, edit signatures, duplicate, reorder and remove. Preserve overloads, guard destructive edits and rekey copies.                                 |
-| 78    | Style conversion and Test Opcode                                                | Compare generated text and conversion diagnostics. Keep unsupported declarations intact. Test Opcode previews source independently of Play.                |
-| 79    | Embedded instrument UDOs                                                        | Reuse the editor for Generic and BlueSynthBuilder instruments. Keep copied owners independent, preserve aliases and render a calling instrument.           |
-| 80    | Embedded effect UDOs                                                            | Edit within the existing effect transaction. Verify cancel, reordering, same-name instances, undo and a rendered gain change.                              |
-| 81    | UDO transfers and completion                                                    | Stage clipboard, file and library transfers separately. Test conflicts and overload-aware completion in project and local scopes.                          |
+| Phase | Work                                                                                        | Acceptance example                                                                                                                                         |
+| ----- | ------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 75    | [Project UDO text](specs/project-editing/evidence.md#phase-75-project-udo-text)             | Edit only the second overload. Verify identity, both declaration styles, save, undo, XML and generated CSD across hosts.                                   |
+| 76    | [Project UDO workspace](specs/desktop-workbench/evidence.md#phase-76-project-udo-workspace) | Open from Window or Cmd/Ctrl+3, select an existing row and edit Code and Comments. Protect pending edits across selection, save, undo and floating frames. |
+| 77    | Definition and list commands                                                                | Add, rename, edit signatures, duplicate, reorder, remove and resize the list split. Preserve overloads, guard destructive edits and rekey copies.          |
+| 78    | Style conversion and Test Opcode                                                            | Compare generated text and conversion diagnostics. Keep unsupported declarations intact. Test Opcode previews source independently of Play.                |
+| 79    | Embedded instrument UDOs                                                                    | Reuse the editor for Generic and BlueSynthBuilder instruments. Keep copied owners independent, preserve aliases and render a calling instrument.           |
+| 80    | Embedded effect UDOs                                                                        | Edit within the existing effect transaction. Verify cancel, reordering, same-name instances, undo and a rendered gain change.                              |
+| 81    | UDO transfers and completion                                                                | Stage clipboard, file and library transfers separately. Test conflicts and overload-aware completion in project and local scopes.                          |
 
 ### Orchestra and project authoring
 
@@ -122,6 +122,7 @@ These are provisional priorities. Scope and verify each slice separately. First 
 
 ## Carry forward
 
+- Electron accepts a project containing only project properties and an opcode list. Rust currently requires an arrangement and a Score with a layer group. Check absent versus explicitly empty sections against historical projects and both loaders before changing those diagnostics. The shared UDO study includes an empty arrangement and one Score layer.
 - App zoom is implemented. Controlled visible latency, physical keyboard and display checks remain open under `add-app-zoom`. Check active changes before scheduling. See [desktop verification](specs/desktop-workbench/evidence.md).
 - Keep [XML round trips](specs/project-xml/evidence.md#bundled-project-inventory), [CSD generation](specs/csd-generation/evidence.md#bundled-project-generation), editing support and real playback separate. A passing import cannot prove the other three.
 - Keep external execution and audio explicit. Revisit broader project permissions after the workbench reaches Electron parity. Reassess WASM replay limits with a real consumer. Replacing Electron release jobs requires a separate decision and [distribution review](../LICENSING.md#rust-dependency-and-bundle-review).

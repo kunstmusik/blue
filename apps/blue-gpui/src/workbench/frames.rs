@@ -282,15 +282,24 @@ impl Workbench {
             return Vec::new();
         };
         [
-            (PanelKey::Details, Some(&draft.title)),
-            (PanelKey::ScoreEditor, Some(&draft.score)),
-            (PanelKey::Orchestra, p.instrument_editor(p.instrument_tab())),
+            (PanelKey::Details, Some(draft.title.clone())),
+            (PanelKey::ScoreEditor, Some(draft.score.clone())),
+            (
+                PanelKey::Orchestra,
+                p.instrument_editor(p.instrument_tab()).cloned(),
+            ),
+            (
+                PanelKey::Opcodes,
+                self.opcodes
+                    .as_ref()
+                    .and_then(|view| view.read(cx).editor()),
+            ),
         ]
         .into_iter()
         .filter_map(|(key, editor)| {
             let id = self.pane_for(key, cx)?.entity_id().into();
             self.frames.host(id)?;
-            Some((id, editor?.clone()))
+            Some((id, editor?))
         })
         .collect()
     }
@@ -657,6 +666,7 @@ impl Workbench {
             || self.timeline_renaming(cx)
             || self.property_draft(cx)
             || self.score_editor_draft(cx)
+            || self.opcode_draft(cx)
             || !self
                 .prepare_float(request.panel, request.group, cx)
                 .is_some_and(|current| request.same_source(&current))

@@ -1,0 +1,453 @@
+//! End-to-end editor actions in actual Kit roots, including a detached pane.
+use super::{PanelKey, Playback, ProjectEditor, Workbench, opcodes::OpcodePanel};
+use crate::test_support::open_score;
+use blue_data::project::ProjectOpcodeState;
+use gpui_kit::{
+    self as gpui, Entity, Focusable, Modifiers, TestAppContext, VisualTestContext, px, size,
+};
+
+const XML: &str = include_str!("../../../../rust/fixtures/project-udos.blue");
+const BODY: &str = "kAdjusted = kLevel - kOffset\n\txout kAdjusted";
+const COMMENT: &str = "Offset <&> λ\n  Keep the spacing.";
+
+struct Workspace {
+    dir: tempfile::TempDir,
+    shell: Entity<Workbench>,
+    project: Entity<ProjectEditor>,
+    panel: Entity<OpcodePanel>,
+}
+
+impl Workspace {
+    fn open(cx: &mut TestAppContext) -> (Self, VisualTestContext) {
+        let (dir, shell, mut view) = open_score(cx, XML, true);
+        let (project, panel) = cx.read(|cx| {
+            let s = shell.read(cx);
+            let Playback::Project(project) = &s.playback else {
+                panic!()
+            };
+            (project.clone(), s.opcodes.clone().unwrap())
+        });
+        assert!(view.debug_bounds("project-opcodes").is_none());
+        view.simulate_keystrokes(PanelKey::Opcodes.shortcut().unwrap());
+        view.run_until_parked();
+        assert!(view.debug_bounds("project-opcodes").is_some());
+        assert!(cx.read(|cx| panel.read(cx).editor().is_none()));
+        (
+            Self {
+                dir,
+                shell,
+                project,
+                panel,
+            },
+            view,
+        )
+    }
+
+    fn state(&self, cx: &TestAppContext) -> ProjectOpcodeState {
+        cx.read(|cx| {
+            self.project
+                .read(cx)
+                .history()
+                .unwrap()
+                .document()
+                .project_opcode_state()
+                .unwrap()
+        })
+    }
+
+    fn visible(&self, cx: &TestAppContext) -> String {
+        cx.read(|cx| {
+            self.panel
+                .read(cx)
+                .editor()
+                .unwrap()
+                .read(cx)
+                .value()
+                .to_string()
+        })
+    }
+
+    fn edit(&self, view: &mut VisualTestContext, value: &'static str) {
+        view.update(|window, cx| {
+            let editor = self.panel.read(cx).editor().unwrap();
+            editor.update(cx, |e, cx| {
+                e.set_value(value, window, cx);
+                e.focus(window, cx);
+            });
+        });
+        view.run_until_parked();
+        view.update(|_, cx| assert!(self.panel.read(cx).dirty(cx)));
+    }
+}
+
+fn click(view: &mut VisualTestContext, selector: &'static str) {
+    let at = view
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"))
+        .center();
+    view.simulate_click(at, Modifiers::default());
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn opcodes_switch_commits_both_buffers_once_and_history_follows_the_overload(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut view) = Workspace::open(cx);
+    let initial = workspace.state(cx);
+    click(&mut view, "opcode-row-1");
+    assert_eq!(workspace.visible(cx), initial.opcodes[1].code);
+    let preparing = view.update(|_, cx| {
+        workspace
+            .shell
+            .read(cx)
+            .player
+            .clone()
+            .update(cx, |player, _| player.prepare())
+    });
+    workspace.edit(&mut view, BODY);
+    click(&mut view, "opcode-comments-tab");
+    assert_eq!(workspace.visible(cx), initial.opcodes[1].comments);
+    workspace.edit(&mut view, COMMENT);
+    assert_eq!(workspace.state(cx), initial);
+    assert!(!preparing.load(std::sync::atomic::Ordering::Acquire));
+    click(&mut view, "opcode-row-0");
+    assert!(preparing.load(std::sync::atomic::Ordering::Acquire));
+    let after = workspace.state(cx);
+    assert_eq!(after.revision, initial.revision + 1);
+    assert_eq!(after.opcodes[0], initial.opcodes[0]);
+    assert_eq!(after.opcodes[1].id, initial.opcodes[1].id);
+    assert_eq!(after.opcodes[1].code, BODY);
+    assert_eq!(after.opcodes[1].comments, COMMENT);
+    click(&mut view, "opcode-row-1");
+    click(&mut view, "opcode-code-tab");
+    assert_eq!(workspace.visible(cx), BODY);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx).opcodes, initial.opcodes);
+    assert_eq!(workspace.visible(cx), initial.opcodes[1].code);
+    workspace.edit(&mut view, "do not overwrite redo");
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), "do not overwrite redo");
+    assert_eq!(workspace.state(cx).opcodes, initial.opcodes);
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), initial.opcodes[1].code);
+    view.dispatch_action(crate::RedoProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx).opcodes, after.opcodes);
+    assert_eq!(workspace.visible(cx), BODY);
+}
+
+#[gpui::test]
+fn opcodes_floating_save_reopens_only_the_selected_definition(cx: &mut TestAppContext) {
+    let (workspace, mut main) = Workspace::open(cx);
+    let before = workspace.state(cx);
+    click(&mut main, "opcode-row-1");
+    let id = main.update(|window, cx| {
+        workspace.shell.update(cx, |owner, cx| {
+            let id = owner
+                .pane_for(PanelKey::Opcodes, cx)
+                .unwrap()
+                .entity_id()
+                .into();
+            owner.float_panels(id, false, window, cx);
+            id
+        })
+    });
+    main.run_until_parked();
+    let host = cx.read(|cx| workspace.shell.read(cx).frames.host(id).unwrap().0);
+    let mut frame = VisualTestContext::from_window(host, cx);
+    frame.simulate_resize(size(px(900.), px(650.)));
+    frame.run_until_parked();
+    click(&mut frame, "opcode-comments-tab");
+    workspace.edit(&mut frame, COMMENT);
+    main.simulate_keystrokes(PanelKey::Opcodes.shortcut().unwrap());
+    main.run_until_parked();
+    assert!(main.debug_bounds("project-opcodes").is_none());
+    frame.dispatch_action(crate::SaveProject);
+    frame.run_until_parked();
+    frame.update(|window, cx| {
+        let panel = workspace.panel.read(cx);
+        assert!(!panel.dirty(cx));
+        assert!(panel.editor().unwrap().focus_handle(cx).is_focused(window));
+        let history = workspace.project.read(cx).history().unwrap();
+        assert_eq!(history.undo_label(), Some("Edit Project UDO"));
+        assert!(!history.dirty());
+    });
+    let after = workspace.state(cx);
+    assert_eq!(after.revision, 1);
+    assert_eq!(after.opcodes[0], before.opcodes[0]);
+    assert_eq!(after.opcodes[1].code, before.opcodes[1].code);
+    let opened = ProjectEditor::open(workspace.dir.path().join("score.blue"), true);
+    let rows = opened
+        .history()
+        .unwrap()
+        .document()
+        .project_opcode_state()
+        .unwrap()
+        .opcodes;
+    assert_eq!(rows[0].comments, before.opcodes[0].comments);
+    assert_eq!(rows[1].comments, COMMENT);
+    frame.dispatch_action(crate::UndoProject);
+    frame.run_until_parked();
+    assert_eq!(workspace.visible(cx), before.opcodes[1].comments);
+    assert!(cx.read(|cx| workspace.project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
+fn opcodes_stale_editor_cannot_dirty_a_new_selection_at_constrained_zoom(cx: &mut TestAppContext) {
+    let (workspace, mut view) = Workspace::open(cx);
+    let original = workspace.state(cx);
+    view.simulate_resize(size(px(900.), px(650.)));
+    for _ in 0..2 {
+        view.dispatch_action(crate::zoom::ZoomIn);
+        view.run_until_parked();
+    }
+    assert_eq!(cx.read(crate::zoom::percent), 120);
+    click(&mut view, "opcode-row-0");
+    let obsolete = cx.read(|cx| workspace.panel.read(cx).editor().unwrap());
+    click(&mut view, "opcode-row-1");
+    let bounds = view.debug_bounds("opcode-code-editor").unwrap();
+    let panel = view.debug_bounds("project-opcodes").unwrap();
+    assert!(
+        bounds.size.height > px(0.) && bounds.top() < panel.bottom(),
+        "{bounds:?} in {panel:?}"
+    );
+    view.update(|window, cx| {
+        obsolete.update(cx, |e, cx| e.set_value("late input", window, cx));
+    });
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), original.opcodes[1].code);
+    assert!(!cx.read(|cx| workspace.panel.read(cx).dirty(cx)));
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx), original);
+}
+
+#[gpui::test]
+fn opcode_projection_skips_title_edits_but_keeps_the_current_revision(cx: &mut TestAppContext) {
+    let (workspace, mut view) = Workspace::open(cx);
+    click(&mut view, "opcode-row-1");
+    let epoch = || cx.read(|cx| workspace.panel.read(cx).projection_epoch());
+    let before = epoch();
+    view.update(|window, cx| {
+        let title = workspace
+            .project
+            .read(cx)
+            .draft
+            .as_ref()
+            .unwrap()
+            .title
+            .clone();
+        title.update(cx, |input, cx| input.set_value("New title", window, cx));
+    });
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    let changed = workspace.state(cx);
+    assert_eq!(changed.revision, 1);
+    assert_eq!(epoch(), before);
+    workspace.edit(&mut view, BODY);
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx).opcodes[1].code, BODY);
+    assert_eq!(epoch(), before + 1);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), changed.opcodes[1].code);
+    assert_eq!(epoch(), before + 2);
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx).revision, 4);
+    assert_eq!(epoch(), before + 2);
+}
+
+#[gpui::test]
+fn opcodes_empty_project_has_no_phantom_editor(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = open_score(cx, crate::test_support::SINE, true);
+    view.simulate_keystrokes(PanelKey::Opcodes.shortcut().unwrap());
+    view.run_until_parked();
+    assert!(view.debug_bounds("project-opcodes").is_some());
+    assert!(view.debug_bounds("opcode-row-0").is_none());
+    assert!(cx.read(|cx| {
+        let panel = shell.read(cx).opcodes.as_ref().unwrap().read(cx);
+        panel.editor().is_none() && !panel.dirty(cx)
+    }));
+}
+
+#[gpui::test]
+fn opcodes_preedit_blocks_selection_save_and_discard(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+
+    let (workspace, mut view) = Workspace::open(cx);
+    let initial = workspace.state(cx);
+    click(&mut view, "opcode-row-0");
+    view.update(|window, cx| {
+        let editor = workspace.panel.read(cx).editor().unwrap();
+        editor.update(cx, |editor, cx| {
+            editor.focus(window, cx);
+            editor.replace_and_mark_text_in_range(None, "試", None, window, cx);
+        });
+        assert!(workspace.panel.read(cx).composing(cx));
+        workspace.panel.update(cx, |panel, cx| {
+            panel.request_select(&initial.opcodes[1].id, window, cx);
+        });
+    });
+    view.run_until_parked();
+    if cx.has_pending_prompt() {
+        cx.simulate_prompt_answer("OK");
+        view.run_until_parked();
+    }
+    assert_eq!(workspace.state(cx), initial);
+    view.update(|window, cx| {
+        assert_eq!(
+            workspace.panel.read(cx).selected_key(),
+            Some(initial.opcodes[0].id.as_str())
+        );
+        assert!(workspace.panel.read(cx).composing(cx));
+        workspace.shell.update(cx, |owner, cx| {
+            assert!(!owner.apply_project_command(super::Command::Discard, window, cx));
+            assert!(!owner.apply_project_command(super::Command::Save, window, cx));
+        });
+    });
+    assert_eq!(workspace.state(cx), initial);
+    assert!(workspace.visible(cx).contains("試"));
+}
+
+#[gpui::test]
+fn opcodes_and_details_drafts_remain_recoverable_on_rejected_save(cx: &mut TestAppContext) {
+    let (workspace, mut view) = Workspace::open(cx);
+    let initial = workspace.state(cx);
+    click(&mut view, "opcode-row-1");
+    workspace.edit(&mut view, COMMENT);
+    view.update(|window, cx| {
+        let title = workspace
+            .project
+            .read(cx)
+            .draft
+            .as_ref()
+            .unwrap()
+            .title
+            .clone();
+        title.update(cx, |editor, cx| {
+            editor.set_value("Pending title", window, cx)
+        });
+    });
+    view.dispatch_action(crate::SaveProject);
+    view.run_until_parked();
+    assert!(cx.has_pending_prompt());
+    cx.simulate_prompt_answer("OK");
+    view.run_until_parked();
+    assert_eq!(workspace.state(cx), initial);
+    assert_eq!(workspace.visible(cx), COMMENT);
+    assert!(cx.read(|cx| workspace.project.read(cx).pending(cx)));
+
+    view.dispatch_action(crate::DiscardProject);
+    view.run_until_parked();
+    assert!(!cx.read(|cx| workspace.project.read(cx).pending(cx)));
+    assert_eq!(workspace.visible(cx), COMMENT);
+    view.dispatch_action(crate::DiscardProject);
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), initial.opcodes[1].code);
+    assert_eq!(workspace.state(cx), initial);
+    assert!(!cx.read(|cx| workspace.shell.read(cx).opcode_draft(cx)));
+}
+
+#[gpui::test]
+fn opcode_escape_collapses_extra_carets_before_discarding_text(cx: &mut TestAppContext) {
+    let (workspace, mut view) = Workspace::open(cx);
+    let original = workspace.state(cx);
+    click(&mut view, "opcode-row-1");
+    click(&mut view, "opcode-comments-tab");
+    workspace.edit(&mut view, COMMENT);
+    click(&mut view, "opcode-code-tab");
+    workspace.edit(&mut view, BODY);
+    let editor = cx.read(|cx| workspace.panel.read(cx).editor().unwrap());
+    view.update(|_, cx| {
+        editor.update(cx, |buffer, cx| {
+            buffer.set_selections(vec![(0..0, false), (4..4, false)], cx)
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| editor.read(cx).selections().len()), 2);
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(cx.read(|cx| editor.read(cx).selections().len()), 1);
+    assert_eq!(workspace.visible(cx), BODY);
+    click(&mut view, "opcode-comments-tab");
+    assert_eq!(workspace.visible(cx), COMMENT);
+    view.update(|w, cx| {
+        let comments = workspace.panel.read(cx).editor().unwrap();
+        comments.update(cx, |buffer, cx| buffer.focus(w, cx));
+    });
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), original.opcodes[1].comments);
+    assert_eq!(workspace.state(cx), original);
+    assert!(!cx.read(|cx| workspace.panel.read(cx).dirty(cx)));
+}
+
+#[gpui::test]
+fn opcode_queued_selection_cannot_commit_newer_text_or_consume_redo(cx: &mut TestAppContext) {
+    let (workspace, mut view) = Workspace::open(cx);
+    click(&mut view, "opcode-row-0");
+    workspace.edit(&mut view, BODY);
+    view.dispatch_action(crate::ApplyProject);
+    view.run_until_parked();
+    view.dispatch_action(crate::UndoProject);
+    view.run_until_parked();
+    let before = workspace.state(cx);
+    view.update(|window, cx| {
+        workspace.panel.update(cx, |panel, cx| {
+            assert!(panel.request_select(&before.opcodes[1].id, window, cx));
+            let editor = panel.editor().unwrap();
+            editor.update(cx, |editor, cx| {
+                editor.set_value("late keystroke", window, cx)
+            });
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(workspace.visible(cx), "late keystroke");
+    assert_eq!(workspace.state(cx), before);
+    cx.read(|cx| {
+        let panel = workspace.panel.read(cx);
+        assert!(panel.dirty(cx));
+        assert_eq!(panel.selected_key(), Some(before.opcodes[0].id.as_str()));
+        assert_eq!(
+            workspace.project.read(cx).history().unwrap().redo_label(),
+            Some("Edit Project UDO")
+        );
+    });
+}
+
+#[gpui::test]
+fn opcode_keyboard_scrolls_to_the_last_definition_without_touching_its_text(
+    cx: &mut TestAppContext,
+) {
+    let extra = (0..60).map(|n| format!(
+        "<udo><opcodeName>Identity{n}</opcodeName><outTypes>k</outTypes><inTypes>k</inTypes><codeBody>kIn xin&#13;\n\txout kIn</codeBody></udo>"
+    )).collect::<String>();
+    let xml = XML.replace("</opcodeList>", &format!("{extra}</opcodeList>"));
+    let (_dir, shell, mut view) = open_score(cx, &xml, true);
+    view.simulate_keystrokes(PanelKey::Opcodes.shortcut().unwrap());
+    view.run_until_parked();
+    click(&mut view, "opcode-row-0");
+    view.simulate_keystrokes("end");
+    view.run_until_parked();
+    let table = view.debug_bounds("opcode-table").unwrap();
+    let last = view.debug_bounds("opcode-row-61").unwrap();
+    assert!(table.contains(&last.center()), "{table:?} {last:?}");
+    cx.read(|cx| {
+        let panel = shell.read(cx).opcodes.as_ref().unwrap().read(cx);
+        assert_eq!(
+            panel.editor().unwrap().read(cx).value().as_ref(),
+            "kIn xin\r\n\txout kIn"
+        );
+        assert!(!panel.dirty(cx));
+    });
+    view.simulate_keystrokes("home");
+    view.run_until_parked();
+    let first = view.debug_bounds("opcode-row-0").unwrap();
+    assert!(table.contains(&first.center()));
+}

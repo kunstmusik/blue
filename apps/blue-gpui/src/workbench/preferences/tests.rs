@@ -148,6 +148,60 @@ fn fresh_session_reopens_two_frames_and_recovers_rails_order_and_clean_history(
     });
 }
 
+#[gpui::test]
+fn restores_the_opcode_frame_by_panel_key_and_can_dock_it(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    cx.update(|cx| storage::install(cx, None));
+    let (shell, mut main) = project(cx);
+    main.dispatch_action(crate::ShowOpcodes);
+    main.run_until_parked();
+    let original = cx.read(|cx| id(&shell, PanelKey::Opcodes, cx));
+    change(&shell, &mut main, |s, w, cx| {
+        s.float_panels(original, false, w, cx)
+    });
+    cx.read(|cx| {
+        assert!(shell.read(cx).frames.host(original).is_some());
+        let bytes = storage::load(cx, "project").unwrap();
+        assert!(
+            String::from_utf8(bytes)
+                .unwrap()
+                .contains(PanelKey::Opcodes.name())
+        );
+    });
+    main.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| cx.windows().len()), 0);
+
+    let (restored, mut main) = project(cx);
+    let (panel, host, area) = cx.read(|cx| {
+        let panel = id(&restored, PanelKey::Opcodes, cx);
+        assert_ne!(panel, original);
+        let (host, area) = restored.read(cx).frames.host(panel).unwrap();
+        (panel, host, area)
+    });
+    for _ in 0..2 {
+        main.simulate_keystrokes(PanelKey::Opcodes.shortcut().unwrap());
+        main.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(cx.windows().len(), 2);
+            assert_eq!(
+                restored.read(cx).frames.host(panel).unwrap(),
+                (host, area.clone())
+            );
+            assert!(locations::selected(area.read(cx), panel));
+        });
+    }
+    change(&restored, &mut main, |s, w, cx| {
+        s.dock_floating(panel, false, w, cx)
+    });
+    cx.read(|cx| {
+        let shell = restored.read(cx);
+        assert_eq!(cx.windows().len(), 1);
+        assert_eq!(locate_edge(shell, panel, cx), DockPlacement::Center);
+        assert!(locations::selected(shell.area.read(cx), panel));
+    });
+}
+
 fn locate_edge(s: &Workbench, id: PanelId, cx: &App) -> DockPlacement {
     locations::locate(s.area.read(cx), id).unwrap().placement
 }

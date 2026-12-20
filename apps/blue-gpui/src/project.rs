@@ -89,6 +89,8 @@ pub struct ProjectEditor {
     // A closed prompt still invalidates requests captured before it opened.
     prompt_epoch: Option<u64>,
     revision: u64,
+    // Last document revision that changed the project UDO list, including replay.
+    pub(crate) opcode_revision: u32,
 }
 
 impl ProjectEditor {
@@ -106,6 +108,7 @@ impl ProjectEditor {
             prompt: None,
             prompt_epoch: None,
             revision: 0,
+            opcode_revision: 0,
         }
     }
 
@@ -403,6 +406,11 @@ impl ProjectEditor {
             )
         ) {
             cx.emit(AutomationCatalogChanged);
+        }
+        if matches!(outcome.change, Some(ChangeKind::ProjectOpcode))
+            && let Some(history) = self.history()
+        {
+            self.opcode_revision = history.document().revision();
         }
         let changed = outcome.change.is_some();
         // Only publication under a new path changes document identity.

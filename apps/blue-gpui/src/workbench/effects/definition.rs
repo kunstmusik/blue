@@ -431,14 +431,7 @@ impl Draft {
                 return Err(STALE);
             }
             let p = project.read(cx);
-            if !p.can_set_range(cx)
-                || wb.arrangement_dirty(cx)
-                || wb.mixer_editing(cx)
-                || wb.effect_dirty(cx)
-                || wb.property_draft(cx)
-                || wb.score_editor_draft(cx)
-                || wb.timeline_renaming(cx)
-            {
+            if !p.can_set_range(cx) || wb.competing_project_draft(cx) || wb.timeline_renaming(cx) {
                 return Err(PENDING);
             }
             Ok(wb.apply_project_command(op.into(), window, cx))

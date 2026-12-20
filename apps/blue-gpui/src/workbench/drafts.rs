@@ -70,6 +70,7 @@ impl Workbench {
             || self.score_editor_draft(cx)
             || self.arrangement_dirty(cx)
             || self.effect_dirty(cx)
+            || self.opcode_draft(cx)
     }
 
     fn redo_blocked_by_draft(&self, cx: &App) -> bool {
@@ -81,6 +82,11 @@ impl Workbench {
         project: Option<&ProjectEditor>,
         cx: &App,
     ) -> (bool, bool) {
+        // Kit handles undo within the focused text buffer. Project history
+        // must leave both that buffer and the existing redo branch intact.
+        if self.opcode_draft(cx) {
+            return (false, false);
+        }
         let Some(history) = project
             .filter(|p| !p.pending(cx))
             .and_then(ProjectEditor::history)
@@ -114,6 +120,10 @@ impl Workbench {
         let Playback::Project(preview) = &self.playback else {
             return false;
         };
+        if matches!(cmd, Command::Discard) && !preview.read(cx).pending(cx) && self.opcode_draft(cx)
+        {
+            return self.cancel_opcodes(window, cx);
+        }
         if !matches!(cmd, Command::Operation(..))
             && let Some(timeline) = &self.timeline
         {
@@ -135,13 +145,20 @@ impl Workbench {
                 || self.property_draft(cx)
                 || self.arrangement_editing(cx)
                 || self.mixer_editing(cx)
-                || self.effect_editing(cx))
+                || self.effect_editing(cx)
+                || self.opcode_draft(cx))
         {
             return self.run_project_command(cmd, window, cx);
         }
         // Publishing an editor draft would drop the redo branch before we
         // could replay it. Leave both intact for an explicit choice.
-        if matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx) {
+        if (matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx))
+            || (matches!(cmd, Command::Undo) && self.opcode_draft(cx))
+        {
+            return false;
+        }
+        if matches!(cmd, Command::Operation(..)) && self.opcode_draft(cx) {
+            self.allow_publication(EditOwner::Project, window, cx);
             return false;
         }
         // Publishing a property changes the revision. A previously prepared
@@ -229,6 +246,8 @@ impl Workbench {
             Some(
                 "Finish the edit in the effect window or press Escape there before applying another change.",
             )
+        } else if !matches!(owner, EditOwner::Opcode) && self.opcode_draft(cx) {
+            Some(super::opcode_drafts::PENDING)
         } else if self.mixer_editing(cx) && !matches!(owner, EditOwner::MixerField) {
             Some("Finish the pending Mixer edit or press Escape in its field first.")
         } else if !matches!(owner, EditOwner::Orchestra) && self.arrangement_dirty(cx) {
@@ -248,6 +267,10 @@ impl Workbench {
     }
 
     pub(super) fn project_accepts_editor_edits(&self, window: &mut Window, cx: &mut App) -> bool {
+        if self.opcode_draft(cx) {
+            files::alert(super::opcode_drafts::PENDING, window, cx);
+            return false;
+        }
         let Playback::Project(project) = &self.playback else {
             return false;
         };
@@ -280,7 +303,8 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.settle_mixer(None, window, cx)
+        self.settle_opcodes(window, cx)
+            && self.settle_mixer(None, window, cx)
             && self.settle_effects(window, cx)
             && self.settle_arrangement(window, cx)
             && self.settle_score_editor(window, cx)
