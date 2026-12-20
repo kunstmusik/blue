@@ -2,6 +2,7 @@
 //! ambiguous request fences the REQ socket for the remainder of the launch.
 //! A separately authenticated socket may resolve one ordered live write
 //! by identity without retransmitting its payload.
+mod automation;
 mod delivery;
 use super::{
     Action, Command, EngineConfig, EngineError, EngineProgram, EngineState, GateCatalog, Lifecycle,
@@ -313,6 +314,7 @@ struct Peer<'a> {
     control: Socket<'a>,
     standby: Option<Socket<'a>>,
     writes: delivery::Writes,
+    automations: automation::InstalledAutomations,
     gates: Option<GateCatalog>,
     events: Socket<'a>,
     response: Vec<u8>,
@@ -353,6 +355,7 @@ impl<'a> Peer<'a> {
             control,
             standby: None,
             writes: Default::default(),
+            automations: Default::default(),
             gates: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
@@ -521,7 +524,7 @@ impl<'a> Peer<'a> {
             .collect();
         let mut installed = HashSet::new();
         for entries in curves.chunks(protocol::BATCH) {
-            protocol::automation_reply(
+            let ids = protocol::automation_reply(
                 self.send(
                     Request::Automations,
                     &protocol::automations(entries),
@@ -530,6 +533,7 @@ impl<'a> Peer<'a> {
                 entries.len(),
                 &mut installed,
             )?;
+            self.automations.register(entries, ids);
         }
         protocol::ack(self.send(Request::Score, program.score.as_bytes(), deadline)?)?;
         // Csound publishes chnexport bindings during internal start. The

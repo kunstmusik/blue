@@ -6,7 +6,7 @@ use super::{
     AutomationParameter, CompileError, PlaybackParameter, ProjectDocument, RenderCsdResult,
     csd::authored_tempo, mixer::Resolution,
 };
-use crate::time::TempoMap;
+use crate::time::{TempoMap, TempoPoint};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -14,7 +14,9 @@ use std::{
 };
 
 mod live;
-pub use live::{EngineLiveState, EngineLiveUpdate, EngineManualValue, LiveControlError};
+pub use live::{
+    EngineAutomationValue, EngineLiveState, EngineLiveUpdate, EngineManualValue, LiveControlError,
+};
 
 const CLOCK_PATH: &str = "/blueData/score";
 const CONTROL_PATH: &str = "/blueData";
@@ -29,17 +31,21 @@ pub struct EnginePlan {
     pub render_start: f64,
     pub controls: Vec<EngineControl>,
     #[serde(skip)]
-    clock: TempoMap,
+    clock: Arc<PassClock>,
+    #[serde(skip)]
+    render_end: f64,
+    #[serde(skip)]
+    clock_source: Arc<ClockSource>,
     #[serde(skip)]
     binding_generation: Arc<()>,
     #[serde(skip)]
-    manual_channels: Arc<HashSet<String>>,
+    live_channels: Arc<HashSet<String>>,
 }
 
 impl EnginePlan {
     /// Convert pass-relative audible time to the project playhead beat.
     pub fn playhead(&self, elapsed: f64) -> f64 {
-        self.render_start + self.clock.seconds_to_beats(elapsed.max(0.0))
+        self.render_start + self.clock.map.seconds_to_beats(elapsed.max(0.0))
     }
 }
 
@@ -91,6 +97,42 @@ pub enum EngineCurve {
     Linear,
     Step,
     Exponential,
+}
+
+impl EngineControlPolicy {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "continuous" => Some(Self::Continuous),
+            "active-note" => Some(Self::ActiveNote),
+            "next-note" => Some(Self::NextNote),
+            _ => None,
+        }
+    }
+}
+
+impl EngineCurve {
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "LINEAR" => Some(Self::Linear),
+            "STEP" => Some(Self::Step),
+            "EXPONENTIAL" => Some(Self::Exponential),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Linear => "LINEAR",
+            Self::Step => "STEP",
+            Self::Exponential => "EXPONENTIAL",
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ClockSource {
+    global_score: String,
+    project_tempos: Vec<TempoPoint>,
 }
 
 impl ProjectDocument {
@@ -150,24 +192,27 @@ impl ProjectDocument {
         if let Some(id) = owners.keys().min() {
             return Err(binding_error(id, "eligible owner has no compiled binding"));
         }
-        let mut manual_channels = std::mem::take(&mut playback.manual_channels);
+        let mut live_channels = std::mem::take(&mut playback.manual_channels);
         let eligible: HashSet<_> = controls
             .iter()
-            .filter(|control| {
-                !control.manual_locked && control.policy == EngineControlPolicy::Continuous
-            })
+            .filter(|control| control.policy == EngineControlPolicy::Continuous)
             .map(|control| control.channel.as_str())
             .collect();
-        manual_channels.retain(|channel| eligible.contains(channel.as_str()));
+        live_channels.retain(|channel| eligible.contains(channel.as_str()));
         Ok(EnginePlan {
             playback,
             document: self.document.clone(),
             revision: self.revision,
             render_start: data.render_start,
             controls,
-            clock: clock.map,
+            clock: Arc::new(clock),
+            render_end: data.render_end,
+            clock_source: Arc::new(ClockSource {
+                global_score: data.global_sco.clone(),
+                project_tempos: data.score.timing.active_tempos().to_vec(),
+            }),
             binding_generation: Arc::new(()),
-            manual_channels: Arc::new(manual_channels),
+            live_channels: Arc::new(live_channels),
         })
     }
 }
@@ -185,18 +230,10 @@ impl EngineControl {
         end: f64,
     ) -> Result<Self, CompileError> {
         let invalid = |reason| binding_error(&parameter.id, reason);
-        let policy = match parameter.policy.as_str() {
-            "continuous" => EngineControlPolicy::Continuous,
-            "active-note" => EngineControlPolicy::ActiveNote,
-            "next-note" => EngineControlPolicy::NextNote,
-            _ => return Err(invalid("unknown control policy")),
-        };
-        let curve = match parameter.curve.as_str() {
-            "LINEAR" => EngineCurve::Linear,
-            "STEP" => EngineCurve::Step,
-            "EXPONENTIAL" => EngineCurve::Exponential,
-            _ => return Err(invalid("unknown automation curve")),
-        };
+        let policy = EngineControlPolicy::from_name(&parameter.policy)
+            .ok_or_else(|| invalid("unknown control policy"))?;
+        let curve = EngineCurve::from_name(&parameter.curve)
+            .ok_or_else(|| invalid("unknown automation curve"))?;
         let resolution = exact_resolution(&parameter.resolution)
             .ok_or_else(|| invalid("unsupported resolution"))?;
         if parameter.name != playback.name
@@ -209,40 +246,15 @@ impl EngineControl {
                 "authored control differs from its compiled binding",
             ));
         }
-        let bounds = parameter.min..=parameter.max;
-        if !parameter.min.is_finite()
-            || !parameter.max.is_finite()
-            || !playback.value.is_finite()
-            || !bounds.contains(&playback.value)
-            || parameter.points.iter().any(|&(beat, value)| {
-                !beat.is_finite() || !value.is_finite() || !bounds.contains(&value)
-            })
-            || parameter.points.windows(2).any(|p| p[0].0 > p[1].0)
-        {
-            return Err(invalid("invalid bounds, initial value or points"));
-        }
-        // Electron installs a fixed channel when either the authored line or
-        // the projected pass has fewer than two points. The owner stays locked.
-        let automation = if parameter.enabled && parameter.points.len() >= 2 {
-            project_curve(
-                &parameter.points,
-                playback.value,
-                curve,
-                resolution.value > 0.0,
-                clock,
-                start,
-                end,
-            )
-            .map_err(invalid)?
-        } else {
-            None
-        };
-        if automation
-            .as_ref()
-            .is_some_and(|a| a.points.iter().any(|&(_, y)| !bounds.contains(&y)))
-        {
-            return Err(invalid("projected point outside the control domain"));
-        }
+        let automation = project_automation(
+            &parameter,
+            playback.value,
+            curve,
+            resolution.value > 0.0,
+            clock,
+            (start, end),
+        )
+        .map_err(invalid)?;
         Ok(Self {
             owner: parameter.owner,
             parameter_id: parameter.id,
@@ -258,6 +270,51 @@ impl EngineControl {
     }
 }
 
+// Shared by startup and live publication so a natural repeat uses exactly
+// the definition and seed a fresh compile would produce on the same clock.
+fn project_automation(
+    parameter: &AutomationParameter,
+    value: f64,
+    curve: EngineCurve,
+    quantized: bool,
+    clock: &PassClock,
+    (start, end): (f64, f64),
+) -> Result<Option<EngineAutomation>, &'static str> {
+    let bounds = parameter.min..=parameter.max;
+    if !parameter.min.is_finite()
+        || !parameter.max.is_finite()
+        || !value.is_finite()
+        || !bounds.contains(&value)
+        || parameter.points.iter().any(|&(beat, value)| {
+            !beat.is_finite() || !value.is_finite() || !bounds.contains(&value)
+        })
+        || parameter.points.windows(2).any(|p| p[0].0 > p[1].0)
+    {
+        return Err("invalid bounds, initial value or points");
+    }
+    // An enabled line without a projected definition retains automation
+    // ownership of its fixed seed.
+    if !parameter.enabled || parameter.points.len() < 2 {
+        return Ok(None);
+    }
+    let automation = project_curve(
+        &parameter.points,
+        value,
+        curve,
+        quantized,
+        clock,
+        start,
+        end,
+    )?;
+    if automation
+        .as_ref()
+        .is_some_and(|a| a.points.iter().any(|&(_, y)| !bounds.contains(&y)))
+    {
+        return Err("projected point outside the control domain");
+    }
+    Ok(automation)
+}
+
 fn binding_error(id: &str, reason: &str) -> CompileError {
     CompileError::new(
         CONTROL_PATH,
@@ -269,6 +326,7 @@ fn clock_error(message: &str) -> CompileError {
     CompileError::new(CLOCK_PATH, message)
 }
 
+#[derive(Debug)]
 struct PassClock {
     map: TempoMap,
     jumps: Vec<f64>,

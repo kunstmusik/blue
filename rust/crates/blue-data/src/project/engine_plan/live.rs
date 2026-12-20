@@ -1,7 +1,7 @@
 //! Resolve committed changes against one performance and reseed its prepared
 //! material for a natural repeat. The host owns admission, ordered receipts
 //! and the distinction between confirmed values and transient previews.
-use super::{EngineControl, EnginePlan};
+use super::{EngineControl, EngineControlPolicy, EnginePlan};
 use crate::project::{
     AutomationParameter, ProjectDocument, csd::authored_gates, format::blue_number,
 };
@@ -10,6 +10,10 @@ use std::{
     fmt,
     sync::Arc,
 };
+
+mod automation;
+use automation::AutomationProjection;
+pub use automation::EngineAutomationValue;
 
 #[derive(Clone, Debug)]
 pub struct EngineManualValue {
@@ -35,13 +39,19 @@ pub struct EngineLiveState {
     revision: u32,
     parameters: Vec<AutomationParameter>,
     writable: HashMap<(String, String), EngineControl>,
+    automation: AutomationProjection,
     gates: Option<Vec<u8>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveControlError {
     StaleDocument,
+    ClockChanged,
     BindingChanged,
+    AutomationDefinitionChanged,
+    AutomationSeedChanged,
+    UnqualifiedAutomation,
+    AutomationProjection(&'static str),
     Unsupported,
     Automated,
     InvalidValue,
@@ -52,7 +62,16 @@ impl fmt::Display for LiveControlError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::StaleDocument => "The project revision is outside the active performance.",
+            Self::ClockChanged => "The project playback clock or render range has changed.",
             Self::BindingChanged => "The active engine binding has changed.",
+            Self::AutomationDefinitionChanged => {
+                "Changing installed automation ownership requires replay."
+            }
+            Self::AutomationSeedChanged => {
+                "Changing an automation-owned fixed value requires replay."
+            }
+            Self::UnqualifiedAutomation => "This parameter's update policy requires replay.",
+            Self::AutomationProjection(reason) => reason,
             Self::Unsupported => "This control requires replay.",
             Self::Automated => "Automation owns this control.",
             Self::InvalidValue => "The control value is outside its compiled domain.",
@@ -70,12 +89,19 @@ impl EnginePlan {
         &self,
         document: &ProjectDocument,
     ) -> Result<EngineLiveState, LiveControlError> {
-        let mixer = &document
+        let project = document
             .project()
             .filter(|_| !document.load_failed)
             .filter(|_| document.document == self.document && document.revision >= self.revision)
-            .ok_or(LiveControlError::StaleDocument)?
-            .mixer;
+            .ok_or(LiveControlError::StaleDocument)?;
+        if project.render_start != self.render_start
+            || project.render_end != self.render_end
+            || project.global_sco != self.clock_source.global_score
+            || project.score.timing.active_tempos() != self.clock_source.project_tempos
+        {
+            return Err(LiveControlError::ClockChanged);
+        }
+        let mixer = &project.mixer;
         let gates = match (
             self.playback.mixer_gate_bindings.as_ref(),
             authored_gates(mixer).map_err(|_| LiveControlError::BindingChanged)?,
@@ -93,6 +119,7 @@ impl EnginePlan {
             .map(|p| (p.id.as_str(), p))
             .collect();
         let mut writable = HashMap::new();
+        let mut automation = AutomationProjection::new(self);
         for (binding, compiled) in self.controls.iter().zip(&self.playback.parameters) {
             let p = by_id
                 .remove(binding.parameter_id.as_str())
@@ -102,13 +129,13 @@ impl EnginePlan {
                 || p.min != binding.min
                 || p.max != binding.max
                 || p.resolution != binding.resolution
-                || p.enabled != binding.manual_locked
-                || p.curve != compiled.curve
-                || p.points != compiled.points
+                || EngineControlPolicy::from_name(&p.policy) != Some(binding.policy)
             {
                 return Err(LiveControlError::BindingChanged);
             }
-            if p.live && self.manual_channels.contains(&binding.channel) {
+            let qualified = p.live && self.live_channels.contains(&binding.channel);
+            automation.bind(binding, qualified);
+            if qualified && !binding.manual_locked {
                 // Writable targets have no automation definitions to clone.
                 writable.insert((p.owner.clone(), p.id.clone()), binding.clone());
             }
@@ -121,6 +148,7 @@ impl EnginePlan {
             revision: document.revision,
             parameters,
             writable,
+            automation,
             gates,
         })
     }
@@ -146,6 +174,17 @@ impl EnginePlan {
         confirmed: &[EngineManualValue],
         gates: Option<&[u8]>,
     ) -> Result<Self, LiveControlError> {
+        self.restage_with_automation(confirmed, gates, &[])
+    }
+
+    /// Seed a fresh pass with only the host's confirmed manual, routing and
+    /// automation values. The original clock and prepared score are retained.
+    pub fn restage_with_automation(
+        &self,
+        confirmed: &[EngineManualValue],
+        gates: Option<&[u8]>,
+        automation: &[EngineAutomationValue],
+    ) -> Result<Self, LiveControlError> {
         let mut next = self.clone();
         let by_channel: HashMap<_, _> = confirmed.iter().map(|p| (p.channel.as_str(), p)).collect();
         if by_channel.len() != confirmed.len() {
@@ -161,7 +200,7 @@ impl EnginePlan {
             if !Arc::ptr_eq(&self.binding_generation, &value.generation)
                 || binding.owner != value.owner
                 || binding.parameter_id != value.parameter_id
-                || !self.manual_channels.contains(&binding.channel)
+                || !self.live_channels.contains(&binding.channel)
             {
                 return Err(LiveControlError::BindingChanged);
             }
@@ -208,6 +247,7 @@ impl EnginePlan {
                 binding.initial = value;
             }
         }
+        next.restage_automation(automation, &mut replacements)?;
         if !replacements.is_empty() {
             next.playback.csd_text = replace_initializers(&self.playback.csd_text, replacements)?;
         }
@@ -235,7 +275,7 @@ impl EngineLiveState {
         parameter: &AutomationParameter,
         value: f64,
     ) -> Result<EngineManualValue, LiveControlError> {
-        if parameter.enabled {
+        if parameter.enabled || self.automation.installed_lock(&parameter.id) {
             return Err(LiveControlError::Automated);
         }
         let binding = self
@@ -255,14 +295,7 @@ impl EngineLiveState {
     /// Compare adjacent committed revisions, keeping no traffic for a return
     /// to the same effective gate vector. Read values only from the later state.
     pub fn update_to(&self, after: &Self) -> Result<EngineLiveUpdate, LiveControlError> {
-        if !Arc::ptr_eq(&self.generation, &after.generation)
-            || self.revision.checked_add(1) != Some(after.revision)
-        {
-            return Err(LiveControlError::StaleDocument);
-        }
-        if self.parameters.len() != after.parameters.len() {
-            return Err(LiveControlError::BindingChanged);
-        }
+        self.check_adjacent(after)?;
         let mut values = vec![];
         for (before, current) in self.parameters.iter().zip(&after.parameters) {
             if before == current {
@@ -277,18 +310,8 @@ impl EngineLiveState {
             // Both authorities must permit the write, including restoration
             // via undo when the destination happens to equal the compile seed.
             let value = current.manual.unwrap_or(current.fixed);
-            if self
-                .writable
-                .contains_key(&(before.owner.clone(), before.id.clone()))
-            {
-                values.push(after.value(current, value)?);
-            } else {
-                return Err(if before.enabled {
-                    LiveControlError::Automated
-                } else {
-                    LiveControlError::Unsupported
-                });
-            }
+            self.value(before, value)?;
+            values.push(after.value(current, value)?);
         }
         Ok(EngineLiveUpdate {
             values,
@@ -298,6 +321,18 @@ impl EngineLiveState {
                 None
             },
         })
+    }
+
+    fn check_adjacent(&self, after: &Self) -> Result<(), LiveControlError> {
+        if !Arc::ptr_eq(&self.generation, &after.generation)
+            || self.revision.checked_add(1) != Some(after.revision)
+        {
+            return Err(LiveControlError::StaleDocument);
+        }
+        if self.parameters.len() != after.parameters.len() {
+            return Err(LiveControlError::BindingChanged);
+        }
+        Ok(())
     }
 }
 

@@ -114,6 +114,7 @@ fn one_entry_moves_curve_clip_and_object_with_the_same_clamped_delta() {
             placements: true
         }
     );
+    assert_eq!(change.inverse.live_edit(), None);
     assert_ne!(doc.history_state(), storage);
     let edited = xml(&doc);
     let edited_csd = render(&doc);

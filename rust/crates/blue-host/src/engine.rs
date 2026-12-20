@@ -125,10 +125,33 @@ pub struct EngineProgram {
     pub channels: Vec<Control>,
 }
 
+impl Curve {
+    fn projected(value: &blue_data::project::EngineAutomation, resolution: &str) -> Self {
+        use blue_data::project::EngineCurve;
+        Self {
+            kind: match value.curve {
+                EngineCurve::Linear => CurveKind::Linear,
+                EngineCurve::Exponential => CurveKind::Exponential,
+                EngineCurve::Step => CurveKind::Step,
+            },
+            resolution: resolution.to_owned(),
+            points: value.points.clone(),
+        }
+    }
+}
+
+impl From<&blue_data::project::EngineAutomationValue> for AutomationUpdate {
+    fn from(value: &blue_data::project::EngineAutomationValue) -> Self {
+        Self {
+            channel: value.channel.clone(),
+            curve: Curve::projected(&value.automation, &value.resolution),
+        }
+    }
+}
+
 impl TryFrom<&blue_data::project::EnginePlan> for EngineProgram {
     type Error = EngineError;
     fn try_from(plan: &blue_data::project::EnginePlan) -> Result<Self, Self::Error> {
-        use blue_data::project::EngineCurve;
         // Accept only the compiler's ordinary envelope. Do not split arbitrary
         // project text, raw CSD, or a second embedded orchestra.
         let csd = &plan.playback.csd_text;
@@ -164,15 +187,10 @@ impl TryFrom<&blue_data::project::EnginePlan> for EngineProgram {
                     name: p.channel.clone(),
                     initial: p.value,
                     manual_locked: p.manual_locked,
-                    automation: p.automation.as_ref().map(|a| Curve {
-                        kind: match a.curve {
-                            EngineCurve::Linear => CurveKind::Linear,
-                            EngineCurve::Exponential => CurveKind::Exponential,
-                            EngineCurve::Step => CurveKind::Step,
-                        },
-                        resolution: p.resolution.clone(),
-                        points: a.points.clone(),
-                    }),
+                    automation: p
+                        .automation
+                        .as_ref()
+                        .map(|a| Curve::projected(a, &p.resolution)),
                 })
                 .collect(),
         })
@@ -330,9 +348,18 @@ const MAX_WRITE_CHANNELS: usize = 256;
 
 type DeliveryResult = Result<(), DeliveryError>;
 
+/// Replacement for one enabled automation installed on this pass. Supply
+/// elapsed-second points and the exact resolution from the run's projection.
+#[derive(Debug)]
+pub struct AutomationUpdate {
+    pub channel: String,
+    pub curve: Curve,
+}
+
 enum Delivery {
     Controls(Vec<(String, f64)>),
     Gates(String, Vec<u8>),
+    Automations(Vec<AutomationUpdate>),
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -534,6 +561,17 @@ impl EngineSession {
         vector: Vec<u8>,
     ) -> Result<(), DeliveryError> {
         self.deliver(Delivery::Gates(signature, vector))
+    }
+
+    /// Replace one or more installed definitions in one transaction. Success
+    /// means the engine accepted the definitions on this pass. The performer
+    /// observes the new immutable list at a control boundary. Ambiguity
+    /// retires the pass before this method returns.
+    pub fn update_automations(
+        &mut self,
+        entries: Vec<AutomationUpdate>,
+    ) -> Result<(), DeliveryError> {
+        self.deliver(Delivery::Automations(entries))
     }
 
     fn deliver(&mut self, action: Delivery) -> DeliveryResult {

@@ -18,8 +18,8 @@ mod coordinate;
 mod csd;
 mod engine_plan;
 pub use engine_plan::{
-    EngineAutomation, EngineControl, EngineControlPolicy, EngineCurve, EngineLiveState,
-    EngineLiveUpdate, EngineManualValue, EnginePlan, LiveControlError,
+    EngineAutomation, EngineAutomationValue, EngineControl, EngineControlPolicy, EngineCurve,
+    EngineLiveState, EngineLiveUpdate, EngineManualValue, EnginePlan, LiveControlError,
 };
 mod format;
 mod host;

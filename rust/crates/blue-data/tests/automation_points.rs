@@ -440,3 +440,46 @@ fn decimal_half_step_matches_electron_on_a_disabled_assigned_line() {
     assert_eq!(reloaded.points, preview);
     assert!(!reloaded.enabled);
 }
+
+#[test]
+fn continuous_mixer_ramps_accept_fractional_marquee_edges_without_distorting_outside_audio() {
+    // Two rows from the live Electron Score study, at both viewport sizes.
+    for values in [
+        [0., -61.7716535433, -5., -20., -40., -61.7716535433],
+        [-12., -24., -2., -17., -24., -6.],
+    ] {
+        let old: Vec<_> = [0., 1.74, 3.68, 5.2, 6.7, 9.65]
+            .into_iter()
+            .zip(values)
+            .collect();
+        for (start, end) in [(1.65, 5.31), (1.6, 3.8)] {
+            let mut doc = setup("LINEAR", "-1", &old);
+            let delta = 0.3799999999999999;
+            let edit = patch(
+                &doc,
+                0,
+                json!({"type":"moveRange","start":start,"end":end,"delta":delta}),
+            );
+            let change = doc
+                .submit(ProjectOperation::Automation(edit))
+                .unwrap()
+                .unwrap();
+            let points = parameter(&load(&xml(&doc))).points;
+            assert!(points.contains(&(1.74 + delta, values[1])));
+            let at = |pts: &[(f64, f64)], x: f64| {
+                let i = pts.partition_point(|p| p.0 <= x);
+                let (a, b) = pts[i - 1];
+                let (c, d) = pts[i];
+                b + (d - b) / (c - a) * (x - a)
+            };
+            for i in 1..965 {
+                let x = i as f64 / 100.;
+                if x < start || x > end + delta {
+                    assert!((at(&old, x) - at(&points, x)).abs() < 1e-12);
+                }
+            }
+            doc.replay(&change.inverse).unwrap();
+            assert_eq!(parameter(&doc).points, old);
+        }
+    }
+}

@@ -260,6 +260,7 @@ pub struct Player {
     messages: SharedString,
     outcome: Option<String>,
     pub failed: bool,
+    pub(crate) new_notice: bool,
 }
 
 impl Drop for Player {
@@ -335,6 +336,7 @@ impl Player {
     }
 
     fn reset_messages(&mut self) {
+        self.new_notice = false;
         self.log = Log::default();
         self.messages = SharedString::default();
     }
@@ -472,6 +474,7 @@ impl Player {
     }
 
     fn poll(&mut self) {
+        self.new_notice = false;
         self.poll_server();
         self.poll_process();
         self.refresh_messages();

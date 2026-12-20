@@ -101,6 +101,10 @@ impl AutomationCurve {
         }
     }
 
+    pub(in crate::project) fn value_at(&self, points: &[(f64, f64)], time: f64) -> f64 {
+        evaluate_points(points, self.curve, &self.resolution, time)
+    }
+
     pub fn is_step(&self) -> bool {
         self.curve == Curve::Step
     }
@@ -163,18 +167,20 @@ impl Automation {
         let time = self
             .evaluation_bounds
             .map_or(time, |(start, end)| time.clamp(start, end));
-        if time == 0.0 || self.points.len() < 2 {
-            return self.points.first().map_or(0.0, |p| p.1);
-        }
-        let n = self.points.partition_point(|&(x, _)| x <= time);
-        let n = n.max(1);
-        let (x, y) = self.points[n - 1];
-        if n == self.points.len() || (n > 1 && time == x) {
-            return y;
-        }
-        self.curve
-            .between(&self.resolution, (x, y), self.points[n], time)
+        evaluate_points(&self.points, self.curve, &self.resolution, time)
     }
+}
+
+fn evaluate_points(points: &[(f64, f64)], curve: Curve, resolution: &Resolution, time: f64) -> f64 {
+    if time == 0.0 || points.len() < 2 {
+        return points.first().map_or(0.0, |p| p.1);
+    }
+    let n = points.partition_point(|&(x, _)| x <= time).max(1);
+    let (x, y) = points[n - 1];
+    if n == points.len() || (n > 1 && time == x) {
+        return y;
+    }
+    curve.between(resolution, (x, y), points[n], time)
 }
 
 pub(in crate::project) struct Control<'a> {

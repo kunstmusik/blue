@@ -2,10 +2,22 @@
 //! worker talks to the engine. Its confirmed state advances after a receipt,
 //! never from equality with an unsolicited or potentially stale reading.
 use super::{MeterLayout, Player};
+use blue_data::project::{EngineAutomationValue, EngineLiveUpdate};
 use blue_data::project::{
     EngineLiveState, EngineManualValue, EnginePlan, LiveEdit, ProjectDocument,
 };
-use blue_host::engine::EngineSession;
+use blue_host::engine::{AutomationUpdate, DeliveryError, EngineSession};
+
+mod automation;
+
+enum Pending {
+    Controls(EngineLiveUpdate),
+    Automation(
+        u32,
+        automation::Group,
+        Result<Vec<EngineAutomationValue>, String>,
+    ),
+}
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex, PoisonError, Weak},
@@ -22,7 +34,8 @@ struct Overlay {
 #[derive(Default)]
 struct Desired {
     epoch: u64,
-    pending: std::collections::VecDeque<blue_data::project::EngineLiveUpdate>,
+    pending: std::collections::VecDeque<Pending>,
+    notice: Option<String>,
     preview: Option<Overlay>,
     changed: bool,
 }
@@ -42,6 +55,10 @@ impl Queue {
             return Err("Playback ended before the live edit was applied. Play again to hear committed values.".into());
         }
         Ok(())
+    }
+
+    pub(super) fn take_notice(&self) -> Option<String> {
+        self.lock().notice.take()
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Desired> {
@@ -74,20 +91,41 @@ impl Live {
 
     fn commit(&mut self, doc: &ProjectDocument, kind: LiveEdit) -> Result<(), String> {
         let next = self.plan.live_state(doc).map_err(|e| e.to_string())?;
-        let edit = self.state.update_to(&next).map_err(|e| e.to_string())?;
-        if matches!(kind, LiveEdit::Manual) && edit.gates.is_some()
-            || matches!(kind, LiveEdit::Gates) && !edit.values.is_empty()
-        {
-            return Err("The edit changed another control family.".into());
-        }
+        let edit = if kind == LiveEdit::Automation {
+            Pending::Automation(
+                doc.revision(),
+                self.state
+                    .changed_automation_ids(&next)
+                    .map_err(|e| e.to_string())?,
+                self.state
+                    .automation_updates_to(&next)
+                    .map_err(|e| e.to_string()),
+            )
+        } else {
+            let edit = self.state.update_to(&next).map_err(|e| e.to_string())?;
+            if matches!(kind, LiveEdit::Manual) && edit.gates.is_some()
+                || matches!(kind, LiveEdit::Gates) && !edit.values.is_empty()
+                || edit.values.len() > 256
+            {
+                return Err("The edit exceeds the live control scope.".into());
+            }
+            Pending::Controls(edit)
+        };
         let mut desired = self.queue.lock();
         if desired.epoch != self.epoch {
             return Err("The previous loop pass ended.".into());
         }
         self.revision = doc.revision();
         self.state = Arc::new(next);
-        desired.preview = None;
-        if desired.pending.len() >= 128 || edit.values.len() > 256 {
+        desired.changed |= desired.preview.take().is_some();
+        // Presentation-only edits advance the document fence, but can
+        // never leave a pass waiting for an audio receipt.
+        if matches!(&edit, Pending::Automation(_,_,Ok(values)) if values.is_empty())
+            || matches!(&edit, Pending::Controls(delta) if delta.values.is_empty() && delta.gates.is_none())
+        {
+            return Ok(());
+        }
+        if desired.pending.len() >= 128 {
             return Err("Too many pending live controls.".into());
         }
         desired.pending.push_back(edit);
@@ -255,9 +293,12 @@ pub(super) struct Delivery {
     sounding: Values,
     committed: Values,
     gates: Option<Vec<u8>>,
+    confirmed: BTreeMap<String, EngineAutomationValue>,
+    deferred: Vec<automation::Group>,
 }
 
 enum Write {
+    Automation(Vec<AutomationUpdate>),
     Controls(Vec<(String, f64)>),
     Gates(Vec<u8>),
 }
@@ -269,19 +310,17 @@ impl Delivery {
         queue: &Queue,
         session: &mut EngineSession,
     ) -> Result<(), String> {
-        self.drain(plan, queue, |request| {
-            match request {
-                Write::Controls(values) => session.write_controls(values),
-                Write::Gates(vector) => {
-                    let bindings = plan
-                        .playback
-                        .mixer_gate_bindings
-                        .as_ref()
-                        .ok_or("Missing gate bindings")?;
-                    session.publish_gates(bindings.signature.clone(), vector)
-                }
+        self.drain(plan, queue, |request| match request {
+            Write::Automation(entries) => session.update_automations(entries),
+            Write::Controls(values) => session.write_controls(values),
+            Write::Gates(vector) => {
+                let bindings = plan
+                    .playback
+                    .mixer_gate_bindings
+                    .as_ref()
+                    .ok_or(DeliveryError::Unsupported)?;
+                session.publish_gates(bindings.signature.clone(), vector)
             }
-            .map_err(|e| e.to_string())
         })
     }
 
@@ -293,7 +332,8 @@ impl Delivery {
         mut write: impl FnMut(Vec<(String, f64)>) -> Result<(), String>,
     ) -> Result<(), String> {
         self.drain(plan, queue, |request| match request {
-            Write::Controls(values) => write(values),
+            Write::Controls(values) => write(values).map_err(DeliveryError::Rejected),
+            Write::Automation(_) => panic!("unexpected automation"),
             Write::Gates(_) => panic!("unexpected gate change"),
         })
     }
@@ -302,7 +342,7 @@ impl Delivery {
         &mut self,
         plan: &EnginePlan,
         queue: &Queue,
-        mut send: impl FnMut(Write) -> Result<(), String>,
+        mut send: impl FnMut(Write) -> Result<(), DeliveryError>,
     ) -> Result<(), String> {
         // A gate opening must never overtake attenuation and a gain increase
         // must never overtake a mute. Only transient pointer motion coalesces.
@@ -312,14 +352,27 @@ impl Delivery {
             let Some(edit) = queue.lock().pending.pop_front() else {
                 break;
             };
+            let edit = match edit {
+                Pending::Controls(edit) => edit,
+                Pending::Automation(revision, owners, proposal) => {
+                    // A preview from the preceding revision no longer has an owner.
+                    self.apply(plan, self.committed.clone(), |v| {
+                        send(Write::Controls(v)).map_err(|e| e.to_string())
+                    })?;
+                    self.automation(plan, queue, revision, owners, proposal, &mut send)?;
+                    continue;
+                }
+            };
             let mut committed = self.committed.clone();
             for value in edit.values {
                 committed.insert(value.channel.clone(), value);
             }
-            self.apply(plan, committed.clone(), |v| send(Write::Controls(v)))?;
+            self.apply(plan, committed.clone(), |v| {
+                send(Write::Controls(v)).map_err(|e| e.to_string())
+            })?;
             self.committed = committed;
             if let Some(vector) = edit.gates {
-                send(Write::Gates(vector.clone()))?;
+                send(Write::Gates(vector.clone())).map_err(|e| e.to_string())?;
                 self.gates = Some(vector);
             }
         }
@@ -334,7 +387,9 @@ impl Delivery {
         if let Some(preview) = preview {
             sounding.extend(preview);
         }
-        self.apply(plan, sounding, |v| send(Write::Controls(v)))
+        self.apply(plan, sounding, |v| {
+            send(Write::Controls(v)).map_err(|e| e.to_string())
+        })
     }
 
     fn apply(
@@ -372,7 +427,11 @@ impl Delivery {
     pub(super) fn repeat(&mut self, plan: &EnginePlan) -> Result<EnginePlan, String> {
         let values: Vec<_> = self.committed.values().cloned().collect();
         let result = plan
-            .restage(&values, self.gates.as_deref())
+            .restage_with_automation(
+                &values,
+                self.gates.as_deref(),
+                &self.confirmed.values().cloned().collect::<Vec<_>>(),
+            )
             .map_err(|e| e.to_string())?;
         self.sounding = self.committed.clone();
         Ok(result)
@@ -550,6 +609,7 @@ mod tests {
         delivery
             .drain(&plan, &queue, |request| {
                 match request {
+                    Write::Automation(_) => panic!("unexpected automation"),
                     Write::Gates(_) => order.push("mute"),
                     Write::Controls(values) => {
                         assert_eq!(values[0].1, -40.);

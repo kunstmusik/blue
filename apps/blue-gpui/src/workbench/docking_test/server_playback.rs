@@ -390,25 +390,7 @@ fn live_level_gates_undo_and_repeat_keep_the_same_performance(cx: &mut TestAppCo
     let pcm = dir.path().join("live.pcm");
     let player = capture(&shell, cx, &pcm);
     click_transport(cx, "blue-play");
-    let deadline = Instant::now() + Duration::from_secs(16);
-    let await_frame = |cx: &mut VisualTestContext, pass: u64, at: f64| loop {
-        let found = cx.update(|_, cx| {
-            let p = player.read(cx);
-            assert!(p.active(), "{} {}", p.status(), p.messages());
-            if let MeterObservation::Data(frame) = p.consume_meters()
-                && frame.pass.pass == pass
-                && p.elapsed().unwrap_or_default() >= at
-            {
-                return Some(frame);
-            }
-            None
-        });
-        if let Some(frame) = found {
-            break frame;
-        }
-        assert!(Instant::now() < deadline, "waiting for pass {pass} at {at}");
-        drive(cx);
-    };
+    let await_frame = meter_reader(&player);
     let initial = await_frame(cx, 1, 0.22);
     let master = initial.layout.strips()[1].strip_id.clone();
     let edit = |cx: &mut VisualTestContext, operation: Option<MixerEdit>, redo: bool| {
@@ -471,5 +453,123 @@ fn live_level_gates_undo_and_repeat_keep_the_same_performance(cx: &mut TestAppCo
     let second = await_frame(cx, 2, 0.48);
     assert_eq!(second.pass.run, initial.pass.run);
     gain(&pcm, 0.25, -14.);
+    click_transport(cx, "blue-stop");
+}
+
+fn meter_reader(
+    player: &Entity<Player>,
+) -> impl Fn(&mut VisualTestContext, u64, f64) -> crate::engine::MeterFrame + '_ {
+    let deadline = Instant::now() + Duration::from_secs(16);
+    move |cx: &mut VisualTestContext, pass: u64, at: f64| loop {
+        let found = cx.update(|_, cx| {
+            let p = player.read(cx);
+            assert!(p.active(), "{} {}", p.status(), p.messages());
+            if let MeterObservation::Data(frame) = p.consume_meters()
+                && frame.pass.pass == pass
+                && p.elapsed().unwrap_or_default() >= at
+            {
+                return Some(frame);
+            }
+            None
+        });
+        if let Some(frame) = found {
+            break frame;
+        }
+        assert!(Instant::now() < deadline, "waiting for pass {pass} at {at}");
+        drive(cx);
+    }
+}
+
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7, paced null audio only"]
+fn live_curve_history_repeat_and_deferred_edit_keep_the_last_confirmed_sound(
+    cx: &mut TestAppContext,
+) {
+    use blue_data::project::{AutomationEdit, ProjectOperation};
+    let xml = study(0., 4., true, true)
+        .replace(r#"<soundLayer name="Layer 1">"#,r#"<soundLayer name="Layer 1" automationSelectedIndex="0"><parameterId>study-gain</parameterId>"#);
+    let points = xml.find("<linePoint").unwrap()..xml.find("</line>").unwrap();
+    let mut xml = xml;
+    xml.replace_range(
+        points,
+        r#"<linePoint x="0" y="-6"/><linePoint x="6" y="-6"/>"#,
+    );
+    let (dir, path, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("curve.pcm");
+    let player = capture(&shell, cx, &pcm);
+    click_transport(cx, "blue-play");
+    let read = meter_reader(&player);
+    let first = read(cx, 1, 0.20);
+    let mut first_edit = true;
+    let mut edit = |cx: &mut VisualTestContext, command: Option<Command>| {
+        cx.update(|w, cx| {
+            shell.update(cx, |workbench, cx| {
+                let Playback::Project(project) = &workbench.playback else {
+                    panic!()
+                };
+                let command = command.unwrap_or_else(|| {
+                    let doc = project.read(cx).history().unwrap().document();
+                    let owner = first.layout.strips()[1].strip_id.clone();
+                    let layer = doc.automation_snapshot().layers[0].id.clone();
+                    let id = String::from("study-gain");
+                    let op = if std::mem::take(&mut first_edit) {
+                        AutomationEdit::MovePoint {
+                            owner,
+                            id,
+                            index: 1,
+                            time: 6.,
+                            value: -18.,
+                        }
+                    } else {
+                        AutomationEdit::DeletePoint {
+                            owner,
+                            id,
+                            index: 1,
+                        }
+                    };
+                    ProjectOperation::Automation(doc.automation_patch(layer, op)).into()
+                });
+                assert!(workbench.apply_project_command(command, w, cx));
+            })
+        });
+        cx.run_until_parked();
+    };
+    for (command, at, db) in [
+        (None, 1., -7.5),
+        (Some(Command::Undo), 1.65, -6.),
+        (Some(Command::Redo), 2.3, -10.1),
+        (None, 3.1, -11.7),
+    ] {
+        edit(cx, command);
+        assert_eq!(read(cx, 1, at).pass, first.pass);
+        gain(&pcm, at - 0.25, db);
+    }
+    cx.update(|_, cx| {
+        assert!(
+            player.read(cx).messages().contains("was deferred"),
+            "{}",
+            player.read(cx).messages()
+        )
+    });
+    edit(cx, Some(Command::Save));
+    let saved = fs::read_to_string(&path).unwrap();
+    let mut reopened = blue_data::project::ProjectDocument::default();
+    assert!(reopened.load_xml(&saved, "reloaded.blue", "reopened").ok);
+    let prepared = reopened.to_realtime_engine_plan().unwrap();
+    let reloaded = prepared
+        .controls
+        .iter()
+        .find(|p| p.parameter_id == "study-gain")
+        .unwrap();
+    assert!(reloaded.manual_locked && reloaded.automation.is_none());
+    assert_eq!(reloaded.value, -6.);
+    assert_eq!(saved.matches("<linePoint").count(), 1);
+    assert_eq!(read(cx, 2, 0.6).pass.run, first.pass.run);
+    gain(&pcm, 0.25, -6.5);
+    click_transport(cx, "blue-stop");
+    click_transport(cx, "blue-play");
+    assert_ne!(read(cx, 1, 0.6).pass.run, first.pass.run);
+    gain(&pcm, 0.25, -6.);
     click_transport(cx, "blue-stop");
 }

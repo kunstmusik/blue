@@ -338,6 +338,13 @@ impl Player {
         self.position = run.latest.elapsed;
         if let Some(live) = &mut self.live {
             live.epoch = run.latest.epoch;
+            if let Some(message) = live.queue().take_notice() {
+                self.log
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .notice(message);
+                self.new_notice = true;
+            }
         }
         if !finished {
             return;

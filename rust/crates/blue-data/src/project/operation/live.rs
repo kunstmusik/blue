@@ -9,6 +9,7 @@ use crate::project::{
 pub enum LiveEdit {
     Manual,
     Gates,
+    Automation,
 }
 
 impl UndoRecord {

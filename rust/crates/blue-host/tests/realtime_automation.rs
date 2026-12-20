@@ -483,7 +483,45 @@ impl<'a> LivePcm<'a> {
                     .publish_gates(signature.clone(), update.gates.unwrap())
                     .unwrap();
             }
+            LiveEdit::Automation => {
+                unreachable!("use the automation projection for definition updates")
+            }
         }
+        self.authored = authored;
+    }
+
+    fn reconcile_automation(
+        &mut self,
+        doc: &ProjectDocument,
+        change: &ProjectChange,
+        lines: usize,
+        first_transition: f64,
+    ) {
+        use blue_data::project::EngineCurve;
+        use blue_host::engine::{AutomationUpdate, Curve, CurveKind};
+
+        assert_eq!(change.inverse.live_edit(), Some(LiveEdit::Automation));
+        let authored = self.plan.live_state(doc).unwrap();
+        let updates = self.authored.automation_updates_to(&authored).unwrap();
+        assert_eq!(updates.len(), lines);
+        let entries = updates
+            .into_iter()
+            .map(|entry| {
+                assert_eq!(entry.resolution, "0.250");
+                assert_eq!(entry.automation.curve, EngineCurve::Step);
+                assert_eq!(entry.automation.points[1].0, first_transition);
+
+                AutomationUpdate {
+                    channel: entry.channel,
+                    curve: Curve {
+                        kind: CurveKind::Step,
+                        resolution: entry.resolution,
+                        points: entry.automation.points,
+                    },
+                }
+            })
+            .collect();
+        self.pass.update_automations(entries).unwrap();
         self.authored = authored;
     }
 
@@ -928,5 +966,151 @@ fn ordered_bsb_i_rate_consumption_preserves_old_voice_and_changes_next_voice() {
         .unwrap();
     live.observe([0.04, 0.]);
     live.observe_after(RATE as u64, [0.04, 0.12]);
+    live.check();
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn live_automation_reconciles_single_and_grouped_edits_on_nonzero_tempo_run() {
+    use blue_data::project::{AutomationRangeLine, AutomationRangeRow, AutomationRangeTransform};
+    use blue_host::engine::{AutomationUpdate, Curve, CurveKind, DeliveryError};
+
+    const INSERTS: &str = include_str!("../../../fixtures/mixer-insert-study.blue");
+    let xml = INSERTS
+        .replace(
+            "; Master Pre gain\naout1 = ain1 * &lt;gain&gt;\naout2 = ain2 * &lt;gain&gt;",
+            "; Master Pre gain\naout1 = ain1 * &lt;gain&gt;\naout2 = ain2",
+        )
+        .replace(
+            "; Master Post gain\naout1 = ain1 * &lt;gain&gt;\naout2 = ain2 * &lt;gain&gt;",
+            "; Master Post gain\naout1 = ain1\naout2 = ain2 * &lt;gain&gt;",
+        )
+        .replace(
+            "<csoundBeats>1</csoundBeats>",
+            "<csoundBeats>22</csoundBeats>",
+        )
+        .replace("i1 0 0.5", "i1 2 20")
+        .replace(
+            "<arrangement>",
+            "<globalOrcSco><globalSco>t 0 120</globalSco></globalOrcSco><arrangement>",
+        )
+        .replace(
+            "</blueData>",
+            "<renderStartTime>2</renderStartTime></blueData>",
+        );
+    let line = |start, step| {
+        format!(
+            r#"value="{start}" bdresolution="0.250" automationEnabled="false" curve="STEP">
+          <line version="2" min="0" max="1" bdresolution="0.250">
+            <linePoint x="0" y="{start}"/><linePoint x="10" y="{step}"/><linePoint x="20" y="{step}"/>
+          </line></parameter>"#
+        )
+    };
+    let xml = xml
+        .replace(r#"value="0.25" bdresolution="-1"/>"#, &line(0.25, 0.75))
+        .replace(r#"value="0.75" bdresolution="-1"/>"#, &line(0.75, 0.25));
+    let mut doc = live_fixture(&xml);
+    let state = doc.automation_snapshot();
+    let layer = state.layers[0].id.clone();
+    let line_id = |id: &str| {
+        let parameter = state.parameters.iter().find(|p| p.id == id).unwrap();
+        AutomationRangeLine {
+            owner: parameter.owner.clone(),
+            id: parameter.id.clone(),
+        }
+    };
+    let left = line_id("master-pre-gain");
+    let right = line_id("master-post-gain");
+    for line in [&right, &left] {
+        let edit = doc.automation_patch(
+            layer.clone(),
+            AutomationEdit::Assign {
+                owner: line.owner.clone(),
+                id: line.id.clone(),
+                enable: true,
+            },
+        );
+        doc.submit(ProjectOperation::Automation(edit))
+            .unwrap()
+            .unwrap();
+    }
+    let plan = doc.to_realtime_engine_plan().unwrap();
+    assert_eq!(plan.render_start, 2.);
+    assert_eq!(plan.playhead(1.5), 5.);
+    let run = Run::new();
+    let mut live = LivePcm::start(&run, &plan, &doc);
+    live.observe([0.04, 0.12]);
+    let bound = plan
+        .controls
+        .iter()
+        .find(|control| control.parameter_id == left.id)
+        .unwrap();
+    let replacement = |channel: String| AutomationUpdate {
+        channel,
+        curve: Curve {
+            kind: CurveKind::Step,
+            resolution: "0.250".into(),
+            points: vec![(0., 1.), (4., 1.)],
+        },
+    };
+    assert!(matches!(
+        live.pass.update_automations(vec![
+            replacement(bound.channel.clone()),
+            replacement("missing".into())
+        ]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        live.pass.write_controls(vec![(bound.channel.clone(), 0.)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    live.observe([0.04, 0.12]);
+
+    let move_point = doc.automation_patch(
+        layer.clone(),
+        AutomationEdit::MovePoint {
+            owner: left.owner.clone(),
+            id: left.id.clone(),
+            index: 0,
+            time: 0.,
+            value: 0.5,
+        },
+    );
+    let single = doc
+        .submit(ProjectOperation::Automation(move_point))
+        .unwrap()
+        .unwrap();
+    live.reconcile_automation(&doc, &single, 1, 4.);
+    live.observe([0.08, 0.12]);
+    let redo_single = doc.replay(&single.inverse).unwrap();
+    live.reconcile_automation(&doc, &redo_single, 1, 4.);
+    live.observe([0.04, 0.12]);
+    let single = doc.replay(&redo_single.inverse).unwrap();
+    live.reconcile_automation(&doc, &single, 1, 4.);
+    live.observe([0.08, 0.12]);
+
+    let batch = doc.automation_range_patch(
+        10.,
+        12.,
+        vec![AutomationRangeRow {
+            layer,
+            lines: vec![left, right],
+        }],
+        vec![],
+        AutomationRangeTransform::Move { delta: -5. },
+    );
+    let batch = doc
+        .submit(ProjectOperation::AutomationRange(batch))
+        .unwrap()
+        .unwrap();
+    live.reconcile_automation(&doc, &batch, 2, 1.5);
+    live.observe([0.08, 0.12]);
+    live.observe_after((1.5 * RATE as f64) as u64, [0.12, 0.04]);
+    let redo_batch = doc.replay(&batch.inverse).unwrap();
+    live.reconcile_automation(&doc, &redo_batch, 2, 4.);
+    live.observe([0.08, 0.12]);
+    let batch = doc.replay(&redo_batch.inverse).unwrap();
+    live.reconcile_automation(&doc, &batch, 2, 1.5);
+    live.observe([0.12, 0.04]);
     live.check();
 }

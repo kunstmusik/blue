@@ -19,15 +19,26 @@ pub(super) type Log = Arc<Mutex<LogTail>>;
 #[derive(Default)]
 pub(super) struct LogTail {
     bytes: VecDeque<u8>,
+    notice: Option<String>,
     changed: bool,
 }
 
 impl LogTail {
+    // Keep the last delivery result above noisy startup and compiler output.
+    pub(super) fn notice(&mut self, notice: String) {
+        self.notice = Some(notice);
+        self.changed = true;
+    }
+
     pub(super) fn snapshot(&mut self) -> Option<SharedString> {
         if !std::mem::take(&mut self.changed) {
             return None;
         }
-        Some(String::from_utf8_lossy(self.bytes.make_contiguous()).into())
+        let text = String::from_utf8_lossy(self.bytes.make_contiguous());
+        Some(match &self.notice {
+            Some(notice) => format!("{notice}\n\n{text}").into(),
+            None => text.into(),
+        })
     }
 }
 

@@ -283,7 +283,9 @@ impl Workbench {
                     }
                     // A background failure must not displace a sibling tab
                     // that still owns unsaved text. Output remains available.
-                    if player.read(cx).failed && !this.mixer_editing(cx) {
+                    if (player.read(cx).failed || player.read(cx).new_notice)
+                        && !this.mixer_editing(cx)
+                    {
                         this.show_output(window, cx);
                     }
                     cx.notify();

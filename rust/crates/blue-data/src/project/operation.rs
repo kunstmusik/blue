@@ -393,9 +393,16 @@ impl ProjectDocument {
             }
         }
 
-        let live_edit = match travel {
-            Some(record) => record.live_edit,
-            None => candidate.and_then(|candidate| candidate.resolve(self)),
+        let live_edit = match &kind {
+            ChangeKind::Automation
+            | ChangeKind::AutomationRange {
+                points: true,
+                placements: false,
+            } => Some(LiveEdit::Automation),
+            _ => match travel {
+                Some(record) => record.live_edit,
+                None => candidate.and_then(|candidate| candidate.resolve(self)),
+            },
         };
         let before = self.history_state();
         let direction = self.publish_revision(next, travel);

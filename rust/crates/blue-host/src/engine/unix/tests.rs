@@ -1,5 +1,7 @@
 use super::*;
-use crate::engine::{Control, Curve, CurveKind, DeliveryError, EngineSession, Pass};
+use crate::engine::{
+    AutomationUpdate, Control, Curve, CurveKind, DeliveryError, EngineSession, Pass,
+};
 use std::{io::Write, os::unix::fs::PermissionsExt};
 
 fn pass(id: u64) -> Pass {
@@ -72,12 +74,13 @@ fn scripted_peer() {
         arguments("BLUE_ENGINE_SCRIPTED_CONTROL").to_bytes(),
     )
     .unwrap();
-    let mut trace = File::create(trace_path).unwrap();
+    let mut trace = File::create(&trace_path).unwrap();
     let launch = std::env::var("BLUE_ENGINE_SCRIPTED_NAME").unwrap();
     let mut state_requests = 0;
     let mut writes = 0;
     let mut queries = 0;
     let mut batch_writes = 0;
+    let mut automation_writes = 0;
     let mut writer = Vec::new();
     let mut bytes = vec![0; 4096];
     loop {
@@ -101,6 +104,12 @@ fn scripted_peer() {
                 (0, format!(r#"{{"state":"running","stopReason":"none","engineCreated":true,"running":true,"sampleFrames":{frames},"sampleRate":48000,"ksmps":32,"sequence":4,"passId":1,"lastError":""}}"#).into_bytes())
             }
             0x0d if mode == "bad-meter" => (0,vec![1,2]),
+            9 if mode == "automation-no-batch" => (
+                0,
+                protocol::CAPABILITIES
+                    .replace("batch-automations-v1", "missing")
+                    .into_bytes(),
+            ),
             9 if mode == "no-state" => (
                 0,
                 protocol::CAPABILITIES
@@ -121,6 +130,40 @@ fn scripted_peer() {
             0x0a => {
                 writer = bytes[5..21].to_vec();
                 (0, Vec::new())
+            }
+            0x27 if mode.starts_with("automation-") => {
+                let mut ids = vec![2, 0];
+                ids.extend_from_slice(&1_u32.to_le_bytes());
+                ids.extend_from_slice(&2_u32.to_le_bytes());
+                (0, ids)
+            }
+            0x21 | 0x28 if mode.starts_with("automation-") => {
+                automation_writes += 1;
+                let body = &bytes[if code == 0x21 { 5 } else { 7 }..n];
+                assert_eq!(&body[..3], b"one");
+                assert_eq!(&body[3..6], &[0, 1, 1]);
+                assert_eq!(&body[6..10], &5_u32.to_le_bytes());
+                assert_eq!(&body[10..15], b"0.250");
+                // The updated definition has exactly the same point count
+                // and LIST metadata as the installed one.
+                assert_eq!(&body[15..19], &2_u32.to_le_bytes());
+                assert_eq!(&body[27..35], &0.75_f64.to_le_bytes());
+                match mode.as_str() {
+                    "automation-lost" | "automation-delayed" => {
+                        if mode == "automation-lost" {
+                            fs::write(trace_path.with_extension("applied"), body).unwrap();
+                        }
+                        thread::sleep(Duration::from_secs(2));
+                        fs::write(trace_path.with_extension("delivered"), body).unwrap();
+                        (0, Vec::new())
+                    }
+                    "automation-reject" if automation_writes == 1 => {
+                        (1, b"[AUTOMATION_PREPARE_REJECTED] injected".to_vec())
+                    }
+                    "automation-missing" | "automation-missing-one" => (1,b"[AUTOMATION_NOT_FOUND] no automation for channel".to_vec()),
+                    "automation-bad-ack" => (0, vec![1]),
+                    _ => (0, Vec::new()),
+                }
             }
             0x16 => {
                 let payload = &bytes[5..n];
@@ -598,6 +641,148 @@ fn gate_switch_recovers_a_lost_reply_only_with_the_applied_echo() {
             .filter(|command| (0x14..=0x16).contains(command))
             .collect::<Vec<_>>();
         assert_eq!(delivered, expected, "{mode}");
+    }
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+fn automation_program() -> EngineProgram {
+    let mut result = program();
+    for name in ["one", "two", "fixed", "manual"] {
+        result.channels.push(Control {
+            name: name.into(),
+            initial: 0.,
+            manual_locked: name != "manual",
+            automation: matches!(name, "one" | "two")
+                .then(|| test_automation("ignored", 0.25).curve),
+        });
+    }
+    result
+}
+
+fn test_automation(name: &str, value: f64) -> AutomationUpdate {
+    AutomationUpdate {
+        channel: name.into(),
+        curve: Curve {
+            kind: CurveKind::Linear,
+            resolution: "0.250".into(),
+            points: vec![(0., value), (2., value)],
+        },
+    }
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn live_automation_sends_one_qualified_request_and_keeps_authority_on_rejection() {
+    let private = Private::new().unwrap();
+    let (config, unsupported) = scripted(&private, "automation-no-batch");
+    assert!(matches!(
+        EngineSession::start(config, pass(1), automation_program()),
+        Err(EngineError::Protocol(
+            "missing batch automations capability"
+        ))
+    ));
+    assert_eq!(fs::read(&unsupported).unwrap(), [9]);
+    let address = fs::read(unsupported.with_extension("control")).unwrap();
+    let socket = std::path::Path::new(std::ffi::OsStr::from_bytes(&address[b"ipc://".len()..]));
+    fs::remove_dir_all(socket.parent().unwrap()).unwrap();
+
+    let (config, trace) = scripted(&private, "automation-reject");
+    let mut engine = EngineSession::start(config, pass(2), automation_program()).unwrap();
+    let single = || vec![test_automation("one", 0.75)];
+    let group = || vec![test_automation("one", 0.75), test_automation("two", 0.5)];
+
+    for request in [
+        vec![],
+        vec![test_automation("one", 0.75), test_automation("missing", 1.)],
+        vec![test_automation("one", 0.75), test_automation("one", 0.5)],
+        vec![test_automation("fixed", 0.75)],
+        vec![test_automation("manual", 0.75)],
+    ] {
+        assert!(matches!(
+            engine.update_automations(request),
+            Err(DeliveryError::InvalidInput(_))
+        ));
+    }
+    assert!(
+        matches!(engine.update_automations(group()), Err(DeliveryError::Rejected(message)) if message.contains("injected"))
+    );
+    assert!(matches!(
+        engine.write_controls(vec![("one".into(), 0.)]),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    let observed = engine.state().unwrap();
+    assert!(observed.running);
+    engine.update_automations(single()).unwrap();
+    engine.update_automations(group()).unwrap();
+    engine.stop().unwrap();
+    let sent: Vec<_> = fs::read(trace)
+        .unwrap()
+        .into_iter()
+        .filter(|operation| (0x20..=0x28).contains(operation))
+        .collect();
+    assert_eq!(sent, [0x27, 0x28, 0x21, 0x28]);
+    fs::remove_dir_all(&private.dir).unwrap();
+}
+
+#[test]
+#[ignore = "requires BLUE_ZMQ_LIBRARY 4.3.5"]
+fn uncertain_equal_count_automation_retires_before_any_conflicting_write() {
+    let private = Private::new().unwrap();
+    for mode in [
+        "automation-lost",
+        "automation-delayed",
+        "automation-bad-ack",
+        "automation-missing",
+        "automation-missing-one",
+    ] {
+        let (config, trace) = scripted(&private, mode);
+        let mut engine = EngineSession::start(config, pass(1), automation_program()).unwrap();
+        let original = engine.launch_name().to_owned();
+        let single = mode == "automation-missing-one";
+        let update = || {
+            if single {
+                vec![test_automation("one", 0.75)]
+            } else {
+                vec![test_automation("one", 0.75), test_automation("two", 0.5)]
+            }
+        };
+        assert!(matches!(
+            engine.update_automations(update()),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        assert_eq!(
+            trace.with_extension("applied").is_file(),
+            mode == "automation-lost"
+        );
+        assert!(!trace.with_extension("delivered").exists());
+        assert!(matches!(
+            engine.write_controls(vec![("manual".into(), 0.)]),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        assert!(matches!(
+            engine.update_automations(update()),
+            Err(DeliveryError::Unresolved(_))
+        ));
+        let old_control = fs::read(trace.with_extension("control")).unwrap();
+        let old_socket =
+            std::path::Path::new(std::ffi::OsStr::from_bytes(&old_control[b"ipc://".len()..]));
+        assert!(!old_socket.exists(), "retired pass kept its socket");
+        let sent: Vec<_> = fs::read(trace)
+            .unwrap()
+            .into_iter()
+            .filter(|operation| {
+                (0x20..=0x28).contains(operation) || *operation == 0x10 || *operation == 0x16
+            })
+            .collect();
+        assert_eq!(
+            sent,
+            [0x27, if single { 0x21 } else { 0x28 }],
+            "{mode} must not retry, query LIST or send a competing write"
+        );
+        let (config, _) = scripted(&private, "automation-fresh");
+        let restored = EngineSession::start(config, pass(2), automation_program()).unwrap();
+        assert_ne!(restored.launch_name(), original);
+        restored.stop().unwrap();
     }
     fs::remove_dir_all(&private.dir).unwrap();
 }

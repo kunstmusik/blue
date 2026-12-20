@@ -159,9 +159,30 @@ impl Segment {
         }
     }
 
-    fn equivalent(self, other: Self, curve: Curve, time: f64, resolution: &Resolution) -> bool {
+    fn equivalent(
+        self,
+        other: Self,
+        curve: Curve,
+        time: f64,
+        right: f64,
+        resolution: &Resolution,
+    ) -> bool {
         if self == other {
             return true;
+        }
+        // Introducing a boundary knot changes the rounding of the slope.
+        // For continuous affine pieces, bound the error over the entire
+        // outside interval by checking both one-sided endpoints. Quantized
+        // curves must still prove exact playback across every threshold.
+        if curve == Curve::Linear && resolution.value <= 0. && right.is_finite() {
+            let ends = [time, right].map(|x| (self.value(curve, x), other.value(curve, x)));
+            let scale = ends
+                .iter()
+                .fold(0.0_f64, |m, (a, b)| m.max(a.abs()).max(b.abs()));
+            return scale.is_finite()
+                && ends
+                    .iter()
+                    .all(|(a, b)| (a - b).abs() <= 16. * f64::EPSILON * scale);
         }
         let rate = self.rate(curve);
         let other_rate = other.rate(curve);
@@ -217,6 +238,7 @@ fn outside_preserved(
                 Segment::after(next, left),
                 curve,
                 left,
+                right,
                 resolution,
             )
     };

@@ -12,8 +12,8 @@ pub(super) const MAX_EVENT: usize = 16 * 1024;
 pub(super) const TOPIC: &[u8] = b"engine.state";
 pub(super) const LAUNCH_QUERY: &[u8] = b"launch-name-v1";
 pub(super) const BATCH: usize = 128;
-const MAX_AUTOMATIONS: usize = 256;
-const MAX_POINTS: usize = 65_536;
+pub(super) const MAX_AUTOMATIONS: usize = 256;
+pub(super) const MAX_POINTS: usize = 65_536;
 const MAX_CHANNELS: usize = 4096;
 
 #[derive(Clone, Copy, Debug)]
@@ -33,6 +33,8 @@ pub(super) enum Request {
     OrderedWrite,
     LaunchName,
     Automations,
+    UpdateAutomation,
+    UpdateAutomations,
     PrepareMeters,
     ReadMeters,
 }
@@ -56,7 +58,9 @@ impl Request {
             Self::BatchGet => 0x15,
             Self::OrderedWrite => 0x16,
             Self::LaunchName => 0x13,
+            Self::UpdateAutomation => 0x21,
             Self::Automations => 0x27,
+            Self::UpdateAutomations => 0x28,
         }
     }
 
@@ -78,7 +82,9 @@ impl Request {
             Self::BatchGet => "BATCH_GET_CHANNELS",
             Self::OrderedWrite => "ORDERED_GATE_WRITE",
             Self::LaunchName => "GET_SHM_NAME",
+            Self::UpdateAutomation => "UPDATE_AUTOMATION",
             Self::Automations => "BATCH_CREATE_AUTOMATIONS",
+            Self::UpdateAutomations => "BATCH_UPDATE_AUTOMATIONS",
         }
     }
 }
@@ -282,24 +288,23 @@ pub(super) fn validate(program: &EngineProgram) -> Result<(), EngineError> {
             ));
         }
         points += curve.points.len();
-        if curve.points.len() < 2
-            || curve
-                .points
-                .iter()
-                .any(|(time, value)| !time.is_finite() || *time < 0. || !value.is_finite())
-            || curve.points.windows(2).any(|pair| pair[0].0 > pair[1].0)
-        {
-            return Err(EngineError::InvalidInput(format!(
-                "invalid curve points for {}",
-                channel.name
-            )));
-        }
-        if !EngineControl::is_canonical_resolution(&curve.resolution) {
-            return Err(EngineError::InvalidInput(format!(
-                "invalid decimal for {}",
-                channel.name
-            )));
-        }
+        validate_curve(&channel.name, curve).map_err(EngineError::InvalidInput)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_curve(name: &str, curve: &Curve) -> Result<(), String> {
+    if curve.points.len() < 2
+        || curve
+            .points
+            .iter()
+            .any(|(time, value)| !time.is_finite() || *time < 0. || !value.is_finite())
+        || curve.points.windows(2).any(|pair| pair[0].0 > pair[1].0)
+    {
+        return Err(format!("invalid curve points for {name}"));
+    }
+    if !EngineControl::is_canonical_resolution(&curve.resolution) {
+        return Err(format!("invalid decimal for {name}"));
     }
     Ok(())
 }
@@ -323,41 +328,54 @@ pub(super) fn qualified_start(writer: &[u8; 16], entries: &[Control]) -> Vec<u8>
     bytes
 }
 
+pub(super) fn automate(name: &str, curve: &Curve) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    append_automation(&mut bytes, name, curve);
+    bytes
+}
+
 pub(super) fn automations(entries: &[(&str, &Curve)]) -> Vec<u8> {
     let mut bytes = (entries.len() as u16).to_le_bytes().to_vec();
     for (name, curve) in entries {
-        bytes.extend_from_slice(name.as_bytes());
-        bytes.push(0);
-        bytes.push(match curve.kind {
-            CurveKind::Step => 0,
-            CurveKind::Linear => 1,
-            CurveKind::Exponential => 2,
-        });
-        bytes.push(1);
-        bytes.extend_from_slice(&(curve.resolution.len() as u32).to_le_bytes());
-        bytes.extend_from_slice(curve.resolution.as_bytes());
-        bytes.extend_from_slice(&(curve.points.len() as u32).to_le_bytes());
-        for (time, value) in &curve.points {
-            bytes.extend_from_slice(&time.to_le_bytes());
-            bytes.extend_from_slice(&value.to_le_bytes());
-        }
+        append_automation(&mut bytes, name, curve);
     }
     bytes
+}
+
+fn append_automation(bytes: &mut Vec<u8>, name: &str, curve: &Curve) {
+    bytes.extend_from_slice(name.as_bytes());
+    bytes.push(0);
+    bytes.push(match curve.kind {
+        CurveKind::Step => 0,
+        CurveKind::Linear => 1,
+        CurveKind::Exponential => 2,
+    });
+    bytes.push(1);
+    bytes.extend_from_slice(&(curve.resolution.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(curve.resolution.as_bytes());
+    bytes.extend_from_slice(&(curve.points.len() as u32).to_le_bytes());
+    for (time, value) in &curve.points {
+        bytes.extend_from_slice(&time.to_le_bytes());
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
 }
 
 pub(super) fn automation_reply(
     payload: &[u8],
     count: usize,
     installed: &mut HashSet<u32>,
-) -> Result<(), EngineError> {
+) -> Result<Vec<u32>, EngineError> {
     validate_count(payload, count, 4)?;
-    for bytes in payload[2..].chunks_exact(4) {
-        let id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-        if id == 0 || !installed.insert(id) {
-            return Err(EngineError::Protocol("invalid automation receipt ID"));
-        }
-    }
-    Ok(())
+    payload[2..]
+        .chunks_exact(4)
+        .map(|bytes| {
+            let id = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+            if id == 0 || !installed.insert(id) {
+                return Err(EngineError::Protocol("invalid automation receipt ID"));
+            }
+            Ok(id)
+        })
+        .collect()
 }
 
 fn validate_count(payload: &[u8], count: usize, item_bytes: usize) -> Result<(), EngineError> {
@@ -397,6 +415,16 @@ mod tests {
         ];
         // The envelope length is the batch count plus the entry.
         assert_eq!(request(Request::Automations, &bytes).unwrap(), expected);
+        let mut batch_update = expected;
+        batch_update[0] = 0x28;
+        assert_eq!(
+            request(Request::UpdateAutomations, &bytes).unwrap(),
+            batch_update
+        );
+        assert_eq!(
+            request(Request::UpdateAutomation, &automate("x", &curve())).unwrap(),
+            [&[0x21, 49, 0, 0, 0][..], &expected[7..]].concat()
+        );
         assert_eq!(
             request(Request::Set, &channel_set("Ã", -1.)).unwrap(),
             [16, 11, 0, 0, 0, 0xc3, 0x83, 0, 0, 0, 0, 0, 0, 0, 0xf0, 0xbf]
