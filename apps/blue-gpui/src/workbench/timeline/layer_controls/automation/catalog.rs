@@ -5,7 +5,7 @@ use blue_data::project::{AutomationParameter, AutomationSnapshot};
 #[derive(Default)]
 pub(in crate::workbench::timeline) struct Catalog {
     pub(super) rows: HashMap<String, AutomationLayer>,
-    parameters: Vec<AutomationParameter>,
+    parameters: Vec<Rc<AutomationParameter>>,
     lookup: HashMap<String, Option<usize>>,
     owners: HashMap<String, String>,
     names: HashMap<String, String>,
@@ -159,16 +159,37 @@ impl Catalog {
                 .entry(parameter.id.clone())
                 .and_modify(|old| *old = None)
                 .or_insert(Some(index));
-            // The header needs identity and presentation, not the curve data.
-            parameter.points = Vec::new();
         }
         Self {
             rows,
-            parameters,
+            parameters: parameters.into_iter().map(Rc::new).collect(),
             lookup,
             owners,
             names,
         }
+    }
+
+    pub(in crate::workbench::timeline) fn curve_rows(
+        &self,
+    ) -> impl Iterator<Item = (&str, Vec<crate::workbench::timeline::curves::CurveLine>)> {
+        self.rows.values().map(|row| {
+            let lines = row
+                .ids
+                .iter()
+                .enumerate()
+                .filter_map(|(index, id)| {
+                    let parameter = self
+                        .parameters
+                        .get(self.lookup.get(id).copied().flatten()?)?;
+                    row.accepts(parameter)
+                        .then(|| crate::workbench::timeline::curves::CurveLine {
+                            parameter: parameter.clone(),
+                            selected: row.selected == index as i64,
+                        })
+                })
+                .collect();
+            (row.id.as_str(), lines)
+        })
     }
 
     pub(super) fn line<'a>(&'a self, row: &'a AutomationLayer, index: usize) -> Line<'a> {
@@ -221,6 +242,7 @@ impl Catalog {
                 let mut choices = owner
                     .iter()
                     .filter(|p| p.menu && row.accepts(p))
+                    .map(Rc::as_ref)
                     .collect::<Vec<_>>();
                 let first = &owner[0];
                 if first.mixer_entry_index.is_some()

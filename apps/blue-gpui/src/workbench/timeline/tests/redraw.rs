@@ -274,3 +274,62 @@ fn mixer_edits_only_rebuild_affected_score_headers(cx: &mut TestAppContext) {
         }
     }
 }
+
+#[gpui::test]
+fn automation_curves_rebuild_only_for_changed_visible_geometry(cx: &mut TestAppContext) {
+    use crate::workbench::timeline::curves::tests::automation_xml;
+    use blue_data::project::{LayerEdit, MixerEdit, ProjectOperation};
+
+    let (_dir, shell, project, mut view) = setup(cx, &automation_xml("EXPONENTIAL", "-1"));
+    let (timeline, player) = cx.read(|cx| {
+        let shell = shell.read(cx);
+        (shell.timeline.clone().unwrap(), shell.player.clone())
+    });
+    view.run_until_parked();
+    let builds = |cx: &App| timeline.read(cx).curves.builds();
+    let initial = cx.read(builds);
+    assert!(initial > 0);
+
+    view.update(|window, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let patch = doc.mixer_patch(MixerEdit::SetExtraRenderTime { beats: 0.75 });
+        let operation = ProjectOperation::Mixer(patch);
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(operation.into(), window, cx))
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(builds), initial, "non-curve project changes");
+    for seconds in [0.25, 0.5, 0.75] {
+        view.update(|_, cx| {
+            player.update(cx, |player, cx| {
+                player.set_test_elapsed(Some(seconds));
+                cx.notify();
+            })
+        });
+        view.run_until_parked();
+        assert_eq!(cx.read(builds), initial, "stationary viewport playhead");
+    }
+    click(&mut view, "score-mode-single-line");
+    assert_eq!(cx.read(builds), initial + 1, "mode change");
+    view.update(|_, cx| {
+        timeline.update(cx, |s, cx| {
+            s.follow_playhead = false;
+            s.scroll.set_offset(point(px(-250.), px(0.)));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(builds), initial + 2, "horizontal scroll");
+    view.update(|window, cx| {
+        let doc = project.read(cx).history().unwrap().document();
+        let layer = doc.keyed_score_timeline()[0].layers[0].key.to_opaque_id();
+        let patch = doc.layer_patch(layer, LayerEdit::SetHeight { height: 80 });
+        let operation = ProjectOperation::Layer(patch);
+        shell.update(cx, |shell, cx| {
+            assert!(shell.apply_project_command(operation.into(), window, cx))
+        });
+    });
+    view.run_until_parked();
+    assert_eq!(cx.read(builds), initial + 3, "row resize");
+}

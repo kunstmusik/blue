@@ -63,6 +63,7 @@ impl Timeline {
         host: Option<AnyWindowHandle>,
         cx: &mut Context<Self>,
     ) {
+        self.curve_host_changed(host, cx);
         if self
             .automation
             .open

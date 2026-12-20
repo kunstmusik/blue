@@ -25,6 +25,8 @@ pub struct AutomationParameter {
     pub path: Vec<String>,
     pub name: String,
     pub label: String,
+    #[serde(skip)]
+    pub unit: String,
     pub min: f64,
     pub max: f64,
     pub id: String,
@@ -121,6 +123,7 @@ impl Owner<'_> {
             path: self.path.clone(),
             name: control.name.into(),
             label: label.into(),
+            unit: control.label.into(),
             min: control.bounds.0,
             max: control.bounds.1,
             id: control.id.into(),

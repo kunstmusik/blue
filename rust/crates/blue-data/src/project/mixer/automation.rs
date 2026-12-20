@@ -66,6 +66,71 @@ impl Curve {
         }
     }
 }
+/// Curve metadata used by the stored automation and by its Score projection.
+#[derive(Clone, Debug)]
+pub struct AutomationCurve {
+    curve: Curve,
+    resolution: Resolution,
+}
+
+impl AutomationCurve {
+    pub(in crate::project) fn from_snapshot(curve: &str, resolution: &str) -> Self {
+        Self {
+            curve: match curve {
+                "STEP" => Curve::Step,
+                "EXPONENTIAL" => Curve::Exponential,
+                _ => Curve::Linear,
+            },
+            resolution: Resolution::decimal(resolution).unwrap_or_default(),
+        }
+    }
+
+    pub fn is_step(&self) -> bool {
+        self.curve == Curve::Step
+    }
+
+    pub fn requires_sampling(&self) -> bool {
+        self.curve == Curve::Exponential || self.is_quantized()
+    }
+
+    pub fn is_quantized(&self) -> bool {
+        self.resolution.value > 0.
+    }
+
+    /// Evaluate the interior of an authored segment. At either endpoint this
+    /// gives the segment's one-sided limit. The exact stored point value may
+    /// differ at a step, repeated beat or quantization boundary.
+    pub fn between(&self, from: (f64, f64), to: (f64, f64), time: f64) -> f64 {
+        self.curve.between(&self.resolution, from, to, time)
+    }
+}
+
+impl Curve {
+    fn between(
+        self,
+        resolution: &Resolution,
+        (x, y): (f64, f64),
+        (end, value): (f64, f64),
+        time: f64,
+    ) -> f64 {
+        if end == x {
+            return y;
+        }
+        let mut result = match self {
+            Self::Linear => (value - y) / (end - x) * (time - x) + y,
+            Self::Step => y,
+            Self::Exponential => {
+                let base = y.max(0.0001);
+                base * (value.max(0.0001) / base).powf((time - x) / (end - x))
+            }
+        };
+        if resolution.value > 0.0 && value < y {
+            result += resolution.value * 0.99;
+        }
+        resolution.quantize(result, true)
+    }
+}
+
 impl Automation {
     pub fn curve_name(&self) -> &'static str {
         self.curve.name()
@@ -98,22 +163,8 @@ impl Automation {
         if n == self.points.len() || (n > 1 && time == x) {
             return y;
         }
-        let (end, value) = self.points[n];
-        if end == x {
-            return y;
-        }
-        let mut result = match self.curve {
-            Curve::Linear => (value - y) / (end - x) * (time - x) + y,
-            Curve::Step => y,
-            Curve::Exponential => {
-                let base = y.max(0.0001);
-                base * (value.max(0.0001) / base).powf((time - x) / (end - x))
-            }
-        };
-        if self.resolution.value > 0.0 && value < y {
-            result += self.resolution.value * 0.99;
-        }
-        self.resolution.quantize(result, true)
+        self.curve
+            .between(&self.resolution, (x, y), self.points[n], time)
     }
 }
 

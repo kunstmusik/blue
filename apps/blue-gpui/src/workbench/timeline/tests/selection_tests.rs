@@ -400,3 +400,46 @@ fn separating_a_stack_at_max_scroll_keeps_the_row_under_the_pointer(cx: &mut Tes
     assert_eq!(groups[0].layers[7].objects.len(), 2);
     assert_eq!(groups[0].layers[7].objects[0].start_beat, 2.);
 }
+
+#[gpui::test]
+fn line_modes_suspend_a_populated_paste_anchor_until_score_returns(cx: &mut TestAppContext) {
+    let (_dir, shell, project, mut view) = setup(cx, &score());
+    let timeline = cx.read(|cx| shell.read(cx).timeline.clone().unwrap());
+    let revision = |cx: &App| project.read(cx).history().unwrap().document().revision();
+    let before = cx.read(revision);
+    click(&mut view, FIRST);
+    view.update(|window, cx| window.focus(&timeline.read(cx).surface_focus(), cx));
+    marker_project_key(&mut view, "c");
+    view.run_until_parked();
+    assert!(cx.read(|cx| project.read(cx).has_score_clipboard()));
+    let row = bounds(&mut view, "timeline-lane-0-1");
+    view.simulate_click(
+        point(row.left() + px(130.), row.center().y),
+        Modifiers::default(),
+    );
+    view.run_until_parked();
+    click(&mut view, FIRST);
+    assert!(cx.read(|cx| timeline.read(cx).paste_point.is_some()));
+    for mode in ["score-mode-single-line", "score-mode-multi-line"] {
+        click(&mut view, mode);
+        view.update(|window, cx| window.focus(&timeline.read(cx).surface_focus(), cx));
+        marker_project_key(&mut view, "v");
+        view.run_until_parked();
+        assert_eq!(cx.read(revision), before);
+    }
+    click(&mut view, "score-mode-score");
+    marker_project_key(&mut view, "v");
+    view.run_until_parked();
+    assert_eq!(cx.read(revision), before + 1);
+    cx.read(|cx| {
+        let rows = project
+            .read(cx)
+            .history()
+            .unwrap()
+            .document()
+            .keyed_score_timeline();
+        assert_eq!(rows[0].layers[1].objects.len(), 2);
+        let pasted = &rows[0].layers[1].objects[1];
+        assert_eq!((pasted.name.as_str(), pasted.start_beat), ("A", 1.));
+    });
+}

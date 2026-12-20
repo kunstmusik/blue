@@ -1,5 +1,6 @@
 //! Revision-bound Score automation. Layer membership and parameter state commit together.
 mod owners;
+pub use super::mixer::AutomationCurve;
 use super::{
     ChangeKind, EditError, ProjectDocument,
     operation::{named, named_patch},
@@ -7,6 +8,12 @@ use super::{
 };
 use EditError::InvalidAutomationTarget as Invalid;
 pub use owners::AutomationParameter;
+
+impl AutomationParameter {
+    pub fn evaluation_curve(&self) -> AutomationCurve {
+        AutomationCurve::from_snapshot(&self.curve, &self.resolution)
+    }
+}
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 

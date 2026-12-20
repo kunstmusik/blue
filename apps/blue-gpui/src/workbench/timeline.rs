@@ -1,5 +1,7 @@
 //! One beat axis for the score and its time rulers, independent of app zoom.
 mod bar;
+mod curves;
+use curves::{CurveDisplay, CurveFrame};
 mod drag;
 mod layer_controls;
 use crate::style::{palette, unit};
@@ -262,6 +264,7 @@ struct ScorePaint<'a> {
     layout: &'a ScoreLayout,
     selection: &'a Rc<[String]>,
     highlighted: &'a HashSet<&'a str>,
+    curves: &'a Rc<CurveFrame>,
 }
 
 struct BarPlacement {
@@ -301,6 +304,7 @@ pub(super) struct Timeline {
     structure_popup: Option<structure::OpenMenu>,
     layer_activity: Option<LayerActivity>,
     automation: AutomationUi,
+    curves: CurveDisplay,
     paste_point: Option<PastePoint>,
     last_start: Option<f64>,
     reveal_zero: bool,
@@ -363,11 +367,11 @@ impl Timeline {
         )
         .detach();
         let mut automation = AutomationUi::default();
+        let mut curves = CurveDisplay::default();
         if let Some(history) = project.read(cx).history() {
-            automation.replace_catalog(Catalog::new(
-                history.document().automation_snapshot(),
-                &groups,
-            ));
+            let catalog = Catalog::new(history.document().automation_snapshot(), &groups);
+            curves.replace_catalog(&catalog);
+            automation.replace_catalog(catalog);
         }
         cx.observe(&project, |_this, _, cx| {
             #[cfg(test)]
@@ -402,6 +406,7 @@ impl Timeline {
             structure_popup: None,
             layer_activity: None,
             automation,
+            curves,
             paste_point: None,
             last_start: None,
             reveal_zero: false,
@@ -421,6 +426,7 @@ impl Timeline {
             .map_or_else(Catalog::default, |history| {
                 Catalog::new(history.document().automation_snapshot(), &self.groups)
             });
+        self.curves.replace_catalog(&catalog);
         self.automation.replace_catalog(catalog);
         cx.notify();
     }
@@ -489,6 +495,7 @@ impl Timeline {
         self.cancel_placement(cx);
         self.cancel_layer_activity(cx);
         self.cancel_automation(cx);
+        self.curves.clear_pointer();
         self.structure_generation += 1;
         self.reveal_zero = false;
         self.paste_point = None;
@@ -551,10 +558,11 @@ impl Timeline {
             axis, rem, layout, ..
         } = *paint;
         let (start, duration) = self.placement_bounds(item);
-        let placement_target = item
-            .target
-            .clone()
-            .filter(|_| placement_enabled && self.project.read(cx).transport().is_some());
+        let placement_target = item.target.clone().filter(|_| {
+            self.placement_mode()
+                && placement_enabled
+                && self.project.read(cx).transport().is_some()
+        });
         let placement_available = placement_target.is_some();
         let kind = item.kind.rsplit('.').next().unwrap_or(item.kind);
         let nested = kind == "PolyObject";
@@ -590,7 +598,7 @@ impl Timeline {
         );
         div()
             .id(SharedString::from(item.key.to_opaque_id()))
-            .block_mouse_except_scroll()
+            .when(self.placement_mode(), |el| el.block_mouse_except_scroll())
             .debug_selector(move || format!("timeline-block-{g}-{l}-{i}"))
             .absolute()
             .left(bounds.left())
@@ -603,7 +611,9 @@ impl Timeline {
                 selected,
                 format!("{}{name}", if nested { "›  " } else { "" }),
             ))
-            .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            .when(self.placement_mode(), |el| {
+                el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
             .when_some(placement_target, |el, target| {
                 self.placement_input(
                     el,
@@ -621,14 +631,18 @@ impl Timeline {
                 )
             })
             .when(
-                !placement_available && (nested || editor.is_some() || target.is_some()),
+                self.placement_mode()
+                    && !placement_available
+                    && (nested || editor.is_some() || target.is_some()),
                 |el| {
                     el.cursor_pointer().on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                             window.prevent_default();
                             cx.stop_propagation();
-                            if this.settle_timeline_draft_on_press(window, cx) {
+                            if !this.placement_mode()
+                                || this.settle_timeline_draft_on_press(window, cx)
+                            {
                                 return;
                             }
                             if let Some(id) = &target {
@@ -796,7 +810,8 @@ impl Timeline {
                             ),
                             _ => block.into_any_element(),
                         }
-                    })),
+                    }))
+                    .children(self.curves.layer(&layer.key, axis, paint.curves)),
             )
     }
 
@@ -952,6 +967,7 @@ impl Render for Timeline {
             self.follow(axis, beat, window.rem_size());
         }
         let layout = ScoreLayout::default();
+        let curves = Rc::new(CurveFrame::default());
         let selection = Rc::from(project.score_selection());
         // Highlight the menu's target without changing the accepted selection.
         let highlighted = self
@@ -968,6 +984,7 @@ impl Render for Timeline {
             layout: &layout,
             selection: &selection,
             highlighted: &highlighted,
+            curves: &curves,
         };
         let mut arrivals = HashMap::<_, Vec<_>>::new();
         if self.placement.is_some() {
@@ -1095,6 +1112,8 @@ impl Render for Timeline {
             .bg(rgb(palette::CANVAS))
             .child(
                 div()
+                    .id("score-toolbar")
+                    .overflow_x_scroll()
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1118,28 +1137,14 @@ impl Render for Timeline {
                             ),
                         )
                     })
-                    .child(
-                        div().flex_1().min_w_0().truncate().child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .rounded(unit(3.))
-                                        .px_2()
-                                        .py(unit(2.))
-                                        .bg(rgba(palette::SELECTION))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("Score"),
-                                )
-                                .child(div().truncate().child(if nested {
-                                    score_name
-                                } else {
-                                    "Root".into()
-                                })),
-                        ),
-                    )
+                    // Only the breadcrumb may truncate. A narrow dock scrolls
+                    // the complete toolbar so every mode remains reachable.
+                    .child(self.mode_button_group(cx))
+                    .child(div().flex_1().min_w_0().ml_1().truncate().child(if nested {
+                        score_name
+                    } else {
+                        "Root".into()
+                    }))
                     .child(self.zoom_button(axis, false, cx))
                     .child(div().text_size(rems(0.75)).child(format!(
                         "{}×",
@@ -1181,6 +1186,7 @@ impl Render for Timeline {
                         .size(px(0.)),
                     ),
             )
+            .child(self.curves.overlay(curves, cx))
     }
 }
 

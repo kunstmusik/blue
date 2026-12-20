@@ -311,7 +311,8 @@ impl Timeline {
                     window.prevent_default();
                     cx.stop_propagation();
                     s.cancel_placement(cx);
-                    if prev
+                    if !s.placement_mode()
+                        || prev
                         || s.path != path
                         || s.project.read(cx).transport().map(|t| &t.patch) != base.as_ref()
                         || s.settle_timeline_draft_on_press(window, cx)
@@ -355,6 +356,9 @@ impl Timeline {
         layout: &ScoreLayout,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
+        if !self.placement_mode() {
+            return el;
+        }
         let base = self.project.read(cx).transport().map(|t| t.patch.clone());
         let path = self.path.clone();
         let layout = layout.clone();
@@ -364,7 +368,8 @@ impl Timeline {
                 window.prevent_default();
                 cx.stop_propagation();
                 s.cancel_placement(cx);
-                if s.path != path
+                if !s.placement_mode()
+                    || s.path != path
                     || s.project.read(cx).transport().map(|t| &t.patch) != base.as_ref()
                     || s.settle_timeline_draft_on_press(window, cx)
                 {

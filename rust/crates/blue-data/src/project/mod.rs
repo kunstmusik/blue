@@ -3,7 +3,8 @@ mod audio_clip;
 mod automation;
 mod auxiliary;
 pub use automation::{
-    AutomationEdit, AutomationLayer, AutomationParameter, AutomationPatch, AutomationSnapshot,
+    AutomationCurve, AutomationEdit, AutomationLayer, AutomationParameter, AutomationPatch,
+    AutomationSnapshot,
 };
 mod blue_x7;
 mod bsb;

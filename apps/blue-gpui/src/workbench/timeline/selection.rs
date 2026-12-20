@@ -100,6 +100,9 @@ pub(super) fn spanning(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> {
 impl Timeline {
     pub(super) fn visible_selection(&self, cx: &App) -> Vec<String> {
         let mut selected = self.project.read(cx).score_selection().to_vec();
+        if !self.placement_mode() {
+            return Vec::new();
+        }
         if !selected.is_empty() {
             let layers = self.sections();
             selected.retain(|id| {
@@ -136,19 +139,37 @@ impl Timeline {
         Some(PastePoint { layer, start })
     }
 
+    fn paste_layer_visible(&self, layer: &str) -> bool {
+        self.sections()
+            .iter()
+            .filter(|section| section.placement_enabled)
+            .any(|section| {
+                section
+                    .layers
+                    .iter()
+                    .any(|l| l.accepts_new_phrase && l.key.to_opaque_id() == layer)
+            })
+    }
+
+    pub(super) fn revalidate_paste_target(&mut self) {
+        if self
+            .paste_point
+            .as_ref()
+            .is_some_and(|point| !self.paste_layer_visible(&point.layer))
+        {
+            self.paste_point = None;
+        }
+    }
+
     pub(super) fn paste_command(
         &self,
         point: &PastePoint,
         cx: &App,
     ) -> Option<ScoreClipboardRequest> {
         let project = self.project.read(cx);
-        if !project.has_score_clipboard()
-            || !self.sections().iter().any(|section| {
-                section
-                    .layers
-                    .iter()
-                    .any(|l| l.accepts_new_phrase && l.key.to_opaque_id() == point.layer)
-            })
+        if !self.placement_mode()
+            || !project.has_score_clipboard()
+            || !self.paste_layer_visible(&point.layer)
         {
             return None;
         }
@@ -164,6 +185,9 @@ impl Timeline {
         targets: Vec<String>,
         cx: &mut Context<Self>,
     ) {
+        if !self.placement_mode() {
+            return;
+        }
         let Some(transport) = self.project.read(cx).transport() else {
             return;
         };
@@ -186,7 +210,8 @@ impl Timeline {
     ) {
         // Marker and layer fields also live in this pane. Only the score
         // surface itself owns these shortcuts.
-        if !self.placement_focus.is_focused(window)
+        if !self.placement_mode()
+            || !self.placement_focus.is_focused(window)
             || self.placement.is_some()
             || self.layer_activity.is_some()
             || self.marker_activity.is_some()

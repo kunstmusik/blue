@@ -15,6 +15,7 @@ mod routing;
 mod routing_editing;
 mod routing_references;
 mod send_editing;
+pub use automation::AutomationCurve;
 pub(super) use automation::{Automation, Control, Parameter};
 use automation::{PARAMETERS, ParameterDefault};
 pub(super) use resolution::Resolution;

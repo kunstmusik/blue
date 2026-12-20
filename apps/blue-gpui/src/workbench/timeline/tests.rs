@@ -733,6 +733,26 @@ fn magnified(shell: &Entity<Workbench>, view: &mut VisualTestContext) -> Entity<
 }
 
 #[gpui::test]
+fn a_narrow_dock_keeps_the_return_to_score_button_usable(cx: &mut TestAppContext) {
+    let (_dir, shell, _project, mut view) = setup(cx, TARGETS);
+    let (area, timeline) = cx.read(|cx| {
+        let shell = shell.read(cx);
+        (shell.area.clone(), shell.timeline.clone().unwrap())
+    });
+    click(&mut view, "score-mode-single-line");
+    assert!(!cx.read(|cx| timeline.read(cx).placement_mode()));
+    view.update(|window, cx| {
+        area.update(cx, |area, cx| {
+            area.set_dock_size(DockPlacement::Right, px(1180.), window, cx);
+        });
+    });
+    view.run_until_parked();
+    assert!(cx.read(|cx| timeline.read(cx).scroll.bounds().size.width) < px(144.));
+    click(&mut view, "score-mode-score");
+    assert!(cx.read(|cx| timeline.read(cx).placement_mode()));
+}
+
+#[gpui::test]
 fn rewind_clears_a_range_at_zero_and_reveals_it_in_a_narrow_score(cx: &mut TestAppContext) {
     let xml = TARGETS.replacen("<score>", "<renderEndTime>3</renderEndTime><score>", 1);
     let (_dir, shell, p, mut view) = setup(cx, &xml);

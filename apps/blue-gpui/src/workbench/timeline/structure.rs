@@ -78,7 +78,7 @@ impl Timeline {
         selection: &Rc<[String]>,
         cx: &Context<Self>,
     ) -> Option<StructureScope> {
-        if !allowed {
+        if !self.placement_mode() || !allowed {
             return None;
         }
         let project = self.project.read(cx);
@@ -94,7 +94,8 @@ impl Timeline {
 
     fn structure_current(&self, scope: &StructureScope, cx: &App) -> bool {
         let project = self.project.read(cx);
-        self.path == scope.path
+        self.placement_mode()
+            && self.path == scope.path
             && self.gesture.is_none()
             && self.marker_activity.is_none()
             && self.placement.is_none()
