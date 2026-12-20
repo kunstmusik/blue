@@ -173,6 +173,12 @@ impl AudioClip {
                 .unwrap_or(0x404040) as i32,
         })
     }
+    pub(super) fn name(&self) -> &str {
+        &self.name
+    }
+    pub(super) fn color(&self) -> i32 {
+        self.color
+    }
     pub(super) fn file(&self) -> &str {
         &self.file
     }
@@ -185,6 +191,22 @@ impl AudioClip {
         let length = context.resolve(TimeInput::Duration(TimeDuration(self.duration)), None)?;
         Ok((start.beats, length.beats))
     }
+    pub(super) fn authored_placement(&self) -> (TimeValue, TimeValue) {
+        (self.start, self.duration)
+    }
+
+    pub(super) fn set_placement(&mut self, start: TimeValue, duration: TimeValue) {
+        self.start = start;
+        self.duration = duration;
+    }
+
+    pub(super) fn normalize_placement_duration(&self, duration: TimeValue) -> Option<TimeValue> {
+        match &self.excerpt {
+            Some(excerpt) => excerpt.match_duration(self.file_start, duration),
+            None => Some(duration),
+        }
+    }
+
     pub(super) fn write(&self, w: &mut Writer) {
         w.open("audioClip", &[]);
         w.leaf("name", &self.name);

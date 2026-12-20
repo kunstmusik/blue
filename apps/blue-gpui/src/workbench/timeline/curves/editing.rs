@@ -446,14 +446,10 @@ impl Timeline {
             })
             && !self.marker_renaming()
             && !self.layer_renaming()
-            && !self.owner.upgrade().is_some_and(|owner| {
-                let owner = owner.read(cx);
-                owner.property_draft(cx)
-                    || owner.score_editor_draft(cx)
-                    || owner.arrangement_dirty(cx)
-                    || owner.mixer_editing(cx)
-                    || owner.effect_dirty(cx)
-            })
+            && !self
+                .owner
+                .upgrade()
+                .is_some_and(|owner| owner.read(cx).competing_project_draft(cx))
     }
 
     fn prepare_line_press(

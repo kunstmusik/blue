@@ -5,7 +5,8 @@ use arrangement_exercise::{ArrangementStep, exercise_arrangement};
 use mixer_exercise::{MixerStep, exercise_mixer};
 
 use blue_data::project::{
-    AutomationEdit, ChangeKind, CsdOptions, EditError, InstrumentEdit, LayerEdit, MarkerEdit,
+    AutomationEdit, AutomationRangeLine, AutomationRangeRow, AutomationRangeTransform,
+    AutomationScaleEdge, ChangeKind, CsdOptions, EditError, InstrumentEdit, LayerEdit, MarkerEdit,
     MarkerPatch, MarkerState, ObjectPropertiesKind, ObjectPropertyEdit, PatternGridEdit,
     PianoRollEdit, PianoRollTarget, PlacementEdit, ProjectDocument, ProjectEdit, ProjectOperation,
     SelectionChange, SelectionEdit, SelectionMove, StructureEdit, StructurePatch,
@@ -65,6 +66,8 @@ struct Case {
     automation: bool,
     #[serde(default, rename = "automationPointSteps")]
     automation_point_steps: Vec<Value>,
+    #[serde(default, rename = "automationJoint")]
+    automation_joint: bool,
     #[serde(rename = "automationPlayback")]
     automation_playback: Option<AutomationPlaybackCase>,
 }
@@ -1191,6 +1194,57 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
                 assert_eq!(edited, *previous);
             }
             states.push(edited);
+        }
+        if case.automation_joint {
+            let timeline = doc.keyed_score_timeline();
+            let phrase = &timeline[0].layers[0].objects[0];
+            let patch = doc.automation_range_patch(
+                0.,
+                phrase.duration_beats,
+                vec![
+                    AutomationRangeRow {
+                        layer: snap.layers[0].id.clone(),
+                        lines: vec![AutomationRangeLine {
+                            owner: gain.owner.clone(),
+                            id: gain.id.clone(),
+                        }],
+                    },
+                    AutomationRangeRow {
+                        layer: snap.layers[1].id.clone(),
+                        lines: vec![],
+                    },
+                ],
+                vec![phrase.key.to_opaque_id()],
+                AutomationRangeTransform::Scale {
+                    edge: AutomationScaleEdge::Right,
+                    factor: 0.5,
+                },
+            );
+            let preview = doc.preview_automation_range(&patch).unwrap();
+            let before = states.last().unwrap();
+            assert_eq!(state(doc), *before);
+            let change = doc
+                .submit(ProjectOperation::AutomationRange(patch))
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                change.kind,
+                ChangeKind::AutomationRange {
+                    points: true,
+                    placements: true
+                }
+            );
+            let timeline = doc.keyed_score_timeline();
+            let changed = &timeline[0].layers[0].objects[0];
+            assert_eq!(changed.key, phrase.key);
+            assert_eq!(changed.start_beat, preview.placements[0].start_beat);
+            assert_eq!(changed.duration_beats, preview.placements[0].duration_beats);
+            let after = state(doc);
+            let redo = doc.replay(&change.inverse).unwrap();
+            assert_eq!(state(doc), *before);
+            doc.replay(&redo.inverse).unwrap();
+            assert_eq!(state(doc), after);
+            states.push(after);
         }
         let last = states.last().unwrap();
         assert!(

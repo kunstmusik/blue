@@ -56,6 +56,7 @@ const {
   PolyObject,
   TrackLayerGroup,
   PatternsLayerGroup,
+  beatsToDuration,
 } = referenceRequire('index.js');
 
 const sparse = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
@@ -327,6 +328,7 @@ export function projectSuite(matches, prefixes = new Map()) {
         prefix: prefixes.get(name) ?? randomUUID(),
         automation: true,
         automationPointSteps: options.automationPointSteps,
+        automationJoint: options.automationJoint,
       });
       const p = load(xml);
       const parameter = p.getMixer().getMaster().getLevelParameter();
@@ -351,6 +353,16 @@ export function projectSuite(matches, prefixes = new Map()) {
       const automation = [before, after];
       for (const step of options.automationPointSteps ?? []) {
         applyReferenceAutomationPointStep(parameter, step);
+        automation.push(state());
+      }
+      if (options.automationJoint) {
+        const score = p.getScore();
+        const phrase = score[0][0][0];
+        const duration = phrase.getSubjectiveDuration();
+        const context = score.getTimeContext();
+        const end = duration.toBeats(context);
+        parameter.setPoints(scaleRangeWithAnchors(parameter.getPoints(), 0, end, 0, 0.5));
+        phrase.setSubjectiveDuration(beatsToDuration(end * 0.5, duration.getTimeBase(), context));
         automation.push(state());
       }
       expected.push({ report: { ok: true, diagnostics: [] }, automation });

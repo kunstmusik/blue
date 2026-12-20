@@ -1,6 +1,8 @@
 import {
   BlueProject,
   type AutomationPointEdit,
+  type AutomationRangePatch,
+  type AutomationRangePreview,
   type BsbEdit,
   type BsbInterface,
   type EffectTransfer,
@@ -70,6 +72,24 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
     project.applyAutomation({ ...row, op: { type: 'assign', id, enable: true } });
     // @ts-expect-error Trusted inverses are private
     project.applyAutomation({ ...row, op: { type: 'restore' } });
+    const joint: AutomationRangePatch = {
+      document: automationDocument,
+      revision: automationRevision,
+      start: 1,
+      end: 4,
+      rows: [{ layer: layers[0].id, lines: [{ owner, id }] }],
+      placements: [],
+      transform: { type: 'move', delta: 1 },
+    };
+    const geometry: AutomationRangePreview = project.previewAutomationRange(joint);
+    void geometry;
+    project.applyAutomationRange(joint);
+    project.applyAutomationRange({
+      ...joint,
+      transform: { type: 'scale', edge: 'right', factor: 2 },
+    });
+    // @ts-expect-error The opposite edge of the captured span is the only scale anchor
+    project.applyAutomationRange({ ...joint, transform: { type: 'scale', anchor: 3, factor: 2 } });
     const mixer = project.mixerSnapshot();
     const profile: MixerMeterProfile = mixer.meterProfile;
     const lanes: number | null = mixer.outputChannels;
@@ -808,4 +828,11 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
   } finally {
     project.close();
   }
+}
+
+export function checkClipTimeline(project: BlueProject): [string, number, number | null] {
+  const { key, slot, durationBeats } = project.keyedScoreTimeline()[0].layers[0].clips[0];
+  // @ts-expect-error The legacy timeline keeps only the clip count.
+  void project.scoreTimeline()[0].layers[0].clips;
+  return [key, slot, durationBeats];
 }

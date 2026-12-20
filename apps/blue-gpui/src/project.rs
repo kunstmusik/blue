@@ -42,6 +42,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Mixer(p) => p.op.label(),
             ProjectOperation::Layer(p) => p.op.label(),
             ProjectOperation::Placement(p) => p.op.label(),
+            ProjectOperation::AutomationRange(p) => p.transform.label(),
             ProjectOperation::ObjectProperties(p) => p.op.label(),
             ProjectOperation::PatternGrid(p) => p.op.label(),
             ProjectOperation::PianoRoll(p) => p.op.label(),
@@ -351,6 +352,10 @@ impl ProjectEditor {
                     | ChangeKind::MixerAndScore
                     | ChangeKind::ObjectProperties
                     | ChangeKind::Placement
+                    | ChangeKind::AutomationRange {
+                        placements: true,
+                        ..
+                    }
                     | ChangeKind::Structure(_)
                     | ChangeKind::Selection(_)
             )
@@ -361,6 +366,7 @@ impl ProjectEditor {
             &outcome.change,
             Some(
                 ChangeKind::Automation
+                    | ChangeKind::AutomationRange { points: true, .. }
                     | ChangeKind::Arrangement(_)
                     | ChangeKind::Text {
                         instrument: true,

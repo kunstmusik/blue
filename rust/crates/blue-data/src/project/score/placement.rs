@@ -152,7 +152,7 @@ impl Coordinate {
         })
     }
 
-    fn from_authored(
+    pub(super) fn from_authored(
         authored: TimeValue,
         duration: bool,
         context: &TimeContext,

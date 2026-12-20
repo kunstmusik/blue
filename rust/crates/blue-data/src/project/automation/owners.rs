@@ -45,7 +45,7 @@ pub struct AutomationParameter {
 }
 
 #[derive(Clone, Copy)]
-enum Location {
+pub(in crate::project) enum Location {
     Arrangement {
         assignment: usize,
         parameter: usize,
@@ -59,7 +59,7 @@ enum Location {
 }
 
 impl Location {
-    fn automation_mut(self, data: &mut BlueData) -> Option<&mut Automation> {
+    pub(in crate::project) fn automation_mut(self, data: &mut BlueData) -> Option<&mut Automation> {
         let instrument = match self {
             Self::Arrangement {
                 assignment,
@@ -353,22 +353,33 @@ pub(super) fn inventory(
     parameters
 }
 
+pub(in crate::project) fn locate(
+    data: &BlueData,
+    index: &IdentityIndex,
+    document: &Arc<str>,
+    owner: &str,
+    id: &str,
+) -> Result<Location, EditError> {
+    let mut location = None;
+    let mut ambiguous = false;
+    visit(data, index, document, |at, candidate, control, _| {
+        if candidate.key == owner && control.id == id {
+            ambiguous |= location.replace(at).is_some();
+        }
+    });
+    location
+        .filter(|_| !ambiguous)
+        .ok_or(EditError::InvalidAutomationTarget)
+}
+
 pub(super) fn replace(
     data: &mut BlueData,
     index: &IdentityIndex,
     document: &Arc<str>,
     parameter: &AutomationParameter,
 ) -> Result<(), EditError> {
-    let mut location = None;
-    let mut ambiguous = false;
-    visit(data, index, document, |at, owner, control, _| {
-        if owner.key == parameter.owner && control.id == parameter.id {
-            ambiguous |= location.replace(at).is_some();
-        }
-    });
-    let automation = location
-        .filter(|_| !ambiguous)
-        .and_then(|location| location.automation_mut(data))
+    let automation = locate(data, index, document, &parameter.owner, &parameter.id)?
+        .automation_mut(data)
         .ok_or(EditError::InvalidAutomationTarget)?;
     automation.enabled = parameter.enabled;
     automation.points.clone_from(&parameter.points);

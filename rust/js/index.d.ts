@@ -7,6 +7,7 @@ export interface ProjectBindings {
     loadXml(xml: string, label: string, idPrefix: string): string;
     inspect(): string;
     scoreTimeline(): string;
+    keyedScoreTimeline(): string;
     instrumentTargets(): string;
     bsbInterface(target: string): string;
     exportBsbPreset(target: string, path: string): string;
@@ -25,6 +26,8 @@ export interface ProjectBindings {
     automationSnapshot(): string;
     previewAutomationPoints(input: string): string;
     applyAutomation(input: string): boolean;
+    previewAutomationRange(input: string): string;
+    applyAutomationRange(input: string): boolean;
     applyMixer(input: string): boolean;
     markerState(): string;
     applyMarker(input: string): boolean;
@@ -179,6 +182,39 @@ export interface AutomationPatch {
 }
 
 export type AutomationPointPatch = Omit<AutomationPatch, 'op'> & { op: AutomationPointEdit };
+
+export interface AutomationRangeLine {
+  owner: string;
+  id: string;
+}
+
+export interface AutomationRangeRow {
+  layer: string;
+  lines: readonly AutomationRangeLine[];
+}
+
+export type AutomationRangeTransform =
+  | { type: 'move'; delta: number }
+  | { type: 'scale'; edge: 'left' | 'right'; factor: number };
+
+export interface AutomationRangePatch {
+  document: string;
+  revision: number;
+  /** Bounds in beats on the captured Score surface. */
+  start: number;
+  end: number;
+  rows: readonly AutomationRangeRow[];
+  /** Captured placement and clip keys from the selected rows. */
+  placements: readonly string[];
+  transform: AutomationRangeTransform;
+}
+
+export interface AutomationRangePreview {
+  start: number;
+  end: number;
+  lines: (AutomationRangeLine & { layer: string; points: [number, number][] })[];
+  placements: { target: string; startBeat: number; durationBeats: number }[];
+}
 
 export interface MixerEntry {
   id: string;
@@ -810,6 +846,38 @@ export interface TimelineObject {
   layers: TimelineLayer[];
 }
 
+export interface KeyedTimelineGroup extends Omit<TimelineGroup, 'layers'> {
+  key: string;
+  layers: KeyedTimelineLayer[];
+}
+
+export interface KeyedTimelineLayer extends Omit<TimelineLayer, 'objects'> {
+  key: string;
+  acceptsNewPhrase: boolean;
+  muteSoloAuthority: 'event' | 'audio' | 'unlinkedAudio';
+  height: number;
+  defaultHeight: number | null;
+  backgroundColor: number;
+  objects: KeyedTimelineObject[];
+  clips: KeyedTimelineClip[];
+}
+
+export interface KeyedTimelineObject extends Omit<TimelineObject, 'layers'> {
+  key: string;
+  layers: KeyedTimelineLayer[];
+}
+
+export interface KeyedTimelineClip {
+  key: string;
+  name: string;
+  /** Index among both clips and placements in the authored Track. */
+  slot: number;
+  /** Both bounds are null when the authored timing cannot be resolved. */
+  startBeat: number | null;
+  durationBeats: number | null;
+  color: number;
+}
+
 export interface ProjectPatch {
   document: string;
   revision: number;
@@ -895,6 +963,8 @@ export class BlueProject {
   load(xml: string, label: string, idPrefix: string): LoadReport;
   inspect(): ProjectView;
   scoreTimeline(): TimelineGroup[];
+  /** Read document-local keys and clip geometry, with effective layer mute and solo values. */
+  keyedScoreTimeline(): KeyedTimelineGroup[];
   instrumentTargets(): InstrumentTarget[];
   /** Inspect BlueSynthBuilder controls, bindings and presets by stable assignment target. */
   bsbInterface(target: string): BsbInterface;
@@ -921,6 +991,8 @@ export class BlueProject {
   /** Prepare the edited line as detached [beat, value] pairs at the patch revision. */
   previewAutomationPoints(patch: AutomationPointPatch): [number, number][];
   applyAutomation(patch: AutomationPatch): boolean;
+  previewAutomationRange(patch: AutomationRangePatch): AutomationRangePreview;
+  applyAutomationRange(patch: AutomationRangePatch): boolean;
   applyMixer(patch: MixerPatch): boolean;
   markerState(): MarkerState;
   applyMarker(patch: MarkerPatch): boolean;

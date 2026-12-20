@@ -47,6 +47,11 @@ pub use resource::{
     read_resource_xml,
 };
 mod score;
+pub use score::automation_range::{
+    AutomationRangeLine, AutomationRangeLinePreview, AutomationRangePatch,
+    AutomationRangePlacementPreview, AutomationRangePreview, AutomationRangeRow,
+    AutomationRangeTransform, AutomationScaleEdge,
+};
 pub use score::layers::{LayerEdit, LayerMuteSoloAuthority, LayerPatch, ScoreLayerTarget};
 pub use score::object_properties::{
     ObjectProperties, ObjectPropertiesKind, ObjectPropertiesPatch, ObjectPropertyEdit, ObjectTime,
@@ -67,8 +72,8 @@ pub use score::selection::{
 };
 pub use score::structure::{EditableScoreLayer, StructureChange, StructureEdit, StructurePatch};
 pub use score::timeline::{
-    KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup, TimelineLayer,
-    TimelineObject,
+    KeyedTimelineClip, KeyedTimelineGroup, KeyedTimelineLayer, KeyedTimelineObject, TimelineGroup,
+    TimelineLayer, TimelineObject,
 };
 pub use timing::ObjectTimeBase;
 mod tables;
@@ -77,7 +82,9 @@ mod editing;
 mod operation;
 pub use editing::error::EditError;
 use editing::identity::IdentityIndex;
-pub use editing::identity::{AssignmentKey, GroupKey, LayerKey, PianoNoteKey, PlacementKey};
+pub use editing::identity::{
+    AssignmentKey, ClipKey, GroupKey, LayerKey, PianoNoteKey, PlacementKey,
+};
 pub use editing::{InstrumentEdit, InstrumentTarget, ProjectPatch, ScoreTarget};
 pub use operation::{ChangeKind, HistoryState, ProjectChange, ProjectOperation, UndoRecord};
 mod timing;

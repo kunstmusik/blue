@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { existsSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { BlueProject } from '@blue/project-wasm';
+
+const moduleUrl = new URL('../target/node/blue_data_wasm.js', import.meta.url);
+
+test(
+  'keyed clip geometry survives object edits and the legacy timeline keeps object-only slots',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../fixtures/mixer-track-audio-interleaved.blue', import.meta.url),
+      'utf8',
+    );
+    assert.throws(() => doc.keyedScoreTimeline(), /no project loaded/i);
+    assert.ok(doc.load(xml, 'interleaved.blue', 'clips').ok);
+    const track = () => doc.keyedScoreTimeline()[0].layers[0];
+    const before = track();
+    assert.deepEqual(
+      before.clips.map(({ name, startBeat, durationBeats, slot }) => ({
+        name,
+        startBeat,
+        durationBeats,
+        slot,
+      })),
+      [
+        { name: 'Mono clip', startBeat: 2, durationBeats: 1, slot: 0 },
+        { name: 'Second Mono clip', startBeat: 6, durationBeats: 1, slot: 2 },
+      ],
+    );
+    assert.ok(before.clips.every(({ key }) => key.startsWith('clip:')));
+    assert.notEqual(before.clips[0].key, before.clips[1].key);
+    assert.equal(before.key, doc.editableScoreLayers()[0].id);
+    const firstTarget = before.objects[0].target;
+    const clipboard = doc.copyScoreSelection([firstTarget]);
+    const live = (op) => {
+      const { document, revision } = doc.patch(null, {});
+      return { document, revision, op };
+    };
+
+    assert.equal(doc.applyStructure(live({ type: 'create', layer: before.key, start: 1 })), true);
+    assert.equal(doc.applyStructure(live({ type: 'duplicate', target: firstTarget })), true);
+    const withCopies = track();
+    assert.deepEqual(withCopies.clips, before.clips);
+    assert.equal(new Set(withCopies.objects.map(({ key }) => key)).size, 4);
+
+    assert.equal(doc.applyStructure(live({ type: 'delete', target: firstTarget })), true);
+    const { objects, clips } = track();
+    assert.deepEqual(objects, withCopies.objects.slice(1));
+    assert.deepEqual(clips, [before.clips[0], { ...before.clips[1], slot: 1 }]);
+    const added = doc.applySelection(
+      live({ type: 'paste', clipboard, layer: before.key, start: 3 }),
+    );
+    assert.equal(added.type, 'added');
+    const after = track();
+    assert.deepEqual(after.clips, clips);
+    assert.deepEqual(after.objects.slice(0, 3), objects);
+    assert.equal(after.objects[3].target, added.targets[0]);
+    assert.ok(withCopies.objects.every(({ key }) => key !== after.objects[3].key));
+
+    const legacy = doc.scoreTimeline()[0].layers[0];
+    assert.equal(legacy.audioClipCount, 2);
+    assert.deepEqual(
+      legacy.objects.map(({ target }) => target),
+      after.objects.map(({ target }) => target),
+    );
+    assert.equal(legacy.clips, undefined);
+    const snapshot = track();
+    snapshot.clips[0].slot = 99;
+    assert.equal(track().clips[0].slot, 0);
+
+    const saved = doc.saveXml();
+    assert.ok(after.clips.every(({ key }) => !saved.includes(key)));
+    assert.ok(doc.load(saved, 'interleaved.blue', 'reopened').ok);
+    assert.deepEqual(
+      track().clips.map(({ key: _key, ...clip }) => clip),
+      clips.map(({ key: _key, ...clip }) => clip),
+    );
+    assert.notEqual(track().clips[0].key, clips[0].key);
+    assert.equal(doc.saveXml(), saved);
+  },
+);

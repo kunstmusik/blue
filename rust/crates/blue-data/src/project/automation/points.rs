@@ -37,15 +37,28 @@ impl AutomationSnapshot {
             .iter()
             .find(|r| r.id == layer)
             .ok_or(EditError::MissingLayerTarget)?;
-        let param = &self.parameters[self.unique(id)?.ok_or(Invalid)?];
         let selected = usize::try_from(layer.selected)
             .ok()
             .and_then(|i| layer.ids.get(i));
+        if selected.map(String::as_str) != Some(id) {
+            return Err(Invalid);
+        }
+        self.assigned_parameter(layer, owner, id, project)
+    }
+
+    pub(in crate::project) fn assigned_parameter(
+        &self,
+        layer: &super::AutomationLayer,
+        owner: &str,
+        id: &str,
+        project: &BlueData,
+    ) -> Result<&AutomationParameter, EditError> {
+        let param = &self.parameters[self.unique(id)?.ok_or(Invalid)?];
         let mut references = self.layers.iter().flat_map(|r| &r.ids).filter(|r| *r == id);
         if param.owner != owner
             || !layer.accepts(param)
             || !super::sortable(&layer.ids)
-            || selected.map(String::as_str) != Some(id)
+            || !layer.ids.iter().any(|assigned| assigned == id)
             || references.nth(1).is_some()
             || project.other_automation_reference(id)
         {

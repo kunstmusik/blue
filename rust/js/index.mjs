@@ -202,6 +202,10 @@ export class BlueProject {
     return JSON.parse(this.#current().scoreTimeline());
   }
 
+  keyedScoreTimeline() {
+    return JSON.parse(this.#current().keyedScoreTimeline());
+  }
+
   transport() {
     return JSON.parse(this.#current().transport());
   }
@@ -246,6 +250,16 @@ export class BlueProject {
 
   applyAutomation(patch) {
     const changed = this.#current().applyAutomation(JSON.stringify(patch));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
+  previewAutomationRange(patch) {
+    return JSON.parse(this.#current().previewAutomationRange(JSON.stringify(patch)));
+  }
+
+  applyAutomationRange(patch) {
+    const changed = this.#current().applyAutomationRange(JSON.stringify(patch));
     if (changed) this.#active?.abort();
     return changed;
   }

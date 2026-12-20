@@ -290,3 +290,62 @@ fn replay_an_edited_point_and_its_inverse_from_fresh_preparations() {
     doc.replay(&redo.inverse).unwrap();
     check(&doc, 3, &edited);
 }
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound"]
+fn replay_joint_range_repositions_attack_and_gain_together() {
+    use blue_data::project::{AutomationRangeLine, AutomationRangeRow, AutomationRangeTransform};
+    let mut doc = study(0.);
+    let snapshot = doc.automation_snapshot();
+    let gain = snapshot
+        .parameters
+        .into_iter()
+        .find(|p| p.id == "study-gain")
+        .unwrap();
+    let target = doc.keyed_score_timeline()[0].layers[0].objects[0]
+        .key
+        .to_opaque_id();
+    let patch = doc.automation_range_patch(
+        0.,
+        6.,
+        vec![AutomationRangeRow {
+            layer: snapshot.layers[0].id.clone(),
+            lines: vec![AutomationRangeLine {
+                owner: gain.owner,
+                id: gain.id,
+            }],
+        }],
+        vec![target],
+        AutomationRangeTransform::Move { delta: 1. },
+    );
+    let original = doc.to_disk_csd().unwrap();
+    let edit = doc
+        .submit(ProjectOperation::AutomationRange(patch))
+        .unwrap()
+        .unwrap();
+    let run = Run::new();
+    let changed = doc.to_disk_csd().unwrap();
+    assert_ne!(changed, original);
+    let check = |doc: &ProjectDocument, id, start: usize| {
+        let plan = doc.to_realtime_engine_plan().unwrap();
+        let (_, capture) = run.capture(&plan, id);
+        for pcm in [capture, run.render(&doc.to_disk_csd().unwrap())] {
+            let offset = start * RATE * 2;
+            assert!(
+                pcm[..offset.saturating_sub(128)]
+                    .iter()
+                    .all(|s| s.abs() < 0.0001)
+            );
+            let levels = gains(&pcm[offset..], 0.);
+            eprintln!("joint pass {id} onset {start} {levels:?}");
+            assert!(matches(&levels, &[-6., -9., -12., -15., -18.]));
+        }
+    };
+    check(&doc, 1, 1);
+    let redo = doc.replay(&edit.inverse).unwrap();
+    assert_eq!(doc.to_disk_csd().unwrap(), original);
+    check(&doc, 2, 0);
+    doc.replay(&redo.inverse).unwrap();
+    assert_eq!(doc.to_disk_csd().unwrap(), changed);
+    check(&doc, 3, 1);
+}

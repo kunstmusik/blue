@@ -45,7 +45,7 @@ macro_rules! clipboard_fields {
         }
     };
 }
-use clipboard_fields;
+pub(super) use clipboard_fields;
 
 clipboard_fields!(SelectionMove {
     target: String,
@@ -141,13 +141,13 @@ struct Source {
     input: usize,
 }
 
-struct Surface {
+pub(super) struct Surface {
     layers: Vec<NodeId>,
     rows: HashMap<NodeId, usize>,
 }
 
 impl Surface {
-    fn for_layer(index: &IdentityIndex, layer: NodeId) -> Result<Self, EditError> {
+    pub(super) fn for_layer(index: &IdentityIndex, layer: NodeId) -> Result<Self, EditError> {
         let path = layer_path(index, layer)?;
         let layers: Vec<_> = if path.len() == 2 {
             index
@@ -171,7 +171,7 @@ impl Surface {
         Ok(Self { layers, rows })
     }
 
-    fn row(&self, layer: NodeId) -> Result<usize, EditError> {
+    pub(super) fn row(&self, layer: NodeId) -> Result<usize, EditError> {
         self.rows
             .get(&layer)
             .copied()
@@ -286,14 +286,14 @@ fn target_ids(document: &str, keys: impl Iterator<Item = NodeId>) -> Vec<String>
     keys.map(|key| key.score_target_id(document)).collect()
 }
 
-fn parse_layer(document: &str, layer: &str) -> Result<NodeId, EditError> {
+pub(super) fn parse_layer(document: &str, layer: &str) -> Result<NodeId, EditError> {
     layer
         .strip_prefix("layer:")
         .and_then(|id| target_key(document, id))
         .ok_or(EditError::InvalidLayerTarget)
 }
 
-fn layer_path(index: &IdentityIndex, layer: NodeId) -> Result<Vec<usize>, EditError> {
+pub(super) fn layer_path(index: &IdentityIndex, layer: NodeId) -> Result<Vec<usize>, EditError> {
     index
         .score_path(layer, Kind::Layer)
         .ok_or(EditError::MissingLayerTarget)

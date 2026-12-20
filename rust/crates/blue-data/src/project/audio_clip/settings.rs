@@ -56,40 +56,45 @@ impl Excerpt {
                 "Source end must be later than fileStart.",
             ));
         }
-        let value = if mode == "original" {
-            seconds
-        } else {
-            seconds * (bpm.unwrap() / 60.0)
+        let excerpt = Self {
+            mode: mode.into(),
+            end,
+            bpm,
         };
-        let tolerance = 1e-9_f64.max(8.0 * f64::EPSILON * value);
-        let actual = match *duration {
-            TimeValue::Seconds(s) if mode == "original" => s,
-            TimeValue::Beats(b) if mode != "original" => b,
-            _ => f64::NEG_INFINITY,
-        };
-        if !value.is_finite() || value <= 0.0 || (actual - value).abs() > tolerance {
+        let Some(derived) = excerpt.match_duration(start, *duration) else {
             return Err(fail(
                 "subjectiveDuration",
                 "Subjective duration must match the derived excerpt duration and unit.",
             ));
-        }
-        if mode == "original" && fades > value + tolerance {
+        };
+        if let TimeValue::Seconds(value) = derived
+            && fades > value + duration_tolerance(value)
+        {
             return Err(fail(
                 "subjectiveDuration",
                 "The fades must be nonnegative and fit within the AudioClip pass.",
             ));
         }
-        *duration = if mode == "original" {
-            TimeValue::Seconds(value)
-        } else {
-            TimeValue::Beats(value)
-        };
-        Ok(Self {
-            mode: mode.into(),
-            end,
-            bpm,
-        })
+        *duration = derived;
+        Ok(excerpt)
     }
+
+    pub(super) fn match_duration(&self, start: f64, proposed: TimeValue) -> Option<TimeValue> {
+        let seconds = self.end - start;
+        let (value, actual, derived) = match proposed {
+            TimeValue::Seconds(actual) if self.mode == "original" => {
+                (seconds, actual, TimeValue::Seconds(seconds))
+            }
+            TimeValue::Beats(actual) if self.mode != "original" => {
+                let beats = seconds * (self.bpm? / 60.);
+                (beats, actual, TimeValue::Beats(beats))
+            }
+            _ => return None,
+        };
+        (value.is_finite() && value > 0. && (actual - value).abs() <= duration_tolerance(value))
+            .then_some(derived)
+    }
+
     pub(super) fn write(&self, w: &mut Writer) {
         let end = number(self.end);
         let mut attrs = vec![("version", "1"), ("mode", &self.mode), ("endSeconds", &end)];
@@ -99,6 +104,10 @@ impl Excerpt {
         }
         w.empty("audioTiming", &attrs);
     }
+}
+
+fn duration_tolerance(value: f64) -> f64 {
+    1e-9_f64.max(8.0 * f64::EPSILON * value)
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

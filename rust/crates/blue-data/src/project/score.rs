@@ -2,6 +2,7 @@
 //! `sound-objects/` at `d88265794`.
 
 pub(super) mod automation;
+pub(super) mod automation_range;
 mod generators;
 mod group;
 mod jmask;

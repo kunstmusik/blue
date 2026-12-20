@@ -47,6 +47,10 @@ export function mixerCases({ add }) {
     setChannelParameterIds(channel, 'study-' + index);
   gain.value.getMixer().getMaster().getLevelParameter().setUniqueId('study-gain');
   add('score automation gain history', gain.value.saveToString(), { automation: true });
+  add('score joint automation range and placement history', gain.value.saveToString(), {
+    automation: true,
+    automationJoint: true,
+  });
   gain.value.getMixer().getMaster().getLevelParameter().setResolutionText('0.25');
   add('score automation point and range history', gain.value.saveToString(), {
     automation: true,

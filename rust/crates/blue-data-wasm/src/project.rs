@@ -90,6 +90,13 @@ impl Project {
         Ok(serde_json::to_string(&self.0.score_timeline())?)
     }
 
+    /// Return a detached timeline with document-local keys and clip geometry.
+    #[wasm_bindgen(js_name=keyedScoreTimeline)]
+    pub fn keyed_score_timeline(&self) -> Result<String, JsError> {
+        self.current()?;
+        Ok(serde_json::to_string(&self.0.keyed_score_timeline())?)
+    }
+
     pub fn transport(&self) -> Result<String, JsError> {
         self.current()?;
         Ok(serde_json::to_string(&self.0.transport())?)
@@ -157,6 +164,23 @@ impl Project {
     #[wasm_bindgen(js_name=applyAutomation)]
     pub fn apply_automation(&mut self, patch: &str) -> Result<bool, JsError> {
         let operation = ProjectOperation::Automation(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
+    /// Return detached curve and placement geometry for the checked range.
+    #[wasm_bindgen(js_name=previewAutomationRange)]
+    pub fn preview_automation_range(&self, patch: &str) -> Result<String, JsError> {
+        self.current()?;
+        let patch = serde_json::from_str(patch)?;
+        Ok(serde_json::to_string(
+            &self.0.preview_automation_range(&patch)?,
+        )?)
+    }
+
+    /// Apply one range transform. Return whether geometry or curves changed.
+    #[wasm_bindgen(js_name=applyAutomationRange)]
+    pub fn apply_automation_range(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::AutomationRange(serde_json::from_str(patch)?);
         Ok(self.0.submit(operation)?.is_some())
     }
 

@@ -13,6 +13,9 @@ use layer_controls::{
 };
 mod marker_controls;
 mod markers;
+mod multi;
+pub(super) use multi::RangeRequest;
+use multi::{MultiLine, RangeItem, RangeLayout};
 pub(super) mod marks;
 mod placement;
 mod ruler;
@@ -20,7 +23,8 @@ mod selection;
 mod structure;
 use crate::{engine::Player, project::ProjectEditor};
 use blue_data::project::{
-    MarkerEdit, MarkerPatch, MarkerState, ProjectOperation, Transport, TransportPatch,
+    AutomationRangeRow, MarkerEdit, MarkerPatch, MarkerState, ProjectOperation, Transport,
+    TransportPatch,
 };
 use markers::MarkerActivity;
 use placement::{PlacementGesture, PlacementHit};
@@ -34,8 +38,9 @@ use std::{
 use structure::StructureMenu;
 
 use blue_data::project::{
-    KeyedTimelineGroup as TimelineGroup, KeyedTimelineLayer as TimelineLayer,
-    KeyedTimelineObject as TimelineObject, LayerKey, PlacementKey,
+    KeyedTimelineClip as TimelineClip, KeyedTimelineGroup as TimelineGroup,
+    KeyedTimelineLayer as TimelineLayer, KeyedTimelineObject as TimelineObject, LayerKey,
+    PlacementKey,
 };
 use gpui_kit::{
     component::{
@@ -78,9 +83,19 @@ impl Axis {
         transport: Option<&Transport>,
     ) -> Self {
         let (mut low, mut high) = (0_f64, 8_f64);
-        for o in layers.flat_map(|l| &l.objects) {
-            low = low.min(o.start_beat);
-            high = high.max((o.start_beat + o.duration_beats).min(f64::MAX));
+        for layer in layers {
+            let objects = layer
+                .objects
+                .iter()
+                .map(|o| (o.start_beat, o.duration_beats));
+            let clips = layer
+                .clips
+                .iter()
+                .filter_map(|clip| clip.start_beat.zip(clip.duration_beats));
+            for (start, duration) in objects.chain(clips) {
+                low = low.min(start);
+                high = high.max((start + duration).min(f64::MAX));
+            }
         }
         if let Some(t) = transport {
             high = high.max(t.score_end);
@@ -198,15 +213,11 @@ impl Axis {
 
     // Pack painted extents, including minimum-width markers, into temporary
     // lanes. The same layer can contain several objects at exactly one beat.
-    fn lanes<'a>(
-        self,
-        objects: impl ExactSizeIterator<Item = &'a TimelineObject>,
-        geometry: impl Fn(&TimelineObject) -> (f64, f64),
-    ) -> (Vec<usize>, usize) {
-        let len = objects.len();
-        let mut edges = Vec::with_capacity(len * 2);
-        for (index, o) in objects.enumerate() {
-            let (start, duration) = geometry(o);
+    fn lanes(self, items: impl Iterator<Item = (f64, f64)>) -> (Vec<usize>, usize) {
+        let mut edges = Vec::with_capacity(items.size_hint().0 * 2);
+        let mut len = 0;
+        for (index, (start, duration)) in items.enumerate() {
+            len = index + 1;
             let (left, width) = self.bounds_at(start, duration);
             edges.push((left, true, index));
             edges.push((left + width, false, index));
@@ -265,6 +276,7 @@ struct ScorePaint<'a> {
     selection: &'a Rc<[String]>,
     highlighted: &'a HashSet<&'a str>,
     curves: &'a Rc<CurveFrame>,
+    ranges: &'a RangeLayout,
 }
 
 struct BarPlacement {
@@ -305,6 +317,7 @@ pub(super) struct Timeline {
     layer_activity: Option<LayerActivity>,
     automation: AutomationUi,
     curves: CurveDisplay,
+    multi: MultiLine,
     paste_point: Option<PastePoint>,
     last_start: Option<f64>,
     reveal_zero: bool,
@@ -407,6 +420,7 @@ impl Timeline {
             layer_activity: None,
             automation,
             curves,
+            multi: MultiLine::default(),
             paste_point: None,
             last_start: None,
             reveal_zero: false,
@@ -497,6 +511,7 @@ impl Timeline {
         self.cancel_automation(cx);
         self.curves.clear_pointer();
         self.curves.editor.reset();
+        self.reset_multi_line(cx);
         self.structure_generation += 1;
         self.reveal_zero = false;
         self.paste_point = None;
@@ -573,11 +588,15 @@ impl Timeline {
             _ => None,
         };
         let key = item.key.clone();
-        let selected = self.project.read(cx).inspected_object() == Some(&key)
-            || item
-                .target
-                .as_deref()
-                .is_some_and(|id| paint.highlighted.contains(id));
+        let selected = if self.curves.mode == curves::ScoreMode::MultiLine {
+            self.multi.selected(&key.to_opaque_id())
+        } else {
+            self.project.read(cx).inspected_object() == Some(&key)
+                || item
+                    .target
+                    .as_deref()
+                    .is_some_and(|id| paint.highlighted.contains(id))
+        };
         let target = item.target.clone();
         let name = if item.name.is_empty() {
             kind
@@ -677,17 +696,47 @@ impl Timeline {
             ..
         } = *paint;
         let placement_enabled = section.placement_enabled;
-        let (lanes, count) =
-            axis.lanes(objects.iter().copied(), |item| self.placement_bounds(item));
-        // Keep a full line and a pointer target for each overlapping
-        // phrase. The extra space is local layout, never authored height.
-        // Row hit testing uses the frame under the original press. Keep
-        // those heights until release so a change in overlap cannot clamp
-        // vertical scrolling and redirect the drop to a neighboring row.
-        let height_lanes = if self.placement.is_some() {
-            axis.lanes(layer.objects.iter(), |item| {
-                (item.start_beat, item.duration_beats)
+        let clips: Vec<_> = layer
+            .clips
+            .iter()
+            .filter_map(|clip| {
+                clip.start_beat
+                    .zip(clip.duration_beats)
+                    .map(|bounds| (clip, bounds))
             })
+            .collect();
+        let object_bounds = |item: &TimelineObject| {
+            let bounds = self.placement_bounds(item);
+            if self.multi.active() {
+                self.multi.bounds(&item.key.to_opaque_id(), bounds)
+            } else {
+                bounds
+            }
+        };
+        let clip_bounds = |clip: &TimelineClip, bounds| {
+            if self.multi.active() {
+                self.multi.bounds(&clip.key.to_opaque_id(), bounds)
+            } else {
+                bounds
+            }
+        };
+        let (lanes, count) = axis.lanes(
+            objects.iter().map(|item| object_bounds(item)).chain(
+                clips
+                    .iter()
+                    .map(|(clip, bounds)| clip_bounds(clip, *bounds)),
+            ),
+        );
+        // Previews may change overlap. Keep the committed row heights so
+        // captured vertical geometry and the viewport do not move with them.
+        let height_lanes = if self.placement.is_some() || self.multi.active() {
+            axis.lanes(
+                layer
+                    .objects
+                    .iter()
+                    .map(|item| (item.start_beat, item.duration_beats))
+                    .chain(clips.iter().map(|(_, bounds)| *bounds)),
+            )
             .1
         } else {
             count
@@ -699,8 +748,7 @@ impl Timeline {
         let lane_height = row_height / count as f32;
         let scope = self.structure_scope(placement_enabled, axis, selection, cx);
         let layer_id = layer.key.to_opaque_id();
-        let bounds = |item: &TimelineObject, lane| {
-            let (start, duration) = self.placement_bounds(item);
+        let bounds = |(start, duration), lane| {
             let (left, width) = axis.bounds_at(start, duration);
             Bounds {
                 origin: point(rem * left, rem * (lane_height * lane as f32)),
@@ -781,7 +829,7 @@ impl Timeline {
                                         target: item.target.clone()?,
                                         start: item.start_beat,
                                         duration: item.duration_beats,
-                                        bounds: bounds(item, *lane),
+                                        bounds: bounds(object_bounds(item), *lane),
                                     })
                                 })
                                 .collect(),
@@ -791,7 +839,7 @@ impl Timeline {
                         let block = self.block(
                             BarPlacement {
                                 location: Location(g, l, i),
-                                bounds: bounds(item, lanes[i]),
+                                bounds: bounds(object_bounds(item), lanes[i]),
                                 layer: layer.accepts_new_phrase.then(|| layer.key.clone()),
                             },
                             item,
@@ -812,7 +860,58 @@ impl Timeline {
                             _ => block.into_any_element(),
                         }
                     }))
-                    .children(self.curves.layer(&layer.key, axis, paint.curves, cx)),
+                    .children(clips.iter().enumerate().map(|(i, (clip, authored))| {
+                        let id = clip.key.to_opaque_id();
+                        let bounds = bounds(clip_bounds(clip, *authored), lanes[objects.len() + i]);
+                        div()
+                            .id(SharedString::from(id.clone()))
+                            .debug_selector(move || format!("timeline-clip-{g}-{l}-{i}"))
+                            .absolute()
+                            .left(bounds.left())
+                            .top(bounds.top())
+                            .w(bounds.size.width)
+                            .h(bounds.size.height)
+                            .overflow_hidden()
+                            .child(bar::paint(
+                                clip.color,
+                                self.multi.selected(&id),
+                                clip.name.clone(),
+                            ))
+                    }))
+                    .when(
+                        placement_enabled && self.curves.mode == curves::ScoreMode::MultiLine,
+                        |el| {
+                            let items = layer
+                                .objects
+                                .iter()
+                                .map(|item| RangeItem {
+                                    target: item.key.to_opaque_id(),
+                                    start: item.start_beat,
+                                    duration: item.duration_beats,
+                                })
+                                .chain(clips.iter().map(|(clip, (start, duration))| RangeItem {
+                                    target: clip.key.to_opaque_id(),
+                                    start: *start,
+                                    duration: *duration,
+                                }))
+                                .collect();
+                            let row = layer.key.to_opaque_id();
+                            el.child(paint.ranges.measure(
+                                AutomationRangeRow {
+                                    lines: self.curves.range_lines(&row),
+                                    layer: row,
+                                },
+                                items,
+                            ))
+                        },
+                    )
+                    .children(self.curves.layer(
+                        &layer.key,
+                        axis,
+                        paint.curves,
+                        self.multi.curves(&layer.key.to_opaque_id()),
+                        cx,
+                    )),
             )
     }
 
@@ -865,6 +964,7 @@ impl Timeline {
                         };
                         let rem = window.rem_size();
                         this.cancel_curve_gesture(cx);
+                        this.cancel_multi_line(cx);
                         let mut offset = this.scroll.offset();
                         let left = -offset.x / rem - axis.header;
                         if left > 0. {
@@ -902,6 +1002,7 @@ impl Render for Timeline {
         self.invalidate_layer_activity(window, cx);
         self.invalidate_automation(window, cx);
         self.invalidate_curve_gesture(window, cx);
+        self.invalidate_multi_line(window, cx);
         let menu_axis = self.open_menu_axis(window, cx);
         let nested = !self.path.is_empty();
         let project = self.project.read(cx);
@@ -935,6 +1036,7 @@ impl Render for Timeline {
             && self.placement.is_none()
             && self.layer_activity.is_none()
             && !self.curves.editor.active()
+            && !self.multi.active()
             && menu_axis.is_none()
             && viewport_ready;
         if can_reveal {
@@ -954,6 +1056,7 @@ impl Render for Timeline {
                 .as_ref()
                 .and_then(MarkerActivity::drag_axis))
             .or_else(|| self.placement_axis())
+            .or_else(|| self.multi.axis())
             .or(menu_axis)
             .unwrap_or_else(|| {
                 self.axis(
@@ -972,6 +1075,7 @@ impl Render for Timeline {
         }
         let layout = ScoreLayout::default();
         let curves = Rc::new(CurveFrame::new(project.transport(), &self.scroll));
+        let ranges = RangeLayout::default();
         let selection = Rc::from(project.score_selection());
         // Highlight the menu's target without changing the accepted selection.
         let highlighted = self
@@ -989,6 +1093,7 @@ impl Render for Timeline {
             selection: &selection,
             highlighted: &highlighted,
             curves: &curves,
+            ranges: &ranges,
         };
         let mut arrivals = HashMap::<_, Vec<_>>::new();
         if self.placement.is_some() {
@@ -1093,7 +1198,8 @@ impl Render for Timeline {
                     cx,
                 ),
             )
-            .children(self.marquee_overlay());
+            .children(self.marquee_overlay())
+            .children(self.multi_surface(ranges, axis, cx));
         let marker_controls = marker_state.map(|state| self.marker_controls(state, editable, cx));
         if invalidated || marker_invalidated {
             cx.notify();

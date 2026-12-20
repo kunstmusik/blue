@@ -204,6 +204,7 @@ impl ProjectHistory {
             | ChangeKind::Marker
             | ChangeKind::Mixer
             | ChangeKind::Automation
+            | ChangeKind::AutomationRange { .. }
             | ChangeKind::MixerAndScore
             | ChangeKind::Placement
             | ChangeKind::Selection(_)

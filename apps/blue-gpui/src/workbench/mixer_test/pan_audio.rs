@@ -35,7 +35,7 @@ fn write_signal(path: &Path, channels: u16) {
     fs::write(path, bytes).unwrap();
 }
 
-pub(super) fn media_study() -> tempfile::TempDir {
+pub(in crate::workbench) fn media_study() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("score.blue"), TRACKS).unwrap();
     write_signal(&dir.path().join("mono.wav"), 1);

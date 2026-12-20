@@ -8,7 +8,7 @@ mod readout;
 pub(super) mod tests;
 
 use super::*;
-use blue_data::project::AutomationParameter;
+use blue_data::project::{AutomationParameter, AutomationRangeLine};
 use editing::{LineEditor, LineVisual, PressFrame, RowSpace};
 use geometry::{CurveSpace, Geometry, Handle};
 use gpui_kit::component::ActiveTheme;
@@ -73,6 +73,7 @@ struct RowDrawing {
     mode: ScoreMode,
     paths: Vec<LineDrawing>,
     preview: LineVisual,
+    multi: Option<super::multi::CurvePreviews>,
 }
 
 struct LineDrawing {
@@ -131,11 +132,24 @@ impl CurveDisplay {
         self.cache.borrow().builds
     }
 
+    pub(super) fn range_lines(&self, row: &str) -> Vec<AutomationRangeLine> {
+        self.rows
+            .get(row)
+            .into_iter()
+            .flat_map(|lines| lines.iter())
+            .map(|line| AutomationRangeLine {
+                owner: line.parameter.owner.clone(),
+                id: line.parameter.id.clone(),
+            })
+            .collect()
+    }
+
     pub(super) fn layer(
         &self,
         layer: &LayerKey,
         axis: Axis,
         frame: &Rc<CurveFrame>,
+        multi: Option<super::multi::CurvePreviews>,
         cx: &Context<Timeline>,
     ) -> Option<impl IntoElement + use<>> {
         let id = layer.to_opaque_id();
@@ -163,7 +177,7 @@ impl CurveDisplay {
                     }
                     let space = CurveSpace::new(axis, row, clip, window.rem_size());
                     let mut cache = cache.borrow_mut();
-                    let drawing = cache.row(&id, lines, space, row.origin, mode, &visual);
+                    let drawing = cache.row(&id, lines, space, row.origin, mode, (&visual, multi));
                     let row_space = RowSpace {
                         axis,
                         curve: space,
@@ -385,7 +399,7 @@ impl CurveCache {
         space: CurveSpace,
         origin: Point<Pixels>,
         mode: ScoreMode,
-        visual: &LineVisual,
+        (visual, multi): (&LineVisual, Option<super::multi::CurvePreviews>),
     ) -> Rc<RowDrawing> {
         if let Some(row) = self.rows.get(id)
             && Rc::ptr_eq(&row.lines, &lines)
@@ -393,6 +407,11 @@ impl CurveCache {
             && row.origin == origin
             && row.mode == mode
             && row.preview.same_geometry(visual)
+            && match (&row.multi, &multi) {
+                (None, None) => true,
+                (Some(old), Some(new)) => Rc::ptr_eq(old, new),
+                _ => false,
+            }
         {
             return row.clone();
         }
@@ -405,11 +424,19 @@ impl CurveCache {
             .map(|line| {
                 let handles = mode == ScoreMode::MultiLine
                     || (mode == ScoreMode::SingleLine && line.selected);
-                let points = if line.selected {
-                    visual.points(&line.parameter)
-                } else {
-                    &line.parameter.points
-                };
+                let points = multi
+                    .as_ref()
+                    .and_then(|lines| lines.get(&line.parameter.id))
+                    .map_or_else(
+                        || {
+                            if line.selected {
+                                visual.points(&line.parameter)
+                            } else {
+                                &line.parameter.points
+                            }
+                        },
+                        |points| points.as_slice(),
+                    );
                 let geometry = space.preview_geometry(&line.parameter, points, handles);
                 let path = stroke(&geometry, origin, space.rem);
                 LineDrawing { geometry, path }
@@ -422,6 +449,7 @@ impl CurveCache {
             mode,
             paths,
             preview: visual.clone(),
+            multi,
         });
         self.rows.insert(id.to_owned(), row.clone());
         row
@@ -562,13 +590,14 @@ impl Timeline {
         cx: &mut Context<Self>,
     ) {
         self.cancel_curve_gesture(cx);
+        self.cancel_multi_line(cx);
         if self.curves.pointer.get().is_some_and(|p| Some(p.0) != host) {
             self.curves.clear_pointer();
             cx.notify();
         }
     }
 
-    fn curve_host(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn curve_host(&self, window: &Window, cx: &App) -> bool {
         self.owner
             .upgrade()
             .and_then(|owner| owner.read(cx).timeline_host(cx))
@@ -623,6 +652,7 @@ impl Timeline {
         }
         self.curves.mode = mode;
         self.curves.editor.reset();
+        self.reset_multi_line(cx);
         self.curves.clear_pointer();
         self.cancel_placement(cx);
         self.cancel_automation(cx);

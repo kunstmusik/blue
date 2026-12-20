@@ -20,6 +20,12 @@ macro_rules! document_key {
             node: NodeId,
         }
 
+        impl serde::Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.serialize_str(&self.to_opaque_id())
+            }
+        }
+
         impl $name {
             pub(in crate::project) fn new(document: &Arc<str>, node: NodeId) -> Self {
                 Self {
@@ -39,6 +45,7 @@ macro_rules! document_key {
 document_key!(GroupKey, "group");
 document_key!(LayerKey, "layer");
 document_key!(PlacementKey, "placement");
+document_key!(ClipKey, "clip");
 document_key!(PianoNoteKey, "piano-note");
 document_key!(AssignmentKey, "instrument");
 
@@ -57,6 +64,7 @@ pub(in crate::project) enum Kind {
     Layer,
     Placement,
     Assignment,
+    Clip,
 }
 
 #[derive(Clone, Debug)]
@@ -374,8 +382,8 @@ impl IdentityIndex {
         debug_assert!(match parent.map(|parent| self.nodes[&parent].kind) {
             None => matches!(kind, Kind::Group | Kind::Assignment),
             Some(Kind::Group | Kind::Placement) => kind == Kind::Layer,
-            Some(Kind::Layer) => kind == Kind::Placement,
-            Some(Kind::Assignment) => false,
+            Some(Kind::Layer) => matches!(kind, Kind::Placement | Kind::Clip),
+            Some(Kind::Assignment | Kind::Clip) => false,
         });
         match parent {
             Some(parent) => self

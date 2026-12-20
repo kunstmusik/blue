@@ -388,7 +388,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 8] {
+    ) -> [Subscription; 9] {
         [
             Self::subscribe_main(
                 cx,
@@ -474,6 +474,28 @@ impl Workbench {
                         operation.into()
                     };
                     this.project_command(command, window, cx);
+                },
+            ),
+            Self::subscribe_panel(
+                score,
+                panel,
+                cx,
+                |this, timeline, request: &timeline::RangeRequest, window, cx| {
+                    if window.window_handle() == request.host
+                        && this.timeline_host(cx) == Some(request.host)
+                        && !this.effect_editing(cx)
+                        && !this.competing_project_draft(cx)
+                        && timeline.read(cx).range_request_current(request, window, cx)
+                        && this.apply_project_command(
+                            ProjectOperation::AutomationRange(request.patch.clone()).into(),
+                            window,
+                            cx,
+                        )
+                    {
+                        timeline.update(cx, |timeline, cx| {
+                            timeline.retain_transformed_range(request, cx)
+                        });
+                    }
                 },
             ),
             Self::observe_main(cx, score, window, |this, _, window, cx| {

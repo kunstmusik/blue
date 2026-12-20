@@ -2,6 +2,7 @@
 use super::{Content, Group, Object, Score, SoundLayer, patterns::Row};
 use crate::project::{
     EditError, PlacementKey, ProjectDocument,
+    audio_clip::AudioClip,
     editing::{
         identity::{IdentityIndex, Kind, NodeId},
         target_key,
@@ -18,6 +19,7 @@ pub(super) enum ScoreNodeKind<'a> {
     Layer(&'a SoundLayer),
     Pattern(&'a Row),
     Placement(&'a Object),
+    Clip { clip: &'a AudioClip, slot: usize },
 }
 
 impl<'a> ScoreNode<'a> {
@@ -26,6 +28,7 @@ impl<'a> ScoreNode<'a> {
             ScoreNodeKind::Group(_) => Kind::Group,
             ScoreNodeKind::Layer(_) | ScoreNodeKind::Pattern(_) => Kind::Layer,
             ScoreNodeKind::Placement(_) => Kind::Placement,
+            ScoreNodeKind::Clip { .. } => Kind::Clip,
         }
     }
 
@@ -42,7 +45,7 @@ impl<'a> ScoreNode<'a> {
     pub(in crate::project) fn child_count(self) -> usize {
         match self.0 {
             ScoreNodeKind::Group(Group::Patterns(patterns)) => patterns.rows.len(),
-            ScoreNodeKind::Layer(layer) => layer.objects.len(),
+            ScoreNodeKind::Layer(layer) => layer.objects.len() + layer.audio.len(),
             ScoreNodeKind::Pattern(_) => 1,
             _ => self.layers().len(),
         }
@@ -57,7 +60,22 @@ impl<'a> ScoreNode<'a> {
             ScoreNodeKind::Group(Group::Patterns(patterns)) => {
                 patterns.rows.get(slot).map(ScoreNodeKind::Pattern)
             }
-            ScoreNodeKind::Layer(layer) => layer.objects.get(slot).map(ScoreNodeKind::Placement),
+            // The identity walk keeps the object-only slots used by nested paths
+            // and history. Clips follow those slots in backing-store order.
+            ScoreNodeKind::Layer(layer) => {
+                if let Some(object) = layer.objects.get(slot) {
+                    Some(ScoreNodeKind::Placement(object))
+                } else {
+                    let index = slot - layer.objects.len();
+                    layer
+                        .audio
+                        .get(index)
+                        .map(|(before, clip)| ScoreNodeKind::Clip {
+                            clip,
+                            slot: before + index,
+                        })
+                }
+            }
             ScoreNodeKind::Pattern(row) => {
                 (slot == 0).then_some(ScoreNodeKind::Placement(&row.object))
             }
@@ -175,16 +193,34 @@ impl Score {
         }
     }
 
-    pub(super) fn placed_object(&self, path: &[usize]) -> Option<&Object> {
+    fn node(&self, path: &[usize]) -> Option<ScoreNode<'_>> {
         let (&slot, rest) = path.split_first()?;
         let mut node = ScoreNode(ScoreNodeKind::Group(self.groups.get(slot)?));
         for &slot in rest {
             node = node.child(slot)?;
         }
-        match node.0 {
+        Some(node)
+    }
+
+    pub(super) fn placed_object(&self, path: &[usize]) -> Option<&Object> {
+        match self.node(path)?.0 {
             ScoreNodeKind::Placement(object) => Some(object),
             _ => None,
         }
+    }
+
+    pub(super) fn placed_clip(&self, path: &[usize]) -> Option<&AudioClip> {
+        match self.node(path)?.0 {
+            ScoreNodeKind::Clip { clip, .. } => Some(clip),
+            _ => None,
+        }
+    }
+
+    pub(super) fn placed_clip_mut(&mut self, path: &[usize]) -> Option<&mut AudioClip> {
+        let (&slot, layer_path) = path.split_last()?;
+        let layer = self.sound_layer_mut(layer_path).ok()?;
+        let index = slot.checked_sub(layer.objects.len())?;
+        layer.audio.get_mut(index).map(|(_, clip)| clip)
     }
 
     pub(in crate::project) fn has_keyed_phrase(&self, path: &[usize]) -> bool {
@@ -278,6 +314,21 @@ impl ProjectDocument {
             });
         }
         targets
+    }
+
+    pub(super) fn placed_clip_address(
+        &self,
+        target: &str,
+    ) -> Result<(NodeId, Vec<usize>), EditError> {
+        let key = target
+            .strip_prefix("clip:")
+            .and_then(|id| target_key(&self.document, id))
+            .ok_or(EditError::InvalidClipTarget)?;
+        let path = self
+            .identities
+            .score_path(key, Kind::Clip)
+            .ok_or(EditError::MissingClipTarget)?;
+        Ok((key, path))
     }
 
     /// Resolve a placed editor target outside pattern source groups. Each

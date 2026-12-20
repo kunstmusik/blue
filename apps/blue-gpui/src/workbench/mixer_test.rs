@@ -8,7 +8,7 @@ mod meters;
 mod number;
 pub(super) mod paint_measurement;
 mod pan;
-mod pan_audio;
+pub(super) mod pan_audio;
 mod routing;
 mod routing_lifecycle;
 mod send;

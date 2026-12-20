@@ -3,7 +3,7 @@ use super::super::{BlueData, ProjectDocument};
 use super::Group;
 use super::layers::LayerMuteSoloAuthority;
 use super::nodes::{KeyedNode, ScoreNodeKind};
-use crate::project::{GroupKey, LayerKey, PlacementKey};
+use crate::project::{ClipKey, GroupKey, LayerKey, PlacementKey};
 use serde::Serialize;
 use std::sync::Arc;
 
@@ -37,8 +37,9 @@ pub struct TimelineObject {
     pub layers: Vec<TimelineLayer>,
 }
 
-/// Document-local view for native editors. Keys survive changes to score order.
-#[derive(Clone, Debug, PartialEq)]
+/// Document-local view for editors. Keys survive changes to score order.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KeyedTimelineGroup {
     pub key: GroupKey,
     pub name: String,
@@ -46,7 +47,8 @@ pub struct KeyedTimelineGroup {
     pub layers: Vec<KeyedTimelineLayer>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KeyedTimelineLayer {
     pub key: LayerKey,
     pub accepts_new_phrase: bool,
@@ -59,10 +61,13 @@ pub struct KeyedTimelineLayer {
     pub background_color: i32,
     pub audio_clip_count: usize,
     pub objects: Vec<KeyedTimelineObject>,
+    pub clips: Vec<KeyedTimelineClip>,
+    #[serde(skip)]
     authored_flags: (bool, bool),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct KeyedTimelineObject {
     pub key: PlacementKey,
     pub name: String,
@@ -72,6 +77,19 @@ pub struct KeyedTimelineObject {
     pub color: i32,
     pub target: Option<String>,
     pub layers: Vec<KeyedTimelineLayer>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct KeyedTimelineClip {
+    pub key: ClipKey,
+    pub name: String,
+    /// Index among both clips and placements in the authored Track.
+    pub slot: usize,
+    /// Bounds are absent when the authored timing cannot be resolved.
+    pub start_beat: Option<f64>,
+    pub duration_beats: Option<f64>,
+    pub color: i32,
 }
 
 impl ProjectDocument {
@@ -133,10 +151,27 @@ impl ProjectDocument {
             .score
             .layer_controls(node.node.0, &path, &project.mixer)
             .expect("a container's child is a layer or pattern row");
-        let audio_clip_count = match node.node.0 {
-            ScoreNodeKind::Layer(layer) => layer.audio.len(),
-            _ => 0,
-        };
+        let mut objects = vec![];
+        let mut clips = vec![];
+        for child in node.children() {
+            match child.node.0 {
+                ScoreNodeKind::Clip { clip, slot } => {
+                    let bounds = clip.bounds(project.score.time_context()).ok();
+                    clips.push(KeyedTimelineClip {
+                        key: ClipKey::new(document, child.key),
+                        name: clip.name().to_owned(),
+                        slot,
+                        start_beat: bounds.map(|(start, _)| start),
+                        duration_beats: bounds.map(|(_, duration)| duration),
+                        color: clip.color(),
+                    });
+                }
+                ScoreNodeKind::Placement(_) => {
+                    objects.push(self.timeline_object(project, document, child));
+                }
+                _ => unreachable!("a row contains only placements and clips"),
+            }
+        }
         let (muted, solo) = controls.effective_flags;
         KeyedTimelineLayer {
             key: LayerKey::new(document, node.key),
@@ -148,11 +183,9 @@ impl ProjectDocument {
             height: controls.height,
             default_height: controls.default_height,
             background_color: controls.background_color,
-            audio_clip_count,
-            objects: node
-                .children()
-                .map(|child| self.timeline_object(project, document, child))
-                .collect(),
+            audio_clip_count: clips.len(),
+            objects,
+            clips,
             authored_flags: controls.authored_flags,
         }
     }

@@ -9,9 +9,10 @@ use super::{
     markers::MarkerAction,
     mixer::MixerAction,
     score::{
-        layers::LayerAction, object_properties::ObjectPropertiesAction,
-        pattern_grid::PatternGridAction, piano::PianoRollAction, placement::PlacementAction,
-        selection::SelectionAction, structure::StructureAction,
+        automation_range::AutomationRangeAction, layers::LayerAction,
+        object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
+        piano::PianoRollAction, placement::PlacementAction, selection::SelectionAction,
+        structure::StructureAction,
     },
 };
 use serde::{Deserialize, Deserializer};
@@ -85,6 +86,7 @@ pub enum ProjectOperation {
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
     Automation(super::AutomationPatch),
+    AutomationRange(super::AutomationRangePatch),
     Mixer(super::MixerPatch),
     Layer(super::LayerPatch),
     Selection(super::SelectionPatch),
@@ -104,6 +106,10 @@ pub enum ChangeKind {
     Transport,
     Marker,
     Automation,
+    AutomationRange {
+        points: bool,
+        placements: bool,
+    },
     Mixer,
     /// A mixer edit that also changes the visible Score headers.
     MixerAndScore,
@@ -165,6 +171,7 @@ enum UndoOperation {
     },
     Marker(MarkerAction),
     Automation(super::automation::Action),
+    AutomationRange(AutomationRangeAction),
     Mixer(MixerAction),
     Layer {
         target: String,
@@ -209,6 +216,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::Automation(super::automation::Action::Edit(patch.layer, patch.op)),
+            ),
+            Self::AutomationRange(patch) => (
+                patch.document.clone(),
+                patch.revision,
+                UndoOperation::AutomationRange(AutomationRangeAction::Edit(patch)),
             ),
             Self::Mixer(patch) => (
                 patch.document,
@@ -334,6 +346,7 @@ impl ProjectDocument {
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,
             UndoOperation::Automation(action) => self.swap_automation(action)?,
+            UndoOperation::AutomationRange(action) => self.swap_automation_range(action)?,
             UndoOperation::Mixer(action) => self.swap_mixer(action)?,
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
             UndoOperation::Structure(action) => self.swap_structure(action)?,
@@ -387,7 +400,11 @@ impl ProjectDocument {
         }))
     }
 
-    fn checked_revision(&self, document: &str, revision: Option<u32>) -> Result<u32, EditError> {
+    pub(super) fn checked_revision(
+        &self,
+        document: &str,
+        revision: Option<u32>,
+    ) -> Result<u32, EditError> {
         if document != self.document {
             return Err(EditError::WrongDocument);
         }

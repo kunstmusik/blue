@@ -1254,6 +1254,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         arrangementSteps,
         automation,
         automationPointSteps,
+        automationJoint,
         automationPlayback,
         mixerSteps,
         meters,
@@ -1336,6 +1337,39 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             if (changed) expectError(() => handle.previewAutomationPoints(patch));
             else if (handle.revision() !== revision)
               throw new Error('No-op automation point changed the revision');
+            states.push(state());
+          }
+          if (automationJoint) {
+            const [root] = JSON.parse(handle.keyedScoreTimeline());
+            const phrase = root.layers[0].objects[0];
+            const revision = handle.revision();
+            const patch = JSON.stringify({
+              document,
+              revision,
+              start: 0,
+              end: phrase.durationBeats,
+              rows: layers.map(({ id: layer }, i) => ({
+                layer,
+                lines: i === 0 ? [{ owner, id }] : [],
+              })),
+              placements: [phrase.key],
+              transform: { type: 'scale', edge: 'right', factor: 0.5 },
+            });
+            const preview = JSON.parse(handle.previewAutomationRange(patch));
+            if (handle.revision() !== revision || handle.saveXml() !== states.at(-1).xml)
+              throw new Error('Joint automation preview published');
+            if (!handle.applyAutomationRange(patch))
+              throw new Error('Joint automation range was not applied');
+            const [changed] = JSON.parse(handle.keyedScoreTimeline());
+            const actual = changed.layers[0].objects[0];
+            if (
+              JSON.stringify(preview.lines[0].points) !== JSON.stringify(target().points) ||
+              preview.placements[0].target !== actual.key ||
+              preview.placements[0].durationBeats !== actual.durationBeats ||
+              preview.placements[0].startBeat !== actual.startBeat
+            )
+              throw new Error('Joint automation preview differs from the project');
+            expectError(() => handle.applyAutomationRange(patch));
             states.push(state());
           }
           const last = states.at(-1);

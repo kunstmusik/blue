@@ -4,6 +4,11 @@
 the insert study. The six-beat sine has half amplitude on the right. Its Master
 gain retains a disabled −6 to −18 dB ramp. Assign `study-gain` to enable it.
 
+[mixer-track-audio-interleaved.blue](mixer-track-audio-interleaved.blue) derives
+from `mixer-track-audio.blue` under the same license. Its first Track interleaves
+two mono clips and two GenericScores. The first clip uses authored seconds with
+a 120 BPM tempo. The clips reference the same generated media as the base study.
+
 The portable tests, desktop tests and live differential checks use these shared
 projects. They contain Blue-authored test data under
 [GPL-3.0-or-later](../../LICENSE). This directory records the paths relative to the

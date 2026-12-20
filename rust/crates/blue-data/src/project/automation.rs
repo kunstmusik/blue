@@ -9,6 +9,7 @@ use super::{
 };
 use EditError::InvalidAutomationTarget as Invalid;
 pub use owners::AutomationParameter;
+pub(super) use owners::{Location as AutomationLocation, locate};
 
 impl AutomationParameter {
     pub fn evaluation_curve(&self) -> AutomationCurve {

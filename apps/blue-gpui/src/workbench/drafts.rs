@@ -64,11 +64,16 @@ impl Workbench {
         self.property_draft(cx) || self.score_editor_draft(cx) || self.timeline_renaming(cx)
     }
 
-    fn redo_blocked_by_draft(&self, cx: &App) -> bool {
+    pub(super) fn competing_project_draft(&self, cx: &App) -> bool {
         self.mixer_editing(cx)
-            || self.pending_score_field(cx)
+            || self.property_draft(cx)
+            || self.score_editor_draft(cx)
             || self.arrangement_dirty(cx)
             || self.effect_dirty(cx)
+    }
+
+    fn redo_blocked_by_draft(&self, cx: &App) -> bool {
+        self.competing_project_draft(cx) || self.timeline_renaming(cx)
     }
 
     pub(super) fn history_actions(
@@ -112,7 +117,10 @@ impl Workbench {
         if !matches!(cmd, Command::Operation(..))
             && let Some(timeline) = &self.timeline
         {
-            timeline.update(cx, |timeline, cx| timeline.cancel_curve_gesture(cx));
+            timeline.update(cx, |timeline, cx| {
+                timeline.cancel_curve_gesture(cx);
+                timeline.cancel_multi_line(cx);
+            });
         }
         if !matches!(cmd, Command::Operation(..))
             && let Some(panel) = self.score_panel()
@@ -148,13 +156,7 @@ impl Workbench {
             self.settle_timeline_edits(window, cx);
             return false;
         }
-        if matches!(cmd, Command::Operation(..))
-            && (self.mixer_editing(cx)
-                || self.property_draft(cx)
-                || self.score_editor_draft(cx)
-                || self.arrangement_dirty(cx)
-                || self.effect_dirty(cx))
-        {
+        if matches!(cmd, Command::Operation(..)) && self.competing_project_draft(cx) {
             let automation = matches!(
                 &cmd,
                 Command::Operation(op, _) if matches!(op.as_ref(), ProjectOperation::Automation(_))
