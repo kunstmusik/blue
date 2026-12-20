@@ -64,3 +64,5 @@ temp*.csd
 packages/blue-app/performance-results/
 packages/blue-data/performance-results/
 .vitest/
+
+.codegraph
