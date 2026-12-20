@@ -289,6 +289,7 @@ impl Peer<'_> {
         self.child.pending = 0;
         let completed = session.completed(&snapshot)?;
         let state = ScheduledState {
+            orchestra: None,
             frame: snapshot.frame.min(session.terminal_frame()?),
             origin_frame: session.anchor,
             run_token: snapshot.run,

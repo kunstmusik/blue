@@ -268,6 +268,10 @@ pub(super) fn render(
     Ok(orc)
 }
 
+pub(super) const SHARED_VOICE_PREFIX: &str = "iBlueSharedClock = p2\niBlueSharedDuration = p3\np2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n";
+pub(super) const SHARED_VOICE_SUFFIX: &str =
+    "p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\n";
+
 fn instrument(id: &str, name: &str, text: &str) -> String {
     let name = name.replace("\r\n", " ").replace(['\r', '\n'], " ");
     let mut out = format!("\tinstr {id}\t;{name}\n{text}");
@@ -333,9 +337,6 @@ fn process_globals(input: &str) -> Result<String, CompileError> {
 
 fn wrap_shared(block: &mut String) {
     let prefix = block.find('\n').unwrap() + 1;
-    block.insert_str(prefix,"iBlueSharedClock = p2\niBlueSharedDuration = p3\np2, p3 blueSharedVoice p1, iBlueSharedClock, iBlueSharedDuration\n");
-    block.insert_str(
-        block.len() - "\tendin\n\n".len(),
-        "p2, p3 blueSharedTime iBlueSharedClock, iBlueSharedDuration\n",
-    );
+    block.insert_str(prefix, SHARED_VOICE_PREFIX);
+    block.insert_str(block.len() - "\tendin\n\n".len(), SHARED_VOICE_SUFFIX);
 }

@@ -48,7 +48,11 @@ impl Drop for Run {
 }
 
 enum SharedRequest {
-    Scheduled(ScheduledScore, Schedule),
+    Scheduled(
+        ScheduledScore,
+        Schedule,
+        Option<Box<blue_data::project::LiveOrchestraPlan>>,
+    ),
     Stock(blue_data::project::StockScore),
     TrackMedia(blue_host::PreparedTrackMedia),
 }
@@ -175,10 +179,22 @@ impl Request {
             };
             let mut config = configure();
             let mut verified_media = None;
-            if let Some(shared) = self.shared.take() {
-                let admission = match &shared {
-                    SharedRequest::Scheduled(score, _) => {
-                        EngineSession::start_scheduled(config, score, pass)
+            if let Some(mut shared) = self.shared.take() {
+                let admission = match &mut shared {
+                    SharedRequest::Scheduled(score, _, orchestra) => {
+                        if let Some(plan) = orchestra {
+                            match EngineSession::start_live_orchestra(configure(), plan, pass) {
+                                Err(EngineError::UnsupportedCapability(_))
+                                    if !cancelled.load(Ordering::Acquire) =>
+                                {
+                                    *orchestra = None;
+                                    EngineSession::start_scheduled(config, score, pass)
+                                }
+                                result => result,
+                            }
+                        } else {
+                            EngineSession::start_scheduled(config, score, pass)
+                        }
                     }
                     SharedRequest::Stock(score) => {
                         EngineSession::prepare_stock(config, score, pass)
@@ -192,9 +208,15 @@ impl Request {
                         // This worker now owns a published revision. Play,
                         // performance, or completion errors must retire it.
                         return match shared {
-                            SharedRequest::Scheduled(initial, schedule) => {
-                                schedule.perform(session, initial, &cancelled, &current, &self.log)
-                            }
+                            SharedRequest::Scheduled(initial, schedule, orchestra) => schedule
+                                .perform(
+                                    session,
+                                    initial,
+                                    orchestra.as_deref(),
+                                    &cancelled,
+                                    &current,
+                                    &self.log,
+                                ),
                             SharedRequest::Stock(score) => stock::perform(
                                 session,
                                 score.plan.revision,
@@ -450,7 +472,7 @@ impl Run {
         };
         let current = Arc::new(Mutex::new(latest.clone()));
         let schedule = match &request.shared {
-            Some(SharedRequest::Scheduled(_, schedule)) => Some(schedule.clone()),
+            Some(SharedRequest::Scheduled(_, schedule, _)) => Some(schedule.clone()),
             _ => None,
         };
         let token = cancelled.clone();
@@ -491,9 +513,9 @@ fn select_shared(
     }
     match candidate? {
         // The ordinary writer still owns editable controls and gates.
-        SharedScore::Scheduled(score) if schedule_matches(&score, plan, live) => {
+        SharedScore::Scheduled(score, orchestra) if schedule_matches(&score, plan, live) => {
             let queue = Schedule::new(&score.document, score.revision);
-            Some(SharedRequest::Scheduled(score, queue))
+            Some(SharedRequest::Scheduled(score, queue, orchestra))
         }
         SharedScore::Stock(score)
             if score.matches_plan(plan)
@@ -576,12 +598,16 @@ impl Player {
         (request, live)
     }
 
-    pub(super) fn request_note_move(&mut self, doc: &blue_data::project::ProjectDocument) {
+    pub(super) fn request_scheduled_edit(
+        &mut self,
+        doc: &blue_data::project::ProjectDocument,
+        kind: blue_data::project::LiveEdit,
+    ) {
         if self.position.is_some()
             && let Some(schedule) = self.server.as_ref().and_then(|r| r.schedule.as_ref())
             && schedule.active()
         {
-            match schedule.submit(doc, &self.log) {
+            match schedule.submit(doc, kind, &self.log) {
                 Ok(()) => self.refresh_messages(),
                 Err(e) => {
                     self.stop();

@@ -478,6 +478,9 @@ impl ProjectDocument {
         }
 
         let live_edit = match &kind {
+            // The editor captures all text fields, even when unchanged.
+            // Only the validated difference may classify a body-only edit.
+            ChangeKind::Text { title: true, .. } | ChangeKind::Text { score: true, .. } => None,
             ChangeKind::Clips => Some(LiveEdit::Clips),
             ChangeKind::Automation
             | ChangeKind::AutomationRange {

@@ -175,6 +175,7 @@ impl Peer<'_> {
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
         Ok(ScheduledState {
+            orchestra: None,
             frame: snapshot.frame,
             origin_frame: session.anchor,
             run_token: snapshot.run,

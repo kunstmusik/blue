@@ -257,8 +257,8 @@ impl Player {
         {
             return;
         }
-        if let Some((document, LiveEdit::ScheduledNoteMove)) = edit {
-            self.request_note_move(document);
+        if let Some((document, kind @ (LiveEdit::ScheduledNoteMove | LiveEdit::Orchestra))) = edit {
+            self.request_scheduled_edit(document, kind);
             return;
         }
         if let Some((document, kind)) = edit

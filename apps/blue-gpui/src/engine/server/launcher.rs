@@ -319,7 +319,7 @@ impl Startup {
             .ordinary
             .as_ref()
             .and_then(|request| match &request.shared {
-                Some(SharedRequest::Scheduled(_, schedule)) => Some(schedule.clone()),
+                Some(SharedRequest::Scheduled(_, schedule, _)) => Some(schedule.clone()),
                 _ => None,
             });
         let worker = spawn_worker("blue-clip-launcher", generation, move || {

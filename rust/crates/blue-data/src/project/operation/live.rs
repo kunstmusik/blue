@@ -3,7 +3,8 @@ use super::{UndoOperation, UndoRecord};
 use crate::project::{
     ArrangementEdit, BsbEdit, BsbInterface, EffectEdit, LayerEdit, MixerEdit, MixerTap,
     ProjectDocument,
-    instrument::editing::ArrangementAction,
+    editing::target_key,
+    instrument::{GENERIC, editing::ArrangementAction},
     mixer::{Entry, MixerAction, MixerChannelSlot},
     score::layers::LayerAction,
 };
@@ -15,6 +16,7 @@ pub enum LiveEdit {
     MixerEffects,
     Automation,
     ScheduledNoteMove,
+    Orchestra,
     Clips,
 }
 
@@ -106,6 +108,25 @@ impl UndoOperation {
                     .numeric_parameter_ids(edit)
                     .map(|_| LiveEdit::Manual)
             }
+            Self::Text { edit, .. } => edit.instrument.as_ref().and_then(|edit| {
+                let key = target_key(&document.document, edit.target.strip_prefix("instrument:")?)?;
+                let slot = document.identities.assignment_slot(key)?;
+                let assignment = document.project()?.assignment.iter().nth(slot)?;
+                let voice = &assignment.instrument;
+                (assignment.enabled
+                    && voice.kind == GENERIC
+                    && edit.text != voice.text
+                    && edit.always_on.is_none()
+                    && edit
+                        .global_orc
+                        .as_ref()
+                        .is_none_or(|text| text == &voice.global_orc)
+                    && edit
+                        .global_sco
+                        .as_ref()
+                        .is_none_or(|text| text == &voice.global_sco))
+                .then_some(LiveEdit::Orchestra)
+            }),
             Self::PianoRoll { action, .. } if action.is_single_note_move() => {
                 Some(LiveEdit::ScheduledNoteMove)
             }

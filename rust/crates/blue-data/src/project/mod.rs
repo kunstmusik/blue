@@ -121,11 +121,11 @@ mod xml;
 
 use auxiliary::LiveData;
 pub use csd::{
-    BlueX7Binding, ChannelPannerBinding, CompileError, CsdOptions, GateLocator, MeterBindingMap,
-    MeterChannelBinding, MeterChannelKind, MidiInstrumentTarget, MixerGate, MixerGateBindings,
-    PannerBindings, PlaybackParameter, PreparedClip, PreparedClipEvent, PreparedClipScore,
-    PreparedTrackEvent, PreparedTrackScore, RenderCsdResult, RuntimeScoreCsd, ScheduledNoteMove,
-    ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
+    BlueX7Binding, ChannelPannerBinding, CompileError, CsdOptions, GateLocator, LiveOrchestraPlan,
+    MeterBindingMap, MeterChannelBinding, MeterChannelKind, MidiInstrumentTarget, MixerGate,
+    MixerGateBindings, PannerBindings, PlaybackParameter, PreparedClip, PreparedClipEvent,
+    PreparedClipScore, PreparedTrackEvent, PreparedTrackScore, RenderCsdResult, RuntimeScoreCsd,
+    ScheduledNoteMove, ScheduledScore, ScheduledScoreEvent, ScheduledTempoPoint,
 };
 use format::{blue_number, java_double};
 use instrument::Arrangement;

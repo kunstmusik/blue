@@ -1,0 +1,410 @@
+//! The same worker that owns the scheduled run serializes live source work.
+//! Csound compilation and adoption stay in the native engine. Rust publishes
+//! only after preparation and updates the sounding version from receipts.
+use super::{EngineError, Peer, Request, TICK, scheduled::wire_revision};
+use crate::engine::{
+    DeliveryError, OrchestraApplied, OrchestraRollback, OrchestraState,
+    shared::wire::{
+        Owner,
+        orchestra::{self, Fence, Outcome, Receipt},
+    },
+};
+use blue_data::project::{LiveOrchestraPlan, ScheduledScore};
+use std::{
+    sync::atomic::{AtomicU32, Ordering},
+    thread,
+    time::Instant,
+};
+
+struct Version {
+    source: String,
+    request: u64,
+}
+
+pub(super) struct Session {
+    startup: LiveOrchestraPlan,
+    sounding: Version,
+    previous: Option<Version>,
+    last_request: u64,
+    requested_revision: u32,
+    revision: u64,
+    failure_cursor: u64,
+    last_rollback: Option<OrchestraRollback>,
+}
+
+#[derive(Clone, Copy)]
+enum Stage {
+    Preparing,
+    Published,
+    Cancelling { published: bool },
+}
+
+impl Stage {
+    fn next(self, outcome: Outcome, cancel: bool) -> Option<Request> {
+        if !matches!(
+            outcome,
+            Outcome::Pending | Outcome::Ready | Outcome::Submitted
+        ) {
+            return None;
+        }
+        Some(match (self, outcome) {
+            (Self::Cancelling { .. }, _) => Request::OrchestraInspect,
+            _ if cancel => Request::OrchestraCancel,
+            (Self::Preparing, Outcome::Ready) => Request::OrchestraPublish,
+            // A lost Publish reply followed by Ready leaves a reservation.
+            (Self::Published, Outcome::Ready) => Request::OrchestraCancel,
+            _ => Request::OrchestraInspect,
+        })
+    }
+
+    fn published(self) -> bool {
+        matches!(self, Self::Published | Self::Cancelling { published: true })
+    }
+}
+
+impl Peer<'_> {
+    pub(super) fn admit_orchestra(
+        &mut self,
+        plan: LiveOrchestraPlan,
+        owner: Owner,
+        score: u64,
+        deadline: Instant,
+    ) -> Result<Session, EngineError> {
+        let status = self.orchestra_status(owner, 0, deadline)?;
+        if status.outcome != Outcome::Ready {
+            return Err(EngineError::UnsupportedCapability(
+                "The native performer could not qualify the live Orchestra layout",
+            ));
+        }
+        if status.applied != 0 || status.score != score || status.failure.is_some() {
+            return Err(unexpected_map());
+        }
+        Ok(Session {
+            sounding: Version {
+                source: plan.source().into(),
+                request: 0,
+            },
+            requested_revision: plan.score().revision,
+            startup: plan,
+            previous: None,
+            last_request: 0,
+            revision: 0,
+            failure_cursor: 0,
+            last_rollback: None,
+        })
+    }
+
+    fn orchestra_status(
+        &mut self,
+        owner: Owner,
+        after: u64,
+        deadline: Instant,
+    ) -> Result<Receipt, EngineError> {
+        let request = orchestra::status(owner, after);
+        let first = self.recovery_deadline(deadline);
+        let response = self
+            .send(Request::OrchestraStatus, &request, first)
+            .and_then(|payload| orchestra::receipt(payload, owner, None, Some(after)));
+        match response {
+            Err(EngineError::Timeout(_)) if self.use_standby() => self
+                .send(Request::OrchestraStatus, &request, deadline)
+                .and_then(|payload| orchestra::receipt(payload, owner, None, Some(after))),
+            result => result,
+        }
+    }
+
+    fn sync_orchestra(
+        &mut self,
+        live: &mut Session,
+        owner: Owner,
+        score: u64,
+        deadline: Instant,
+    ) -> Result<Outcome, EngineError> {
+        loop {
+            let status = self.orchestra_status(owner, live.failure_cursor, deadline)?;
+            if !matches!(status.outcome, Outcome::Ready | Outcome::SessionEnded)
+                || status.score != score
+            {
+                return Err(unexpected_map());
+            }
+            let Some(failure) = status.failure else {
+                if status.applied != live.revision {
+                    return Err(unexpected_map());
+                }
+                return Ok(status.outcome);
+            };
+            if failure.target != live.startup.target() || failure.request > live.last_request {
+                return Err(unexpected_map());
+            }
+            if failure.request == live.sounding.request {
+                live.sounding = live.previous.take().ok_or_else(unexpected_map)?;
+                live.revision = live.revision.checked_add(1).ok_or_else(unexpected_map)?;
+                live.last_rollback = Some(OrchestraRollback {
+                    request: failure.request,
+                    target: failure.target,
+                    frame: failure.frame,
+                });
+            }
+            // Preparation refusals in their claim block are recorded too.
+            // Their token was never accepted as the sounding request.
+            live.failure_cursor = failure.sequence;
+        }
+    }
+
+    pub(super) fn observe_orchestra(
+        &mut self,
+        live: &mut Session,
+        owner: Owner,
+        score: u64,
+        deadline: Instant,
+    ) -> Result<OrchestraState, EngineError> {
+        if live.last_request != 0 {
+            self.sync_orchestra(live, owner, score, deadline)?;
+        }
+        Ok(OrchestraState {
+            revision: live.revision,
+            sounding_request: live.sounding.request,
+            last_rollback: live.last_rollback,
+        })
+    }
+
+    pub(super) fn replace_orchestra(
+        &mut self,
+        candidate: LiveOrchestraPlan,
+        desired: &AtomicU32,
+        deadline: Instant,
+    ) -> Result<OrchestraApplied, DeliveryError> {
+        let mut session = self.scheduled.take().ok_or(DeliveryError::Unsupported)?;
+        let result = match session.orchestra.as_mut() {
+            Some(live) => self.apply_orchestra(
+                live,
+                session.owner,
+                &session.score,
+                candidate,
+                desired,
+                deadline,
+            ),
+            None => Err(DeliveryError::Unsupported),
+        };
+        self.scheduled = Some(session);
+        result
+    }
+
+    fn apply_orchestra(
+        &mut self,
+        live: &mut Session,
+        owner: Owner,
+        scheduled: &ScheduledScore,
+        candidate: LiveOrchestraPlan,
+        desired: &AtomicU32,
+        deadline: Instant,
+    ) -> Result<OrchestraApplied, DeliveryError> {
+        let revision = candidate.score().revision;
+        let current = || desired.load(Ordering::Acquire) == revision;
+        if !current() {
+            return Err(DeliveryError::Fenced);
+        }
+        live.startup
+            .check_replacement(&candidate, scheduled)
+            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        if revision < live.requested_revision {
+            return Err(DeliveryError::InvalidInput(
+                "The live Orchestra edit is obsolete.".into(),
+            ));
+        }
+        let score = wire_revision(scheduled.revision);
+        let outcome = self
+            .sync_orchestra(live, owner, score, deadline)
+            .map_err(DeliveryError::Unresolved)?;
+        if outcome == Outcome::SessionEnded {
+            return Err(DeliveryError::Rejected(
+                "The live Orchestra run has ended.".into(),
+            ));
+        }
+        if !current() {
+            return Err(DeliveryError::Fenced);
+        }
+        if candidate.source() == live.sounding.source {
+            live.requested_revision = revision;
+            return Ok(OrchestraApplied::Unchanged);
+        }
+        // Independent document branches can share an owner and revision
+        // number. A different body needs a genuinely new project revision.
+        if revision == live.requested_revision || revision == scheduled.revision {
+            return Err(DeliveryError::InvalidInput(
+                "This project revision already belongs to another edit.".into(),
+            ));
+        }
+        live.requested_revision = revision;
+        let fence = Fence {
+            owner,
+            request: live.last_request + 1,
+            base: live.revision,
+            score,
+        };
+        let prepare = fence
+            .prepare(candidate.target(), candidate.source())
+            .map_err(|error| DeliveryError::InvalidInput(error.to_string()))?;
+        if !current() {
+            return Err(DeliveryError::Fenced);
+        }
+        live.last_request = fence.request;
+        let guard = fence.bytes();
+        let mut status =
+            self.orchestra_command(Request::OrchestraPrepare, &prepare, &guard, fence, deadline)?;
+        let mut stage = Stage::Preparing;
+        while let Some(command) = stage.next(
+            status.outcome,
+            !current() || Instant::now() + TICK * 8 >= deadline,
+        ) {
+            match command {
+                Request::OrchestraCancel => {
+                    stage = Stage::Cancelling {
+                        published: stage.published(),
+                    }
+                }
+                Request::OrchestraPublish => stage = Stage::Published,
+                Request::OrchestraInspect => thread::sleep(TICK),
+                _ => unreachable!("unexpected Orchestra transaction command"),
+            }
+            status = self.orchestra_command(command, &guard, &guard, fence, deadline)?;
+        }
+        if status.outcome != Outcome::Applied {
+            return Err(orchestra_refusal(status));
+        }
+        if !stage.published() {
+            return Err(DeliveryError::Unresolved(unexpected_map()));
+        }
+        live.revision = status.applied;
+        live.previous = Some(std::mem::replace(
+            &mut live.sounding,
+            Version {
+                source: candidate.source().into(),
+                request: fence.request,
+            },
+        ));
+        // A recovered Applied receipt can precede a later initialization
+        // rollback. Check the map before reporting the confirmed edit.
+        self.sync_orchestra(live, owner, score, deadline)
+            .map_err(DeliveryError::Unresolved)?;
+        if live.sounding.request != fence.request {
+            return Err(DeliveryError::Rejected(
+                "A note failed initialization. The previous Orchestra body was restored.".into(),
+            ));
+        }
+        Ok(OrchestraApplied::Applied {
+            request: fence.request,
+            revision: status.applied,
+            frame: status.frame,
+            order: status.order,
+        })
+    }
+
+    fn orchestra_command(
+        &mut self,
+        command: Request,
+        payload: &[u8],
+        guard: &[u8],
+        fence: Fence,
+        deadline: Instant,
+    ) -> Result<Receipt, DeliveryError> {
+        let first = self.recovery_deadline(deadline);
+        let response = self
+            .send(command, payload, first)
+            .and_then(|payload| orchestra::receipt(payload, fence.owner, Some(fence), None));
+        let status = match response {
+            Ok(status) => Ok(status),
+            Err(EngineError::Timeout(_)) if self.use_standby() => {
+                let status = self
+                    .send(Request::OrchestraInspect, guard, deadline)
+                    .and_then(|payload| orchestra::receipt(payload, fence.owner, Some(fence), None))
+                    .map_err(DeliveryError::Unresolved)?;
+                if matches!(status.outcome, Outcome::Invalid | Outcome::Gap) {
+                    return Err(DeliveryError::Unresolved(unexpected_map()));
+                }
+                Ok(status)
+            }
+            Err(EngineError::Rejected { message, .. })
+                if matches!(command, Request::OrchestraPrepare) =>
+            {
+                Err(DeliveryError::Rejected(message))
+            }
+            Err(error) => Err(DeliveryError::Unresolved(error)),
+        }?;
+        // Once prepared, an unknown token does not prove what happened to
+        // the reservation. Cancellation is conclusive only on its Score fence.
+        if (!matches!(command, Request::OrchestraPrepare) && status.outcome == Outcome::Invalid)
+            || (matches!(status.outcome, Outcome::Cancelled | Outcome::Superseded)
+                && status.score != fence.score)
+        {
+            return Err(DeliveryError::Unresolved(unexpected_map()));
+        }
+        Ok(status)
+    }
+}
+
+fn unexpected_map() -> EngineError {
+    EngineError::Protocol("unexpected live Orchestra owner, fences or applied revision")
+}
+
+fn orchestra_refusal(status: Receipt) -> DeliveryError {
+    match status.outcome {
+        Outcome::Gap
+        | Outcome::Fault
+        | Outcome::Applied
+        | Outcome::Pending
+        | Outcome::Ready
+        | Outcome::Submitted => DeliveryError::Unresolved(unexpected_map()),
+        Outcome::Cancelled | Outcome::Superseded => DeliveryError::Fenced,
+        _ => DeliveryError::Rejected(if status.detail.is_empty() {
+            format!(
+                "Blue Engine refused live Orchestra replacement ({:?}).",
+                status.outcome
+            )
+        } else {
+            status.detail
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supersession_cancels_preparation_and_unclaimed_publication() {
+        assert!(matches!(
+            Stage::Preparing.next(Outcome::Pending, false),
+            Some(Request::OrchestraInspect)
+        ));
+        assert!(matches!(
+            Stage::Preparing.next(Outcome::Ready, false),
+            Some(Request::OrchestraPublish)
+        ));
+        for (stage, outcome) in [
+            (Stage::Preparing, Outcome::Pending),
+            (Stage::Preparing, Outcome::Ready),
+            (Stage::Published, Outcome::Submitted),
+            (Stage::Published, Outcome::Ready),
+        ] {
+            assert!(matches!(
+                stage.next(outcome, true),
+                Some(Request::OrchestraCancel)
+            ));
+            let cancelling = Stage::Cancelling {
+                published: stage.published(),
+            };
+            assert!(matches!(
+                cancelling.next(Outcome::Pending, true),
+                Some(Request::OrchestraInspect)
+            ));
+            assert!(cancelling.next(Outcome::Cancelled, true).is_none());
+            assert!(cancelling.next(Outcome::Applied, true).is_none());
+            assert_eq!(cancelling.published(), stage.published());
+        }
+        assert!(matches!(
+            Stage::Published.next(Outcome::Ready, false),
+            Some(Request::OrchestraCancel)
+        ));
+    }
+}

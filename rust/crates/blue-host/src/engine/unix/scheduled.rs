@@ -6,14 +6,15 @@ use crate::engine::{
     shared::wire::{self, Control, Limits, Owner, Readiness, Receipt, ResultCode, Snapshot},
 };
 use blue_data::{
-    project::ScheduledScore,
+    project::{LiveOrchestraPlan, ScheduledScore},
     time::{Curve, TempoMap, TempoPoint},
 };
 use std::{ops::Range, thread, time::Instant};
 
 pub(super) struct Session {
-    owner: Owner,
-    score: ScheduledScore,
+    pub(super) owner: Owner,
+    pub(super) score: ScheduledScore,
+    pub(super) orchestra: Option<super::orchestra::Session>,
     clock: TempoMap,
     limits: Limits,
     anchor: u64,
@@ -31,6 +32,7 @@ impl Peer<'_> {
         &mut self,
         score: ScheduledScore,
         program: &EngineProgram,
+        orchestra: Option<LiveOrchestraPlan>,
         deadline: Instant,
     ) -> Result<(), EngineError> {
         let (rate, quantum) = check_layout(program)?;
@@ -107,6 +109,9 @@ impl Peer<'_> {
             expect_revision(snapshot.accepted == revision && snapshot.applied == 0)?;
             thread::sleep(TICK);
         };
+        let orchestra = orchestra
+            .map(|plan| self.admit_orchestra(plan, owner, revision, deadline))
+            .transpose()?;
         let last_record = snapshot.records.last().map_or(0, |(sequence, _)| *sequence);
         let play_id = next_id(&snapshot)?;
         let play = wire::control(
@@ -154,6 +159,7 @@ impl Peer<'_> {
             owner,
             requested: score.revision,
             score,
+            orchestra,
             clock,
             limits: initial.limits,
             anchor,
@@ -192,6 +198,11 @@ impl Peer<'_> {
             snapshot.transport
         };
         session.advance_records(&snapshot);
+        let orchestra = session
+            .orchestra
+            .as_mut()
+            .map(|live| self.observe_orchestra(live, session.owner, snapshot.applied, deadline))
+            .transpose()?;
         let tail = &self.child.tail;
         let output = tail[tail.len() - self.child.pending..].to_vec();
         self.child.pending = 0;
@@ -207,6 +218,7 @@ impl Peer<'_> {
             ksmps: snapshot.quantum,
             transport,
             output,
+            orchestra,
         };
         self.scheduled = Some(session);
         Ok(state)

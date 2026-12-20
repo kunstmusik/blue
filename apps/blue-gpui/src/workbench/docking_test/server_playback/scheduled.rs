@@ -207,3 +207,75 @@ fn scheduled_note_move_undo_and_redo_keep_playing_then_replay_the_saved_revision
     });
     drop(teardown.lock().unwrap());
 }
+#[gpui::test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and Csound 7; paced null backend"]
+fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) {
+    let (dir, path, input) = editable(FIXTURE);
+    let (shell, cx) = open_input(cx, input);
+    let player = capture(&shell, cx, &dir.path().join("body.pcm"));
+    let (project, initial, replacement) = cx.update(|_, cx| {
+        let Playback::Project(project) = &shell.read(cx).playback else {
+            panic!()
+        };
+        let history = project.read(cx).history().unwrap();
+        let doc = history.document();
+        (
+            project.clone(),
+            doc.revision(),
+            doc.instrument_targets()
+                .remove(0)
+                .text
+                .unwrap()
+                .replace("p4\n", "p4 + 550\n"),
+        )
+    });
+    click_transport(cx, "blue-play");
+    let mut at = None;
+    wait_for_revision(&player, cx, initial, &mut at, 0.25);
+    cx.update(|window, cx| {
+        let body = project
+            .read(cx)
+            .draft
+            .as_ref()
+            .unwrap()
+            .body
+            .clone()
+            .unwrap();
+        body.update(cx, |e, cx| e.set_value(replacement, window, cx));
+    });
+    cx.run_until_parked();
+    for (i, command) in [Command::Apply, Command::Undo, Command::Redo]
+        .into_iter()
+        .enumerate()
+    {
+        cx.update(|window, cx| {
+            shell.update(cx, |s, cx| {
+                assert!(s.apply_project_command(command, window, cx))
+            })
+        });
+        let marker = format!(
+            "Orchestra project revision {} · applied definition {}",
+            initial + i as u32 + 1,
+            i + 1
+        );
+        let deadline = Instant::now() + Duration::from_secs(8);
+        loop {
+            drive(cx);
+            let (active, elapsed, log) = cx.update(|_, cx| {
+                let p = player.read(cx);
+                (p.active(), p.elapsed(), p.messages())
+            });
+            assert!(
+                active && elapsed >= at && Instant::now() < deadline,
+                "waiting for {marker} at {elapsed:?}: {log}"
+            );
+            at = elapsed;
+            if log.contains(&marker) {
+                break;
+            }
+        }
+        cx.update(|_, cx| assert_eq!(project.read(cx).history().unwrap().dirty(), i != 1));
+    }
+    click_transport(cx, "blue-stop");
+    assert_eq!(fs::read_to_string(path).unwrap(), FIXTURE);
+}

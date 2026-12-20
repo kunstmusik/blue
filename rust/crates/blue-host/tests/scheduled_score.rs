@@ -10,6 +10,10 @@ use std::{
     ops::Range,
     path::{Path, PathBuf},
     process::Command,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, AtomicU64, Ordering},
+    },
     time::{Duration, Instant, SystemTime},
 };
 
@@ -21,11 +25,16 @@ struct CaptureDirectory(PathBuf);
 
 impl CaptureDirectory {
     fn new() -> Self {
+        static SEQUENCE: AtomicU64 = AtomicU64::new(0);
+        let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
         let nonce = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let root = env::temp_dir().join(format!("blue-scheduled-{}-{nonce}", std::process::id()));
+        let root = env::temp_dir().join(format!(
+            "blue-scheduled-{}-{nonce}-{sequence}",
+            std::process::id()
+        ));
         fs::create_dir(&root).unwrap();
         Self(root)
     }
@@ -342,4 +351,139 @@ fn shared_score_natural_completion_of_a_bounded_paced_pass() {
     let captured = read_pcm(&path);
     let audible = &captured[completed.origin_frame as usize..];
     assert!(gain(audible, frame(0.08), 0.07, score.events[0].pfields[3]) > 0.11);
+}
+
+fn change_body(doc: &mut ProjectDocument, text: String) -> ProjectChange {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    let target = doc.instrument_targets().remove(0).id;
+    doc.submit(ProjectOperation::Text(doc.patch(
+        None,
+        ProjectEdit {
+            instrument: Some(InstrumentEdit {
+                target,
+                text,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    )))
+    .unwrap()
+    .unwrap()
+}
+
+#[test]
+#[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY, and shared-host Csound"]
+fn live_orchestra_preserves_held_audio_and_recovers_from_refusal() {
+    use blue_host::engine::OrchestraApplied;
+    let xml = FIXTURE.replace(
+        "<arrangement>",
+        "<globalOrcSco><globalSco>t 0 240</globalSco></globalOrcSco><arrangement>",
+    );
+    let mut doc = ProjectDocument::default();
+    assert!(
+        doc.load_xml(&xml, "live-orchestra.blue", "live-orchestra")
+            .ok
+    );
+    let original = doc.instrument_targets().remove(0).text.unwrap();
+    let plan = doc.prepare_live_orchestra().unwrap();
+    let root = CaptureDirectory::new();
+    let pcm = root.0.join("orchestra.pcm");
+    let mut session = EngineSession::start_live_orchestra(root.config(&pcm), &plan, 1).unwrap();
+    let before = wait_beat(&mut session, 1.);
+    assert_eq!(before.orchestra.unwrap().sounding_request, 0);
+
+    let bad = original.replace("aTone poscil", "aBad linseg 0, aEnv, 1\naTone poscil");
+    let edit = change_body(&mut doc, bad);
+    assert_eq!(edit.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    let rejected = session.replace_orchestra(doc.prepare_live_orchestra().unwrap());
+    assert!(
+        matches!(rejected, Err(DeliveryError::Rejected(_))),
+        "{rejected:?}"
+    );
+    let ongoing = session.scheduled_state().unwrap();
+    assert_eq!(ongoing.run_token, before.run_token);
+    assert_eq!(ongoing.orchestra.unwrap().sounding_request, 0);
+
+    // A note-move plan ignores both a native syntax refusal and an
+    // unapplied body. Publication retains the current performer.
+    move_note(&mut doc, 11.);
+    session
+        .publish_scheduled(plan.note_move_score(&doc).unwrap())
+        .unwrap();
+
+    change_body(&mut doc, original.clone());
+    let mut fork = doc.clone();
+    change_body(&mut fork, original.replace("p4\n", "p4 + 330\n"));
+    let edit = change_body(&mut doc, original.replace("p4\n", "p4 + 550\n"));
+    assert_eq!(edit.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    let candidate = doc.prepare_live_orchestra().unwrap();
+    let superseded = Arc::new(AtomicU32::new(candidate.score().revision + 1));
+    assert!(matches!(
+        session.replace_current_orchestra(candidate.clone(), superseded),
+        Err(DeliveryError::Fenced)
+    ));
+    assert_eq!(
+        session
+            .scheduled_state()
+            .unwrap()
+            .orchestra
+            .unwrap()
+            .sounding_request,
+        0
+    );
+    let OrchestraApplied::Applied {
+        request,
+        frame: applied,
+        revision: 1,
+        ..
+    } = session.replace_orchestra(candidate.clone()).unwrap()
+    else {
+        panic!("The corrected body was not applied");
+    };
+    assert_eq!(
+        session.replace_orchestra(candidate).unwrap(),
+        OrchestraApplied::Unchanged
+    );
+    assert_eq!(fork.revision(), doc.revision());
+    assert!(matches!(
+        session.replace_orchestra(fork.prepare_live_orchestra().unwrap()),
+        Err(DeliveryError::InvalidInput(_))
+    ));
+    assert!(applied > before.origin_frame + frame(1.) as u64 - 64);
+    assert!(applied < before.origin_frame + frame(11.) as u64);
+    let after = wait_beat(&mut session, 12.);
+    assert_eq!(after.run_token, before.run_token);
+    assert_eq!(after.origin_frame, before.origin_frame);
+    assert_eq!(after.orchestra.unwrap().sounding_request, request);
+    let undo = doc.replay(&edit.inverse).unwrap();
+    assert_eq!(undo.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    let restored = session.replace_orchestra(doc.prepare_live_orchestra().unwrap());
+    if !matches!(restored, Ok(OrchestraApplied::Applied { revision: 2, .. })) {
+        let state = session.scheduled_state().unwrap();
+        panic!("{restored:?}: {}", String::from_utf8_lossy(&state.output));
+    }
+    wait_beat(&mut session, 17.);
+    let redo = doc.replay(&undo.inverse).unwrap();
+    assert_eq!(redo.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    assert!(matches!(
+        session
+            .replace_orchestra(doc.prepare_live_orchestra().unwrap())
+            .unwrap(),
+        OrchestraApplied::Applied { revision: 3, .. }
+    ));
+
+    session.stop().unwrap();
+    let samples = read_pcm(&pcm);
+    let origin = before.origin_frame as usize;
+    let at = |beat| origin + frame(beat);
+    let original_hold = 261.6255653005986;
+    let onset = 329.6275569128699;
+    assert!(gain(&samples, at(0.2), 0.16, original_hold) > 0.11);
+    assert!(gain(&samples, at(11.08), 0.085, original_hold) > 0.10);
+    assert!(gain(&samples, at(11.08), 0.085, onset + 550.) > 0.10);
+    assert!(gain(&samples, at(11.08), 0.085, onset) < 0.005);
+    assert!(gain(&samples, at(9.08), 0.085, onset + 550.) < 0.005);
+    let after_undo = 391.9954359817494;
+    assert!(gain(&samples, at(16.08), 0.085, after_undo) > 0.10);
+    assert!(gain(&samples, at(16.08), 0.085, after_undo + 550.) < 0.005);
 }

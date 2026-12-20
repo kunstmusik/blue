@@ -8,6 +8,8 @@ use serde::Serialize;
 use std::fmt::Write;
 
 mod launcher;
+mod live_orchestra;
+pub use live_orchestra::LiveOrchestraPlan;
 mod scheduled;
 pub use launcher::{PreparedClip, PreparedClipEvent, PreparedClipScore};
 mod track_media;

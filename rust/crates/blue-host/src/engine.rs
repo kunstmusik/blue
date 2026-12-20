@@ -15,7 +15,10 @@ pub use shared::clips::{
     ClipChange, ClipCrossing, ClipEffect, ClipEntry, ClipGrid, ClipLaunch, ClipMember, ClipPending,
     ClipReceipt, ClipResultCode, ClipSessionState, ClipSource, ClipTicket, ClipTrackState,
 };
-pub use shared::{ScheduledApplied, ScheduledState, ScheduledTransport};
+pub use shared::{
+    OrchestraApplied, OrchestraRollback, OrchestraState, ScheduledApplied, ScheduledState,
+    ScheduledTransport,
+};
 
 use std::{
     collections::HashSet,
@@ -400,6 +403,7 @@ impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 enum Preparation {
     Scheduled(Box<blue_data::project::ScheduledScore>),
+    LiveOrchestra(Box<blue_data::project::LiveOrchestraPlan>),
     Stock(shared::StockPreparation),
     TrackMedia(Box<crate::PreparedTrackMedia>),
     Clips(Box<blue_data::project::PreparedClipScore>),
@@ -433,6 +437,11 @@ enum Command {
         Arc<AtomicU32>,
         blue_data::project::LiveMixerCandidate,
         SyncSender<Result<Option<MixerApplied>, DeliveryError>>,
+    ),
+    ReplaceOrchestra(
+        Box<blue_data::project::LiveOrchestraPlan>,
+        Arc<AtomicU32>,
+        SyncSender<Result<OrchestraApplied, DeliveryError>>,
     ),
     PublishScheduled(
         Box<blue_data::project::ScheduledScore>,
@@ -594,6 +603,49 @@ impl EngineSession {
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = (config, score, id);
+            Err(EngineError::UnsupportedPlatform)
+        }
+    }
+
+    /// Qualify an explicit live Orchestra pass on the existing scheduled Score
+    /// transport. An absent native capability permits unchanged Score fallback.
+    pub fn start_live_orchestra(
+        config: EngineConfig,
+        plan: &blue_data::project::LiveOrchestraPlan,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            if config
+                .project
+                .as_ref()
+                .is_some_and(|output| output.meter_manifest.is_some())
+            {
+                return Err(EngineError::UnsupportedCapability(
+                    "Live Orchestra requires Score playback without meter bindings",
+                ));
+            }
+            let csd = plan.startup_csd();
+            let (orchestra, score) = split_csd(&csd)?;
+            Self::start_worker(
+                config,
+                Pass {
+                    document: plan.score().document.clone(),
+                    revision: plan.score().revision.into(),
+                    id,
+                },
+                EngineProgram {
+                    orchestra: orchestra.into(),
+                    score: score.into(),
+                    channels: Vec::new(),
+                },
+                None,
+                Some(Preparation::LiveOrchestra(Box::new(plan.clone()))),
+            )
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            let _ = (config, plan, id);
             Err(EngineError::UnsupportedPlatform)
         }
     }
@@ -909,6 +961,45 @@ impl EngineSession {
         if self
             .commands
             .send(Command::PublishScheduled(Box::new(score), send))
+            .is_err()
+        {
+            return Err(DeliveryError::Unresolved(
+                self.join().err().unwrap_or(EngineError::Worker),
+            ));
+        }
+        let result = self.receive(receive).map_err(DeliveryError::Unresolved)?;
+        if matches!(result, Err(DeliveryError::Unresolved(_))) {
+            let _ = self.join();
+        }
+        result
+    }
+
+    /// Audible changes are confirmed by the owned performer. Invalid source
+    /// and definitive preparation refusals keep the previous voice sounding.
+    pub fn replace_orchestra(
+        &mut self,
+        candidate: blue_data::project::LiveOrchestraPlan,
+    ) -> Result<OrchestraApplied, DeliveryError> {
+        let desired = Arc::new(AtomicU32::new(candidate.score().revision));
+        self.replace_current_orchestra(candidate, desired)
+    }
+
+    /// The caller publishes its desired candidate revision with Release
+    /// ordering. An obsolete preparation is cancelled by request identity.
+    /// If audio already claimed it, return the actual applied receipt.
+    pub fn replace_current_orchestra(
+        &mut self,
+        candidate: blue_data::project::LiveOrchestraPlan,
+        desired: Arc<AtomicU32>,
+    ) -> Result<OrchestraApplied, DeliveryError> {
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        if self
+            .commands
+            .send(Command::ReplaceOrchestra(
+                Box::new(candidate),
+                desired,
+                send,
+            ))
             .is_err()
         {
             return Err(DeliveryError::Unresolved(

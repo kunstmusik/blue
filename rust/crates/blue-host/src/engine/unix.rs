@@ -7,6 +7,7 @@ mod clips;
 mod delivery;
 mod mixer;
 pub(super) use mixer::Startup as LiveMixerPreparation;
+mod orchestra;
 mod scheduled;
 mod stock;
 mod track_media;
@@ -523,6 +524,7 @@ impl<'a> Peer<'a> {
                 .as_array()
                 .is_some_and(|features| features.iter().any(|capability| capability == name))
         };
+        let orchestra = matches!(preparation, Some(Preparation::LiveOrchestra(_)));
         let clips = matches!(preparation, Some(Preparation::Clips(_)));
         let stock = matches!(preparation, Some(Preparation::Stock(_)));
         let track_media = matches!(preparation, Some(Preparation::TrackMedia(_)));
@@ -545,6 +547,11 @@ impl<'a> Peer<'a> {
         if clips && !has("runtime-score-shared-clip-phase-v1") {
             return Err(EngineError::UnsupportedCapability(
                 "The engine lacks shared Clip feedback",
+            ));
+        }
+        if orchestra && !has("live-orchestra-v1") {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks live Orchestra body replacement",
             ));
         }
         if stock && !has("runtime-score-shared-stock-v1") {
@@ -597,10 +604,24 @@ impl<'a> Peer<'a> {
         for option in options {
             protocol::ack(self.send(Request::Option, option.as_bytes(), deadline)?)?;
         }
-        protocol::ack(self.send(Request::Compile, program.orchestra.as_bytes(), deadline)?)?;
+        // A definitive compiler refusal of the optional private voice
+        // layout occurs before Play. Only that refusal may fall back to
+        // the already qualified scheduled score after reaping this peer.
+        match self.send(Request::Compile, program.orchestra.as_bytes(), deadline) {
+            Err(EngineError::Rejected { .. }) if orchestra => {
+                return Err(EngineError::UnsupportedCapability(
+                    "Live Orchestra layout declined by compiler",
+                ));
+            }
+            result => protocol::ack(result?)?,
+        }
         let mixer = match preparation {
             Some(Preparation::Scheduled(score)) => {
-                self.admit_scheduled(*score, &program, deadline)?;
+                self.admit_scheduled(*score, &program, None, deadline)?;
+                return self.state(deadline);
+            }
+            Some(Preparation::LiveOrchestra(plan)) => {
+                self.admit_scheduled(plan.score().clone(), &program, Some(*plan), deadline)?;
                 return self.state(deadline);
             }
             Some(Preparation::Stock(score)) => {
@@ -766,6 +787,15 @@ impl<'a> Peer<'a> {
                 }
                 Command::PublishMixer(revision, desired, candidate, answer) => {
                     let result = self.publish_mixer(revision, candidate, &desired, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
+                    continue;
+                }
+                Command::ReplaceOrchestra(candidate, desired, answer) => {
+                    let result = self.replace_orchestra(*candidate, &desired, deadline);
                     let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
                     let _ = answer.send(result);
                     if retire {

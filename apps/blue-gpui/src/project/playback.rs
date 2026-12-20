@@ -53,7 +53,10 @@ pub(crate) struct PlaybackCompletion {
 }
 
 pub(crate) enum SharedScore {
-    Scheduled(ScheduledScore),
+    Scheduled(
+        ScheduledScore,
+        Option<Box<blue_data::project::LiveOrchestraPlan>>,
+    ),
     Stock(StockScore),
     TrackMedia(PreparedTrackMedia, Arc<EnginePlan>),
 }
@@ -143,8 +146,14 @@ fn prepare_shared_score(
     host: &Options,
     host_granted: bool,
 ) -> Result<Option<SharedScore>, String> {
+    if let Ok(orchestra) = document.prepare_live_orchestra() {
+        return Ok(Some(SharedScore::Scheduled(
+            orchestra.score().clone(),
+            Some(Box::new(orchestra)),
+        )));
+    }
     if let Ok(score) = document.prepare_scheduled_score() {
-        return Ok(Some(SharedScore::Scheduled(score)));
+        return Ok(Some(SharedScore::Scheduled(score, None)));
     }
     if !host_granted {
         return Ok(document
@@ -319,7 +328,7 @@ mod tests {
         assert!(scheduled.result.is_ok());
         assert!(matches!(
             scheduled.shared_score,
-            Some(SharedScore::Scheduled(_))
+            Some(SharedScore::Scheduled(..))
         ));
 
         let stock = prepare(SINE, None);

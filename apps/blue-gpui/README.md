@@ -817,8 +817,15 @@ settings. See the [engine requirements](#play-audio) if readings are unavailable
 Switching tabs keeps your edits. Choosing a different score or instrument
 with pending work offers **Apply**, **Discard** and **Cancel**. The choice
 covers the title, score and instrument together. Cancel keeps the current draft.
-**Edit → Apply Project Edits** commits the changes in one history entry, stops active
-playback and refreshes the preview. When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
+**Edit → Apply Project Edits** commits the changes in one history entry and refreshes the preview.
+Most changes stop playback. For live instrument replacement, open the
+[scheduled Piano Roll study](../../rust/fixtures/scheduled-piano-roll.blue)
+and start Play. In Orchestra, change the oscillator frequency from `p4`
+to `p4 + 550` and apply the body edit. Held notes keep their sound. Listen
+for the new pitch on the next attack. Output reports confirmed definitions
+or a refusal. This requires one eligible numeric GenericInstrument and a
+scheduled score with fixed dependencies. Use Apply before saving if you
+want to hear a change during playback. When Java is enabled, the next Play regenerates the CSD. **Edit → Discard Draft** restores the last committed
 values. Apply or discard drafts before using **Undo Project Edit** or
 **Redo Project Edit** in the same menu.
 **Save** applies pending edits and writes the project. It refuses symlinks,
@@ -830,7 +837,7 @@ Click the first row, cancel and check that the second editor still has 660.
 Switch again and apply. Verify the first row still has 440. Undo and redo
 should restore 550 and 660 in the generated CSD. Save and reopen the copy
 to verify both rows. With audio available, play the project and check the
-second tone changes after replay. Applying an edit during playback stops it.
+second tone changes after replay. Editing this score text stops playback.
 
 The project panel uses rem units. Each score row resolves its two-rem
 height once for the GPUI element that both paints and handles clicks.

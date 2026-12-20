@@ -491,8 +491,8 @@ impl<'a> LivePcm<'a> {
                 assert!(update.gates.is_none());
                 assert!(update.values.is_empty());
             }
-            LiveEdit::ScheduledNoteMove => {
-                unreachable!("scheduled note moves use a separate shared Score pass")
+            LiveEdit::ScheduledNoteMove | LiveEdit::Orchestra => {
+                unreachable!("Score and Orchestra edits use a separate shared pass")
             }
         }
         self.authored = authored;

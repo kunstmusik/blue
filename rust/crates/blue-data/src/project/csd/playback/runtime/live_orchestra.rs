@@ -1,0 +1,239 @@
+//! Body-only layout for an already qualified, one-source scheduled Score.
+//! Address and wrapper declarations follow specs/131-dynamic-orchestra-crud/
+//! contracts/engine.md and the native StockOrchestraRevision.h contract.
+use super::orchestra::{SHARED_VOICE_PREFIX, SHARED_VOICE_SUFFIX};
+use super::scheduled::{ScheduledScore, orchestra::statements};
+use crate::project::{
+    AssignmentKey, CompileError, ProjectDocument,
+    instrument::{GENERIC, GenericInstrument},
+};
+use std::{ops::Range, sync::Arc};
+
+const PATH: &str = "/blueData/arrangement";
+const MARKER: &str = ";@blue-live-orchestra-";
+const VOICE_START: &str = concat!(
+    "iBlueSharedTarget = p1\niBlueSharedClock = p2\niBlueSharedDuration = p3\n",
+    "p1, p2, p3 blueOrchestraVoice iBlueSharedTarget, iBlueSharedClock, iBlueSharedDuration\n",
+);
+const VOICE_END: &str =
+    "p1, p2, p3 blueOrchestraTime iBlueSharedTarget, iBlueSharedClock, iBlueSharedDuration\n";
+
+/// Detached native projection. Its stable owner, source and dependencies
+/// describe the same revision. It adds no fields to ordinary CSD or WASM.
+#[derive(Clone, Debug)]
+pub struct LiveOrchestraPlan {
+    owner: AssignmentKey,
+    target: u32,
+    authored: String,
+    authored_name: String,
+    source: String,
+    score: ScheduledScore,
+    declaration: Range<usize>,
+    dependency_declaration: Range<usize>,
+}
+
+impl ProjectDocument {
+    pub fn prepare_live_orchestra(&self) -> Result<LiveOrchestraPlan, CompileError> {
+        let (owner, authored) = self.live_orchestra_owner()?;
+        let score = self.prepare_scheduled_score()?;
+        let [target] = score.instrument_numbers.as_slice() else {
+            return Err(unavailable());
+        };
+        let target = *target;
+        let declaration = voice_block(&score.startup.csd_text, target)?;
+        let dependency_declaration = voice_block(&score.startup_dependency_signature, target)?;
+        let (_, body) = score.startup.csd_text[declaration.clone()]
+            .split_once('\n')
+            .ok_or_else(unavailable)?;
+        let body = body
+            .strip_prefix(SHARED_VOICE_PREFIX)
+            .and_then(|body| body.strip_suffix("\tendin\n\n"))
+            .and_then(|body| body.strip_suffix(SHARED_VOICE_SUFFIX))
+            .ok_or_else(unavailable)?;
+        let source = statements(body).collect::<Vec<_>>().join("\n");
+        // The existing oscillator profile admits deterministic seed writes.
+        // Private versions must keep the entire running project's RNG intact.
+        if source.is_empty()
+            || !source.is_ascii()
+            // StockOrchestraRevision reserves the host prefix, including
+            // variable-rate variants such as aBlueTone, in any case.
+            || source.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '_')
+                .any(|token| {
+                    let lower = token.to_ascii_lowercase();
+                    lower.starts_with("blue") || lower.strip_prefix(['a','i','k','b','s','f','w']).is_some_and(|rest| rest.starts_with("blue"))
+                })
+            || source.lines().any(|line| {
+                line.split_ascii_whitespace().next() == Some("seed") || line.contains('\0')
+            })
+        {
+            return Err(unavailable());
+        }
+        Ok(LiveOrchestraPlan {
+            owner,
+            target,
+            authored: authored.text.clone(),
+            authored_name: authored.name.clone(),
+            source,
+            score,
+            declaration,
+            dependency_declaration,
+        })
+    }
+
+    fn live_orchestra_owner(&self) -> Result<(AssignmentKey, &GenericInstrument), CompileError> {
+        let data = self.compilable()?;
+        let mut enabled = data
+            .assignment
+            .iter()
+            .enumerate()
+            .filter(|(_, a)| a.enabled);
+        let (slot, assignment) = enabled.next().ok_or_else(unavailable)?;
+        if enabled.next().is_some() || data.mixer.enabled || assignment.instrument.kind != GENERIC {
+            return Err(unavailable());
+        }
+        let key = self
+            .identities
+            .assignments()
+            .get(slot)
+            .ok_or_else(unavailable)?;
+        let owner = AssignmentKey::new(&Arc::from(self.document.as_str()), *key);
+        Ok((owner, &assignment.instrument))
+    }
+}
+
+impl LiveOrchestraPlan {
+    pub fn owner(&self) -> &AssignmentKey {
+        &self.owner
+    }
+
+    pub fn target(&self) -> u32 {
+        self.target
+    }
+
+    pub fn source(&self) -> &str {
+        &self.source
+    }
+
+    pub fn score(&self) -> &ScheduledScore {
+        &self.score
+    }
+
+    pub fn startup_csd(&self) -> String {
+        // One direct source and no helpers: one contiguous bank introduces
+        // no reordering relative to another instrument or a mixer.
+        let mut csd = self.score.startup.csd_text.clone();
+        csd.replace_range(
+            self.declaration.clone(),
+            &format!(
+                "{MARKER}v1\n{MARKER}source {} 64 65 79\ninstr 64\n{VOICE_START}{}\n{VOICE_END}endin\n\n",
+                self.target, self.source
+            ),
+        );
+        csd
+    }
+
+    /// Retain the startup body while qualifying a Score edit. This detached
+    /// projection has no effect on the authored draft or the live source map.
+    pub fn note_move_score(
+        &self,
+        document: &ProjectDocument,
+    ) -> Result<ScheduledScore, CompileError> {
+        if document.live_orchestra_owner()?.0 != self.owner {
+            return Err(unavailable());
+        }
+        let mut snapshot = document.clone();
+        let project = snapshot.current.as_mut().ok_or_else(unavailable)?;
+        let current = project
+            .assignment
+            .iter_mut()
+            .find(|a| a.enabled)
+            .ok_or_else(unavailable)?;
+        current.instrument.text.clone_from(&self.authored);
+        // Changing only the display name is not a DSP dependency. Keep the
+        // original name in the detached engine signature for note moves.
+        current.instrument.name.clone_from(&self.authored_name);
+        let score = snapshot.prepare_live_orchestra()?;
+        self.check_fixed_program(&score)?;
+        Ok(score.score)
+    }
+
+    pub fn check_replacement(
+        &self,
+        candidate: &Self,
+        sounding_score: &ScheduledScore,
+    ) -> Result<(), CompileError> {
+        self.check_fixed_program(candidate)?;
+        let score = &candidate.score;
+        if score.revision < sounding_score.revision
+            || score.events != sounding_score.events
+            || score.tempo != sounding_score.tempo
+            || score.start_beat != sounding_score.start_beat
+            || score.end_beat != sounding_score.end_beat
+            || score.bounded != sounding_score.bounded
+            || score.tail_seconds != sounding_score.tail_seconds
+        {
+            return Err(CompileError::new(
+                PATH,
+                "Live Orchestra requires the same applied Score.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn check_fixed_program(&self, candidate: &Self) -> Result<(), CompileError> {
+        if self.owner != candidate.owner
+            || self.target != candidate.target
+            || !equal_outside(
+                &self.score.startup.csd_text,
+                &self.declaration,
+                &candidate.score.startup.csd_text,
+                &candidate.declaration,
+            )
+            || !equal_outside(
+                &self.score.startup_dependency_signature,
+                &self.dependency_declaration,
+                &candidate.score.startup_dependency_signature,
+                &candidate.dependency_declaration,
+            )
+        {
+            return Err(CompileError::new(
+                PATH,
+                "Live Orchestra owner or startup dependencies changed. Replay to hear the edit.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn equal_outside(
+    left: &str,
+    left_block: &Range<usize>,
+    right: &str,
+    right_block: &Range<usize>,
+) -> bool {
+    left[..left_block.start] == right[..right_block.start]
+        && left[left_block.end..] == right[right_block.end..]
+}
+
+fn voice_block(text: &str, target: u32) -> Result<Range<usize>, CompileError> {
+    let declaration = format!("\tinstr {target}\t;");
+    let mut matches = text.match_indices(&declaration);
+    let (start, _) = matches.next().ok_or_else(unavailable)?;
+    if start == 0
+        || text.as_bytes()[start - 1] != b'\n'
+        || matches.next().is_some()
+        || text.contains(MARKER)
+    {
+        return Err(unavailable());
+    }
+    let close = "\tendin\n\n";
+    let end = text[start..].find(close).ok_or_else(unavailable)? + start + close.len();
+    Ok(start..end)
+}
+
+fn unavailable() -> CompileError {
+    CompileError::new(
+        PATH,
+        "Live Orchestra requires one eligible numeric GenericInstrument with direct output.",
+    )
+}

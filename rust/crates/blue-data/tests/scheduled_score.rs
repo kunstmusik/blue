@@ -531,3 +531,129 @@ fn builder_expansion_cannot_hide_an_authored_startup_dependency() {
             .contains("Global Orchestra statements")
     );
 }
+
+#[test]
+fn live_orchestra_layout_is_detached_and_dependency_checked() {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+
+    let mut document = load(SCORE, "live");
+    let original = document.project().unwrap().save_xml();
+    let voice = document.instrument_targets().remove(0);
+    let plan = document.prepare_live_orchestra().unwrap();
+    assert_eq!(plan.owner().to_opaque_id(), voice.id);
+    assert!(
+        plan.startup_csd()
+            .contains(";@blue-live-orchestra-source 1 64 65 79")
+    );
+    assert!(!plan.source().contains("blueSharedVoice"));
+    assert!(
+        !plan
+            .score()
+            .startup
+            .csd_text
+            .contains(";@blue-live-orchestra-")
+    );
+    assert_eq!(document.project().unwrap().save_xml(), original);
+
+    let edit = document
+        .submit(ProjectOperation::Text(document.patch(
+            None,
+            ProjectEdit {
+                instrument: Some(InstrumentEdit {
+                    target: voice.id.clone(),
+                    text: voice.text.as_ref().unwrap().replace("p4\n", "p4 + 12\n"),
+                    global_orc: voice.global_orc.clone(),
+                    global_sco: voice.global_sco.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    assert_eq!(edit.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    let proposed = document.prepare_live_orchestra().unwrap();
+    plan.check_replacement(&proposed, plan.score()).unwrap();
+    assert_ne!(proposed.source(), plan.source());
+    assert_eq!(
+        plan.note_move_score(&document).unwrap().startup.csd_text,
+        plan.score().startup.csd_text,
+    );
+    assert!(
+        plan.check_replacement(
+            &load(SCORE, "alien").prepare_live_orchestra().unwrap(),
+            plan.score()
+        )
+        .is_err()
+    );
+
+    document.replay(&edit.inverse).unwrap();
+    assert_eq!(document.project().unwrap().save_xml(), original);
+    let invalid = document
+        .submit(ProjectOperation::Text(document.patch(
+            None,
+            ProjectEdit {
+                instrument: Some(InstrumentEdit {
+                    target: voice.id,
+                    text: voice.text.unwrap(),
+                    global_orc: Some("giNew init 1".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )))
+        .unwrap()
+        .unwrap();
+    assert_ne!(invalid.inverse.live_edit(), Some(LiveEdit::Orchestra));
+    assert!(document.prepare_live_orchestra().is_err());
+}
+
+#[test]
+fn private_orchestra_names_leave_the_ordinary_score_available() {
+    for name in ["aBlueTone", "aBLUEtone"] {
+        let doc = load(&SCORE.replace("aTone", name), "reserved");
+        doc.prepare_scheduled_score().unwrap();
+        assert!(doc.prepare_live_orchestra().is_err());
+    }
+}
+
+#[test]
+fn inactive_or_metadata_only_edit_cannot_publish_another_voice() {
+    use blue_data::project::{InstrumentEdit, ProjectEdit};
+    let xml = SCORE.replace(
+        "</arrangement>",
+        r#"
+        <instrumentAssignment arrangementId="2" isEnabled="false">
+          <instrument type="blue.orchestra.GenericInstrument" enabled="true">
+            <name>Disabled</name><instrumentText>outs 0, 0</instrumentText>
+          </instrument>
+        </instrumentAssignment></arrangement>"#,
+    );
+    for (index, title) in [(1, None), (0, Some("Combined".to_string())), (0, None)] {
+        let mut doc = load(&xml, "owner");
+        let voice = doc.instrument_targets().remove(index);
+        let text = if index == 0 && title.is_none() {
+            voice.text.unwrap()
+        } else {
+            "outs 1, 1".into()
+        };
+        let patch = doc.patch(
+            None,
+            ProjectEdit {
+                title,
+                instrument: Some(InstrumentEdit {
+                    target: voice.id,
+                    text,
+                    comment: Some("Comment".into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let change = doc.submit(ProjectOperation::Text(patch)).unwrap().unwrap();
+        assert_eq!(change.inverse.live_edit(), None);
+        let redo = doc.replay(&change.inverse).unwrap();
+        assert_eq!(redo.inverse.live_edit(), None);
+        assert_eq!(doc.replay(&redo.inverse).unwrap().inverse.live_edit(), None);
+    }
+}

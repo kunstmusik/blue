@@ -1,8 +1,8 @@
 //! A scheduled Score has one worker, a bounded FIFO of committed snapshots
 //! and its own publication receipts. Only the worker can advance applied.
 use super::{Log, Observation, capture};
-use blue_data::project::{ProjectDocument, ScheduledScore};
-use blue_host::engine::{DeliveryError, EngineSession, ScheduledTransport};
+use blue_data::project::{LiveEdit, LiveOrchestraPlan, ProjectDocument, ScheduledScore};
+use blue_host::engine::{DeliveryError, EngineSession, OrchestraApplied, ScheduledTransport};
 use std::{
     collections::VecDeque,
     sync::{
@@ -16,13 +16,17 @@ use std::{
 #[derive(Default)]
 struct State {
     active: bool,
-    // Every project revision is observed. Only note moves are sent to the engine.
+    // Score and Orchestra have independent native revisions. The queue
+    // preserves history order across both, including Undo and Redo.
+    orchestra: bool,
+    desired_body: Arc<std::sync::atomic::AtomicU32>,
     document: String,
     observed: u32,
     requested: u32,
     applied: u32,
-    pending: VecDeque<ProjectDocument>,
+    pending: VecDeque<(LiveEdit, ProjectDocument)>,
     reveal: bool,
+    orchestra_reveal: bool,
 }
 
 #[derive(Clone, Default)]
@@ -50,10 +54,16 @@ impl Schedule {
     }
 
     pub(super) fn take_notice(&self) -> bool {
-        std::mem::take(&mut self.lock().reveal)
+        let mut state = self.lock();
+        std::mem::take(&mut state.reveal) | std::mem::take(&mut state.orchestra_reveal)
     }
 
-    pub(super) fn submit(&self, document: &ProjectDocument, log: &Log) -> Result<(), String> {
+    pub(super) fn submit(
+        &self,
+        document: &ProjectDocument,
+        kind: LiveEdit,
+        log: &Log,
+    ) -> Result<(), String> {
         let mut state = self.lock();
         if !state.active || !state.observe(document) {
             return Err("Scheduled Score is no longer current.".into());
@@ -61,9 +71,26 @@ impl Schedule {
         if state.pending.len() >= 8 {
             return Err("Too many pending Score changes.".into());
         }
+        if kind == LiveEdit::Orchestra {
+            if !state.orchestra {
+                return Err("This performance does not support live Orchestra replacement.".into());
+            }
+            state
+                .desired_body
+                .store(document.revision(), Ordering::Release);
+            state.pending.push_back((kind, document.clone()));
+            notice(
+                log,
+                format!(
+                    "Orchestra requested project revision {}",
+                    document.revision()
+                ),
+            );
+            return Ok(());
+        }
         state.requested = document.revision();
         state.reveal = false;
-        state.pending.push_back(document.clone());
+        state.pending.push_back((kind, document.clone()));
         notice(
             log,
             format!(
@@ -78,6 +105,7 @@ impl Schedule {
         &self,
         mut session: EngineSession,
         initial: ScheduledScore,
+        orchestra: Option<&LiveOrchestraPlan>,
         cancelled: &AtomicBool,
         current: &Mutex<Observation>,
         log: &Log,
@@ -85,6 +113,7 @@ impl Schedule {
         let mut applied = initial.revision;
         let mut last = initial;
         let mut run = None;
+        let mut rollback = None;
         while !cancelled.load(Ordering::Acquire) {
             let snapshot = session.scheduled_state().map_err(|e| {
                 format!("Scheduled Score lost its performance. {e} Stop and Play again.")
@@ -118,9 +147,22 @@ impl Schedule {
                 let mut state = self.lock();
                 if !state.active {
                     state.active = true;
+                    state.orchestra = orchestra.is_some();
                     state.applied = last.revision;
                     state.requested = last.revision;
                     report(log, &state);
+                }
+                if let Some(event) = snapshot.orchestra.and_then(|status| status.last_rollback)
+                    && rollback != Some(event)
+                {
+                    rollback = Some(event);
+                    state.orchestra_failure(
+                        log,
+                        format!(
+                            "Orchestra request {} failed to initialize at frame {}. The engine restored the previous definition. Play again to hear the committed project.",
+                            event.request, event.frame
+                        ),
+                    );
                 }
                 state.pending.pop_front()
             };
@@ -128,8 +170,34 @@ impl Schedule {
                 .lock()
                 .map_err(|_| "Cannot publish shared Score position")?
                 .elapsed = Some(elapsed);
-            if let Some(document) = next {
-                let score = document.prepare_scheduled_score().map_err(|e| {
+            if let Some((kind, document)) = next {
+                if kind == LiveEdit::Orchestra {
+                    let desired = self.lock().desired_body.clone();
+                    if desired.load(Ordering::Acquire) != document.revision() {
+                        continue;
+                    }
+                    let prepared = document.prepare_live_orchestra();
+                    if cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let result = prepared
+                        .map_err(|e| DeliveryError::InvalidInput(e.to_string()))
+                        .and_then(|candidate| {
+                            session.replace_current_orchestra(candidate, desired.clone())
+                        });
+                    if matches!(result, Err(DeliveryError::Unresolved(_)))
+                        || desired.load(Ordering::Acquire) == document.revision()
+                    {
+                        self.lock()
+                            .complete_orchestra(log, document.revision(), result)?;
+                    }
+                    continue;
+                }
+                let score = match orchestra {
+                    Some(plan) => plan.note_move_score(&document),
+                    None => document.prepare_scheduled_score(),
+                }
+                .map_err(|e| {
                     format!("Scheduled Score is incompatible with this edit. {e} Play again.")
                 })?;
                 let revision = score.revision;
@@ -167,6 +235,46 @@ impl State {
         }
         self.observed = doc.revision();
         true
+    }
+
+    fn orchestra_failure(&mut self, log: &Log, message: String) {
+        // A queued note move has its own replaceable status. Retain
+        // Orchestra failures in the bounded output until read or evicted.
+        self.orchestra_reveal = true;
+        capture(format!("\n{message}\n").as_bytes(), log.clone());
+    }
+
+    fn complete_orchestra(
+        &mut self,
+        log: &Log,
+        project_revision: u32,
+        result: Result<OrchestraApplied, DeliveryError>,
+    ) -> Result<(), String> {
+        let detail = match result {
+            Ok(OrchestraApplied::Unchanged) => "definition unchanged".to_owned(),
+            Ok(OrchestraApplied::Applied {
+                request,
+                revision,
+                frame,
+                ..
+            }) => format!(
+                "applied definition {revision} at frame {frame} for subsequent notes (request {request})"
+            ),
+            Err(DeliveryError::Unresolved(error)) => {
+                return Err(format!(
+                    "Orchestra replacement could not be confirmed. Play again. {error}"
+                ));
+            }
+            Err(error) => {
+                self.orchestra_failure(log, format!("Orchestra project revision {project_revision} could not apply. The previous definition continues. Play again to hear the edit. {error}"));
+                return Ok(());
+            }
+        };
+        notice(
+            log,
+            format!("Orchestra project revision {project_revision} · {detail}"),
+        );
+        Ok(())
     }
 
     fn complete(
@@ -242,9 +350,40 @@ mod tests {
         assert!(schedule.lock().pending.is_empty());
         doc.replay(&undo.inverse).unwrap();
         // The next audible snapshot may follow two unpublished revisions.
-        schedule.submit(&doc, &Log::default()).unwrap();
+        schedule
+            .submit(&doc, LiveEdit::ScheduledNoteMove, &Log::default())
+            .unwrap();
         assert_eq!(schedule.lock().pending.len(), 1);
-        assert!(schedule.submit(&doc, &Log::default()).is_err());
+        assert!(
+            schedule
+                .submit(&doc, LiveEdit::ScheduledNoteMove, &Log::default())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn successful_note_move_does_not_clear_orchestra_failure() {
+        let schedule = Schedule::new("owner", 1);
+        let log = Log::default();
+        schedule
+            .lock()
+            .complete_orchestra(&log, 2, Err(DeliveryError::Rejected("body refused".into())))
+            .unwrap();
+        schedule
+            .lock()
+            .complete(
+                &log,
+                3,
+                Ok(ScheduledApplied {
+                    revision: 3,
+                    frame: 256,
+                }),
+            )
+            .unwrap();
+        assert!(schedule.take_notice());
+        assert!(!schedule.take_notice());
+        let message = log.lock().unwrap().snapshot().unwrap();
+        assert!(message.contains("applied revision 3") && message.contains("body refused"));
     }
 
     #[test]

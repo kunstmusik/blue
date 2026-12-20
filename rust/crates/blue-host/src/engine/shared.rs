@@ -25,6 +25,33 @@ pub struct ScheduledState {
     pub ksmps: u32,
     pub transport: ScheduledTransport,
     pub output: Vec<u8>,
+    pub orchestra: Option<OrchestraState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrchestraApplied {
+    Unchanged,
+    Applied {
+        request: u64,
+        revision: u64,
+        frame: u64,
+        order: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrchestraRollback {
+    pub request: u64,
+    pub frame: u64,
+    pub target: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrchestraState {
+    pub revision: u64,
+    /// Request supplying the current voice. Zero means the startup voice.
+    pub sounding_request: u64,
+    pub last_rollback: Option<OrchestraRollback>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
