@@ -60,6 +60,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::PatternGrid(p) => p.op.label(),
             ProjectOperation::PianoRoll(p) => p.op.label(),
             ProjectOperation::Structure(p) => p.op.label(),
+            ProjectOperation::Freeze(p) => p.label(),
             ProjectOperation::Selection(p) => p.op.label(),
         };
         Self::Operation(Box::new(edit), label)
@@ -483,6 +484,7 @@ impl ProjectEditor {
                         | ChangeKind::ScoreTiming
                         | ChangeKind::MixerAndScore
                         | ChangeKind::ObjectProperties
+                        | ChangeKind::Freeze { .. }
                         | ChangeKind::Placement
                         | ChangeKind::AutomationRange {
                             placements: true,
@@ -551,7 +553,12 @@ impl ProjectEditor {
             }
             match &outcome.change {
                 Some(ChangeKind::Structure(change)) => self.reconcile_structure(change, window, cx),
-                Some(ChangeKind::Selection(_)) if !shared => {
+                Some(ChangeKind::Freeze {
+                    text_target: Some(_),
+                })
+                | Some(ChangeKind::Selection(_))
+                    if !shared =>
+                {
                     self.restore_score_selection(outcome.previous_editor, window, cx)
                 }
                 Some(ChangeKind::Placement)

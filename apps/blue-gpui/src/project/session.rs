@@ -366,6 +366,7 @@ impl ProjectSession {
                 ChangeKind::Text { score: true, .. }
                     | ChangeKind::ScoreTiming
                     | ChangeKind::ObjectProperties
+                    | ChangeKind::Freeze { .. }
                     | ChangeKind::Structure(_)
                     | ChangeKind::Selection(_)
             )

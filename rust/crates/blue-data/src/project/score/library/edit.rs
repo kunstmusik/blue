@@ -281,31 +281,39 @@ pub(in crate::project::score) fn prepare_shared_placement(
             return Err(EditError::InvalidSharedSoundObjectReference);
         }
         let instance = shared_instance(id, definition, start);
-        let node = validate_placement(score, path, &instance)?;
-        let ids = definition_indices(score);
-        let height = validate_references(
-            score,
-            &instance,
-            &node,
-            &ids,
-            &mut vec![None; ids.len()],
-            false,
-        )?;
-        // Loading starts from the root PolyObject. Include it and every
-        // containing placement in the expansion depth of the new Instance.
-        let poly_ancestors = if matches!(score.groups.get(path[0]), Some(Group::Poly(_))) {
-            path.len() / 2
-        } else {
-            0
-        };
-        if poly_ancestors + height > MAX_REFERENCE_DEPTH {
-            return Err(EditError::InvalidSharedSoundObjectReference);
-        }
+        validate_placement_references(score, path, &instance)?;
         Ok(instance)
     } else {
         ensure_detached(definition)?;
         prepare_detached_placement(score, path, start, definition.clone())
     }
+}
+
+pub(in crate::project::score) fn validate_placement_references(
+    score: &Score,
+    layer: &[usize],
+    object: &Object,
+) -> Result<(), EditError> {
+    let node = validate_placement(score, layer, object)?;
+    let ids = definition_indices(score);
+    let height = validate_references(
+        score,
+        object,
+        &node,
+        &ids,
+        &mut vec![None; ids.len()],
+        false,
+    )?;
+    // The loader counts the root PolyObject and each containing placement.
+    let poly_ancestors = if matches!(score.groups.get(layer[0]), Some(Group::Poly(_))) {
+        layer.len() / 2
+    } else {
+        0
+    };
+    if poly_ancestors + height > MAX_REFERENCE_DEPTH {
+        return Err(EditError::InvalidSharedSoundObjectReference);
+    }
+    Ok(())
 }
 
 pub(in crate::project::score) fn prepare_standalone_placement(

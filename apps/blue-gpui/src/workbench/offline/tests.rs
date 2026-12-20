@@ -1,4 +1,5 @@
 mod authoring;
+use crate::test_support::stereo_pcm16;
 
 use super::{Export, Job, Playback, ProjectDocument, ProjectProperties};
 use crate::test_support::{SINE, open_score};
@@ -134,38 +135,6 @@ fn real_offline_wave_has_disk_sample_rate_pitch_and_silence() {
             "Expected {expected} upward crossings, got {crosses}"
         );
     }
-}
-
-fn stereo_pcm16(wav: &[u8]) -> (u32, Vec<i16>) {
-    assert_eq!(&wav[..4], b"RIFF");
-    assert_eq!(&wav[8..12], b"WAVE");
-    let field = |start| u32::from_le_bytes(wav[start..start + 4].try_into().unwrap());
-    let mut chunk = 12;
-    let mut format = None;
-    let data = loop {
-        let end = chunk + 8 + field(chunk + 4) as usize;
-        match &wav[chunk..chunk + 4] {
-            b"fmt " => format = Some(chunk + 8),
-            b"data" => break &wav[chunk + 8..end],
-            _ => {}
-        }
-        chunk = end + end % 2;
-    };
-    let format = format.unwrap();
-    assert_eq!(&wav[format + 2..format + 4], &2_u16.to_le_bytes());
-    let rate = field(format + 4);
-    assert_eq!(&wav[format + 14..format + 16], &16_u16.to_le_bytes());
-    let samples = data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|frame| {
-            let left = i16::from_le_bytes([frame[0], frame[1]]);
-            assert_eq!(left, i16::from_le_bytes([frame[2], frame[3]]));
-            left
-        })
-        .collect::<Vec<_>>();
-    (rate, samples)
 }
 
 #[cfg(unix)]

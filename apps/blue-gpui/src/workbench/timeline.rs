@@ -38,6 +38,7 @@ use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
 };
+pub(super) use structure::FreezeRequest;
 use structure::StructureMenu;
 pub(super) use timing::{TimingMap, TimingRequest};
 
@@ -266,6 +267,7 @@ pub(super) struct Navigate(pub Option<PlacementKey>);
 impl EventEmitter<Navigate> for Timeline {}
 impl EventEmitter<SelectScores> for Timeline {}
 impl EventEmitter<ClipboardCommand> for Timeline {}
+impl EventEmitter<FreezeRequest> for Timeline {}
 impl EventEmitter<ProjectOperation> for Timeline {}
 
 // These indices address a view within one immutable placement snapshot.

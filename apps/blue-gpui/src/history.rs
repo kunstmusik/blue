@@ -137,7 +137,28 @@ struct Step {
     label: &'static str,
 }
 
+pub(crate) fn freeze_number(path: &str) -> Option<u64> {
+    let name = path.rsplit(['/', '\\']).next()?;
+    let (prefix, tail) = name.split_at_checked(6)?;
+    if !prefix.eq_ignore_ascii_case("freeze") {
+        return None;
+    }
+    tail.split_once('.')?.0.parse().ok()
+}
+
+fn referenced_freeze(document: &ProjectDocument) -> Option<u64> {
+    document
+        .project()?
+        .stored_audio_paths()
+        .into_iter()
+        .filter_map(freeze_number)
+        .max()
+}
+
 pub struct ProjectHistory {
+    // A missing file can still be named by the saved project or an inverse.
+    // This high-water mark never rewinds when undoing or branching.
+    highest_freeze: Option<u64>,
     document: ProjectDocument,
     undo: Vec<Step>,
     redo: Vec<Step>,
@@ -148,10 +169,15 @@ impl ProjectHistory {
     pub fn new(document: ProjectDocument) -> Self {
         Self {
             saved: Some(document.history_state()),
+            highest_freeze: referenced_freeze(&document),
             document,
             undo: vec![],
             redo: vec![],
         }
+    }
+
+    pub(crate) fn highest_freeze(&self) -> Option<u64> {
+        self.highest_freeze
     }
 
     pub(crate) fn unsaved(document: ProjectDocument) -> Self {
@@ -222,6 +248,15 @@ impl ProjectHistory {
         let Some(change) = self.document.submit(operation)? else {
             return Ok(None);
         };
+        if matches!(
+            change.kind,
+            ChangeKind::Freeze { .. }
+                | ChangeKind::Clips
+                | ChangeKind::Structure(_)
+                | ChangeKind::Selection(_)
+        ) {
+            self.highest_freeze = self.highest_freeze.max(referenced_freeze(&self.document));
+        }
         let label = match change.kind {
             ChangeKind::Text {
                 title,
@@ -247,6 +282,7 @@ impl ProjectHistory {
             | ChangeKind::Transport
             | ChangeKind::Arrangement(_)
             | ChangeKind::ObjectProperties
+            | ChangeKind::Freeze { .. }
             | ChangeKind::PatternGrid
             | ChangeKind::PianoRoll
             | ChangeKind::PatternRows { .. }
@@ -265,6 +301,29 @@ impl ProjectHistory {
             ChangeKind::Selection(SelectionChange::SharedDefinition { .. }) => None,
             ChangeKind::Selection(change) => {
                 Some(Box::new(ScoreSelection::new(selection, editor, change)))
+            }
+            ChangeKind::Freeze {
+                text_target: Some(id),
+            } => {
+                let restored = self
+                    .document
+                    .score_targets()
+                    .iter()
+                    .any(|target| &target.id == id);
+                let after = if restored {
+                    vec![id.clone()]
+                } else {
+                    selection
+                        .iter()
+                        .filter(|target| *target != id)
+                        .cloned()
+                        .collect()
+                };
+                Some(Box::new(ScoreSelection {
+                    before: selection.to_vec(),
+                    previous_editor: editor.filter(|_| selection.is_empty()).map(str::to_owned),
+                    after,
+                }))
             }
             ChangeKind::Placement => retarget.map(|id| {
                 Box::new(ScoreSelection {

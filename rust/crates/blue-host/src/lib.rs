@@ -284,11 +284,29 @@ fn wav(file: &mut (impl Read + Seek), len: u64) -> io::Result<(u32, u32, u64)> {
     read_wave(file, len, false)
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct RenderWave {
+    pub channels: u32,
+    pub sample_rate: u32,
+    pub frames: u64,
+}
+
+impl RenderWave {
+    pub fn seconds(self) -> f64 {
+        self.frames as f64 / f64::from(self.sample_rate)
+    }
+}
+
 /// Verify the ordinary 16-bit PCM RIFF file produced by a one-shot render.
-pub fn validate_render_wave(mut file: &File) -> io::Result<()> {
+pub fn validate_render_wave(mut file: &File) -> io::Result<RenderWave> {
     let len = file.metadata()?.len();
     file.seek(SeekFrom::Start(0))?;
-    read_wave(&mut file, len, true).map(|_| ())
+    let (channels, sample_rate, frames) = read_wave(&mut file, len, true)?;
+    Ok(RenderWave {
+        channels,
+        sample_rate,
+        frames,
+    })
 }
 
 fn read_wave(
@@ -337,7 +355,7 @@ fn read_wave(
                 let rate = u32::from_le_bytes(fmt[4..8].try_into().unwrap());
                 let align = word(12);
                 let bits = word(14);
-                let supported = if managed_render {
+                let supported = if managed_render || word(0) == 0xfffe {
                     bits == 16
                         && match word(0) {
                             1 => true,
@@ -507,6 +525,23 @@ mod tests {
                 .contains("cancelled")
         );
         assert!(compile(&load(SINE), true, &options).is_err());
+    }
+
+    #[test]
+    fn managed_extensible_stereo_pcm_is_readable_after_freeze() {
+        let mut bytes = b"RIFF\x40\0\0\0WAVEfmt \x28\0\0\0\xfe\xff\x02\0".to_vec();
+        bytes.extend_from_slice(&44100_u32.to_le_bytes());
+        bytes.extend_from_slice(&176400_u32.to_le_bytes());
+        bytes.extend_from_slice(b"\x04\0\x10\0\x16\0\x10\0\x03\0\0\0");
+        bytes.extend_from_slice(&[1, 0, 0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113]);
+        bytes.extend_from_slice(b"data\x04\0\0\0\0\0\0\0");
+        for managed in [true, false] {
+            let mut cursor = std::io::Cursor::new(&bytes);
+            assert_eq!(
+                read_wave(&mut cursor, bytes.len() as u64, managed).unwrap(),
+                (2, 44100, 1)
+            );
+        }
     }
 
     #[test]

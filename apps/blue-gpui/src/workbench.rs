@@ -4,6 +4,7 @@ mod dock_commands;
 mod drafts;
 mod frame_actions;
 mod frames;
+mod freeze;
 mod geometry;
 mod inspector;
 mod libraries;

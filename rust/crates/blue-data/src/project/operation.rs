@@ -13,7 +13,7 @@ use super::{
     opcode::{ProjectOpcodeAction, ProjectOpcodeText},
     properties::ProjectPropertiesChange,
     score::{
-        automation_range::AutomationRangeAction, layers::LayerAction,
+        automation_range::AutomationRangeAction, freeze::FreezeReplacement, layers::LayerAction,
         object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
         piano::PianoRollAction, placement::PlacementAction, selection::SelectionAction,
         structure::StructureAction,
@@ -100,6 +100,7 @@ pub enum ProjectOperation {
     Transport(TransportPatch),
     ScoreTiming(super::ScoreTimingPatch),
     Structure(super::StructurePatch),
+    Freeze(super::FreezePatch),
     Placement(super::PlacementPatch),
     Marker(super::MarkerPatch),
     Automation(super::AutomationPatch),
@@ -142,6 +143,9 @@ pub enum ChangeKind {
     Selection(super::SelectionChange),
     Layer,
     ObjectProperties,
+    Freeze {
+        text_target: Option<String>,
+    },
     PatternGrid,
     PianoRoll,
     PatternRows {
@@ -204,6 +208,10 @@ enum UndoOperation {
     Transport(RenderRange),
     ScoreTiming(TimingAction),
     Structure(StructureAction),
+    Freeze {
+        target: String,
+        replacement: FreezeReplacement,
+    },
     Selection(SelectionAction),
     Placement {
         target: String,
@@ -371,6 +379,14 @@ impl ProjectOperation {
                 patch.revision,
                 UndoOperation::Selection(SelectionAction::Edit(patch.op)),
             ),
+            Self::Freeze(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::Freeze {
+                    target: patch.target,
+                    replacement: patch.replacement,
+                },
+            ),
             Self::Structure(patch) => (
                 patch.document,
                 patch.revision,
@@ -391,8 +407,15 @@ impl ProjectDocument {
         &mut self,
         operation: ProjectOperation,
     ) -> Result<Option<ProjectChange>, EditError> {
+        // A prepared Freeze holds values from its source snapshot. Cloned
+        // documents can diverge while retaining the same ID and revision.
+        let wrong_freeze_state = matches!(&operation, ProjectOperation::Freeze(patch)
+            if patch.history_state != self.history_state);
         let (document, revision, operation) = operation.into_parts();
         let next = self.checked_revision(&document, Some(revision))?;
+        if wrong_freeze_state {
+            return Err(EditError::HistoryStateMismatch);
+        }
         self.transition(document, next, operation, None)
     }
 
@@ -460,6 +483,10 @@ impl ProjectDocument {
             UndoOperation::Mixer(action) => self.swap_mixer(action)?,
             UndoOperation::Placement { target, action } => self.swap_placement(target, action)?,
             UndoOperation::Structure(action) => self.swap_structure(action)?,
+            UndoOperation::Freeze {
+                target,
+                replacement,
+            } => self.swap_freeze(target, replacement)?,
             UndoOperation::Selection(action) => self.swap_selection(action)?,
             UndoOperation::Layer { target, action } => self.swap_layer(target, action)?,
             UndoOperation::ObjectProperties { target, action } => {

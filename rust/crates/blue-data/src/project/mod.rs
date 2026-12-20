@@ -452,3 +452,5 @@ impl BlueData {
         w.finish()
     }
 }
+
+pub use score::freeze::{FreezeMode, FreezePatch};

@@ -356,6 +356,18 @@ fn scrolling_away_from_a_menu_revokes_it_even_after_scrolling_back(cx: &mut Test
 }
 
 #[gpui::test]
+fn freeze_from_project_window_requires_an_explicit_audio_root(cx: &mut TestAppContext) {
+    let (_dir, _shell, project, mut view) = setup(cx, crate::test_support::SINE);
+    let from = view.debug_bounds(FIRST).unwrap().center();
+    right_click(&mut view, from);
+    click(&mut view, "score-freeze");
+    view.run_until_parked();
+    assert!(cx.pending_prompt().unwrap().1.contains("--audio-root"));
+    cx.simulate_prompt_answer("OK");
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}
+
+#[gpui::test]
 fn clicking_duplicate_in_the_popup_updates_preview_and_invalidates_playback(
     cx: &mut TestAppContext,
 ) {

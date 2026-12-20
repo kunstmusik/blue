@@ -4,7 +4,7 @@ use super::{Playback, Workbench, files};
 use crate::{
     engine::{
         Log,
-        offline::{Cancellation, Destination, stage_wave},
+        offline::{Cancellation, Destination, StagedWave, stage_wave},
     },
     style::{palette, unit},
 };
@@ -119,9 +119,42 @@ pub(super) struct Job {
     log: Log,
 }
 
+pub(super) struct Run {
+    pub(super) title: &'static str,
+    pub(super) path: PathBuf,
+    pub(super) job: Arc<Job>,
+    pub(super) worker: thread::JoinHandle<WorkerResult>,
+}
+
 impl Job {
     pub(super) fn cancel(&self) {
         self.cancel.request();
+    }
+
+    pub(super) fn stage(
+        &self,
+        csd: &str,
+        cwd: &Path,
+        destination: Destination,
+        message_level: u8,
+    ) -> io::Result<StagedWave> {
+        self.rendering.store(true, Ordering::Release);
+        stage_wave(
+            csd,
+            cwd,
+            destination,
+            message_level,
+            &self.cancel,
+            self.log.clone(),
+            |seconds| {
+                self.micros
+                    .store((seconds * 1_000_000.) as u64, Ordering::Relaxed);
+            },
+        )
+    }
+
+    pub(super) fn cancellation(&self) -> &Cancellation {
+        &self.cancel
     }
 
     fn run(
@@ -175,31 +208,27 @@ impl Job {
                 temporary.path()
             }
         };
-        self.rendering.store(true, Ordering::Release);
-        stage_wave(
-            &csd,
-            cwd,
-            destination,
-            message_level,
-            &self.cancel,
-            self.log.clone(),
-            |seconds| {
-                self.micros
-                    .store((seconds * 1_000_000.) as u64, Ordering::Relaxed);
-            },
-        )
-        .and_then(|staged| {
-            #[cfg(test)]
-            if let Some(before) = self.before_wave_publication.lock().unwrap().take() {
-                before(&self.cancel)?;
-            }
-            staged.publish(&self.cancel)
-        })
-        .map_err(output_error)
+        self.stage(&csd, cwd, destination, message_level)
+            .and_then(|staged| {
+                #[cfg(test)]
+                if let Some(before) = self.before_wave_publication.lock().unwrap().take() {
+                    before(&self.cancel)?;
+                }
+                staged.publish(&self.cancel)
+            })
+            .map_err(output_error)
     }
 }
 
-type WorkerResult = Result<PathBuf, String>;
+pub(super) enum Completed {
+    Export(PathBuf),
+    Freeze {
+        filename: String,
+        staged: Box<StagedWave>,
+    },
+}
+
+type WorkerResult = Result<Completed, String>;
 
 struct Worker {
     job: Arc<Job>,
@@ -410,17 +439,19 @@ impl Workbench {
         });
         let worker_job = job.clone();
         let destination = path.clone();
-        let thread = match thread::Builder::new()
+        let worker = match thread::Builder::new()
             .name("blue-disk-render".into())
             .spawn(move || {
-                worker_job.run(
-                    export,
-                    &destination,
-                    configured,
-                    directory.as_deref(),
-                    &document,
-                    host,
-                )
+                worker_job
+                    .run(
+                        export,
+                        &destination,
+                        configured,
+                        directory.as_deref(),
+                        &document,
+                        host,
+                    )
+                    .map(Completed::Export)
             }) {
             Ok(worker) => worker,
             Err(error) => {
@@ -428,9 +459,44 @@ impl Workbench {
                 return;
             }
         };
+        self.show_offline(
+            Run {
+                title: export.title(),
+                job,
+                path,
+                worker,
+            },
+            |_, complete, _, _| match complete {
+                Completed::Export(path) => Ok(path),
+                Completed::Freeze { .. } => Err("Unexpected Freeze result.".into()),
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn show_offline(
+        &mut self,
+        run: Run,
+        finish: impl FnOnce(
+            &mut Self,
+            Completed,
+            &mut Window,
+            &mut Context<Self>,
+        ) -> Result<PathBuf, String>
+        + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Run {
+            title,
+            path,
+            job,
+            worker,
+        } = run;
         cx.global_mut::<Workers>().active.push(Worker {
             job: job.clone(),
-            thread,
+            thread: worker,
         });
         self.offline = Some(job.clone());
         let restore = window.focused(cx);
@@ -439,7 +505,7 @@ impl Workbench {
             job: job.clone(),
             path,
             focus: cx.focus_handle(),
-            owner: parent,
+            owner: parent.clone(),
             restore,
             id: None,
             phase: "Generating disk CSD…".into(),
@@ -459,7 +525,7 @@ impl Workbench {
                 .rounded(unit(8.))
                 .bg(rgb(palette::POPOVER))
                 .border_color(rgba(palette::MENU_BORDER))
-                .title(export.title())
+                .title(title)
                 .close_button(false)
                 .overlay_closable(false)
                 .on_ok(|_, _, _| false)
@@ -491,8 +557,25 @@ impl Workbench {
                             let result = worker.thread.join().unwrap_or_else(|_| {
                                 Err("The disk render worker stopped unexpectedly.".into())
                             });
-                            let _ = host_window.update(cx, |_, _, cx| {
-                                dialog.update(cx, |status, cx| status.finish(result, cx))
+                            let _ = host_window.update(cx, |_, window, cx| {
+                                let result = result.and_then(|completed| {
+                                    parent
+                                        .update(cx, |workbench, cx| {
+                                            if !Self::owns_window(window, cx)
+                                                || !workbench.offline.as_ref().is_some_and(
+                                                    |current| Arc::ptr_eq(current, &job),
+                                                )
+                                            {
+                                                return Err(
+                                                    "The originating render is no longer active."
+                                                        .into(),
+                                                );
+                                            }
+                                            finish(workbench, completed, window, cx)
+                                        })
+                                        .map_err(|error| error.to_string())?
+                                });
+                                dialog.update(cx, |status, cx| status.finish(result, cx));
                             });
                             cx.update(|cx| {
                                 let workers = cx.global_mut::<Workers>();

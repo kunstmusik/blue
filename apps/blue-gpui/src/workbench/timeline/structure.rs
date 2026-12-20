@@ -5,7 +5,7 @@ use super::*;
 use crate::workbench::PanelKey;
 use crate::workbench::clips::{Drag as ClipsDrag, transfer as clips_transfer};
 use crate::workbench::library_transfer::{self, ProjectDrag, Transfer};
-use blue_data::project::StructureEdit;
+use blue_data::project::{FreezeMode, StructureEdit};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use std::{cell::Cell, rc::Rc};
 
@@ -19,6 +19,13 @@ pub(super) struct StructureScope {
     path: Vec<PlacementKey>,
     axis: Axis,
     selection: Rc<[String]>,
+}
+
+#[derive(Clone)]
+pub(in crate::workbench) struct FreezeRequest {
+    pub(in crate::workbench) target: String,
+    pub(in crate::workbench) mode: FreezeMode,
+    scope: StructureScope,
 }
 
 pub(super) enum StructureMenu {
@@ -149,11 +156,14 @@ impl Timeline {
     }
 
     fn structure_current(&self, scope: &StructureScope, window: &Window, cx: &App) -> bool {
+        self.curve_host(window, cx) && self.structure_context_current(scope, window, cx)
+    }
+
+    fn structure_context_current(&self, scope: &StructureScope, window: &Window, cx: &App) -> bool {
         let project = self.project.read(cx);
         self.placement_mode()
             && scope.host == window.window_handle()
             && Some(scope.root) == crate::window_content_id(window, cx)
-            && self.curve_host(window, cx)
             && project.inspected_object() == scope.inspected.as_ref()
             && self.path == scope.path
             && self.gesture.is_none()
@@ -165,6 +175,35 @@ impl Timeline {
             && project.transport().is_some_and(|t| {
                 t.patch.document == scope.document && t.patch.revision == scope.revision
             })
+    }
+
+    fn freeze_mode(&self, target: &str, window: &Window, cx: &App) -> Option<FreezeMode> {
+        if !window
+            .root::<gpui_kit::component::Root>()
+            .flatten()
+            .is_some_and(|root| {
+                crate::window_content(root.read(cx), cx)
+                    .downcast::<crate::workbench::Workbench>()
+                    .is_ok()
+            })
+        {
+            return None;
+        }
+        self.project
+            .read(cx)
+            .history()?
+            .document()
+            .freeze_mode(target)
+            .ok()
+    }
+
+    pub(in crate::workbench) fn freeze_current(
+        &self,
+        request: &FreezeRequest,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
+        self.structure_context_current(&request.scope, window, cx)
     }
 
     fn choose_structure(
@@ -406,7 +445,11 @@ impl Timeline {
                                 history.document().placed_sound_object_xml(target).is_ok()
                             });
                         let clips_copyable = s.clips_copy_source(target).is_some();
-                        if !copyable && !*removable && !clips_copyable {
+                        if !copyable
+                            && !*removable
+                            && !clips_copyable
+                            && s.freeze_mode(target, window, cx).is_none()
+                        {
                             return;
                         }
                         Choices::Placement {
@@ -578,6 +621,40 @@ impl Timeline {
                 )
             };
             let menu = menu.min_w(window.rem_size() * 11.);
+            let freeze = |menu: PopupMenu, target: &str| {
+                let Some(mode) = timeline
+                    .upgrade()
+                    .and_then(|s| s.read(cx).freeze_mode(target, window, cx))
+                else {
+                    return menu;
+                };
+                let request = FreezeRequest {
+                    target: target.to_owned(),
+                    mode,
+                    scope: menu_scope.clone(),
+                };
+                let timeline = timeline.clone();
+                let label = match mode {
+                    FreezeMode::Freeze => "Freeze SoundObject",
+                    FreezeMode::Unfreeze => "Unfreeze SoundObject",
+                };
+                menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        div().debug_selector(|| "score-freeze".into()).child(label)
+                    })
+                    .accessibility_label(label)
+                    .on_click(move |_, window, cx| {
+                        let _ = timeline.update(cx, |score, cx| {
+                            if score.structure_generation == generation
+                                && score.structure_current(&request.scope, window, cx)
+                            {
+                                score.structure_generation += 1;
+                                cx.emit(request.clone());
+                            }
+                        });
+                    }),
+                )
+            };
             match choices {
                 Choices::Placement {
                     target,
@@ -595,6 +672,7 @@ impl Timeline {
                     } else {
                         menu
                     };
+                    let menu = freeze(menu, &target);
                     let menu = copy_to_clips(menu, &target);
                     if !copyable && !clips_copyable {
                         return menu;
@@ -637,14 +715,21 @@ impl Timeline {
                 Choices::Object { targets, eligible } => {
                     let menu = if targets.len() == 1 {
                         let target = targets[0].clone();
-                        menu.item(item(
-                            "Duplicate",
-                            StructureEdit::Duplicate {
-                                target: target.clone(),
-                            },
-                        ))
-                        .separator()
-                        .item(item("Remove", StructureEdit::Delete { target }))
+                        let menu = menu
+                            .item(item(
+                                "Duplicate",
+                                StructureEdit::Duplicate {
+                                    target: target.clone(),
+                                },
+                            ))
+                            .separator()
+                            .item(item(
+                                "Remove",
+                                StructureEdit::Delete {
+                                    target: target.clone(),
+                                },
+                            ));
+                        freeze(menu, &target)
                     } else {
                         menu.item(clipboard("Remove", ScoreClipboardRequest::Delete, &targets))
                     };

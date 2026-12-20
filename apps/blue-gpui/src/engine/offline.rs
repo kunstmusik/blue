@@ -104,6 +104,12 @@ impl Destination {
         })
     }
 
+    pub(crate) fn directory(&self) -> &Path {
+        self.path
+            .parent()
+            .expect("absolute destination with a filename")
+    }
+
     fn verify_parent(&self) -> io::Result<()> {
         let directory = self.requested.with_file_name("").canonicalize()?;
         if self.path.parent() != Some(directory.as_path())
@@ -152,6 +158,7 @@ fn same_parent(expected: &fs::Metadata, actual: &fs::Metadata) -> bool {
 }
 
 pub(crate) struct StagedWave {
+    pub(crate) metadata: blue_host::RenderWave,
     file: TempPath,
     _directory: TempDir,
     destination: Destination,
@@ -191,15 +198,16 @@ pub(crate) fn stage_wave(
         .arg(&snapshot);
     perform(&mut command, cancellation, log, &mut progress)?;
     cancellation.check()?;
-    sync_wave(&path)?;
+    let metadata = sync_wave(&path)?;
     Ok(StagedWave {
+        metadata,
         file: TempPath::try_from_path(path)?,
         _directory: directory,
         destination,
     })
 }
 
-fn sync_wave(path: &Path) -> io::Result<()> {
+fn sync_wave(path: &Path) -> io::Result<blue_host::RenderWave> {
     // The engine has exited and the path is inside a private staging folder.
     // Verify the entry itself before opening it to reject links and special files.
     let regular_file = |metadata: &fs::Metadata| {
@@ -215,9 +223,10 @@ fn sync_wave(path: &Path) -> io::Result<()> {
     regular_file(&path.symlink_metadata()?)?;
     let file = OpenOptions::new().read(true).write(true).open(path)?;
     regular_file(&file.metadata()?)?;
-    blue_host::validate_render_wave(&file)
+    let metadata = blue_host::validate_render_wave(&file)
         .map_err(|error| io::Error::new(error.kind(), format!("Incomplete PCM WAV: {error}")))?;
-    file.sync_all()
+    file.sync_all()?;
+    Ok(metadata)
 }
 
 fn perform(

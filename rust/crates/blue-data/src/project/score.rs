@@ -4,6 +4,7 @@
 pub(super) mod automation;
 pub(super) mod automation_range;
 mod clips_transfer;
+pub(super) mod freeze;
 mod generators;
 mod group;
 pub(in crate::project) use clips_transfer::{ClipTrack, TrackItemRef};
@@ -178,6 +179,39 @@ impl super::BlueData {
             collect(root, &mut sources);
         }
         sources
+    }
+
+    /// Collect authored media references regardless of their current render
+    /// range, mute state or whether the file exists on the host.
+    pub fn stored_audio_paths(&self) -> HashSet<&str> {
+        use nodes::{ScoreNode, ScoreNodeKind};
+        fn collect<'a>(node: ScoreNode<'a>, paths: &mut HashSet<&'a str>) {
+            match node.0 {
+                ScoreNodeKind::Placement(Object {
+                    content: Content::Audio { file, .. } | Content::Frozen { file, .. },
+                    ..
+                }) => {
+                    paths.insert(file);
+                }
+                ScoreNodeKind::Clip { clip, .. } => {
+                    paths.insert(clip.file());
+                }
+                _ => {}
+            }
+            for child in node.stored_children() {
+                collect(child, paths);
+            }
+        }
+        let mut paths: HashSet<_> = self
+            .clips
+            .iter()
+            .flat_map(super::clips::Clips::audio)
+            .map(super::audio_clip::AudioClip::file)
+            .collect();
+        for root in self.stored_score_roots() {
+            collect(root, &mut paths);
+        }
+        paths
     }
 
     fn stored_score_roots(&self) -> impl Iterator<Item = nodes::ScoreNode<'_>> {

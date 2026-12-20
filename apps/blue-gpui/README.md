@@ -159,6 +159,15 @@ files untouched. The managed output is 16-bit PCM WAV. Clear advanced
 disk options and the complete override before rendering. Cancel before
 publication to discard the temporary output.
 
+To **Freeze** a single top-level GenericScore, PatternObject or supported
+Instance, save the project and open it with `--audio-root` set to its
+directory. Right-click the object in the main Score and choose **Freeze
+SoundObject**. Blue writes a new mono or stereo WAV beside the project.
+The initial profile excludes enabled Mixer processing, Global Score,
+always-on instruments and processed layers. **Unfreeze SoundObject** restores
+the original even if the WAV is missing. Undo and Unfreeze leave the
+recording on disk for other references and saved versions.
+
 Choose **File → Open CSD Demo** for the editable Glass.csd example. Supplying a
 UTF-8 source file opens just that file. **Play** uses the CSD buffer.
 The source status strip hides in very short windows to preserve editing space.

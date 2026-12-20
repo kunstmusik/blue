@@ -488,6 +488,16 @@ impl Generation<'_, '_> {
     }
 }
 
+fn media_window(duration: f64, start: f64, end: f64) -> Option<(f64, f64)> {
+    let from = start.max(0.);
+    let until = if end > 0. {
+        end.min(duration)
+    } else {
+        duration
+    };
+    (until > from).then_some((from, until))
+}
+
 impl Score {
     pub(in crate::project) fn render_notes(
         &self,
@@ -709,9 +719,18 @@ impl Score {
             };
             let mut events = self.generate(child, child_start, child_end, None, generation)?;
             retarget_track_events(&mut events, generation.track_instrument.as_deref());
-            if pos < start && matches!(&child.content, Content::Machine(m) if m.output == "AUDIO") {
+            let clipped_media = matches!(
+                &child.content,
+                Content::Audio { .. } | Content::Frozen { .. }
+            );
+            let machine_audio =
+                matches!(&child.content, Content::Machine(m) if m.output == "AUDIO");
+            if pos < start && (clipped_media || machine_audio) {
                 for note in &mut events {
                     if note.envelope.is_none() {
+                        // The clipped onset is exactly the window start.
+                        // Reconstructing it as pos + (start - pos) can round
+                        // below the window and get discarded during rebase.
                         note.set_start(start);
                     }
                 }
@@ -853,6 +872,30 @@ impl Score {
         result
     }
 
+    fn media_note(
+        &self,
+        timing: &super::SoundObjectFields,
+        from: f64,
+        until: f64,
+        media: crate::project::host::AudioSource,
+        post: &str,
+        generation: &mut Generation<'_, '_>,
+    ) -> Result<Note, CompileError> {
+        Ok(Note {
+            envelope: None,
+            private_instrument_target: true,
+            instrument: generation.voice(&timing.name, &media.path, media.channels, post, false)?,
+            start: finite(timing.start.beats + from)?,
+            duration: until - from,
+            p2: None,
+            p3: java_double(until - from),
+            tied: false,
+            fields: vec![number(
+                self.seek(generation.beat_origin + timing.start.beats, from)?,
+            )],
+        })
+    }
+
     fn generate_object(
         &self,
         object: &Object,
@@ -939,7 +982,7 @@ impl Score {
                 }
                 events
             }
-            Content::Zak { .. } | Content::Frozen { .. } => {
+            Content::Zak { .. } => {
                 return Err(CompileError::new(
                     "/blueData/score/soundObject",
                     format!(
@@ -1042,37 +1085,44 @@ impl Score {
             }
             Content::Comment(_) => return Ok(vec![]),
             Content::Audio { file, post } => {
-                let from = start.max(0.);
-                let until = if end > 0. {
-                    end.min(timing.duration.beats)
-                } else {
-                    timing.duration.beats
-                };
-                if until <= from {
+                let Some((from, until)) = media_window(timing.duration.beats, start, end) else {
                     return Ok(vec![]);
-                }
+                };
                 let media = generation
                     .session
                     .audio("/blueData/score/soundObject/soundFileName", file)?;
-                return Ok(vec![Note {
-                    envelope: None,
-                    private_instrument_target: true,
-                    instrument: generation.voice(
-                        &timing.name,
-                        &media.path,
-                        media.channels,
-                        post,
-                        false,
-                    )?,
-                    start: finite(timing.start.beats + from)?,
-                    duration: until - from,
-                    p2: None,
-                    p3: java_double(until - from),
-                    tied: false,
-                    fields: vec![number(
-                        self.seek(generation.beat_origin + timing.start.beats, from)?,
-                    )],
-                }]);
+                return Ok(vec![
+                    self.media_note(timing, from, until, media, post, generation)?,
+                ]);
+            }
+            Content::Frozen { file, channels, .. } => {
+                let Some((from, until)) = media_window(timing.duration.beats, start, end) else {
+                    return Ok(vec![]);
+                };
+                const PATH: &str = "/blueData/score/soundObject/frozenWaveFileName";
+                let media = generation.session.audio(PATH, file).map_err(|error| {
+                    CompileError::new(PATH, format!("FrozenSoundObject: {}", error.message))
+                })?;
+                if Some(i64::from(media.channels)) != *channels || media.channels > generation.count
+                {
+                    return Err(CompileError::new(
+                        PATH,
+                        "FrozenSoundObject: WAV channels do not match the stored channels or output configuration.",
+                    ));
+                }
+                let post = match media.channels {
+                    1 => "out aChannel1",
+                    2 => "outs aChannel1, aChannel2",
+                    _ => {
+                        return Err(CompileError::new(
+                            PATH,
+                            "FrozenSoundObject requires mono or stereo WAV.",
+                        ));
+                    }
+                };
+                return Ok(vec![
+                    self.media_note(timing, from, until, media, post, generation)?,
+                ]);
             }
             Content::Instance(id) if id == "null" => return Ok(vec![]),
             Content::Instance(id) => {

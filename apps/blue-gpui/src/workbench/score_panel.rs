@@ -388,7 +388,7 @@ impl Workbench {
         panel: PanelId,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> [Subscription; 10] {
+    ) -> [Subscription; 11] {
         [
             Self::subscribe_main(
                 cx,
@@ -449,6 +449,7 @@ impl Workbench {
                 },
             ),
             Self::subscribe_main(cx, score, window, Self::score_clipboard_command),
+            Self::subscribe_main(cx, score, window, Self::freeze_score_object),
             Self::subscribe_main(
                 cx,
                 score,
