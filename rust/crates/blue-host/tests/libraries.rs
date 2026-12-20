@@ -136,6 +136,100 @@ fn real_helper_round_trips_disposable_sqlite_profile() {
     reopened.close().unwrap();
 }
 
+#[test]
+#[ignore = "requires explicit BLUE_LIBRARY_NODE and BLUE_LIBRARY_HELPER paths"]
+fn real_helper_guards_library_edits_and_subtrees() {
+    let temp = TempProfile::new();
+    let profile = temp.paths();
+    fs::create_dir(&profile.legacy).unwrap();
+    let runtime = Runtime {
+        node: env::var_os("BLUE_LIBRARY_NODE").unwrap().into(),
+        helper: env::var_os("BLUE_LIBRARY_HELPER").unwrap().into(),
+    };
+    let open =
+        || Client::open(&runtime, &profile, Duration::from_secs(30), Arc::default()).unwrap();
+    let (mut client, initial) = open();
+    let root = client.get_root(LibraryType::Instrument).unwrap();
+    let source = client
+        .create_folder_at_revision(
+            LibraryType::Instrument,
+            &root.id,
+            "Source",
+            initial.content_revision,
+        )
+        .unwrap();
+    let (mut other, content) = open();
+    let item = client
+        .create_item_at_revision(
+            LibraryType::Instrument,
+            &source.id,
+            "Source Name",
+            INSTRUMENT,
+            content.content_revision,
+        )
+        .unwrap();
+
+    let draft = INSTRUMENT.replace("Pad 𝄞", "Embedded 𝄞");
+    let saved = client
+        .update_item(&item.id, item.revision, "Tree Name", &draft)
+        .unwrap();
+    assert_eq!(saved.display_name, "Tree Name");
+    assert_eq!(other.get_item_payload(&item.id).unwrap().payload_xml, draft);
+    assert!(matches!(
+        other.update_item(&item.id, item.revision, "Stale", INSTRUMENT),
+        Err(Error::Rejected(ref message)) if message.contains("Stale revision")
+    ));
+    assert!(matches!(
+        client.duplicate_node(&item.id, saved.revision, None, None, None, Some(content.content_revision)),
+        Err(Error::Rejected(ref message)) if message.contains("Stale library content revision")
+    ));
+    let revision = client.get_snapshot().unwrap().content_revision;
+    let copy = client
+        .duplicate_node(
+            &item.id,
+            saved.revision,
+            None,
+            Some(0),
+            None,
+            Some(revision),
+        )
+        .unwrap();
+    assert_ne!(copy.id, item.id);
+    assert_eq!(copy.sort_index, 0);
+    assert_eq!(other.get_item_payload(&copy.id).unwrap().payload_xml, draft);
+    let revision = client.get_snapshot().unwrap().content_revision;
+    let moved = client
+        .move_node(
+            &copy.id,
+            copy.revision,
+            &root.id,
+            u32::MAX,
+            Some(root.revision),
+            Some(revision),
+        )
+        .unwrap();
+    let revision = client.get_snapshot().unwrap().content_revision;
+    client
+        .reorder_node(&moved.id, moved.revision, 0, Some(revision))
+        .unwrap();
+    let confirmed_ids = client.list_descendant_node_ids(&source.id).unwrap();
+    let revision = client.get_snapshot().unwrap().content_revision;
+    assert!(matches!(
+        client.delete_node(&source.id, source.revision, std::slice::from_ref(&source.id), revision),
+        Err(Error::Rejected(ref message)) if message.contains("Stale folder contents")
+    ));
+    assert_eq!(
+        client
+            .delete_node(&source.id, source.revision, &confirmed_ids, revision)
+            .unwrap(),
+        confirmed_ids
+    );
+    assert!(matches!(other.get_node(&item.id), Err(Error::Rejected(_))));
+    assert_eq!(other.get_item_payload(&copy.id).unwrap().payload_xml, draft);
+    client.close().unwrap();
+    other.close().unwrap();
+}
+
 #[cfg(unix)]
 mod process {
     use super::*;
@@ -224,6 +318,88 @@ mod process {
         );
         assert!(matches!(client.get_snapshot(), Err(Error::Closed)));
         assert_reaped(&profile);
+    }
+
+    #[test]
+    fn malformed_item_save_reply_retires_the_client_with_an_unconfirmed_outcome() {
+        let temp = TempProfile::new();
+        let runtime = start(
+            &temp,
+            r#"IFS= read -r request
+printf '%s\n' '{"version":1,"id":2,"ok":true,"value":null}'"#,
+        );
+        let profile = temp.paths();
+        let (mut client, _) =
+            Client::open(&runtime, &profile, Duration::from_secs(5), Arc::default()).unwrap();
+        assert!(matches!(
+            client.update_item("id", 1, "Item", INSTRUMENT),
+            Err(Error::UnconfirmedMutation { operation: "updateItem", source })
+                if matches!(*source, Error::Protocol(_))
+        ));
+        assert!(matches!(client.get_snapshot(), Err(Error::Closed)));
+        assert_reaped(&profile);
+    }
+
+    #[test]
+    fn item_save_receipt_must_match_node_and_next_revision() {
+        for (node_id, revision) in [("other", 2), ("id", 1), ("id", 3)] {
+            let temp = TempProfile::new();
+            let reply = serde_json::json!({
+                "version": 1,
+                "id": 2,
+                "ok": true,
+                "value": {
+                    "id": node_id,
+                    "libraryType": "instrument",
+                    "nodeKind": "item",
+                    "parentId": "root",
+                    "displayName": "Item",
+                    "searchName": "item",
+                    "sortIndex": 0,
+                    "revision": revision,
+                    "createdAt": "",
+                    "updatedAt": "",
+                    "createdByImportBatchId": null,
+                }
+            });
+            let runtime = start(
+                &temp,
+                &format!("IFS= read -r request\nprintf '%s\\n' '{reply}'"),
+            );
+            let profile = temp.paths();
+            let (mut client, _) =
+                Client::open(&runtime, &profile, Duration::from_secs(5), Arc::default()).unwrap();
+            assert!(matches!(
+                client.update_item("id", 1, "Item", INSTRUMENT),
+                Err(Error::UnconfirmedMutation { operation: "updateItem", source })
+                    if matches!(*source, Error::Protocol(_))
+            ));
+            assert!(matches!(client.get_snapshot(), Err(Error::Closed)));
+            assert_reaped(&profile);
+        }
+    }
+
+    #[test]
+    fn deletion_receipt_must_match_the_confirmed_ids() {
+        let expected = ["child".into(), "id".into()];
+        for removed in [vec!["different", "id"], vec!["id", "id"], vec!["id"]] {
+            let temp = TempProfile::new();
+            let reply = serde_json::json!({ "version": 1, "id": 2, "ok": true, "value": removed });
+            let runtime = start(
+                &temp,
+                &format!("IFS= read -r request\nprintf '%s\\n' '{reply}'"),
+            );
+            let profile = temp.paths();
+            let (mut client, _) =
+                Client::open(&runtime, &profile, Duration::from_secs(5), Arc::default()).unwrap();
+            assert!(matches!(
+                client.delete_node("id", 1, &expected, 4),
+                Err(Error::UnconfirmedMutation { operation: "deleteNode", source })
+                    if matches!(*source, Error::Protocol(_))
+            ));
+            assert!(matches!(client.get_snapshot(), Err(Error::Closed)));
+            assert_reaped(&profile);
+        }
     }
 
     #[test]

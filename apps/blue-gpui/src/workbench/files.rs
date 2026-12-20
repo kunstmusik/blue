@@ -95,6 +95,10 @@ impl Workbench {
     }
 
     pub(super) fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.library_pending(cx) {
+            self.reveal_library_draft(window, cx);
+            return false;
+        }
         if !self.settle_timeline_edits(window, cx) {
             return false;
         }
@@ -106,7 +110,8 @@ impl Workbench {
                 p.update(cx, |p, cx| {
                     p.should_close(window, cx, move |cx| {
                         owner.upgrade().is_some_and(|w| {
-                            !w.read(cx).opcode_draft(cx)
+                            !w.read(cx).library_pending(cx)
+                                && !w.read(cx).opcode_draft(cx)
                                 && !w.read(cx).score_editor_draft(cx)
                                 && !w.read(cx).arrangement_editing(cx)
                                 && !w.read(cx).effect_editing(cx)

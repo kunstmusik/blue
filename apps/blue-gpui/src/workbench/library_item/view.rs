@@ -40,7 +40,11 @@ fn field(label: &str, value: &str) -> Div {
 }
 
 impl Render for Item {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.remount(window, cx);
+        if let (Some(content), Some(draft)) = (&self.content, &self.draft) {
+            return self.editor_view(content, draft, window, cx);
+        }
         let root = div()
             .size_full()
             .flex()
@@ -51,13 +55,23 @@ impl Render for Item {
             .track_focus(&self.focus)
             .text_color(rgb(palette::FOREGROUND))
             .text_size(unit(13.))
-            .bg(rgb(palette::BACKGROUND));
+            .bg(rgb(palette::BACKGROUND))
+            .when(!self.parked.is_empty(), |el| {
+                el.child(
+                    div()
+                        .id("parked-library-draft")
+                        .cursor_pointer()
+                        .child("Return to unsaved library item")
+                        .on_click(cx.listener(|item, _, window, cx| item.next_draft(window, cx))),
+                )
+            });
         let Some(content) = &self.content else {
             return root
                 .items_center()
                 .justify_center()
                 .text_color(rgb(palette::MUTED))
-                .child("Select a library item to preview.");
+                .child("Select a library item to preview.")
+                .into_any_element();
         };
         let p = &content.preview;
         let editor = &self.tabs[self.index].1;
@@ -177,5 +191,6 @@ impl Render for Item {
                         .text_size(cx.theme().mono_font_size),
                 ),
         )
+        .into_any_element()
     }
 }

@@ -35,6 +35,7 @@ before(async () => {
           contents: `
             export { UnifiedLibraryRepositoryClient } from './${electronLibrary}/repository-client';
             export { openUnifiedLibraryRepository } from './${electronLibrary}/startup';
+            export { UnifiedLibraryImportExportService } from './${electronLibrary}/import-export-service';
             export { classifyLibraryPayload, parseRawXmlDocument } from '@blue/data';
           `,
           resolveDir: root,
@@ -485,6 +486,22 @@ test('oversized display or search names are rejected before any mutation', async
   assert.deepEqual(await request('listChildren', root.id), [folder]);
 });
 
+test('folder creation and explicit renames apply the Electron tree name rule', async (t) => {
+  const paths = await profile();
+  const { request } = helper(t, paths);
+  const root = await request('getRoot', 'instrument');
+  const folder = { libraryType: 'instrument', parentId: root.id };
+  const created = await request('createFolder', { ...folder, displayName: '  Ｐａｄｓ  ' });
+  assert.equal(created.displayName, 'Pads');
+  const before = await request('getSnapshot');
+  for (const name of ['Ｆｏｏ／Ｘ', 'x' + String.fromCharCode(127), '𝄞'.repeat(128)]) {
+    await assert.rejects(request('createFolder', { ...folder, displayName: name }), /names/i);
+    await assert.rejects(request('renameNode', created.id, created.revision, name), /names/i);
+  }
+  assert.deepEqual(await request('getSnapshot'), before);
+  assert.deepEqual(await request('listChildren', root.id), [created]);
+});
+
 test('an item is rejected before mutation if its payload would exceed the reply limit', async (t) => {
   const paths = await profile();
   const { request } = helper(t, paths);
@@ -502,6 +519,22 @@ test('an item is rejected before mutation if its payload would exceed the reply 
   );
   assert.deepEqual(await request('getSnapshot'), snapshot);
   assert.deepEqual(await request('listChildren', root.id), []);
+
+  const item = await request('createItem', {
+    libraryType: 'instrument',
+    parentId: root.id,
+    displayName: 'Small display name',
+    payloadXml: instrumentXml,
+  });
+  const payload = await request('getItemPayload', item.id);
+  const beforeSave = await request('getSnapshot');
+  await assert.rejects(
+    request('updateItem', item.id, item.revision, 'Small display name', payloadXml),
+    /payload exceeds the 16 MiB reply limit/i,
+  );
+  assert.deepEqual(await request('getSnapshot'), beforeSave);
+  assert.deepEqual(await request('getItemPayload', item.id), payload);
+  assert.deepEqual(await request('getNode', item.id), item);
 });
 
 test('an oversized post-commit reply ends the connection without claiming the write failed', async (t) => {
@@ -577,4 +610,269 @@ test('the helper distribution names its exact third-party bundles and supplies t
       assert.ok((await readFile(join(licenseDir, path), 'utf8')).length > 0);
     }
   }
+});
+
+test('library saves replace typed metadata and retain independent names and draft bytes', async (t) => {
+  const paths = await profile();
+  const fromElectron = await electronClient(t, paths);
+  const { request } = helper(t, paths);
+  await request('getSnapshot');
+  const resources = [
+    ['instrument', instrumentXml, instrumentXml.replace('Pad 𝄞', 'Embedded')],
+    [
+      'effect',
+      '<effect><name>Initial</name><code>aout1 = ain1</code></effect>',
+      '<effect><name>Embedded</name><numOuts>1</numOuts><code>aout1 = ain1 * 0.5</code></effect>',
+    ],
+    [
+      'udo',
+      '<udo><opcodeName>Initial</opcodeName><outTypes>0</outTypes></udo>',
+      '<udo><opcodeName>Embedded</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes></udo>',
+    ],
+    [
+      'soundObject',
+      '<soundObject type="GenericScore"><name>Initial</name><score>i1 0 1</score></soundObject>',
+      '<soundObject type="GenericScore"><name>Embedded</name><score>i1 0 2</score></soundObject>',
+    ],
+  ];
+  for (const [libraryType, original, changed] of resources) {
+    const root = await request('getRoot', libraryType);
+    const item = await request('createItem', {
+      libraryType,
+      parentId: root.id,
+      displayName: 'Tree Name',
+      payloadXml: original,
+    });
+    const oldPayload = await fromElectron.getItemPayload(item.id);
+    const baseline =
+      libraryType === 'udo'
+        ? await fromElectron.updateItemPayload(item.id, item.revision, {
+            ...oldPayload,
+            objectType: 'blue.udo.UserDefinedOpcode',
+          })
+        : item;
+    const draft = '\n<!-- leading comment -->\n' + changed + '\n';
+    const saved = await request('updateItem', item.id, baseline.revision, '  Tree Name  ', draft);
+    assert.equal(saved.id, item.id);
+    assert.equal(saved.revision, baseline.revision + 1);
+    assert.equal(saved.displayName, 'Tree Name');
+    assert.deepEqual(await fromElectron.getNode(item.id), saved);
+    const payload = await fromElectron.getItemPayload(item.id);
+    assert.equal(payload.payloadXml, draft);
+    assert.equal(payload.embeddedName, 'Embedded');
+    assert.deepEqual(payload.preview.name, { state: 'available', value: 'Embedded' });
+    assert.notEqual(payload.rawHash, oldPayload.rawHash);
+    assert.notEqual(payload.canonicalContentHash, oldPayload.canonicalContentHash);
+    const classified = electron.classifyLibraryPayload(
+      libraryType,
+      electron.parseRawXmlDocument(changed).root,
+    );
+    assert.equal(payload.canonicalContentHash, classified.canonicalContentHash);
+    assert.equal(payload.objectType, classified.objectType);
+    const fromEditor = await fromElectron.renameNode(saved.id, saved.revision, 'Electron name');
+    const beforeReject = await fromElectron.getSnapshot();
+    for (const [rev, xml, error] of [
+      [saved.revision, draft, /stale revision/i],
+      [fromEditor.revision, '<nothing/>', /unsupported/i],
+      [fromEditor.revision, '<?xml version="1.0"?>\n' + changed, /XML declaration/i],
+      [fromEditor.revision, '\uFEFF' + changed, /byte order mark/i],
+    ]) {
+      await assert.rejects(request('updateItem', item.id, rev, 'Other tree name', xml), error);
+    }
+    assert.deepEqual(await fromElectron.getNode(item.id), fromEditor);
+    assert.deepEqual(await fromElectron.getItemPayload(item.id), payload);
+    assert.deepEqual(await fromElectron.getSnapshot(), beforeReject);
+    const exportPath = join(paths.legacyConfigurationDirectory, libraryType + '-saved.xml');
+    const service = new electron.UnifiedLibraryImportExportService(fromElectron);
+    try {
+      assert.equal(await service.exportCurrent(libraryType, exportPath), true);
+      const exported = await readFile(exportPath, 'utf8');
+      assert.ok(exported.includes(draft));
+      electron.parseRawXmlDocument(exported);
+    } finally {
+      service.dispose();
+    }
+  }
+
+  const root = await fromElectron.getRoot('soundObject');
+  const archived = await fromElectron.createItem({
+    libraryType: 'soundObject',
+    parentId: root.id,
+    displayName: 'Archived',
+    payload: {
+      embeddedName: 'Archive',
+      objectType: 'missing.Placeholder',
+      supportStatus: 'unsupported',
+      supportReasonCode: 'unknown-type',
+      supportMessage: 'Original is retained',
+      payloadXml: unknownXml,
+      rawHash: 'raw',
+      canonicalContentHash: 'raw',
+      serializerRevision: null,
+      preview: {},
+      dependencies: {},
+      metadataRevision: 1,
+    },
+  });
+  await assert.rejects(
+    request('updateItem', archived.id, archived.revision, 'Replace', resources[3][2]),
+    /read-only/i,
+  );
+  assert.equal((await fromElectron.getItemPayload(archived.id)).payloadXml, unknownXml);
+  const [supported] = (await fromElectron.listChildren(root.id)).filter(
+    ({ id }) => id !== archived.id,
+  );
+  await assert.rejects(
+    request(
+      'updateItem',
+      supported.id,
+      supported.revision,
+      supported.displayName,
+      '<soundObject type="Comment"><commentText>New kind</commentText></soundObject>',
+    ),
+    /type cannot change/i,
+  );
+});
+
+test('organizing shared libraries checks selected revisions and keeps duplicate contents independent', async (t) => {
+  const paths = await profile();
+  const fromElectron = await electronClient(t, paths);
+  const { request } = helper(t, paths);
+  const before = await request('getSnapshot');
+  const root = await request('getRoot', 'instrument');
+  const types = { libraryType: 'instrument', parentId: root.id };
+  const source = await request('createFolder', {
+    ...types,
+    displayName: 'Source',
+    expectedContentRevision: before.contentRevision,
+  });
+  const revision = async () => (await request('getSnapshot')).contentRevision;
+  await assert.rejects(
+    request('createFolder', {
+      ...types,
+      displayName: 'Stale folder',
+      expectedContentRevision: before.contentRevision,
+    }),
+    /stale library content revision/i,
+  );
+  const child = await request('createFolder', {
+    ...types,
+    parentId: source.id,
+    displayName: 'Nested',
+    expectedContentRevision: await revision(),
+  });
+  const target = await fromElectron.createFolder({ ...types, displayName: 'Target' });
+  const item = await request('createItem', {
+    ...types,
+    parentId: child.id,
+    displayName: 'Item',
+    payloadXml: instrumentXml,
+    expectedContentRevision: await revision(),
+  });
+  const unchanged = await revision();
+  await assert.rejects(
+    request('moveNode', source.id, source.revision, source.id, 0, null, unchanged),
+    /itself or its descendant/i,
+  );
+  await assert.rejects(
+    fromElectron.moveNode(source.id, source.revision, child.id, 0),
+    /itself or its descendant/i,
+  );
+  await assert.rejects(
+    request('duplicateNode', source.id, source.revision, child.id, null, null, unchanged),
+    /itself or its descendant/i,
+  );
+  await assert.rejects(
+    fromElectron.duplicateNode(source.id, source.revision, source.id),
+    /itself or its descendant/i,
+  );
+  assert.equal(await revision(), unchanged);
+
+  const duplicate = await request(
+    'duplicateNode',
+    source.id,
+    source.revision,
+    root.id,
+    0,
+    root.revision,
+    unchanged,
+  );
+  assert.notEqual(duplicate.id, source.id);
+  assert.equal(duplicate.sortIndex, 0);
+  assert.deepEqual(await fromElectron.getNode(duplicate.id), duplicate);
+  const [copiedFolder] = await fromElectron.listChildren(duplicate.id);
+  const [copy] = await fromElectron.listChildren(copiedFolder.id);
+  assert.notEqual(copy.id, item.id);
+  assert.equal((await fromElectron.getItemPayload(copy.id)).payloadXml, instrumentXml);
+  const saved = await request(
+    'updateItem',
+    copy.id,
+    copy.revision,
+    'Copy',
+    instrumentXml.replace('out 0', 'out 1'),
+  );
+  assert.equal((await fromElectron.getItemPayload(item.id)).payloadXml, instrumentXml);
+  assert.match((await fromElectron.getItemPayload(copy.id)).payloadXml, /out 1/);
+
+  await assert.rejects(
+    request('moveNode', item.id, item.revision, target.id, 0, target.revision, unchanged),
+    /stale library content revision/i,
+  );
+  const renamedTarget = await fromElectron.renameNode(target.id, target.revision, 'Destination');
+  await assert.rejects(
+    request('moveNode', item.id, item.revision, target.id, 0, target.revision, await revision()),
+    /stale destination revision/i,
+  );
+  const moved = await request(
+    'moveNode',
+    item.id,
+    item.revision,
+    target.id,
+    0xffffffff,
+    renamedTarget.revision,
+    await revision(),
+  );
+  assert.equal(moved.parentId, target.id);
+  assert.deepEqual(await fromElectron.listChildren(target.id), [moved]);
+  assert.deepEqual(await fromElectron.listChildren(child.id), []);
+  const reordered = await request(
+    'reorderNode',
+    target.id,
+    renamedTarget.revision,
+    0,
+    await revision(),
+  );
+  assert.equal((await fromElectron.listChildren(root.id))[0].id, reordered.id);
+
+  const preview = await request('listDescendantNodeIds', duplicate.id);
+  assert.deepEqual(preview, [copy.id, copiedFolder.id, duplicate.id]);
+  const confirmedRevision = await revision();
+  await fromElectron.renameNode(saved.id, saved.revision, 'Changed after reviewing');
+  await assert.rejects(
+    request('deleteNode', duplicate.id, duplicate.revision, preview, confirmedRevision),
+    /stale library content revision/i,
+  );
+  const extra = await fromElectron.createFolder({
+    ...types,
+    parentId: copiedFolder.id,
+    displayName: 'Changed subtree',
+  });
+  await assert.rejects(
+    request('deleteNode', duplicate.id, duplicate.revision, preview, await revision()),
+    /stale folder contents/i,
+  );
+  const ids = await request('listDescendantNodeIds', duplicate.id);
+  assert.ok(ids.includes(extra.id));
+  await assert.rejects(
+    request('deleteNode', duplicate.id, duplicate.revision, ids, null),
+    /valid integer/i,
+  );
+  assert.deepEqual(await request('listDescendantNodeIds', duplicate.id), ids);
+  assert.deepEqual(
+    await request('deleteNode', duplicate.id, duplicate.revision, ids, await revision()),
+    ids,
+  );
+  for (const id of ids) await assert.rejects(fromElectron.getNode(id), /not found/i);
+  assert.deepEqual(await fromElectron.getNode(moved.id), moved);
+  assert.deepEqual(await request('listDescendantNodeIds', source.id), [child.id, source.id]);
 });

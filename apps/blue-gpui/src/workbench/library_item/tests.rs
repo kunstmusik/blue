@@ -56,7 +56,7 @@ fn library_project_pick_supersedes_user_preview_and_cannot_follow_replacement(
     assert!(cx.read(|cx| item.read(cx).content.is_none()));
 }
 
-fn user_node() -> Node {
+pub(super) fn user_node() -> Node {
     Node {
         id: "shared".into(),
         library_type: LibraryType::Udo,

@@ -25,7 +25,7 @@ pub(super) const TYPES: [LibraryType; 4] = [
 ];
 
 #[derive(Clone)]
-pub(super) enum Source {
+pub(in crate::workbench) enum Source {
     #[cfg(not(test))]
     User,
     #[cfg(test)]
@@ -33,7 +33,7 @@ pub(super) enum Source {
 }
 
 impl Source {
-    fn open(&self, cancelled: Arc<AtomicBool>) -> Result<Client, Error> {
+    pub(in crate::workbench) fn open(&self, cancelled: Arc<AtomicBool>) -> Result<Client, Error> {
         let (runtime, profile) = match self {
             #[cfg(not(test))]
             Source::User => (Runtime::discover()?, Profile::electron()?),

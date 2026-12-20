@@ -337,7 +337,9 @@ impl Workbench {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        !self.frame_prompt_active(cx) && self.settle_timeline_edits(window, cx)
+        !self.frame_prompt_active(cx)
+            && !self.library_composing(cx)
+            && self.settle_timeline_edits(window, cx)
     }
 
     fn prepare_float(&self, panel: PanelId, group: bool, cx: &App) -> Option<Pending> {
@@ -659,6 +661,7 @@ impl Workbench {
         // This is a reply to an earlier open. A later draft is never
         // published by the completion of an old drag or menu action.
         if self.frame_prompt_active(cx)
+            || self.library_composing(cx)
             || self.arrangement_editing(cx)
             || self.timeline_renaming(cx)
             || self.property_draft(cx)

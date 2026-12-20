@@ -126,6 +126,8 @@ pub(super) struct CreateNode<'a> {
     pub library_type: LibraryType,
     pub parent_id: &'a str,
     pub display_name: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected_content_revision: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -148,6 +150,12 @@ pub(super) enum Operation {
     CreateFolder,
     RenameNode,
     CreateItem,
+    UpdateItem,
+    MoveNode,
+    ReorderNode,
+    DuplicateNode,
+    ListDescendantNodeIds,
+    DeleteNode,
     Close,
 }
 
@@ -155,7 +163,14 @@ impl Operation {
     pub(super) fn mutates(self) -> bool {
         matches!(
             self,
-            Self::CreateFolder | Self::RenameNode | Self::CreateItem
+            Self::CreateFolder
+                | Self::RenameNode
+                | Self::CreateItem
+                | Self::UpdateItem
+                | Self::MoveNode
+                | Self::ReorderNode
+                | Self::DuplicateNode
+                | Self::DeleteNode
         )
     }
 
@@ -171,6 +186,12 @@ impl Operation {
             Self::CreateFolder => "createFolder",
             Self::RenameNode => "renameNode",
             Self::CreateItem => "createItem",
+            Self::UpdateItem => "updateItem",
+            Self::MoveNode => "moveNode",
+            Self::ReorderNode => "reorderNode",
+            Self::DuplicateNode => "duplicateNode",
+            Self::ListDescendantNodeIds => "listDescendantNodeIds",
+            Self::DeleteNode => "deleteNode",
             Self::Close => "close",
         }
     }

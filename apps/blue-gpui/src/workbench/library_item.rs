@@ -1,6 +1,11 @@
 //! A single center tab follows the active user or project library selection.
 //! Project definitions resolve against their document. User XML is loaded
 //! on a worker and may only replace the tab while its pick is current.
+mod draft;
+#[cfg(test)]
+mod editing_tests;
+mod editor_view;
+mod publish;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -42,6 +47,7 @@ enum Origin {
 }
 
 struct Content {
+    model: Option<draft::Model>,
     origin: Origin,
     breadcrumb: String,
     preview: ResourcePreview,
@@ -50,6 +56,13 @@ struct Content {
 }
 
 struct Item {
+    user: Entity<Libraries>,
+    owner: WeakEntity<Workbench>,
+    draft: Option<draft::Draft>,
+    parked: Vec<draft::Parked>,
+    notice: Option<String>,
+    busy: bool,
+    reload_failed: bool,
     focus: FocusHandle,
     request: u64,
     content: Option<Content>,
@@ -58,8 +71,15 @@ struct Item {
 }
 
 impl Item {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(user: Entity<Libraries>, owner: WeakEntity<Workbench>, cx: &mut Context<Self>) -> Self {
         Self {
+            user,
+            owner,
+            draft: None,
+            parked: Vec::new(),
+            notice: None,
+            busy: false,
+            reload_failed: false,
             focus: cx.focus_handle(),
             request: 0,
             content: None,
@@ -75,6 +95,7 @@ impl Item {
 
     fn display(&mut self, content: Content, window: &mut Window, cx: &mut Context<Self>) {
         self.invalidate();
+        self.reload_failed = false;
         self.tabs.clear();
         self.index = 0;
         let mut add = |label, text: &str, csound| {
@@ -91,10 +112,14 @@ impl Item {
             });
             self.tabs.push((label, editor));
         };
-        if let Some(code) = &content.preview.code {
+        if self.draft.is_none()
+            && let Some(code) = &content.preview.code
+        {
             add("Code", code, true);
         }
-        if let Some(comments) = &content.preview.comments {
+        if self.draft.is_none()
+            && let Some(comments) = &content.preview.comments
+        {
             add("Comments", comments, false);
         }
         add("XML", &content.xml, false);
@@ -104,6 +129,7 @@ impl Item {
 
     fn clear(&mut self, cx: &mut Context<Self>) {
         self.invalidate();
+        self.draft = None;
         self.content = None;
         self.tabs.clear();
         self.index = 0;
@@ -169,6 +195,7 @@ fn project_content(project: &ProjectEditor, pick: &Pick) -> Option<Content> {
     let preview = doc.project_sound_object_preview(&pick.id)?;
     let xml = doc.project_sound_object_xml(&pick.id)?;
     Some(Content {
+        model: None,
         origin: Origin::Project {
             document: pick.document.clone(),
             id: pick.id.clone(),
@@ -179,6 +206,15 @@ fn project_content(project: &ProjectEditor, pick: &Pick) -> Option<Content> {
         xml,
         warning: None,
     })
+}
+
+fn resource_kind(kind: LibraryType) -> ResourceKind {
+    match kind {
+        LibraryType::Instrument => ResourceKind::Instrument,
+        LibraryType::Effect => ResourceKind::Effect,
+        LibraryType::Udo => ResourceKind::Udo,
+        LibraryType::SoundObject => ResourceKind::SoundObject,
+    }
 }
 
 fn user_content(event: &Preview) -> impl std::future::Future<Output = Content> + Send + 'static {
@@ -192,12 +228,8 @@ fn user_content(event: &Preview) -> impl std::future::Future<Output = Content> +
         id: node.id.clone(),
         revision: node.revision,
     };
-    let kind = match node.library_type {
-        LibraryType::Instrument => ResourceKind::Instrument,
-        LibraryType::Effect => ResourceKind::Effect,
-        LibraryType::Udo => ResourceKind::Udo,
-        LibraryType::SoundObject => ResourceKind::SoundObject,
-    };
+    let kind = resource_kind(node.library_type);
+    let node = node.clone();
     let xml = payload.payload_xml.clone();
     let object_type = payload.object_type.clone();
     let supported = payload.support_status == SupportStatus::Supported;
@@ -230,6 +262,13 @@ fn user_content(event: &Preview) -> impl std::future::Future<Output = Content> +
             diagnostics.push("This item can only be inspected as XML.".into());
         }
         let warning = (!diagnostics.is_empty()).then(|| diagnostics.join("\n"));
+        let model = resource
+            .as_ref()
+            .filter(|r| !r.editor_fields().is_empty())
+            .map(|r| draft::Model {
+                node,
+                resource: std::sync::Arc::new(r.clone()),
+            });
         let preview = resource.map(|r| r.preview()).unwrap_or(ResourcePreview {
             name: title,
             object_type,
@@ -238,6 +277,7 @@ fn user_content(event: &Preview) -> impl std::future::Future<Output = Content> +
             fields: Vec::new(),
         });
         Content {
+            model,
             origin,
             breadcrumb,
             preview,
@@ -258,7 +298,8 @@ impl LibraryPanels {
     ) -> Self {
         let user = cx.new(|cx| Libraries::new(window, cx));
         let sounds = cx.new(|cx| ProjectSounds::new(project.clone(), cx));
-        let item = cx.new(Item::new);
+        let owner = cx.weak_entity();
+        let item = cx.new(|cx| Item::new(user.clone(), owner, cx));
         let user_tab = pane(
             PanelKey::Libraries,
             user.clone(),
@@ -316,11 +357,23 @@ impl LibraryPanels {
                             item.content.as_ref().map(|v| &v.origin),
                             Some(Origin::User { .. })
                         ) {
-                            item.clear(cx);
+                            if !item.busy && !item.dirty(cx) {
+                                item.clear(cx);
+                            } else {
+                                item.notice =
+                                    Some("Libraries refreshed. Your draft is retained.".into());
+                                cx.notify();
+                            }
                         }
                     });
                 }
             },
+        ));
+        subscriptions.push(Workbench::subscribe_panel(
+            &user,
+            user_id,
+            cx,
+            Workbench::organize_library,
         ));
         let source = project.clone();
         subscriptions.push(Workbench::subscribe_main(
@@ -404,7 +457,7 @@ impl Workbench {
         self.in_panel_window(panels.item_id, window, cx, |window, cx| {
             panels
                 .item
-                .update(cx, |item, cx| item.display(content, window, cx));
+                .update(cx, |item, cx| item.switch(content, window, cx));
         });
     }
 

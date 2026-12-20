@@ -15,6 +15,7 @@ pub use wire::{
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
+    collections::HashSet,
     fmt, io,
     path::{Path, PathBuf},
     process::Command,
@@ -200,13 +201,41 @@ impl Client {
         parent_id: &str,
         display_name: &str,
     ) -> Result<Node, Error> {
-        self.request(
+        self.create_folder_checked(library_type, parent_id, display_name, None)
+    }
+
+    pub fn create_folder_at_revision(
+        &mut self,
+        library_type: LibraryType,
+        parent_id: &str,
+        display_name: &str,
+        expected_content_revision: u64,
+    ) -> Result<Node, Error> {
+        self.create_folder_checked(
+            library_type,
+            parent_id,
+            display_name,
+            Some(expected_content_revision),
+        )
+    }
+
+    fn create_folder_checked(
+        &mut self,
+        library_type: LibraryType,
+        parent_id: &str,
+        display_name: &str,
+        expected_content_revision: Option<u64>,
+    ) -> Result<Node, Error> {
+        check_revision(expected_content_revision)?;
+        self.confirm_mutation(
             Operation::CreateFolder,
             &[CreateNode {
                 library_type,
                 parent_id,
                 display_name,
+                expected_content_revision,
             }],
+            |node: &Node| created_at(node, library_type, NodeKind::Folder, parent_id),
         )
     }
 
@@ -216,10 +245,11 @@ impl Client {
         expected_revision: u64,
         display_name: &str,
     ) -> Result<Node, Error> {
-        wire::check_integer(expected_revision)?;
-        self.request(
+        check_update_revision(expected_revision)?;
+        self.confirm_mutation(
             Operation::RenameNode,
             &(node_id, expected_revision, display_name),
+            |node: &Node| has_next_revision(node, node_id, expected_revision),
         )
     }
 
@@ -232,16 +262,186 @@ impl Client {
         display_name: &str,
         payload_xml: &str,
     ) -> Result<Node, Error> {
-        self.request(
+        self.create_item_checked(library_type, parent_id, display_name, payload_xml, None)
+    }
+
+    pub fn create_item_at_revision(
+        &mut self,
+        library_type: LibraryType,
+        parent_id: &str,
+        display_name: &str,
+        payload_xml: &str,
+        expected_content_revision: u64,
+    ) -> Result<Node, Error> {
+        self.create_item_checked(
+            library_type,
+            parent_id,
+            display_name,
+            payload_xml,
+            Some(expected_content_revision),
+        )
+    }
+
+    fn create_item_checked(
+        &mut self,
+        library_type: LibraryType,
+        parent_id: &str,
+        display_name: &str,
+        payload_xml: &str,
+        expected_content_revision: Option<u64>,
+    ) -> Result<Node, Error> {
+        check_revision(expected_content_revision)?;
+        self.confirm_mutation(
             Operation::CreateItem,
             &[CreatedItem {
                 node: CreateNode {
                     library_type,
                     parent_id,
                     display_name,
+                    expected_content_revision,
                 },
                 payload_xml,
             }],
+            |node: &Node| created_at(node, library_type, NodeKind::Item, parent_id),
+        )
+    }
+
+    /// Save an accepted draft and the independent display name at the same revision.
+    pub fn update_item(
+        &mut self,
+        node_id: &str,
+        expected_revision: u64,
+        display_name: &str,
+        payload_xml: &str,
+    ) -> Result<Node, Error> {
+        check_update_revision(expected_revision)?;
+        self.confirm_mutation(
+            Operation::UpdateItem,
+            &(node_id, expected_revision, display_name, payload_xml),
+            |node: &Node| {
+                node.node_kind == NodeKind::Item
+                    && has_next_revision(node, node_id, expected_revision)
+            },
+        )
+    }
+
+    /// Move to a zero-based destination index. Indices beyond the last sibling append.
+    pub fn move_node(
+        &mut self,
+        node_id: &str,
+        expected_revision: u64,
+        parent_id: &str,
+        target_index: u32,
+        expected_parent_revision: Option<u64>,
+        expected_content_revision: Option<u64>,
+    ) -> Result<Node, Error> {
+        check_update_revision(expected_revision)?;
+        check_revision(expected_parent_revision)?;
+        check_revision(expected_content_revision)?;
+        self.confirm_mutation(
+            Operation::MoveNode,
+            &(
+                node_id,
+                expected_revision,
+                parent_id,
+                target_index,
+                expected_parent_revision,
+                expected_content_revision,
+            ),
+            |node: &Node| {
+                has_next_revision(node, node_id, expected_revision)
+                    && node.parent_id.as_deref() == Some(parent_id)
+            },
+        )
+    }
+
+    pub fn reorder_node(
+        &mut self,
+        node_id: &str,
+        expected_revision: u64,
+        target_index: u32,
+        expected_content_revision: Option<u64>,
+    ) -> Result<Node, Error> {
+        check_update_revision(expected_revision)?;
+        check_revision(expected_content_revision)?;
+        self.confirm_mutation(
+            Operation::ReorderNode,
+            &(
+                node_id,
+                expected_revision,
+                target_index,
+                expected_content_revision,
+            ),
+            |node: &Node| has_next_revision(node, node_id, expected_revision),
+        )
+    }
+
+    /// Copy a node and its contents independently. Omit the parent to copy in place.
+    pub fn duplicate_node(
+        &mut self,
+        node_id: &str,
+        expected_revision: u64,
+        parent_id: Option<&str>,
+        target_index: Option<u32>,
+        expected_parent_revision: Option<u64>,
+        expected_content_revision: Option<u64>,
+    ) -> Result<Node, Error> {
+        wire::check_integer(expected_revision)?;
+        check_revision(expected_parent_revision)?;
+        check_revision(expected_content_revision)?;
+        self.confirm_mutation(
+            Operation::DuplicateNode,
+            &(
+                node_id,
+                expected_revision,
+                parent_id,
+                target_index,
+                expected_parent_revision,
+                expected_content_revision,
+            ),
+            |node: &Node| {
+                is_created(node)
+                    && node.id != node_id
+                    && node.parent_id.is_some()
+                    && parent_id.is_none_or(|parent| node.parent_id.as_deref() == Some(parent))
+            },
+        )
+    }
+
+    /// Read the exact node IDs to use in a deletion confirmation.
+    pub fn list_descendant_node_ids(&mut self, node_id: &str) -> Result<Vec<String>, Error> {
+        self.request(Operation::ListDescendantNodeIds, &[node_id])
+    }
+
+    /// Remove only the confirmed subtree at its reviewed store revision.
+    /// Its root is included in the returned IDs.
+    pub fn delete_node(
+        &mut self,
+        node_id: &str,
+        expected_revision: u64,
+        expected_ids: &[String],
+        expected_content_revision: u64,
+    ) -> Result<Vec<String>, Error> {
+        wire::check_integer(expected_revision)?;
+        wire::check_integer(expected_content_revision)?;
+        let confirmed: HashSet<_> = expected_ids.iter().map(String::as_str).collect();
+        if confirmed.len() != expected_ids.len() || !confirmed.contains(node_id) {
+            return Err(Error::Configuration(
+                "Deletion confirmation must include the root and distinct descendant IDs".into(),
+            ));
+        }
+        self.confirm_mutation(
+            Operation::DeleteNode,
+            &(
+                node_id,
+                expected_revision,
+                expected_ids,
+                expected_content_revision,
+            ),
+            |ids: &Vec<String>| {
+                ids.len() == confirmed.len()
+                    && ids.iter().map(String::as_str).collect::<HashSet<_>>() == confirmed
+            },
         )
     }
 
@@ -251,6 +451,25 @@ impl Client {
         let budget = Budget::new(self.timeout, &self.cancelled)?;
         self.call::<(), _>(Operation::Close, &NO_ARGS, budget.clone())?;
         self.transport.as_mut().ok_or(Error::Closed)?.wait(&budget)
+    }
+
+    fn confirm_mutation<T: DeserializeOwned, A: Serialize>(
+        &mut self,
+        operation: Operation,
+        args: &A,
+        matches: impl FnOnce(&T) -> bool,
+    ) -> Result<T, Error> {
+        let receipt = self.request(operation, args)?;
+        if !matches(&receipt) {
+            self.transport.take();
+            return Err(Error::UnconfirmedMutation {
+                operation: operation.name(),
+                source: Box::new(Error::Protocol(
+                    "Mutation receipt differs from the request".into(),
+                )),
+            });
+        }
+        Ok(receipt)
     }
 
     fn request<T: DeserializeOwned, A: Serialize>(
@@ -303,6 +522,33 @@ impl Client {
             }
         }
     }
+}
+
+fn is_created(node: &Node) -> bool {
+    !node.id.trim().is_empty() && node.revision == 1 && node.node_kind != NodeKind::Root
+}
+
+fn created_at(node: &Node, library_type: LibraryType, kind: NodeKind, parent_id: &str) -> bool {
+    is_created(node)
+        && node.id != parent_id
+        && node.library_type == library_type
+        && node.node_kind == kind
+        && node.parent_id.as_deref() == Some(parent_id)
+}
+
+fn check_update_revision(expected_revision: u64) -> Result<(), Error> {
+    wire::check_integer(expected_revision.saturating_add(1))
+}
+
+fn has_next_revision(node: &Node, id: &str, previous: u64) -> bool {
+    node.id == id && node.revision == previous + 1 && node.node_kind != NodeKind::Root
+}
+
+fn check_revision(revision: Option<u64>) -> Result<(), Error> {
+    if let Some(revision) = revision {
+        wire::check_integer(revision)?;
+    }
+    Ok(())
 }
 
 fn validate_path(label: &str, path: &Path, node_argument: bool) -> Result<(), Error> {

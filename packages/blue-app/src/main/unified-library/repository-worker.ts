@@ -143,6 +143,7 @@ export function startUnifiedLibraryRepositoryWorker(databasePath: string): void 
             String(request.args[2]),
             Number(request.args[3]),
             request.args[4] === undefined ? undefined : Number(request.args[4]),
+            request.args[5] === undefined ? undefined : Number(request.args[5]),
           );
           break;
         case 'reorderNode':
@@ -150,6 +151,7 @@ export function startUnifiedLibraryRepositoryWorker(databasePath: string): void 
             String(request.args[0]),
             Number(request.args[1]),
             Number(request.args[2]),
+            request.args[3] === undefined ? undefined : Number(request.args[3]),
           );
           break;
         case 'duplicateNode':
@@ -159,13 +161,19 @@ export function startUnifiedLibraryRepositoryWorker(databasePath: string): void 
             request.args[2] === undefined ? undefined : String(request.args[2]),
             request.args[3] === undefined ? undefined : Number(request.args[3]),
             request.args[4] === undefined ? undefined : Number(request.args[4]),
+            request.args[5] === undefined ? undefined : Number(request.args[5]),
           );
           break;
         case 'listDescendantNodeIds':
           value = repository.listDescendantNodeIds(String(request.args[0]));
           break;
         case 'deleteNode':
-          value = repository.deleteNode(String(request.args[0]), Number(request.args[1]));
+          value = repository.deleteNode(
+            String(request.args[0]),
+            Number(request.args[1]),
+            request.args[2] as readonly string[] | undefined,
+            request.args[3] === undefined ? undefined : Number(request.args[3]),
+          );
           break;
         case 'createFolder':
           value = repository.createFolder(

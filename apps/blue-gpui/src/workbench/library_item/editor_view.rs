@@ -1,0 +1,523 @@
+//! Presentation for the active detached library draft.
+use super::{Content, Item, draft::Draft};
+use crate::style::{palette, unit};
+use blue_data::project::ResourceFieldKey;
+use blue_host::libraries::LibraryType;
+use gpui_kit::{
+    base::{Disableable, Tab, Tabs},
+    component::{
+        button::{Button, ButtonVariants},
+        input::{Editor, GutterStyle, Textarea},
+    },
+    prelude::FluentBuilder,
+    *,
+};
+
+const INPUT_FILL: u32 = 0x0a0f1a;
+const EDITOR_FILL: u32 = 0x0d1524;
+
+impl Item {
+    pub(super) fn editor_view(
+        &self,
+        content: &Content,
+        draft: &Draft,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let xml = self
+            .tabs
+            .last()
+            .filter(|(label, _)| *label == "XML")
+            .map(|(_, editor)| editor);
+        let request = self.request;
+        let lock_actions = self.busy || draft.composing(cx);
+        let tabs = draft
+            .long
+            .iter()
+            .map(|(key, _)| (field_id(*key), tab_label(draft.kind, *key)))
+            .chain(xml.map(|_| ("xml", "XML")));
+        let source = draft
+            .long
+            .get(draft.index)
+            .map(|(key, editor)| (field_id(*key), tab_label(draft.kind, *key), editor, false))
+            .or_else(|| {
+                xml.filter(|_| draft.index == draft.long.len())
+                    .map(|editor| ("xml", "XML", editor, true))
+            });
+        let text = div()
+            .debug_selector(|| "library-preview-text".into())
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .bg(rgb(palette::SIDEBAR))
+            .child(
+                Tabs::new("library-item-editor-tabs")
+                    .flex()
+                    .flex_none()
+                    .flex_wrap()
+                    .px(unit(8.))
+                    .border_b_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .children(tabs.enumerate().map(|(index, (id, label))| {
+                        let active = index == draft.index;
+                        Tab::new(("library-item-editor-tab", index))
+                            .debug_selector(move || format!("library-item-tab-{id}"))
+                            .accessibility_label(label)
+                            .selected(active)
+                            .disabled(lock_actions)
+                            .relative()
+                            .h(unit(34.))
+                            .flex_none()
+                            .px(unit(12.))
+                            .text_color(rgb(if active {
+                                palette::BRIGHT
+                            } else {
+                                palette::MUTED
+                            }))
+                            .cursor_pointer()
+                            .hover(|tab| tab.text_color(rgb(palette::BRIGHT)))
+                            .focus_visible(|tab| tab.bg(rgb(palette::BUTTON)))
+                            .child(div().child(label))
+                            .when(active, |tab| {
+                                tab.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .right_0()
+                                        .bottom_0()
+                                        .h(unit(2.))
+                                        .bg(rgb(palette::PRIMARY)),
+                                )
+                            })
+                            .on_mouse_down(MouseButton::Left, |_, window, _| {
+                                window.prevent_default();
+                            })
+                            .on_click(cx.listener(move |item, _, _, cx| {
+                                if item.request == request {
+                                    item.select_tab(index, cx);
+                                }
+                            }))
+                    })),
+            )
+            .when_some(source, |body, (id, label, editor, readonly)| {
+                body.child(
+                    div()
+                        .debug_selector(move || format!("library-editor-{id}"))
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .bg(rgb(EDITOR_FILL))
+                        .rounded(unit(8.))
+                        .border_1()
+                        .border_color(rgb(palette::SURFACE_EDGE))
+                        .when(draft.kind == LibraryType::Instrument, |editor| {
+                            editor.m(unit(12.))
+                        })
+                        .child(
+                            Editor::new(editor)
+                                .aria_label(label)
+                                .readonly(readonly || self.busy)
+                                .appearance(false)
+                                .bordered(false)
+                                .h(relative(1.))
+                                .w_full()
+                                .text_size(unit(13.))
+                                .line_height(unit(18.))
+                                .bg(rgb(EDITOR_FILL))
+                                .gutter_style(GutterStyle::default().with_gap(unit(12.))),
+                        ),
+                )
+            });
+
+        let body = if draft.kind == LibraryType::SoundObject {
+            div()
+                .flex()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(self.editor_fields_view(content, draft, window, cx))
+                .child(text)
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
+                .child(self.editor_fields_view(content, draft, window, cx))
+                .child(text)
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .min_h_0()
+            .min_w_0()
+            .overflow_hidden()
+            .child(
+                div()
+                    .debug_selector(|| "library-breadcrumb".into())
+                    .flex_none()
+                    .h(unit(24.))
+                    .flex()
+                    .items_center()
+                    .px(unit(8.))
+                    .border_b_1()
+                    .border_color(rgb(palette::SURFACE_EDGE))
+                    .text_color(rgb(palette::MUTED))
+                    .child(div().truncate().child(content.breadcrumb.clone())),
+            )
+            .child(self.editor_toolbar(draft.dirty(cx), lock_actions, cx))
+            .children(
+                self.notice
+                    .iter()
+                    .chain(content.warning.iter())
+                    .enumerate()
+                    .map(|(index, message)| {
+                        div()
+                            .id(("library-editor-diagnostic", index))
+                            .role(Role::Status)
+                            .flex_none()
+                            .max_h(unit(64.))
+                            .overflow_y_scroll()
+                            .px(unit(8.))
+                            .py(unit(4.))
+                            .text_color(rgb(palette::WARNING))
+                            .child(message.clone())
+                    }),
+            )
+            .child(body)
+            .into_any_element()
+    }
+
+    fn editor_toolbar(&self, dirty: bool, locked: bool, cx: &Context<Self>) -> Div {
+        let request = self.request;
+        let status = if self.busy {
+            "Working…"
+        } else if dirty {
+            "Unsaved changes"
+        } else {
+            "Saved"
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .h(unit(34.))
+            .gap(unit(8.))
+            .px(unit(8.))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE))
+            .child(
+                toolbar_button("library-save", "Save", locked || !dirty).on_click(cx.listener(
+                    move |item, _, window, cx| {
+                        if item.request == request {
+                            item.save(window, cx);
+                        }
+                    },
+                )),
+            )
+            .child(
+                toolbar_button("library-revert", "Revert", locked || !dirty).on_click(cx.listener(
+                    move |item, _, window, cx| {
+                        if item.request == request {
+                            item.revert(window, cx);
+                        }
+                    },
+                )),
+            )
+            .child(
+                div()
+                    .id("library-status")
+                    .role(Role::Status)
+                    .debug_selector(|| "library-item-status".into())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(unit(12.))
+                    .text_color(rgb(palette::MUTED))
+                    .child(status),
+            )
+            .when(self.reload_failed && dirty, |bar| {
+                bar.child(
+                    toolbar_button("library-discard", "Discard Draft", locked).on_click(
+                        cx.listener(move |item, _, _, cx| {
+                            if item.request == request
+                                && !item.busy
+                                && item.reload_failed
+                                && item.draft.as_ref().is_some_and(|d| !d.composing(cx))
+                            {
+                                item.clear(cx);
+                            }
+                        }),
+                    ),
+                )
+            })
+            .when(!self.parked.is_empty(), |bar| {
+                bar.child(
+                    toolbar_button("library-next-draft", "Next Draft", locked).on_click(
+                        cx.listener(move |item, _, window, cx| {
+                            if item.request == request {
+                                item.next_draft(window, cx);
+                            }
+                        }),
+                    ),
+                )
+            })
+    }
+
+    fn editor_fields_view(
+        &self,
+        content: &Content,
+        draft: &Draft,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        use ResourceFieldKey as Key;
+
+        let field = |key, label| input(draft, key, label, self.busy, window, cx);
+        let header = div()
+            .flex()
+            .flex_none()
+            .gap(unit(12.))
+            .px(unit(12.))
+            .py(unit(8.))
+            .bg(rgb(palette::SIDEBAR))
+            .border_b_1()
+            .border_color(rgb(palette::SURFACE_EDGE));
+        match draft.kind {
+            LibraryType::Instrument => header
+                .items_center()
+                .child(label("Name"))
+                .when_some(field(Key::Name, "Instrument name"), |header, input| {
+                    header.child(input.flex_1())
+                })
+                .into_any_element(),
+            LibraryType::Effect => header
+                .flex_wrap()
+                .items_center()
+                .when_some(field(Key::Name, "Effect name"), |header, input| {
+                    header.child(input.flex_1().min_w(unit(90.)))
+                })
+                .children(
+                    [
+                        (Key::EffectInputs, "In", "Input channels", 56.),
+                        (Key::EffectOutputs, "Out", "Output channels", 56.),
+                        (Key::EffectStyle, "Style", "Style (CLASSIC or MODERN)", 75.),
+                    ]
+                    .into_iter()
+                    .filter_map(|(key, caption, name, width)| {
+                        Some(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(unit(4.))
+                                .child(label(caption))
+                                .child(field(key, name)?.w(unit(width))),
+                        )
+                    }),
+                )
+                .into_any_element(),
+            LibraryType::Udo => {
+                let style = content
+                    .preview
+                    .fields
+                    .iter()
+                    .find(|(label, _)| label == "Style")
+                    .map(|(_, value)| value.as_str());
+                let inputs = if style == Some("MODERN") {
+                    "Input Arguments"
+                } else {
+                    "In Types"
+                };
+                header
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .gap(unit(12.))
+                            .children(labeled_input(
+                                "Opcode Name",
+                                field(Key::Name, "Opcode Name"),
+                            ))
+                            .when_some(style, |row, style| {
+                                let display = if style == "MODERN" {
+                                    "Modern"
+                                } else {
+                                    "Classic"
+                                };
+                                row.child(
+                                    div()
+                                        .w(unit(128.))
+                                        .max_w(relative(0.36))
+                                        .flex()
+                                        .flex_col()
+                                        .gap(unit(4.))
+                                        .child(label("STYLE"))
+                                        .child(input_chrome(false).child(display)),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .min_w_0()
+                            .gap(unit(12.))
+                            .children(labeled_input(
+                                "Out Types",
+                                field(Key::UdoOutputs, "Out Types"),
+                            ))
+                            .children(labeled_input(inputs, field(Key::UdoInputs, inputs))),
+                    )
+                    .into_any_element()
+            }
+            LibraryType::SoundObject => div()
+                .id("library-score-properties")
+                .debug_selector(|| "library-score-properties".into())
+                .flex()
+                .flex_col()
+                .flex_none()
+                .w(unit(260.))
+                .max_w(relative(0.46))
+                .min_h_0()
+                .px(unit(12.))
+                .py(unit(12.))
+                .gap(unit(12.))
+                .overflow_y_scroll()
+                .border_r_1()
+                .border_color(rgb(palette::SURFACE_EDGE))
+                .when_some(field(Key::Name, "SoundObject name"), |properties, input| {
+                    properties.child(property_row("Name", input.flex_1()))
+                })
+                .children(content.preview.fields.iter().map(|(title, value)| {
+                    let caption = match title.as_str() {
+                        "Start" => "Start Time",
+                        "Duration" => "Subjective Duration",
+                        _ => title,
+                    };
+                    property_row(caption, div().flex_1().child(value.clone()))
+                }))
+                .into_any_element(),
+        }
+    }
+}
+
+fn toolbar_button(id: &'static str, caption: &'static str, disabled: bool) -> Button {
+    Button::new(id)
+        .debug_selector(move || id.into())
+        .ghost()
+        .compact()
+        .h(unit(26.))
+        .px(unit(8.))
+        .py_0()
+        .border_1()
+        .border_color(rgb(palette::SURFACE_EDGE))
+        .text_size(unit(12.))
+        .font_weight(FontWeight::NORMAL)
+        .accessibility_label(caption)
+        .disabled(disabled)
+        .child(caption)
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+}
+
+fn input(
+    draft: &Draft,
+    key: ResourceFieldKey,
+    name: &'static str,
+    readonly: bool,
+    window: &Window,
+    cx: &App,
+) -> Option<Div> {
+    let (_, state) = draft.short.iter().find(|(field, _)| *field == key)?;
+    let id = field_id(key);
+    Some(
+        input_chrome(state.focus_handle(cx).is_focused(window))
+            .debug_selector(move || format!("library-editor-{id}"))
+            .child(
+                Textarea::new(state)
+                    .h(relative(1.))
+                    .w_full()
+                    .readonly(readonly)
+                    .appearance(false)
+                    .bordered(false)
+                    .aria_label(name),
+            ),
+    )
+}
+
+fn input_chrome(focused: bool) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .h(unit(26.))
+        .min_w_0()
+        .px(unit(6.))
+        .overflow_hidden()
+        .bg(rgb(INPUT_FILL))
+        .rounded(unit(4.))
+        .border_1()
+        .border_color(rgb(if focused {
+            palette::FOCUS
+        } else {
+            palette::SURFACE_EDGE
+        }))
+}
+
+fn label(text: &str) -> Div {
+    div()
+        .text_size(unit(12.))
+        .text_color(rgb(palette::MUTED))
+        .child(text.to_owned())
+}
+
+fn labeled_input(caption: &'static str, input: Option<Div>) -> Option<Div> {
+    Some(
+        div()
+            .flex()
+            .flex_1()
+            .flex_col()
+            .min_w_0()
+            .gap(unit(4.))
+            .child(label(&caption.to_uppercase()))
+            .child(input?),
+    )
+}
+
+fn property_row(caption: &str, value: Div) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(unit(8.))
+        .min_w_0()
+        .child(label(caption).w(relative(0.45)).text_right())
+        .child(value)
+}
+
+fn tab_label(kind: LibraryType, key: ResourceFieldKey) -> &'static str {
+    match (kind, key) {
+        (LibraryType::Instrument, ResourceFieldKey::Code) => "Instrument",
+        (LibraryType::SoundObject, ResourceFieldKey::Code) => "Score",
+        _ => key.label(),
+    }
+}
+
+fn field_id(key: ResourceFieldKey) -> &'static str {
+    match key {
+        ResourceFieldKey::Name => "name",
+        ResourceFieldKey::Code => "code",
+        ResourceFieldKey::Comments => "comments",
+        ResourceFieldKey::GlobalOrc => "global-orc",
+        ResourceFieldKey::GlobalSco => "global-sco",
+        ResourceFieldKey::AlwaysOnCode => "always-on-code",
+        ResourceFieldKey::UdoInputs => "udo-inputs",
+        ResourceFieldKey::UdoOutputs => "udo-outputs",
+        ResourceFieldKey::EffectInputs => "effect-inputs",
+        ResourceFieldKey::EffectOutputs => "effect-outputs",
+        ResourceFieldKey::EffectStyle => "effect-style",
+    }
+}

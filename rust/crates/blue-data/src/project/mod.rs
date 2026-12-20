@@ -48,8 +48,8 @@ pub use opcode::{
 mod properties;
 mod resource;
 pub use resource::{
-    Resource, ResourceKind, ResourceLoad, ResourceOrigin, ResourcePreview, ResourceSnapshot,
-    ResourceSource, read_resource_xml,
+    Resource, ResourceField, ResourceFieldKey, ResourceKind, ResourceLoad, ResourceOrigin,
+    ResourcePreview, ResourceSnapshot, ResourceSource, read_resource_xml,
 };
 mod score;
 pub use score::ProjectSoundObject;

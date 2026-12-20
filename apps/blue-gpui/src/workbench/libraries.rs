@@ -1,7 +1,8 @@
 //! The user library navigator owns browsing state. The workbench decides
 //! whether a preview still belongs to its project and presentation.
+pub(super) mod organization;
 mod view;
-mod worker;
+pub(super) mod worker;
 
 #[cfg(test)]
 mod tests;
@@ -123,6 +124,7 @@ pub(super) struct Libraries {
     pending_preview: Option<Job>,
     published_preview: Option<(String, u64)>,
     more: Option<More>,
+    organization: organization::Organization,
 }
 
 impl Libraries {
@@ -154,6 +156,7 @@ impl Libraries {
             pending_preview: None,
             published_preview: None,
             more: None,
+            organization: organization::Organization::default(),
         }
     }
 
@@ -170,6 +173,7 @@ impl Libraries {
     pub(super) fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search.host != window.window_handle() {
             let value = self.search.state.read(cx).value();
+            self.cancel_host_fields(cx);
             self.search = SearchInput::mount(value, window, cx);
             self.cancel_preview();
             cx.notify();
@@ -194,8 +198,23 @@ impl Libraries {
         cx.notify();
     }
 
+    /// A saved item publishes its own updated preview. Refresh only the
+    /// browser's projections and invalidate any older selection receipt.
+    pub(super) fn refresh_after_save(&mut self, cx: &mut Context<Self>) {
+        if self.worker.is_some() {
+            self.reset_store();
+            self.schedule(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn source(&self) -> Option<worker::Source> {
+        self.source.clone()
+    }
+
     /// A hidden tab keeps its session. Removing the pane retires the worker.
     pub(super) fn retire(&mut self, cx: &mut Context<Self>) {
+        self.retire_organization(cx);
         if self.worker.take().is_none() && self.failure.is_none() {
             return;
         }
@@ -541,7 +560,15 @@ impl Libraries {
         cx.notify();
     }
 
-    fn navigate(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn navigate(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
+        if self.organization_key(event, window, cx) {
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
         let key = event.keystroke.key.as_str();
         let index = self.selected_index();
         match key {

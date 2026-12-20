@@ -1,0 +1,224 @@
+use super::{Content, Item, Origin, draft::Model};
+use crate::test_support;
+use blue_data::project::{ResourceKind, ResourceOrigin, ResourceSource, read_resource_xml};
+use blue_host::libraries::{LibraryType, Node};
+use gpui_kit::{self as gpui, Entity, TestAppContext, VisualTestContext};
+use std::sync::Arc;
+
+const XML: &str = "<udo><opcodeName>Audible</opcodeName><outTypes>a</outTypes><inTypes>a</inTypes><codeBody>ain xin\nxout ain</codeBody><comments>original</comments></udo>";
+
+fn content(node: Node) -> Content {
+    let resource = read_resource_xml(
+        XML,
+        &ResourceSource {
+            kind: ResourceKind::Udo,
+            origin: ResourceOrigin::Library,
+            label: node.display_name.clone(),
+            id_prefix: "library".into(),
+        },
+    )
+    .value
+    .unwrap();
+    Content {
+        origin: Origin::User {
+            id: node.id.clone(),
+            revision: node.revision,
+        },
+        preview: resource.preview(),
+        breadcrumb: format!("User Library / {}", node.display_name),
+        model: Some(Model {
+            node,
+            resource: Arc::new(resource),
+        }),
+        xml: XML.into(),
+        warning: None,
+    }
+}
+
+fn comments(item: &Entity<Item>, view: &mut VisualTestContext, text: &'static str) {
+    view.update(|window, cx| {
+        let draft = item.read(cx).draft.as_ref().unwrap();
+        let input = draft
+            .long
+            .iter()
+            .find(|(k, _)| *k == blue_data::project::ResourceFieldKey::Comments)
+            .unwrap()
+            .1
+            .clone();
+        input.update(cx, |e, cx| e.set_value(text, window, cx));
+    });
+    view.run_until_parked();
+}
+
+#[gpui::test]
+fn library_retains_dirty_drafts_by_id_and_vetoes_close_until_reverted(cx: &mut TestAppContext) {
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    let first = super::tests::user_node();
+    let mut other = first.clone();
+    other.id = "second".into();
+    let item = cx.read(|cx| shell.read(cx).library_panels().unwrap().item.clone());
+    let pick = |view: &mut VisualTestContext, node: Node| {
+        view.update(|window, cx| {
+            shell.update(cx, |owner, cx| {
+                owner.present_item(content(node), window, cx)
+            })
+        });
+        view.run_until_parked();
+    };
+    pick(&mut view, first.clone());
+    comments(&item, &mut view, "first draft\tkeeps whitespace\n");
+    pick(&mut view, other);
+    comments(&item, &mut view, "second draft");
+    pick(&mut view, first);
+    cx.read(|cx| {
+        let editor = item.read(cx);
+        assert_eq!(editor.parked.len(), 1);
+        assert!(
+            editor
+                .draft
+                .as_ref()
+                .unwrap()
+                .values(cx)
+                .iter()
+                .any(|(_, v)| v == "first draft\tkeeps whitespace\n")
+        );
+    });
+    for still_dirty in [true, false] {
+        view.update(|window, cx| {
+            assert!(!shell.update(cx, |owner, cx| owner.should_close(window, cx)));
+            item.update(cx, |editor, cx| editor.revert(window, cx));
+            assert_eq!(shell.read(cx).library_pending(cx), still_dirty);
+        });
+        view.run_until_parked();
+    }
+    cx.read(|cx| {
+        let crate::workbench::Playback::Project(p) = &shell.read(cx).playback else {
+            panic!()
+        };
+        assert!(!p.read(cx).history().unwrap().dirty());
+    });
+}
+
+#[gpui::test]
+#[ignore = "uses the built Node helper on one disposable profile shared by two workbenches"]
+fn library_sqlite_two_windows_save_and_reject_stale_draft(cx: &mut TestAppContext) {
+    use blue_host::libraries::{Client, Profile, Runtime};
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = Runtime::discover().unwrap();
+    let profile = Profile::at(&dir.path().join("profile"), &dir.path().join("legacy")).unwrap();
+    let (mut client, _) = Client::open(
+        &runtime,
+        &profile,
+        std::time::Duration::from_secs(15),
+        Arc::default(),
+    )
+    .unwrap();
+    let root = client.get_root(LibraryType::Udo).unwrap();
+    let node = client
+        .create_item(LibraryType::Udo, &root.id, "Alias", XML)
+        .unwrap();
+    let (_d1, a, mut first) = test_support::open_score(cx, test_support::SINE, true);
+    let (_d2, b, mut second) = test_support::open_score(cx, test_support::SINE, true);
+    for (shell, view, text, stale) in [
+        (&a, &mut first, "winner", false),
+        (&b, &mut second, "retained", true),
+    ] {
+        let editor = view.update(|window, cx| {
+            shell.update(cx, |owner, cx| {
+                let panels = owner.library_panels().unwrap();
+                panels.user.update(cx, |u, _| {
+                    u.use_disposable(runtime.clone(), profile.clone())
+                });
+                owner.present_item(content(node.clone()), window, cx);
+                panels.item.clone()
+            })
+        });
+        view.run_until_parked();
+        comments(&editor, view, text);
+        view.update(|window, cx| editor.update(cx, |item, cx| item.save(window, cx)));
+        view.run_until_parked();
+        cx.read(|cx| {
+            let item = editor.read(cx);
+            assert!(!item.busy);
+            assert_eq!(item.dirty(cx), stale, "{:?}", item.notice);
+            if stale {
+                assert!(
+                    item.notice
+                        .as_deref()
+                        .unwrap()
+                        .to_lowercase()
+                        .contains("revision")
+                );
+                assert!(
+                    item.draft
+                        .as_ref()
+                        .unwrap()
+                        .values(cx)
+                        .iter()
+                        .any(|(_, v)| v == text)
+                );
+            }
+        });
+        assert!(
+            client
+                .get_item_payload(&node.id)
+                .unwrap()
+                .payload_xml
+                .contains("winner")
+        );
+        let after = client.get_node(&node.id).unwrap();
+        assert_eq!(after.display_name, "Alias");
+        assert_eq!(after.revision, node.revision + 1);
+        if stale {
+            view.update(|window, cx| editor.update(cx, |item, cx| item.revert(window, cx)));
+            view.run_until_parked();
+            cx.read(|cx| {
+                let item = editor.read(cx);
+                assert!(!item.dirty(cx), "{:?}", item.notice);
+                assert!(item.content.as_ref().unwrap().xml.contains("winner"));
+                assert_eq!(
+                    item.content
+                        .as_ref()
+                        .unwrap()
+                        .model
+                        .as_ref()
+                        .unwrap()
+                        .node
+                        .revision,
+                    after.revision
+                );
+            });
+        }
+    }
+}
+
+#[gpui::test]
+fn library_composition_blocks_float_and_revert(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (_dir, shell, mut view) = test_support::open_score(cx, test_support::SINE, true);
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            owner.present_item(content(super::tests::user_node()), window, cx)
+        })
+    });
+    view.run_until_parked();
+    view.update(|window, cx| {
+        shell.update(cx, |owner, cx| {
+            let panels = owner.library_panels().unwrap();
+            let id = panels.item_id;
+            let item = panels.item.clone();
+            let field = item.read(cx).draft.as_ref().unwrap().long[0].1.clone();
+            field.update(cx, |editor, cx| {
+                editor.focus(window, cx);
+                editor.replace_and_mark_text_in_range(None, "五", None, window, cx);
+            });
+            assert!(owner.library_composing(cx));
+            owner.float_panels(id, false, window, cx);
+            assert!(!owner.frames.pending());
+            item.update(cx, |item, cx| item.revert(window, cx));
+            assert!(owner.library_composing(cx));
+            field.update(cx, |editor, cx| editor.unmark_text(window, cx));
+            assert!(!owner.library_composing(cx));
+        })
+    });
+}

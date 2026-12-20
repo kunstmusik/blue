@@ -577,9 +577,11 @@ export class UnifiedLibraryRepository {
     readonly parentId: string;
     readonly displayName: string;
     readonly sortIndex?: number;
+    readonly expectedContentRevision?: number;
     readonly createdByImportBatchId?: string | null;
   }): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       const parent = this.getNode(input.parentId);
       if (parent.libraryType !== input.libraryType || parent.nodeKind === 'item') {
         throw new Error('Invalid library folder parent');
@@ -602,10 +604,12 @@ export class UnifiedLibraryRepository {
     readonly parentId: string;
     readonly displayName: string;
     readonly sortIndex?: number;
+    readonly expectedContentRevision?: number;
     readonly payload: RepositoryItemPayloadInput;
     readonly createdByImportBatchId?: string | null;
   }): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(input.expectedContentRevision);
       const parent = this.getNode(input.parentId);
       if (parent.libraryType !== input.libraryType || parent.nodeKind === 'item') {
         throw new Error('Invalid library item parent');
@@ -686,8 +690,10 @@ export class UnifiedLibraryRepository {
     parentId: string,
     targetIndex: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getMutableNode(nodeId, expectedRevision);
       const parent = this.getNode(parentId);
       if (expectedParentRevision !== undefined && parent.revision !== expectedParentRevision) {
@@ -696,8 +702,11 @@ export class UnifiedLibraryRepository {
       if (parent.nodeKind === 'item' || parent.libraryType !== node.libraryType) {
         throw new Error('Invalid cross-type library move');
       }
-      if (node.nodeKind === 'folder' && this.isDescendant(parentId, node.id)) {
-        throw new Error('A folder cannot move into its descendant');
+      if (
+        node.nodeKind === 'folder' &&
+        (parentId === node.id || this.isDescendant(parentId, node.id))
+      ) {
+        throw new Error('A folder cannot move into itself or its descendant');
       }
       const oldParentId = node.parentId;
       const now = new Date().toISOString();
@@ -715,8 +724,14 @@ export class UnifiedLibraryRepository {
     });
   }
 
-  reorderNode(nodeId: string, expectedRevision: number, targetIndex: number): RepositoryNode {
+  reorderNode(
+    nodeId: string,
+    expectedRevision: number,
+    targetIndex: number,
+    expectedContentRevision?: number,
+  ): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getMutableNode(nodeId, expectedRevision);
       if (!node.parentId) throw new Error('Library roots cannot be reordered');
       this.normalizeSiblingOrder(node.parentId, node.id, targetIndex);
@@ -738,8 +753,10 @@ export class UnifiedLibraryRepository {
     parentId?: string,
     targetIndex?: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): RepositoryNode {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getNode(nodeId);
       if (node.nodeKind === 'root' || node.parentId === null)
         throw new Error('Library roots cannot be duplicated');
@@ -752,19 +769,37 @@ export class UnifiedLibraryRepository {
       if (destination.nodeKind === 'item' || destination.libraryType !== node.libraryType) {
         throw new Error('Invalid duplicate destination type');
       }
+      if (
+        node.nodeKind === 'folder' &&
+        (destinationId === node.id || this.isDescendant(destinationId, node.id))
+      ) {
+        throw new Error('A folder cannot duplicate into itself or its descendant');
+      }
       const duplicate = this.duplicateSubtree(node, destinationId);
       if (targetIndex !== undefined)
         this.normalizeSiblingOrder(destinationId, duplicate.id, targetIndex);
       this.incrementContentRevision();
-      return duplicate;
+      return this.getNode(duplicate.id);
     });
   }
 
-  deleteNode(nodeId: string, expectedRevision: number): string[] {
+  deleteNode(
+    nodeId: string,
+    expectedRevision: number,
+    expectedNodeIds?: readonly string[],
+    expectedContentRevision?: number,
+  ): string[] {
     return this.withTransaction(() => {
+      this.requireContentRevision(expectedContentRevision);
       const node = this.getMutableNode(nodeId, expectedRevision);
       const parentId = node.parentId;
       const ids = this.listDescendantNodeIds(node.id);
+      if (
+        expectedNodeIds !== undefined &&
+        JSON.stringify(ids) !== JSON.stringify(expectedNodeIds)
+      ) {
+        throw new Error('Stale folder contents');
+      }
       const remove = this.readStatement('DELETE FROM library_nodes WHERE id = ?');
       for (const id of ids) remove.run(id);
       if (parentId) this.normalizeSiblingOrder(parentId);
@@ -1211,6 +1246,12 @@ export class UnifiedLibraryRepository {
       JSON.stringify(payload.dependencies),
       payload.metadataRevision,
     );
+  }
+
+  private requireContentRevision(expected: number | undefined): void {
+    if (expected !== undefined && expected !== this.getContentRevision()) {
+      throw new Error('Stale library content revision');
+    }
   }
 
   private getMutableNode(nodeId: string, expectedRevision: number): RepositoryNode {

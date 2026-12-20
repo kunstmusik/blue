@@ -6,7 +6,9 @@ use super::{
 };
 use serde::{Deserialize, Serialize};
 
+mod editing;
 mod preview;
+pub use editing::{ResourceField, ResourceFieldKey};
 pub use preview::ResourcePreview;
 
 #[derive(Clone, Copy, Debug, Deserialize)]

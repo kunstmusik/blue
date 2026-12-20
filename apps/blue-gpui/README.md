@@ -29,6 +29,8 @@ cargo run --locked -- --edit-project /path/to/study.blue
 
 In an editable project use **Window → Properties → Libraries** for the shared user tree. Search or filter by type and select an item to inspect it. Open **Project SoundObjects** with **F4** to inspect definitions stored in that project. Both panels can float. Opening the user panel starts the storage helper and can trigger migration. Opening Project SoundObjects alone does not start it.
 
+Use the user tree’s context menu to create a folder, rename, duplicate, move, reorder or delete an entry. Cut waits for Paste. Use **Save** in Library Item to write an edited resource to SQLite. **Revert** reloads its saved revision. Selecting another item keeps a dirty draft in this window. Use **Next Draft** to return to it. Project Save and Undo are independent of these operations. The XML tab shows the saved source.
+
 Libraries share Electron’s `Blue` userData directory. The Rust host opens
 `blue_libraries.sqlite` through a dedicated storage process built from
 Electron’s repository and migration sources. The same directory holds

@@ -191,6 +191,7 @@ export class UnifiedLibraryRepositoryClient {
     parentId: string,
     targetIndex: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): Promise<RepositoryNode> {
     return this.request<RepositoryNode>(
       'moveNode',
@@ -199,6 +200,7 @@ export class UnifiedLibraryRepositoryClient {
       parentId,
       targetIndex,
       expectedParentRevision,
+      expectedContentRevision,
     );
   }
 
@@ -206,8 +208,15 @@ export class UnifiedLibraryRepositoryClient {
     nodeId: string,
     expectedRevision: number,
     targetIndex: number,
+    expectedContentRevision?: number,
   ): Promise<RepositoryNode> {
-    return this.request<RepositoryNode>('reorderNode', nodeId, expectedRevision, targetIndex);
+    return this.request<RepositoryNode>(
+      'reorderNode',
+      nodeId,
+      expectedRevision,
+      targetIndex,
+      expectedContentRevision,
+    );
   }
 
   duplicateNode(
@@ -216,6 +225,7 @@ export class UnifiedLibraryRepositoryClient {
     parentId?: string,
     targetIndex?: number,
     expectedParentRevision?: number,
+    expectedContentRevision?: number,
   ): Promise<RepositoryNode> {
     return this.request<RepositoryNode>(
       'duplicateNode',
@@ -224,6 +234,7 @@ export class UnifiedLibraryRepositoryClient {
       parentId,
       targetIndex,
       expectedParentRevision,
+      expectedContentRevision,
     );
   }
 
@@ -231,8 +242,19 @@ export class UnifiedLibraryRepositoryClient {
     return this.request<string[]>('listDescendantNodeIds', nodeId);
   }
 
-  deleteNode(nodeId: string, expectedRevision: number): Promise<string[]> {
-    return this.request<string[]>('deleteNode', nodeId, expectedRevision);
+  deleteNode(
+    nodeId: string,
+    expectedRevision: number,
+    expectedNodeIds?: readonly string[],
+    expectedContentRevision?: number,
+  ): Promise<string[]> {
+    return this.request<string[]>(
+      'deleteNode',
+      nodeId,
+      expectedRevision,
+      expectedNodeIds,
+      expectedContentRevision,
+    );
   }
 
   createFolder(
@@ -406,12 +428,14 @@ export class UnifiedLibraryRepositoryClient {
               String(args[2]),
               Number(args[3]),
               args[4] === undefined ? undefined : Number(args[4]),
+              args[5] === undefined ? undefined : Number(args[5]),
             ) as T;
           case 'reorderNode':
             return this.repository.reorderNode(
               String(args[0]),
               Number(args[1]),
               Number(args[2]),
+              args[3] === undefined ? undefined : Number(args[3]),
             ) as T;
           case 'duplicateNode':
             return this.repository.duplicateNode(
@@ -420,11 +444,17 @@ export class UnifiedLibraryRepositoryClient {
               args[2] === undefined ? undefined : String(args[2]),
               args[3] === undefined ? undefined : Number(args[3]),
               args[4] === undefined ? undefined : Number(args[4]),
+              args[5] === undefined ? undefined : Number(args[5]),
             ) as T;
           case 'listDescendantNodeIds':
             return this.repository.listDescendantNodeIds(String(args[0])) as T;
           case 'deleteNode':
-            return this.repository.deleteNode(String(args[0]), Number(args[1])) as T;
+            return this.repository.deleteNode(
+              String(args[0]),
+              Number(args[1]),
+              args[2] as readonly string[] | undefined,
+              args[3] === undefined ? undefined : Number(args[3]),
+            ) as T;
           case 'createFolder':
             return this.repository.createFolder(
               args[0] as Parameters<UnifiedLibraryRepository['createFolder']>[0],

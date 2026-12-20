@@ -375,3 +375,167 @@ fn library_explicit_and_external_refresh_revoke_preview_and_emit_store_reset(
     view.run_until_parked();
     assert_eq!(resets.get(), 2);
 }
+
+fn organization_fixture(
+    cx: &mut TestAppContext,
+) -> (
+    Entity<Libraries>,
+    VisualTestContext,
+    std::rc::Rc<std::cell::RefCell<Vec<super::organization::MutationRequest>>>,
+) {
+    use super::{Page, organization::MutationRequest};
+    let (panel, mut view) = setup(cx);
+    let requests = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    view.update(|_, cx| {
+        let requests = requests.clone();
+        cx.subscribe(&panel, move |_, request: &MutationRequest, _| {
+            requests.borrow_mut().push(request.clone());
+        })
+        .detach();
+        panel.update(cx, |this, cx| {
+            this.roots = vec![node("root", NodeKind::Root, None)];
+            this.expanded.insert("root".into());
+            this.folders.insert(
+                "root".into(),
+                Page {
+                    entries: vec![node("Studies", NodeKind::Folder, Some("root"))],
+                    has_more: false,
+                },
+            );
+            this.revision = Some(3);
+            this.rebuild_rows();
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    (panel, view, requests)
+}
+
+fn click_organization(view: &mut VisualTestContext, selector: &'static str) {
+    let point = view
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("missing {selector}"))
+        .center();
+    view.simulate_click(point, gpui::Modifiers::default());
+    view.run_until_parked();
+}
+
+fn context_organization(view: &mut VisualTestContext, row: &'static str, action: &'static str) {
+    let point = view
+        .debug_bounds(row)
+        .unwrap_or_else(|| panic!("missing {row}"))
+        .center();
+    view.simulate_mouse_down(point, gpui::MouseButton::Right, gpui::Modifiers::default());
+    view.simulate_mouse_up(point, gpui::MouseButton::Right, gpui::Modifiers::default());
+    view.run_until_parked();
+    click_organization(view, action);
+}
+
+#[gpui::test]
+fn folder_create_rejects_invalid_names_and_cancel_sends_no_write(cx: &mut TestAppContext) {
+    use super::organization::Mutation;
+    let (_, mut view, requests) = organization_fixture(cx);
+    context_organization(&mut view, "library-row-root", "library-create-folder");
+    view.simulate_input("A/B");
+    click_organization(&mut view, "library-organization-apply");
+    assert!(view.debug_bounds("library-organization-error").is_some());
+    assert!(requests.borrow().is_empty());
+    click_organization(&mut view, "library-organization-cancel");
+    assert!(requests.borrow().is_empty());
+
+    context_organization(&mut view, "library-row-root", "library-create-folder");
+    view.simulate_input("  Sketches  ");
+    click_organization(&mut view, "library-organization-apply");
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].store_revision, 3);
+    assert!(matches!(
+        &requests[0].mutation,
+        Mutation::CreateFolder { kind: LibraryType::Udo, parent, name }
+        if parent == "root" && name == "Sketches"
+    ));
+}
+
+#[gpui::test]
+fn folder_delete_writes_only_the_confirmed_descendant_set(cx: &mut TestAppContext) {
+    use super::organization::{Mutation, MutationResult};
+    let (panel, mut view, requests) = organization_fixture(cx);
+    let expected = vec!["CaptureLevel".to_owned(), "Studies".to_owned()];
+    for button in ["library-organization-cancel", "library-organization-apply"] {
+        context_organization(&mut view, "library-row-Studies", "library-delete");
+        let ticket = {
+            let requests = requests.borrow();
+            let prepare = requests.last().unwrap();
+            assert!(!prepare.mutation.is_write());
+            assert!(
+                matches!(&prepare.mutation, Mutation::PrepareDelete { id, revision: 1 } if id == "Studies")
+            );
+            prepare.ticket
+        };
+        view.update(|window, cx| {
+            panel.update(cx, |this, cx| {
+                this.organization_completed(
+                    ticket,
+                    Ok(MutationResult::PreparedDelete(expected.clone())),
+                    window,
+                    cx,
+                );
+            });
+        });
+        view.run_until_parked();
+        click_organization(&mut view, button);
+        if button == "library-organization-cancel" {
+            assert_eq!(requests.borrow().len(), 1);
+        }
+    }
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2].store_revision, 3);
+    assert!(requests[2].mutation.conflicts_with_draft("CaptureLevel"));
+    assert!(!requests[2].mutation.conflicts_with_draft("Independent"));
+    assert!(matches!(
+        &requests[2].mutation,
+        Mutation::Delete { id, revision: 1, expected_ids }
+        if id == "Studies" && expected_ids == &expected
+    ));
+}
+
+#[gpui::test]
+fn keyboard_inline_rename_cancels_without_writing_and_uses_node_revision(cx: &mut TestAppContext) {
+    use super::organization::Mutation;
+    let (panel, mut view, requests) = organization_fixture(cx);
+    view.update(|window, cx| {
+        panel.update(cx, |this, cx| {
+            let index = this
+                .rows
+                .iter()
+                .position(|row| row.id() == "Studies")
+                .unwrap();
+            this.select(index);
+            window.focus(&this.focus, cx);
+            cx.notify();
+        });
+    });
+    view.run_until_parked();
+    view.simulate_keystrokes("f2");
+    view.run_until_parked();
+    assert!(view.debug_bounds("library-inline-rename").is_some());
+    view.simulate_input("Discard");
+    view.simulate_keystrokes("escape");
+    view.run_until_parked();
+    assert!(view.debug_bounds("library-inline-rename").is_none());
+    assert!(requests.borrow().is_empty());
+
+    view.simulate_keystrokes("f2");
+    view.run_until_parked();
+    view.simulate_input("Renamed");
+    view.simulate_keystrokes("enter");
+    view.run_until_parked();
+    let requests = requests.borrow();
+    assert_eq!(requests.len(), 1);
+    assert!(matches!(
+        &requests[0].mutation,
+        Mutation::Rename { id, revision: 1, name }
+        if id == "Studies" && name == "Renamed"
+    ));
+}

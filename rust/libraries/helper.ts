@@ -1,10 +1,14 @@
 import { isAbsolute, resolve } from 'node:path';
 import { stdin, stdout } from 'node:process';
 import { TextDecoder } from 'node:util';
-import { classifyLibraryPayload } from '../../packages/blue-data/src/libraries/library-payload-adapters';
+import {
+  classifyLibraryPayload,
+  stableTextHash,
+} from '../../packages/blue-data/src/libraries/library-payload-adapters';
 import { parseRawXmlDocument } from '../../packages/blue-data/src/libraries/raw-xml-document';
 import { LibraryMigrationStateStore } from '../../packages/blue-app/src/main/unified-library/migration-state-store';
 import type { LibraryType } from '../../packages/blue-app/src/shared/unified-library';
+import type { RepositoryItemPayloadInput } from '../../packages/blue-app/src/main/unified-library/repository';
 import { UnifiedLibraryRepositoryClient } from '../../packages/blue-app/src/main/unified-library/repository-client';
 import { openUnifiedLibraryRepository } from '../../packages/blue-app/src/main/unified-library/startup';
 
@@ -12,6 +16,16 @@ const version = 1;
 const maxLineBytes = 16 * 1024 * 1024;
 const maxNameBytes = 64 * 1024;
 const decoder = new TextDecoder('utf-8', { fatal: true });
+const mutations = new Set([
+  'createFolder',
+  'createItem',
+  'renameNode',
+  'updateItem',
+  'moveNode',
+  'reorderNode',
+  'duplicateNode',
+  'deleteNode',
+]);
 
 function readPaths(args: readonly string[]) {
   const options = new Map<string, string>();
@@ -93,6 +107,10 @@ function integer(value: unknown, minimum: number): number {
   return value;
 }
 
+function optionalInteger(value: unknown, minimum: number): number | undefined {
+  return value === null || value === undefined ? undefined : integer(value, minimum);
+}
+
 function string(value: unknown): string {
   if (typeof value !== 'string' || value.includes('\0')) {
     throw new Error('Expected a valid string argument.');
@@ -109,6 +127,19 @@ function displayName(value: unknown): string {
   ) {
     throw new Error('The library display name or normalized search name exceeds the 64 KiB limit.');
   }
+  return name;
+}
+
+// This is the display-name rule of Electron's LibraryTree and New Folder.
+function treeName(value: unknown): string {
+  const name = displayName(value).normalize('NFKC').trim();
+  if (!name) throw new Error('A name is required.');
+  if (name.length > 255) throw new Error('Names must be 255 characters or fewer.');
+  const invalid = Array.from(name).some((character) => {
+    const code = character.charCodeAt(0);
+    return code < 32 || code === 127 || character === '/' || character === '\\';
+  });
+  if (invalid) throw new Error('Names cannot contain slashes or control characters.');
   return name;
 }
 
@@ -130,15 +161,100 @@ function count(args: readonly unknown[], expected: number) {
 
 function createInput(value: unknown, item: boolean) {
   const input = record(value);
-  const allowed = ['libraryType', 'parentId', 'displayName', 'sortIndex'];
+  const allowed = [
+    'libraryType',
+    'parentId',
+    'displayName',
+    'sortIndex',
+    'expectedContentRevision',
+  ];
   if (item) allowed.push('payloadXml');
   fields(input, allowed);
   return {
     libraryType: libraryType(input.libraryType),
     parentId: string(input.parentId),
-    displayName: displayName(input.displayName),
+    displayName: item ? displayName(input.displayName) : treeName(input.displayName),
     ...(input.sortIndex === undefined ? {} : { sortIndex: integer(input.sortIndex, 0) }),
+    ...(input.expectedContentRevision === undefined
+      ? {}
+      : { expectedContentRevision: integer(input.expectedContentRevision, 0) }),
   };
+}
+
+function checkReplySize(value: unknown, reason: string) {
+  const encoded = encodeReply(Number.MAX_SAFE_INTEGER, { ok: true, value });
+  if (Buffer.byteLength(encoded, 'utf8') > maxLineBytes) throw new Error(reason);
+}
+
+function classifyItem(
+  type: LibraryType,
+  label: string,
+  xml: string,
+  preserveSource: boolean,
+): RepositoryItemPayloadInput {
+  // A saved draft must remain valid when Electron embeds it in a legacy
+  // library document. Preserve other source bytes, including comments and space.
+  if (preserveSource && (xml.startsWith('\uFEFF') || /^<\?xml[\t\n\r ]/.test(xml))) {
+    throw new Error('A library item cannot include an XML declaration or leading byte order mark.');
+  }
+  const source = { kind: 'library', label } as const;
+  const item = classifyLibraryPayload(type, parseRawXmlDocument(xml).root, source);
+  if (item.supportStatus !== 'supported') {
+    throw new Error(item.supportMessage || 'The library item XML is unsupported.');
+  }
+  const payloadXml = preserveSource ? xml : item.rawXml;
+  return {
+    embeddedName: item.embeddedName,
+    objectType: item.objectType,
+    supportStatus: item.supportStatus,
+    supportReasonCode: item.supportReasonCode,
+    supportMessage: item.supportMessage,
+    payloadXml,
+    rawHash: preserveSource ? stableTextHash(payloadXml) : item.rawHash,
+    canonicalContentHash: item.canonicalContentHash,
+    serializerRevision: '1',
+    preview: item.preview,
+    dependencies: item.dependencies,
+    metadataRevision: 1,
+  };
+}
+
+function checkPayloadReply(nodeId: string, payload: RepositoryItemPayloadInput) {
+  checkReplySize(
+    { nodeId, ...payload },
+    'The library item payload exceeds the 16 MiB reply limit.',
+  );
+}
+
+async function updateItem(client: UnifiedLibraryRepositoryClient, args: readonly unknown[]) {
+  count(args, 4);
+  const nodeId = string(args[0]);
+  const revision = integer(args[1], 1);
+  const requestedName = displayName(args[2]);
+  const xml = string(args[3]);
+  const node = await client.getNode(nodeId);
+  if (node.nodeKind !== 'item') throw new Error('Only items have editable payloads');
+  if (node.revision !== revision) throw new Error('Stale revision');
+  const name = requestedName === node.displayName ? requestedName : treeName(requestedName);
+  const previous = await client.getItemPayload(nodeId);
+  if (previous.supportStatus !== 'supported') {
+    throw new Error('Unsupported library items are read-only.');
+  }
+  const original = classifyItem(node.libraryType, node.displayName, previous.payloadXml, false);
+  const classified = classifyItem(node.libraryType, name, xml, true);
+  if (classified.objectType.split('.').at(-1) !== original.objectType.split('.').at(-1)) {
+    throw new Error('The library item type cannot change when saving.');
+  }
+  // Dependency records belong to the existing item. Refresh the descriptive
+  // classification from the draft without reinterpreting its dependencies.
+  const payload = {
+    ...classified,
+    dependencies: previous.dependencies,
+    metadataRevision: previous.metadataRevision,
+    serializerRevision: previous.serializerRevision,
+  };
+  checkPayloadReply(nodeId, payload);
+  return client.updateItem(nodeId, revision, name, payload);
 }
 
 async function dispatch(
@@ -186,38 +302,57 @@ async function dispatch(
       count(args, 1);
       const input = createInput(args[0], true);
       const xml = string(record(args[0]).payloadXml);
-      const source = { kind: 'library', label: input.displayName } as const;
-      const item = classifyLibraryPayload(input.libraryType, parseRawXmlDocument(xml).root, source);
-      if (item.supportStatus !== 'supported') {
-        throw new Error(item.supportMessage || 'The library item XML is unsupported.');
-      }
-      const payload = {
-        embeddedName: item.embeddedName,
-        objectType: item.objectType,
-        supportStatus: item.supportStatus,
-        supportReasonCode: item.supportReasonCode,
-        supportMessage: item.supportMessage,
-        payloadXml: item.rawXml,
-        rawHash: item.rawHash,
-        canonicalContentHash: item.canonicalContentHash,
-        serializerRevision: '1',
-        preview: item.preview,
-        dependencies: item.dependencies,
-        metadataRevision: 1,
-      };
-      // Check a later getItemPayload reply with a full-size request ID and node UUID.
-      const payloadReply = encodeReply(Number.MAX_SAFE_INTEGER, {
-        ok: true,
-        value: { nodeId: '00000000-0000-0000-0000-000000000000', ...payload },
-      });
-      if (Buffer.byteLength(payloadReply, 'utf8') > maxLineBytes) {
-        throw new Error('The library item payload exceeds the 16 MiB reply limit.');
-      }
+      const payload = classifyItem(input.libraryType, input.displayName, xml, false);
+      // Check a later getItemPayload reply with a full-size node UUID.
+      checkPayloadReply('00000000-0000-0000-0000-000000000000', payload);
       return client.createItem({ ...input, payload });
     }
     case 'renameNode':
       count(args, 3);
-      return client.renameNode(string(args[0]), integer(args[1], 1), displayName(args[2]));
+      return client.renameNode(string(args[0]), integer(args[1], 1), treeName(args[2]));
+    case 'updateItem':
+      return updateItem(client, args);
+    case 'moveNode':
+      count(args, 6);
+      return client.moveNode(
+        string(args[0]),
+        integer(args[1], 1),
+        string(args[2]),
+        integer(args[3], 0),
+        optionalInteger(args[4], 1),
+        optionalInteger(args[5], 0),
+      );
+    case 'reorderNode':
+      count(args, 4);
+      return client.reorderNode(
+        string(args[0]),
+        integer(args[1], 1),
+        integer(args[2], 0),
+        optionalInteger(args[3], 0),
+      );
+    case 'duplicateNode':
+      count(args, 6);
+      return client.duplicateNode(
+        string(args[0]),
+        integer(args[1], 1),
+        args[2] === null ? undefined : string(args[2]),
+        optionalInteger(args[3], 0),
+        optionalInteger(args[4], 1),
+        optionalInteger(args[5], 0),
+      );
+    case 'listDescendantNodeIds':
+      count(args, 1);
+      return client.listDescendantNodeIds(string(args[0]));
+    case 'deleteNode': {
+      count(args, 4);
+      const nodeId = string(args[0]);
+      const revision = integer(args[1], 1);
+      if (!Array.isArray(args[2])) throw new Error('Expected the confirmed descendant IDs.');
+      const ids = args[2].map(string);
+      const content = integer(args[3], 0);
+      checkReplySize(ids, 'The library deletion receipt exceeds the 16 MiB reply limit.');
+      return client.deleteNode(nodeId, revision, ids, content);
+    }
     case 'close':
       count(args, 0);
       await client.close();
@@ -292,8 +427,7 @@ async function start() {
         if (!Array.isArray(request.args)) throw new Error('Expected a library argument array.');
         const operation = string(request.operation);
         if (!startup.client) throw startup.error;
-        writeMayHaveCommitted =
-          operation === 'createFolder' || operation === 'createItem' || operation === 'renameNode';
+        writeMayHaveCommitted = mutations.has(operation);
         result = {
           ok: true,
           value: await dispatch(startup.client, operation, request.args, migrationWarning),
