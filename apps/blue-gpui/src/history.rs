@@ -202,6 +202,7 @@ impl ProjectHistory {
             | ChangeKind::PatternRows { .. }
             | ChangeKind::Layer
             | ChangeKind::Marker
+            | ChangeKind::ProjectOpcode
             | ChangeKind::Mixer
             | ChangeKind::Automation
             | ChangeKind::AutomationRange { .. }

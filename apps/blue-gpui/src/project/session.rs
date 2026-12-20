@@ -433,6 +433,93 @@ mod tests {
     }
 
     #[test]
+    fn project_opcode_history_tracks_the_saved_overload_and_only_invalidates_commits() {
+        use blue_data::project::ProjectOpcodePatch;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("opcodes.blue");
+        fs::write(
+            &path,
+            include_str!("../../../../rust/fixtures/project-udos.blue"),
+        )
+        .unwrap();
+        let mut session = ProjectSession::open(path.clone(), true, None, None);
+        let state = |s: &ProjectSession| s.document().unwrap().project_opcode_state().unwrap();
+        let before = state(&session);
+        let edit = |s: &ProjectSession, code: &str| {
+            let snapshot = state(s);
+            let patch = ProjectOpcodePatch {
+                document: snapshot.document,
+                revision: snapshot.revision,
+                id: before.opcodes[1].id.clone(),
+                code: Some(code.into()),
+                comments: None,
+            };
+            let label = patch.label();
+            Edit::Operation(ProjectOperation::ProjectOpcode(patch), label, None)
+        };
+        let stops = std::cell::Cell::new(0);
+        let stop = |live: Option<(&ProjectDocument, blue_data::project::LiveEdit)>| {
+            assert!(live.is_none(), "definition edits require explicit replay");
+            stops.set(stops.get() + 1);
+        };
+        let original = xml(&session);
+        let stale = edit(&session, "xout 0");
+        let replacement = "xout kLevel - kOffset";
+        let saved = session
+            .execute_with_playback(edit(&session, replacement), Some(Save::Existing), stop)
+            .unwrap();
+        assert_eq!(saved.publication.unwrap(), Publication::Saved);
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(
+            session.history().unwrap().undo_label(),
+            Some("Edit Project UDO")
+        );
+        let reopened = ProjectSession::open(path.clone(), true, None, None);
+        assert_eq!(xml(&reopened), xml(&session));
+        assert!(reopened.csd.as_deref().unwrap().contains(replacement));
+        assert_eq!(state(&reopened).opcodes[0].code, before.opcodes[0].code);
+
+        session
+            .execute_with_playback(Edit::Undo, None, stop)
+            .unwrap();
+        assert!(session.history().unwrap().dirty());
+        assert!(session.execute_with_playback(stale, None, stop).is_err());
+        let noop = edit(&session, &before.opcodes[1].code);
+        assert!(
+            session
+                .execute_with_playback(noop, None, stop)
+                .unwrap()
+                .change
+                .is_none()
+        );
+        assert_eq!(stops.get(), 2);
+        assert_eq!(xml(&session), original);
+        assert_eq!(
+            session.history().unwrap().redo_label(),
+            Some("Edit Project UDO")
+        );
+        session
+            .execute_with_playback(Edit::Redo, None, stop)
+            .unwrap();
+        assert!(!session.history().unwrap().dirty());
+        assert_eq!(state(&session).opcodes[1].id, before.opcodes[1].id);
+        session
+            .execute_with_playback(Edit::Undo, None, stop)
+            .unwrap();
+        let branch = edit(&session, "xout kLevel");
+        fs::write(&path, "external change").unwrap();
+        let conflict = session
+            .execute_with_playback(branch, Some(Save::Existing), stop)
+            .unwrap();
+        assert!(conflict.publication.is_err());
+        assert_eq!(fs::read_to_string(path).unwrap(), "external change");
+        assert_eq!(state(&session).opcodes[1].code, "xout kLevel");
+        assert!(session.history().unwrap().dirty());
+        assert!(session.history().unwrap().redo_label().is_none());
+        assert_eq!(stops.get(), 5);
+    }
+
+    #[test]
     fn automation_change_survives_save_conflict_and_undo_redo() {
         use blue_data::project::AutomationEdit;
         let dir = tempfile::tempdir().unwrap();

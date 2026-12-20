@@ -103,6 +103,45 @@ export function compilePair(project, save, reject = false, profiles = null) {
   return outputs;
 }
 
+function exerciseProjectOpcodes(handle, edits) {
+  const save = () => handle.saveXml();
+  const read = () => JSON.parse(handle.projectOpcodeState());
+  const snapshot = ({ opcodes }) => ({
+    opcodes: opcodes.map(({ id: _id, ...fields }) => fields),
+    xml: save(),
+    csd: compilePair(handle, save),
+  });
+  const initial = read();
+  const ids = initial.opcodes.map(({ id }) => id);
+  if (ids.some((id) => !id) || new Set(ids).size !== ids.length)
+    throw new Error('Missing or duplicate project UDO key');
+  const before = snapshot(initial);
+  let state = initial;
+  const steps = edits.map(({ index, ...patch }) => {
+    const { document, revision } = state;
+    const changed = handle.applyProjectOpcode(
+      JSON.stringify({ document, revision, id: ids[index], ...patch }),
+    );
+    state = read();
+    if (
+      state.document !== document ||
+      state.revision !== revision + Number(changed) ||
+      state.opcodes.length !== ids.length ||
+      state.opcodes.some(({ id }, index) => id !== ids[index])
+    )
+      throw new Error('Project UDO edit changed identity or advanced the wrong revision');
+    return { changed, ...snapshot(state) };
+  });
+  const xml = steps.at(-1).xml;
+  const report = JSON.parse(handle.loadXml(xml, 'saved.blue', 'project-opcode-reload'));
+  if (!report.ok || report.diagnostics.length || save() !== xml)
+    throw new Error('Project UDO XML changed after reload');
+  state = read();
+  if (state.document === initial.document || state.opcodes.some(({ id }) => ids.includes(id)))
+    throw new Error('Project UDO reload reused runtime identity');
+  return { before, steps, reopened: snapshot(state) };
+}
+
 function expectBlocked(handle) {
   expectError(() => handle.toCSD());
   expectError(() => handle.toDiskCSD());
@@ -1336,6 +1375,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         patternGridSteps,
         pianoRollSteps,
         arrangementSteps,
+        projectOpcodeSteps,
         automation,
         automationPointSteps,
         automationJoint,
@@ -1378,6 +1418,8 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         if (pianoRollSteps) return { report, pianoRoll: exercisePianoRoll(handle, pianoRollSteps) };
         if (arrangementSteps)
           return { report, arrangement: exerciseArrangement(handle, arrangementSteps) };
+        if (projectOpcodeSteps)
+          return { report, projectOpcodes: exerciseProjectOpcodes(handle, projectOpcodeSteps) };
         if (automationPlayback)
           return {
             report,

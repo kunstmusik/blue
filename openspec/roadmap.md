@@ -66,11 +66,9 @@ Phase 65.5 is complete. Use the [standalone source check](../rust/README.md#stan
 
 ### Score automation and realtime playback
 
-Phases 66 and 66.5 are complete. The server proof runs independently of desktop playback. Use one host-free project throughout. Assign a mixer gain to a Score layer, save, reopen, play through the ramp, move a point, undo it and compare the audio after each accepted change. Keep the fixed-gain version as a negative control. A generated CSD, a moving playhead and an engine receipt each answer different questions.
+Phases 66–74 are complete for the qualified profiles below. The ordinary server plays authored automation and reconciles supported manual controls, gates and existing curves. A separate shared session accepts one direct PianoRoll with a numeric GenericInstrument, constant tempo and no Mixer or Tracks. Only a confirmed move ahead of both possible onsets guarantees a single future attack. Continue to test generated CSD, receipts and captured sound separately.
 
-At `ac848de00` the [desktop playback path](../apps/blue-gpui/src/project/playback.rs) starts a one-shot CSD. [Parameter registration](../rust/crates/blue-data/src/project/csd/orchestra.rs) initializes realtime controls at the render start and emits timed curves only for disk. [Bound playback](../rust/crates/blue-data/src/project/csd/playback.rs) exposes controls for a host. Phase 66.5 tests that missing connection early, before the full editor depends on it.
-
-| Phase | Planned OpenSpec change                                                                                       | Acceptance example                                                                                                                             |
+| Phase | Evidence                                                                                                      | Acceptance example                                                                                                                             |
 | ----- | ------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
 | 66    | [Automation targets and assignments](specs/project-editing/evidence.md#phase-66-score-automation-assignments) | Assign an existing fader at its manual value, move a line between layers, save and undo. Verify Track-owned instruments and BlueX7 separately. |
 | 66.5  | [First audible curve](specs/host-execution/evidence.md#phase-665-realtime-automation-proof)                   | Measure two gain plateaus and a ramp on an ordinary server. A frozen value must fail the same check.                                           |
@@ -83,20 +81,46 @@ At `ac848de00` the [desktop playback path](../apps/blue-gpui/src/project/playbac
 | 73    | [Live curve reconciliation](specs/desktop-workbench/evidence.md#phase-73-live-automation)                     | Change existing curves without retriggering notes. Keep a mixed or uncertain update out of the confirmed state and offer replay.               |
 | 74    | [Scheduled Score revisions](specs/desktop-workbench/evidence.md#phase-74-scheduled-score)                     | Adopt a future note move on a qualified shared session. Check the new attack and uninterrupted held note against engine frames.                |
 
-**Dependencies.** Once the Phase 66 gain fixture and owner projection agree with live TypeScript, the native proof can run alongside the remaining Track and BlueX7 comparisons. The A menu requires confirmed eligibility. Phase 70 starts with durable clip targets and mixed-row geometry. Until Phase 71, verify changing curves with the test server and disk render. The regular desktop path still has its current limitations. Keep explicit replay after a committed edit until its live contract lands.
-
-**Playback boundaries.** Follow the [engine contracts](../native/blue-engine/README.md). Ordinary curves use elapsed seconds from the effective pass origin. Scheduled Score uses project beats and an applied revision. Never let both writers drive a control. Confirm readiness, cancellation and final applied state independently of saved history. Retain raw CSD, disk rendering and the existing script and media authorization boundaries. Reconcile the playback requirement in order through Phases 72 and 73, then qualify the limited note-move exception in Phase 74.
+**Playback boundaries.** Follow the [engine contracts](../native/blue-engine/README.md). Ordinary curves use elapsed seconds from the effective pass origin. Scheduled Score uses project beats and an applied revision. Never let both writers drive a control. Confirm readiness, cancellation and final applied state independently of saved history. Retain raw CSD, disk rendering and the existing script and media authorization boundaries.
 
 Use the generation manifest entries for `blueLiveMidi.blue`, `mixer.blue` and `patternsLayerGroupExample.blue`. The last includes five BSB instruments and five effects. Keep the Python-dependent `automation1.blue` as a separate host case. Reuse [Rust parity](../rust/parity/), the [insert study](../rust/fixtures/mixer-insert-study.blue) and linked Track fixtures. Require fresh running Electron captures and matching GPUI states for each visible change, including zoom and detached frames.
 
-### Beyond the first scheduled Score
+## Next rounds toward Electron parity
+
+These are provisional priorities. Scope and verify each slice separately. First finish the UDO and Orchestra authoring path so a composer can write a definition, call it from an instrument, save, reopen and hear it on Play. Use the [same-name UDO study](../rust/fixtures/project-udos.blue), Electron’s [workspace](../packages/blue-app/src/renderer/components/workbench/panels/udo/UdoWorkspacePanel.tsx), [embedded panel](../packages/blue-app/src/renderer/components/workbench/panels/orchestra/EmbeddedUdoPanel.tsx) and current data package as references. Preserve keyboard access, project history, draft recovery, direct comparison of generated text, and actual audio checks when claiming sound.
+
+### Project and embedded UDOs
+
+| Phase | Work                                                                            | Acceptance example                                                                                                                                         |
+| ----- | ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 75    | [Project UDO text](specs/project-editing/evidence.md#phase-75-project-udo-text) | Edit only the second overload. Verify identity, both declaration styles, save, undo, XML and generated CSD across hosts.                                   |
+| 76    | Project UDO workspace                                                           | Open from Window or Cmd/Ctrl+3, select an existing row and edit Code and Comments. Protect pending edits across selection, save, undo and floating frames. |
+| 77    | Definition and list commands                                                    | Add, rename, edit signatures, duplicate, reorder and remove. Preserve overloads, guard destructive edits and rekey copies.                                 |
+| 78    | Style conversion and Test Opcode                                                | Compare generated text and conversion diagnostics. Keep unsupported declarations intact. Test Opcode previews source independently of Play.                |
+| 79    | Embedded instrument UDOs                                                        | Reuse the editor for Generic and BlueSynthBuilder instruments. Keep copied owners independent, preserve aliases and render a calling instrument.           |
+| 80    | Embedded effect UDOs                                                            | Edit within the existing effect transaction. Verify cancel, reordering, same-name instances, undo and a rendered gain change.                              |
+| 81    | UDO transfers and completion                                                    | Stage clipboard, file and library transfers separately. Test conflicts and overload-aware completion in project and local scopes.                          |
+
+### Orchestra and project authoring
+
+- Phase 82 adds BlueSynthBuilder creation and guarded conversion from GenericInstrument. Keep comments, globals, body, local UDOs, assignment identity and linked routes. Prove undo, reload and an offline render.
+- Phase 83 covers replacement, cut and resource transfer. Protect Track, automation and mixer references, pending drafts and library originals.
+- Phases 84–85 cover BlueX7 and script instrument editors independently. Use the local BlueX7 resource and existing script grants. Opening a project must never execute its scripts.
+- Phase 86 compares the remaining global orchestra, global score, tables and project settings commands against Electron, then delivers missing editor actions in independently reviewed changes. Check tab ownership and the registered panel shortcuts.
+
+### Score, media and live playback
+
+- Phase 87 targets linked Track clip looping and boundaries. Repeat the Phase 72 comparison with the original short looping source, including a nonzero start, release and mute/solo, without expanding it to a longer file.
+- Phases 88–90 extend scheduled dependencies and parameter bindings, shared stock Score, then prepared Track media. Verify parked and paused transport, device ownership, timing changes, missed deadlines and fallback before publication.
+- Phases 91–92 add Clip launching, quantization, release and handoff between Score and Clips. Compare real engine captures through stop, cancellation and replay.
+- Phases 93–95 cover live effect insertion, Orchestra replacement and mixer routing in that order. Each requires a separately negotiated engine contract and proof of audible adoption and recovery. Keep Blue Live, local audition and project permission decisions separate.
+
+### Engine references
 
 - Extend [shared Score and Clips](../specs/129-shared-score-clips-playback/contracts/engine.md) in separate changes for parameterized scores and mixer bindings, track-free stock Score, prepared media and Track ownership, then Clip launching and handoffs. Prove parked transport, pause, device ownership and performed audio through release. Keep Blue Live and audition decisions separate.
 - Schedule [live effects](../specs/130-live-mixer-effects/contracts/mixer-revision.md), [Orchestra replacement](../specs/131-dynamic-orchestra-crud/contracts/engine.md) and [routing](../specs/132-dynamic-mixer-routing/contracts/engine.md) independently. An effect needs a qualified insertion site. Replacing an instrument needs a compatible shared session and reserved definitions. Routing needs the mixer contract and its own routing and automation capabilities. Require real audio, rejection and recovery for each.
 
 ## Carry forward
-
-- Return to the remaining Orchestra commands and specialist editors. Embedded UDO authoring and the separate UDO editor still need their own work. Keep the read-only views available in the meantime.
 
 - App zoom is implemented. Controlled visible latency, physical keyboard and display checks remain open under `add-app-zoom`. Check active changes before scheduling. See [desktop verification](specs/desktop-workbench/evidence.md).
 - Keep [XML round trips](specs/project-xml/evidence.md#bundled-project-inventory), [CSD generation](specs/csd-generation/evidence.md#bundled-project-generation), editing support and real playback separate. A passing import cannot prove the other three.

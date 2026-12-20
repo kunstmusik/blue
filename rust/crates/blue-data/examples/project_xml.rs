@@ -1,8 +1,10 @@
 //! Batch test host. Identical load/edit/reload operations run against the JS bindings.
 mod arrangement_exercise;
 mod mixer_exercise;
+mod project_opcode_exercise;
 use arrangement_exercise::{ArrangementStep, exercise_arrangement};
 use mixer_exercise::{MixerStep, exercise_mixer};
+use project_opcode_exercise::{ProjectOpcodeStep, exercise_project_opcodes};
 
 use blue_data::project::{
     AutomationEdit, AutomationRangeLine, AutomationRangeRow, AutomationRangeTransform,
@@ -64,6 +66,8 @@ struct Case {
     arrangement_steps: Option<Vec<ArrangementStep>>,
     #[serde(rename = "mixerSteps")]
     mixer_steps: Option<Vec<MixerStep>>,
+    #[serde(rename = "projectOpcodeSteps")]
+    project_opcode_steps: Option<Vec<ProjectOpcodeStep>>,
     #[serde(default)]
     meters: bool,
     #[serde(default)]
@@ -1174,6 +1178,12 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         return json!({
             "report": report,
             "arrangement": exercise_arrangement(doc, edits, &case.name),
+        });
+    }
+    if let Some(edits) = case.project_opcode_steps {
+        return json!({
+            "report": report,
+            "projectOpcodes": exercise_project_opcodes(doc, edits, &case.name),
         });
     }
     if let Some(pass) = case.automation_playback {

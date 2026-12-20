@@ -78,6 +78,23 @@ impl Project {
         Ok(serde_json::to_string(&change)?)
     }
 
+    /// Return a detached JSON projection of the authored project opcode list.
+    #[wasm_bindgen(js_name=projectOpcodeState)]
+    pub fn project_opcode_state(&self) -> Result<String, JsError> {
+        let state = self
+            .0
+            .project_opcode_state()
+            .ok_or_else(|| JsError::new("No project loaded"))?;
+        Ok(serde_json::to_string(&state)?)
+    }
+
+    /// Submit a revision-bound opcode text edit. Return whether it changed the project.
+    #[wasm_bindgen(js_name=applyProjectOpcode)]
+    pub fn apply_project_opcode(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::ProjectOpcode(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
     #[wasm_bindgen(js_name=scoreTargets)]
     pub fn score_targets(&self) -> Result<String, JsError> {
         self.current()?;

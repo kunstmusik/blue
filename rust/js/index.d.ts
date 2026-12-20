@@ -14,6 +14,8 @@ export interface ProjectBindings {
     copyBsbWidgets(target: string, widgets: string): string;
     copyInstrument(target: string): string;
     applyArrangement(input: string): string;
+    projectOpcodeState(): string;
+    applyProjectOpcode(input: string): boolean;
     scoreTargets(): string;
     transport(): string;
     applyTransport(input: string): string;
@@ -67,6 +69,28 @@ export interface ProjectBindings {
     free(): void;
   };
 }
+
+export interface ProjectOpcodeSnapshot {
+  id: string;
+  name: string;
+  style: 'CLASSIC' | 'MODERN';
+  outTypes: string;
+  /** Input types for classic definitions and argument declarations for modern ones. */
+  inputs: string;
+  code: string;
+  comments: string;
+}
+
+export interface ProjectOpcodeState {
+  document: string;
+  revision: number;
+  opcodes: ProjectOpcodeSnapshot[];
+}
+
+export type ProjectOpcodePatch = { document: string; revision: number; id: string } & (
+  | { code: string; comments?: string }
+  | { code?: string; comments: string }
+);
 
 export interface TransportPatch {
   document: string;
@@ -1000,6 +1024,10 @@ export class BlueProject {
   copyInstrument(target: string): InstrumentClipboard;
   /** Commit a revision-bound assignment edit and return its effect, or null when unchanged. */
   applyArrangement(patch: ArrangementPatch): ArrangementChange | null;
+  /** Read project opcodes in authored order with distinct document-local IDs. */
+  projectOpcodeState(): ProjectOpcodeState;
+  /** Replace one definition's code, comments or both. Return whether it changed. */
+  applyProjectOpcode(patch: ProjectOpcodePatch): boolean;
   scoreTargets(): ScoreTarget[];
   revision(): number;
   patch(target: string | null, change: ProjectEdit): ProjectPatch;

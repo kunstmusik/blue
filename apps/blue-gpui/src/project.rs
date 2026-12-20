@@ -38,6 +38,7 @@ impl From<ProjectOperation> for Command<'_> {
             ProjectOperation::Text(_) => "Edit project",
             ProjectOperation::Arrangement(p) => p.op.label(),
             ProjectOperation::Marker(p) => p.op.label(),
+            ProjectOperation::ProjectOpcode(p) => p.label(),
             ProjectOperation::Automation(p) => p.op.label(),
             ProjectOperation::Mixer(p) => p.op.label(),
             ProjectOperation::Layer(p) => p.op.label(),

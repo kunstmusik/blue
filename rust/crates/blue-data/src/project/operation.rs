@@ -8,6 +8,7 @@ use super::{
     instrument::editing::ArrangementAction,
     markers::MarkerAction,
     mixer::MixerAction,
+    opcode::ProjectOpcodeText,
     score::{
         automation_range::AutomationRangeAction, layers::LayerAction,
         object_properties::ObjectPropertiesAction, pattern_grid::PatternGridAction,
@@ -83,6 +84,7 @@ impl Eq for HistoryState {}
 #[derive(Clone, Debug)]
 pub enum ProjectOperation {
     Text(ProjectPatch),
+    ProjectOpcode(super::ProjectOpcodePatch),
     Arrangement(super::ArrangementPatch),
     Transport(TransportPatch),
     Structure(super::StructurePatch),
@@ -106,6 +108,7 @@ pub enum ChangeKind {
         score: bool,
         instrument: bool,
     },
+    ProjectOpcode,
     Transport,
     Marker,
     Automation,
@@ -166,6 +169,10 @@ enum UndoOperation {
         target: Option<String>,
         edit: ProjectEdit,
     },
+    ProjectOpcode {
+        id: String,
+        text: ProjectOpcodeText,
+    },
     Transport(RenderRange),
     Structure(StructureAction),
     Selection(SelectionAction),
@@ -204,6 +211,17 @@ impl ProjectOperation {
                 UndoOperation::Text {
                     target: patch.target,
                     edit: patch.edit,
+                },
+            ),
+            Self::ProjectOpcode(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::ProjectOpcode {
+                    id: patch.id,
+                    text: ProjectOpcodeText {
+                        code: patch.code,
+                        comments: patch.comments,
+                    },
                 },
             ),
             Self::Arrangement(patch) => (
@@ -349,6 +367,7 @@ impl ProjectDocument {
                     TextOrigin::Command
                 },
             )?,
+            UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,
             UndoOperation::Arrangement(action) => self.swap_arrangement(action)?,
             UndoOperation::Transport(range) => self.swap_transport(range, false)?,
             UndoOperation::Marker(action) => self.swap_marker(action)?,

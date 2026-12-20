@@ -19,6 +19,8 @@ import {
   type PianoNoteDetails,
   type PianoNotePaste,
   type ProjectBindings,
+  type ProjectOpcodePatch,
+  type ProjectOpcodeState,
   type ScheduledScore,
   type SendTransfer,
   type StandaloneCsdResult,
@@ -29,6 +31,29 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
   try {
     if (!project.load(xml, 'test.blue', 'test').ok) throw new Error('Bad input');
     const title: string = project.inspect().title;
+    {
+      const opcodeState: ProjectOpcodeState = project.projectOpcodeState();
+      const { document, revision } = opcodeState;
+      const opcode = opcodeState.opcodes[0];
+      const destination = { document, revision, id: opcode.id };
+      const style: 'CLASSIC' | 'MODERN' = opcode.style;
+      const signature: [string, string, string] = [opcode.name, opcode.outTypes, opcode.inputs];
+      const both: ProjectOpcodePatch = {
+        ...destination,
+        code: opcode.code,
+        comments: opcode.comments,
+      };
+      const committed: boolean = project.applyProjectOpcode(both);
+      void [style, signature, committed];
+      project.applyProjectOpcode({ ...destination, code: '' });
+      project.applyProjectOpcode({ ...destination, comments: '' });
+      // @ts-expect-error At least one text field is required
+      project.applyProjectOpcode(destination);
+      // @ts-expect-error Use an empty string to clear text
+      project.applyProjectOpcode({ ...destination, code: null });
+      // @ts-expect-error Signature fields are read-only through this operation
+      project.applyProjectOpcode({ ...destination, code: '', outTypes: 'a' });
+    }
     const undo = project.edit({ title });
     project.edit(undo);
     const {

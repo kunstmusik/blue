@@ -214,6 +214,7 @@ pub(in crate::project) struct IdentityIndex {
     groups: Vec<NodeId>,
     assignments: Vec<NodeId>,
     mixer_entries: MixerEntries,
+    project_opcodes: Vec<NodeId>,
     nodes: HashMap<NodeId, Node>,
 }
 
@@ -320,6 +321,11 @@ impl IdentityIndex {
             }
             index.mixer_entries.order.insert(channel_key, chains);
         }
+        index.project_opcodes = index.allocate(|next| {
+            (0..project.opcodes.len())
+                .map(|_| allocate_id(next))
+                .collect::<Result<_, _>>()
+        })?;
         index.debug_validate(project);
         Ok(index)
     }
@@ -508,6 +514,14 @@ impl IdentityIndex {
         &self.groups
     }
 
+    pub(in crate::project) fn project_opcodes(&self) -> &[NodeId] {
+        &self.project_opcodes
+    }
+
+    pub(in crate::project) fn project_opcode_slot(&self, key: NodeId) -> Option<usize> {
+        self.project_opcodes.iter().position(|&id| id == key)
+    }
+
     pub(in crate::project) fn assignments(&self) -> &[NodeId] {
         &self.assignments
     }
@@ -686,8 +700,16 @@ impl IdentityIndex {
         }
         assert_eq!(self.mixer_entries.channel_slots.len(), live_channels);
         assert_eq!(self.mixer_entries.locations.len(), live_entries);
+        assert_eq!(self.project_opcodes.len(), project.opcodes.len());
+        for &key in &self.project_opcodes {
+            assert!(seen.insert(key));
+        }
         assert_eq!(
-            self.nodes.len() + live_notes + live_channels + live_entries,
+            self.nodes.len()
+                + live_notes
+                + live_channels
+                + live_entries
+                + self.project_opcodes.len(),
             seen.len()
         );
         let frontier = self.next.load(Ordering::Relaxed);

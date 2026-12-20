@@ -13,6 +13,7 @@ import { historicalCases } from './historical.mjs';
 import { selectProjects } from './selection.mjs';
 import { projectCases4 } from './project4.mjs';
 import { markerCases, markerReference } from './markers18.mjs';
+import { projectOpcodeCases, projectOpcodeReference } from './project-opcodes.mjs';
 import { placementCases, placementReference } from './placement19.mjs';
 import { structureCases, structureReference } from './structure20.mjs';
 import { layerCases, layerReference } from './layers21.mjs';
@@ -294,6 +295,16 @@ export function projectSuite(matches, prefixes = new Map()) {
         arrangementSteps,
       });
       expected.push(arrangementReference(name, xml, arrangementSteps, instrumentReference, load));
+    } else if (options?.projectOpcodeSteps) {
+      const { projectOpcodeSteps } = options;
+      const prefix = prefixes.get(name) ?? randomUUID();
+      const project = load(xml);
+      assignIds(project, prefix);
+      cases.push({ name, xml, edit: {}, prefix, projectOpcodeSteps });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        projectOpcodes: projectOpcodeReference(project, projectOpcodeSteps, load),
+      });
     } else if (options?.meters) {
       const saved = prepareMeterFixture(load(xml), options.meters);
       const p = load(saved);
@@ -908,7 +919,7 @@ add(
   { nested: true, timeline: true },
 );
 for (const [category, suites] of Object.entries({
-  project: [projectCases4, markerCases],
+  project: [projectCases4, markerCases, projectOpcodeCases],
   score: [
     placementCases,
     structureCases,
@@ -1047,7 +1058,7 @@ function verifyProjects(host, results, cases, expected) {
       );
       continue;
     }
-    if (reference?.arrangement || reference?.automation) {
+    if (reference?.arrangement || reference?.automation || reference?.projectOpcodes) {
       assert.deepEqual(result, reference, label);
       continue;
     }
@@ -1131,6 +1142,7 @@ function verifyProjects(host, results, cases, expected) {
       test.patternGridSteps ||
       test.pianoRollSteps ||
       test.arrangementSteps ||
+      test.projectOpcodeSteps ||
       test.automation ||
       test.automationPlayback ||
       test.mixerSteps ||

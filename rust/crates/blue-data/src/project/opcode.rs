@@ -1,5 +1,6 @@
 //! UDOs use the same typed reader in projects, instruments and standalone resources.
 //! XML normalization and formatting follow @blue/data/src/opcodes (MIT).
+mod editing;
 mod legacy;
 mod names;
 use super::{
@@ -8,6 +9,9 @@ use super::{
     xml::{Element, Issue, Result, Writer},
 };
 use std::borrow::Cow;
+
+pub(super) use editing::ProjectOpcodeText;
+pub use editing::{ProjectOpcodePatch, ProjectOpcodeSnapshot, ProjectOpcodeState};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct OpcodeList(Vec<Opcode>);
@@ -39,6 +43,10 @@ pub(super) struct Opcode {
 }
 
 impl OpcodeList {
+    pub(super) fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub(super) fn has_valid_effect_names(&self) -> bool {
         let mut names = std::collections::HashSet::new();
         self.0.iter().all(|op| {

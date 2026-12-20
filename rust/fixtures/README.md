@@ -1,5 +1,9 @@
 # Rust project fixtures
 
+[project-udos.blue](project-udos.blue) is an original GPL-3.0-or-later study.
+It overloads AdjustLevel with classic and modern definitions. Use the same
+input for Electron, portable history and GPUI editing checks.
+
 [scheduled-piano-roll.blue](scheduled-piano-roll.blue) is an original GPL-3.0-or-later
 shared Score study. The 48 kHz stereo fixture keeps a C4 sounding as E4 moves
 from beat 9 to beat 11. G4 and D4 share a later attack.

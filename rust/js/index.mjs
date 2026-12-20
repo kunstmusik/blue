@@ -194,6 +194,27 @@ export class BlueProject {
     return change;
   }
 
+  projectOpcodeState() {
+    return JSON.parse(this.#current().projectOpcodeState());
+  }
+
+  applyProjectOpcode(patch) {
+    // Validate the flat patch before JSON can drop a field or invoke toJSON.
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) {
+      throw new TypeError('Expected a project opcode patch');
+    }
+    const fields = Object.create(null);
+    for (const [key, value] of Object.entries(patch)) {
+      if (typeof value !== (key === 'revision' ? 'number' : 'string')) {
+        throw new TypeError('Invalid project opcode patch field ' + key);
+      }
+      fields[key] = value;
+    }
+    const changed = this.#current().applyProjectOpcode(JSON.stringify(fields));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
   scoreTargets() {
     return JSON.parse(this.#current().scoreTargets());
   }
