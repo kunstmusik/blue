@@ -279,3 +279,58 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
     click_transport(cx, "blue-stop");
     assert_eq!(fs::read_to_string(path).unwrap(), FIXTURE);
 }
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn project_audio_parks_score_and_plays_only_virtual_keys(cx: &mut TestAppContext) {
+    use gpui_kit::{Modifiers, MouseButton};
+    let xml=FIXTURE.replace("aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5, p4","aTone poscil p5, p4").replace("</blueData>","<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.12</ampConstant></midiInputProcessor></blueData>");
+    let (dir, _, input) = editable(&xml);
+    let (shell, cx) = open_input(cx, input);
+    let pcm = dir.path().join("input.pcm");
+    let player = capture(&shell, cx, &pcm);
+    cx.dispatch_action(crate::ShowVirtualKeyboard);
+    cx.run_until_parked();
+    click_transport(cx, "blue-audio");
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        drive(cx);
+        let ready = cx.update(|_, cx| {
+            let player = player.read(cx);
+            assert!(player.active(), "{}", player.messages());
+            player.clips_status().is_some_and(|s| s.input.ready())
+        });
+        if ready {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Project Audio did not become ready."
+        );
+    }
+    let bounds = cx.debug_bounds("virtual-keyboard-piano").unwrap();
+    let point = bounds.center();
+    let wait = |cx: &mut VisualTestContext| {
+        let stop = Instant::now() + Duration::from_millis(300);
+        while Instant::now() < stop {
+            drive(cx);
+        }
+    };
+    wait(cx);
+    cx.simulate_mouse_down(point, MouseButton::Left, Modifiers::default());
+    wait(cx);
+    cx.simulate_mouse_up(point, MouseButton::Left, Modifiers::default());
+    wait(cx);
+    cx.update(|_, cx| assert!(player.read(cx).active(), "{}", player.read(cx).messages()));
+    click_transport(cx, "blue-audio");
+    let data = fs::read(pcm).unwrap();
+    let samples = data[16..]
+        .as_chunks::<16>()
+        .0
+        .iter()
+        .map(|s| f64::from_le_bytes(s[..8].try_into().unwrap()).abs())
+        .collect::<Vec<_>>();
+    assert!(samples.len() > 30000);
+    assert!(samples[..7000].iter().all(|v| *v < 1e-6));
+    assert!(samples.iter().filter(|v| **v > 0.05).count() > 3000);
+    assert!(samples[samples.len() - 6000..].iter().all(|v| *v < 1e-6));
+}

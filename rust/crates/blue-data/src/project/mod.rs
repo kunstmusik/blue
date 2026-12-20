@@ -50,6 +50,10 @@ pub use markers::{MARKER_SNAP_VALUES, MarkerEdit, MarkerPatch, MarkerSnapshot, M
 mod metadata;
 pub use metadata::ClojureDependency;
 mod midi;
+pub use midi::{
+    MidiInputEdit, MidiInputPatch, MidiInputScale, MidiInputSnapshot, MidiKeyMapping,
+    MidiVelocityMapping,
+};
 mod migration;
 mod mixer;
 pub use mixer::{

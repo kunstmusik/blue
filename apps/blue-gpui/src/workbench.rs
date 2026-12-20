@@ -34,6 +34,8 @@ mod arrangement;
 mod bsb;
 mod effects;
 pub(crate) mod files;
+mod keyboard;
+mod midi;
 mod mixer;
 mod opcode_drafts;
 mod opcodes;
@@ -222,6 +224,7 @@ struct ProjectPanels {
 enum EditOwner<'a> {
     Project,
     ProjectProperties,
+    MidiInput,
     Orchestra,
     Opcode,
     MixerField,
@@ -243,6 +246,8 @@ pub struct Workbench {
     timeline: Option<Entity<Timeline>>,
     orchestra: Option<Entity<Orchestra>>,
     opcodes: Option<Entity<opcodes::OpcodePanel>>,
+    midi: Option<Entity<midi::Midi>>,
+    keyboard: Option<Entity<keyboard::Keyboard>>,
     mixer: Option<Entity<mixer::MixerPanel>>,
     effects: effects::Interfaces,
     project_panels: Option<ProjectPanels>,
@@ -333,6 +338,8 @@ impl Workbench {
         let mut timeline = None;
         let mut orchestra = None;
         let mut opcodes = None;
+        let mut keyboard = None;
+        let mut midi = None;
         let mut mixer = None;
         let mut project_panels = None;
         let mut project_properties = None;
@@ -452,6 +459,12 @@ impl Workbench {
                         )
                     });
                     center.push(pane(PanelKey::Clips, clips, PaneFocus::TrackContainer, cx));
+                    let keys =
+                        cx.new(|cx| keyboard::Keyboard::new(preview.clone(), player.clone(), cx));
+                    keyboard = Some(keys);
+                    let owner = cx.weak_entity();
+                    let mapping = cx.new(|cx| midi::Midi::new(preview.clone(), owner, window, cx));
+                    midi = Some(mapping);
                     project_properties = Some(properties);
                     score_editor = Some(ScorePanel::install(
                         &preview,
@@ -563,6 +576,22 @@ impl Workbench {
             subscriptions.extend(Self::bind_mixer(id, view, &tab, window, cx));
             bottom.push(tab);
         }
+        if let Some(keys) = &keyboard {
+            bottom.push(pane(
+                PanelKey::VirtualKeyboard,
+                keys.clone(),
+                PaneFocus::TrackContainer,
+                cx,
+            ));
+        }
+        if let Some(mapping) = &midi {
+            right.push(pane(
+                PanelKey::MidiInput,
+                mapping.clone(),
+                PaneFocus::TrackContainer,
+                cx,
+            ));
+        }
         let groups = [
             (DockPlacement::Center, center),
             (DockPlacement::Right, right),
@@ -620,6 +649,8 @@ impl Workbench {
             timeline,
             orchestra,
             opcodes,
+            keyboard,
+            midi,
             mixer,
             effects: Default::default(),
             project_panels,
@@ -1204,6 +1235,7 @@ impl Render for Workbench {
         let history = p.and_then(ProjectEditor::history);
         let pending = p.is_some_and(|p| p.pending(cx))
             || self.opcode_draft(cx)
+            || self.midi_dirty(cx)
             || self.project_properties_dirty(cx);
         let editable = history.is_some();
         let can_cue = p.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));

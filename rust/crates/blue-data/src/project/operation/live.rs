@@ -11,6 +11,7 @@ use crate::project::{
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LiveEdit {
+    ManagedInput,
     Manual,
     Gates,
     MixerEffects,
@@ -53,6 +54,7 @@ impl Candidate {
 impl UndoOperation {
     pub(super) fn live_edit_candidate(&self, document: &ProjectDocument) -> Candidate {
         let kind = match self {
+            Self::MidiInput(_) => Some(LiveEdit::ManagedInput),
             Self::Mixer(MixerAction::Edit(edit)) => match edit {
                 MixerEdit::SetChannelLevel { .. }
                 | MixerEdit::SetPanValue { .. }

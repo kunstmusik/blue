@@ -1716,6 +1716,7 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
         arrangementSteps,
         projectCode,
         projectProperties,
+        midiInputSteps,
         clipsSteps,
         scoreTimingSteps,
         projectOpcodeSteps,
@@ -1775,6 +1776,34 @@ export function exerciseProjects(Project, cases, { canonical, voice }, TimingCon
             report,
             scoreTiming: exerciseScoreTiming(handle, scoreTimingSteps, name, prefix),
           };
+        if (midiInputSteps) {
+          const state = () => ({
+            snapshot: JSON.parse(handle.midiInput()),
+            values: [
+              [0, 0],
+              [59, 1],
+              [60, 64],
+              [61, 90],
+              [70, 126],
+              [127, 127],
+              [255, 255],
+            ].map(([key, velocity]) => JSON.parse(handle.mapMidiInput(key, velocity))),
+          });
+          const before = state();
+          const steps = midiInputSteps.map((edit) => {
+            const { document, revision } = JSON.parse(handle.patch(null, '{}'));
+            const patch = JSON.stringify({ document, revision, edit });
+            if (!handle.applyMidiInput(patch)) throw new Error('Expected MIDI mapping edit');
+            expectError(() => handle.applyMidiInput(patch));
+            return state();
+          });
+          const xml = handle.saveXml();
+          if (!JSON.parse(handle.loadXml(xml, name, prefix)).ok)
+            throw new Error('MIDI mapping failed canonical reload');
+          if (handle.saveXml() !== xml || JSON.stringify(state()) !== JSON.stringify(steps.at(-1)))
+            throw new Error('MIDI mapping changed on reload');
+          return { report, midiInput: { before, steps, xml } };
+        }
         if (projectCode) {
           if (projectProperties) {
             const { document, revision } = JSON.parse(handle.patch(null, '{}'));

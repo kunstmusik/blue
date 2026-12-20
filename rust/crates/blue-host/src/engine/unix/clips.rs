@@ -165,6 +165,7 @@ impl Peer<'_> {
             session.frame = snapshot.frame;
             thread::sleep(TICK);
         }
+        self.install_managed_input(owner, rate, session.revision);
         self.clips = Some(session);
         Ok(())
     }

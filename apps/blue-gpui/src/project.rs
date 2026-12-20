@@ -42,6 +42,7 @@ impl From<ProjectOperation> for Command<'_> {
             }
             ProjectOperation::ClipsPlacement(_) => "Place Scene in Score",
             ProjectOperation::Text(_) => "Edit project",
+            ProjectOperation::MidiInput(_) => "Edit MIDI Input",
             ProjectOperation::ProjectProperties(_) => "Edit Project Properties",
             ProjectOperation::ProjectCode(p) => p.field.label(),
             ProjectOperation::Arrangement(p) => p.op.label(),

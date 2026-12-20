@@ -17,6 +17,10 @@ export interface ProjectBindings {
     applyArrangement(input: string): string;
     projectProperties(): string;
     applyProjectProperties(patch: string): boolean;
+    midiInput(): string;
+    applyMidiInput(patch: string): boolean;
+    mapMidiInput(key: number, velocity: number): string;
+    midiInputTarget(): number;
     clipsSnapshot(): string;
     clipsClipText(slot: string, id: string): string;
     copyClipXml(slot: string, id: string): string;
@@ -156,6 +160,28 @@ export interface ProjectOpcodeState {
 }
 
 export type ClojureDependency = { coordinates: string; version: string };
+export type MidiKeyMapping = 'MIDI' | 'PCH' | 'OCT' | 'CONSTANT' | 'TUNING_BLUE_PCH' | 'TUNING_CPS';
+export type MidiVelocityMapping = 'MIDI' | 'CONSTANT' | 'AMP_0DBFS' | 'AMP';
+export type MidiInputScale = {
+  name: string;
+  baseFrequency: number;
+  octave: number;
+  ratios: number[];
+};
+export type MidiInputSnapshot = {
+  keyMapping: MidiKeyMapping;
+  velocityMapping: MidiVelocityMapping;
+  pitchConstant: string;
+  ampConstant: string;
+  scale: MidiInputScale;
+};
+export type MidiInputEdit = Partial<MidiInputSnapshot>;
+export type MidiInputPatch = {
+  document: string;
+  revision: number;
+  edit: MidiInputEdit;
+};
+
 export type ProjectProperties = {
   title: string;
   author: string;
@@ -1501,6 +1527,10 @@ export class BlueProject {
   projectProperties(): ProjectProperties;
   applyProjectProperties(patch: ProjectPropertiesPatch): boolean;
   /** Inspect authored score timing without rendering or changing the document. */
+  midiInput(): MidiInputSnapshot;
+  applyMidiInput(patch: MidiInputPatch): boolean;
+  mapMidiInput(key: number, velocity: number): [pitch: number, amplitude: number];
+  midiInputTarget(): number;
   clipsSnapshot(): ClipsSnapshot;
   clipsClipText(slot: ClipsSlot, id: string): string;
   copyClipXml(slot: ClipsSlot, id: string): string;

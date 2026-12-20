@@ -33,6 +33,7 @@ impl Peer<'_> {
         score: ScheduledScore,
         program: &EngineProgram,
         orchestra: Option<LiveOrchestraPlan>,
+        play_score: bool,
         deadline: Instant,
     ) -> Result<(), EngineError> {
         let (rate, quantum) = check_layout(program)?;
@@ -109,6 +110,16 @@ impl Peer<'_> {
             expect_revision(snapshot.accepted == revision && snapshot.applied == 0)?;
             thread::sleep(TICK);
         };
+        if !play_score {
+            expect_revision(
+                snapshot.accepted == revision
+                    && snapshot.transport == ScheduledTransport::Parked
+                    && !snapshot.participating
+                    && snapshot.run == 0,
+            )?;
+            self.install_managed_input(owner, rate, score.revision);
+            return Ok(());
+        }
         let orchestra = orchestra
             .map(|plan| self.admit_orchestra(plan, owner, revision, deadline))
             .transpose()?;
@@ -155,6 +166,7 @@ impl Peer<'_> {
             .effective
             .ok_or(EngineError::Protocol("missing shared Play frame"))?
             .0;
+        self.install_managed_input(owner, rate, score.revision);
         self.scheduled = Some(Session {
             owner,
             requested: score.revision,

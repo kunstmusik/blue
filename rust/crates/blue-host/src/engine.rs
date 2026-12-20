@@ -1,6 +1,10 @@
 //! Private Blue Engine session. The worker is the only
 //! owner of the child and its non-reconnecting IPC sockets. One handle has
 //! one launch and one pass. Drop cancels and joins the worker.
+mod managed_input;
+pub use managed_input::{
+    ManagedInputDisposition, ManagedInputField, ManagedInputNote, ManagedInputReceipt,
+};
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod observation;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
@@ -403,6 +407,7 @@ impl From<&blue_data::project::MixerGateBindings> for GateCatalog {
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 enum Preparation {
     Scheduled(Box<blue_data::project::ScheduledScore>),
+    ManagedInput(Box<blue_data::project::ScheduledScore>),
     LiveOrchestra(Box<blue_data::project::LiveOrchestraPlan>),
     Stock(shared::StockPreparation),
     TrackMedia(Box<crate::PreparedTrackMedia>),
@@ -438,6 +443,10 @@ enum Command {
     Stock(StockAction, SyncSender<Result<ScheduledState, EngineError>>),
     ClipsState(SyncSender<Result<ClipSessionState, EngineError>>),
     Clips(ClipAction, SyncSender<Result<ClipTicket, DeliveryError>>),
+    ManagedInput(
+        managed_input::Action,
+        SyncSender<Result<managed_input::ResultValue, DeliveryError>>,
+    ),
     PublishMixer(
         u32,
         Arc<AtomicU32>,
@@ -650,9 +659,33 @@ impl EngineSession {
         score: &blue_data::project::ScheduledScore,
         id: u64,
     ) -> Result<Self, EngineError> {
+        Self::start_scheduled_mode(config, score, id, true)
+    }
+
+    /// Prepare managed project input on a shared host without playing Score.
+    pub fn prepare_input(
+        config: EngineConfig,
+        score: &blue_data::project::ScheduledScore,
+        id: u64,
+    ) -> Result<Self, EngineError> {
+        Self::start_scheduled_mode(config, score, id, false)
+    }
+
+    fn start_scheduled_mode(
+        config: EngineConfig,
+        score: &blue_data::project::ScheduledScore,
+        id: u64,
+        play_score: bool,
+    ) -> Result<Self, EngineError> {
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let (orchestra, startup_score) = split_csd(&score.startup.csd_text)?;
+            let score_profile = Box::new(score.clone());
+            let preparation = if play_score {
+                Preparation::Scheduled(score_profile)
+            } else {
+                Preparation::ManagedInput(score_profile)
+            };
             Self::start_worker(
                 config,
                 Pass {
@@ -666,12 +699,12 @@ impl EngineSession {
                     channels: Vec::new(),
                 },
                 None,
-                Some(Preparation::Scheduled(Box::new(score.clone()))),
+                Some(preparation),
             )
         }
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
-            let _ = (config, score, id);
+            let _ = (config, score, id, play_score);
             Err(EngineError::UnsupportedPlatform)
         }
     }

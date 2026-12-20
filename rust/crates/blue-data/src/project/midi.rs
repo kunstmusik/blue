@@ -1,8 +1,44 @@
 //! Ordered tuning data shared by MIDI input and piano roll XML.
 use super::xml::{Element, Result, Writer, number};
 
-const DEFAULT_KEY_MAPPING: &str = "PCH";
-const DEFAULT_VELOCITY_MAPPING: &str = "MIDI";
+mod editing;
+pub use editing::{MidiInputEdit, MidiInputPatch, MidiInputScale, MidiInputSnapshot};
+use serde::{Deserialize, Serialize};
+
+macro_rules! mapping_kind {
+    ($name:ident { $($variant:ident => $label:literal),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        pub enum $name {
+            $(#[serde(rename = $label)] $variant,)+
+        }
+
+        impl $name {
+            pub const ALL: &'static [Self] = &[$(Self::$variant,)+];
+
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $label,)+
+                }
+            }
+        }
+    };
+}
+
+mapping_kind! { MidiKeyMapping {
+    Midi => "MIDI",
+    Pch => "PCH",
+    Oct => "OCT",
+    Constant => "CONSTANT",
+    TuningBluePch => "TUNING_BLUE_PCH",
+    TuningCps => "TUNING_CPS",
+} }
+
+mapping_kind! { MidiVelocityMapping {
+    Midi => "MIDI",
+    Constant => "CONSTANT",
+    Amp0Dbfs => "AMP_0DBFS",
+    Amp => "AMP",
+} }
 const DEFAULT_SCALE_NAME: &str = "12TET";
 const DEFAULT_BASE_FREQUENCY: f64 = 261.625565;
 const DEFAULT_OCTAVE: f64 = 2.0;
@@ -102,8 +138,8 @@ impl Scale {
 
 #[derive(Clone, Debug)]
 pub(super) struct MidiInputProcessor {
-    key: &'static str,
-    velocity: &'static str,
+    key: MidiKeyMapping,
+    velocity: MidiVelocityMapping,
     pitch_constant: String,
     amp_constant: String,
     scale: Scale,
@@ -127,20 +163,15 @@ impl MidiInputProcessor {
         Ok(Self {
             key: mapping(
                 node.one("keyMapping"),
-                DEFAULT_KEY_MAPPING,
-                &[
-                    "MIDI",
-                    "PCH",
-                    "OCT",
-                    "CONSTANT",
-                    "TUNING_BLUE_PCH",
-                    "TUNING_CPS",
-                ],
+                MidiKeyMapping::Pch,
+                MidiKeyMapping::ALL,
+                MidiKeyMapping::as_str,
             )?,
             velocity: mapping(
                 node.one("velMapping"),
-                DEFAULT_VELOCITY_MAPPING,
-                &["MIDI", "CONSTANT", "AMP_0DBFS", "AMP"],
+                MidiVelocityMapping::Midi,
+                MidiVelocityMapping::ALL,
+                MidiVelocityMapping::as_str,
             )?,
             pitch_constant: node.string_or("pitchConstant", "")?,
             amp_constant: node.string_or("ampConstant", "")?,
@@ -153,8 +184,8 @@ impl MidiInputProcessor {
     }
     pub(super) fn write(&self, w: &mut Writer) {
         w.open("midiInputProcessor", &[]);
-        w.leaf("keyMapping", self.key);
-        w.leaf("velMapping", self.velocity);
+        w.leaf("keyMapping", self.key.as_str());
+        w.leaf("velMapping", self.velocity.as_str());
         w.leaf("pitchConstant", &self.pitch_constant);
         w.leaf("ampConstant", &self.amp_constant);
         self.scale.write(w);
@@ -162,23 +193,32 @@ impl MidiInputProcessor {
     }
 }
 
-fn mapping(
+fn mapping<T: Copy>(
     node: Option<&Element>,
-    default: &'static str,
-    options: &[&'static str],
-) -> Result<&'static str> {
+    default: T,
+    options: &[T],
+    label: impl Fn(T) -> &'static str,
+) -> Result<T> {
     let Some(node) = node else { return Ok(default) };
     let value = node.text()?.trim();
     options
         .iter()
         .copied()
-        .find(|&v| v == value)
+        .find(|&v| label(v) == value)
         .ok_or_else(|| {
             node.issue(
                 "value",
                 Some("#text"),
                 Some(value),
-                &format!("Expected one of {}.", options.join(", ")),
+                &format!(
+                    "Expected one of {}.",
+                    options
+                        .iter()
+                        .copied()
+                        .map(label)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
                 "Choose a supported enum value.",
             )
         })

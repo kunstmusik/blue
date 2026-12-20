@@ -131,8 +131,6 @@ Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and
 ### Score, media and live playback
 
 - [Phase 91.5](specs/desktop-workbench/evidence.md#phase-915-tempo-and-meter-editing) adds beat-based tempo and meter editing. The [New Project scenario](electron-parity.md#cumulative-desktop-acceptance) covers instrument, placement and map changes through reload. Expand the combined test to include note and layer revision, and desktop export when available.
-- Scheduled follow-ups in order are Open Example and Revert, CSD and ORC/SCO import, MIDI file import, then Score Object Test independently of audition. Track Render to Disk and CSD export before Freeze. Require missing media relinking, waveform editing and stretching before expanding scheduled media beyond verified clips.
-- Qualify Render to Disk and CSD export before Freeze/Unfreeze and advanced live playback. Resolve missing media and cover waveform, AudioClip editing and stretching before scheduled media.
 - [Phase 92](specs/csd-generation/evidence.md#phase-92-linked-track-loops) plays linked Track loops over the original short files. Disk and server checks cover seek, release, mute and solo.
 - [Phase 93](specs/csd-generation/evidence.md#phase-93-scheduled-startup-dependencies) qualifies scheduled instrument and mixer dependencies and preserves compatible control delivery.
 - [Phase 94](specs/csd-generation/evidence.md#phase-94-shared-stock-score) prepares shared stock Score playback and verifies parked and paused positions, completion and device ownership.
@@ -150,8 +148,10 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 ### Sharing and live performance
 
 - [Phase 103](specs/desktop-workbench/evidence.md#phase-103-blue-share) covers [BlueShare](../specs/117-blueshare-parity/spec.md) as a separate library workflow. Verify browsing and preview, controlled import, attribution and explicit publication. Use isolated fixtures for remote actions.
-- Phase 103.5 qualifies managed note input, the virtual keyboard and project MIDI mapping. Check physical device permission, selection, disconnection and release separately.
+- [Phase 103.5](specs/desktop-workbench/evidence.md#phase-1035-managed-midi-input) qualifies managed note input, the virtual keyboard and project MIDI mapping. Check physical device permission, selection, disconnection and release separately.
 - Phase 104 covers [Blue Live](../specs/065-blue-live-parity/spec.md), its performance controls, authoring, triggering and scene transfers. Qualify [audio sharing](../specs/133-share-bluelive-audio/spec.md) independently and verify release, stop and ownership changes with Score and Clips.
+- Phase 104.5 checks reliability before broadening playback. Stress delayed and hung library and Blue Share requests, rapid search, concurrent windows, close/reopen, stale replies, cancellation and unrelated executor progress. Measure queue contention before changing ownership. Drain stderr concurrently into bounded, sanitized failure diagnostics and test flooding, crashes, uncertain writes and reconciliation without replay or disclosure. Validate the ZeroMQ option length, name SIGTERM, recover poisoned layout waits and verify shutdown. Retain the 4.3.5 pin. Check semantic palette names against Electron and review ownership where changed.
+- Also in 104.5, enforce the reviewed Unified Libraries and Blue Share exceptions with automated positive and negative tests for new Node launches, helper entry points or responsibilities, production Electron/TypeScript imports and packaged JavaScript. Preserve existing developer tooling, WASM and reference tests.
 
 ### Playback and mixer expansion
 
@@ -162,7 +162,8 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 ### File workflows and rendering
 
 - Phase 108 covers Open Example, Revert and controlled CSD or paired ORC/SCO import. Check dirty prompts, relative paths and conflicting edits.
-- Phase 109 adds generated CSD export and Render to Disk, with cancellation, conflict handling and measured WAV output.
+- Phase 108.5 imports MIDI files independently of live device input. Verify timing, channels, cancellation, generated notes and save/reopen.
+- Phase 109 adds generated CSD export and Render to Disk, with cancellation, conflict handling and measured WAV output. Run the [cumulative scenario](electron-parity.md#cumulative-desktop-acceptance) from New Project through instruments, notes, layers and tempo/meter. Exercise undo/redo, save, undo to clean, reopen, play/stop/replay, verify WAV channels, duration, pitches and silence, then cancel a second render.
 - Phase 110 covers Freeze and Unfreeze. Preserve the authored source and identity through history and XML reload. Protect missing media and failed renders.
 
 ### AudioClip workflows
@@ -170,6 +171,26 @@ Each phase needs a negotiated engine contract, audible evidence and recovery aft
 - Phase 111 adds media selection, missing-file relinking and waveform previews. Keep decoding off the UI thread and reject superseded reads.
 - Phase 112 covers AudioClip creation, placement, trimming and fades through history with waveform-aligned hit tests.
 - Phase 113 adds stretching and duration changes. Verify source offsets and timing on reload and compare rendered audio independently from the waveform.
+
+### Score authoring and desktop completion (provisional)
+
+Track direct Score creation, editing and playback separately from library editing and XML coverage. Split these into independently testable changes using the [inventory](electron-parity.md).
+
+- Phase 114 covers Score Object Test, separate audition and Piano Roll local zoom.
+- Phase 115 covers Comment, AudioFile and External SoundObjects.
+- Phase 116 adds LineObject and ZakLineObject editors.
+- Phase 117 adds JMask and TrackerObject editors.
+- Phase 118 covers Machine and private sound automation.
+- Phase 119 adds Python, JavaScript and Clojure SoundObject editors.
+- Phase 120 covers Note Processors.
+- Phase 121 covers selection transforms, alignment and conversions.
+- Phase 122 covers Markers, Scratch Pad and Undo History.
+- Phase 123 covers Audio File Player, File Manager and SoundFont Viewer.
+- Phase 124 covers Program Settings, About and Help.
+- Phase 125 covers script consoles, Code Repository and Csound utilities.
+- Phase 126 covers OSC and MCP.
+- Phase 127 expands remaining live engine profiles and scheduled media after relinking, waveform editing, stretching and offline render checks.
+- Phase 128 qualifies supported platforms and cumulative desktop workflows. Run physical MIDI, audio, zoom and multi-display checks earlier as hardware permits.
 
 ### Engine references
 
@@ -184,7 +205,9 @@ Keep Electron and GPUI on the same writable `blue_libraries.sqlite` and profile 
 
 1. Add a read-only `rusqlite` repository in `blue-host` behind the existing [library API](../rust/crates/blue-host/src/libraries.rs) and GPUI worker. Open an Electron-created profile first. Share the [v1 SQL](../packages/blue-app/src/main/unified-library/schema.ts), fixed roots, constraints and indexes. Keep `user_version` at 2 through cutover, including the [Machine metadata migration](../packages/blue-app/src/main/unified-library/migrate-machine-library-metadata.ts), rollback and refusal of foreign or newer databases. Keep SQLite outside portable Rust and WASM.
 2. Match the [repository](../packages/blue-app/src/main/unified-library/repository.ts) for writes, XML classification, canonical hashes, search normalization, ordering, optimistic revisions and import audits. Compare live TypeScript fixtures and retain original payload bytes and unsupported entries. Port legacy import, exchange and recovery with the same [startup protocol](../packages/blue-app/src/main/unified-library/startup.ts), `blue-libraries-state.json`, startup lock, lifetime lease, WAL, busy handling and transactions. Verify SQLite backups before recovery.
-3. Extend [interoperability tests](../rust/libraries/storage.test.mjs) to run independent Electron → Rust → Electron and Rust → Electron → Rust reads and writes on the same disposable profile. Exercise fresh, v1 and v2 databases, migration rollback, stale edits, concurrent opens and writes, exactly-once import and recovery with active peers. Only then remove the GPUI helper and its packaged Node requirement. Electron can keep its client. Coordinate subsequent schema changes while both applications can write.
+3. Extend [interoperability tests](../rust/libraries/storage.test.mjs) to run independent Electron → Rust → Electron and Rust → Electron → Rust reads and writes on the same disposable profile. Exercise fresh, v1 and v2 databases, migration rollback, stale edits, concurrent opens and writes, exactly-once import and recovery with active peers. Coordinate subsequent schema changes while both applications can write.
+4. Replace the Blue Share service currently dispatched by the [library helper](../rust/libraries/helper.ts). Use controlled fixtures for browsing, preview, import attribution, account isolation, explicit publication and reconciling uncertain writes.
+5. Once both services pass, remove the helper and verify packaging and operation without packaged Node. Electron can keep its client.
 
 ## Carry forward
 

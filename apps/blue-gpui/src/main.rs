@@ -59,6 +59,8 @@ gpui::actions!(
         ShowDetails,
         ShowProjectProperties,
         ShowClips,
+        ShowVirtualKeyboard,
+        ShowMidiInput,
         ShowProperties,
         ShowScoreEditor,
         ShowOutput,

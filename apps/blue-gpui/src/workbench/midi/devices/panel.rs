@@ -1,0 +1,417 @@
+use super::{Device, Session, State, discover, supported};
+use crate::{
+    style::{palette, unit},
+    workbench::{
+        PaneActivity,
+        midi::{Midi, Scope, Stamp},
+    },
+};
+use gpui_kit::{
+    component::{
+        Disableable, Sizable, Size,
+        button::Button,
+        menu::{DropdownMenu, PopupMenuItem},
+    },
+    prelude::FluentBuilder,
+    *,
+};
+use std::time::Duration;
+
+#[derive(Default)]
+pub(in crate::workbench::midi) struct Panel {
+    scan: Option<Scope>,
+    scan_id: u64,
+    sources: Vec<Device>,
+    notice: Option<String>,
+    binding: Option<Binding>,
+    epoch: u64,
+}
+
+struct Binding {
+    scope: Scope,
+    device: String,
+    session: Session,
+    state: State,
+    _subscriptions: [Subscription; 4],
+    _observe: Task<()>,
+}
+
+impl Midi {
+    pub(in crate::workbench::midi) fn stop_physical_input(
+        &mut self,
+        message: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.devices.binding.take().is_some() {
+            self.devices.notice = Some(message.into());
+            cx.notify();
+        }
+    }
+
+    pub(in crate::workbench::midi) fn reconcile_physical_input(
+        &mut self,
+        stamp: Option<&Stamp>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .devices
+            .scan
+            .as_ref()
+            .is_some_and(|scope| Some(&scope.stamp) != stamp)
+        {
+            self.devices.scan = None;
+        }
+        if self
+            .devices
+            .binding
+            .as_ref()
+            .is_some_and(|binding| Some(&binding.scope.stamp) != stamp)
+        {
+            self.stop_physical_input("MIDI input stopped when the project changed.", cx);
+        }
+    }
+
+    pub(in crate::workbench::midi) fn reconcile_device_host(
+        &mut self,
+        host: Option<AnyWindowHandle>,
+        cx: &mut Context<Self>,
+    ) {
+        if self
+            .devices
+            .scan
+            .as_ref()
+            .is_some_and(|s| Some(s.host) != host)
+        {
+            self.devices.scan = None;
+            cx.notify();
+        }
+        if self
+            .devices
+            .binding
+            .as_ref()
+            .is_some_and(|b| Some(b.scope.host) != host)
+        {
+            self.stop_physical_input("MIDI input stopped when its panel was hidden.", cx);
+        }
+    }
+
+    fn scan_midi_devices(&mut self, scope: &Scope, window: &mut Window, cx: &mut Context<Self>) {
+        if !supported()
+            || !self.current(scope, window, cx)
+            || !window.is_window_active()
+            || self.devices.scan.as_ref() == Some(scope)
+        {
+            return;
+        }
+        self.devices.scan_id = self.devices.scan_id.wrapping_add(1);
+        let id = self.devices.scan_id;
+        self.devices.scan = Some(scope.clone());
+        self.devices.notice = None;
+        let scope = scope.clone();
+        let task = discover(cx.background_executor());
+        cx.spawn_in(window, async move |view, cx| {
+            let result = task.await;
+            _ = view.update_in(cx, |view, window, cx| {
+                if view.devices.scan_id != id || view.devices.scan.as_ref() != Some(&scope) {
+                    return;
+                }
+                view.devices.scan = None;
+                if view.current(&scope, window, cx) && window.is_window_active() {
+                    match result {
+                        Ok(devices) => {
+                            view.devices.sources = devices;
+                            if view.devices.sources.is_empty() {
+                                view.devices.notice = Some("No MIDI input devices found.".into());
+                            }
+                        }
+                        Err(error) => {
+                            view.devices.sources.clear();
+                            view.devices.notice = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn connect_midi(
+        &mut self,
+        scope: &Scope,
+        device: Device,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.current(scope, window, cx)
+            || !window.is_window_active()
+            || !self.devices.sources.contains(&device)
+        {
+            return;
+        }
+        let Some(owner) = self.owner.upgrade() else {
+            return;
+        };
+        let player = owner.read(cx).player.clone();
+        let Some(pane) = owner
+            .read(cx)
+            .pane_for(crate::workbench::PanelKey::MidiInput, cx)
+        else {
+            return;
+        };
+        let Some(document) = self
+            .project
+            .read(cx)
+            .history()
+            .map(|history| history.document())
+        else {
+            return;
+        };
+        let Some(port) = player.read(cx).input_port(document) else {
+            self.devices.notice =
+                Some("Turn on Project Audio before connecting MIDI input.".into());
+            cx.notify();
+            return;
+        };
+        self.devices.binding = None;
+        self.devices.notice = None;
+        let channel = match super::exact_channel(document) {
+            Ok(target) => target,
+            Err(error) => {
+                self.devices.notice = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let device_name = format!("{} ({}) · Channel {channel}", device.name, device.id);
+        let session = match Session::start(device, document.clone(), port) {
+            Ok(session) => session,
+            Err(error) => {
+                self.devices.notice = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        self.devices.epoch += 1;
+        let epoch = self.devices.epoch;
+        let host = scope.host;
+        let subscriptions = [
+            cx.observe_window_activation(window, move |view, window, cx| {
+                if !window.is_window_active() && view.binding_epoch(epoch) {
+                    view.stop_physical_input("MIDI input stopped when its window lost focus.", cx);
+                }
+            }),
+            cx.subscribe(&pane, move |view, _, activity: &PaneActivity, cx| {
+                if !activity.0 && view.binding_epoch(epoch) {
+                    view.stop_physical_input("MIDI input stopped when its panel was hidden.", cx);
+                }
+            }),
+            cx.observe(&player, move |view, player, cx| {
+                if view.binding_epoch(epoch) && !view.device_matches_run(&player, cx) {
+                    view.stop_physical_input("MIDI input stopped when Project Audio changed.", cx);
+                }
+            }),
+            cx.on_window_closed({
+                let view = cx.weak_entity();
+                move |cx, id| {
+                    if id == host.window_id() {
+                        _ = view.update(cx, |view, cx| {
+                            if view.binding_epoch(epoch) {
+                                view.stop_physical_input(
+                                    "MIDI input stopped when its window closed.",
+                                    cx,
+                                );
+                            }
+                        });
+                    }
+                }
+            }),
+        ];
+        let timer = cx.background_executor().clone();
+        let watch = cx.spawn(async move |view, cx| {
+            loop {
+                timer.timer(Duration::from_millis(100)).await;
+                let active = cx.update(|cx| {
+                    let current = host.update(cx, |_, window, cx| {
+                        view.update(cx, |view, cx| view.poll_midi(epoch, window, cx))
+                    });
+                    if !matches!(current, Ok(Ok(true))) {
+                        _ = view.update(cx, |view, cx| {
+                            if view.binding_epoch(epoch) {
+                                view.stop_physical_input(
+                                    "MIDI input presentation is unavailable.",
+                                    cx,
+                                );
+                            }
+                        });
+                        false
+                    } else {
+                        true
+                    }
+                });
+                if !active {
+                    break;
+                }
+            }
+        });
+        self.devices.binding = Some(Binding {
+            scope: scope.clone(),
+            device: device_name,
+            state: State::Connecting,
+            session,
+            _subscriptions: subscriptions,
+            _observe: watch,
+        });
+        cx.notify();
+    }
+
+    fn binding_epoch(&self, epoch: u64) -> bool {
+        self.devices.epoch == epoch && self.devices.binding.is_some()
+    }
+
+    fn device_matches_run(&self, player: &Entity<crate::engine::Player>, cx: &App) -> bool {
+        let Some(binding) = self.devices.binding.as_ref() else {
+            return false;
+        };
+        let Some(doc) = self
+            .project
+            .read(cx)
+            .history()
+            .map(|history| history.document())
+        else {
+            return false;
+        };
+        player
+            .read(cx)
+            .input_port(doc)
+            .is_some_and(|port| binding.session.matches(doc, &port))
+    }
+
+    fn poll_midi(&mut self, epoch: u64, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(binding) = self
+            .devices
+            .binding
+            .as_ref()
+            .filter(|_| self.binding_epoch(epoch))
+        else {
+            return false;
+        };
+        if !self.current(&binding.scope, window, cx) || !window.is_window_active() {
+            self.stop_physical_input(
+                "MIDI input stopped when its panel presentation changed.",
+                cx,
+            );
+            return false;
+        }
+        let state = binding.session.state();
+        if let State::Ended(message) = &state {
+            self.stop_physical_input(message, cx);
+            return false;
+        }
+        if let Some(binding) = &mut self.devices.binding
+            && binding.state != state
+        {
+            binding.state = state;
+            cx.notify();
+        }
+        true
+    }
+
+    pub(in crate::workbench::midi) fn physical_input_view(
+        &self,
+        scope: &Scope,
+        enabled: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let panel = div()
+            .flex()
+            .flex_col()
+            .gap(unit(8.))
+            .pt(unit(12.))
+            .border_t_1()
+            .border_color(rgba(palette::DIVIDER))
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Physical MIDI Input"),
+            );
+        if !supported() {
+            return panel.child(status(
+                "Physical MIDI input is currently supported only on macOS.",
+            ));
+        }
+        let scan = scope.clone();
+        let scanning = self.devices.scan.as_ref() == Some(scope);
+        let panel = panel.child(
+            Button::new("midi-input-scan")
+                .with_size(Size::Small)
+                .outline()
+                .label(if scanning {
+                    "Scanning…"
+                } else {
+                    "Scan MIDI Inputs"
+                })
+                .disabled(!enabled || scanning)
+                .on_click(cx.listener(move |view, _, window, cx| {
+                    view.scan_midi_devices(&scan, window, cx)
+                })),
+        );
+        if let Some(binding) = &self.devices.binding {
+            return panel
+                .child(status(match binding.state {
+                    State::Listening => format!("Listening to {}", binding.device),
+                    _ => format!("Connecting to {}", binding.device),
+                }))
+                .child(
+                    Button::new("midi-input-disconnect")
+                        .with_size(Size::Small)
+                        .outline()
+                        .label("Disconnect")
+                        .on_click(cx.listener(|view, _, _, cx| {
+                            view.stop_physical_input("MIDI input disconnected.", cx);
+                        })),
+                );
+        }
+        panel
+            .when(!self.devices.sources.is_empty(), |panel| {
+                let view = cx.weak_entity();
+                let scope = scope.clone();
+                let devices = self.devices.sources.clone();
+                panel.child(
+                    Button::new("midi-input-connect")
+                        .with_size(Size::Small)
+                        .outline()
+                        .label("Connect MIDI Input")
+                        .disabled(!enabled)
+                        .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                            devices.iter().fold(menu, |menu, device| {
+                                let view = view.clone();
+                                let scope = scope.clone();
+                                let device = device.clone();
+                                menu.item(
+                                    PopupMenuItem::new(format!("{} ({})", device.name, device.id))
+                                        .on_click(move |_, window, cx| {
+                                            _ = view.update(cx, |view, cx| {
+                                                view.connect_midi(
+                                                    &scope,
+                                                    device.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                            })
+                        }),
+                )
+            })
+            .when_some(self.devices.notice.as_ref(), |panel, notice| {
+                panel.child(status(notice.clone()))
+            })
+    }
+}
+
+fn status(message: impl Into<SharedString>) -> Div {
+    div().text_color(rgb(palette::MUTED)).child(message.into())
+}

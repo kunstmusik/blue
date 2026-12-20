@@ -67,6 +67,8 @@ const {
   TrackLayerGroup,
   PatternsLayerGroup,
   beatsToDuration,
+  mapMidiTrigger,
+  Scale,
 } = referenceRequire('index.js');
 
 const sparse = readFileSync(new URL('../fixtures/sine.blue', import.meta.url), 'utf8');
@@ -353,6 +355,15 @@ export function projectSuite(matches, prefixes = new Map()) {
       expected.push({
         report: { ok: true, diagnostics: [] },
         scoreTiming: scoreTimingReference(project, scoreTimingSteps, load),
+      });
+    } else if (options?.midiInputSteps) {
+      const { midiInputSteps } = options;
+      const prefix = prefixes.get(name) ?? randomUUID();
+      const project = load(xml);
+      cases.push({ name, xml, edit: {}, prefix, midiInputSteps });
+      expected.push({
+        report: { ok: true, diagnostics: [] },
+        midiInput: midiInputReference(project, midiInputSteps),
       });
     } else if (options?.projectCode || options?.projectProperties) {
       const { projectCode = [], projectProperties } = options;
@@ -1124,6 +1135,46 @@ function verifyObjectProperties(actual, expected, label) {
   verify(actual.reopened, expected.reopened, 'reopened');
 }
 
+function midiInputReference(project, edits) {
+  const midi = project.getMidiInputProcessor();
+  const state = () => {
+    const { scaleName, baseFrequency, octave, ratios } = midi.getScale();
+    const snapshot = {
+      keyMapping: midi.getKeyMapping(),
+      velocityMapping: midi.getVelocityMapping(),
+      pitchConstant: midi.getPitchConstant(),
+      ampConstant: midi.getAmpConstant(),
+      scale: { name: scaleName, baseFrequency, octave, ratios },
+    };
+    const values = [
+      [0, 0],
+      [59, 1],
+      [60, 64],
+      [61, 90],
+      [70, 126],
+      [127, 127],
+      [255, 255],
+    ].map(([midiNote, velocity]) => {
+      const mapped = mapMidiTrigger(midi, { midiNote, velocity, channel: 0 });
+      return [Number(mapped.mappedPitchValue), Number(mapped.mappedAmplitudeValue)];
+    });
+    return { snapshot, values };
+  };
+  const before = state();
+  const steps = edits.map(({ keyMapping, velocityMapping, pitchConstant, ampConstant, scale }) => {
+    if (keyMapping !== undefined) midi.setKeyMapping(keyMapping);
+    if (velocityMapping !== undefined) midi.setVelocityMapping(velocityMapping);
+    if (pitchConstant !== undefined) midi.setPitchConstant(pitchConstant);
+    if (ampConstant !== undefined) midi.setAmpConstant(ampConstant);
+    if (scale) {
+      const { name, ...intervals } = scale;
+      midi.setScale(Object.assign(new Scale(), intervals, { scaleName: name }));
+    }
+    return state();
+  });
+  return { before, steps, xml: project.saveToString() };
+}
+
 function verifyProjects(host, results, cases, expected) {
   assert.equal(results.length, cases.length, host);
   const allIds = ['sparse', 'fresh sparse'].flatMap((name) => {
@@ -1165,6 +1216,7 @@ function verifyProjects(host, results, cases, expected) {
       reference?.arrangement ||
       reference?.automation ||
       reference?.projectSource ||
+      reference?.midiInput ||
       reference?.launcher ||
       reference?.clips ||
       reference?.scoreTiming ||

@@ -84,6 +84,8 @@ struct Case {
     mixer_steps: Option<Vec<MixerStep>>,
     #[serde(rename = "projectProperties")]
     project_properties: Option<blue_data::project::ProjectPropertiesEdit>,
+    #[serde(rename = "midiInputSteps")]
+    midi_input_steps: Option<Vec<blue_data::project::MidiInputEdit>>,
     #[serde(rename = "clipsSteps")]
     clips_steps: Option<Vec<GridStep>>,
     #[serde(rename = "scoreTimingSteps")]
@@ -1356,6 +1358,39 @@ fn run(doc: &mut ProjectDocument, case: Case) -> Value {
         );
         assert_eq!(state(doc), saved);
         return json!({"report":report,"scoreTiming":{"before":before,"steps":steps}});
+    }
+    if let Some(edits) = case.midi_input_steps {
+        let state = |doc: &ProjectDocument| {
+            let values: Vec<_> = [
+                (0, 0),
+                (59, 1),
+                (60, 64),
+                (61, 90),
+                (70, 126),
+                (127, 127),
+                (255, 255),
+            ]
+            .map(|(key, velocity)| doc.map_midi_input(key, velocity).unwrap())
+            .into();
+            json!({"snapshot": doc.midi_input().unwrap(), "values": values})
+        };
+        let before = state(doc);
+        let mut steps = Vec::new();
+        for edit in edits {
+            let patch = doc.midi_input_patch(edit);
+            let operation = ProjectOperation::MidiInput(patch);
+            assert!(doc.submit(operation.clone()).unwrap().is_some());
+            assert!(matches!(
+                doc.submit(operation),
+                Err(EditError::StaleRevision)
+            ));
+            steps.push(state(doc));
+        }
+        let xml = doc.project().unwrap().save_xml();
+        assert!(doc.load_xml(&xml, &case.name, &case.prefix).ok);
+        assert_eq!(&state(doc), steps.last().unwrap());
+        assert_eq!(doc.project().unwrap().save_xml(), xml);
+        return json!({"report": report, "midiInput": {"before": before, "steps": steps, "xml": xml}});
     }
     if case.project_code.is_some() || case.project_properties.is_some() {
         if let Some(edit) = case.project_properties {

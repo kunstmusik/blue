@@ -232,6 +232,7 @@ impl ProjectHistory {
                 (false, false, false) => unreachable!("no-op edits have no inverse"),
             },
             ChangeKind::ProjectCode(_)
+            | ChangeKind::MidiInput
             | ChangeKind::ProjectProperties
             | ChangeKind::Clips
             | ChangeKind::ScoreTiming

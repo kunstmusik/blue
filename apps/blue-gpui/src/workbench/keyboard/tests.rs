@@ -1,0 +1,190 @@
+use super::{Keyboard, computer_note, piano::Layout};
+use crate::{
+    engine::{
+        Player,
+        input::{Performer, Port},
+    },
+    project::ProjectEditor,
+    test_support,
+};
+use gpui_kit::{self as gpui, component::Root, *};
+
+use core::prelude::v1::test;
+
+#[test]
+fn piano_uses_the_same_key_bounds_for_paint_and_hit_testing() {
+    for width in [600., 900., 1200.] {
+        let layout = Layout {
+            bounds: Bounds::new(point(px(11.), px(51.)), size(px(width), px(120.))),
+        };
+        for black in [false, true] {
+            let keys: Vec<_> = layout.keys(black).collect();
+            assert_eq!(keys.len(), if black { 36 } else { 52 });
+            for (note, bounds) in keys {
+                let y = if black {
+                    bounds.center().y
+                } else {
+                    bounds.bottom() - px(2.)
+                };
+                assert_eq!(layout.note_at(point(bounds.center().x, y)), Some(note));
+            }
+        }
+        assert_eq!(layout.note_at(point(px(10.), px(52.))), None);
+        assert_eq!(layout.note_at(point(px(11.), px(50.))), None);
+    }
+    assert_eq!(computer_note("z", 5), Some(60));
+    assert_eq!(computer_note("2", 5), Some(73));
+    assert_eq!(computer_note("P", 7), Some(112));
+    assert_eq!(computer_note("option-z", 5), None);
+}
+
+fn key_down(view: &mut VisualTestContext, key: &str, held: bool) {
+    view.simulate_event(KeyDownEvent {
+        keystroke: Keystroke {
+            key: key.into(),
+            ..Default::default()
+        },
+        is_held: held,
+        prefer_character_input: false,
+    });
+}
+
+#[gpui::test]
+fn releases_on_key_up_mouse_up_escape_blur_and_replaced_playback(cx: &mut TestAppContext) {
+    test_support::init(cx);
+    let port = Port::default();
+    let _worker = Performer::new(port.clone());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("console.blue");
+    std::fs::write(
+        &path,
+        include_str!("../../../../../rust/fixtures/scheduled-piano-roll.blue"),
+    )
+    .unwrap();
+    let (project, player, keyboard) = cx.update(|cx| {
+        let project = cx.new(|_| ProjectEditor::open(path, true));
+        let player = cx.new(|_| Player::default());
+        player.update(cx, |player, cx| {
+            player.set_test_input_port(Some(port));
+            cx.notify();
+        });
+        let keyboard = cx.new(|cx| Keyboard::new(project.clone(), player.clone(), cx));
+        (project, player, keyboard)
+    });
+    let handle = cx.open_window(size(px(900.), px(250.)), |window, cx| {
+        Root::new(keyboard.clone(), window, cx)
+    });
+    let mut view = VisualTestContext::from_window(handle.into(), cx);
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    let bounds = view.debug_bounds("virtual-keyboard-piano").unwrap();
+    let first = point(bounds.left() + px(4.), bounds.bottom() - px(10.));
+    let last = point(bounds.right() - px(4.), bounds.bottom() - px(10.));
+    let pressed = |cx: &App| keyboard.read(cx).pressed();
+    let any_pressed = |cx: &App| pressed(cx).into_iter().any(|note| note);
+
+    view.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
+    assert!(cx.read(pressed)[21]);
+    view.simulate_mouse_move(last, MouseButton::Left, Modifiers::default());
+    assert!(!cx.read(pressed)[21]);
+    assert!(cx.read(pressed)[108]);
+    view.simulate_mouse_up(
+        point(px(1.), px(1.)),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert!(!cx.read(any_pressed));
+
+    key_down(&mut view, "z", false);
+    key_down(&mut view, "z", true);
+    key_down(&mut view, "2", false);
+    assert_eq!(cx.read(|cx| keyboard.read(cx).computer.len()), 2);
+    view.simulate_event(KeyUpEvent {
+        keystroke: Keystroke {
+            key: "@".into(),
+            ..Default::default()
+        },
+    });
+    assert_eq!(cx.read(|cx| keyboard.read(cx).computer.len()), 1);
+    view.simulate_keystrokes("up");
+    assert!(cx.read(pressed)[60]);
+    view.simulate_event(KeyUpEvent {
+        keystroke: Keystroke {
+            key: "z".into(),
+            modifiers: Modifiers::shift(),
+            ..Default::default()
+        },
+    });
+    assert!(!cx.read(any_pressed));
+    key_down(&mut view, "z", false);
+    assert!(cx.read(pressed)[72]);
+    key_down(&mut view, "escape", false);
+    assert!(!cx.read(any_pressed));
+
+    key_down(&mut view, "z", false);
+    let replacement = Port::default();
+    let _replacement_worker = Performer::new(replacement.clone());
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_test_input_port(Some(replacement.clone()));
+            cx.notify();
+        })
+    });
+    assert!(!cx.read(any_pressed));
+
+    view.simulate_keystrokes("shift-up");
+    assert_eq!(cx.read(|cx| keyboard.read(cx).channel), 2);
+    key_down(&mut view, "z", false);
+    assert!(!cx.read(any_pressed));
+    view.simulate_keystrokes("shift-down");
+
+    key_down(&mut view, "z", false);
+    assert!(cx.read(pressed)[72]);
+    let velocity = view
+        .debug_bounds("virtual-keyboard-velocity-override")
+        .unwrap()
+        .center();
+    view.simulate_click(velocity, Modifiers::default());
+    assert!(cx.read(|cx| keyboard.read(cx).velocity_override));
+    assert!(!cx.read(any_pressed));
+
+    let field = view
+        .debug_bounds("virtual-keyboard-velocity")
+        .unwrap()
+        .center();
+    view.simulate_click(field, Modifiers::default());
+    view.simulate_keystrokes(if cfg!(target_os = "macos") {
+        "cmd-a"
+    } else {
+        "ctrl-a"
+    });
+    view.simulate_input("92");
+    view.simulate_keystrokes("enter");
+    assert_eq!(cx.read(|cx| keyboard.read(cx).velocity), 92);
+
+    view.simulate_click(first, Modifiers::default());
+    key_down(&mut view, "z", false);
+    assert!(cx.read(pressed)[72]);
+    view.deactivate_window();
+    assert!(!cx.read(any_pressed));
+
+    view.update(|window, _| window.activate_window());
+    view.run_until_parked();
+    view.simulate_mouse_down(first, MouseButton::Left, Modifiers::default());
+    assert!(cx.read(pressed)[21]);
+    view.simulate_resize(size(px(1000.), px(250.)));
+    view.run_until_parked();
+    assert!(!cx.read(any_pressed));
+    view.simulate_mouse_up(first, MouseButton::Left, Modifiers::default());
+
+    key_down(&mut view, "z", false);
+    assert!(cx.read(pressed)[72]);
+    let panic = view
+        .debug_bounds("virtual-keyboard-all-notes-off")
+        .unwrap()
+        .center();
+    view.simulate_click(panic, Modifiers::default());
+    assert!(!cx.read(any_pressed));
+    assert!(!replacement.ready());
+    assert!(!cx.read(|cx| project.read(cx).history().unwrap().dirty()));
+}

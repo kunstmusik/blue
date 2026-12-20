@@ -16,6 +16,8 @@ import {
   type EffectTransfer,
   type HostSession,
   type MeterBindingMap,
+  type MidiInputPatch,
+  type MidiInputSnapshot,
   type MixerEdit,
   type MixerMeterProfile,
   type MixerOutputChoice,
@@ -82,6 +84,20 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       project.applyProjectProperties({ document, revision, edit: { sampleRate: 44100 } });
       // @ts-expect-error Machine preferences do not belong to the project.
       project.applyProjectProperties({ document, revision, edit: { audioDevice: 'default' } });
+      const midi: MidiInputSnapshot = project.midiInput();
+      const midiEdit: MidiInputPatch = {
+        document,
+        revision,
+        edit: { keyMapping: 'TUNING_CPS', velocityMapping: 'AMP_0DBFS', scale: midi.scale },
+      };
+      const midiChanged: boolean = project.applyMidiInput(midiEdit);
+      const [pitch, amplitude]: [number, number] = project.mapMidiInput(60, 100);
+      const midiTarget: number = project.midiInputTarget();
+      void [midiChanged, pitch, amplitude, midiTarget];
+      // @ts-expect-error MIDI mapping labels are closed.
+      project.applyMidiInput({ ...midiEdit, edit: { keyMapping: 'Direct Channel' } });
+      // @ts-expect-error Authored constants retain their text.
+      project.applyMidiInput({ ...midiEdit, edit: { ampConstant: 0.25 } });
       const { document: clipsDocument, revision: gridRevision } = project.clipsSnapshot();
       const bin = { sceneId: 's', groupId: 'g', trackId: 't' };
       const clipText: string = project.clipsClipText(bin, 'c');

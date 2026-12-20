@@ -104,6 +104,24 @@ export function projectCases4({ add, canonical, sparse, replace, rejectSubset })
       .replace('<ampConstant>', '<ampConstant> ampdb(-12) ')
       .replace('<pitchConstant>', '<pitchConstant> 440 '),
   );
+  add('MIDI input mappings and canonical reload', canonical, {
+    midiInputSteps: [
+      { keyMapping: 'MIDI', velocityMapping: 'AMP' },
+      { keyMapping: 'OCT', velocityMapping: 'AMP_0DBFS' },
+      {
+        keyMapping: 'TUNING_CPS',
+        scale: {
+          name: 'Custom & tritave',
+          baseFrequency: 430.25,
+          octave: 3,
+          ratios: [1, 1.04, 1.11, 1.2, 1.25, 1.3, 1.4, 1.5, 1.6, 1.7, 1.9],
+        },
+      },
+      { keyMapping: 'TUNING_BLUE_PCH', velocityMapping: 'CONSTANT', ampConstant: ' 0x10 ' },
+      { keyMapping: 'CONSTANT', pitchConstant: 'ignored & retained', ampConstant: ' -.3e+1 ' },
+      { ampConstant: ' ' },
+    ],
+  });
   bad('empty MIDI ratios', canonical.replace(/<ratios>[\s\S]*?<\/ratios>/, '<ratios/>'));
   bad('negative MIDI ratio', canonical.replace('<ratio>1</ratio>', '<ratio>-2</ratio>'));
   const old = sparse

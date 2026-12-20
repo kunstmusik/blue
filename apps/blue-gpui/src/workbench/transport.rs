@@ -352,6 +352,52 @@ impl Workbench {
         control(id, button, enabled)
     }
 
+    pub(super) fn cancel_keyboard(&self, cx: &mut App) {
+        if let Some(view) = &self.keyboard {
+            view.update(cx, |view, cx| view.cancel(cx));
+        }
+    }
+
+    fn power(&mut self, observed: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(run) = observed {
+            if self
+                .player
+                .read(cx)
+                .clips_status()
+                .is_some_and(|s| s.run == run)
+            {
+                self.cancel_keyboard(cx);
+                self.stop_playback(cx);
+            }
+            return;
+        }
+        if self.player.read(cx).active() || !self.settle_editor_drafts(window, cx) {
+            return;
+        }
+        let Playback::Project(project) = &self.playback else {
+            return;
+        };
+        let editor = project.read(cx);
+        let Some(history) = editor.history() else {
+            return;
+        };
+        if editor.pending(cx) || self.competing_project_draft(cx) {
+            super::files::alert(
+                "Apply pending edits before starting Project Audio.",
+                window,
+                cx,
+            );
+            return;
+        }
+        let document = history.document().clone();
+        let cwd = editor.directory().map(std::path::Path::to_owned);
+        if let Err(error) = self.player.update(cx, |player, cx| {
+            player.start_clips(document, cwd.as_deref(), LauncherCommand::Power, cx)
+        }) {
+            super::files::alert(&error, window, cx);
+        }
+    }
+
     fn controls(&self, layout: Layout, project: Option<&ProjectEditor>, cx: &Context<Self>) -> Div {
         let active = self.player.read(cx).active();
         let joinable = self.joinable_run(cx);
@@ -387,9 +433,21 @@ impl Workbench {
             .on_click(cx.listener(|s, _, _, cx| s.stop_playback(cx)));
 
         let audio = (layout.width >= 354.).then(|| {
-            let audio = icon_button("Project Audio", Glyph::Icon(IconName::Power), false, cx)
-                .tooltip("Project Audio requires a shared engine session");
-            control("blue-audio", audio, false)
+            let status = self.player.read(cx).clips_status();
+            let run = status.map(|s| s.run);
+            let ready = status.is_some_and(|s| s.input.ready());
+            let audio = icon_button("Project Audio", Glyph::Icon(IconName::Power), ready, cx)
+                .tooltip(if run.is_some() {
+                    "Turn off Project Audio"
+                } else {
+                    "Prepare Project Audio for live input"
+                })
+                .on_click(cx.listener(move |s, _, window, cx| s.power(run, window, cx)));
+            control(
+                "blue-audio",
+                audio,
+                run.is_some() || (!active && project.is_some_and(|p| p.history().is_some())),
+            )
         });
         control_row(
             layout,
@@ -426,7 +484,30 @@ impl Workbench {
             clock,
             cx,
         );
-        bar(layout, controls, cards, cx)
+        let port = project
+            .and_then(ProjectEditor::history)
+            .and_then(|h| player.input_port(h.document()));
+        let enabled = port.is_some();
+        let mut panic = live(cx);
+        if let Some(port) = port {
+            panic = panic.on_click(cx.listener(move |workbench, _, _, cx| {
+                if workbench.player.read(cx).clips_status().is_some_and(|s| {
+                    s.input
+                        .lease()
+                        .is_some_and(|current| current.same_run(&port))
+                }) {
+                    port.all_notes_off();
+                    workbench.cancel_keyboard(cx);
+                }
+            }));
+        }
+        bar(
+            layout,
+            controls,
+            cards,
+            control("blue-notes-off", panic, enabled),
+            cx,
+        )
     }
 }
 
@@ -445,7 +526,13 @@ pub(crate) fn welcome_bar(window: &Window, cx: &App) -> Div {
         control("blue-stop", stop, false),
         None,
     );
-    bar(layout, controls, display::welcome_cards(layout, cx), cx)
+    bar(
+        layout,
+        controls,
+        display::welcome_cards(layout, cx),
+        control("blue-notes-off", live(cx), false),
+        cx,
+    )
 }
 
 fn control_row(
@@ -471,7 +558,7 @@ fn control_row(
         .when_some(audio, |row, audio| row.child(audio))
 }
 
-fn bar(layout: Layout, controls: Div, cards: impl IntoElement, cx: &App) -> Div {
+fn bar(layout: Layout, controls: Div, cards: impl IntoElement, notes_off: Div, _cx: &App) -> Div {
     let bar = div()
         .debug_selector(|| "blue-toolbar".into())
         .w_full()
@@ -491,8 +578,9 @@ fn bar(layout: Layout, controls: Div, cards: impl IntoElement, cx: &App) -> Div 
         let side = || div().flex().min_w_0().flex_1().items_center();
         bar.child(side().child(controls))
             .child(cards)
-            .child(side().justify_end().child(live(cx)))
+            .child(side().justify_end().child(notes_off))
     } else {
+        let mut right = Some(notes_off);
         bar.flex_col()
             .child(cards)
             .child(
@@ -503,10 +591,10 @@ fn bar(layout: Layout, controls: Div, cards: impl IntoElement, cx: &App) -> Div 
                     .w_full()
                     .justify_between()
                     .child(controls)
-                    .when(layout.width >= 700., |row| row.child(live(cx))),
+                    .when(layout.width >= 700., |row| row.children(right.take())),
             )
             .when(layout.live_row(), |bar| {
-                bar.child(div().flex().w_full().justify_end().child(live(cx)))
+                bar.child(div().flex().w_full().justify_end().children(right))
             })
     }
 }
@@ -581,19 +669,18 @@ fn control(id: &'static str, button: Button, enabled: bool) -> Div {
         .child(button.disabled(!enabled))
 }
 
-fn live(cx: &App) -> Div {
-    let b = button("All Notes Off", false, cx)
+fn live(cx: &App) -> Button {
+    button("All Notes Off", false, cx)
         .h(unit(25.))
         .px(unit(10.))
-        .tooltip("All Notes Off requires Blue Live")
+        .tooltip("Release all managed notes")
         .child(
             div()
                 .text_size(unit(12.))
                 .line_height(unit(15.))
                 .font_weight(FontWeight::MEDIUM)
                 .child("All Notes Off"),
-        );
-    control("blue-notes-off", b, false)
+        )
 }
 
 // Keep precise coordinates available even when card values truncate.

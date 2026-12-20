@@ -7,6 +7,37 @@ use gpui_kit::*;
 const MANAGER_PENDING: &str = "Finish the Score Manager rename or press Escape in its field first.";
 
 impl Workbench {
+    pub(super) fn midi_dirty(&self, cx: &App) -> bool {
+        self.midi
+            .as_ref()
+            .is_some_and(|panel| panel.read(cx).dirty(cx))
+    }
+
+    fn settle_midi(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(panel) = self.midi.clone() else {
+            return true;
+        };
+        match panel.read(cx).prepare(cx) {
+            Ok(Some(patch)) => {
+                if !self.run_prepared_project_command(
+                    ProjectOperation::MidiInput(patch).into(),
+                    EditOwner::MidiInput,
+                    window,
+                    cx,
+                ) {
+                    return false;
+                }
+            }
+            Ok(None) => {}
+            Err(error) => {
+                panel.update(cx, |panel, cx| panel.report(error, cx));
+                return false;
+            }
+        }
+        panel.update(cx, |panel, cx| panel.finish(cx));
+        true
+    }
+
     fn manager_rename_pending(&self, cx: &App) -> bool {
         self.timeline
             .as_ref()
@@ -81,6 +112,7 @@ impl Workbench {
     pub(super) fn competing_project_draft(&self, cx: &App) -> bool {
         self.mixer_editing(cx)
             || self.property_draft(cx)
+            || self.midi_dirty(cx)
             || self.project_properties_dirty(cx)
             || self.score_editor_draft(cx)
             || self.arrangement_dirty(cx)
@@ -99,7 +131,7 @@ impl Workbench {
     ) -> (bool, bool) {
         // Kit handles undo within the focused text buffer. Project history
         // must leave both that buffer and the existing redo branch intact.
-        if self.opcode_draft(cx) || self.project_properties_dirty(cx) {
+        if self.opcode_draft(cx) || self.midi_dirty(cx) || self.project_properties_dirty(cx) {
             return (false, false);
         }
         let Some(history) = project
@@ -141,6 +173,14 @@ impl Workbench {
         };
         if matches!(cmd, Command::Discard)
             && !preview.read(cx).pending(cx)
+            && self.midi_dirty(cx)
+            && let Some(panel) = &self.midi
+        {
+            panel.update(cx, |panel, cx| panel.finish(cx));
+            return true;
+        }
+        if matches!(cmd, Command::Discard)
+            && !preview.read(cx).pending(cx)
             && self.project_properties_dirty(cx)
         {
             return self.discard_project_properties(cx);
@@ -168,6 +208,7 @@ impl Workbench {
             && preview.read(cx).pending(cx)
             && (self.score_editor_draft(cx)
                 || self.property_draft(cx)
+                || self.midi_dirty(cx)
                 || self.project_properties_dirty(cx)
                 || self.arrangement_editing(cx)
                 || self.mixer_editing(cx)
@@ -180,7 +221,9 @@ impl Workbench {
         // could replay it. Leave both intact for an explicit choice.
         if (matches!(cmd, Command::Redo) && self.redo_blocked_by_draft(cx))
             || (matches!(cmd, Command::Undo)
-                && (self.opcode_draft(cx) || self.project_properties_dirty(cx)))
+                && (self.opcode_draft(cx)
+                    || self.midi_dirty(cx)
+                    || self.project_properties_dirty(cx)))
         {
             return false;
         }
@@ -277,6 +320,8 @@ impl Workbench {
             )
         } else if !matches!(owner, EditOwner::Opcode) && self.opcode_draft(cx) {
             Some(super::opcode_drafts::PENDING)
+        } else if !matches!(owner, EditOwner::MidiInput) && self.midi_dirty(cx) {
+            Some("Finish the MIDI Input edit or press Escape in its field first.")
         } else if !matches!(owner, EditOwner::ProjectProperties)
             && self.project_properties_dirty(cx)
         {
@@ -341,6 +386,7 @@ impl Workbench {
         cx: &mut Context<Self>,
     ) -> bool {
         !self.project_code_composing(cx)
+            && self.settle_midi(window, cx)
             && self.settle_project_properties(window, cx)
             && self.settle_opcodes(window, cx)
             && self.settle_mixer(None, window, cx)

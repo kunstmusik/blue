@@ -5,6 +5,7 @@
 mod automation;
 mod clips;
 mod delivery;
+mod managed_input;
 mod mixer;
 pub(super) use mixer::{
     Startup as LiveMixerPreparation, routing::Startup as LiveRoutingPreparation,
@@ -351,6 +352,8 @@ struct Peer<'a> {
     routing: Option<mixer::routing::Session>,
     clips: Option<clips::Session>,
     track_media: Option<track_media::Session>,
+    input_capable: bool,
+    managed_input: Option<managed_input::Session>,
     events: Socket<'a>,
     response: Vec<u8>,
     deadline: Duration,
@@ -398,6 +401,8 @@ impl<'a> Peer<'a> {
             routing: None,
             clips: None,
             track_media: None,
+            input_capable: false,
+            managed_input: None,
             events,
             response: vec![0; protocol::MAX_REPLY],
             deadline: request_timeout,
@@ -528,6 +533,13 @@ impl<'a> Peer<'a> {
                 .as_array()
                 .is_some_and(|features| features.iter().any(|capability| capability == name))
         };
+        self.input_capable = has("project-input-v1");
+        let input_only = matches!(preparation, Some(Preparation::ManagedInput(_)));
+        if input_only && !self.input_capable {
+            return Err(EngineError::UnsupportedCapability(
+                "The engine lacks managed project input",
+            ));
+        }
         let orchestra = matches!(preparation, Some(Preparation::LiveOrchestra(_)));
         let clips = matches!(preparation, Some(Preparation::Clips(_)));
         let stock = matches!(preparation, Some(Preparation::Stock(_)));
@@ -632,11 +644,26 @@ impl<'a> Peer<'a> {
         }
         let layout = match preparation {
             Some(Preparation::Scheduled(score)) => {
-                self.admit_scheduled(*score, &program, None, deadline)?;
+                self.admit_scheduled(*score, &program, None, true, deadline)?;
+                return self.state(deadline);
+            }
+            Some(Preparation::ManagedInput(score)) => {
+                self.admit_scheduled(*score, &program, None, false, deadline)?;
+                let status =
+                    self.command_managed_input(super::managed_input::Action::Supported, deadline);
+                match status {
+                    Ok(super::managed_input::ResultValue::Supported(true)) => {}
+                    Err(super::DeliveryError::Unresolved(error)) => return Err(error),
+                    _ => {
+                        return Err(EngineError::UnsupportedCapability(
+                            "The installed orchestra cannot accept managed project input",
+                        ));
+                    }
+                }
                 return self.state(deadline);
             }
             Some(Preparation::LiveOrchestra(plan)) => {
-                self.admit_scheduled(plan.score().clone(), &program, Some(*plan), deadline)?;
+                self.admit_scheduled(plan.score().clone(), &program, Some(*plan), true, deadline)?;
                 return self.state(deadline);
             }
             Some(Preparation::Stock(score)) => {
@@ -787,6 +814,15 @@ impl<'a> Peer<'a> {
                         return Err(error);
                     }
                     let _ = answer.send(result);
+                    continue;
+                }
+                Command::ManagedInput(action, answer) => {
+                    let result = self.command_managed_input(action, deadline);
+                    let retire = matches!(result, Err(super::DeliveryError::Unresolved(_)));
+                    let _ = answer.send(result);
+                    if retire {
+                        return Ok(());
+                    }
                     continue;
                 }
                 Command::Stock(action, answer) => {

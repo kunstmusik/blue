@@ -116,6 +116,7 @@ impl Workbench {
                             !w.read(cx).clips_modal.active()
                                 && !w.read(cx).library_pending(cx)
                                 && !w.read(cx).opcode_draft(cx)
+                                && !w.read(cx).midi_dirty(cx)
                                 && !w.read(cx).project_properties_dirty(cx)
                                 && !w.read(cx).score_editor_draft(cx)
                                 && !w.read(cx).arrangement_editing(cx)
@@ -203,6 +204,7 @@ impl Workbench {
                     Ok(Some(path))
                         if current
                             && !shell.opcode_draft(cx)
+                            && !shell.midi_dirty(cx)
                             && !shell.project_properties_dirty(cx)
                             && !shell.score_editor_draft(cx)
                             && !shell.arrangement_editing(cx) =>

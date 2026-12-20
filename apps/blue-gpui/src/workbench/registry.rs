@@ -20,6 +20,8 @@ pub(crate) enum PanelKey {
     GlobalScore,
     ProjectProperties,
     Clips,
+    MidiInput,
+    VirtualKeyboard,
     Generated,
     Source,
     Details,
@@ -34,7 +36,7 @@ pub(crate) enum PanelKey {
 }
 
 impl PanelKey {
-    pub(crate) const ALL: [Self; 19] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::Score,
         Self::Orchestra,
         Self::Opcodes,
@@ -51,6 +53,8 @@ impl PanelKey {
         Self::Output,
         Self::Mixer,
         Self::Libraries,
+        Self::MidiInput,
+        Self::VirtualKeyboard,
         Self::ProjectSounds,
         Self::LibraryItem,
         Self::Syntax,
@@ -78,6 +82,8 @@ impl PanelKey {
             Self::GlobalScore => "GlobalScoreTopComponent",
             Self::ProjectProperties => "ProjectPropertiesTopComponent",
             Self::Clips => "ClipsTopComponent",
+            Self::MidiInput => "MidiInputPanelTopComponent",
+            Self::VirtualKeyboard => "VirtualKeyboardTopComponent",
             Self::Generated => "GeneratedCsd",
             Self::Source => "Source",
             Self::Details => "ProjectDetails",
@@ -102,6 +108,8 @@ impl PanelKey {
             Self::GlobalScore => "Global Score",
             Self::ProjectProperties => "Project Properties",
             Self::Clips => "Clips",
+            Self::MidiInput => "MIDI Input",
+            Self::VirtualKeyboard => "Virtual Keyboard",
             Self::Generated => "Generated CSD",
             Self::Source => "Source",
             Self::Details => "Project details",
@@ -129,10 +137,16 @@ impl PanelKey {
             | Self::LibraryItem
             | Self::Generated
             | Self::Source => DockPlacement::Center,
-            Self::Details | Self::Properties | Self::Libraries | Self::ProjectSounds => {
-                DockPlacement::Right
-            }
-            Self::ScoreEditor | Self::Output | Self::Mixer | Self::Syntax => DockPlacement::Bottom,
+            Self::MidiInput
+            | Self::Details
+            | Self::Properties
+            | Self::Libraries
+            | Self::ProjectSounds => DockPlacement::Right,
+            Self::VirtualKeyboard
+            | Self::ScoreEditor
+            | Self::Output
+            | Self::Mixer
+            | Self::Syntax => DockPlacement::Bottom,
         }
     }
 
@@ -155,6 +169,8 @@ impl PanelKey {
                 | Self::Clips
                 | Self::Properties
                 | Self::Mixer
+                | Self::MidiInput
+                | Self::VirtualKeyboard
                 | Self::Libraries
                 | Self::ProjectSounds
                 | Self::LibraryItem
@@ -237,6 +253,8 @@ impl PanelKey {
                 }
             }
             Self::Clips
+            | Self::MidiInput
+            | Self::VirtualKeyboard
             | Self::Generated
             | Self::Source
             | Self::Details
@@ -261,6 +279,8 @@ impl PanelKey {
             Self::Details => Box::new(crate::ShowDetails),
             Self::ProjectProperties => Box::new(crate::ShowProjectProperties),
             Self::Clips => Box::new(crate::ShowClips),
+            Self::MidiInput => Box::new(crate::ShowMidiInput),
+            Self::VirtualKeyboard => Box::new(crate::ShowVirtualKeyboard),
             Self::Properties => Box::new(crate::ShowProperties),
             Self::ScoreEditor => Box::new(crate::ShowScoreEditor),
             Self::Output => Box::new(crate::ShowOutput),
@@ -310,12 +330,33 @@ impl Workbench {
         }
     }
 
+    pub(super) fn performance_panel_visible(&self, id: PanelId, cx: &App) -> bool {
+        let rails = self.rails.read(cx);
+        let area = rails
+            .host(id)
+            .map_or_else(|| self.area.clone(), |(_, area)| area);
+        rails.active(id).is_some() || super::score_panel::visible_tab(area.read(cx), id).is_some()
+    }
+
+    fn midi_presentation_changed(&self, cx: &mut App) {
+        if let Some(midi) = &self.midi {
+            let host = self.pane_for(PanelKey::MidiInput, cx).and_then(|pane| {
+                let id = pane.entity_id().into();
+                self.performance_panel_visible(id, cx)
+                    .then(|| self.panel_window(id, cx))
+            });
+            midi.update(cx, |panel, cx| panel.presentation_changed(host, cx));
+        }
+    }
+
     pub(super) fn dock_changed(&mut self, cx: &mut Context<Self>) {
         self.invalidate_edge_drag(cx);
         self.frames.forget_reopened(self.area.read(cx));
         self.sync_drag_origins(cx);
         self.locations.remember(self.area.read(cx));
         self.retire_closed_libraries(cx);
+        self.midi_presentation_changed(cx);
+        self.cancel_keyboard(cx);
         self.score_panel_layout_changed(cx);
         self.schedule_layout(cx);
     }
@@ -396,6 +437,9 @@ impl Workbench {
             (PanelKey::Libraries | PanelKey::ProjectSounds | PanelKey::LibraryItem, _) => self
                 .library_panels()
                 .map(|panels| panels.focus(key, window, cx)),
+            (PanelKey::VirtualKeyboard, _) => {
+                self.keyboard.as_ref().map(|view| view.focus_handle(cx))
+            }
             (PanelKey::Mixer, _) => self.mixer.as_ref().map(|view| view.focus_handle(cx)),
             (PanelKey::Orchestra, Playback::Project(project)) => {
                 let p = project.read(cx);
@@ -434,6 +478,8 @@ impl Workbench {
     }
 
     pub(super) fn frames_changed(&mut self, cx: &mut Context<Self>) {
+        self.midi_presentation_changed(cx);
+        self.cancel_keyboard(cx);
         let mut hosts = std::collections::HashMap::new();
         for pane in self.panes() {
             let id = pane.entity_id().into();

@@ -332,6 +332,24 @@ export class BlueProject {
     return changed;
   }
 
+  midiInput() {
+    return JSON.parse(this.#current().midiInput());
+  }
+
+  applyMidiInput(patch) {
+    const changed = this.#current().applyMidiInput(JSON.stringify(projectEditData(patch)));
+    if (changed) this.#active?.abort();
+    return changed;
+  }
+
+  mapMidiInput(key, velocity) {
+    return JSON.parse(this.#current().mapMidiInput(key, velocity));
+  }
+
+  midiInputTarget() {
+    return this.#current().midiInputTarget();
+  }
+
   clipsSnapshot() {
     return JSON.parse(this.#current().clipsSnapshot());
   }

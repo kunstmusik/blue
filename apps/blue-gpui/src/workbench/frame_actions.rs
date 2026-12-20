@@ -221,6 +221,7 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
     let history = project.and_then(ProjectEditor::history);
     let pending = project.is_some_and(|p| p.pending(cx))
         || owner.opcode_draft(cx)
+        || owner.midi_dirty(cx)
         || owner.project_properties_dirty(cx);
     let (can_undo, can_redo) = owner.history_actions(project, cx);
     let can_cue = project.is_some_and(|p| p.transport().is_some() && p.can_set_range(cx));

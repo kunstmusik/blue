@@ -101,6 +101,36 @@ impl Project {
         Ok(self.0.submit(operation)?.is_some())
     }
 
+    #[wasm_bindgen(js_name=midiInput)]
+    pub fn midi_input(&self) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.midi_input()?)?)
+    }
+
+    #[wasm_bindgen(js_name=applyMidiInput)]
+    pub fn apply_midi_input(&mut self, patch: &str) -> Result<bool, JsError> {
+        let operation = ProjectOperation::MidiInput(serde_json::from_str(patch)?);
+        Ok(self.0.submit(operation)?.is_some())
+    }
+
+    #[wasm_bindgen(js_name=mapMidiInput)]
+    pub fn map_midi_input(&self, key: JsValue, velocity: JsValue) -> Result<String, JsError> {
+        let byte = |value: JsValue| {
+            value
+                .as_f64()
+                .filter(|n| n.fract() == 0. && (0. ..=255.).contains(n))
+                .map(|n| n as u8)
+                .ok_or_else(|| JsError::new("Expected a MIDI byte"))
+        };
+        Ok(serde_json::to_string(
+            &self.0.map_midi_input(byte(key)?, byte(velocity)?)?,
+        )?)
+    }
+
+    #[wasm_bindgen(js_name=midiInputTarget)]
+    pub fn midi_input_target(&self) -> Result<u32, JsError> {
+        Ok(self.0.midi_input_target()?)
+    }
+
     #[wasm_bindgen(js_name=clipsSnapshot)]
     pub fn clips_snapshot(&self) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.0.clips_snapshot()?)?)

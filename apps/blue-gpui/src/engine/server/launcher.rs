@@ -2,7 +2,11 @@
 //! as Score playback. GPUI submits intents; this worker owns all engine I/O.
 use super::{Endpoint, Observation, Request, Run, SharedRequest, spawn_worker};
 use crate::{
-    engine::{Log, MeterLayout, Player, capture, next_run},
+    engine::{
+        Log, MeterLayout, Player, capture,
+        input::{Performer, Port},
+        next_run,
+    },
     project::SharedScore,
 };
 use blue_data::project::{EngineLiveState, EnginePlan, PreparedClipScore, ProjectDocument};
@@ -34,6 +38,7 @@ pub(crate) enum LauncherChange {
 
 #[derive(Clone, Debug)]
 pub(crate) enum LauncherCommand {
+    Power,
     Scene {
         changes: Vec<LauncherChange>,
         grid: ClipGrid,
@@ -65,6 +70,8 @@ pub(crate) struct LauncherBinding {
 
 #[derive(Clone, Debug)]
 pub(crate) struct LauncherStatus {
+    pub(crate) input: Port,
+    pub(crate) powered: bool,
     pub(crate) document: String,
     pub(crate) revision: u32,
     pub(crate) run: u64,
@@ -142,7 +149,15 @@ impl Handle {
             .state
             .as_ref()
             .map(|state| state.run_token)
-            .filter(|&run| run != 0)
+            .filter(|&run| {
+                run != 0
+                    || (self.latest.powered
+                        && self.latest.input.ready()
+                        && matches!(
+                            &command,
+                            LauncherCommand::Scene { .. } | LauncherCommand::PlayScore
+                        ))
+            })
         else {
             return Err("The Clip performance is still starting.".into());
         };
@@ -172,12 +187,33 @@ impl Handle {
 
     pub(super) fn refresh(&mut self) {
         if let Ok(status) = self.published.lock() {
+            // Only UI-side input configuration can advance the document
+            // revision independently of the immutable native schedule.
+            let revision = self.latest.revision;
             self.latest = status.clone();
+            self.latest.revision = revision;
         }
     }
 }
 
 impl Player {
+    pub(in crate::engine) fn accept_input_revision(&mut self, document: &ProjectDocument) -> bool {
+        let Some(handle) = self.server.as_mut().and_then(|s| s.launcher.as_mut()) else {
+            return false;
+        };
+        let status = &mut handle.latest;
+        if !status.ordinary
+            && status.input.ready()
+            && status.document == document.document_id()
+            && status.revision.checked_add(1) == Some(document.revision())
+        {
+            status.revision = document.revision();
+            true
+        } else {
+            false
+        }
+    }
+
     pub(crate) fn start_clips(
         &mut self,
         document: ProjectDocument,
@@ -350,10 +386,43 @@ impl Startup {
             return Ok(());
         }
         let attempt = (|| {
-            let score = self
-                .document
-                .prepare_clip_score()
-                .map_err(|error| LauncherError::Unavailable(error.to_string()))?;
+            let clips = self.document.prepare_clip_score();
+            if clips.is_err()
+                && published
+                    .lock()
+                    .map_err(|_| "Input observation failed.")?
+                    .powered
+            {
+                let score = self
+                    .document
+                    .prepare_scheduled_score()
+                    .map_err(|e| LauncherError::Unavailable(e.to_string()))?;
+                let config =
+                    Endpoint::open()?.configure(token.clone(), self.directory.clone(), None);
+                #[cfg(test)]
+                let config = capture_config(config, self.capture_path.clone());
+                let mut session =
+                    EngineSession::prepare_input(config, &score, run).map_err(|e| e.to_string())?;
+                let port = published
+                    .lock()
+                    .map_err(|_| "Input observation failed.")?
+                    .input
+                    .clone();
+                let mut input = Performer::new(port);
+                while !token.load(Ordering::Acquire) {
+                    let state = session.state().map_err(|e| e.to_string())?;
+                    if !state.output.is_empty() {
+                        capture(state.output.as_slice(), self.log.clone());
+                    }
+                    if !state.running {
+                        return Err("Project Audio stopped unexpectedly.".into());
+                    }
+                    input.pump(&mut session, &self.log)?;
+                    thread::park_timeout(Duration::from_millis(8));
+                }
+                return Ok(());
+            }
+            let score = clips.map_err(|error| LauncherError::Unavailable(error.to_string()))?;
             if token.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -396,6 +465,8 @@ impl Startup {
 
 fn channel(document: &ProjectDocument, command: LauncherCommand) -> (Handle, Receiver<Job>, u64) {
     let latest = LauncherStatus {
+        input: Port::default(),
+        powered: matches!(command, LauncherCommand::Power),
         document: document.document_id().into(),
         revision: document.revision(),
         run: next_run(),
@@ -471,6 +542,16 @@ fn perform(
         }
         Err(error) => return Err(error.to_string().into()),
     };
+    let mut input = if session
+        .supports_managed_input()
+        .map_err(|e| e.to_string())?
+    {
+        Some(Performer::new(status.input.clone()))
+    } else if status.powered {
+        return Err("Project Audio requires managed note input in Blue Engine.".into());
+    } else {
+        None
+    };
     let mut reports: VecDeque<Report> = VecDeque::new();
     let mut first = true;
     let mut score_first = false;
@@ -483,6 +564,9 @@ fn perform(
         };
         if !state.output.is_empty() {
             capture(state.output.as_slice(), log.clone());
+        }
+        if let Some(input) = &mut input {
+            input.pump(&mut session, log)?;
         }
         observe(&mut reports, &state, log);
         if let Some(deadline) = confirmation {
@@ -511,6 +595,9 @@ fn perform(
         match pending.try_recv() {
             Ok(job) => {
                 let initial = std::mem::take(&mut first);
+                if initial && matches!(job.command, LauncherCommand::Power) {
+                    continue;
+                }
                 if initial {
                     score_first = matches!(job.command, LauncherCommand::PlayScore);
                 }
@@ -699,6 +786,7 @@ fn submit(
             session.stop_clip(binding.track_key, binding.instance_id)
         }
         LauncherCommand::StopAll(grid) => session.stop_all_clips(*grid),
+        LauncherCommand::Power => Err(DeliveryError::Fenced),
         LauncherCommand::PlayScore => session.play_shared_score(),
         LauncherCommand::Return(tracks, grid) => session.return_tracks(tracks, *grid),
         LauncherCommand::Seek(beat) => session.seek_shared_score(*beat),
@@ -783,6 +871,23 @@ mod tests {
     }
 
     #[test]
+    fn powered_parked_owner_accepts_a_first_launch_only_after_readiness() {
+        let doc = document();
+        let (mut handle, pending, _) = channel(&doc, LauncherCommand::Power);
+        pending.try_recv().unwrap();
+        observe_run(&mut handle, 0);
+        assert!(handle.queue(&doc, launch()).is_err());
+        let _worker = Performer::new(handle.latest.input.clone());
+        assert!(
+            handle
+                .queue(&doc, LauncherCommand::StopAll(ClipGrid::Immediate))
+                .is_err()
+        );
+        handle.queue(&doc, launch()).unwrap();
+        assert_eq!(pending.try_recv().unwrap().observed_run, 0);
+    }
+
+    #[test]
     fn launcher_queue_checks_document_before_admitting_requests() {
         let doc = document();
         let (mut handle, pending, first) = channel(&doc, launch());
@@ -841,11 +946,23 @@ mod tests {
     #[test]
     #[ignore = "requires BLUE_ENGINE_PATH, BLUE_ZMQ_LIBRARY and shared-host Csound; paced null backend"]
     fn launcher_worker_publishes_adoption_then_reaps_on_cancel() {
+        verify_launch(false);
+        verify_launch(true);
+    }
+
+    fn verify_launch(powered: bool) {
         let doc = document();
         let score = doc.prepare_clip_score().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("launcher.pcm");
-        let (mut handle, pending, first) = channel(&doc, launch());
+        let (mut handle, pending, mut first) = channel(
+            &doc,
+            if powered {
+                LauncherCommand::Power
+            } else {
+                launch()
+            },
+        );
         let token = Arc::<AtomicBool>::default();
         let cancelled = token.clone();
         let config = Endpoint::open()
@@ -868,8 +985,13 @@ mod tests {
         })
         .unwrap();
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let mut waiting = powered;
         let result = loop {
             handle.refresh();
+            if waiting && handle.latest.state.is_some() && handle.latest.input.ready() {
+                first = handle.queue(&doc, launch()).unwrap();
+                waiting = false;
+            }
             if handle.latest.state.as_ref().is_some_and(|state| {
                 state
                     .tracks

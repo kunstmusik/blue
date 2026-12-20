@@ -89,6 +89,7 @@ pub enum ProjectOperation {
     Text(ProjectPatch),
     ProjectCode(ProjectCodePatch),
     ProjectProperties(super::ProjectPropertiesPatch),
+    MidiInput(super::MidiInputPatch),
     Clips(super::ClipsPatch),
     ClipsPlacement(super::ClipsPlacementPatch),
     ProjectOpcode(super::ProjectOpcodePatch),
@@ -119,6 +120,7 @@ pub enum ChangeKind {
     },
     ProjectCode(ProjectCodeField),
     ProjectProperties,
+    MidiInput,
     Clips,
     ProjectOpcode,
     Transport,
@@ -187,6 +189,7 @@ enum UndoOperation {
         text: String,
     },
     ProjectProperties(ProjectPropertiesChange),
+    MidiInput(super::MidiInputEdit),
     Clips(ClipsAction),
     ClipsPlacement(ClipsPlacementAction),
     ProjectOpcode {
@@ -247,6 +250,11 @@ impl ProjectOperation {
                 patch.document,
                 patch.revision,
                 UndoOperation::ProjectProperties(ProjectPropertiesChange::new(patch.edit)),
+            ),
+            Self::MidiInput(patch) => (
+                patch.document,
+                patch.revision,
+                UndoOperation::MidiInput(patch.edit),
             ),
             Self::Clips(patch) => (
                 patch.document,
@@ -426,6 +434,7 @@ impl ProjectDocument {
             UndoOperation::ProjectProperties(change) => {
                 self.swap_project_properties(change, travel.is_some())?
             }
+            UndoOperation::MidiInput(edit) => self.swap_midi_input(edit, travel.is_some())?,
             UndoOperation::Clips(action) => self.swap_clips(action)?,
             UndoOperation::ClipsPlacement(action) => self.swap_clips_placement(action)?,
             UndoOperation::ProjectOpcode { id, text } => self.swap_project_opcode(id, text)?,

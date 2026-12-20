@@ -144,3 +144,17 @@ Only a qualified shared session SHALL accept scheduled Score revisions. A succes
 - **WHEN** a reply is lost, acceptance is delayed across Stop or a retained result is no longer available
 - **THEN** the host reconciles the original identity with authoritative state or reports uncertainty and retires the affected session
 - **AND** no blind retry, fallback performance or stale callback can double-schedule an event or change a replacement run
+
+### Requirement: Managed performance input
+
+The engine host SHALL negotiate input for the installed project and track voice ownership through terminal receipts.
+
+#### Scenario: Independent notes
+
+- **WHEN** one of two held notes is released
+- **THEN** only the addressed voice retires
+
+#### Scenario: Panic
+
+- **WHEN** the client cancels all managed input
+- **THEN** authored Score audio can continue independently

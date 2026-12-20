@@ -928,6 +928,12 @@ as read-only Csound text. Each Test starts a fresh helper, so project
 on-load definitions are unavailable in the preview. Cancel stops the
 helper and discards its result. JavaScript execution is unavailable.
 
+## Play the virtual keyboard
+
+Open **Window → MIDI Input** to set key and velocity mappings or load a Scala scale. Apply a constant with Enter or cancel with Escape. Turn on **Project Audio**, then open **Window → Virtual Keyboard**. Direct Channel must match a qualified numeric input instrument (1–16) on a supported scheduled or Clips project. All Notes Off releases managed voices. Stop or turn off Project Audio to end the performance.
+
+On macOS, choose **Scan MIDI Inputs** in the MIDI Input panel and explicitly connect a MIDI 1.0 source. Input follows that instrument’s channel. Hiding the panel, leaving its window, changing the project, losing the source or using All Notes Off requires reconnecting. Physical device behavior still needs hardware verification.
+
 ## Play audio
 
 You can edit without audio. For project playback on macOS or Linux, install

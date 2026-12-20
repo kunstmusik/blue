@@ -1,3 +1,4 @@
+pub(crate) mod input;
 mod live;
 pub(crate) use live::{MixerStartup, Preview};
 mod meter;
@@ -248,6 +249,8 @@ fn next_run() -> u64 {
 pub struct Player {
     #[cfg(test)]
     test_meter_frame: Option<MeterFrame>,
+    #[cfg(test)]
+    test_input: Option<input::Port>,
     run: Option<Performance>,
     server: Option<server::Run>,
     live: Option<live::Live>,
@@ -273,6 +276,26 @@ impl Drop for Player {
 }
 
 impl Player {
+    pub(crate) fn input_port(
+        &self,
+        doc: &blue_data::project::ProjectDocument,
+    ) -> Option<input::Port> {
+        #[cfg(test)]
+        if let Some(port) = &self.test_input {
+            return port.lease();
+        }
+        self.clips_status()
+            .filter(|s| {
+                s.document == doc.document_id() && s.revision == doc.revision() && s.input.ready()
+            })
+            .and_then(|s| s.input.lease())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_input_port(&mut self, port: Option<input::Port>) {
+        self.test_input = port;
+    }
+
     // The cancellation token is also the identity of one playback request.
     // A stopped worker can never satisfy a newer request, even on rapid replay.
     pub fn prepare(&mut self) -> Arc<AtomicBool> {
@@ -327,6 +350,14 @@ impl Player {
 
     pub fn status(&self) -> String {
         if let Some(status) = self.clips_status() {
+            if status.powered && status.state.is_none() {
+                return if status.input.ready() {
+                    "Project Audio ready"
+                } else {
+                    "Preparing Project Audio…"
+                }
+                .into();
+            }
             return status.state.as_ref().map_or_else(
                 || "Preparing Clips…".into(),
                 |state| {

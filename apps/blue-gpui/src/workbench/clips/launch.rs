@@ -941,6 +941,8 @@ mod tests {
 
     fn status(tracks: Vec<ClipTrackState>) -> LauncherStatus {
         LauncherStatus {
+            input: Default::default(),
+            powered: false,
             document: "project".into(),
             revision: 1,
             run: 7,

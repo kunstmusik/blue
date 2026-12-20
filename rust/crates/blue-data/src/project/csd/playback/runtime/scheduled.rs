@@ -182,6 +182,19 @@ impl ProjectDocument {
 }
 
 impl ProjectDocument {
+    /// Instrument number supported by the current bounded MIDI input profile.
+    /// Incoming notes supply exactly p4 (pitch) and p5 (amplitude).
+    pub fn midi_input_target(&self) -> Result<u32, CompileError> {
+        let graph = self.scheduled_graph()?;
+        if graph.required_fields > 5 {
+            return Err(CompileError::new(
+                ORCHESTRA,
+                "Managed MIDI input supplies p4 and p5; this instrument requires additional p-fields.",
+            ));
+        }
+        Ok(graph.target)
+    }
+
     pub fn prepare_scheduled_score(&self) -> Result<ScheduledScore, CompileError> {
         let data = self.compilable()?;
         let ScheduledGraph {

@@ -257,6 +257,11 @@ impl Player {
     }
 
     pub(crate) fn reconcile(&mut self, edit: Option<(&ProjectDocument, LiveEdit)>) {
+        if let Some((doc, LiveEdit::ManagedInput)) = edit
+            && self.accept_input_revision(doc)
+        {
+            return;
+        }
         if self.clips_active() {
             // The launcher owns one compiled graph at the captured revision.
             // A project edit invalidates queued commands and native replies.
