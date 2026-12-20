@@ -99,21 +99,38 @@ These are provisional priorities. Scope and verify each slice separately. First 
 | 78    | Style conversion and Test Opcode                                                            | Compare generated text and conversion diagnostics. Keep unsupported declarations intact. Test Opcode previews source independently of Play.                |
 | 79    | Embedded instrument UDOs                                                                    | Reuse the editor for Generic and BlueSynthBuilder instruments. Keep copied owners independent, preserve aliases and render a calling instrument.           |
 | 80    | Embedded effect UDOs                                                                        | Edit within the existing effect transaction. Verify cancel, reordering, same-name instances, undo and a rendered gain change.                              |
-| 81    | UDO transfers and completion                                                                | Stage clipboard, file and library transfers separately. Test conflicts and overload-aware completion in project and local scopes.                          |
+| 81    | UDO transfers and completion                                                                | Implement clipboard and file transfers, prepare library insertion for Phase 85 and test overload-aware completion in project and local scopes.             |
+
+### Unified Libraries
+
+Use Electron’s [Unified Libraries](../specs/060-unified-libraries/spec.md) and [Libraries panel](../packages/blue-app/src/renderer/components/workbench/panels/LibrariesPanel.tsx) as the reference. Cover Instruments, UDOs, Effects and SoundObjects. Keep user storage separate from project history. Exercise real project copies, standalone resources, reopen and recovery without writing to an existing Java or Electron library during tests.
+
+- Phase 82 establishes typed library trees, project and user scope, persistence and first-run Java library migration. Test discovery with disposable homes, preserve legacy originals, and verify repeat startup, stable identity and isolation.
+- Phase 83 introduces the dockable Libraries panel, scope and type navigation, search, selection and preview. Compare wide, constrained and floating states, keyboard focus and empty results.
+- Phase 84 adds the four library item editors, organization and draft handling. Share the existing editors where possible. Verify Apply, Cancel, close, independent copies and concurrent project windows.
+- Phase 85 connects contextual insertion, copy, cut, paste and drag-and-drop across project and user scopes, including the UDO transfers prepared in Phase 81. Verify destination eligibility, identity remapping, dependencies, undo and failed transfers.
+- Phase 86 covers import, export, name conflicts and storage recovery. Test malformed resources, external changes and interrupted writes. Protect both the original and any recoverable draft.
 
 ### Orchestra and project authoring
 
-- Phase 82 adds BlueSynthBuilder creation and guarded conversion from GenericInstrument. Keep comments, globals, body, local UDOs, assignment identity and linked routes. Prove undo, reload and an offline render.
-- Phase 83 covers replacement, cut and resource transfer. Protect Track, automation and mixer references, pending drafts and library originals.
-- Phases 84–85 cover BlueX7 and script instrument editors independently. Use the local BlueX7 resource and existing script grants. Opening a project must never execute its scripts.
-- Phase 86 compares the remaining global orchestra, global score, tables and project settings commands against Electron, then delivers missing editor actions in independently reviewed changes. Check tab ownership and the registered panel shortcuts.
+- Phase 87 adds BlueSynthBuilder creation and guarded conversion from GenericInstrument. Keep comments, globals, body, local UDOs, assignment identity and linked routes. Prove undo, reload and an offline render.
+- Phase 88 covers replacement, cut and resource transfer. Protect Track, automation and mixer references, pending drafts and library originals.
+- Phases 89–90 cover BlueX7 and script instrument editors independently. Use the local BlueX7 resource and existing script grants. Opening a project must never execute its scripts.
+- Phase 91 compares the remaining global orchestra, global score, tables and project settings commands against Electron, then delivers missing editor actions in independently reviewed changes. Check tab ownership and the registered panel shortcuts.
 
 ### Score, media and live playback
 
-- Phase 87 targets linked Track clip looping and boundaries. Repeat the Phase 72 comparison with the original short looping source, including a nonzero start, release and mute/solo, without expanding it to a longer file.
-- Phases 88–90 extend scheduled dependencies and parameter bindings, shared stock Score, then prepared Track media. Verify parked and paused transport, device ownership, timing changes, missed deadlines and fallback before publication.
-- Phases 91–92 add Clip launching, quantization, release and handoff between Score and Clips. Compare real engine captures through stop, cancellation and replay.
-- Phases 93–95 cover live effect insertion, Orchestra replacement and mixer routing in that order. Each requires a separately negotiated engine contract and proof of audible adoption and recovery. Keep Blue Live, local audition and project permission decisions separate.
+- Phase 92 targets linked Track clip looping and boundaries. Repeat the Phase 72 comparison with the original short looping source, including a nonzero start, release and mute/solo, without expanding it to a longer file.
+- Phases 93–95 extend scheduled dependencies and parameter bindings, shared stock Score, then prepared Track media. Verify parked and paused transport, device ownership, timing changes, missed deadlines and fallback before publication.
+- Phase 96 builds the [Clips grid and scene editor](../specs/125-clips-scene-authoring/spec.md). Author and reopen bins, slots, clips and scenes. Cover selection, reordering, naming, duplication, deletion and undo before launching audio.
+- Phase 97 connects [library and grid transfers](../specs/128-library-grid-transfers/spec.md). Drag a library SoundObject or Score placement into a bin and place a clip or finite scene pass back at a Score beat. Check stale drops, copying and history.
+- Phases 98–99 add Clip launching, quantization, release and handoff between Score and Clips. Compare real engine captures through stop, cancellation and replay.
+- Phases 100–102 cover live effect insertion, Orchestra replacement and mixer routing in that order. Each requires a separately negotiated engine contract and proof of audible adoption and recovery. Keep Blue Live, local audition and project permission decisions separate.
+
+### Sharing and live performance
+
+- Phase 103 covers [BlueShare](../specs/117-blueshare-parity/spec.md) as a separate library workflow. Verify browsing and preview, controlled import, attribution and explicit publication. Use isolated fixtures for remote actions.
+- Phase 104 covers [Blue Live](../specs/065-blue-live-parity/spec.md), its performance controls, authoring, triggering and scene transfers. Qualify [audio sharing](../specs/133-share-bluelive-audio/spec.md) independently and verify release, stop and ownership changes with Score and Clips.
 
 ### Engine references
 
