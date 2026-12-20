@@ -24,10 +24,12 @@ mod project_sounds;
 mod rail;
 pub(crate) mod registry;
 use registry::PanelKey;
+mod audition;
 pub(crate) mod pattern_editor;
 pub(crate) mod piano_roll;
 mod properties;
 mod score_panel;
+pub(crate) mod score_preview;
 mod snap;
 use inspector::{Inspector, PaneActivity};
 use score_panel::ScorePanel;
@@ -494,7 +496,7 @@ impl Workbench {
                     midi = Some(mapping);
                     project_properties = Some(properties);
                     score_editor = Some(ScorePanel::install(
-                        &preview,
+                        (&preview, &player),
                         &area,
                         &rails,
                         &mut bottom,
@@ -1401,6 +1403,13 @@ impl Render for Workbench {
                 el.on_action(
                     cx.listener(|this, _: &crate::ToggleBottomDock, window, cx| {
                         this.toggle_edge(DockPlacement::Bottom, window, cx)
+                    }),
+                )
+            })
+            .when(self.can_audition(cx), |el| {
+                el.on_action(
+                    cx.listener(|this, _: &crate::AuditionScoreObjects, window, cx| {
+                        this.audition_score(window, cx)
                     }),
                 )
             })

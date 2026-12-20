@@ -99,9 +99,10 @@ pub use score::pattern_grid::{
     PatternRowChange, PatternRowProjection,
 };
 pub use score::piano::{
-    PianoFieldDefinition, PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails,
-    PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit,
-    PianoRollPatch, PianoRollProjection, PianoRollTarget,
+    PianoAuditionField, PianoAuditionNote, PianoAuditionPitch, PianoFieldDefinition,
+    PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails, PianoNoteMove,
+    PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit, PianoRollPatch,
+    PianoRollProjection, PianoRollTarget, PianoRollZoom,
 };
 pub use score::placement::{PlacementEdit, PlacementPatch, TimeBehavior};
 pub use score::selection::{

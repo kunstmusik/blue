@@ -1,6 +1,7 @@
 //! Score XML follows the MIT TypeScript contract in `score/score.ts` and
 //! `sound-objects/` at `d88265794`.
 
+mod audition;
 pub(super) mod automation;
 pub(super) mod automation_range;
 mod clips_transfer;

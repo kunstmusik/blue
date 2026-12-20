@@ -78,6 +78,15 @@ pub struct PianoNoteProjection {
     pub scale_degree: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PianoRollZoom {
+    HorizontalIn,
+    HorizontalOut,
+    VerticalIn,
+    VerticalOut,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(
     tag = "type",
@@ -133,6 +142,8 @@ pub enum PianoRollEdit {
         secondary_ruler_enabled: bool,
         secondary_time_display: String,
     },
+    /// Step the roll's own display scale by the editor's zoom increment.
+    Zoom { direction: PianoRollZoom },
     /// Replace the tuning from Scala text while preserving authored note coordinates.
     ImportScale { text: String },
     /// Restore the canonical 12TET tuning, including its base frequency.
@@ -175,6 +186,7 @@ impl PianoRollEdit {
             Self::SetProperties { .. } => "Edit Piano Roll Properties",
             Self::SetSnap { .. } => "Change Piano Roll Snap",
             Self::SetRuler { .. } => "Configure Piano Roll Ruler",
+            Self::Zoom { .. } => "Zoom Piano Roll",
             Self::ImportScale { .. } => "Import Piano Roll Scale",
             Self::ResetScale {} => "Reset Piano Roll Scale",
             Self::AddField { .. } => "Add Piano Roll Field",
@@ -227,6 +239,10 @@ enum Action {
     },
     RestoreGroup(GroupHistory),
     RestoreProperties(Properties),
+    RestoreZoom {
+        pixel_second: i64,
+        note_height: i64,
+    },
     RestoreScale(Scale),
     RestoreField(FieldHistory),
     RestoreNoteDetails(NoteDetailsHistory),
@@ -389,7 +405,10 @@ impl ProjectDocument {
             .collect())
     }
 
-    fn placed_piano_roll(&self, target: &str) -> Result<(NodeId, &Object, &Piano), EditError> {
+    pub(super) fn placed_piano_roll(
+        &self,
+        target: &str,
+    ) -> Result<(NodeId, &Object, &Piano), EditError> {
         let (placement, path) = self.piano_roll_address(target)?;
         let object = self
             .current
@@ -404,7 +423,10 @@ impl ProjectDocument {
         Ok((placement, object, piano))
     }
 
-    fn piano_roll_address(&self, target: &str) -> Result<(NodeId, Vec<usize>), EditError> {
+    pub(super) fn piano_roll_address(
+        &self,
+        target: &str,
+    ) -> Result<(NodeId, Vec<usize>), EditError> {
         self.placed_object_address(
             target,
             EditError::InvalidPianoRollTarget,
@@ -471,6 +493,33 @@ impl ProjectDocument {
                 mem::swap(primary_time_display, &mut piano.primary);
                 mem::swap(secondary_ruler_enabled, &mut piano.secondary_enabled);
                 mem::swap(secondary_time_display, &mut piano.secondary);
+                Ok(Some(ChangeKind::PianoRoll))
+            }
+            Action::Edit(PianoRollEdit::Zoom { direction }) => {
+                let (mut pixel_second, mut note_height) = (piano.pixel, piano.height);
+                // XML can contain historical scales outside the editor's limits.
+                // Change only the selected axis and apply its directional limit.
+                match direction {
+                    PianoRollZoom::HorizontalIn => pixel_second = (pixel_second + 8).min(512),
+                    PianoRollZoom::HorizontalOut => pixel_second = (pixel_second - 8).max(16),
+                    PianoRollZoom::VerticalIn => note_height = (note_height + 1).min(25),
+                    PianoRollZoom::VerticalOut => note_height = (note_height - 1).max(5),
+                }
+                if (pixel_second, note_height) == (piano.pixel, piano.height) {
+                    return Ok(None);
+                }
+                action.0 = Action::RestoreZoom {
+                    pixel_second: mem::replace(&mut piano.pixel, pixel_second),
+                    note_height: mem::replace(&mut piano.height, note_height),
+                };
+                Ok(Some(ChangeKind::PianoRoll))
+            }
+            Action::RestoreZoom {
+                ref mut pixel_second,
+                ref mut note_height,
+            } => {
+                mem::swap(&mut piano.pixel, pixel_second);
+                mem::swap(&mut piano.height, note_height);
                 Ok(Some(ChangeKind::PianoRoll))
             }
             Action::Edit(PianoRollEdit::ImportScale { .. } | PianoRollEdit::ResetScale {})

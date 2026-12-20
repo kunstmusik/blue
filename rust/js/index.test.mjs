@@ -2002,6 +2002,67 @@ test(
 );
 
 test(
+  'generated Node bindings validate zoom, retain local dimensions and leave CSD unchanged',
+  {
+    skip:
+      !existsSync(moduleUrl) &&
+      process.env.BLUE_WASM_REQUIRED !== '1' &&
+      'Build Node bindings first',
+  },
+  async (t) => {
+    const bindings = createRequire(import.meta.url)('../target/node/blue_data_wasm.js');
+    const doc = new BlueProject(bindings);
+    t.after(() => doc.close());
+    const xml = readFileSync(
+      new URL('../../examples/soundObjects/pianoRoll.blue', import.meta.url),
+      'utf8',
+    ).replace(
+      /<pixelSecond>64<\/pixelSecond>(\s*<noteHeight>)15/,
+      (_, heightTag) => `<pixelSecond>510</pixelSecond>${heightTag}24`,
+    );
+    assert.ok(doc.load(xml, 'pianoRoll.blue', 'zoom').ok);
+    const [{ id: target }, { id: sibling }] = doc.pianoRollTargets();
+    const initial = doc.pianoRoll(target);
+    const siblingBefore = doc.pianoRoll(sibling);
+    assert.equal(initial.pixelSecond, 510);
+    assert.equal(initial.noteHeight, 24);
+    const csd = await doc.compile();
+    const { document, revision } = doc.patch(null, {});
+    const apply = (op, atRevision = doc.revision()) =>
+      doc.applyPianoRoll({ document, revision: atRevision, target, op });
+
+    for (const op of [
+      ['zoom', 'verticalOut'],
+      { type: 'zoom' },
+      { type: 'zoom', direction: 'up' },
+      { type: 'zoom', direction: 'horizontalIn', pixelSecond: 250 },
+      { type: 'restoreZoom', pixelSecond: 64, noteHeight: 15 },
+    ]) {
+      assert.throws(() => apply(op), JSON.stringify(op));
+    }
+    assert.equal(doc.revision(), revision);
+    assert.deepEqual(doc.pianoRoll(target), initial);
+
+    const horizontal = { type: 'zoom', direction: 'horizontalIn' };
+    const vertical = { type: 'zoom', direction: 'verticalIn' };
+    assert.equal(apply(horizontal), true);
+    assert.equal(apply(vertical), true);
+    assert.equal(apply(horizontal), false);
+    assert.equal(apply(vertical), false);
+    assert.throws(() => apply(horizontal, revision), /stale/i);
+    assert.equal(doc.revision(), revision + 2);
+    assert.deepEqual(doc.pianoRoll(sibling), siblingBefore);
+    const expected = { ...initial, pixelSecond: 512, noteHeight: 25 };
+    assert.deepEqual(doc.pianoRoll(target), expected);
+    const saved = doc.saveXml();
+    assert.ok(doc.load(saved, 'saved.blue', 'reopened-zoom').ok);
+    const [{ id: reopened }] = doc.pianoRollTargets();
+    assert.deepEqual(doc.pianoRoll(reopened), { ...expected, id: reopened });
+    assert.equal(await doc.compile(), csd);
+  },
+);
+
+test(
   'generated Node bindings round-trip edits and recover after failed replacement',
   {
     skip:

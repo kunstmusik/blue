@@ -97,14 +97,21 @@ impl Port {
     }
 
     pub(crate) fn press(&self, target: u32, pitch: f64, velocity: f64) -> Result<Press, String> {
-        let held = Arc::new(AtomicBool::new(true));
         let note = ManagedInputNote {
             instrument: Field::Number(f64::from(target)),
             onset_seconds: 0.,
             duration_seconds: -1.,
             pfields: vec![Field::Number(pitch), Field::Number(velocity)],
         };
-        self.enqueue(vec![note], Some(held.clone()), None)?;
+        self.press_notes(vec![note])
+    }
+
+    pub(crate) fn press_notes(&self, notes: Vec<ManagedInputNote>) -> Result<Press, String> {
+        if notes.is_empty() {
+            return Err("A held input batch requires at least one note.".into());
+        }
+        let held = Arc::new(AtomicBool::new(true));
+        self.enqueue(notes, Some(held.clone()), None)?;
         Ok(Press(held))
     }
 
@@ -154,8 +161,13 @@ impl Port {
 
 pub(crate) struct Performer {
     port: Port,
-    held: BTreeMap<u64, Arc<AtomicBool>>,
+    held: BTreeMap<u64, HeldBatch>,
     active: usize,
+}
+
+struct HeldBatch {
+    press: Arc<AtomicBool>,
+    remaining: usize,
 }
 
 impl Performer {
@@ -178,8 +190,12 @@ impl Performer {
             Started | Released => {}
             Cancelled | Finished | RuntimeFailure => {
                 self.active -= 1;
-                if let Some(held) = self.held.remove(&owner) {
-                    held.store(false, Ordering::Release);
+                if let Some(batch) = self.held.get_mut(&owner) {
+                    batch.remaining -= 1;
+                    if batch.remaining == 0 {
+                        batch.press.store(false, Ordering::Release);
+                        self.held.remove(&owner);
+                    }
                 }
             }
         }
@@ -207,7 +223,7 @@ impl Performer {
         let released: Vec<_> = self
             .held
             .iter()
-            .filter_map(|(owner, held)| (!held.load(Ordering::Acquire)).then_some(*owner))
+            .filter_map(|(owner, batch)| (!batch.press.load(Ordering::Acquire)).then_some(*owner))
             .collect();
         for owner in released {
             session
@@ -228,7 +244,13 @@ impl Performer {
                 Ok(tokens) => {
                     self.active += tokens.len();
                     if let Some(press) = job.held {
-                        self.held.insert(job.owner, press);
+                        self.held.insert(
+                            job.owner,
+                            HeldBatch {
+                                press,
+                                remaining: tokens.len(),
+                            },
+                        );
                     }
                 }
                 Err(DeliveryError::Unresolved(message)) => return Err(message.to_string()),
@@ -302,7 +324,13 @@ mod tests {
         let mut worker = Performer::new(Port::default());
         worker.active = 2;
         for owner in [1, 2] {
-            worker.held.insert(owner, Arc::new(AtomicBool::new(true)));
+            worker.held.insert(
+                owner,
+                HeldBatch {
+                    press: Arc::new(AtomicBool::new(true)),
+                    remaining: 1,
+                },
+            );
             worker.observe(owner, Started);
         }
         worker.observe(1, Released);
@@ -315,6 +343,54 @@ mod tests {
         worker.observe(2, Finished);
         assert_eq!(worker.active, 0);
         assert!(worker.held.is_empty());
+    }
+
+    #[test]
+    fn one_finished_voice_keeps_the_audition_batch_releasable() {
+        use ManagedInputDisposition::*;
+        let mut worker = Performer::new(Port::default());
+        let press = Press(Arc::new(AtomicBool::new(true)));
+        worker.active = 2;
+        worker.held.insert(
+            1,
+            HeldBatch {
+                press: press.0.clone(),
+                remaining: 2,
+            },
+        );
+        worker.observe(1, Finished);
+        assert!(press.active());
+        assert_eq!(worker.active, 1);
+        drop(press);
+        assert!(!worker.held[&1].press.load(Ordering::Acquire));
+        worker.observe(1, Finished);
+        assert!(worker.held.is_empty());
+    }
+
+    #[test]
+    fn replacing_or_cancelling_held_batches_revokes_the_exact_queued_owners() {
+        let port = Port::default();
+        let _worker = Performer::new(port.clone());
+        let lease = port.lease().unwrap();
+        let note = ManagedInputNote {
+            instrument: Field::Number(1.),
+            onset_seconds: 0.,
+            duration_seconds: -1.,
+            pfields: vec![Field::Number(440.)],
+        };
+        let prior = lease.press_notes(vec![note.clone(), note.clone()]).unwrap();
+        let replacement = lease.press_notes(vec![note.clone()]).unwrap();
+        drop(prior);
+        {
+            let queue = port.0.lock().unwrap();
+            assert_eq!(queue.jobs[0].notes.len(), 2);
+            assert!(!queue.jobs[0].held.as_ref().unwrap().load(Ordering::Acquire));
+            assert!(queue.jobs[1].held.as_ref().unwrap().load(Ordering::Acquire));
+        }
+        port.bind(&blue_data::project::ProjectDocument::default());
+        assert!(lease.press_notes(vec![note]).is_err());
+        drop(replacement);
+        assert!(port.0.lock().unwrap().jobs.is_empty());
     }
 
     #[test]

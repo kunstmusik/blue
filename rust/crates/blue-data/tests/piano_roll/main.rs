@@ -1,3 +1,4 @@
+mod audition;
 mod clipboard;
 mod field_definitions;
 mod note_details;
@@ -7,6 +8,7 @@ mod note_structure;
 mod roll_settings;
 mod scale;
 mod timing;
+mod zoom;
 
 use blue_data::project::{PianoRollEdit, ProjectDocument, ProjectOperation};
 

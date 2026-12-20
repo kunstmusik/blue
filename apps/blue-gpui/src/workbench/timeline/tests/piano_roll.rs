@@ -5,6 +5,7 @@ mod fields;
 mod fields_session;
 mod group_save;
 mod groups;
+mod local_zoom;
 mod menu;
 mod override_session;
 mod ruler;
@@ -1264,5 +1265,59 @@ fn slideout_note_move_works_without_an_underlying_dock(cx: &mut TestAppContext) 
     assert_eq!(
         cx.read(|cx| binding(&project, cx).roll.clone()),
         original.roll
+    );
+}
+
+#[gpui::test]
+fn pitch_header_audition_releases_on_mouse_up_escape_and_replaced_audio(cx: &mut TestAppContext) {
+    use crate::engine::input::{Performer, Port};
+
+    let (_dir, shell, project, mut view) = setup_active(cx, &fixture());
+    let port = Port::default();
+    let _worker = Performer::new(port.clone());
+    let player = cx.read(|cx| shell.read(cx).player.clone());
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_test_input_port(Some(port.clone()));
+            cx.notify();
+        })
+    });
+    click(&mut view, FIRST);
+    let roll = cx.read(|cx| editor(&shell, cx));
+    let revision = cx.read(|cx| project.read(cx).history().unwrap().document().revision());
+    let header = view.debug_bounds("piano-roll-pitch-header").unwrap();
+    let start = header.center();
+    let next = start + point(px(0.), px(20.));
+    let modifiers = Modifiers::default();
+
+    view.simulate_mouse_down(start, Left, modifiers);
+    assert!(cx.read(|cx| roll.read(cx).audition_active()));
+    view.simulate_mouse_move(next, Left, modifiers);
+    assert!(cx.read(|cx| roll.read(cx).audition_active()));
+    release(&mut view, point(px(1.), px(1.)));
+    assert!(!cx.read(|cx| roll.read(cx).audition_active()));
+
+    view.simulate_mouse_down(start, Left, modifiers);
+    assert!(cx.read(|cx| roll.read(cx).audition_active()));
+    view.simulate_keystrokes("escape");
+    assert!(!cx.read(|cx| roll.read(cx).audition_active()));
+
+    view.simulate_mouse_down(start, Left, modifiers);
+    assert!(cx.read(|cx| roll.read(cx).audition_active()));
+    let replacement = Port::default();
+    let _replacement_worker = Performer::new(replacement.clone());
+    cx.update(|cx| {
+        player.update(cx, |player, cx| {
+            player.set_test_input_port(Some(replacement.clone()));
+            cx.notify();
+        })
+    });
+    view.run_until_parked();
+    assert!(!cx.read(|cx| roll.read(cx).audition_active()));
+    view.simulate_mouse_move(next, Left, modifiers);
+    assert!(!cx.read(|cx| roll.read(cx).audition_active()));
+    assert_eq!(
+        cx.read(|cx| project.read(cx).history().unwrap().document().revision()),
+        revision
     );
 }

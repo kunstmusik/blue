@@ -3,7 +3,7 @@ mod controls;
 mod ruler;
 
 use super::*;
-use blue_data::project::PianoRollPatch;
+use blue_data::project::{PianoRollPatch, PianoRollZoom};
 use gpui_kit::component::{WindowExt, dialog::DialogId, menu::PopupMenu};
 use ruler::RulerForm;
 
@@ -21,16 +21,32 @@ enum TimingButton {
 }
 
 enum TimingAction {
-    ToggleSnap { mouse: bool },
+    ToggleSnap {
+        mouse: bool,
+    },
     OpenSteps,
-    SetStep { epoch: u64, value: &'static str },
+    SetStep {
+        epoch: u64,
+        value: &'static str,
+    },
     OpenRuler,
     ApplyRuler(ruler::RulerValues),
+    Zoom {
+        direction: PianoRollZoom,
+        host: AnyWindowHandle,
+        root: EntityId,
+    },
 }
 
 pub(crate) struct PianoTimingRequest {
     scope: TimingScope,
     action: TimingAction,
+}
+
+impl PianoTimingRequest {
+    pub(crate) fn is_zoom(&self) -> bool {
+        matches!(self.action, TimingAction::Zoom { .. })
+    }
 }
 
 impl EventEmitter<PianoTimingRequest> for PianoRollEditor {}
@@ -142,19 +158,83 @@ impl PianoRollEditor {
         }
     }
 
-    pub(crate) fn timing_request_is_current(&self, request: &PianoTimingRequest, cx: &App) -> bool {
+    pub(crate) fn timing_request_is_current(
+        &self,
+        request: &PianoTimingRequest,
+        window: &Window,
+        cx: &App,
+    ) -> bool {
         self.timing_scope_is_current(&request.scope, cx)
             && match request.action {
                 TimingAction::SetStep { epoch, .. } => self.timing.step_epoch == epoch,
+                TimingAction::Zoom { host, root, .. } => {
+                    self.zoom_focus(window, cx) == Some(root)
+                        && host == window.window_handle()
+                        && self.zoom_idle(cx)
+                }
                 _ => true,
             }
+    }
+
+    fn zoom_focus(&self, window: &Window, cx: &App) -> Option<EntityId> {
+        if self.tab == RollTab::Notes
+            && self.host == window.window_handle()
+            && window.is_window_active()
+            && self.focus.is_focused(window)
+            && self.frame(window, cx).is_some()
+        {
+            crate::window_content_id(window, cx)
+        } else {
+            None
+        }
+    }
+
+    fn zoom_idle(&self, cx: &App) -> bool {
+        self.gesture.is_none()
+            && self.pending.is_none()
+            && self.menu.is_none()
+            && !self.field_lane.resizing()
+            && self.timing.press.is_none()
+            && self.timing.ruler.is_none()
+            && self.timing.step_menu.is_none()
+            && !self.has_property_draft(cx)
+    }
+
+    fn zoom_request(
+        &self,
+        direction: PianoRollZoom,
+        root: EntityId,
+        window: &Window,
+        cx: &App,
+    ) -> Option<PianoTimingRequest> {
+        if !self.zoom_idle(cx) {
+            return None;
+        }
+        Some(PianoTimingRequest {
+            scope: self.timing_scope(cx)?,
+            action: TimingAction::Zoom {
+                direction,
+                host: window.window_handle(),
+                root,
+            },
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn zoom_request_for_test(
+        &self,
+        direction: PianoRollZoom,
+        window: &Window,
+        cx: &App,
+    ) -> Option<PianoTimingRequest> {
+        self.zoom_request(direction, self.zoom_focus(window, cx)?, window, cx)
     }
 
     pub(super) fn cancel_timing_press(&mut self) -> bool {
         self.timing.press.take().is_some()
     }
 
-    pub(crate) fn timing_after_settlement(
+    pub(crate) fn prepare_timing_request(
         &mut self,
         request: &PianoTimingRequest,
         window: &mut Window,
@@ -192,6 +272,9 @@ impl PianoRollEditor {
                 value: (*value).into(),
             },
             TimingAction::ApplyRuler(draft) => draft.operation(),
+            TimingAction::Zoom { direction, .. } => PianoRollEdit::Zoom {
+                direction: *direction,
+            },
         };
         Some(binding.patch(operation))
     }
@@ -200,16 +283,28 @@ impl PianoRollEditor {
         let editor = cx.weak_entity();
         cx.intercept_keystrokes(move |event, window, cx| {
             let key = &event.keystroke;
-            if !key.key.eq_ignore_ascii_case("s")
-                || key.modifiers
-                    != (Modifiers {
+            let zoom = zoom_direction(key);
+            let toggle_snap = key.key.eq_ignore_ascii_case("s")
+                && key.modifiers
+                    == (Modifiers {
                         alt: true,
                         ..Modifiers::default()
-                    })
-            {
+                    });
+            if zoom.is_none() && !toggle_snap {
                 return;
             }
             let _ = editor.update(cx, |editor, cx| {
+                if let Some(direction) = zoom {
+                    if let Some(root) = editor.zoom_focus(window, cx) {
+                        // A focused roll owns these keys even at a bound or
+                        // during a gesture. Do not fall through to app zoom.
+                        cx.stop_propagation();
+                        if let Some(request) = editor.zoom_request(direction, root, window, cx) {
+                            cx.emit(request);
+                        }
+                    }
+                    return;
+                }
                 if window.window_handle() != editor.host {
                     return;
                 }
@@ -300,5 +395,20 @@ impl PianoRollEditor {
             TimingButton::Ruler => TimingAction::OpenRuler,
         };
         self.emit_timing(scope, action, window, cx);
+    }
+}
+
+fn zoom_direction(key: &Keystroke) -> Option<PianoRollZoom> {
+    let modifiers = key.modifiers;
+    if modifiers.alt || !(modifiers.control || modifiers.platform) {
+        return None;
+    }
+    match key.key.as_str() {
+        "=" | "+" => Some(PianoRollZoom::HorizontalIn),
+        "-" if !modifiers.shift => Some(PianoRollZoom::HorizontalOut),
+        "down" if !modifiers.shift => Some(PianoRollZoom::VerticalIn),
+        "up" if !modifiers.shift => Some(PianoRollZoom::VerticalOut),
+        _ if key.key_char.as_deref() == Some("+") => Some(PianoRollZoom::HorizontalIn),
+        _ => None,
     }
 }

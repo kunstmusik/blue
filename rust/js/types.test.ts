@@ -964,6 +964,14 @@ export async function check(bindings: ProjectBindings, host: HostSession, xml: s
       } = project.pianoRoll(target);
       const timingPatch = { document, revision, target };
       const snap = { type: 'setSnap', enabled: snapEnabled, value: snapValue } as const;
+      const zoom = { type: 'zoom', direction: 'verticalOut' } as const;
+      const applyZoom = (): boolean => project.applyPianoRoll({ ...timingPatch, op: zoom });
+      void applyZoom;
+      project.applyPianoRoll({
+        ...timingPatch,
+        // @ts-expect-error zoom commands take one named direction
+        op: { type: 'zoom', direction: 'up' },
+      });
       const ruler = {
         type: 'setRuler',
         useGlobalRuler,

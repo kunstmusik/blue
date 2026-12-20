@@ -1,5 +1,6 @@
 //! The inspected PianoRoll's viewport, selection and one disposable gesture.
 //! ProjectEditor and history remain the owners of committed note coordinates.
+mod audition;
 mod clipboard;
 mod drawing;
 mod field_lane;
@@ -42,6 +43,11 @@ use std::{
 
 pub(crate) struct PianoRollEditor {
     project: Entity<ProjectEditor>,
+    player: Entity<crate::engine::Player>,
+    audition: Option<audition::Audition>,
+    header_pitch: Option<i64>,
+    pitch_focus: FocusHandle,
+    _audition_observer: Subscription,
     host: AnyWindowHandle,
     inputs_host: AnyWindowHandle,
     dock: ScorePanelDock,
@@ -182,14 +188,22 @@ fn same_target(a: &PianoRollBinding, b: &PianoRollBinding) -> bool {
 impl PianoRollEditor {
     pub(super) fn new(
         project: Entity<ProjectEditor>,
+        player: Entity<crate::engine::Player>,
         dock: ScorePanelDock,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         super::listeners::follow_project(cx, &project, |view| view.host, Self::sync_project)
             .detach();
+        let audition_observer =
+            cx.observe(&player, |editor: &mut Self, _, cx| editor.sync_audition(cx));
         let mut editor = Self {
             project,
+            player,
+            audition: None,
+            header_pitch: None,
+            pitch_focus: cx.focus_handle().tab_stop(true),
+            _audition_observer: audition_observer,
             host: window.window_handle(),
             inputs_host: window.window_handle(),
             dock,
@@ -279,6 +293,7 @@ impl PianoRollEditor {
             after.map(|b| Domain::new(&b.roll))
         };
         if !same_placement {
+            self.header_pitch = None;
             self.paste_target = None;
             self.selected = Rc::default();
             self.scroll.offset.set(Scroll::default());
@@ -291,6 +306,7 @@ impl PianoRollEditor {
             self.selected = self.selected.after_refresh(before, after, domain);
         }
         if pitch_changed {
+            self.header_pitch = None;
             self.paste_target = None;
             self.scroll.measured.set(None);
             self.measured_frame.borrow_mut().take();
@@ -317,7 +333,9 @@ impl PianoRollEditor {
         let split = self.field_lane.cancel_split();
         let field_menu = self.invalidate_fields();
         let pending = self.pending.take().is_some();
-        let active = self.gesture.take().is_some();
+        let gesture = self.gesture.take().is_some();
+        let audition = self.audition.take().is_some();
+        let active = gesture || audition;
         let menu = self.menu.take().is_some();
         if active || pending || menu || scale_pressed || field_menu || split || timing {
             cx.notify();
@@ -333,6 +351,11 @@ impl PianoRollEditor {
             }
             cx.notify();
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn audition_active(&self) -> bool {
+        self.audition.is_some()
     }
 
     #[cfg(test)]
@@ -422,6 +445,13 @@ impl PianoRollEditor {
     }
 
     fn captured_geometry(&self) -> Option<&EditGeometry> {
+        if let Some(geometry) = self
+            .audition
+            .as_ref()
+            .and_then(audition::Audition::header_geometry)
+        {
+            return Some(geometry);
+        }
         self.gesture
             .as_ref()
             .map(|drag| &drag.geometry)
@@ -619,9 +649,19 @@ impl PianoRollEditor {
             preview,
             guards: self.edit_guards(window, cx),
         });
+        self.begin_canvas_audition(hit.map(|hit| hit.index), cx);
     }
 
     fn edit_guards(&self, window: &mut Window, cx: &mut Context<Self>) -> [Subscription; 3] {
+        self.gesture_guards(&self.focus, window, cx)
+    }
+
+    fn gesture_guards(
+        &self,
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 3] {
         let view = cx.weak_entity();
         let owner = crate::window_content_id(window, cx);
         let own_window = window.window_handle();
@@ -636,7 +676,7 @@ impl PianoRollEditor {
                 cx.stop_propagation();
             }
         });
-        let blur = cx.on_blur(&self.focus, window, |editor, _, cx| {
+        let blur = cx.on_blur(focus, window, |editor, _, cx| {
             editor.cancel(cx);
         });
         let activation = cx.observe_window_activation(window, |editor, window, cx| {
@@ -685,6 +725,14 @@ impl PianoRollEditor {
             self.drag_lane_split(event, window, cx);
             return;
         }
+        if self
+            .audition
+            .as_ref()
+            .is_some_and(audition::Audition::is_pointer)
+        {
+            self.header_drag(event, window, cx);
+            return;
+        }
         let Some(drag) = &self.gesture else { return };
         if event.pressed_button != Some(MouseButton::Left) || !self.valid_gesture(drag, window, cx)
         {
@@ -702,6 +750,7 @@ impl PianoRollEditor {
             drag.preview = preview;
             cx.notify();
         }
+        self.replace_canvas_audition(event.position.y, cx);
     }
 
     fn queue_pending(&mut self, pending: PendingEdit) -> NoteEditRequest {
@@ -736,9 +785,20 @@ impl PianoRollEditor {
             self.release_lane_split(event, window, cx);
             return;
         }
+        if self
+            .audition
+            .as_ref()
+            .is_some_and(audition::Audition::is_pointer)
+        {
+            self.audition = None;
+            cx.notify();
+            cx.stop_propagation();
+            return;
+        }
         let Some(drag) = self.gesture.take() else {
             return;
         };
+        self.audition = None;
         cx.notify();
         cx.stop_propagation();
         if (!drag.dragged && !matches!(drag.mode, GestureMode::Create(_) | GestureMode::Field(_)))
@@ -931,22 +991,39 @@ impl PianoRollEditor {
 fn active_gesture(view: &WeakEntity<PianoRollEditor>, cx: &App) -> Option<Entity<PianoRollEditor>> {
     view.upgrade().filter(|view| {
         let editor = view.read(cx);
-        editor.gesture.is_some() || editor.field_lane.resizing()
+        editor.gesture.is_some()
+            || editor.field_lane.resizing()
+            || editor
+                .audition
+                .as_ref()
+                .is_some_and(audition::Audition::is_pointer)
     })
 }
 
 fn active_edit(view: &WeakEntity<PianoRollEditor>, cx: &App) -> Option<Entity<PianoRollEditor>> {
     view.upgrade().filter(|view| {
         let editor = view.read(cx);
-        editor.gesture.is_some() || editor.pending.is_some() || editor.field_lane.resizing()
+        editor.gesture.is_some()
+            || editor.pending.is_some()
+            || editor.field_lane.resizing()
+            || editor
+                .audition
+                .as_ref()
+                .is_some_and(audition::Audition::is_pointer)
     })
 }
 
+impl EventEmitter<super::score_preview::Request> for PianoRollEditor {}
+
 fn details(
     editor: &PianoRollEditor,
-    roll: &PianoRollProjection,
+    binding: &PianoRollBinding,
     cx: &Context<PianoRollEditor>,
 ) -> Div {
+    use super::score_preview;
+    let target = binding.roll.id.clone();
+    let revision = binding.revision;
+    let roll = &binding.roll;
     div()
         .flex()
         .flex_none()
@@ -958,6 +1035,19 @@ fn details(
         .border_color(rgb(palette::SURFACE_EDGE))
         .child(editor.template_controls(roll, cx))
         .child(editor.timing_controls(roll, cx))
+        .child(
+            score_preview::button("piano-roll-score-test", &target, revision).on_click(
+                cx.listener(move |_, _, window, cx| {
+                    score_preview::Request::emit(
+                        score_preview::EditorKind::PianoRoll,
+                        &target,
+                        revision,
+                        window,
+                        cx,
+                    );
+                }),
+            ),
+        )
 }
 
 impl Render for PianoRollEditor {
@@ -1035,7 +1125,7 @@ impl Render for PianoRollEditor {
         panel
             .children(self.render_note_menu(cx))
             .child(self.property_tabs(tab_height as f32, cx))
-            .children(show_details.then(|| details(self, &binding.roll, cx)))
+            .children(show_details.then(|| details(self, binding, cx)))
             .children(primary_row)
             .children(secondary_row)
             .child(
@@ -1046,11 +1136,25 @@ impl Render for PianoRollEditor {
                     .min_w_0()
                     .overflow_hidden()
                     .on_scroll(cx.listener(Self::scroll_wheel))
-                    .child(drawing::pitch_header(
-                        space,
-                        &self.selected.pitches,
-                        self.single_note_preview_pitch(binding, space),
-                    ))
+                    .child(
+                        drawing::pitch_header(
+                            space,
+                            &self.selected.pitches,
+                            self.single_note_preview_pitch(binding, space).or_else(|| {
+                                self.pitch_focus
+                                    .is_focused(window)
+                                    .then_some(self.header_pitch)
+                                    .flatten()
+                            }),
+                        )
+                        .id("piano-roll-pitch")
+                        .role(Role::Group)
+                        .aria_label("Piano Roll pitches")
+                        .track_focus(&self.pitch_focus)
+                        .on_mouse_down(MouseButton::Left, cx.listener(Self::header_press))
+                        .on_key_down(cx.listener(Self::header_key_down))
+                        .on_key_up(cx.listener(Self::header_key_up)),
+                    )
                     .child(
                         div()
                             .id("piano-roll-grid")

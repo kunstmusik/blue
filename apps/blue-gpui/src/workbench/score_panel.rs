@@ -8,6 +8,7 @@ use super::{
     Target, Workbench, files,
     pattern_editor::{PatternEditor, PatternGridRequest, PatternTextRequest},
     piano_roll::{NoteEditRequest, PianoPropertiesRequest, PianoRollEditor},
+    score_preview,
     timeline::{self, PickScore, SelectScores, Timeline},
 };
 use blue_data::project::PatternGridPatch;
@@ -15,6 +16,7 @@ use gpui_kit::{
     component::dock::{DockArea, DockPlacement, NodeId, PaneNode, PaneRef, PanelId},
     *,
 };
+use std::rc::Rc;
 
 const REGIONS: [DockPlacement; 4] = [
     DockPlacement::Center,
@@ -136,11 +138,12 @@ pub(super) struct ScorePanel {
     pub(super) id: PanelId,
     pub(super) pattern: Entity<PatternEditor>,
     pub(super) piano_roll: Entity<PianoRollEditor>,
+    pub(super) score_test: Rc<score_preview::State>,
 }
 
 impl ScorePanel {
     pub(super) fn install(
-        project: &Entity<ProjectEditor>,
+        (project, player): (&Entity<ProjectEditor>, &Entity<crate::engine::Player>),
         area: &Entity<DockArea>,
         rails: &Entity<super::presentation::Rails>,
         bottom: &mut Vec<Entity<Pane>>,
@@ -157,9 +160,21 @@ impl ScorePanel {
             id,
             main_window: window.window_handle(),
         };
-        let piano_roll = cx.new(|cx| PianoRollEditor::new(project.clone(), dock, window, cx));
+        let piano_roll =
+            cx.new(|cx| PianoRollEditor::new(project.clone(), player.clone(), dock, window, cx));
         let editor =
             cx.new(|cx| ScoreEditor::new(project.clone(), pattern.clone(), piano_roll.clone(), cx));
+        subscriptions.extend([
+            Workbench::subscribe_panel(&editor, id, cx, |this, _, request, window, cx| {
+                this.test_score_object(request, window, cx);
+            }),
+            Workbench::subscribe_panel(&pattern, id, cx, |this, _, request, window, cx| {
+                this.test_score_object(request, window, cx);
+            }),
+            Workbench::subscribe_panel(&piano_roll, id, cx, |this, _, request, window, cx| {
+                this.test_score_object(request, window, cx);
+            }),
+        ]);
         let owner = cx.weak_entity();
         let tab = cx.insert_entity(tab, |cx| {
             Pane::new(
@@ -230,7 +245,9 @@ impl ScorePanel {
             cx,
             |this, view, request: &super::piano_roll::TemplateRequest, window, cx| {
                 if this.score_panel_in(window, cx)
-                    && this.score_panel().is_some_and(|p| p.piano_roll == *view)
+                    && this
+                        .score_panel()
+                        .is_some_and(|p| p.piano_roll == *view && !p.score_test.visible())
                     && view.read(cx).template_request_is_current(request, cx)
                     && this.settle_piano_properties(window, cx)
                     && request.properties
@@ -245,7 +262,9 @@ impl ScorePanel {
             cx,
             |this, view, request: &PianoPropertiesRequest, window, cx| {
                 if this.score_panel_in(window, cx)
-                    && this.score_panel().is_some_and(|p| p.piano_roll == *view)
+                    && this
+                        .score_panel()
+                        .is_some_and(|p| p.piano_roll == *view && !p.score_test.visible())
                     && view.read(cx).property_request_is_current(request, cx)
                     && this.settle_piano_properties(window, cx)
                 {
@@ -307,6 +326,7 @@ impl ScorePanel {
             cx,
             |this, view, request: &PatternTextRequest, window, cx| {
                 if this.score_panel_in(window, cx)
+                    && this.score_panel().is_some_and(|p| !p.score_test.visible())
                     && view.read(cx).request_is_current(request, cx)
                     && this.settle_pattern(window, cx)
                 {
@@ -366,6 +386,7 @@ impl ScorePanel {
             id,
             pattern,
             piano_roll,
+            score_test: Rc::default(),
         }
     }
 
@@ -538,7 +559,7 @@ impl Workbench {
         })
     }
 
-    fn score_panel_in(&self, window: &Window, cx: &App) -> bool {
+    pub(super) fn score_panel_in(&self, window: &Window, cx: &App) -> bool {
         self.score_panel().is_some_and(|panel| {
             self.panel_window(panel.id, cx) == window.window_handle()
                 && self.score_panel_visible(cx)

@@ -38,6 +38,21 @@ struct Note {
 }
 
 impl Note {
+    fn score_text(&self) -> String {
+        let sign = if self.tied { "-" } else { "" };
+        let mut line = format!(
+            "i{}\t{}\t{sign}{}",
+            self.instrument,
+            java_double(self.start),
+            blue_number(self.duration)
+        );
+        for field in &self.fields {
+            line.push('\t');
+            line.push_str(field);
+        }
+        line
+    }
+
     fn set_start(&mut self, start: f64) {
         if let Some(envelope) = &mut self.envelope {
             // Match Note.setStartTime's operation order. Rounding here
@@ -135,6 +150,18 @@ pub(in crate::project) fn imported_score_objects(
             })
         })
         .collect()
+}
+
+pub(super) fn audition_fields(text: &str) -> Result<(String, Vec<String>), CompileError> {
+    let mut notes = FieldBudget::new().parse_score(text, InstrumentSyntax::PianoAudition)?;
+    if notes.len() != 1 || notes[0].start < 0. {
+        return Err(CompileError::new(
+            "/blueData/score/pianoNote",
+            "Piano Roll audition needs one note with a nonnegative start.",
+        ));
+    }
+    let note = notes.pop().expect("one parsed note");
+    Ok((note.instrument, note.fields))
 }
 
 fn retarget_track_events(notes: &mut [Note], runtime_id: Option<&str>) {
@@ -416,7 +443,31 @@ struct Generation<'a, 'h> {
     track_instrument: Option<String>,
     private: Vec<(String, GenericInstrument, Option<String>)>,
 }
-impl Generation<'_, '_> {
+impl<'a, 'h> Generation<'a, 'h> {
+    fn standalone(session: &'a mut Session<'h>) -> Self {
+        Self {
+            session,
+            lines: render_lines::LineResources::new(None),
+            fields: FieldBudget::new(),
+            mixer: None,
+            count: 0,
+            beat_origin: 0.,
+            envelope_allowed: false,
+            envelope_points: 1_000_000,
+            budget: MAX_REPEAT_EVENTS,
+            next: None,
+            window: (0., -1.),
+            voice_bytes: 64 * 1024 * 1024,
+            qualified_track_audio: false,
+            stretch_samples: stretch::MAX_STRETCH_SAMPLES,
+            stretch_tables: vec![],
+            sample_rate: 0.,
+            track: None,
+            track_instrument: None,
+            private: vec![],
+        }
+    }
+
     fn parse_score(&mut self, text: &str) -> Result<Vec<Note>, CompileError> {
         let syntax = if self.track_instrument.is_some() {
             InstrumentSyntax::Track
@@ -503,6 +554,39 @@ fn media_window(duration: f64, start: f64, end: f64) -> Option<(f64, f64)> {
     (until > from).then_some((from, until))
 }
 
+impl crate::project::ProjectDocument {
+    /// Generate only the identified placement's note text. Uses its own timing
+    /// and processors, without enclosing layer gates or project render settings.
+    /// Available for the native score object editors without an external runtime.
+    pub fn test_score_object(&self, target: &str) -> Result<String, CompileError> {
+        use crate::project::editing::{identity::Kind, target_key};
+
+        let score = &self.compilable()?.score;
+        let object = target.strip_prefix("placement:").unwrap_or(target);
+        let object = target_key(&self.document, object)
+            .and_then(|key| self.identities.score_path(key, Kind::Placement))
+            .and_then(|path| score.placed_object(&path))
+            .ok_or_else(|| CompileError::new(PATH, "Selected score object not found."))?;
+        if !matches!(
+            object.content,
+            Content::Generic(_) | Content::Pattern(_) | Content::Piano(_) | Content::Poly(_)
+        ) {
+            return Err(CompileError::new(
+                PATH,
+                format!("Test is unavailable for {}.", object.kind()),
+            ));
+        }
+        let mut session = Session::default();
+        let mut generation = Generation::standalone(&mut session);
+        let notes = score.generate(object, 0., -1., None, &mut generation)?;
+        Ok(notes
+            .iter()
+            .map(Note::score_text)
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+}
+
 impl Score {
     pub(in crate::project) fn render_notes(
         &self,
@@ -546,25 +630,14 @@ impl Score {
             .filter_map(|a| Some((a.track.as_deref()?, a.id.as_str())))
             .collect::<std::collections::HashMap<_, _>>();
         let mut generation = Generation {
-            beat_origin: 0.,
             envelope_allowed: self.chain.0.is_empty(),
-            envelope_points: 1_000_000,
-            budget: MAX_REPEAT_EVENTS,
-            session,
             mixer,
             count,
             next,
-            private: vec![],
             window: (start, end),
-            voice_bytes: 64 * 1024 * 1024,
-            qualified_track_audio: false,
-            stretch_samples: stretch::MAX_STRETCH_SAMPLES,
-            stretch_tables: vec![],
             sample_rate,
-            track: None,
-            track_instrument: None,
             lines: render_lines::LineResources::new(tables),
-            fields: FieldBudget::new(),
+            ..Generation::standalone(session)
         };
         for group in &self.groups {
             match group {
@@ -647,7 +720,7 @@ impl Score {
             ..Default::default()
         };
         for note in notes {
-            if let Some(envelope) = note.envelope {
+            if let Some(envelope) = &note.envelope {
                 let (_, voice, _) = &mut generation.private[envelope.voice];
                 voice.place_envelope(
                     envelope.origin + start,
@@ -657,18 +730,7 @@ impl Score {
                 )?;
             }
             output.duration = output.duration.max(finite(note.start + note.duration)?);
-            let sign = if note.tied { "-" } else { "" };
-            let mut line = format!(
-                "i{}\t{}\t{sign}{}",
-                note.instrument,
-                java_double(note.start),
-                blue_number(note.duration)
-            );
-            for field in &note.fields {
-                line.push('\t');
-                line.push_str(field);
-            }
-            output.lines.push(line);
+            output.lines.push(note.score_text());
         }
         if let Some(arrangement) = arrangement {
             // Blue registers ordinary helpers as they are encountered and

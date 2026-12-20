@@ -242,6 +242,9 @@ impl PatternEditor {
         cx: &Context<Self>,
     ) -> Div {
         let grid = &binding.grid;
+        let target = binding.grid.id.clone();
+        let revision = binding.revision;
+        use crate::workbench::score_preview;
         div()
             .flex()
             .items_center()
@@ -301,6 +304,19 @@ impl PatternEditor {
                         "{} steps",
                         grid.beats.saturating_mul(grid.subdivisions)
                     )),
+            )
+            .child(
+                score_preview::button("pattern-score-test", &target, revision)
+                    .ml_auto()
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        score_preview::Request::emit(
+                            score_preview::EditorKind::Pattern,
+                            &target,
+                            revision,
+                            window,
+                            cx,
+                        );
+                    })),
             )
     }
 

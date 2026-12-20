@@ -1,12 +1,14 @@
 //! PianoRoll pitch and template expansion. The scale is shared with MIDI input.
+mod audition;
 mod editing;
 mod tuning;
 use crate::project::format::is_ecmascript_whitespace;
+pub use audition::{PianoAuditionField, PianoAuditionNote, PianoAuditionPitch};
 pub(in crate::project) use editing::PianoRollAction;
 pub use editing::{
     PianoFieldDefinition, PianoFieldType, PianoFieldValue, PianoNoteClipboard, PianoNoteDetails,
     PianoNoteMove, PianoNotePaste, PianoNoteProjection, PianoNoteResize, PianoRollEdit,
-    PianoRollPatch, PianoRollProjection, PianoRollTarget,
+    PianoRollPatch, PianoRollProjection, PianoRollTarget, PianoRollZoom,
 };
 use tuning::octave_factor;
 
@@ -467,6 +469,13 @@ impl Piano {
     }
 
     pub fn lines(&self) -> impl Iterator<Item = std::result::Result<String, CompileError>> + '_ {
+        self.lines_for(&self.events)
+    }
+
+    fn lines_for<'a>(
+        &'a self,
+        events: &'a [Event],
+    ) -> impl Iterator<Item = std::result::Result<String, CompileError>> + 'a {
         let count = self.degree_count() as i64;
         // Match Electron's trimmed decimal-prefix test for <INSTR_ID>.
         // <INSTR_NAME> still expands to the exact authored string.
@@ -478,7 +487,7 @@ impl Piano {
             || trimmed.contains(';')
             || trimmed.contains("//");
         let malformed_id = invalid_instrument_text(trimmed) || (numeric_id && needs_quotes);
-        self.events.iter().map(move |n| {
+        events.iter().map(move |n| {
             let pitch = n.degree + self.transpose;
             let octave = n.octave + pitch.div_euclid(count);
             let degree = pitch.rem_euclid(count);

@@ -1,5 +1,5 @@
 use crate::style::{palette, unit};
-use crate::workbench::{pattern_editor::PatternEditor, piano_roll::PianoRollEditor};
+use crate::workbench::{pattern_editor::PatternEditor, piano_roll::PianoRollEditor, score_preview};
 use crate::{editor::Source, engine::Player, project::ProjectEditor};
 use gpui_kit::base::ElementExt;
 use gpui_kit::component::input::{Editor, EditorState, GutterStyle};
@@ -104,6 +104,8 @@ pub struct ScoreEditor {
     piano_roll: Entity<PianoRollEditor>,
 }
 
+impl EventEmitter<score_preview::Request> for ScoreEditor {}
+
 impl ScoreEditor {
     pub fn new(
         project: Entity<ProjectEditor>,
@@ -143,19 +145,62 @@ impl Render for ScoreEditor {
                 .text_color(cx.theme().muted_foreground)
                 .child("No GenericScore selected.");
         };
+        let revision = p.history().map(|history| history.document().revision());
+        let target_id = target.id.clone();
+        let button = revision.map(|revision| {
+            let target = target_id.clone();
+            score_preview::button("generic-score-test", &target, revision).on_click(cx.listener(
+                move |_, _, window, cx| {
+                    score_preview::Request::emit(
+                        score_preview::EditorKind::Generic,
+                        &target,
+                        revision,
+                        window,
+                        cx,
+                    );
+                },
+            ))
+        });
         panel
+            .on_key_down(cx.listener(move |_, event: &KeyDownEvent, window, cx| {
+                let key = &event.keystroke;
+                if key.key == "t"
+                    && !key.modifiers.shift
+                    && !key.modifiers.alt
+                    && if cfg!(target_os = "macos") {
+                        key.modifiers.platform && !key.modifiers.control
+                    } else {
+                        key.modifiers.control && !key.modifiers.platform
+                    }
+                    && let Some(revision) = revision
+                {
+                    cx.stop_propagation();
+                    score_preview::Request::emit(
+                        score_preview::EditorKind::Generic,
+                        &target_id,
+                        revision,
+                        window,
+                        cx,
+                    );
+                }
+            }))
             .child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(unit(4.))
+                    .pr(unit(8.))
                     .min_h_0()
                     .overflow_hidden()
-                    .truncate()
                     .bg(rgb(palette::PANEL_HEADER))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().px_3().py_1().truncate().child(format!(
+                    .child(div().px_3().py_1().min_w_0().truncate().child(format!(
                         "{}   {}  ·  GenericScore",
                         index + 1,
                         target.name
-                    ))),
+                    )))
+                    .children(button),
             )
             .child(
                 self.viewport

@@ -254,6 +254,11 @@ impl Player {
     }
 
     pub(crate) fn shared_score_beat(&self) -> Option<f64> {
+        if let Some(transport) = &self.server.as_ref()?.audition {
+            return self
+                .elapsed()
+                .map(|elapsed| transport.bounded_playhead(elapsed).0);
+        }
         let snapshot = self.clips_status()?.state.as_ref()?;
         snapshot.score_participating.then_some(snapshot.beat)
     }
@@ -365,6 +370,7 @@ impl Startup {
         Ok((
             Run {
                 schedule,
+                audition: None,
                 launcher: Some(handle),
                 cancelled,
                 current,
@@ -985,6 +991,7 @@ mod tests {
         let current_owner = new.latest.run;
         player.server = Some(Run {
             schedule: None,
+            audition: None,
             launcher: Some(new),
             cancelled: Arc::default(),
             current: Arc::default(),

@@ -398,6 +398,14 @@ impl Player {
         self.messages.clone()
     }
 
+    pub(crate) fn report_input(&mut self, error: String, cx: &mut Context<Self>) {
+        if let Ok(mut log) = self.log.lock() {
+            log.notice(error);
+        }
+        self.refresh_messages();
+        cx.notify();
+    }
+
     fn reset_messages(&mut self) {
         self.new_notice = false;
         self.log = Log::default();

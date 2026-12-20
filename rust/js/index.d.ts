@@ -1146,6 +1146,7 @@ export type PianoRollEdit =
   | ({ type: 'setProperties' } & PianoRollProperties)
   | { type: 'setSnap'; enabled: boolean; value: MarkerSnapValue }
   | ({ type: 'setRuler' } & PianoRollRulerSettings)
+  | { type: 'zoom'; direction: 'horizontalIn' | 'horizontalOut' | 'verticalIn' | 'verticalOut' }
   | { type: 'importScale'; text: string }
   | { type: 'resetScale' }
   | { type: 'addField'; definition: PianoFieldDefinition }

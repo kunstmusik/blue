@@ -8,7 +8,7 @@ Through Phase 65.5, the workbench has separate project sessions, stable placemen
 
 ## Piano roll follow-ups
 
-The planned editing sequence is complete. Treat note audition as a separate playback decision. Electron's **Test** command previews generated score text. Decide on that command and local magnification separately from audition and app zoom.
+See [Phase 114](specs/desktop-workbench/evidence.md#phase-114-score-preview-and-audition) for separate generated Score inspection, selection playback, held notes and roll magnification. Qualify shared-session handoff, transformed paths and additional editors separately.
 
 The working examples make the effects of an edit observable. Two distinct projects with PatternObject data and five of eight with PianoRoll data already generate without hosts. Use direct placements in the dedicated examples. Library objects, instances and pattern sources need explicit editing contracts. New script runtimes are separate from these changes.
 
@@ -192,7 +192,7 @@ An isolated API probe using midir 0.11.2 (MIT) compiled on Apple Silicon with Ru
 
 Track direct Score creation, editing and playback separately from library editing and XML coverage. Split these into independently testable changes using the [inventory](electron-parity.md).
 
-- Phase 114 covers Score Object Test, separate audition and Piano Roll local zoom.
+- [Phase 114](specs/desktop-workbench/evidence.md#phase-114-score-preview-and-audition) covers Score Object Test, separate audition and Piano Roll local zoom.
 - Phase 115 covers Comment, AudioFile and External SoundObjects.
 - Phase 116 adds LineObject and ZakLineObject editors.
 - Phase 117 adds JMask and TrackerObject editors.

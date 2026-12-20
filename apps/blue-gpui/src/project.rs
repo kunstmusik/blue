@@ -202,6 +202,10 @@ impl ProjectEditor {
         self.session.source_directory()
     }
 
+    pub(crate) fn editor_revision(&self) -> u64 {
+        self.revision
+    }
+
     pub fn history(&self) -> Option<&ProjectHistory> {
         self.session.history()
     }

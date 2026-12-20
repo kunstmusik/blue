@@ -81,6 +81,7 @@ fn with_checks(checks: PlaybackChecks) -> [Menu; 8] {
         ]),
         Menu::new(PLAYBACK_MENU).items([
             MenuItem::action("Play or Stop", crate::ToggleCsd),
+            MenuItem::action("Audition ScoreObjects", crate::AuditionScoreObjects),
             MenuItem::separator(),
             MenuItem::action("Previous Marker", crate::PreviousMarker),
             MenuItem::action("Next Marker", crate::NextMarker),

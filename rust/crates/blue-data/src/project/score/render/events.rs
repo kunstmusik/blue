@@ -148,7 +148,7 @@ fn strip_comment(line: &str, named: bool) -> &str {
     line[..line.len() - suffix.len() + uncommented.len()].trim()
 }
 
-fn fields(mut input: &str, named: bool) -> Option<Vec<String>> {
+fn fields(mut input: &str, named: bool, audition: bool) -> Option<Vec<String>> {
     let mut values = Vec::new();
     while !input.trim_start().is_empty() {
         if values.len() >= MAX_FIELDS {
@@ -158,6 +158,10 @@ fn fields(mut input: &str, named: bool) -> Option<Vec<String>> {
         if named && values.is_empty() && input.starts_with('"') {
             let (instrument, tail) = quoted_instrument(input)?;
             values.push(instrument.to_owned());
+            input = tail;
+        } else if audition && input.starts_with('"') {
+            let (value, tail) = quoted_audition_field(input)?;
+            values.push(value.to_owned());
             input = tail;
         } else if let Some(rest) = input.strip_prefix('[') {
             let (body, tail) = rest.split_once(']')?;
@@ -180,6 +184,33 @@ fn fields(mut input: &str, named: bool) -> Option<Vec<String>> {
         }
     }
     Some(values)
+}
+
+fn quoted_audition_field(input: &str) -> Option<(&str, &str)> {
+    let mut escaped = false;
+    for (index, ch) in input.strip_prefix('"')?.char_indices() {
+        if ch == '"' && !escaped {
+            let (field, tail) = input.split_at(index + 2);
+            return (tail.is_empty() || tail.starts_with(char::is_whitespace))
+                .then_some((field, tail));
+        }
+        escaped = ch == '\\' && !escaped;
+    }
+    None
+}
+
+fn audition_without_comment(line: &str) -> &str {
+    let mut quoted = false;
+    let mut escaped = false;
+    for (index, ch) in line.char_indices() {
+        if ch == '"' && !escaped {
+            quoted = !quoted;
+        } else if !quoted && (ch == ';' || line[index..].starts_with("//")) {
+            return line[..index].trim();
+        }
+        escaped = quoted && ch == '\\' && !escaped;
+    }
+    line.trim()
 }
 
 // Keep a simple, dot-terminated Csound macro reference literal. Only Csound
@@ -234,6 +265,7 @@ pub(super) enum InstrumentSyntax {
     Numeric,
     Machine,
     PianoRoll,
+    PianoAudition,
     Track,
 }
 
@@ -249,12 +281,17 @@ impl FieldBudget {
     ) -> Result<Vec<Note>, CompileError> {
         let named = matches!(
             syntax,
-            InstrumentSyntax::PianoRoll | InstrumentSyntax::Track
+            InstrumentSyntax::PianoRoll | InstrumentSyntax::PianoAudition | InstrumentSyntax::Track
         );
+        let audition = syntax == InstrumentSyntax::PianoAudition;
         let mut notes: Vec<Note> = Vec::new();
         let mut relative = false;
         for (index, line) in text.lines().enumerate() {
-            let line = strip_comment(line, named);
+            let line = if audition {
+                audition_without_comment(line)
+            } else {
+                strip_comment(line, named)
+            };
             if line.is_empty() {
                 continue;
             }
@@ -282,8 +319,8 @@ impl FieldBudget {
             if line.len() > MAX_SCORE_EVENT_BYTES {
                 return Err(CompileError::new(PATH, "Score event exceeds 16 MiB."));
             }
-            let raw =
-                fields(line.strip_prefix('i').ok_or_else(invalid)?, named).ok_or_else(invalid)?;
+            let raw = fields(line.strip_prefix('i').ok_or_else(invalid)?, named, audition)
+                .ok_or_else(invalid)?;
             self.charge(raw.len(), raw.iter().map(String::len).sum())?;
             let mut tokens = raw.into_iter();
             let mut instrument = tokens.next().ok_or_else(invalid)?;
@@ -325,7 +362,11 @@ impl FieldBudget {
                 || syntax == InstrumentSyntax::Machine && self_target(&instrument)
                 || syntax == InstrumentSyntax::Track && symbolic_instrument(&instrument)
                 || named && quoted_instrument(&instrument).is_some_and(|(_, tail)| tail.is_empty()))
-                || !fields.iter().all(|s| valid_field(s))
+                || !fields.iter().all(|s| {
+                    valid_field(s)
+                        || audition
+                            && quoted_audition_field(s).is_some_and(|(_, tail)| tail.is_empty())
+                })
             {
                 return Err(invalid());
             }

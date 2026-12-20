@@ -374,7 +374,17 @@ and appends silence when growing. **Changing Sub clears all steps**.
 Undo restores them. These controls edit placed patterns only. Pattern
 layer group sources and library references are separate.
 
+### Test or audition a Score Object
+
+Choose **Test** in GenericScore, PianoRoll or PatternObject to inspect the generated score text without starting playback. In a GenericScore editor you can also use **Cmd/Ctrl+T**.
+
+Select SoundObjects in the Score and choose **Playback → Audition ScoreObjects** or **Cmd/Ctrl+Shift+A**. This plays a temporary selection once. Stop the launcher or Project Audio first. AudioClips, Pattern layer sources and scaled or repeated parent groups are unavailable for this command.
+
+For individual notes, turn on **Project Audio** and press a pitch in the Piano Roll header. Release the pointer or press Escape to end the note. This requires an instrument available to Project Audio.
+
 ### Edit piano roll notes
+
+With the Notes grid focused, use **Cmd/Ctrl+=** or **Cmd/Ctrl+-** to change horizontal magnification and **Cmd/Ctrl+Down** or **Cmd/Ctrl+Up** to increase or decrease row height. These dimensions save with the roll and support Undo. Application zoom stays unchanged.
 
 Click a placed PianoRoll in the score to open **Notes**. Try the first
 layer at beat 5 in [pianoRoll.blue](../../examples/soundObjects/pianoRoll.blue).

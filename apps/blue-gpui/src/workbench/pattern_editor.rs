@@ -46,6 +46,8 @@ pub(super) struct PatternGridRequest {
     pub(super) patch: PatternGridPatch,
 }
 
+impl EventEmitter<super::score_preview::Request> for PatternEditor {}
+
 impl EventEmitter<PatternGridRequest> for PatternEditor {}
 
 struct Paint {

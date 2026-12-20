@@ -282,13 +282,36 @@ fn apply_orchestra_draft_and_travel_without_restarting(cx: &mut TestAppContext) 
 #[gpui::test]
 #[ignore = "requires Blue Engine managed input and paced null PCM"]
 fn project_audio_parks_score_and_plays_only_virtual_keys(cx: &mut TestAppContext) {
+    check_gated_input(cx, false);
+}
+
+#[gpui::test]
+#[ignore = "requires Blue Engine managed input and paced null PCM"]
+fn audition_pitch_header_sounds_and_releases_over_parked_score(cx: &mut TestAppContext) {
+    check_gated_input(cx, true);
+}
+
+fn check_gated_input(cx: &mut TestAppContext, audition: bool) {
     use gpui_kit::{Modifiers, MouseButton};
     let xml=FIXTURE.replace("aEnv linseg 0, 0.005, 1, p3 - 0.010, 1, 0.005, 0\naTone poscil aEnv * p5, p4","aTone poscil p5, p4").replace("</blueData>","<midiInputProcessor><keyMapping>TUNING_CPS</keyMapping><velMapping>CONSTANT</velMapping><ampConstant>0.12</ampConstant></midiInputProcessor></blueData>");
     let (dir, _, input) = editable(&xml);
     let (shell, cx) = open_input(cx, input);
     let pcm = dir.path().join("input.pcm");
     let player = capture(&shell, cx, &pcm);
-    cx.dispatch_action(crate::ShowVirtualKeyboard);
+    if audition {
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds("timeline-block-0-0-0").unwrap();
+        cx.simulate_click(
+            gpui::point(bounds.left() + gpui::px(24.), bounds.center().y),
+            Modifiers::default(),
+        );
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(shell.read(cx).can_audition(cx)));
+        cx.dispatch_action(crate::ShowScoreEditor);
+    } else {
+        cx.dispatch_action(crate::ShowVirtualKeyboard);
+    }
     cx.run_until_parked();
     click_transport(cx, "blue-audio");
     let deadline = Instant::now() + Duration::from_secs(12);
@@ -307,7 +330,13 @@ fn project_audio_parks_score_and_plays_only_virtual_keys(cx: &mut TestAppContext
             "Project Audio did not become ready."
         );
     }
-    let bounds = cx.debug_bounds("virtual-keyboard-piano").unwrap();
+    let bounds = cx
+        .debug_bounds(if audition {
+            "piano-roll-pitch-header"
+        } else {
+            "virtual-keyboard-piano"
+        })
+        .unwrap();
     let point = bounds.center();
     let wait = |cx: &mut VisualTestContext| {
         let stop = Instant::now() + Duration::from_millis(300);

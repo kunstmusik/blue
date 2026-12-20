@@ -45,6 +45,7 @@ gpui::actions!(
         CloseWindow,
         SaveAsProject,
         ToggleCsd,
+        AuditionScoreObjects,
         ToggleFollow,
         PreviousMarker,
         NextMarker,
@@ -133,6 +134,15 @@ fn bind_actions(cx: &mut App) {
         ),
         KeyBinding::new(QUIT_KEY, Quit, None),
         KeyBinding::new(RUN_KEY, ToggleCsd, None),
+        KeyBinding::new(
+            if cfg!(target_os = "macos") {
+                "cmd-shift-a"
+            } else {
+                "ctrl-shift-a"
+            },
+            AuditionScoreObjects,
+            None,
+        ),
         KeyBinding::new("shift-escape", ToggleGroupZoom, None),
         KeyBinding::new(
             if cfg!(target_os = "macos") {

@@ -259,6 +259,10 @@ pub(super) fn project_actions(owner: &Workbench, cx: &App) -> Vec<Box<dyn Action
         (pending, Box::new(ApplyProject)),
         (pending, Box::new(DiscardProject)),
         (owner.can_toggle_playback(cx), Box::new(ToggleCsd)),
+        (
+            owner.can_audition(cx),
+            Box::new(crate::AuditionScoreObjects),
+        ),
         (can_cue, Box::new(PreviousMarker)),
         (can_cue, Box::new(NextMarker)),
         (can_cue, Box::new(Rewind)),

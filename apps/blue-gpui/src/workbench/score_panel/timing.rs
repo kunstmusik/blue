@@ -18,13 +18,20 @@ impl Workbench {
             || !self
                 .score_panel()
                 .is_some_and(|panel| panel.piano_roll == *view)
-            || !view.read(cx).timing_request_is_current(request, cx)
-            || !self.settle_timeline_edits(window, cx)
+            || !view.read(cx).timing_request_is_current(request, window, cx)
         {
             return;
         }
+        // Zoom must not commit another editor's draft as a side effect.
+        if request.is_zoom() {
+            if self.competing_project_draft(cx) || self.timeline_renaming(cx) {
+                return;
+            }
+        } else if !self.settle_timeline_edits(window, cx) {
+            return;
+        }
         if let Some(patch) = view.update(cx, |editor, cx| {
-            editor.timing_after_settlement(request, window, cx)
+            editor.prepare_timing_request(request, window, cx)
         }) {
             self.project_command(ProjectOperation::PianoRoll(patch).into(), window, cx);
         }

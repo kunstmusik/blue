@@ -13,6 +13,7 @@ use blue_host::engine::{
 use scheduled::Schedule;
 
 pub(super) struct Run {
+    audition: Option<blue_data::project::Transport>,
     schedule: Option<Schedule>,
     launcher: Option<launcher::Handle>,
     cancelled: Arc<AtomicBool>,
@@ -490,6 +491,7 @@ impl Run {
         })?;
         Ok(Self {
             schedule,
+            audition: None,
             launcher: None,
             cancelled,
             current,
@@ -546,6 +548,22 @@ fn select_shared(
 }
 
 impl Player {
+    pub(crate) fn start_audition(
+        &mut self,
+        plan: Arc<EnginePlan>,
+        transport: blue_data::project::Transport,
+        cwd: Option<&Path>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active() {
+            return;
+        }
+        self.start_plan((None, plan), (None, None), cwd, false, None, cx);
+        if let Some(run) = self.server.as_mut() {
+            run.audition = Some(transport);
+        }
+    }
+
     pub(crate) fn start_plan(
         &mut self,
         (mixer, plan): (Option<MixerStartup>, Arc<EnginePlan>),
